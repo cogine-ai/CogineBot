@@ -305,14 +305,8 @@ export class CodexCatalogCache implements CodexLiveCatalog {
         } catch {
           return { attempted: false };
         }
-        // A missing or expired bearer leaves no negative cache entry. A saved
-        // connection's observation must come from the bearer that keys it.
-        if (
-          !accessToken ||
-          signal.aborted ||
-          (account.connection && credentialDigest(accessToken) !== account.connection.bearerDigest)
-        )
-          return { attempted: false };
+        // A missing or expired bearer leaves no negative cache entry.
+        if (!accessToken || signal.aborted) return { attempted: false };
         const result = await fetchCodexCatalog(
           accessToken,
           account.accountId,
@@ -363,13 +357,15 @@ function codexAccountHandle(
 ): CodexCatalogAccount | null {
   const accountId = oauthCredentialAccountId(credential);
   if (!accountId) return null;
+  // The cache identity and token accessor use the same credential snapshot.
+  const { access, expires } = credential;
   return {
     accountId,
     ...(connection && {
-      connection: { ...connection, bearerDigest: credentialDigest(credential.access) },
+      connection: { ...connection, bearerDigest: credentialDigest(access) },
     }),
     accessToken: async () => {
-      if (credential.expires > Date.now()) return credential.access;
+      if (expires > Date.now()) return access;
       onExpiredToken?.();
       return null;
     },

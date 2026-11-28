@@ -2734,7 +2734,6 @@ export function createRouter(deps: RouterDeps) {
           const canProbeDirectoryModel =
             inferenceProbesEnabled &&
             deps.env.modelLiveCatalogEnabled !== false &&
-            !canProbeBuiltIn &&
             !isCatalogModelChoice(input.provider, input.modelId) &&
             Boolean(codexDirectoryModel(input.modelId));
           if (

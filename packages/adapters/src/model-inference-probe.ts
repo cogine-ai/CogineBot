@@ -23,7 +23,7 @@ import {
   isOpenRouterMessagesModel,
   supportsProviderCatalogModels,
 } from "./pi-live-model.js";
-import { CHATGPT_OAUTH_PROVIDER, codexComputeResidency } from "./pi-oauth.js";
+import { codexComputeResidency } from "./pi-oauth.js";
 import { reliableModelStream, resolveRuntimeModel } from "./pi-runtime.js";
 
 const OUTPUT_LIMIT = 1024;
@@ -68,9 +68,7 @@ export async function probeModelInference(
   });
   // Only the caller that verified the selected account's catalog can opt in.
   const directoryModel =
-    codex?.directoryModel &&
-    input.provider === CHATGPT_OAUTH_PROVIDER &&
-    !models.getModel(input.provider, input.modelId)
+    codex?.directoryModel && !models.getModel(input.provider, input.modelId)
       ? codexDirectoryModel(input.modelId)
       : undefined;
   const model = directoryModel ?? runtimeModel;
