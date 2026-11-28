@@ -95,6 +95,26 @@ describe("fetchCodexCatalog", () => {
     expect(result).toEqual({ status: "error", reason: "http", httpStatus: 401 });
   });
 
+  it.each([
+    ["TimeoutError", "timeout"],
+    ["AbortError", "transport"],
+  ] as const)("classifies %s after the directory response headers", async (name, reason) => {
+    const stop = new AbortController();
+    const fetchImpl = vi.fn<typeof fetch>(async (_, init) => {
+      const body = new ReadableStream({
+        start(controller) {
+          const signal = init?.signal;
+          signal?.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+        },
+      });
+      return new Response(body);
+    });
+    const result = fetchCodexCatalog(ACCESS_TOKEN, ACCOUNT_ID, fetchImpl, stop.signal);
+    await expect(fetchImpl.mock.results[0]?.value).resolves.toBeInstanceOf(Response);
+    stop.abort(new DOMException("Fixture ended", name));
+    expect(await result).toEqual({ status: "error", reason });
+  });
+
   it("treats invalid JSON and missing models as malformed", async () => {
     const badJson = await fetchCodexCatalog(ACCESS_TOKEN, ACCOUNT_ID, async () =>
       okResponse("<html>not json</html>"),
@@ -484,6 +504,38 @@ describe("CodexCatalogCache", () => {
     expect(await cache.read("user-1", account())).toBeUndefined();
     await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
   });
+
+  it.each([
+    [401, "auth"],
+    [429, "rate"],
+    ["timeout", "timeout"],
+    [503, undefined],
+  ] as const)(
+    "reports confirmed directory failure %s only for the bearer that received it",
+    async (http, failure) => {
+      const fetchImpl = vi.fn<typeof fetch>(async () => {
+        if (http === "timeout") throw new DOMException("Fixture deadline", "TimeoutError");
+        return new Response(null, { status: http });
+      });
+      const cache = new CodexCatalogCache({ fetch: fetchImpl });
+      const onFailure = vi.fn();
+      const scope = {
+        ...account(),
+        connection: { secretId: "fixture-secret", connectionRevision: 7 },
+      };
+      expect(await cache.read("user-1", scope, { freshOnly: true, onFailure })).toBeUndefined();
+      expect(onFailure.mock.calls).toEqual(failure ? [[failure]] : []);
+      onFailure.mockClear();
+      expect(await cache.read("user-1", scope, { freshOnly: true, onFailure })).toBeUndefined();
+      expect(onFailure.mock.calls).toEqual(failure ? [[failure]] : []);
+      onFailure.mockClear();
+
+      const refreshed = { ...scope, accessToken: async () => "fixture-refreshed-token" };
+      expect(await cache.read("user-1", refreshed, { freshOnly: true, onFailure })).toBeUndefined();
+      expect(onFailure).not.toHaveBeenCalled();
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    },
+  );
 
   it("keeps serving the last good catalog when a refresh fails", async () => {
     let now = 1_000_000;

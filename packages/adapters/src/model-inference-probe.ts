@@ -9,6 +9,7 @@ import { withChatCompletionsCompatibility } from "./chat-completions-compat.js";
 import { isGeminiApiKeyError } from "./gemini-model-api.js";
 import {
   anthropicModelAlias,
+  codexDirectoryModel,
   isCodexInferenceProbeModel,
   isOfficialAnthropicProbeModel,
   isOfficialChatCompletionProbeModel,
@@ -22,7 +23,7 @@ import {
   isOpenRouterMessagesModel,
   supportsProviderCatalogModels,
 } from "./pi-live-model.js";
-import { codexComputeResidency } from "./pi-oauth.js";
+import { CHATGPT_OAUTH_PROVIDER, codexComputeResidency } from "./pi-oauth.js";
 import { reliableModelStream, resolveRuntimeModel } from "./pi-runtime.js";
 
 const OUTPUT_LIMIT = 1024;
@@ -44,7 +45,7 @@ type ProbeOptions = { fetch?: typeof fetch; signal?: AbortSignal };
 
 type ProbeTarget = { provider: string; modelId: string } & (
   | { apiKey: string; providerCatalogModel?: true }
-  | { codex: { accessToken: string; accountId: string } }
+  | { codex: { accessToken: string; accountId: string; directoryModel?: true } }
 );
 
 /** Test one agent request on an eligible provider route. */
@@ -55,15 +56,28 @@ export async function probeModelInference(
   options.signal?.throwIfAborted();
   const codex = "codex" in input ? input.codex : undefined;
   const catalogModel = "providerCatalogModel" in input && input.providerCatalogModel === true;
-  const { models, model, apiKey } = resolveRuntimeModel({
+  const {
+    models,
+    model: runtimeModel,
+    apiKey,
+  } = resolveRuntimeModel({
     provider: input.provider,
     id: input.modelId,
     apiKey: "apiKey" in input ? input.apiKey : codex?.accessToken,
     providerCatalogModel: catalogModel ? true : undefined,
   });
+  // Only the caller that verified the selected account's catalog can opt in.
+  const directoryModel =
+    codex?.directoryModel &&
+    input.provider === CHATGPT_OAUTH_PROVIDER &&
+    !models.getModel(input.provider, input.modelId)
+      ? codexDirectoryModel(input.modelId)
+      : undefined;
+  const model = directoryModel ?? runtimeModel;
   if (!model || !apiKey || input.provider !== model.provider) return "unavailable";
   const builtIn = Boolean(models.getModel(model.provider, model.id));
-  if (codex && !(builtIn && isCodexInferenceProbeModel(model))) return "unavailable";
+  if (codex && !directoryModel && !(builtIn && isCodexInferenceProbeModel(model)))
+    return "unavailable";
   const canProbeCatalogRoute =
     builtIn || (catalogModel && supportsProviderCatalogModels(model.provider));
   if (builtIn && isOpenRouterMessagesModel(model)) {
