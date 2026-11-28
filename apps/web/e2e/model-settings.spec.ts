@@ -206,7 +206,7 @@ test("onboarding keeps the model returned by Codex sign-in when a pre-sign-in ef
   expect(writes).toEqual([]);
 });
 
-test("settings saves a subscription directory model and retains it if the account stops listing it", async ({
+test("settings checks and saves a subscription directory model and retains it if the account stops listing it", async ({
   page,
 }, testInfo) => {
   await signup(
@@ -251,7 +251,7 @@ test("settings saves a subscription directory model and retains it if the accoun
           ...json,
           {
             ...saved,
-            connectionCatalogModels: [model],
+            connectionCatalogModels: [listed ? { ...model, inferenceProbe: true } : model],
             ...(listed
               ? {}
               : { savedModelDirectory: { confirmationRequired: true, notListed: true } }),
@@ -259,6 +259,11 @@ test("settings saves a subscription directory model and retains it if the accoun
         ],
       },
     });
+  });
+  const tested: unknown[] = [];
+  await page.route("**/rpc/models/probeInference", (route) => {
+    tested.push(route.request().postDataJSON().json);
+    return route.fulfill({ json: { json: { status: "accepted" } } });
   });
   await page.route("**/rpc/models/setDefault", (route) => {
     const input = route.request().postDataJSON().json;
@@ -285,7 +290,16 @@ test("settings saves a subscription directory model and retains it if the accoun
   await picker.click();
   await settings.getByRole("option", { name: discovered, exact: true }).click();
   await expect(picker).toHaveText(discovered);
-  await captureScreenshot(page, testInfo, "a1-subscription-directory-model");
+  await expect(
+    settings.getByText("Testing may count toward your subscription usage."),
+  ).toBeVisible();
+  expect(tested).toHaveLength(0);
+  await settings.getByRole("button", { name: "Test model", exact: true }).click();
+  await expect(settings.getByText("The model replied.", { exact: true })).toBeVisible();
+  expect(tested).toEqual([
+    { provider, modelId: discovered, credentialId: saved.id, expectedRevision: 3 },
+  ]);
+  await captureScreenshot(page, testInfo, "a1-subscription-directory-model-check");
   await settings.getByRole("button", { name: "Use this model", exact: true }).click();
   await expect.poll(() => saved.modelId).toBe(discovered);
   listed = false;
@@ -302,6 +316,8 @@ test("settings saves a subscription directory model and retains it if the accoun
   await expect(
     reloaded.getByRole("button", { name: "Use this model", exact: true }),
   ).toBeDisabled();
+  await expect(reloaded.getByRole("button", { name: "Test model", exact: true })).toHaveCount(0);
+  expect(tested).toHaveLength(1);
 });
 
 test("ChatGPT plan model settings choose a saved account or add a separate registration", async ({

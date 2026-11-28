@@ -3,6 +3,7 @@ import type { SecretStore } from "@rakazo/adapter-kit";
 import type { ThinkingLevel } from "@rakazo/contracts";
 import { ThinkingLevelSchema } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
+import { credentialDigest } from "./credential-digest.js";
 import type { ModelCredentialAuthKind } from "./pi-catalog-availability.js";
 import { codexAccountCatalogModelIds } from "./pi-current-models.js";
 import { LiveCatalogCache } from "./pi-live-cache.js";
@@ -11,6 +12,7 @@ import type { PiCatalogEntry } from "./pi-models.js";
 import { listPiCatalog } from "./pi-models.js";
 import type { StoredModelSecret } from "./pi-oauth.js";
 import { CHATGPT_OAUTH_PROVIDER, oauthCredentialAccountId, parseModelSecret } from "./pi-oauth.js";
+import type { ModelDirectoryFailure } from "./pi-openai-compatible-provider.js";
 
 /**
  * The ChatGPT backend reports which Codex models a subscription account can call.
@@ -52,6 +54,8 @@ export type CodexCatalogResult =
   | { status: "ok"; models: CodexCatalogModel[] }
   | { status: "error"; reason: CodexCatalogFailureReason; httpStatus?: number };
 
+type CodexConnectionScope = { secretId: string; connectionRevision: number };
+
 /**
  * Account-scoped handle for one catalog read. `accessToken` returns the bearer
  * the credential already holds, or null once it expires — the catalog path
@@ -63,10 +67,15 @@ export type CodexCatalogResult =
 export type CodexCatalogAccount = {
   accountId: string;
   accessToken: () => Promise<string | null>;
-  connection?: { secretId: string; connectionRevision: number };
+  connection?: CodexConnectionScope & { bearerDigest: string };
 };
 
-type CodexCacheReadOptions = { waitMs?: number; cacheOnly?: boolean; freshOnly?: boolean };
+type CodexCacheReadOptions = {
+  waitMs?: number;
+  cacheOnly?: boolean;
+  freshOnly?: boolean;
+  onFailure?: (failure: ModelDirectoryFailure) => void;
+};
 
 export interface CodexLiveCatalog {
   read(
@@ -85,7 +94,7 @@ export interface CodexLiveCatalog {
  * kick a detached refresh through the runtime's credential lock.
  */
 export type CodexLiveReadOptions = CodexCacheReadOptions & {
-  connection?: CodexCatalogAccount["connection"];
+  connection?: CodexConnectionScope;
   onExpiredToken?: () => void;
 };
 
@@ -98,6 +107,7 @@ export async function fetchCodexCatalog(
 ): Promise<CodexCatalogResult> {
   const url = `${CODEX_MODELS_ENDPOINT}?client_version=${CODEX_CLIENT_VERSION}`;
   const timeout = AbortSignal.timeout(CODEX_CATALOG_TIMEOUT_MS);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let response: Response;
   try {
     response = await fetchImpl(url, {
@@ -108,7 +118,7 @@ export async function fetchCodexCatalog(
         accept: "application/json",
       },
       redirect: "error",
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      signal: requestSignal,
     });
   } catch (error) {
     const name = error instanceof Error ? error.name : "";
@@ -119,6 +129,12 @@ export async function fetchCodexCatalog(
     return { status: "error", reason: "http", httpStatus: response.status };
   }
   const text = await readBoundedText(response);
+  if (requestSignal.aborted) {
+    return {
+      status: "error",
+      reason: requestSignal.reason?.name === "TimeoutError" ? "timeout" : "transport",
+    };
+  }
   if (text === undefined) return { status: "error", reason: "malformed" };
   let payload: unknown;
   try {
@@ -240,7 +256,7 @@ function stringListContains(value: unknown, expected: string): boolean | typeof 
 
 /** Process-local refresh policy for the subscription account's model catalog. */
 export class CodexCatalogCache implements CodexLiveCatalog {
-  private readonly cache: LiveCatalogCache<CodexCatalogModel>;
+  private readonly cache: LiveCatalogCache<CodexCatalogModel, ModelDirectoryFailure>;
   private readonly fetchImpl: typeof fetch;
 
   constructor(
@@ -278,8 +294,9 @@ export class CodexCatalogCache implements CodexLiveCatalog {
       account.accountId,
       account.connection?.secretId,
       account.connection?.connectionRevision,
+      account.connection?.bearerDigest,
     ]);
-    const models = await this.cache.read(
+    const { models, failure } = await this.cache.readObservation(
       key,
       async (signal) => {
         let accessToken: string | null;
@@ -296,12 +313,20 @@ export class CodexCatalogCache implements CodexLiveCatalog {
           this.fetchImpl,
           signal,
         );
-        return { attempted: true, models: result.status === "ok" ? result.models : undefined };
+        if (result.status === "ok") return { attempted: true, models: result.models };
+        return { attempted: true, failure: codexCatalogFailureStatus(result) };
       },
       { ...opts, waitForRevalidation: opts?.freshOnly },
     );
+    if (failure && account.connection) opts?.onFailure?.(failure);
     return opts?.freshOnly && models && !this.cache.isFresh(key, models) ? undefined : models;
   }
+}
+
+function codexCatalogFailureStatus(result: Extract<CodexCatalogResult, { status: "error" }>) {
+  if (result.reason === "timeout") return "timeout";
+  if (result.httpStatus === 401) return "auth";
+  if (result.httpStatus === 429) return "rate";
 }
 
 export type CodexCatalogSpaceAuth = {
@@ -328,13 +353,19 @@ export type CodexCatalogSpaceAuth = {
 function codexAccountHandle(
   credential: OAuthCredential,
   onExpiredToken?: () => void,
+  connection?: CodexConnectionScope,
 ): CodexCatalogAccount | null {
   const accountId = oauthCredentialAccountId(credential);
   if (!accountId) return null;
+  // The cache identity and token accessor use the same credential snapshot.
+  const { access, expires } = credential;
   return {
     accountId,
+    ...(connection && {
+      connection: { ...connection, bearerDigest: credentialDigest(access) },
+    }),
     accessToken: async () => {
-      if (credential.expires > Date.now()) return credential.access;
+      if (expires > Date.now()) return access;
       onExpiredToken?.();
       return null;
     },
@@ -377,6 +408,7 @@ function trustedCodexDirectory(
 export function codexConnectionDirectory(
   models: readonly CodexCatalogModel[] | undefined,
   savedId: string | undefined,
+  inferenceProbesEnabled = false,
 ) {
   const known = knownCodexSlugs();
   const anchor = listPiCatalog().find((entry) => entry.provider === CHATGPT_OAUTH_PROVIDER);
@@ -401,6 +433,7 @@ export function codexConnectionDirectory(
       images: live?.supportsImages ?? false,
       reasoning: Boolean(thinkingLevels?.some((level) => level !== "off")),
       thinkingLevels: thinkingLevels ?? ["off"],
+      ...(live && inferenceProbesEnabled ? { inferenceProbe: true } : {}),
     };
   };
   for (const model of observed ?? []) {
@@ -426,16 +459,8 @@ export async function readCodexLiveModels(
   opts?: CodexLiveReadOptions,
 ) {
   if (!catalog || secret.kind !== "oauth") return undefined;
-  const account = codexAccountHandle(secret.credential, opts?.onExpiredToken);
-  return account
-    ? catalog
-        .read(
-          userId,
-          opts?.connection ? { ...account, connection: opts.connection } : account,
-          opts,
-        )
-        .catch(() => undefined)
-    : undefined;
+  const account = codexAccountHandle(secret.credential, opts?.onExpiredToken, opts?.connection);
+  return account ? catalog.read(userId, account, opts).catch(() => undefined) : undefined;
 }
 
 function knownCodexSlugs(): Set<string> {
@@ -505,20 +530,14 @@ export async function codexLiveCatalogsForSpace(
     } catch {
       // Unreadable secrets keep static behavior.
     }
-    const account = credential
-      ? codexAccountHandle(credential, () => opts?.onExpiredToken?.(secret.id))
-      : null;
-    if (account) {
-      accounts.set(
-        secret.id,
-        connectionRevision === undefined
-          ? account
-          : {
-              ...account,
-              connection: { secretId: secret.id, connectionRevision },
-            },
+    const account =
+      credential &&
+      codexAccountHandle(
+        credential,
+        () => opts?.onExpiredToken?.(secret.id),
+        connectionRevision === undefined ? undefined : { secretId: secret.id, connectionRevision },
       );
-    }
+    if (account) accounts.set(secret.id, account);
   }
   await Promise.all(
     [...accounts].map(async ([secretId, account]) => {

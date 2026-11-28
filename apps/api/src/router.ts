@@ -2221,6 +2221,7 @@ export function createRouter(deps: RouterDeps) {
                 const directory = codexConnectionDirectory(
                   codexDirectory.models,
                   credential.modelId,
+                  inferenceProbesEnabled,
                 );
                 return {
                   ...credential,
@@ -2729,10 +2730,16 @@ export function createRouter(deps: RouterDeps) {
       }),
       probeInference: authed.models.probeInference.handler(async ({ context, input }) => {
         if (input.provider === CHATGPT_OAUTH_PROVIDER) {
+          const canProbeBuiltIn = canProbeInference(input.provider, input.modelId);
+          const canProbeDirectoryModel =
+            inferenceProbesEnabled &&
+            deps.env.modelLiveCatalogEnabled !== false &&
+            !isCatalogModelChoice(input.provider, input.modelId) &&
+            Boolean(codexDirectoryModel(input.modelId));
           if (
             !("credentialId" in input) ||
             "apiKey" in input ||
-            !canProbeInference(input.provider, input.modelId)
+            (!canProbeBuiltIn && !canProbeDirectoryModel)
           )
             return { status: "unavailable" as const };
           const target = await loadSavedModelProbeConnection(deps, context, input);
@@ -2742,19 +2749,44 @@ export function createRouter(deps: RouterDeps) {
           const accountId = oauthCredentialAccountId(secret.credential);
           if (!accountId) return { status: "unavailable" as const };
           await target.ensureCurrent();
+          let listed = true;
+          let directoryFailure: ModelDirectoryFailure | undefined;
+          if (canProbeDirectoryModel && expires > Date.now()) {
+            listed = await codexLiveListsModel(
+              codexCatalog,
+              context.actor.userId,
+              secret,
+              input.modelId,
+              {
+                connection: {
+                  secretId: target.snapshot.secretId,
+                  connectionRevision: target.snapshot.connectionRevision,
+                },
+                freshOnly: true,
+                onFailure: (failure) => {
+                  directoryFailure = failure;
+                },
+              },
+            );
+            await target.ensureCurrent();
+          }
           if (expires <= Date.now()) {
-            // Use the same locked refresh as the account directory. This check
-            // stays inconclusive until a valid bearer is available.
+            // The ordinary credential refresh also handles expiry during a directory check.
             refreshExpiredCredential(context.actor, target.snapshot.secretId, input.provider);
             return { status: "unavailable" as const };
           }
+          if (!listed) return { status: directoryFailure ?? ("unavailable" as const) };
           try {
             return {
               status: await probeInference(
                 {
                   provider: input.provider,
                   modelId: input.modelId,
-                  codex: { accountId, accessToken: access },
+                  codex: {
+                    accountId,
+                    accessToken: access,
+                    ...(canProbeDirectoryModel ? { directoryModel: true } : {}),
+                  },
                 },
                 { signal: context.signal },
               ),

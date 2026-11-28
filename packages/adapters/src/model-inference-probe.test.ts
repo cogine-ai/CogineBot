@@ -326,6 +326,41 @@ describe("model inference check", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    "only accepts a verified directory model if the subscription response confirms it (%s)",
+    async (matches) => {
+      const modelId = "fixture-subscription-chat";
+      const target = { ...codexInput, modelId };
+      const unchecked = vi.fn<typeof globalThis.fetch>();
+      expect(await probeModelInference(target, { fetch: unchecked })).toBe("unavailable");
+      expect(unchecked).not.toHaveBeenCalled();
+      const sse = geminiSse(codexText);
+      sse.headers.set("openai-model", matches ? modelId : codexInput.modelId);
+      const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(sse);
+      expect(
+        await probeModelInference(
+          { ...target, codex: { ...target.codex, directoryModel: true } },
+          { fetch },
+        ),
+      ).toBe(matches ? "accepted" : "unavailable");
+      expect(fetch).toHaveBeenCalledOnce();
+      const request = new Request(...fetch.mock.calls[0]!);
+      expect(request.url).toBe("https://chatgpt.com/backend-api/codex/responses");
+      expect(request.redirect).toBe("error");
+      expect(request.headers.get("authorization")).toBe(`Bearer ${codexToken}`);
+      expect(request.headers.get("chatgpt-account-id")).toBe(codexAccount);
+      const bytes = Buffer.from(await request.arrayBuffer());
+      const body =
+        request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes;
+      expect(JSON.parse(body.toString())).toMatchObject({
+        model: modelId,
+        store: false,
+        max_output_tokens: 1024,
+        tool_choice: "none",
+      });
+    },
+  );
+
   it("checks a Together model on the pinned endpoint without deployment headers", async () => {
     vi.stubEnv("TOGETHER_API_KEY", "fixture-deployed-provider-key");
     vi.stubEnv("OPENAI_CUSTOM_HEADERS", "X-Gateway-Token: fixture-ambient-header");

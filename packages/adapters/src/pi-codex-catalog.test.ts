@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
+import { credentialDigest } from "./credential-digest.js";
 import { listAvailablePiCatalog } from "./pi-catalog-availability.js";
 import type {
   CodexCatalogModel,
@@ -15,6 +16,7 @@ import {
   codexLiveListsModel,
   fetchCodexCatalog,
   parseCodexCatalog,
+  readCodexLiveModels,
 } from "./pi-codex-catalog.js";
 import { listPiCatalog } from "./pi-models.js";
 import { CHATGPT_OAUTH_PROVIDER, parseModelSecret } from "./pi-oauth.js";
@@ -93,6 +95,26 @@ describe("fetchCodexCatalog", () => {
     );
     const result = await fetchCodexCatalog(ACCESS_TOKEN, ACCOUNT_ID, fetchImpl);
     expect(result).toEqual({ status: "error", reason: "http", httpStatus: 401 });
+  });
+
+  it.each([
+    ["TimeoutError", "timeout"],
+    ["AbortError", "transport"],
+  ] as const)("classifies %s after the directory response headers", async (name, reason) => {
+    const stop = new AbortController();
+    const fetchImpl = vi.fn<typeof fetch>(async (_, init) => {
+      const body = new ReadableStream({
+        start(controller) {
+          const signal = init?.signal;
+          signal?.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+        },
+      });
+      return new Response(body);
+    });
+    const result = fetchCodexCatalog(ACCESS_TOKEN, ACCOUNT_ID, fetchImpl, stop.signal);
+    await expect(fetchImpl.mock.results[0]?.value).resolves.toBeInstanceOf(Response);
+    stop.abort(new DOMException("Fixture ended", name));
+    expect(await result).toEqual({ status: "error", reason });
   });
 
   it("treats invalid JSON and missing models as malformed", async () => {
@@ -485,6 +507,51 @@ describe("CodexCatalogCache", () => {
     await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
   });
 
+  it.each([
+    [401, "auth"],
+    [429, "rate"],
+    ["timeout", "timeout"],
+    [503, undefined],
+  ] as const)(
+    "reports confirmed directory failure %s only for the bearer that received it",
+    async (http, failure) => {
+      const fetchImpl = vi.fn<typeof fetch>(async (_, init) => {
+        if (new Headers(init?.headers).get("authorization") === "Bearer fixture-refreshed-token")
+          return okResponse(catalogPayload([]));
+        if (http === "timeout") throw new DOMException("Fixture deadline", "TimeoutError");
+        return new Response(null, { status: http });
+      });
+      const cache = new CodexCatalogCache({ fetch: fetchImpl });
+      const onFailure = vi.fn();
+      const scope = {
+        ...account(),
+        connection: {
+          secretId: "fixture-secret",
+          connectionRevision: 7,
+          bearerDigest: credentialDigest(ACCESS_TOKEN),
+        },
+      };
+      expect(await cache.read("user-1", scope, { freshOnly: true, onFailure })).toBeUndefined();
+      expect(onFailure.mock.calls).toEqual(failure ? [[failure]] : []);
+      onFailure.mockClear();
+      expect(await cache.read("user-1", scope, { freshOnly: true, onFailure })).toBeUndefined();
+      expect(onFailure.mock.calls).toEqual(failure ? [[failure]] : []);
+      onFailure.mockClear();
+
+      const refreshed = {
+        ...scope,
+        accessToken: async () => "fixture-refreshed-token",
+        connection: {
+          ...scope.connection,
+          bearerDigest: credentialDigest("fixture-refreshed-token"),
+        },
+      };
+      expect(await cache.read("user-1", refreshed, { freshOnly: true, onFailure })).toEqual([]);
+      expect(onFailure).not.toHaveBeenCalled();
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("keeps serving the last good catalog when a refresh fails", async () => {
     let now = 1_000_000;
     const fetchImpl = vi
@@ -745,12 +812,20 @@ describe("codexLiveListsModel", () => {
     const old = {
       accountId: ACCOUNT_ID,
       accessToken: async () => "old-access",
-      connection: { secretId: "secret-a", connectionRevision: 1 },
+      connection: {
+        secretId: "secret-a",
+        connectionRevision: 1,
+        bearerDigest: credentialDigest("old-access"),
+      },
     };
     const current = {
       ...old,
       accessToken: async () => "next-access",
-      connection: { secretId: "secret-b", connectionRevision: 2 },
+      connection: {
+        secretId: "secret-b",
+        connectionRevision: 2,
+        bearerDigest: credentialDigest("next-access"),
+      },
     };
     const [oldList, newList] = await Promise.all([
       cache.read("user-1", old),
@@ -760,6 +835,44 @@ describe("codexLiveListsModel", () => {
     expect(newList?.map(({ slug }) => slug)).toEqual([SPARK]);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+
+  it.each(["cached", "pending"] as const)(
+    "keeps a %s directory result scoped to the bearer even at the same connection revision",
+    async (state) => {
+      const listed = () =>
+        okResponse(catalogPayload([{ slug: SPARK, visibility: "list", supported_in_api: true }]));
+      let finishOldRequest: ((response: Response) => void) | undefined;
+      const fetchImpl = vi.fn<typeof fetch>(async (_, init) => {
+        if (new Headers(init?.headers).get("authorization") === "Bearer next-access")
+          return okResponse(catalogPayload([]));
+        if (state === "cached") return listed();
+        return new Promise<Response>((resolve) => {
+          finishOldRequest = resolve;
+        });
+      });
+      const cache = new CodexCatalogCache({ fetch: fetchImpl, waitMs: 500 });
+      const connection = { secretId: "fixture-secret", connectionRevision: 7 };
+      const previous = readCodexLiveModels(cache, "user-1", oauthSecret("old-access"), {
+        connection,
+      });
+      try {
+        if (state === "cached") await previous;
+        else await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce());
+        const verify = () =>
+          readCodexLiveModels(cache, "user-1", oauthSecret("next-access"), {
+            connection,
+            freshOnly: true,
+          });
+        expect(await verify()).toEqual([]);
+        finishOldRequest?.(listed());
+        expect(await previous).toEqual([liveModel(SPARK)]);
+        expect(await verify()).toEqual([]);
+        expect(fetchImpl).toHaveBeenCalledTimes(2);
+      } finally {
+        finishOldRequest?.(listed());
+      }
+    },
+  );
 
   it("confirms a model the credential's own account catalog lists", async () => {
     const read = vi.fn(async () => [liveModel(SPARK)]);
@@ -777,9 +890,13 @@ describe("codexLiveListsModel", () => {
     await expect(
       codexLiveListsModel({ read }, "user-1", oauthSecret(), LUNA, { connection }),
     ).resolves.toBe(true);
-    expect(read).toHaveBeenCalledWith("user-1", expect.objectContaining({ connection }), {
-      connection,
-    });
+    expect(read).toHaveBeenCalledWith(
+      "user-1",
+      expect.objectContaining({
+        connection: { ...connection, bearerDigest: credentialDigest(ACCESS_TOKEN) },
+      }),
+      { connection },
+    );
   });
 
   it("rejects when the live catalog does not list the model", async () => {
@@ -945,14 +1062,22 @@ describe("codexLiveCatalogsForSpace", () => {
       "user-1",
       expect.objectContaining({
         accountId: "acct-a",
-        connection: { secretId: "secret-a", connectionRevision: 1 },
+        connection: {
+          secretId: "secret-a",
+          connectionRevision: 1,
+          bearerDigest: credentialDigest(ACCESS_TOKEN),
+        },
       }),
     );
     expect(read).toHaveBeenCalledWith(
       "user-1",
       expect.objectContaining({
         accountId: "acct-b",
-        connection: { secretId: "secret-b", connectionRevision: 2 },
+        connection: {
+          secretId: "secret-b",
+          connectionRevision: 2,
+          bearerDigest: credentialDigest(ACCESS_TOKEN),
+        },
       }),
     );
     expect(secrets.put).not.toHaveBeenCalled();

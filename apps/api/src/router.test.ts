@@ -4716,7 +4716,11 @@ describe("codex live catalog", () => {
       actor.userId,
       expect.objectContaining({
         accountId: "acct-live-test",
-        connection: { secretId: "secret-oauth", connectionRevision: 1 },
+        connection: {
+          secretId: "secret-oauth",
+          connectionRevision: 1,
+          bearerDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+        },
       }),
     );
   });
@@ -6687,6 +6691,9 @@ describe("saved model catalog checks", () => {
     };
     const probe = vi.fn().mockResolvedValue(["example-chat"]);
     const inference = vi.fn().mockResolvedValue("accepted");
+    const readDirectory = vi
+      .fn<NonNullable<RouterDeps["codexCatalog"]>["read"]>()
+      .mockResolvedValue(undefined);
     const refreshExpiredModelCredential = vi.fn();
     const findCredential = vi.fn(async ({ where }) =>
       where.id === savedInput.credentialId &&
@@ -6742,6 +6749,7 @@ describe("saved model catalog checks", () => {
         },
         secrets: { load },
         catalogProbe: probe,
+        codexCatalog: { read: readDirectory },
         modelInferenceProbe: inference,
         refreshExpiredModelCredential,
         providerCatalogSelections: selections,
@@ -6800,6 +6808,7 @@ describe("saved model catalog checks", () => {
       infer,
       connect,
       inference,
+      readDirectory,
       refreshExpiredModelCredential,
       credentials,
       findSecret,
@@ -6816,14 +6825,173 @@ describe("saved model catalog checks", () => {
     accountId: "fixture-stored-account",
   };
 
-  function codexFixture(expires = Date.now() + 60_000) {
-    const result = fixture(false, codexProbe.provider);
+  function codexFixture(expires = Date.now() + 60_000, modelLiveCatalogEnabled = false) {
+    const result = fixture(modelLiveCatalogEnabled, codexProbe.provider);
+    result.state.modelId = codexProbe.modelId;
     result.state.plaintext = serializeModelSecret({
       kind: "oauth",
       credential: { type: "oauth", ...codexAuth, expires },
     });
     return result;
   }
+
+  const directoryProbe = { ...codexProbe, modelId: "fixture-subscription-chat" };
+  const catalogRow = (slug: string) => ({
+    slug,
+    supportsImages: false,
+    supportsFastTier: false,
+    reasoningEfforts: [],
+  });
+  const codexBundled = listPiCatalog()
+    .filter(({ provider }) => provider === codexProbe.provider)
+    .map(({ id }) => catalogRow(id));
+  const codexDirectory = [...codexBundled, catalogRow(directoryProbe.modelId)];
+
+  it("offers and checks a new model only on the selected subscription's trusted directory", async () => {
+    const { credentials, infer, inference, readDirectory, state } = codexFixture(undefined, true);
+    readDirectory.mockResolvedValue(codexDirectory);
+    const connection = (await credentials())[0];
+    expect(connection.connectionCatalogModels).toEqual([
+      expect.objectContaining({ id: directoryProbe.modelId, auth: "oauth", inferenceProbe: true }),
+    ]);
+    expect(connection).not.toHaveProperty("plaintext");
+    expect(inference).not.toHaveBeenCalled();
+    readDirectory.mockClear();
+
+    expect(await infer(directoryProbe)).toEqual({
+      status: 200,
+      body: { json: { status: "accepted" } },
+    });
+    expect(readDirectory).toHaveBeenCalledExactlyOnceWith(
+      actor.userId,
+      {
+        accountId: codexAuth.accountId,
+        accessToken: expect.any(Function),
+        connection: {
+          secretId: state.secretId,
+          connectionRevision: state.revision,
+          bearerDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+        },
+      },
+      {
+        connection: { secretId: state.secretId, connectionRevision: state.revision },
+        freshOnly: true,
+        onFailure: expect.any(Function),
+      },
+    );
+    expect(await readDirectory.mock.calls[0]?.[1].accessToken()).toBe(codexAuth.access);
+    expect(inference).toHaveBeenCalledExactlyOnceWith(
+      {
+        provider: directoryProbe.provider,
+        modelId: directoryProbe.modelId,
+        codex: {
+          accessToken: codexAuth.access,
+          accountId: codexAuth.accountId,
+          directoryModel: true,
+        },
+      },
+      { signal: undefined },
+    );
+  });
+
+  it.each([
+    ["missing", codexBundled],
+    ["untrusted", [catalogRow(directoryProbe.modelId)]],
+    ["unavailable", undefined],
+  ] as const)("does not infer on a %s directory model retained in settings", async (_, models) => {
+    const { credentials, infer, inference, readDirectory, state } = codexFixture(undefined, true);
+    state.modelId = directoryProbe.modelId;
+    readDirectory.mockResolvedValue(models ? [...models] : undefined);
+    const connection = (await credentials())[0];
+    expect(connection.connectionCatalogModels).toEqual([
+      expect.objectContaining({ id: directoryProbe.modelId }),
+    ]);
+    expect(connection.connectionCatalogModels[0]).not.toHaveProperty("inferenceProbe");
+    expect(await infer(directoryProbe)).toEqual({
+      status: 200,
+      body: { json: { status: "unavailable" } },
+    });
+    expect(inference).not.toHaveBeenCalled();
+  });
+
+  it.each(["auth", "rate", "timeout"] as const)(
+    "returns a confirmed directory %s result without sending an inference request",
+    async (failure) => {
+      const { infer, inference, readDirectory } = codexFixture(undefined, true);
+      readDirectory.mockImplementationOnce(async (_userId, _account, options) => {
+        options?.onFailure?.(failure);
+        return undefined;
+      });
+      expect(await infer(directoryProbe)).toEqual({
+        status: 200,
+        body: { json: { status: failure } },
+      });
+      expect(inference).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects unsupported routes and unowned requests before using the subscription directory", async () => {
+    const enabled = codexFixture(undefined, true);
+    const disabled = codexFixture();
+    const unavailable = { status: 200, body: { json: { status: "unavailable" } } };
+    expect(await disabled.infer(directoryProbe)).toEqual(unavailable);
+    expect(await enabled.infer({ ...directoryProbe, apiKey: "fixture-draft-key" })).toEqual(
+      unavailable,
+    );
+    expect(await enabled.infer({ ...directoryProbe, modelId: "fixture-image-model" })).toEqual(
+      unavailable,
+    );
+    expect(
+      (await enabled.infer(directoryProbe, { ...actor, userId: "another-fixture-user" })).status,
+    ).toBe(404);
+    expect((await enabled.infer({ ...directoryProbe, expectedRevision: 6 })).status).toBe(409);
+    expect(disabled.readDirectory).not.toHaveBeenCalled();
+    expect(enabled.readDirectory).not.toHaveBeenCalled();
+    expect(disabled.inference).not.toHaveBeenCalled();
+    expect(enabled.inference).not.toHaveBeenCalled();
+  });
+
+  it.each(["credential", "membership"] as const)(
+    "does not dispatch a directory-model check after its %s changes during the lookup",
+    async (change) => {
+      const { infer, inference, readDirectory, state } = codexFixture(undefined, true);
+      readDirectory.mockImplementationOnce(async () => {
+        if (change === "credential") state.revision += 1;
+        else state.allowed = false;
+        return codexDirectory;
+      });
+      expect((await infer(directoryProbe)).status).toBe(change === "credential" ? 409 : 403);
+      expect(inference).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refreshes an expired bearer before dispatching a directory-model check", async () => {
+    const startedAt = Date.now();
+    const expires = startedAt + 60_000;
+    const { infer, inference, readDirectory, refreshExpiredModelCredential, state } = codexFixture(
+      expires,
+      true,
+    );
+    const now = vi.spyOn(Date, "now").mockReturnValue(startedAt);
+    try {
+      readDirectory.mockImplementationOnce(async () => {
+        now.mockReturnValue(expires);
+        return codexDirectory;
+      });
+      expect(await infer(directoryProbe)).toEqual({
+        status: 200,
+        body: { json: { status: "unavailable" } },
+      });
+      expect(refreshExpiredModelCredential).toHaveBeenCalledExactlyOnceWith(
+        actor,
+        state.secretId,
+        directoryProbe.provider,
+      );
+      expect(inference).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
+  });
 
   it("checks the exact model with the owned subscription and never accepts a draft credential", async () => {
     const { infer, inference, state } = codexFixture();

@@ -2425,18 +2425,29 @@ it("keeps the native committed revision when a settings readback supersedes the 
   ).toMatchObject({ expectedRevision: 8 });
 });
 
-it("checks the selected subscription model and reports the actual probe outcome", async () => {
+it.each([false, true])("tests subscription model (directory: %s)", async (dynamic) => {
   const saved = {
     id: "fixture-subscription",
     provider: "openai-codex",
     label: "ChatGPT Plus/Pro",
     hasKey: false,
     authKind: "oauth",
-    modelId: "gpt-6.2-sol",
+    modelId: dynamic ? "fixture-directory-chat" : "gpt-6.2-sol",
     connectionRevision: 7,
   };
   const normal = state.rpc.getMockImplementation()!;
   const outcomes = ["auth", "model", "unavailable", "subscription_limit", "accepted"];
+  const catalogEntry = {
+    provider: saved.provider,
+    providerName: saved.label,
+    id: "gpt-6.2-sol",
+    label: "GPT-6.2 Sol",
+    auth: "oauth",
+    billing: "Subscription",
+    signIn: "device-code",
+    subscription: true,
+    inferenceProbe: true,
+  };
   state.rpc.mockImplementation(async (procedure: string, input: unknown) => {
     if (procedure === "me")
       return {
@@ -2446,21 +2457,18 @@ it("checks the selected subscription model and reports the actual probe outcome"
         defaultModel: saved.modelId,
         defaultModelCredentialId: saved.id,
       };
-    if (procedure === "models/list")
+    if (procedure === "models/list") return [catalogEntry];
+    if (procedure === "models/credentials")
       return [
-        {
-          provider: saved.provider,
-          providerName: saved.label,
-          id: saved.modelId,
-          label: "GPT-6.2 Sol",
-          auth: "oauth",
-          billing: "Subscription",
-          signIn: "device-code",
-          subscription: true,
-          inferenceProbe: true,
-        },
+        dynamic
+          ? {
+              ...saved,
+              connectionCatalogModels: [
+                { ...catalogEntry, id: saved.modelId, label: saved.modelId },
+              ],
+            }
+          : saved,
       ];
-    if (procedure === "models/credentials") return [saved];
     if (procedure === "models/probeInference") return { status: outcomes.shift() };
     return normal(procedure, input);
   });
