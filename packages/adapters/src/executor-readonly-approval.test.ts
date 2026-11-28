@@ -21,7 +21,12 @@ import {
   SecretStoreUnavailableError,
 } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
-import { BOT_TEMPLATES, encodeLoginSecret, PROTECTED_LOGIN_USERNAME } from "@rakazo/contracts";
+import {
+  BOT_TEMPLATES,
+  encodeLoginSecret,
+  OPENAI_COMPATIBLE_PROVIDER_ID,
+  PROTECTED_LOGIN_USERNAME,
+} from "@rakazo/contracts";
 import type { ActionApprovalRule } from "@rakazo/core";
 import {
   formatBotSecretHttpApprovalDetail,
@@ -3338,11 +3343,53 @@ describe("automatic review connection accounting", () => {
     },
     { selected: null, missingSecret: false, answerId: null, reviewId: null },
     { selected: "connection-a", missingSecret: true, answerId: null, reviewId: null },
+    {
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: "connection-b",
+      approvalModelCredentialId: "connection-b",
+    },
+    {
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: "connection-b",
+      approvalModelCredentialId: "connection-b",
+      customEndpoints: true,
+    },
+    {
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: null,
+      approvalModelCredentialId: "removed-connection",
+      needsManualApproval: true,
+    },
+    {
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: "connection-b",
+      approvalModelCredentialId: "connection-b",
+      needsManualApproval: true,
+      rotateBeforeDispatch: true,
+    },
   ])(
-    "attributes actual answer and review calls to their auth source ($selected, missing=$missingSecret)",
-    async ({ selected, missingSecret, answerId, reviewId }) => {
-      const provider = "openrouter";
-      const modelId = "openai/gpt-5.6-luna";
+    "attributes answer and review calls to their connection ($selected, approval=$approvalModelCredentialId, custom=$customEndpoints, missing=$missingSecret)",
+    async ({
+      selected,
+      missingSecret,
+      answerId,
+      reviewId,
+      approvalModelCredentialId,
+      needsManualApproval,
+      rotateBeforeDispatch,
+      customEndpoints,
+    }) => {
+      const provider = customEndpoints ? OPENAI_COMPATIBLE_PROVIDER_ID : "openrouter";
+      const modelId = customEndpoints ? "fixture-chat" : "openai/gpt-5.6-luna";
+      const reviewModelId = customEndpoints ? "fixture-checker" : modelId;
       vi.stubEnv("RAKAZO_AUTO_REVIEW_PROVIDER", provider);
       vi.stubEnv("RAKAZO_AUTO_REVIEW_MODEL", modelId);
       vi.stubEnv("PI_DEFAULT_PROVIDER", provider);
@@ -3362,10 +3409,12 @@ describe("automatic review connection accounting", () => {
       ]
         .map((frame) => `data: ${JSON.stringify({ id: "review-fixture", ...frame })}\n\n`)
         .join("")}data: [DONE]\n\n`;
-      const fetcher = vi.fn(
+      const fetcher = vi.fn<typeof globalThis.fetch>(
         async () => new Response(reply, { headers: { "content-type": "text/event-stream" } }),
       );
-      vi.stubGlobal("fetch", fetcher);
+      vi.stubGlobal("fetch", () => {
+        throw new Error("Unexpected fetch outside the model fixture");
+      });
       try {
         const f = fixture({
           name: "demo_send_message",
@@ -3373,6 +3422,23 @@ describe("automatic review connection accounting", () => {
           reviewProvider: null,
           deploymentModelKey: "synthetic-host-key",
         });
+        if (approvalModelCredentialId) {
+          Object.assign(f.prisma.spaceMember, {
+            findUnique: vi.fn(
+              async ({ where, select }: DbModule.Prisma.SpaceMemberFindUniqueArgs) =>
+                select?.approvalModelId &&
+                where.spaceId_userId?.spaceId === "space-1" &&
+                where.spaceId_userId.userId === "user-1"
+                  ? {
+                      approvalModelProvider: provider,
+                      approvalModelId: reviewModelId,
+                      approvalModelCredentialId,
+                      approvalModelRevision: 1,
+                    }
+                  : null,
+            ),
+          });
+        }
         const at = new Date("2026-01-01T00:00:00Z");
         const credentials = selected
           ? ["connection-a", "connection-b"].map((id) => ({
@@ -3403,9 +3469,15 @@ describe("automatic review connection accounting", () => {
           findMany: vi.fn(async () => preferences),
         });
         Object.assign(f.prisma.userModelCredential, {
-          findFirst: vi.fn(async ({ where }: { where: { id?: string; userId: string } }) => {
+          findFirst: vi.fn(async ({ where }: DbModule.Prisma.UserModelCredentialFindFirstArgs) => {
             const row = credentials.find(
-              (row) => row.id === where.id && row.userId === where.userId,
+              (row) =>
+                row.id === where?.id &&
+                row.userId === where?.userId &&
+                (where.provider === undefined || row.provider === where.provider) &&
+                (where.secretId === undefined || row.secretId === where.secretId) &&
+                (where.connectionRevision === undefined ||
+                  row.connectionRevision === where.connectionRevision),
             );
             return row
               ? { ...row, preferences: preferences.filter((item) => item.credentialId === row.id) }
@@ -3420,18 +3492,25 @@ describe("automatic review connection accounting", () => {
                 (row) => row.secretId === where.id && row.userId === where.userId,
               );
               if (!credential || missingSecret || where.spaceId !== null) return null;
+              const settings = {
+                maxTokens: credential.id === "connection-a" ? 97 : 193,
+                contextWindow: credential.id === "connection-a" ? 64000 : 128000,
+              };
+              const key = `synthetic-${credential.id}-key`;
               return {
                 id: where.id,
                 ciphertext: serializeModelSecret({
-                  kind: "api_key",
-                  key: `synthetic-${credential.id}-key`,
+                  ...(customEndpoints
+                    ? {
+                        kind: "openai_compatible",
+                        baseUrl: `https://127.0.0.1:${credential.id === "connection-a" ? 41001 : 41002}/v1`,
+                        apiProtocol: "chat-completions",
+                        enabledModelIds: [modelId, reviewModelId],
+                        apiKey: key,
+                      }
+                    : { kind: "api_key", key }),
                   maxTokens: 64,
-                  models: {
-                    [modelId]: {
-                      maxTokens: credential.id === "connection-a" ? 97 : 193,
-                      contextWindow: credential.id === "connection-a" ? 64000 : 128000,
-                    },
-                  },
+                  models: { [modelId]: settings, [reviewModelId]: settings },
                 }),
               };
             },
@@ -3441,7 +3520,7 @@ describe("automatic review connection accounting", () => {
           defaultModelProvider: provider,
           defaultModelId: modelId,
         });
-        if (selected === "connection-b") {
+        if (selected === "connection-b" || customEndpoints) {
           const originalBot = f.prisma.bot.findUniqueOrThrow.getMockImplementation()!;
           f.prisma.bot.findUniqueOrThrow.mockImplementation(async () => ({
             ...(await originalBot()),
@@ -3461,16 +3540,22 @@ describe("automatic review connection accounting", () => {
           },
         });
         const primary = f.runtimeRun.getMockImplementation()!;
-        const pi = new PiAgentRuntime();
+        const pi = new PiAgentRuntime({ modelFetch: fetcher });
         f.runtimeRun.mockImplementation(async function* (
           request: AgentRunRequest,
           context?: Parameters<typeof pi.run>[1],
         ) {
+          if (rotateBeforeDispatch && request.runId.endsWith(":auto-review")) {
+            const rotated = credentials.find(({ id }) => id === approvalModelCredentialId)!;
+            rotated.connectionRevision += 1;
+            rotated.secretId = "fixture-replacement";
+          }
           yield* pi.run({ ...request, tools: [], claimSteering: undefined }, context);
           if (!request.runId.endsWith(":auto-review")) yield* primary(request);
         });
         await f.run();
-        expect(f.execute).toHaveBeenCalledOnce();
+        expect(f.execute).toHaveBeenCalledTimes(needsManualApproval ? 0 : 1);
+        if (needsManualApproval) expect(f.pauseRunForInput).toHaveBeenCalledOnce();
         expect(f.prisma.run.updateMany).toHaveBeenCalledWith(
           expect.objectContaining({
             data: expect.objectContaining({
@@ -3480,22 +3565,27 @@ describe("automatic review connection accounting", () => {
             }),
           }),
         );
+        const expectedConnections =
+          needsManualApproval && !reviewId ? [answerId] : [answerId, reviewId];
+        const billedConnections = needsManualApproval ? [answerId] : expectedConnections;
         expect(
           f.runtimeRun.mock.calls.map(([request]) => ({
             id: request.model.modelCredentialId,
             key: request.model.apiKey,
           })),
-        ).toEqual([
-          { id: answerId, key: answerId ? `synthetic-${answerId}-key` : "synthetic-host-key" },
-          { id: reviewId, key: reviewId ? `synthetic-${reviewId}-key` : "synthetic-host-key" },
-        ]);
+        ).toEqual(
+          expectedConnections.map((id) => ({
+            id,
+            key: id ? `synthetic-${id}-key` : "synthetic-host-key",
+          })),
+        );
         expect(
           f.runtimeRun.mock.calls.map(([request]) => ({
             maxTokens: request.model.maxTokens,
             contextWindow: request.model.contextWindow,
           })),
         ).toEqual(
-          [answerId, reviewId].map((id) => ({
+          expectedConnections.map((id) => ({
             maxTokens: id === "connection-a" ? 97 : id === "connection-b" ? 193 : undefined,
             contextWindow:
               id === "connection-a" ? 64000 : id === "connection-b" ? 128000 : undefined,
@@ -3508,12 +3598,29 @@ describe("automatic review connection accounting", () => {
             provider: row.provider,
             model: row.model,
           })),
-        ).toEqual([
-          { credential: answerId, operation: "answer", provider, model: modelId },
-          { credential: reviewId, operation: "setup", provider, model: modelId },
-        ]);
-        expect(fetcher).toHaveBeenCalledTimes(2);
-        expect(new Set(ledger.map((row) => row.callId)).size).toBe(2);
+        ).toEqual(
+          billedConnections.map((credential, index) => ({
+            credential,
+            operation: index === 0 ? "answer" : "setup",
+            provider,
+            model: index === 0 ? modelId : reviewModelId,
+          })),
+        );
+        expect(fetcher).toHaveBeenCalledTimes(billedConnections.length);
+        if (customEndpoints) {
+          const requests = fetcher.mock.calls.map((call) => new Request(...call));
+          expect(requests.map((request) => request.url)).toEqual([
+            "https://127.0.0.1:41001/v1/chat/completions",
+            "https://127.0.0.1:41002/v1/chat/completions",
+          ]);
+          expect(requests.map((request) => request.headers.get("authorization"))).toEqual([
+            "Bearer synthetic-connection-a-key",
+            "Bearer synthetic-connection-b-key",
+          ]);
+          const bodies = await Promise.all(requests.map((request) => request.json()));
+          expect(bodies.map((body) => body.model)).toEqual([modelId, reviewModelId]);
+        }
+        expect(new Set(ledger.map((row) => row.callId)).size).toBe(billedConnections.length);
         for (const row of ledger) expect(row.callId).toEqual(expect.any(String));
       } finally {
         vi.unstubAllGlobals();

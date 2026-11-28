@@ -221,6 +221,7 @@ import {
   RunHistoryWriteError,
   readHistory,
   readRunTimingFields,
+  readSpaceApprovalModel,
   recheckDelegatedApprovalDispatch,
   recheckDelegatedApprovalDispatchInTransaction,
   recordAutomaticApprovalAudit,
@@ -5574,6 +5575,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             select: { effect: true, matchKind: true, matchValue: true },
           })) as ActionApprovalRule[];
         let autoReviewPreferencePromise: Promise<boolean> | undefined;
+        let approvalModelPromise: ReturnType<typeof readSpaceApprovalModel> | undefined;
         const loadAutoReviewPreference = () => {
           autoReviewPreferencePromise ??= deps.prisma.actionAutoReviewPreference
             .findUnique({
@@ -7547,10 +7549,22 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const reviewable = !requiresMandatoryApproval && !blocked;
           const autoReviewPref = reviewable && (await loadAutoReviewPreference());
           const injectedReview = reviewable ? deps.autoReview : undefined;
-          const checker = reviewable ? resolveAutoReviewChecker() : undefined;
+          if (autoReviewPref && !injectedReview)
+            approvalModelPromise ??= readSpaceApprovalModel(deps.prisma, run);
+          const approvalModel =
+            autoReviewPref && !injectedReview
+              ? ((await approvalModelPromise)?.model ?? null)
+              : null;
+          const checker = approvalModel
+            ? { provider: approvalModel.provider, model: approvalModel.modelId }
+            : reviewable
+              ? resolveAutoReviewChecker()
+              : undefined;
+          // Attempt a saved checker even when its connection may be gone. The
+          // existing review failure path preserves manual approval for that action.
           const checkerConfigured =
             autoReviewPref &&
-            (Boolean(injectedReview) ||
+            (Boolean(injectedReview || approvalModel) ||
               (checker
                 ? isAutoReviewCheckerConfigured({
                     platformModelAllowed: await canUsePlatformModel(
@@ -7874,15 +7888,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
               };
               let provider = injectedReview;
               if (!provider) {
-                const kind = resolveAutoReviewProviderKind();
+                const kind = approvalModel ? "llm" : resolveAutoReviewProviderKind();
                 if (kind === "jev" || kind === "scripted") {
                   provider = createAutoReviewProvider(kind);
                 } else {
-                  const reviewCredential = await findModelCredential(
+                  const reviewCredential = await findConnectedModelCredential(
                     deps.prisma,
                     { userId: run.userId, spaceId: run.spaceId },
                     checker!.provider,
                     checker!.model,
+                    approvalModel?.modelCredentialId,
                   );
                   const judgeKey = await resolveModelKey(
                     deps,
@@ -7892,8 +7907,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     checker!.provider,
                     checker!.model,
                     (values) => runSecrets.push(...values),
+                    Boolean(approvalModel),
                   );
                   runSecrets.push(...judgeKey.redact);
+                  const authorize =
+                    approvalModel && reviewCredential
+                      ? async () => {
+                          await judgeKey.authorize?.();
+                          const current = await deps.prisma.userModelCredential.findFirst({
+                            where: {
+                              id: reviewCredential.id,
+                              userId: run.userId,
+                              provider: approvalModel.provider,
+                              secretId: reviewCredential.secretId,
+                              connectionRevision: reviewCredential.connectionRevision,
+                            },
+                            select: { id: true },
+                          });
+                          if (!current)
+                            throw new UnavailableModelForAuthError(
+                              "Model connection is unavailable",
+                            );
+                        }
+                      : judgeKey.authorize;
                   provider = createAutoReviewProvider("llm", {
                     llm: {
                       onUsage: (event) =>
@@ -7908,7 +7944,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                         }),
                       runtime: deps.runtime,
                       checker: checker!,
-                      authorize: judgeKey.authorize,
+                      authorize,
                       modelCredentialId: judgeKey.modelCredentialId,
                       apiKey: judgeKey.oauth ? undefined : judgeKey.apiKey,
                       accountId: judgeKey.accountId,
