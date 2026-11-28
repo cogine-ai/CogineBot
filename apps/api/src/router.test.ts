@@ -4716,7 +4716,11 @@ describe("codex live catalog", () => {
       actor.userId,
       expect.objectContaining({
         accountId: "acct-live-test",
-        connection: { secretId: "secret-oauth", connectionRevision: 1 },
+        connection: {
+          secretId: "secret-oauth",
+          connectionRevision: 1,
+          bearerDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+        },
       }),
     );
   });
@@ -6863,7 +6867,11 @@ describe("saved model catalog checks", () => {
       {
         accountId: codexAuth.accountId,
         accessToken: expect.any(Function),
-        connection: { secretId: state.secretId, connectionRevision: state.revision },
+        connection: {
+          secretId: state.secretId,
+          connectionRevision: state.revision,
+          bearerDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+        },
       },
       {
         connection: { secretId: state.secretId, connectionRevision: state.revision },

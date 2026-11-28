@@ -54,6 +54,8 @@ export type CodexCatalogResult =
   | { status: "ok"; models: CodexCatalogModel[] }
   | { status: "error"; reason: CodexCatalogFailureReason; httpStatus?: number };
 
+type CodexConnectionScope = { secretId: string; connectionRevision: number };
+
 /**
  * Account-scoped handle for one catalog read. `accessToken` returns the bearer
  * the credential already holds, or null once it expires — the catalog path
@@ -65,7 +67,7 @@ export type CodexCatalogResult =
 export type CodexCatalogAccount = {
   accountId: string;
   accessToken: () => Promise<string | null>;
-  connection?: { secretId: string; connectionRevision: number };
+  connection?: CodexConnectionScope & { bearerDigest: string };
 };
 
 type CodexCacheReadOptions = {
@@ -74,8 +76,6 @@ type CodexCacheReadOptions = {
   freshOnly?: boolean;
   onFailure?: (failure: ModelDirectoryFailure) => void;
 };
-
-type CodexCatalogFailure = { status: ModelDirectoryFailure; bearerDigest: string };
 
 export interface CodexLiveCatalog {
   read(
@@ -94,7 +94,7 @@ export interface CodexLiveCatalog {
  * kick a detached refresh through the runtime's credential lock.
  */
 export type CodexLiveReadOptions = CodexCacheReadOptions & {
-  connection?: CodexCatalogAccount["connection"];
+  connection?: CodexConnectionScope;
   onExpiredToken?: () => void;
 };
 
@@ -256,7 +256,7 @@ function stringListContains(value: unknown, expected: string): boolean | typeof 
 
 /** Process-local refresh policy for the subscription account's model catalog. */
 export class CodexCatalogCache implements CodexLiveCatalog {
-  private readonly cache: LiveCatalogCache<CodexCatalogModel, CodexCatalogFailure>;
+  private readonly cache: LiveCatalogCache<CodexCatalogModel, ModelDirectoryFailure>;
   private readonly fetchImpl: typeof fetch;
 
   constructor(
@@ -294,6 +294,7 @@ export class CodexCatalogCache implements CodexLiveCatalog {
       account.accountId,
       account.connection?.secretId,
       account.connection?.connectionRevision,
+      account.connection?.bearerDigest,
     ]);
     const { models, failure } = await this.cache.readObservation(
       key,
@@ -304,8 +305,14 @@ export class CodexCatalogCache implements CodexLiveCatalog {
         } catch {
           return { attempted: false };
         }
-        // A missing or expired bearer leaves no negative cache entry.
-        if (!accessToken || signal.aborted) return { attempted: false };
+        // A missing or expired bearer leaves no negative cache entry. A saved
+        // connection's observation must come from the bearer that keys it.
+        if (
+          !accessToken ||
+          signal.aborted ||
+          (account.connection && credentialDigest(accessToken) !== account.connection.bearerDigest)
+        )
+          return { attempted: false };
         const result = await fetchCodexCatalog(
           accessToken,
           account.accountId,
@@ -313,20 +320,11 @@ export class CodexCatalogCache implements CodexLiveCatalog {
           signal,
         );
         if (result.status === "ok") return { attempted: true, models: result.models };
-        const status = codexCatalogFailureStatus(result);
-        return {
-          attempted: true,
-          ...(status && { failure: { status, bearerDigest: credentialDigest(accessToken) } }),
-        };
+        return { attempted: true, failure: codexCatalogFailureStatus(result) };
       },
       { ...opts, waitForRevalidation: opts?.freshOnly },
     );
-    if (failure && opts?.onFailure) {
-      // A refresh can change the bearer without changing the connection revision.
-      const currentBearer = await account.accessToken().catch(() => null);
-      if (currentBearer && credentialDigest(currentBearer) === failure.bearerDigest)
-        opts.onFailure(failure.status);
-    }
+    if (failure && account.connection) opts?.onFailure?.(failure);
     return opts?.freshOnly && models && !this.cache.isFresh(key, models) ? undefined : models;
   }
 }
@@ -361,11 +359,15 @@ export type CodexCatalogSpaceAuth = {
 function codexAccountHandle(
   credential: OAuthCredential,
   onExpiredToken?: () => void,
+  connection?: CodexConnectionScope,
 ): CodexCatalogAccount | null {
   const accountId = oauthCredentialAccountId(credential);
   if (!accountId) return null;
   return {
     accountId,
+    ...(connection && {
+      connection: { ...connection, bearerDigest: credentialDigest(credential.access) },
+    }),
     accessToken: async () => {
       if (credential.expires > Date.now()) return credential.access;
       onExpiredToken?.();
@@ -461,16 +463,8 @@ export async function readCodexLiveModels(
   opts?: CodexLiveReadOptions,
 ) {
   if (!catalog || secret.kind !== "oauth") return undefined;
-  const account = codexAccountHandle(secret.credential, opts?.onExpiredToken);
-  return account
-    ? catalog
-        .read(
-          userId,
-          opts?.connection ? { ...account, connection: opts.connection } : account,
-          opts,
-        )
-        .catch(() => undefined)
-    : undefined;
+  const account = codexAccountHandle(secret.credential, opts?.onExpiredToken, opts?.connection);
+  return account ? catalog.read(userId, account, opts).catch(() => undefined) : undefined;
 }
 
 function knownCodexSlugs(): Set<string> {
@@ -540,20 +534,14 @@ export async function codexLiveCatalogsForSpace(
     } catch {
       // Unreadable secrets keep static behavior.
     }
-    const account = credential
-      ? codexAccountHandle(credential, () => opts?.onExpiredToken?.(secret.id))
-      : null;
-    if (account) {
-      accounts.set(
-        secret.id,
-        connectionRevision === undefined
-          ? account
-          : {
-              ...account,
-              connection: { secretId: secret.id, connectionRevision },
-            },
+    const account =
+      credential &&
+      codexAccountHandle(
+        credential,
+        () => opts?.onExpiredToken?.(secret.id),
+        connectionRevision === undefined ? undefined : { secretId: secret.id, connectionRevision },
       );
-    }
+    if (account) accounts.set(secret.id, account);
   }
   await Promise.all(
     [...accounts].map(async ([secretId, account]) => {
