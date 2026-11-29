@@ -1164,6 +1164,8 @@ test("keeps the exact approval model connection and safely clears it after a con
   const reloaded = (await openUserSettings(page, "models")).getByTestId("approval-model-settings");
   const reloadedPicker = reloaded.getByLabel("Approval model", { exact: true });
   await expect(reloadedPicker).toHaveValue(key(1));
+  await reloaded.scrollIntoViewIfNeeded();
+  await expect(reloadedPicker).toBeInViewport({ ratio: 1 });
   await captureScreenshot(page, testInfo, "a1-approval-model-saved");
 
   await scopedReview("setModel", {

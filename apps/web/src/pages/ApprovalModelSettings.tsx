@@ -33,7 +33,7 @@ export function ApprovalModelSettings({ connections }: { connections: ModelCrede
   const showRetry = view.failure || view.optionReadFailed;
 
   return (
-    <div data-testid="approval-model-settings" className="mt-4 text-sm">
+    <div data-testid="approval-model-settings" className="mt-8 border-t border-border pt-5 text-sm">
       <Label htmlFor={id}>
         <Trans>Approval model</Trans>
       </Label>
@@ -42,7 +42,7 @@ export function ApprovalModelSettings({ connections }: { connections: ModelCrede
           id={id}
           value={selection}
           disabled={!view.editable}
-          className="min-w-0 w-full sm:w-2/3"
+          className="min-w-0 flex-1"
           title={
             view.option ? `${view.option.modelLabel} · ${view.option.connectionLabel}` : undefined
           }

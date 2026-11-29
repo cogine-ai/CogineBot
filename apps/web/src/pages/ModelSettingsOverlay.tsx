@@ -1942,12 +1942,6 @@ export function ModelSettingsOverlay({
             onRead={setThinkingDefaults}
           />
         ) : null}
-        {!localOwner && me ? (
-          <ApprovalModelSettings
-            key={JSON.stringify([me.userId, me.spaceId])}
-            connections={credentials}
-          />
-        ) : null}
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-hidden px-6 py-6 sm:px-8 md:flex-row">
@@ -2422,6 +2416,12 @@ export function ModelSettingsOverlay({
                 ))}
               </ul>
             </details>
+          ) : null}
+          {!localOwner && me ? (
+            <ApprovalModelSettings
+              key={JSON.stringify([me.userId, me.spaceId])}
+              connections={credentials}
+            />
           ) : null}
           {me ? (
             <ModelBackupsSettings
