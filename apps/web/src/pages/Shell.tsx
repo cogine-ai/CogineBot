@@ -145,7 +145,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { ClipboardEvent, DragEvent, MutableRefObject, ReactNode, RefObject } from "react";
+import type {
+  ClipboardEvent,
+  DragEvent,
+  MutableRefObject,
+  KeyboardEvent as ReactKeyboardEvent,
+  ReactNode,
+  RefObject,
+} from "react";
 import {
   Fragment,
   memo,
@@ -225,6 +232,7 @@ import {
   readComposerDraft,
   writeComposerDraft,
 } from "../lib/composer-draft";
+import { atHistoryBoundary, composerHistory } from "../lib/composer-history";
 import {
   cancelPreparedRejectedComposerDraft,
   discardRejectedComposerDraft,
@@ -2171,7 +2179,7 @@ export function ShellPage() {
       const admitted = current.snapshot.olderCursor !== null && next !== current.snapshot;
       if (admitted) expandedHistoryThread.current = page.threadId;
       commitSnapshot(next);
-      if (!admitted) return;
+      if (!admitted || !next) return;
       window.requestAnimationFrame(() => {
         const element = messageScroll.current;
         if (
@@ -2184,6 +2192,7 @@ export function ShellPage() {
         )
           element.scrollTop += element.scrollHeight - previousHeight;
       });
+      return next.messages;
     } catch {
       // Leave the existing page and approval controls intact; the next load can retry.
     } finally {
@@ -6651,6 +6660,8 @@ export function ShellPage() {
               active={!peerConversation}
               draftState={composerDraft}
               onDraftChange={updateComposerDraft}
+              historyMessages={transcriptMessages}
+              onLoadOlderHistory={activeSnapshot?.olderCursor == null ? undefined : loadOlder}
               activeName={
                 inNewChat
                   ? pendingChat.botIds
@@ -8242,7 +8253,7 @@ const Transcript = memo(function Transcript({
   workingBots: GroupAvatarMember[];
   workingNarrationStatus?: string;
   quotaWaits: { id: string; bot: GroupAvatarMember; label: string }[];
-  onLoadOlder: () => void | Promise<void>;
+  onLoadOlder: () => Promise<unknown>;
   onOpenBot: (botId: string) => void;
   onAnswer: (
     message: ThreadMessage,
@@ -8479,9 +8490,7 @@ const Transcript = memo(function Transcript({
     // Prepend must not race the messages-driven snap-to-end follow path.
     following.current = false;
     autoScrolling.current = false;
-    const pending = onLoadOlder();
-    if (!pending) return;
-    return Promise.resolve(pending).catch((error) => {
+    return onLoadOlder().catch((error) => {
       const element = scrollRef.current;
       if (wasFollowing && element && transcriptIsNearEnd(element)) {
         following.current = true;
@@ -8852,6 +8861,8 @@ export const Composer = memo(function Composer({
   active,
   draftState,
   onDraftChange,
+  historyMessages,
+  onLoadOlderHistory,
   artifactTarget,
   activeName,
   running,
@@ -8890,6 +8901,8 @@ export const Composer = memo(function Composer({
   active: boolean;
   draftState: ComposerDraft;
   onDraftChange: (change: ComposerDraftChange) => void;
+  historyMessages?: readonly ThreadMessage[];
+  onLoadOlderHistory?: () => Promise<readonly ThreadMessage[] | undefined>;
   activeName?: string;
   running: boolean;
   disabled?: boolean;
@@ -8925,11 +8938,24 @@ export const Composer = memo(function Composer({
     pageSession?.dock.get ?? noPageDock,
     noPageDock,
   );
-  const draft = draftState.text;
-  const setDraft = (value: string | ((current: string) => string)) =>
+  const history = useMemo(() => composerHistory(historyMessages ?? []), [historyMessages]);
+  const [recall, setRecall] = useState<{
+    id: string;
+    draftText: string;
+    draftCaret: number;
+  } | null>(null);
+  const historyIndex =
+    recall?.draftText === draftState.text ? history.findIndex(({ id }) => id === recall.id) : -1;
+  const recalledMessage = history[historyIndex];
+  const draft = recalledMessage?.text ?? draftState.text;
+  const historyLoad = useRef<Promise<readonly ThreadMessage[] | undefined> | null>(null);
+  const setDraft = (value: string | ((current: string) => string)) => {
+    historyLoad.current = null;
+    setRecall(null);
     onDraftChange((current) => ({
       text: typeof value === "function" ? value(current.text) : value,
     }));
+  };
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionHighlightKey, setMentionHighlightKey] = useState<string | null>(null);
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
@@ -8944,6 +8970,15 @@ export const Composer = memo(function Composer({
       selectedMentions: typeof value === "function" ? value(current.selectedMentions) : value,
     }));
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const historyCaret = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (historyCaret.current === null) return;
+    textareaRef.current?.setSelectionRange(historyCaret.current, historyCaret.current);
+    historyCaret.current = null;
+  }, [recall]);
+  useEffect(() => {
+    if (recall && !recalledMessage) setRecall(null);
+  }, [recall, recalledMessage]);
   const pageReplyHandlers = useRef({ onDraftChange, onClearReply });
   pageReplyHandlers.current = { onDraftChange, onClearReply };
   useEffect(
@@ -9160,10 +9195,74 @@ export const Composer = memo(function Composer({
     mentionQuery === null &&
     (slashSkillOptions.length > 0 || slashActionOptions.length > 0);
 
+  function navigateHistory(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
+    if (
+      showSlashPicker ||
+      sending ||
+      event.shiftKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    )
+      return;
+    const older = event.key === "ArrowUp";
+    if (!older && (event.key !== "ArrowDown" || historyIndex < 0)) return;
+    const nextIndex = older
+      ? (historyIndex < 0 ? history.length : historyIndex) - 1
+      : historyIndex + 1;
+    if (nextIndex < 0 && !onLoadOlderHistory) return;
+    const input = event.currentTarget;
+    if (!atHistoryBoundary(input, older ? "older" : "newer")) return;
+
+    event.preventDefault();
+    const caret = input.selectionStart;
+    const originalCaret = recalledMessage && recall ? recall.draftCaret : caret;
+    function showEntry(entry: (typeof history)[number]) {
+      historyCaret.current = older ? 0 : entry.text.length;
+      setRecall({ id: entry.id, draftText: draftState.text, draftCaret: originalCaret });
+      setMentionQuery(null);
+      setSlashQuery(null);
+    }
+
+    const next = history[nextIndex];
+    if (next) {
+      showEntry(next);
+    } else if (!older) {
+      historyCaret.current = recall?.draftCaret ?? draftState.text.length;
+      setRecall(null);
+    } else if (onLoadOlderHistory && !historyLoad.current) {
+      const request = onLoadOlderHistory();
+      historyLoad.current = request;
+      void request.then((messages) => {
+        if (historyLoad.current !== request) return;
+        historyLoad.current = null;
+        if (
+          !messages ||
+          input.ownerDocument.activeElement !== input ||
+          input.value !== draft ||
+          input.selectionStart !== caret ||
+          input.selectionEnd !== caret ||
+          readComposerDraft(draftKey).text !== draftState.text
+        )
+          return;
+        const loaded = composerHistory(messages);
+        const anchor = recalledMessage
+          ? loaded.findIndex(({ id }) => id === recalledMessage.id)
+          : loaded.length;
+        const nextOlder = loaded[anchor - 1];
+        if (nextOlder) showEntry(nextOlder);
+      });
+    }
+  }
+
   function send() {
     if (!canSend || sending || disabled) return;
     const text = serializeComposerPrompt(draft, selectedSkill, selectedMentions);
-    void onSend(text, selectedMentions, draftState.version).then((succeeded) => {
+    // Keep the original draft while browsing. Sending a recalled message uses
+    // the normal draft submission and recovery path from this point on.
+    if (recalledMessage) setDraft(draft);
+    const version = recalledMessage ? readComposerDraft(draftKey).version : draftState.version;
+    void onSend(text, selectedMentions, version).then((succeeded) => {
       if (!succeeded || readComposerDraft(draftKey).version !== 0) return;
       setMentionQuery(null);
       setMentionHighlightKey(null);
@@ -9653,8 +9752,12 @@ export const Composer = memo(function Composer({
               inlineActionsRef={composerActionsRef}
               value={draft}
               onChange={(event) => updateDraft(event.target.value)}
+              onBlur={() => {
+                historyLoad.current = null;
+              }}
               onPaste={handlePaste}
               onKeyDown={(event) => {
+                if (event.key !== "ArrowUp") historyLoad.current = null;
                 if (
                   event.key === "Backspace" &&
                   draft.length === 0 &&
@@ -9693,7 +9796,9 @@ export const Composer = memo(function Composer({
                 if (action.type === "send") {
                   event.preventDefault();
                   send();
+                  return;
                 }
+                navigateHistory(event);
               }}
               disabled={disabled}
               placeholder={
