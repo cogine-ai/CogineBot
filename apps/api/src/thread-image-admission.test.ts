@@ -1,6 +1,11 @@
 import type { AgentRuntimeEvent } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
-import { listPiCatalog, PiAgentRuntime, resolveRuntimeModel } from "@rakazo/adapters";
+import {
+  listPiCatalog,
+  PiAgentRuntime,
+  parseCodexCatalog,
+  resolveRuntimeModel,
+} from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
@@ -649,31 +654,33 @@ describe("current image send admission", () => {
     },
   );
 
-  it("keeps a bundled Codex model's images when the account omits input modalities", async () => {
-    const { tx, send } = fixture();
-    const connection = { secretId: "secret-1", connectionRevision: 2 };
-    tx.bot.findFirst.mockResolvedValue({
-      id: "bot-1",
-      modelProvider: "openai-codex",
-      modelCredentialId: "credential-1",
-      modelId: "gpt-6.1-sol",
-    });
-    tx.userModelCredential.findFirst.mockResolvedValue({
-      id: "credential-1",
-      provider: "openai-codex",
-      ...connection,
-      preferences: [],
-      defaultModel: "gpt-6.1-sol",
-    });
-    const read = vi.fn(async () => [
-      {
-        slug: "gpt-6.1-sol",
-        reasoningEfforts: [],
-        supportsFastTier: false,
-      },
-    ]);
-    await expect(
-      send({
+  it.each([
+    { modelId: "gpt-6.1-sol", expected: "supported" },
+    { modelId: "gpt-6.2-sol", expected: "unknown" },
+  ] as const)(
+    "reports $expected for $modelId when the account omits input modalities",
+    async ({ modelId, expected }) => {
+      const { tx, send } = fixture();
+      const connection = { secretId: "secret-1", connectionRevision: 2 };
+      tx.bot.findFirst.mockResolvedValue({
+        id: "bot-1",
+        modelProvider: "openai-codex",
+        modelCredentialId: "credential-1",
+        modelId,
+      });
+      tx.userModelCredential.findFirst.mockResolvedValue({
+        id: "credential-1",
+        provider: "openai-codex",
+        ...connection,
+        preferences: [],
+        defaultModel: modelId,
+      });
+      const read = vi.fn(async () =>
+        parseCodexCatalog({
+          models: [{ slug: modelId, visibility: "list", supported_in_api: true }],
+        }),
+      );
+      const result = send({
         deployment: null,
         secrets: {
           load: vi.fn(async () =>
@@ -687,17 +694,25 @@ describe("current image send admission", () => {
           ),
         },
         codexCatalog: { read },
-      }),
-    ).resolves.toMatchObject({ runId: "run-1" });
-    expect(read).toHaveBeenCalledWith(
-      "user-1",
-      expect.objectContaining({
-        accountId: "acct-live",
-        connection: expect.objectContaining(connection),
-      }),
-      expect.objectContaining({ waitMs: 0 }),
-    );
-  });
+      });
+      if (expected === "supported") await expect(result).resolves.toMatchObject({ runId: "run-1" });
+      else {
+        await expect(result).rejects.toMatchObject({
+          code: "CONFLICT",
+          data: { imageInputStatus: expected },
+        });
+        expect(tx.message.create).not.toHaveBeenCalled();
+      }
+      expect(read).toHaveBeenCalledWith(
+        "user-1",
+        expect.objectContaining({
+          accountId: "acct-live",
+          connection: expect.objectContaining(connection),
+        }),
+        expect.objectContaining({ waitMs: 0 }),
+      );
+    },
+  );
 
   it("asks to configure image input for a legacy custom connection that never set it", async () => {
     const { tx, send } = fixture();

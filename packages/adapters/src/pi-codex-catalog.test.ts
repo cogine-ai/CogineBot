@@ -234,6 +234,27 @@ describe("parseCodexCatalog", () => {
   });
 
   it.each([
+    [undefined, undefined],
+    [null, undefined],
+    [[], false],
+    [["text"], false],
+    [["text", "image"], true],
+  ] as const)("keeps image capability evidence for modalities %j", (modalities, images) => {
+    const parsed = parseCodexCatalog(
+      catalogPayload([
+        {
+          slug: "gpt-6.2-sol",
+          visibility: "list",
+          supported_in_api: true,
+          ...(modalities === undefined ? {} : { input_modalities: modalities }),
+        },
+      ]),
+    );
+    expect(parsed).toHaveLength(1);
+    expect(parsed?.[0]?.supportsImages).toBe(images);
+  });
+
+  it.each([
     ["non-object payload", "nope"],
     ["models not an array", { models: {} }],
     ["entry not an object", catalogPayload([42])],
@@ -781,9 +802,16 @@ describe("codexLiveListsModel", () => {
       savedModelDirectory: undefined,
     });
     expect(codexConnectionDirectory(anchors, id)).toEqual({
-      models: [expect.objectContaining({ id, images: false, thinkingLevels: ["off"] })],
+      models: [expect.objectContaining({ id, thinkingLevels: ["off"] })],
       savedModelDirectory: { confirmationRequired: true, notListed: true },
     });
+    expect(codexConnectionDirectory(anchors, id).models[0]?.images).toBeUndefined();
+    expect(
+      codexConnectionDirectory(
+        [...anchors, { slug: id, reasoningEfforts: [], supportsFastTier: false }],
+        id,
+      ).models[0]?.images,
+    ).toBeUndefined();
     expect(codexConnectionDirectory(undefined, id).savedModelDirectory).toEqual({
       confirmationRequired: true,
       confirmationUnavailable: true,
@@ -842,7 +870,16 @@ describe("codexLiveListsModel", () => {
     "keeps a %s catalog result scoped to the bearer with connection %j",
     async (state, connection) => {
       const listed = () =>
-        okResponse(catalogPayload([{ slug: SPARK, visibility: "list", supported_in_api: true }]));
+        okResponse(
+          catalogPayload([
+            {
+              slug: SPARK,
+              visibility: "list",
+              supported_in_api: true,
+              input_modalities: ["text"],
+            },
+          ]),
+        );
       let finishOldRequest: ((response: Response) => void) | undefined;
       const fetchImpl = vi.fn<typeof fetch>(async (_, init) => {
         if (new Headers(init?.headers).get("authorization") === "Bearer next-access")
@@ -1200,6 +1237,37 @@ describe("applyCodexLiveCatalog", () => {
   const base = listAvailablePiCatalog(oauthAuth.byProvider, oauthAuth.byModel);
   const liveFor = (entries: Record<string, CodexCatalogModel[]>) =>
     new Map(Object.entries(entries));
+
+  it.each([
+    [undefined, true, undefined],
+    [["text"], false, false],
+    [["text", "image"], true, true],
+  ] as const)(
+    "uses image evidence in the picker for modalities %j",
+    (modalities, bundled, inferred) => {
+      const sol = "gpt-6.1-sol";
+      const current = "gpt-6.2-sol";
+      const models = parseCodexCatalog(
+        catalogPayload(
+          [sol, current].map((slug) => ({
+            slug,
+            visibility: "list",
+            supported_in_api: true,
+            ...(modalities === undefined ? {} : { input_modalities: modalities }),
+          })),
+        ),
+      )!;
+      const entries = applyCodexLiveCatalog(base, oauthAuth, liveFor({ "secret-a": models }));
+      expect(
+        entries.find((entry) => entry.provider === CHATGPT_OAUTH_PROVIDER && entry.id === sol)
+          ?.images,
+      ).toBe(bundled);
+      expect(
+        entries.find((entry) => entry.provider === CHATGPT_OAUTH_PROVIDER && entry.id === current)
+          ?.images,
+      ).toBe(inferred);
+    },
+  );
 
   it.each(["gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol"])(
     "shows %s only for the OAuth connection whose catalog includes it",

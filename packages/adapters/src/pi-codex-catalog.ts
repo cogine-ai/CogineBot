@@ -46,7 +46,8 @@ export type CodexCatalogModel = {
   slug: string;
   reasoningEfforts: string[];
   contextWindow?: number;
-  supportsImages: boolean;
+  /** Absent when the account catalog does not declare its image input support. */
+  supportsImages?: boolean;
   supportsFastTier: boolean;
 };
 
@@ -200,7 +201,11 @@ export function parseCodexCatalog(payload: unknown): CodexCatalogModel[] | undef
     if (typeof entry.slug !== "string" || !isValidSlug(entry.slug)) return undefined;
     const reasoningEfforts = parseReasoningEfforts(entry.supported_reasoning_levels);
     const contextWindow = parseContextWindow(entry.context_window);
-    const supportsImages = stringListContains(entry.input_modalities, "image");
+    const modalities = entry.input_modalities;
+    const supportsImages =
+      modalities === undefined || modalities === null
+        ? undefined
+        : stringListContains(modalities, "image");
     const supportsFastTier = stringListContains(entry.additional_speed_tiers, "fast");
     if (
       reasoningEfforts === INVALID ||
@@ -214,7 +219,7 @@ export function parseCodexCatalog(payload: unknown): CodexCatalogModel[] | undef
       slug: entry.slug,
       reasoningEfforts,
       ...(contextWindow !== undefined ? { contextWindow } : {}),
-      supportsImages,
+      ...(supportsImages !== undefined ? { supportsImages } : {}),
       supportsFastTier,
     });
   }
@@ -433,7 +438,7 @@ export function codexConnectionDirectory(
       oauthLabel: anchor.oauthLabel,
       contextWindow: model.contextWindow,
       maxTokens: model.maxTokens,
-      images: live?.supportsImages ?? false,
+      images: live?.supportsImages,
       reasoning: Boolean(thinkingLevels?.some((level) => level !== "off")),
       thinkingLevels: thinkingLevels ?? ["off"],
       ...(live && inferenceProbesEnabled ? { inferenceProbe: true } : {}),
@@ -616,9 +621,10 @@ export function applyCodexLiveCatalog(
 }
 
 function withLiveFields(entry: PiCatalogEntry, model: CodexCatalogModel): PiCatalogEntry {
-  const listed = codexAccountCatalogModelIds.has(entry.id)
-    ? { ...entry, images: model.supportsImages }
-    : entry;
+  const listed =
+    model.supportsImages !== undefined || codexAccountCatalogModelIds.has(entry.id)
+      ? { ...entry, images: model.supportsImages }
+      : entry;
   const thinkingLevels = liveThinkingLevels(model);
   return thinkingLevels
     ? { ...listed, reasoning: true, thinkingLevels }
