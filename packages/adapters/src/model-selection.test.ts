@@ -1570,6 +1570,17 @@ describe("helper model connections", () => {
           expect.objectContaining({ provider, modelId: bundled.id, modelCredentialId: codex.id }),
         );
     }
+    const disabled = await spaceApprovalModelChoiceReader({ load }, {})(
+      prisma,
+      actor,
+      undefined,
+      true,
+    );
+    expect(disabled.uncertainProviders.get(provider)).toBe("directory");
+    expect(disabled.choices).not.toContainEqual(expect.objectContaining(desired));
+    expect(disabled.choices).toContainEqual(
+      expect.objectContaining({ provider, modelId: bundled.id, modelCredentialId: codex.id }),
+    );
   });
 
   it("keeps duplicate settings labels aligned when a legacy connection has no selectable model", async () => {

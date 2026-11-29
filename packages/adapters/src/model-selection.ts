@@ -575,8 +575,12 @@ export async function listOwnedModelConnections(
             : listAvailablePiCatalog({ [row.provider]: modelCredentialAuthKind(parsed) })
                 .filter((entry) => entry.provider === row.provider)
                 .map((entry) => entry.id);
-      if (catalog && row.provider === CHATGPT_OAUTH_PROVIDER && parsed.kind === "oauth") {
-        if (savedChoices?.uncertainProviders && parsed.credential.expires <= Date.now()) {
+      if (row.provider === CHATGPT_OAUTH_PROVIDER && parsed.kind === "oauth") {
+        if (
+          catalog &&
+          savedChoices?.uncertainProviders &&
+          parsed.credential.expires <= Date.now()
+        ) {
           savedChoices.refreshExpired?.(row.secretId, row.provider);
           savedChoices.uncertainProviders.set(row.provider, "connection");
           return undefined;
