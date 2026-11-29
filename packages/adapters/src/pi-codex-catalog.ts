@@ -418,8 +418,10 @@ export function codexConnectionDirectory(
   savedId: string | undefined,
   inferenceProbesEnabled = false,
 ) {
-  const known = knownCodexSlugs();
-  const anchor = listPiCatalog().find((entry) => entry.provider === CHATGPT_OAUTH_PROVIDER);
+  const bundled = listPiCatalog().filter((entry) => entry.provider === CHATGPT_OAUTH_PROVIDER);
+  const known = new Set(bundled.map(({ id }) => id));
+  const anchor = bundled[0];
+  const accountImages = new Map(models?.map(({ slug, supportsImages }) => [slug, supportsImages]));
   const observed = trustedCodexDirectory(models, known);
   const discovered = new Map<string, PiCatalogEntry>();
   const entryFor = (id: string, live?: CodexCatalogModel): PiCatalogEntry | undefined => {
@@ -451,6 +453,12 @@ export function codexConnectionDirectory(
   const retained = savedId && !discovered.has(savedId) ? entryFor(savedId) : undefined;
   return {
     models: [...discovered.values(), ...(retained ? [retained] : [])],
+    images: Object.fromEntries(
+      bundled.map(({ id, images }) => [
+        id,
+        accountImages.get(id) ?? (codexAccountCatalogModelIds.has(id) ? null : (images ?? null)),
+      ]),
+    ),
     savedModelDirectory: retained
       ? {
           confirmationRequired: true as const,
@@ -621,10 +629,9 @@ export function applyCodexLiveCatalog(
 }
 
 function withLiveFields(entry: PiCatalogEntry, model: CodexCatalogModel): PiCatalogEntry {
-  const listed =
-    model.supportsImages !== undefined || codexAccountCatalogModelIds.has(entry.id)
-      ? { ...entry, images: model.supportsImages }
-      : entry;
+  const listed = codexAccountCatalogModelIds.has(entry.id)
+    ? { ...entry, images: model.supportsImages }
+    : entry;
   const thinkingLevels = liveThinkingLevels(model);
   return thinkingLevels
     ? { ...listed, reasoning: true, thinkingLevels }

@@ -795,13 +795,13 @@ describe("codexLiveListsModel", () => {
         scope,
       ),
     ).resolves.toBe(false);
-    expect(codexConnectionDirectory(models, id)).toEqual({
+    expect(codexConnectionDirectory(models, id)).toMatchObject({
       models: [
         expect.objectContaining({ id, auth: "oauth", images: true, thinkingLevels: ["low"] }),
       ],
       savedModelDirectory: undefined,
     });
-    expect(codexConnectionDirectory(anchors, id)).toEqual({
+    expect(codexConnectionDirectory(anchors, id)).toMatchObject({
       models: [expect.objectContaining({ id, thinkingLevels: ["off"] })],
       savedModelDirectory: { confirmationRequired: true, notListed: true },
     });
@@ -1243,7 +1243,7 @@ describe("applyCodexLiveCatalog", () => {
     [["text"], false, false],
     [["text", "image"], true, true],
   ] as const)(
-    "uses image evidence in the picker for modalities %j",
+    "uses selected connection image evidence for modalities %j",
     (modalities, bundled, inferred) => {
       const sol = "gpt-6.1-sol";
       const current = "gpt-6.2-sol";
@@ -1258,10 +1258,14 @@ describe("applyCodexLiveCatalog", () => {
         ),
       )!;
       const entries = applyCodexLiveCatalog(base, oauthAuth, liveFor({ "secret-a": models }));
+      const images = codexConnectionDirectory(models, sol).images;
+      expect(images[sol]).toBe(bundled);
+      expect(images[current]).toBe(inferred ?? null);
+      // The shared list keeps established bundled metadata for older connection forms.
       expect(
         entries.find((entry) => entry.provider === CHATGPT_OAUTH_PROVIDER && entry.id === sol)
           ?.images,
-      ).toBe(bundled);
+      ).toBe(true);
       expect(
         entries.find((entry) => entry.provider === CHATGPT_OAUTH_PROVIDER && entry.id === current)
           ?.images,
