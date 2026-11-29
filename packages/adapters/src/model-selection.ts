@@ -486,6 +486,8 @@ export async function listOwnedModelConnections(
     spaceOnly?: boolean;
     providers?: string[];
     cacheOnly?: boolean;
+    catalogWaitMs?: number;
+    refreshExpired?: (secretId: string, provider: string) => void;
     uncertainProviders?: Set<string>;
   },
 ) {
@@ -572,11 +574,18 @@ export async function listOwnedModelConnections(
                 .filter((entry) => entry.provider === row.provider)
                 .map((entry) => entry.id);
       if (catalog && row.provider === CHATGPT_OAUTH_PROVIDER && parsed.kind === "oauth") {
+        if (savedChoices?.uncertainProviders && parsed.credential.expires <= Date.now()) {
+          savedChoices.refreshExpired?.(row.secretId, row.provider);
+          savedChoices.uncertainProviders.add(row.provider);
+          return undefined;
+        }
         const live = await readCodexLiveModels(catalog, actor.userId, parsed, {
           connection: row,
           freshOnly: true,
           cacheOnly: savedChoices?.cacheOnly,
-          ...(savedChoices?.spaceOnly && { waitMs: CODEX_MODEL_CHECK_WAIT_MS }),
+          ...(savedChoices?.spaceOnly && {
+            waitMs: savedChoices.catalogWaitMs ?? CODEX_MODEL_CHECK_WAIT_MS,
+          }),
         });
         if (live) {
           for (const model of live) accountModels.set(model.slug, model);
@@ -647,6 +656,13 @@ export function spaceApprovalModelChoiceReader(
   options: {
     catalog?: CodexLiveCatalog;
     providerSelections?: ProviderCatalogSelections;
+    catalogWaitMs?: number;
+    refreshExpired?: (
+      scope: Pick<Actor, "userId" | "spaceId">,
+      secretId: string,
+      provider: string,
+    ) => void;
+    signal?: AbortSignal;
   },
 ) {
   const secrets = new Map<string, { ciphertext: string; plaintext: Promise<string> }>();
@@ -662,7 +678,7 @@ export function spaceApprovalModelChoiceReader(
         const previous = id && secrets.get(id);
         if (previous && previous.ciphertext === ciphertext) return previous.plaintext;
         if (!id || !prepare) throw new SecretStoreUnavailableError();
-        const plaintext = secretStore.load(ciphertext, context);
+        const plaintext = secretStore.load(ciphertext, { recordId: id, signal: options.signal });
         secrets.set(id, { ciphertext, plaintext });
         return plaintext;
       },
@@ -673,6 +689,10 @@ export function spaceApprovalModelChoiceReader(
       providerSelections: options.providerSelections,
       spaceOnly: true,
       cacheOnly: !prepare,
+      catalogWaitMs: options.catalogWaitMs,
+      refreshExpired: prepare
+        ? (secretId, provider) => options.refreshExpired?.(actor, secretId, provider)
+        : undefined,
       uncertainProviders,
     });
     return {

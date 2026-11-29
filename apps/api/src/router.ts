@@ -10214,6 +10214,10 @@ function approvalChoicesReader(deps: RouterDeps, codexCatalog: CodexLiveCatalog)
   return spaceApprovalModelChoiceReader(deps.secrets, {
     catalog: deps.env.modelLiveCatalogEnabled === false ? undefined : codexCatalog,
     providerSelections: deps.providerCatalogSelections,
+    refreshExpired:
+      deps.refreshExpiredModelCredential ??
+      ((scope, secretId, provider) =>
+        kickModelCredentialRefresh(deps.prisma, deps.secrets, scope, secretId, provider)),
   });
 }
 

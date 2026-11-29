@@ -537,6 +537,7 @@ import type { StoredModelSecret } from "./pi-oauth.js";
 import {
   CHATGPT_OAUTH_PROVIDER,
   isRetiredModelCredentialError,
+  kickModelCredentialRefresh,
   matchesFailedOAuthSecret,
   parseModelSecret,
   persistRefreshedModelCredential,
@@ -717,6 +718,7 @@ import {
   userProgressClientNonce,
 } from "./user-progress.js";
 import { createWebProvider } from "./web-provider-factory.js";
+import { withAbort } from "./web-ssrf.js";
 import { webFetchFromTool, webSearchFromTool } from "./web-tools.js";
 
 const MEMORY_MUTATION_TOOLS = new Set([
@@ -7564,16 +7566,45 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const reviewable = !requiresMandatoryApproval && !blocked;
           const autoReviewPref = reviewable && (await loadAutoReviewPreference());
           const injectedReview = reviewable ? deps.autoReview : undefined;
+          const gateInputs = {
+            resolved: approvalResolved,
+            consequential: requiresApprovalByDefault,
+            reviewOnly: connectorReadGated,
+            newDestination: siteGate === "new",
+            autoReviewEnabled: autoReviewPref,
+          };
+          const mayReview =
+            reviewable && planActionGate({ ...gateInputs, checkerConfigured: true }) === "judge";
+          const reviewBudget = autoReviewTimeoutMs();
+          const prepareStartedAt = performance.now();
+          const prepareSignal =
+            mayReview && !injectedReview
+              ? AbortSignal.any([context.signal, AbortSignal.timeout(reviewBudget)])
+              : context.signal;
+          let reviewPreparationTimedOut = false;
           const listApprovalChoices = spaceApprovalModelChoiceReader(deps.secretStore, {
             catalog: deps.codexCatalog,
             providerSelections: deps.providerCatalogSelections,
+            catalogWaitMs: Math.floor(reviewBudget / 4),
+            signal: prepareSignal,
+            refreshExpired: (scope, secretId, provider) =>
+              kickModelCredentialRefresh(deps.prisma, deps.secretStore, scope, secretId, provider),
           });
           const approvalSettings =
-            autoReviewPref && !injectedReview
-              ? await findEffectiveApprovalModels(deps.prisma, run, (store, scope, providers) =>
-                  listApprovalChoices(store, scope, providers, true),
-                )
+            mayReview && !injectedReview
+              ? await withAbort(
+                  findEffectiveApprovalModels(deps.prisma, run, (store, scope, providers) =>
+                    listApprovalChoices(store, scope, providers, true),
+                  ),
+                  prepareSignal,
+                ).catch((error: unknown) => {
+                  context.signal.throwIfAborted();
+                  if (!prepareSignal.aborted) throw error;
+                  reviewPreparationTimedOut = true;
+                  return null;
+                })
               : null;
+          const prepareElapsedMs = performance.now() - prepareStartedAt;
           const approvalModel = approvalSettings?.model;
           const approvalBackups = approvalSettings?.backups ?? [];
           const inheritedReview = approvalSettings?.source === "account";
@@ -7607,7 +7638,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           };
           const checker = approvalModel
             ? { provider: approvalModel.provider, model: approvalModel.modelId }
-            : reviewable && !missingPrimary
+            : mayReview && !missingPrimary && !reviewPreparationTimedOut
               ? resolveAutoReviewChecker()
               : undefined;
           // Attempt a saved checker even when its connection may be gone. The
@@ -7636,14 +7667,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
             approvalBackups.length > 0 ||
             Boolean(approvalSettings?.missing.length);
           let plan =
-            requiresMandatoryApproval && !blocked
+            (requiresMandatoryApproval && !blocked) || reviewPreparationTimedOut
               ? "ask"
               : planActionGate({
-                  resolved: approvalResolved,
-                  consequential: requiresApprovalByDefault,
-                  reviewOnly: connectorReadGated,
-                  newDestination: siteGate === "new",
-                  autoReviewEnabled: autoReviewPref,
+                  ...gateInputs,
                   checkerConfigured,
                 });
           if (
@@ -7932,7 +7959,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 gateDecision = "ask";
                 return;
               }
-              const timeoutMs = autoReviewTimeoutMs();
+              const timeoutMs = Math.floor(reviewBudget - prepareElapsedMs);
+              if (timeoutMs <= 0) {
+                gateDecision = "ask";
+                return;
+              }
               const reviewDeadline = performance.now() + timeoutMs;
               let remainingCatalogWaitMs = Math.floor(timeoutMs / 4);
               const reviewContext: AdapterContext = {

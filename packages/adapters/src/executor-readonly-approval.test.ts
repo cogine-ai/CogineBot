@@ -3352,7 +3352,12 @@ describe("automatic review connection accounting", () => {
     usageFailure?: boolean;
     slowBackupAuth?: boolean;
     reviewThinking?: "supported" | "backup-disabled";
-    inheritedReviewer?: "available" | "missing" | "unbound-before-claim";
+    inheritedReviewer?:
+      | "available"
+      | "missing"
+      | "unbound-before-claim"
+      | "not-needed"
+      | "preparation-timeout";
   }> = [
     {
       selected: "connection-a",
@@ -3391,6 +3396,15 @@ describe("automatic review connection accounting", () => {
       reviewId: inheritedReviewer === "missing" ? null : "connection-b",
       customEndpoints: true,
       needsManualApproval: inheritedReviewer !== "available",
+    })),
+    ...(["not-needed", "preparation-timeout"] as const).map((inheritedReviewer) => ({
+      inheritedReviewer,
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: null,
+      customEndpoints: true,
+      needsManualApproval: inheritedReviewer === "preparation-timeout",
     })),
     {
       selected: "connection-a",
@@ -3501,6 +3515,8 @@ describe("automatic review connection accounting", () => {
       vi.stubEnv("PI_DEFAULT_PROVIDER", provider);
       vi.stubEnv("OPENROUTER_API_KEY", "synthetic-host-key");
       if (slowBackupAuth) vi.stubEnv("RAKAZO_AUTO_REVIEW_TIMEOUT_MS", "500");
+      if (inheritedReviewer === "preparation-timeout")
+        vi.stubEnv("RAKAZO_AUTO_REVIEW_TIMEOUT_MS", "200");
       const reply = (content: string) =>
         `${[
           {
@@ -3531,10 +3547,25 @@ describe("automatic review connection accounting", () => {
       });
       try {
         const f = fixture({
-          name: "demo_send_message",
+          name: inheritedReviewer === "not-needed" ? "demo_get_item" : "demo_send_message",
           autoReview: true,
           reviewProvider: null,
           deploymentModelKey: "synthetic-host-key",
+          secretStore: {
+            async load(ciphertext, context) {
+              if (
+                inheritedReviewer === "preparation-timeout" &&
+                typeof context === "object" &&
+                context.signal
+              )
+                await new Promise<void>((_, reject) =>
+                  context.signal!.addEventListener("abort", () => reject(context.signal!.reason), {
+                    once: true,
+                  }),
+                );
+              return ciphertext;
+            },
+          },
         });
         let savedReviewer = approvalModelCredentialId;
         let savedBackup = backupId;
@@ -3822,8 +3853,18 @@ describe("automatic review connection accounting", () => {
             }),
           }),
         );
+        if (inheritedReviewer === "not-needed")
+          expect(f.prisma.userModelCredential.findMany).not.toHaveBeenCalledWith(
+            expect.objectContaining({
+              where: expect.objectContaining({
+                preferences: expect.anything(),
+              }),
+            }),
+          );
         const expectedConnections =
-          needsManualApproval && !reviewId ? [answerId] : [answerId, reviewId];
+          (needsManualApproval || inheritedReviewer === "not-needed") && !reviewId
+            ? [answerId]
+            : [answerId, reviewId];
         if (nextApprovalConnection) expectedConnections.push(nextApprovalConnection);
         if (backupUsed) expectedConnections.push(backupId!);
         const sentConnections =

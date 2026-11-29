@@ -1435,6 +1435,7 @@ describe("helper model connections", () => {
     const local = { ...credential("openai-compatible", null), preferences: [{ modelId: "local" }] };
     const rows = [codex, remote, local];
     let rotate = false;
+    let workerVersion = 0;
     const findMany = vi.fn(async () => rows);
     const prisma = {
       userModelCredential: { findMany },
@@ -1442,19 +1443,22 @@ describe("helper model connections", () => {
         findMany: async () =>
           rows.map(({ secretId }) => ({
             id: secretId,
-            ciphertext: rotate && secretId === codex.secretId ? "rotated" : secretId,
+            ciphertext:
+              secretId === codex.secretId
+                ? `${secretId}:${rotate ? "rotated" : workerVersion}`
+                : secretId,
           })),
       },
     } as unknown as PrismaClient;
     const load = vi.fn(async (value: string) => {
       if (value === remote.secretId) throw new SecretStoreUnavailableError();
       return JSON.stringify(
-        value === codex.secretId
+        value.startsWith(codex.secretId)
           ? {
               type: "oauth",
               access: "fixture-access",
               refresh: "fixture-refresh",
-              expires: Date.now() + 60_000,
+              expires: Date.now() + (value.endsWith(":1") ? -60_000 : 60_000),
               accountId: "fixture-oauth-account",
             }
           : {
@@ -1477,6 +1481,7 @@ describe("helper model connections", () => {
       );
     const settingsFetch = directoryFetch();
     const workerFetch = directoryFetch();
+    const refreshExpired = vi.fn(() => workerVersion++);
     const settings = spaceApprovalModelChoiceReader(
       { load },
       {
@@ -1487,6 +1492,7 @@ describe("helper model connections", () => {
       { load },
       {
         catalog: new CodexCatalogCache({ fetch: workerFetch }),
+        refreshExpired,
       },
     );
     const desired = {
@@ -1498,6 +1504,12 @@ describe("helper model connections", () => {
     const preparedSettings = await settings(prisma, actor, undefined, true);
     expect(preparedSettings.choices).toContainEqual(expect.objectContaining(desired));
     expect(settingsFetch).toHaveBeenCalledOnce();
+    expect(workerFetch).not.toHaveBeenCalled();
+    workerVersion = 1;
+    const expired = await worker(prisma, actor, undefined, true);
+    expect(expired.uncertainProviders).toEqual(new Set(["openrouter", provider]));
+    expect(expired.choices).not.toContainEqual(expect.objectContaining(desired));
+    expect(refreshExpired).toHaveBeenCalledExactlyOnceWith(actor, codex.secretId, provider);
     expect(workerFetch).not.toHaveBeenCalled();
     const preparedWorker = await worker(prisma, actor, undefined, true);
     expect(workerFetch).toHaveBeenCalledOnce();
