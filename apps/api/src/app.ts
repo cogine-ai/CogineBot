@@ -22,6 +22,7 @@ import type {
   ConnectorRegistry,
   DeploymentTransferPeer,
   DestinationEmulator,
+  EmulatorCloudAgentProvider,
   PluginRead,
   RemoteConnectorDependencies,
 } from "@rakazo/adapters";
@@ -49,7 +50,6 @@ import {
   deletePushToken,
   destroyBot,
   EmailEmulator,
-  type EmulatorCloudAgentProvider,
   ExpoPushProvider,
   endSessionPushToken,
   GraphileJobPublisher,
