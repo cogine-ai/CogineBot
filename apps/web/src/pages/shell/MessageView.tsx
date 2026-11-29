@@ -1,0 +1,808 @@
+import { i18n } from "@lingui/core";
+import { t } from "@lingui/core/macro";
+import { Trans, useLingui } from "@lingui/react/macro";
+import { ChatMarkdown, LinkifiedText } from "@rakazo/chat-ui/web";
+import type { MessageReaction, ThreadMessage, WebsiteLoginAnswer } from "@rakazo/contracts";
+import { canReactToThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
+import type { ComposerMention } from "@rakazo/core";
+import {
+  isToolActivityBlock,
+  messageBlocksForQuestionCards,
+  plainTextFromMarkdown,
+  replyAttachment,
+  withoutLegacyPageCardFallbacks,
+  withPageReplyContext,
+} from "@rakazo/core";
+import {
+  BotAvatar,
+  Button,
+  cn,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@rakazo/ui-web";
+import { Copy, MoreHorizontal, Reply, Smile } from "lucide-react";
+import type { ReactNode } from "react";
+import { memo, useState } from "react";
+import { ArtifactFileCard } from "../../components/ArtifactFileCard";
+import { AskCard } from "../../components/AskCard";
+import { CollaborationMarker } from "../../components/ai/CollaborationMarker";
+import { CloudAgentCard } from "../../components/CloudAgentCard";
+import { MessageHoverMetadata } from "../../components/MessageHoverMetadata";
+import { PageBlockCard } from "../../components/pages/PageBlockCard";
+import {
+  LIVE_TOOL_STEP_WINDOW,
+  StandaloneToolActivity,
+  ToolActivityDisclosure,
+  ToolOnlyNarration,
+  ToolSteps,
+} from "../../components/ToolActivityDisclosure";
+import { SkillDraftCard } from "../../components/teach/SkillDraftCard";
+import type { ArtifactTarget } from "../../lib/artifact-open";
+import { copyableMessageText } from "../../lib/message-text";
+import { messageProviderLabel } from "../../lib/messaging";
+import type { PageBlock } from "../../lib/page-cards";
+import { useOpenPage } from "../../lib/pages";
+import {
+  isToolOnlyNarration,
+  renderableMessageBlocks,
+  shouldRenderToolCard,
+  toolStepCount,
+} from "../../lib/tool-activity-view";
+import { ReplyLine } from "./chat-context";
+import { SentMentionText, useBotIdentityTextColor } from "./mention-display";
+import {
+  AppConnectCard,
+  ArtifactImage,
+  ChartBlockView,
+  ChoiceCard,
+  HistorySourcesCard,
+  McpApprovalCard,
+} from "./message-cards";
+
+/** Identity colour for bots the roster no longer knows about. */
+export const FALLBACK_BOT_COLOR = "#85858A";
+
+export function previewMessageText(message: ThreadMessage): string {
+  const blocks = withoutLegacyPageCardFallbacks(message.blocks);
+  const text = blocks
+    .map((block) => {
+      if (block.kind === "channel_message") return block.text;
+      if (block.kind === "text") {
+        // Bot text is Markdown; user text is already plain.
+        return message.role === "bot" ? plainTextFromMarkdown(block.text) : block.text;
+      }
+      return "";
+    })
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+  if (text) return text;
+  const page = blocks.find((block) => block.kind === "page");
+  if (page) return page.title;
+  const attachment = replyAttachment(blocks);
+  if (attachment) return attachment.kind === "image" ? t`Photo` : attachment.name || t`Attachment`;
+  return t`Message`;
+}
+
+export function MessageHoverActions({
+  message,
+  side,
+  onReply,
+  onReact,
+}: {
+  message: ThreadMessage;
+  side: "start" | "end";
+  onReply: (message: ThreadMessage) => void;
+  onReact: (message: ThreadMessage, reaction: MessageReaction) => Promise<void>;
+}) {
+  const { t } = useLingui();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [reactionsOpen, setReactionsOpen] = useState(false);
+
+  // Streaming progress bubbles keep hover free for selection / stop clicks.
+  if (message.id.startsWith("progress:")) return null;
+
+  function copyMessage() {
+    const text = copyableMessageText(message);
+    if (!text || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(text).catch(() => undefined);
+  }
+
+  const iconButtonClass =
+    "grid h-7 w-7 place-items-center text-muted-foreground transition-colors hover:text-foreground";
+
+  return (
+    <MessageHoverMetadata pinned={moreOpen || reactionsOpen} side={side}>
+      <div data-testid="message-hover-actions" className="flex items-center gap-0.5">
+        {canReactToThreadMessage(message) ? (
+          <Popover open={reactionsOpen} onOpenChange={setReactionsOpen}>
+            <PopoverTrigger
+              aria-label={t`React`}
+              className={cn(
+                iconButtonClass,
+                "h-11 w-11 [@media(hover:hover)_and_(pointer:fine)]:h-7 [@media(hover:hover)_and_(pointer:fine)]:w-7",
+              )}
+            >
+              <Smile size={15} strokeWidth={1.7} />
+            </PopoverTrigger>
+            <PopoverContent
+              align={side === "end" ? "start" : "end"}
+              className="w-auto flex-row gap-0 rounded-2xl p-1.5"
+              aria-label={t`Reactions`}
+            >
+              {MESSAGE_REACTIONS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  aria-label={emoji}
+                  className="grid h-11 w-11 place-items-center rounded-xl text-2xl hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                  onClick={() => {
+                    setReactionsOpen(false);
+                    void onReact(message, emoji);
+                  }}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </PopoverContent>
+          </Popover>
+        ) : null}
+        <button
+          type="button"
+          aria-label={t`Reply`}
+          onClick={() => onReply(message)}
+          className={cn(
+            iconButtonClass,
+            "h-11 w-11 [@media(hover:hover)_and_(pointer:fine)]:h-7 [@media(hover:hover)_and_(pointer:fine)]:w-7",
+          )}
+        >
+          <Reply size={15} strokeWidth={1.7} />
+        </button>
+        <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
+          <DropdownMenuTrigger
+            aria-label={t`More`}
+            className={cn(
+              iconButtonClass,
+              "h-11 w-11 [@media(hover:hover)_and_(pointer:fine)]:h-7 [@media(hover:hover)_and_(pointer:fine)]:w-7",
+            )}
+          >
+            <MoreHorizontal size={15} strokeWidth={1.7} />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align={side === "end" ? "start" : "end"}>
+            <DropdownMenuItem
+              onClick={() => {
+                setMoreOpen(false);
+                onReply(message);
+              }}
+            >
+              <Reply size={14} strokeWidth={1.7} />
+              <Trans>Reply</Trans>
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={copyMessage}>
+              <Copy size={14} strokeWidth={1.7} />
+              <Trans>Copy</Trans>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </MessageHoverMetadata>
+  );
+}
+
+export function MessagingDeliveryLabel({
+  delivery,
+}: {
+  delivery: NonNullable<ThreadMessage["messagingDelivery"]>;
+}) {
+  const { t } = useLingui();
+  const labels = {
+    sending: t`Sending to channel`,
+    accepted: t`Accepted by channel`,
+    delivered: t`Delivered to channel`,
+    partial_failure: t`Partially sent to channel`,
+    failed: t`Could not send to channel`,
+    unknown: t`Channel delivery unconfirmed`,
+  };
+  const detail =
+    delivery.reason === "reply_window_closed"
+      ? t`Ask the recipient to send a new WhatsApp message before replying.`
+      : delivery.reason === "attachment_unavailable"
+        ? t`An attachment could not be sent.`
+        : undefined;
+  return (
+    <div data-testid="message-channel-delivery" className="ms-8 mt-1 text-xs text-muted-foreground">
+      {detail ? (
+        <details>
+          <summary className="cursor-pointer">{labels[delivery.state]}</summary>
+          <div>{detail}</div>
+        </details>
+      ) : (
+        labels[delivery.state]
+      )}
+    </div>
+  );
+}
+
+export const MessageView = memo(function MessageView({
+  artifactDescriptions,
+  artifactTarget,
+  canAnswer,
+  message,
+  onAnswer,
+  onOpenBot,
+  onOpenPeerMessages,
+  speakerName,
+  memberName,
+  peerBot,
+  mentionTargets,
+  replyParent,
+  onJumpToMessage,
+  onRefresh,
+  onBotChanged,
+  onConnectionsChanged,
+  onAddRoutine,
+  voiceReady,
+  speaking,
+  onSpeak,
+  onOpenComputer,
+  showToolActivity,
+  hoverActions,
+  pageUpdated,
+}: {
+  artifactDescriptions: ReadonlyMap<string, string>;
+  artifactTarget: ArtifactTarget;
+  canAnswer: boolean;
+  message: ThreadMessage;
+  onAnswer: (
+    message: ThreadMessage,
+    text: string,
+    username?: string,
+    login?: WebsiteLoginAnswer,
+  ) => Promise<void>;
+  onOpenBot: (botId: string) => void;
+  onOpenPeerMessages: (peer: { botId?: string; peerBotId: string; peerBotName: string }) => void;
+  speakerName?: string;
+  memberName?: (botId: string | undefined) => string | undefined;
+  peerBot: (botId: string) => { name?: string; color: string; status?: string } | undefined;
+  mentionTargets: readonly ComposerMention[];
+  replyParent?: ThreadMessage;
+  onJumpToMessage?: (messageId: string) => void;
+  onRefresh: () => Promise<void>;
+  onBotChanged: () => Promise<void>;
+  onConnectionsChanged: () => void;
+  onAddRoutine: (name: string, prompt: string) => void;
+  voiceReady: boolean;
+  speaking: boolean;
+  onSpeak: () => void;
+  onOpenComputer: (botId?: string) => void;
+  showToolActivity: boolean;
+  hoverActions?: ReactNode;
+  pageUpdated?: (block: PageBlock) => boolean;
+}) {
+  const { t } = useLingui();
+  const openPage = useOpenPage();
+  const isNarration =
+    message.role === "bot" &&
+    message.blocks.length > 0 &&
+    message.blocks.every(
+      (block) => block.kind === "text" || block.kind === "progress" || block.kind === "steps",
+    );
+  const isLive = message.id.startsWith("progress:");
+  const quoteMessageId = message.id.includes(":") ? undefined : message.id;
+  const visibleNarrationBlocks = renderableMessageBlocks(message.blocks, showToolActivity);
+
+  const replyBotId = message.replyPreview?.botId ?? replyParent?.botId;
+  const speakerBot = message.botId ? peerBot?.(message.botId) : undefined;
+  const speakerColor = useBotIdentityTextColor(speakerBot?.color);
+  const messageContext = (
+    <>
+      {speakerName ? (
+        <div
+          className="mb-1.5 flex min-w-0 items-center gap-2 text-[11px] font-medium text-foreground"
+          dir="auto"
+        >
+          <BotAvatar
+            color={speakerBot?.color ?? FALLBACK_BOT_COLOR}
+            identity={message.botId}
+            size={24}
+          />
+          <span className="min-w-0 truncate" style={{ color: speakerColor }}>
+            {speakerName}
+          </span>
+          {!isLive ? (
+            <time
+              dateTime={message.createdAt}
+              className="shrink-0 text-[10px] font-normal text-muted-foreground"
+            >
+              {new Date(message.createdAt).toLocaleTimeString(i18n.locale || "en", {
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </time>
+          ) : null}
+        </div>
+      ) : null}
+      <ReplyLine
+        target={artifactTarget}
+        message={message}
+        fallbackText={replyParent ? previewMessageText(replyParent) : undefined}
+        author={
+          (message.replyPreview?.role ?? replyParent?.role) === "user"
+            ? t`You`
+            : ((replyBotId ? peerBot(replyBotId)?.name : undefined) ??
+              memberName?.(replyBotId) ??
+              t`Bot`)
+        }
+        onJump={onJumpToMessage}
+      />
+    </>
+  );
+  if (isNarration) {
+    if (visibleNarrationBlocks.length === 0) return null;
+    if (isToolOnlyNarration(message.blocks, showToolActivity)) {
+      return (
+        <>
+          {messageContext}
+          <div className="relative w-fit max-w-full">
+            <ToolOnlyNarration blocks={visibleNarrationBlocks} live={isLive} />
+            {hoverActions}
+          </div>
+        </>
+      );
+    }
+    return (
+      <>
+        {messageContext}
+        <div className="relative w-fit max-w-full [@media(hover:none)]:w-full">
+          <div
+            data-testid="message-bot-bubble"
+            className="ms-8 max-w-full space-y-2.5 rounded-[18px] rounded-ss-[5px] bg-muted px-[15px] py-2.5 text-[14px] leading-[1.7] text-foreground/90"
+            dir="auto"
+          >
+            {visibleNarrationBlocks.map((block, i) => {
+              if (block.kind === "steps") {
+                return (
+                  <ToolActivityDisclosure
+                    key={i}
+                    live={isLive}
+                    stepCount={toolStepCount(block.steps)}
+                    durationMs={block.durationMs}
+                  >
+                    <ToolSteps
+                      steps={block.steps}
+                      currentIndex={isLive ? block.steps.length - 1 : undefined}
+                      limit={isLive ? LIVE_TOOL_STEP_WINDOW : undefined}
+                    />
+                  </ToolActivityDisclosure>
+                );
+              }
+              if (block.kind === "text" || block.kind === "progress") {
+                return (
+                  <div
+                    key={i}
+                    data-quote-message-id={block.kind === "text" ? quoteMessageId : undefined}
+                  >
+                    <ChatMarkdown onOpenPage={openPage} streaming={block.kind === "progress"}>
+                      {block.text}
+                    </ChatMarkdown>
+                  </div>
+                );
+              }
+              return null;
+            })}
+            {!isLive && voiceReady && message.blocks.some((block) => block.kind === "text") ? (
+              <button
+                type="button"
+                aria-label={speaking ? t`Stop speaking` : t`Speak this reply`}
+                onClick={onSpeak}
+                className="text-[12px] text-muted-foreground hover:text-foreground"
+              >
+                {speaking ? <Trans>Stop</Trans> : <Trans>Speak</Trans>}
+              </button>
+            ) : null}
+          </div>
+          {hoverActions}
+        </div>
+      </>
+    );
+  }
+  return (
+    <>
+      {messageContext}
+      <div className="relative">
+        {messageBlocksForQuestionCards(
+          message.blocks,
+          Boolean("botId" in artifactTarget ? artifactTarget.botId : message.botId),
+        ).map((block, i) => {
+          if (block.kind === "history_sources") return <HistorySourcesCard key={i} block={block} />;
+          if (block.kind === "page")
+            return <PageBlockCard key={i} block={block} updated={pageUpdated?.(block)} />;
+          if (block.kind === "steps" && shouldRenderToolCard(block, showToolActivity)) {
+            return (
+              <StandaloneToolActivity
+                key={i}
+                live={isLive}
+                steps={block.steps}
+                stepCount={toolStepCount(block.steps)}
+                durationMs={block.durationMs}
+              />
+            );
+          }
+          if (isToolActivityBlock(block)) return null;
+          const deliveryStatus =
+            "deliveryStatus" in block
+              ? block.deliveryStatus === "policy_disabled"
+                ? t`Automatic collaboration stopped`
+                : block.deliveryStatus === "waiting_peer"
+                  ? t`Waiting…`
+                  : block.deliveryStatus === "completed"
+                    ? t`Done`
+                    : undefined
+              : undefined;
+          if (block.kind === "handoff") {
+            const from = memberName?.(block.fromBotId) ?? t`bot`;
+            const to = memberName?.(block.toBotId) ?? t`bot`;
+            return (
+              <div
+                key={i}
+                className="flex items-center justify-center gap-2 py-1 text-[13.5px] text-muted-foreground"
+              >
+                <span>
+                  ↪ {to} ← {from}
+                </span>
+                <span>{block.text}</span>
+                {deliveryStatus ? <span>{deliveryStatus}</span> : null}
+              </div>
+            );
+          }
+          if (block.kind === "bot_message_sent" || block.kind === "bot_message_received") {
+            const sent = block.kind === "bot_message_sent";
+            const peer = sent ? block.toBotName : block.fromBotName;
+            const peerBotId = sent ? block.toBotId : block.fromBotId;
+            const label = sent ? t`Messaged ${peer}` : t`Message from ${peer}`;
+            return (
+              <CollaborationMarker
+                key={i}
+                ariaLabel={deliveryStatus ? `${label}. ${deliveryStatus}` : label}
+                status={deliveryStatus}
+                color={peerBot(peerBotId)?.color ?? FALLBACK_BOT_COLOR}
+                identity={peerBotId}
+                label={sent ? t`Messaged` : t`Message from`}
+                peerName={peer}
+                onClick={() =>
+                  onOpenPeerMessages({ botId: message.botId, peerBotId, peerBotName: peer })
+                }
+              />
+            );
+          }
+          if (block.kind === "channel_message") {
+            return (
+              <div
+                key={i}
+                className="flex items-center justify-center gap-2 py-1 text-[13.5px] text-muted-foreground"
+              >
+                <span>
+                  {messageProviderLabel(block.provider, block.transport)} · {block.fromLabel}:{" "}
+                  {block.text}
+                </span>
+              </div>
+            );
+          }
+          if (block.kind === "meta") {
+            return (
+              <div
+                key={i}
+                className="flex items-center justify-center gap-2 py-1 text-[13.5px] text-muted-foreground"
+              >
+                <span className="text-warning">◷</span>
+                <span>{block.text}</span>
+              </div>
+            );
+          }
+          if (block.kind === "progress") {
+            return (
+              <div
+                key={i}
+                className="flex w-fit max-w-full justify-start [@media(hover:none)]:w-full"
+              >
+                <div
+                  data-testid="message-bot-bubble"
+                  className="ms-8 max-w-full rounded-[18px] rounded-ss-[5px] bg-muted px-[15px] py-2.5 text-[14px] leading-[1.7] text-foreground/90"
+                  dir="auto"
+                >
+                  <ChatMarkdown onOpenPage={openPage} streaming>
+                    {block.text}
+                  </ChatMarkdown>
+                </div>
+              </div>
+            );
+          }
+          if (block.kind === "subagent") {
+            const running = block.status === "running";
+            const failed = block.status === "failed";
+            return (
+              <div
+                key={i}
+                className="w-[min(420px,90%)] rounded-[18px] border border-border bg-muted px-[18px] py-4"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[15px] font-medium text-foreground" dir="auto">
+                    {block.name}
+                  </span>
+                  <span
+                    className={`rounded-full px-[11px] py-1 text-[13px] ${
+                      failed
+                        ? "bg-destructive/15 text-destructive"
+                        : running
+                          ? "bg-warning/15 text-warning"
+                          : "bg-success/15 text-success"
+                    }`}
+                    style={{
+                      animation: running ? "rkPulse 1.2s ease-in-out infinite" : undefined,
+                    }}
+                  >
+                    {running ? <Trans>subagent</Trans> : block.status}
+                  </span>
+                </div>
+                <div className="mt-2 text-[13.5px] text-muted-foreground">{block.task}</div>
+                {block.progress || block.result ? (
+                  <div className="mt-2.5 text-[14.5px] leading-[1.5] text-foreground/75">
+                    <ChatMarkdown onOpenPage={openPage} streaming={running}>
+                      {block.result || block.progress || ""}
+                    </ChatMarkdown>
+                  </div>
+                ) : null}
+              </div>
+            );
+          }
+          if (block.kind === "child_bot") {
+            const removed = block.status === "deleted" || block.status === "archived";
+            return (
+              <button
+                key={i}
+                type="button"
+                disabled={removed}
+                onClick={() => onOpenBot(block.botId)}
+                className="w-[min(340px,90%)] rounded-[18px] border border-border bg-muted px-[18px] py-4 text-start disabled:opacity-60"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[15px] font-medium text-foreground" dir="auto">
+                    {block.name}
+                  </span>
+                  <span
+                    className={`rounded-full px-[11px] py-1 text-[13px] ${
+                      removed ? "bg-destructive/15 text-destructive" : "bg-success/15 text-success"
+                    }`}
+                  >
+                    {block.status === "archived" ? (
+                      <Trans>archived</Trans>
+                    ) : block.status === "deleted" ? (
+                      <Trans>deleted</Trans>
+                    ) : (
+                      <Trans>bot</Trans>
+                    )}
+                  </span>
+                </div>
+                <div className="mt-2 text-[14.5px] leading-[1.5] text-foreground/75" dir="auto">
+                  {removed
+                    ? block.status === "archived"
+                      ? t`Archived. Chat, memory, and files kept.`
+                      : t`Removed with chat, computer, and memory.`
+                    : block.title || t`Opened its thread.`}
+                </div>
+                {deliveryStatus ? (
+                  <div className="mt-2 text-[13px] text-muted-foreground">{deliveryStatus}</div>
+                ) : null}
+              </button>
+            );
+          }
+          if (block.kind === "choice") {
+            const botId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
+            if (!botId) return null;
+            return <ChoiceCard key={i} botId={botId} block={block} onBotChanged={onBotChanged} />;
+          }
+          if (block.kind === "app_connect") {
+            const botId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
+            if (!botId) return null;
+            return (
+              <div key={i} className="flex justify-start py-1">
+                <AppConnectCard
+                  botId={botId}
+                  messageId={message.id}
+                  block={block}
+                  onConnectionsChanged={onConnectionsChanged}
+                />
+              </div>
+            );
+          }
+          if (block.kind === "chart") {
+            return (
+              <div key={i} className="flex justify-start">
+                <ChartBlockView name={block.name} spec={block.spec} data={block.data} />
+              </div>
+            );
+          }
+          if (block.kind === "mcp_approval") {
+            const botId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
+            if (!botId) return null;
+            return (
+              <div key={i} className="flex justify-start">
+                <McpApprovalCard botId={botId} threadId={message.threadId} block={block} />
+              </div>
+            );
+          }
+          if (block.kind === "image") {
+            return (
+              <div
+                key={i}
+                className={`flex flex-col ${message.role === "user" ? "items-end" : "items-start"}`}
+              >
+                {artifactDescriptions.has(block.artifactId) ? (
+                  <span className="max-w-full wrap-anywhere text-xs text-muted-foreground">
+                    {block.name} · {artifactDescriptions.get(block.artifactId)}
+                  </span>
+                ) : null}
+                <ArtifactImage
+                  target={artifactTarget}
+                  artifactId={block.artifactId}
+                  name={block.name}
+                />
+              </div>
+            );
+          }
+          if (block.kind === "file") {
+            return (
+              <div
+                key={i}
+                className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
+              >
+                <ArtifactFileCard
+                  target={artifactTarget}
+                  artifactId={block.artifactId}
+                  name={block.name}
+                  mimeType={block.mimeType}
+                  size={block.size}
+                  description={artifactDescriptions.get(block.artifactId)}
+                />
+              </div>
+            );
+          }
+          if (block.kind === "text" && message.role === "user") {
+            // Only the persisted Page context can turn a user message's prefix into a Page link.
+            const prefix = block.pageContext && withPageReplyContext("", block.pageContext);
+            const reference = prefix?.trimEnd();
+            const ownerText =
+              prefix && (block.text === reference || block.text.startsWith(prefix))
+                ? block.text.slice(prefix.length)
+                : undefined;
+            return (
+              <div
+                key={i}
+                className="flex w-fit max-w-full justify-end [@media(hover:none)]:w-full"
+              >
+                <div
+                  data-testid="message-user-bubble"
+                  data-quote-message-id={quoteMessageId}
+                  className="max-w-full whitespace-pre-wrap wrap-anywhere rounded-[18px] bg-chat-user px-[15px] py-2.5 text-[14px] leading-[1.7] text-chat-user-foreground"
+                  dir="auto"
+                >
+                  {reference && ownerText !== undefined ? (
+                    <>
+                      <LinkifiedText onOpenPage={openPage}>{reference}</LinkifiedText>
+                      {ownerText && "\n"}
+                    </>
+                  ) : null}
+                  <SentMentionText text={ownerText ?? block.text} targets={mentionTargets} />
+                </div>
+              </div>
+            );
+          }
+          if (block.kind === "text") {
+            return (
+              <div
+                key={i}
+                className="flex w-fit max-w-full justify-start [@media(hover:none)]:w-full"
+              >
+                <div
+                  data-testid="message-bot-bubble"
+                  className="ms-8 max-w-full rounded-[18px] rounded-ss-[5px] bg-muted px-[15px] py-2.5 text-[14px] leading-[1.7] text-foreground/90"
+                  dir="auto"
+                >
+                  <div data-quote-message-id={quoteMessageId}>
+                    <ChatMarkdown onOpenPage={openPage}>{block.text}</ChatMarkdown>
+                  </div>
+                  {voiceReady ? (
+                    <button
+                      type="button"
+                      aria-label={speaking ? t`Stop speaking` : t`Speak this reply`}
+                      onClick={onSpeak}
+                      className="mt-2 text-[12px] text-muted-foreground hover:text-foreground"
+                    >
+                      {speaking ? <Trans>Stop</Trans> : <Trans>Speak</Trans>}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            );
+          }
+          if (block.kind === "card") {
+            return (
+              <div key={i} className="flex justify-start">
+                <div className="flex flex-col gap-2 rounded-[20px] bg-muted px-5 py-4">
+                  {block.lines.map((line) => (
+                    <div key={line.k} className="flex items-baseline gap-2.5 text-[15px]">
+                      <span className="text-success">✓</span>
+                      <span className="font-semibold text-white">{line.k}</span>
+                      <span className="text-muted-foreground">→</span>
+                      <span>{line.v}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          }
+          if (block.kind === "ask") {
+            return (
+              <AskCard
+                key={i}
+                block={block}
+                canAnswer={canAnswer}
+                onAnswer={(text, username, login) => onAnswer(message, text, username, login)}
+              />
+            );
+          }
+          if (block.kind === "cloud_agent") return <CloudAgentCard key={i} block={block} />;
+          if (block.kind === "skill_draft") {
+            return (
+              <div key={i} className="flex justify-start">
+                <SkillDraftCard block={block} onRefresh={onRefresh} onAddRoutine={onAddRoutine} />
+              </div>
+            );
+          }
+          if (block.kind === "computer") {
+            return (
+              <div
+                key={i}
+                data-testid="computer-card"
+                className="w-[340px] rounded-[18px] border border-border bg-muted px-[18px] py-4"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[15px] font-medium text-foreground">
+                    <Trans>Computer</Trans>
+                  </span>
+                  <span
+                    className={
+                      block.state === "Needs you"
+                        ? "rounded-full bg-warning/15 px-[11px] py-1 text-[13px] text-warning"
+                        : "rounded-full bg-success/15 px-[11px] py-1 text-[13px] text-success"
+                    }
+                  >
+                    {block.state}
+                  </span>
+                </div>
+                <div className="my-2.5 text-[14.5px] leading-[1.5] text-foreground/75">
+                  <ChatMarkdown onOpenPage={openPage}>{block.text}</ChatMarkdown>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="computer-card-open"
+                  onClick={() => onOpenComputer(message.botId)}
+                >
+                  <Trans>Open</Trans>
+                </Button>
+              </div>
+            );
+          }
+          return null;
+        })}
+        {hoverActions}
+      </div>
+    </>
+  );
+});

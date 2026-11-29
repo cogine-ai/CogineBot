@@ -2969,11 +2969,11 @@ describe("Shell clear receipt snapshot commits", () => {
       shouldResetHistoryAfterClear,
     };
     const eventHelperStart = source.indexOf("\nfunction applyThreadEvent(") + 1;
-    const eventHelperEnd = source.indexOf("\nfunction ComputerReleaseActions(", eventHelperStart);
+    const eventHelperEnd = source.indexOf("\n}", eventHelperStart);
     expect(eventHelperStart).toBeGreaterThan(0);
     expect(eventHelperEnd).toBeGreaterThan(eventHelperStart);
     const script = `function buildCallbacks() {
-      ${source.slice(eventHelperStart, eventHelperEnd)}
+      ${source.slice(eventHelperStart, eventHelperEnd + 2)}
       ${declaration("rememberTerminalRunIds")}
       ${declaration("clearReceiptOwnerKey")}
       ${declaration("reconcileClearHistory")}
