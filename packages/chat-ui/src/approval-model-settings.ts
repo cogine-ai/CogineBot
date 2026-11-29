@@ -4,6 +4,7 @@ import type {
   ApprovalModelPreference,
   ApprovalModelSaveInput,
   ModelCredential,
+  ReplaceInheritedApprovalModelsInput,
   UpdateApprovalModelDefaultsInput,
   UpdateApprovalModelDefaultsResult,
 } from "@rakazo/contracts";
@@ -26,6 +27,7 @@ export type ApprovalModelEditorTransport = {
   modelDefaults(): Promise<ApprovalModelDefaults>;
   modelOptions(): Promise<ApprovalModelOption[]>;
   setModel(input: ApprovalModelSaveInput): Promise<unknown>;
+  replaceInheritedModels(input: ReplaceInheritedApprovalModelsInput): Promise<unknown>;
   updateModelDefaults(
     input: UpdateApprovalModelDefaultsInput,
   ): Promise<UpdateApprovalModelDefaultsResult>;
@@ -105,8 +107,11 @@ function spaceWrite(
   selection: Model,
   backups: ApprovalEditorChoice[],
   optionFor: (choice: ApprovalEditorChoice) => ApprovalEditorOption | undefined,
-  baseline: ApprovalModelSaveInput["overrideBaseline"],
-): ApprovalModelSaveInput | null {
+  baseline: ReplaceInheritedApprovalModelsInput["overrideBaseline"] | undefined,
+):
+  | { kind: "edit"; input: ApprovalModelSaveInput }
+  | { kind: "replace"; input: ReplaceInheritedApprovalModelsInput }
+  | null {
   const bind = ({ provider, modelId, modelCredentialId, thinkingLevel }: ApprovalEditorChoice) => {
     const revision = optionFor({
       provider,
@@ -132,11 +137,20 @@ function spaceWrite(
     if (!bound) return null;
     order.push(bound);
   }
+  const { expectedRevision } = draft;
+  if (baseline) {
+    return {
+      kind: "replace",
+      input: { model: model ?? null, backups: order, expectedRevision, overrideBaseline: baseline },
+    };
+  }
   return {
-    expectedRevision: draft.expectedRevision,
-    ...(baseline && { enableSpaceOverride: true, overrideBaseline: baseline }),
-    ...(chosen !== undefined && { model }),
-    ...(backupChoices && { backups: order }),
+    kind: "edit",
+    input: {
+      expectedRevision,
+      ...(chosen !== undefined && { model }),
+      ...(backupChoices && { backups: order }),
+    },
   };
 }
 
@@ -541,7 +555,9 @@ export function useApprovalModelSettings(
     if (current.mode === "space" && write) {
       void mutate(async () => {
         try {
-          await transport.setModel(write);
+          // Use the dedicated procedure so an older server cannot drop the baseline and commit.
+          if (write.kind === "replace") await transport.replaceInheritedModels(write.input);
+          else await transport.setModel(write.input);
           return null;
         } catch (error) {
           if (

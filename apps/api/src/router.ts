@@ -200,6 +200,7 @@ import type {
   ActionApprovalRule,
   Actor,
   ApprovalModelChoice,
+  ApprovalModelSaveInput,
   BoardEvent,
   Bot,
   BotCredentialRevisionInput,
@@ -1431,6 +1432,132 @@ export function createRouter(deps: RouterDeps) {
     deps.refreshExpiredModelCredential ??
     ((scope: { userId: string; spaceId: string }, secretId: string, provider: string) =>
       kickModelCredentialRefresh(deps.prisma, deps.secrets, scope, secretId, provider));
+  async function saveSpaceApprovalModels(actor: Actor, input: ApprovalModelSaveInput) {
+    const conflict = () =>
+      new ORPCError("CONFLICT", { message: "Model settings changed. Reload and try again." });
+    const choices = input.overrideBaseline ? approvalChoicesReader(deps, codexCatalog) : undefined;
+    if (choices) await choices(deps.prisma, actor, undefined, true);
+    const assertCurrentRevision = async (
+      prisma: Pick<PrismaClient, "spaceMember" | "userModelCredential" | "secret">,
+    ) => {
+      const { space, accountRevision, effectiveVersion } = await readLocalApprovalModelForEdit(
+        prisma,
+        actor,
+        choices,
+      );
+      if (space.revision !== input.expectedRevision) throw conflict();
+      if (
+        input.overrideBaseline &&
+        (input.overrideBaseline.accountRevision !== accountRevision ||
+          input.overrideBaseline.effectiveVersion !== effectiveVersion)
+      )
+        throw conflict();
+      if (space.requiresExplicitOverride && !input.enableSpaceOverride)
+        throw new ORPCError("CONFLICT", {
+          message: "Enable this Space's override to edit its models.",
+        });
+      return space.requiresExplicitOverride
+        ? { model: null, backups: [], revision: space.revision }
+        : space;
+    };
+    const current = await assertCurrentRevision(deps.prisma);
+    const primary = input.model === undefined ? current.model : input.model;
+    const finalChoices = [
+      ...(primary ? [primary] : []),
+      ...(input.backups ?? current.backups ?? []),
+    ];
+    if (new Set(finalChoices.map(backupChoiceKey)).size !== finalChoices.length)
+      throw new ORPCError("BAD_REQUEST", { message: "Choose each approval model once." });
+    const updates = [...(input.model ? [input.model] : []), ...(input.backups ?? [])];
+    const bindings = updates.map(
+      ({ provider, modelId, modelCredentialId, expectedConnectionRevision, thinkingLevel }) => ({
+        modelProvider: provider,
+        modelId,
+        modelCredentialId,
+        expectedRevision: expectedConnectionRevision,
+        checkApprovalThinking: Boolean(thinkingLevel),
+      }),
+    );
+    const prepared = await Promise.all(
+      bindings.map((binding) =>
+        prepareBoundModelAuth(deps, actor, binding, codexCatalog, (secretId, provider) =>
+          refreshExpiredCredential(actor, secretId, provider),
+        ),
+      ),
+    ).catch(async (error: unknown) => {
+      // Another save can commit while the connections are being prepared.
+      if (error instanceof ORPCError) await assertCurrentRevision(deps.prisma);
+      throw error;
+    });
+    const savedChoices = [...(current.model ? [current.model] : []), ...(current.backups ?? [])];
+    const savedThinking = new Map(
+      savedChoices.map((choice) => [backupChoiceKey(choice), choice.thinkingLevel]),
+    );
+    const thinkingFor = (choice: (typeof updates)[number]) =>
+      choice.thinkingLevel === undefined
+        ? (savedThinking.get(backupChoiceKey(choice)) ?? null)
+        : choice.thinkingLevel;
+    return withSerializableRetry(() =>
+      deps.prisma.$transaction(
+        async (tx) => {
+          await lockSpaceModelSelection(tx, actor, "write");
+          await assertCurrentRevision(tx);
+          for (const [index, binding] of bindings.entries()) {
+            const auth = prepared[index];
+            await validateModelBinding(tx, deps.secrets, actor, binding, auth, {
+              lockConnection: true,
+            });
+            if (
+              input.enableSpaceOverride &&
+              !(await findAuthorizedSpaceModelCredential(
+                tx,
+                actor,
+                binding.modelProvider,
+                binding.modelCredentialId,
+              ))
+            )
+              throw new ORPCError("CONFLICT", {
+                message: "Model connection is unavailable in this Space.",
+              });
+            const level = updates[index]?.thinkingLevel;
+            if (level && !auth?.approvalThinkingLevels?.includes(level))
+              throw new ORPCError("BAD_REQUEST", {
+                message: "Thinking level is unavailable for this model.",
+              });
+          }
+          const scope = { spaceId: actor.spaceId, userId: actor.userId };
+          const { count } = await tx.spaceMember.updateMany({
+            where: { ...scope, approvalModelRevision: input.expectedRevision },
+            data: {
+              ...(input.model !== undefined && {
+                approvalModelProvider: input.model?.provider ?? null,
+                approvalModelId: input.model?.modelId ?? null,
+                approvalModelCredentialId: input.model?.modelCredentialId ?? null,
+                approvalModelThinkingLevel: input.model && thinkingFor(input.model),
+              }),
+              ...(input.backups !== undefined && {
+                approvalModelBackups: input.backups.map((choice) => {
+                  const { provider, modelId, modelCredentialId } = choice;
+                  const thinkingLevel = thinkingFor(choice);
+                  return {
+                    provider,
+                    modelId,
+                    modelCredentialId,
+                    ...(thinkingLevel ? { thinkingLevel } : {}),
+                  };
+                }),
+              }),
+              approvalModelRevision: { increment: 1 },
+              approvalModelOverride: true,
+            },
+          });
+          if (count !== 1) throw conflict();
+          return readSpaceApprovalModel(tx, scope);
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      ),
+    );
+  }
   const groupRepos = createGroupRepos(deps.prisma);
   const groupRunTeardown = createGroupRunTeardownRecovery(deps);
   async function stopCancelledGroupRuns(
@@ -9482,144 +9609,13 @@ export function createRouter(deps: RouterDeps) {
           }),
         );
       }),
-      setModel: authed.autoReview.setModel.handler(async ({ context, input }) => {
-        const { actor } = context;
-        const conflict = () =>
-          new ORPCError("CONFLICT", { message: "Model settings changed. Reload and try again." });
-        const choices = input.overrideBaseline
-          ? approvalChoicesReader(deps, codexCatalog)
-          : undefined;
-        if (choices) await choices(deps.prisma, actor, undefined, true);
-        const assertCurrentRevision = async (
-          prisma: Pick<PrismaClient, "spaceMember" | "userModelCredential" | "secret">,
-        ) => {
-          const { space, accountRevision, effectiveVersion } = await readLocalApprovalModelForEdit(
-            prisma,
-            actor,
-            choices,
-          );
-          if (space.revision !== input.expectedRevision) throw conflict();
-          if (
-            input.overrideBaseline &&
-            (input.overrideBaseline.accountRevision !== accountRevision ||
-              input.overrideBaseline.effectiveVersion !== effectiveVersion)
-          )
-            throw conflict();
-          if (space.requiresExplicitOverride && !input.enableSpaceOverride)
-            throw new ORPCError("CONFLICT", {
-              message: "Enable this Space's override to edit its models.",
-            });
-          return space.requiresExplicitOverride
-            ? { model: null, backups: [], revision: space.revision }
-            : space;
-        };
-        const current = await assertCurrentRevision(deps.prisma);
-        const primary = input.model === undefined ? current.model : input.model;
-        const finalChoices = [
-          ...(primary ? [primary] : []),
-          ...(input.backups ?? current.backups ?? []),
-        ];
-        if (new Set(finalChoices.map(backupChoiceKey)).size !== finalChoices.length)
-          throw new ORPCError("BAD_REQUEST", { message: "Choose each approval model once." });
-        const updates = [...(input.model ? [input.model] : []), ...(input.backups ?? [])];
-        const bindings = updates.map(
-          ({
-            provider,
-            modelId,
-            modelCredentialId,
-            expectedConnectionRevision,
-            thinkingLevel,
-          }) => ({
-            modelProvider: provider,
-            modelId,
-            modelCredentialId,
-            expectedRevision: expectedConnectionRevision,
-            checkApprovalThinking: Boolean(thinkingLevel),
-          }),
-        );
-        const prepared = await Promise.all(
-          bindings.map((binding) =>
-            prepareBoundModelAuth(deps, actor, binding, codexCatalog, (secretId, provider) =>
-              refreshExpiredCredential(actor, secretId, provider),
-            ),
-          ),
-        ).catch(async (error: unknown) => {
-          // Another save can commit while the connections are being prepared.
-          if (error instanceof ORPCError) await assertCurrentRevision(deps.prisma);
-          throw error;
-        });
-        const savedChoices = [
-          ...(current.model ? [current.model] : []),
-          ...(current.backups ?? []),
-        ];
-        const savedThinking = new Map(
-          savedChoices.map((choice) => [backupChoiceKey(choice), choice.thinkingLevel]),
-        );
-        const thinkingFor = (choice: (typeof updates)[number]) =>
-          choice.thinkingLevel === undefined
-            ? (savedThinking.get(backupChoiceKey(choice)) ?? null)
-            : choice.thinkingLevel;
-        return withSerializableRetry(() =>
-          deps.prisma.$transaction(
-            async (tx) => {
-              await lockSpaceModelSelection(tx, actor, "write");
-              await assertCurrentRevision(tx);
-              for (const [index, binding] of bindings.entries()) {
-                const auth = prepared[index];
-                await validateModelBinding(tx, deps.secrets, actor, binding, auth, {
-                  lockConnection: true,
-                });
-                if (
-                  input.enableSpaceOverride &&
-                  !(await findAuthorizedSpaceModelCredential(
-                    tx,
-                    actor,
-                    binding.modelProvider,
-                    binding.modelCredentialId,
-                  ))
-                )
-                  throw new ORPCError("CONFLICT", {
-                    message: "Model connection is unavailable in this Space.",
-                  });
-                const level = updates[index]?.thinkingLevel;
-                if (level && !auth?.approvalThinkingLevels?.includes(level))
-                  throw new ORPCError("BAD_REQUEST", {
-                    message: "Thinking level is unavailable for this model.",
-                  });
-              }
-              const scope = { spaceId: actor.spaceId, userId: actor.userId };
-              const { count } = await tx.spaceMember.updateMany({
-                where: { ...scope, approvalModelRevision: input.expectedRevision },
-                data: {
-                  ...(input.model !== undefined && {
-                    approvalModelProvider: input.model?.provider ?? null,
-                    approvalModelId: input.model?.modelId ?? null,
-                    approvalModelCredentialId: input.model?.modelCredentialId ?? null,
-                    approvalModelThinkingLevel: input.model && thinkingFor(input.model),
-                  }),
-                  ...(input.backups !== undefined && {
-                    approvalModelBackups: input.backups.map((choice) => {
-                      const { provider, modelId, modelCredentialId } = choice;
-                      const thinkingLevel = thinkingFor(choice);
-                      return {
-                        provider,
-                        modelId,
-                        modelCredentialId,
-                        ...(thinkingLevel ? { thinkingLevel } : {}),
-                      };
-                    }),
-                  }),
-                  approvalModelRevision: { increment: 1 },
-                  approvalModelOverride: true,
-                },
-              });
-              if (count !== 1) throw conflict();
-              return readSpaceApprovalModel(tx, scope);
-            },
-            { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-          ),
-        );
-      }),
+      setModel: authed.autoReview.setModel.handler(({ context, input }) =>
+        saveSpaceApprovalModels(context.actor, input),
+      ),
+      replaceInheritedModels: authed.autoReview.replaceInheritedModels.handler(
+        ({ context, input }) =>
+          saveSpaceApprovalModels(context.actor, { ...input, enableSpaceOverride: true }),
+      ),
       set: authed.autoReview.set.handler(async ({ context, input }) => {
         const { actor } = context;
         const { enabled } = input;

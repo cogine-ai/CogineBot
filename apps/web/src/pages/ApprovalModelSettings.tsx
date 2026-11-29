@@ -49,6 +49,7 @@ export function ApprovalModelSettings({
       modelDefaults: () => rpc.autoReview.modelDefaults(),
       modelOptions: () => rpc.autoReview.modelOptions(),
       setModel: rpc.autoReview.setModel,
+      replaceInheritedModels: rpc.autoReview.replaceInheritedModels,
       updateModelDefaults: rpc.autoReview.updateModelDefaults,
       nonce: newClientId,
       onSaved,

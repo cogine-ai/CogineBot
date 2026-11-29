@@ -1382,6 +1382,26 @@ test("sets account approval models and recovers an ambiguous Space override", as
   await expect(panel.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   await expect(primary.locator("option", { hasText: "Other Space reviewer" })).toHaveCount(0);
   await primary.selectOption(scopedKey(modelId, second.id));
+  const replaceEndpoint = "**/rpc/autoReview/replaceInheritedModels";
+  let legacyWrites = 0;
+  await page.route("**/rpc/autoReview/setModel", (route) => {
+    legacyWrites++;
+    return route.continue();
+  });
+  await page.route(replaceEndpoint, (route) => route.fulfill({ status: 404, body: "Not found" }));
+  const rolledBack = page.waitForResponse(replaceEndpoint);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await rolledBack).status()).toBe(404);
+  await expect(panel.getByRole("alert")).toBeVisible();
+  await expect(primary).toHaveValue(scopedKey(modelId, second.id));
+  expect(legacyWrites).toBe(0);
+  expect((await scope()).space.overridesAccount).toBe(false);
+  await panel.getByRole("alert").scrollIntoViewIfNeeded();
+  await captureScreenshot(page, testInfo, "approval-model-replacement-unavailable");
+  await page.unroute(replaceEndpoint);
+  await page.unroute("**/rpc/autoReview/setModel");
+  await panel.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(panel.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
   const old = await scope();
   const concurrent = await page.request.post("/rpc/autoReview/updateModelDefaults", {
     headers: { "x-rakazo-space-id": other.id },
@@ -1399,7 +1419,7 @@ test("sets account approval models and recovers an ambiguous Space override", as
     },
   });
   expect((await concurrent.json()).json.status).toBe("updated");
-  const rejected = page.waitForResponse("**/rpc/autoReview/setModel");
+  const rejected = page.waitForResponse(replaceEndpoint);
   await panel.getByRole("button", { name: "Save", exact: true }).click();
   expect((await rejected).status()).toBe(409);
   await expect(panel.getByRole("alert")).toContainText("Settings changed elsewhere.");
@@ -1407,12 +1427,12 @@ test("sets account approval models and recovers an ambiguous Space override", as
   expect((await scope()).space.overridesAccount).toBe(false);
   await panel.getByRole("button", { name: "Reload", exact: true }).click();
   await expect(primary).toHaveValue(scopedKey(modelId, second.id));
-  const replacement = page.waitForResponse("**/rpc/autoReview/setModel");
+  const replacement = page.waitForResponse(replaceEndpoint);
   await panel.getByRole("button", { name: "Save", exact: true }).click();
   const response = await replacement;
   expect(response.ok(), await response.text()).toBe(true);
   expect(response.request().postDataJSON().json).toMatchObject({
-    enableSpaceOverride: true,
+    overrideBaseline: expect.objectContaining({ accountRevision: old.account.revision + 1 }),
     model: { modelCredentialId: second.id },
     backups: [{ modelCredentialId: backup.id, thinkingLevel: "low" }],
   });

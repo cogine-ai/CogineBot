@@ -141,6 +141,7 @@ import {
   REPLY_QUOTE_MAX_LENGTH,
   RemovedBotSectionSchema,
   ReorderBotsInput,
+  ReplaceInheritedApprovalModelsInputSchema,
   RestoreBotSectionInput,
   RestoreBotSectionNameInput,
   RoutineSchema,
@@ -1340,6 +1341,9 @@ export const appContract = {
     getModel: oc.output(ApprovalModelSettingsSchema),
     modelOptions: oc.output(z.array(ApprovalModelOptionSchema)),
     setModel: oc.input(ApprovalModelSaveInputSchema).output(ApprovalModelSettingsSchema),
+    replaceInheritedModels: oc
+      .input(ReplaceInheritedApprovalModelsInputSchema)
+      .output(ApprovalModelSettingsSchema),
     modelDefaults: oc.output(ApprovalModelDefaultsSchema),
     updateModelDefaults: oc
       .input(UpdateApprovalModelDefaultsInputSchema)

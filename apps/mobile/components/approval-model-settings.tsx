@@ -9,6 +9,7 @@ import type {
   ApprovalModelSaveInput,
   ApprovalModelSettings,
   ModelCredential,
+  ReplaceInheritedApprovalModelsInput,
   UpdateApprovalModelDefaultsInput,
   UpdateApprovalModelDefaultsResult,
 } from "@rakazo/contracts";
@@ -53,6 +54,8 @@ export function ApprovalModelSettingsRows({
       modelOptions: () => rpc<ApprovalModelOption[]>("autoReview/modelOptions"),
       setModel: (input: ApprovalModelSaveInput) =>
         rpc<ApprovalModelSettings>("autoReview/setModel", input),
+      replaceInheritedModels: (input: ReplaceInheritedApprovalModelsInput) =>
+        rpc<ApprovalModelSettings>("autoReview/replaceInheritedModels", input),
       updateModelDefaults: (input: UpdateApprovalModelDefaultsInput) =>
         rpc<UpdateApprovalModelDefaultsResult>("autoReview/updateModelDefaults", input),
       nonce: () =>

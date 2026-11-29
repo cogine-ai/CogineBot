@@ -858,7 +858,7 @@ it("names unavailable backup models before an Expo Space override omits them", a
           expectedConnectionRevision: 7,
         },
       ];
-    if (procedure === "autoReview/setModel") {
+    if (procedure === "autoReview/replaceInheritedModels") {
       const space = { model: bound, revision: 4 };
       snapshot = { ...snapshot, ...approvalDefaults(space), account: snapshot.account };
       return space;
@@ -871,15 +871,17 @@ it("names unavailable backup models before an Expo Space override omits them", a
   const [title, copy, actions] = state.alert.mock.calls.at(-1)!;
   expect(title).toBe("Save without unavailable backups?");
   expect(copy).toContain("missing-review");
-  expect(state.rpc.mock.calls.some(([name]) => name === "autoReview/setModel")).toBe(false);
+  expect(state.rpc.mock.calls.some(([name]) => name === "autoReview/replaceInheritedModels")).toBe(
+    false,
+  );
   await act(async () => actions[1].onPress());
-  expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
+  expect(state.rpc).toHaveBeenCalledWith("autoReview/replaceInheritedModels", {
     model: { ...bound, expectedConnectionRevision: 7 },
     backups: [],
     expectedRevision: 3,
-    enableSpaceOverride: true,
     overrideBaseline: { accountRevision: 5, effectiveVersion: base.effective.version },
   });
+  expect(state.rpc.mock.calls.some(([name]) => name === "autoReview/setModel")).toBe(false);
   expect(container.textContent).toContain("Approval model source · This Space");
 });
 
