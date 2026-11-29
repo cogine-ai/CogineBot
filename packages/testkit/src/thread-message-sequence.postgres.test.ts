@@ -1,10 +1,19 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ComposioEmulator } from "@rakazo/adapters";
+import { ComposioEmulator, InMemoryRealtimeFanout } from "@rakazo/adapters";
 import type { Actor, ProductEvent, ThreadSnapshot } from "@rakazo/contracts";
-import { appendEvent, createGroupRepos, createRepos, createThreadMessage } from "@rakazo/db";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  appendEvent,
+  createDb,
+  createGroupRepos,
+  createRepos,
+  createThreadMessage,
+  eventsAfter,
+  RunHistoryWriteError,
+  sendUserMessage,
+} from "@rakazo/db";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { createApp } from "../../../apps/api/src/app.js";
 import { sessionCookieHeader } from "./index.js";
 
@@ -91,6 +100,119 @@ describe.skipIf(!enabled)("message sequence metadata through the authenticated t
   afterAll(async () => {
     await handles?.stop();
     if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  async function createTestThread() {
+    const bot = await createRepos(handles.prisma).createBot(actor, {
+      name: "Event persistence fixture",
+      title: "",
+      description: "",
+      instructions: "",
+      notifyOnFinish: false,
+    });
+    const thread = await handles.prisma.thread.findUniqueOrThrow({ where: { botId: bot.id } });
+    return { thread, target: { spaceId: actor.spaceId, threadId: thread.id, botId: bot.id } };
+  }
+
+  it("replays a client nonce without creating a second message or event", async () => {
+    const { target } = await createTestThread();
+    const input = {
+      ...target,
+      clientNonce: "repeat-delivery",
+      userId: actor.userId,
+      trigger: "user" as const,
+      prompt: "Hello",
+      blocks: [{ kind: "text" as const, text: "Hello" }],
+      createRun: false,
+    };
+    const first = await sendUserMessage(handles.prisma, input);
+    expect(await sendUserMessage(handles.prisma, input)).toEqual(first);
+    expect(
+      await handles.prisma.message.findMany({
+        where: { threadId: target.threadId, clientNonce: input.clientNonce },
+        select: { id: true, seq: true },
+      }),
+    ).toEqual([{ id: first.messageId, seq: first.seq }]);
+    const rows = await eventsAfter(handles.prisma, target.threadId, -1);
+    expect(rows.filter((event) => event.type === "thread.message.created")).toEqual([
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          messageId: first.messageId,
+          messageSeq: first.seq,
+        }),
+      }),
+    ]);
+  });
+
+  it("rolls back the event cursor without notifying when the run is missing", async () => {
+    const { thread, target } = await createTestThread();
+    const reader = createDb(process.env.DATABASE_URL!);
+    const fanout = new InMemoryRealtimeFanout();
+    const publish = vi.spyOn(fanout, "publish");
+    try {
+      const before = await eventsAfter(reader.prisma, thread.id, -1);
+      await expect(
+        appendEvent(
+          handles.prisma,
+          {
+            ...target,
+            runId: "missing-run",
+            type: "thread.progress",
+            payload: {},
+          },
+          fanout,
+        ),
+      ).rejects.toBeInstanceOf(RunHistoryWriteError);
+      const after = await reader.prisma.thread.findUniqueOrThrow({ where: { id: thread.id } });
+      expect(after.nextEventSeq).toBe(thread.nextEventSeq);
+      expect(await eventsAfter(reader.prisma, thread.id, -1)).toEqual(before);
+      expect(publish).not.toHaveBeenCalled();
+    } finally {
+      await reader.prisma.$disconnect();
+      await reader.pool.end();
+    }
+  });
+
+  it("publishes each cursor after its event is visible to another connection", async () => {
+    const { thread, target } = await createTestThread();
+    const reader = createDb(process.env.DATABASE_URL!);
+    const fanout = new InMemoryRealtimeFanout();
+    const notices: { topic: string; cursor: number; id: string | undefined }[] = [];
+    const errors: unknown[] = [];
+    vi.spyOn(fanout, "publish").mockImplementation(async (topic, payload) => {
+      try {
+        const { cursor } = JSON.parse(payload);
+        const row = await reader.prisma.event.findFirst({
+          where: { threadId: thread.id, seq: cursor },
+          select: { id: true },
+        });
+        notices.push({ topic, cursor, id: row?.id });
+      } catch (error) {
+        errors.push(error);
+      }
+    });
+    try {
+      const input = { ...target, type: "thread.progress" as const, payload: {} };
+      const first = await appendEvent(handles.prisma, input, fanout);
+      const second = await appendEvent(handles.prisma, input, fanout);
+      expect(errors).toEqual([]);
+      expect([first.seq, second.seq]).toEqual([thread.nextEventSeq, thread.nextEventSeq + 1]);
+      const expected = [first, second];
+      expect(notices).toEqual(
+        expected.map(({ id, seq }) => ({
+          topic: `thread:${thread.id}`,
+          cursor: seq,
+          id,
+        })),
+      );
+      const visible = await eventsAfter(reader.prisma, thread.id, thread.nextEventSeq - 1);
+      expect(visible.map(({ id, seq }) => ({ id, seq }))).toEqual(
+        expected.map(({ id, seq }) => ({ id, seq })),
+      );
+    } finally {
+      await reader.prisma.$disconnect();
+      await reader.pool.end();
+    }
   });
 
   it.each(["bot", "group"])(
