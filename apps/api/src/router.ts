@@ -10894,7 +10894,6 @@ async function prepareModelCredentialAuth(
               ? await codexLiveModel(codexCatalog, actor.userId, secret, modelId, {
                   connection: credential,
                   freshOnly: true,
-                  waitMs: 0,
                 })
               : undefined));
       approvalThinkingLevels = approvalConnectionThinkingLevels(

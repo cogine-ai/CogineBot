@@ -7898,6 +7898,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 gateDecision = "ask";
                 return;
               }
+              const timeoutMs = autoReviewTimeoutMs();
+              const reviewDeadline = Date.now() + timeoutMs;
               const reviewContext: AdapterContext = {
                 operationId: `auto-review:${runId}`,
                 traceId: `auto-review:${runId}`,
@@ -7905,10 +7907,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 userId: run.userId,
                 botId: bot.id,
                 runId,
-                signal: AbortSignal.any([
-                  context.signal,
-                  AbortSignal.timeout(autoReviewTimeoutMs()),
-                ]),
+                signal: AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs)]),
               };
               const candidates: AutoReviewCandidate[] = approvalBackups.map((backup) => ({
                 provider: backup.provider,
@@ -7965,19 +7964,46 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   ]);
                   if (attemptedConnections.has(effectiveChoice)) return undefined;
                   attemptedConnections.add(effectiveChoice);
-                  const supportedThinkingLevels = candidate.thinkingLevel
+                  const requestedThinkingLevel = candidate.thinkingLevel;
+                  let supportedThinkingLevels = requestedThinkingLevel
                     ? judgeKey.thinkingLevels
                     : undefined;
-                  const thinkingLevel =
-                    candidate.thinkingLevel &&
+                  let thinkingLevel =
+                    requestedThinkingLevel &&
                     runtimeThinkingLevels({
                       ...effortModelFromResolved(candidate.provider, candidate.model, judgeKey),
                       apiKey: judgeKey.apiKey,
                       providerCatalogModel: judgeKey.providerCatalogModel,
                       supportedThinkingLevels,
-                    }).includes(candidate.thinkingLevel)
-                      ? candidate.thinkingLevel
+                    }).includes(requestedThinkingLevel)
+                      ? requestedThinkingLevel
                       : undefined;
+                  if (
+                    requestedThinkingLevel &&
+                    !thinkingLevel &&
+                    !supportedThinkingLevels &&
+                    candidate.provider === CHATGPT_OAUTH_PROVIDER &&
+                    reviewCredential &&
+                    judgeKey.oauth &&
+                    deps.codexCatalog
+                  ) {
+                    // The API and worker have separate caches. Give an account-only
+                    // effort a chance to load while reserving time for inference.
+                    const waitMs = Math.floor(Math.max(0, reviewDeadline - Date.now()) / 4);
+                    if (waitMs > 0) {
+                      const model = await codexLiveModel(
+                        deps.codexCatalog,
+                        run.userId,
+                        { kind: "oauth", credential: toOAuthCredential(judgeKey.oauth) },
+                        candidate.model,
+                        { connection: reviewCredential, freshOnly: true, waitMs },
+                      );
+                      reviewContext.signal.throwIfAborted();
+                      supportedThinkingLevels = model && liveThinkingLevels(model);
+                      if (supportedThinkingLevels?.includes(requestedThinkingLevel))
+                        thinkingLevel = requestedThinkingLevel;
+                    }
+                  }
                   const authorize =
                     modelCredentialId && reviewCredential
                       ? async () => {
@@ -8047,7 +8073,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       userId: run.userId,
                       botId: bot.id,
                       threadId: thread.id,
-                      timeoutMs: autoReviewTimeoutMs(),
+                      timeoutMs,
                     },
                   });
                 }

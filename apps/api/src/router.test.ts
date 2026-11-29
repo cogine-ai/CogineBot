@@ -4871,7 +4871,13 @@ describe("codex live catalog", () => {
   });
 
   it.each([
-    { provider: "openai-codex", modelId: sol, listed: ["max"], accepted: "max", rejected: "low" },
+    {
+      provider: "openai-codex",
+      modelId: sol,
+      listed: ["minimal"],
+      accepted: "minimal",
+      rejected: "low",
+    },
     {
       provider: "openai-codex",
       modelId: sol,
@@ -4917,8 +4923,11 @@ describe("codex live catalog", () => {
         userModelCredential: explicitCredentialFixture([connection]),
         secret: { findFirst: async () => secret, findMany: async () => [secret] },
       };
-      const read = vi.fn(async () =>
-        listed ? [{ ...liveModel(modelId), reasoningEfforts: [...listed] }] : undefined,
+      const read = vi.fn<NonNullable<RouterDeps["codexCatalog"]>["read"]>(
+        async (_userId, _account, options) =>
+          listed && options?.waitMs !== 0
+            ? [{ ...liveModel(modelId), reasoningEfforts: [...listed] }]
+            : undefined,
       );
       const plaintext =
         provider === CHATGPT_PLAN_PROVIDER_ID
@@ -4978,7 +4987,7 @@ describe("codex live catalog", () => {
               connectionRevision: 1,
             }),
           }),
-          expect.objectContaining({ freshOnly: true, waitMs: 0 }),
+          expect.objectContaining({ freshOnly: true }),
         );
       else expect(read).not.toHaveBeenCalled();
     },
