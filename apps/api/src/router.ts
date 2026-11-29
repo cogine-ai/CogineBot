@@ -52,6 +52,7 @@ import {
   buildModelConnectPlaintext,
   CHATGPT_OAUTH_PROVIDER,
   CHATGPT_PLAN_PROVIDER_ID,
+  CODEX_MODEL_CHECK_WAIT_MS,
   CodexCatalogCache,
   ComputerBusyError,
   ComputerCheckpointChangedError,
@@ -9428,6 +9429,10 @@ export function createRouter(deps: RouterDeps) {
       ),
       setModel: authed.autoReview.setModel.handler(async ({ context, input }) => {
         const { actor } = context;
+        const conflict = () =>
+          new ORPCError("CONFLICT", { message: "Model settings changed. Reload and try again." });
+        if ((await readSpaceApprovalModel(deps.prisma, actor)).revision !== input.expectedRevision)
+          throw conflict();
         const requested = input.model;
         const binding = requested && {
           modelProvider: requested.provider,
@@ -9457,10 +9462,7 @@ export function createRouter(deps: RouterDeps) {
                 approvalModelRevision: { increment: 1 },
               },
             });
-            if (count !== 1)
-              throw new ORPCError("CONFLICT", {
-                message: "Model settings changed. Reload and try again.",
-              });
+            if (count !== 1) throw conflict();
             return readSpaceApprovalModel(tx, scope);
           }),
         );
@@ -10086,7 +10088,7 @@ async function loadAutoReviewSettings(
         credential,
         approval.model.modelId,
         codexCatalog,
-        { cacheOnly: true },
+        { waitMs: CODEX_MODEL_CHECK_WAIT_MS },
       );
       assertBoundModelChoice(credential, approval.model.modelId, secret, catalogModelId);
       if (credential.provider === CHATGPT_PLAN_PROVIDER_ID && secret.kind === "oauth") {
@@ -10724,7 +10726,7 @@ async function prepareModelCredentialAuth(
   codexCatalog: CodexLiveCatalog,
   options: {
     onExpiredToken?: (secretId: string, provider: string) => void;
-    cacheOnly?: true;
+    waitMs?: number;
   },
 ) {
   const { provider } = credential;
@@ -10754,7 +10756,7 @@ async function prepareModelCredentialAuth(
       {
         connection: credential,
         freshOnly: directoryModel,
-        ...(options.cacheOnly ? { cacheOnly: true } : {}),
+        waitMs: options.waitMs,
         onExpiredToken: () =>
           options.onExpiredToken?.(credential.secretId, provider) ?? Promise.resolve(),
       },

@@ -519,7 +519,11 @@ import {
   savePageFromTool,
 } from "./page-tools.js";
 import type { CodexLiveCatalog } from "./pi-codex-catalog.js";
-import { codexLiveModel, liveThinkingLevels } from "./pi-codex-catalog.js";
+import {
+  CODEX_MODEL_CHECK_WAIT_MS,
+  codexLiveModel,
+  liveThinkingLevels,
+} from "./pi-codex-catalog.js";
 import { toOAuthCredential } from "./pi-credentials.js";
 import { providerCatalogModel } from "./pi-live-model.js";
 import { LOCAL_PROVIDER_ID } from "./pi-local-provider.js";
@@ -5575,7 +5579,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
             select: { effect: true, matchKind: true, matchValue: true },
           })) as ActionApprovalRule[];
         let autoReviewPreferencePromise: Promise<boolean> | undefined;
-        let approvalModelPromise: ReturnType<typeof readSpaceApprovalModel> | undefined;
         const loadAutoReviewPreference = () => {
           autoReviewPreferencePromise ??= deps.prisma.actionAutoReviewPreference
             .findUnique({
@@ -7549,11 +7552,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const reviewable = !requiresMandatoryApproval && !blocked;
           const autoReviewPref = reviewable && (await loadAutoReviewPreference());
           const injectedReview = reviewable ? deps.autoReview : undefined;
-          if (autoReviewPref && !injectedReview)
-            approvalModelPromise ??= readSpaceApprovalModel(deps.prisma, run);
           const approvalModel =
             autoReviewPref && !injectedReview
-              ? ((await approvalModelPromise)?.model ?? null)
+              ? (await readSpaceApprovalModel(deps.prisma, run)).model
               : null;
           const checker = approvalModel
             ? { provider: approvalModel.provider, model: approvalModel.modelId }
@@ -14103,13 +14104,6 @@ async function deploymentModelAccess(
   };
 }
 
-/**
- * A run can afford a longer catalog wait than the models.list read bound — the
- * account answer decides whether a statically excluded model is allowed at all.
- * Still bounded well under the fetch's own abort timeout.
- */
-const CODEX_LIVE_RUN_WAIT_MS = 8_000;
-
 function assertCompatibleModelEnabled(
   credential: { provider: string; defaultModel?: string | null },
   secret: StoredModelSecret,
@@ -14267,7 +14261,7 @@ async function resolveModelKey(
             resolved = await resolveAuth();
             liveCodex = await codexLiveModel(deps.codexCatalog, userId, resolved.secret, modelId, {
               connection: credential,
-              waitMs: CODEX_LIVE_RUN_WAIT_MS,
+              waitMs: CODEX_MODEL_CHECK_WAIT_MS,
             });
             liveListed = Boolean(liveCodex);
           }
@@ -14291,7 +14285,7 @@ async function resolveModelKey(
         if (provider === CHATGPT_OAUTH_PROVIDER && !liveCodex) {
           liveCodex = await codexLiveModel(deps.codexCatalog, userId, resolved.secret, modelId, {
             connection: credential,
-            waitMs: waitForThinkingCapabilities ? CODEX_LIVE_RUN_WAIT_MS : 0,
+            waitMs: waitForThinkingCapabilities ? CODEX_MODEL_CHECK_WAIT_MS : 0,
           });
         }
         assertCompatibleModelEnabled(credential, resolved.secret, modelId);

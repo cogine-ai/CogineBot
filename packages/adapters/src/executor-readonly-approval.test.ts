@@ -3362,6 +3362,15 @@ describe("automatic review connection accounting", () => {
       selected: "connection-a",
       missingSecret: false,
       answerId: "connection-a",
+      reviewId: "connection-b",
+      approvalModelCredentialId: "connection-b",
+      nextApprovalConnection: "connection-a",
+      customEndpoints: true,
+    },
+    {
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
       reviewId: null,
       approvalModelCredentialId: "removed-connection",
       needsManualApproval: true,
@@ -3376,7 +3385,7 @@ describe("automatic review connection accounting", () => {
       rotateBeforeDispatch: true,
     },
   ])(
-    "attributes answer and review calls to their connection ($selected, approval=$approvalModelCredentialId, custom=$customEndpoints, missing=$missingSecret)",
+    "attributes answer and review calls to their connection ($selected, approval=$approvalModelCredentialId, next=$nextApprovalConnection, custom=$customEndpoints, missing=$missingSecret)",
     async ({
       selected,
       missingSecret,
@@ -3386,6 +3395,7 @@ describe("automatic review connection accounting", () => {
       needsManualApproval,
       rotateBeforeDispatch,
       customEndpoints,
+      nextApprovalConnection,
     }) => {
       const provider = customEndpoints ? OPENAI_COMPATIBLE_PROVIDER_ID : "openrouter";
       const modelId = customEndpoints ? "fixture-chat" : "openai/gpt-5.6-luna";
@@ -3422,6 +3432,13 @@ describe("automatic review connection accounting", () => {
           reviewProvider: null,
           deploymentModelKey: "synthetic-host-key",
         });
+        let savedReviewer = approvalModelCredentialId;
+        if (nextApprovalConnection) {
+          f.setCalls([
+            { args: { id: "item-1" }, executionId: "call-1" },
+            { args: { id: "item-2" }, executionId: "call-2" },
+          ]);
+        }
         if (approvalModelCredentialId) {
           Object.assign(f.prisma.spaceMember, {
             findUnique: vi.fn(
@@ -3432,7 +3449,7 @@ describe("automatic review connection accounting", () => {
                   ? {
                       approvalModelProvider: provider,
                       approvalModelId: reviewModelId,
-                      approvalModelCredentialId,
+                      approvalModelCredentialId: savedReviewer,
                       approvalModelRevision: 1,
                     }
                   : null,
@@ -3551,10 +3568,16 @@ describe("automatic review connection accounting", () => {
             rotated.secretId = "fixture-replacement";
           }
           yield* pi.run({ ...request, tools: [], claimSteering: undefined }, context);
-          if (!request.runId.endsWith(":auto-review")) yield* primary(request);
+          if (request.runId.endsWith(":auto-review")) {
+            if (nextApprovalConnection) savedReviewer = nextApprovalConnection;
+          } else {
+            yield* primary(request);
+          }
         });
         await f.run();
-        expect(f.execute).toHaveBeenCalledTimes(needsManualApproval ? 0 : 1);
+        expect(f.execute).toHaveBeenCalledTimes(
+          needsManualApproval ? 0 : nextApprovalConnection ? 2 : 1,
+        );
         if (needsManualApproval) expect(f.pauseRunForInput).toHaveBeenCalledOnce();
         expect(f.prisma.run.updateMany).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -3567,6 +3590,7 @@ describe("automatic review connection accounting", () => {
         );
         const expectedConnections =
           needsManualApproval && !reviewId ? [answerId] : [answerId, reviewId];
+        if (nextApprovalConnection) expectedConnections.push(nextApprovalConnection);
         const billedConnections = needsManualApproval ? [answerId] : expectedConnections;
         expect(
           f.runtimeRun.mock.calls.map(([request]) => ({
@@ -3609,16 +3633,19 @@ describe("automatic review connection accounting", () => {
         expect(fetcher).toHaveBeenCalledTimes(billedConnections.length);
         if (customEndpoints) {
           const requests = fetcher.mock.calls.map((call) => new Request(...call));
-          expect(requests.map((request) => request.url)).toEqual([
-            "https://127.0.0.1:41001/v1/chat/completions",
-            "https://127.0.0.1:41002/v1/chat/completions",
-          ]);
-          expect(requests.map((request) => request.headers.get("authorization"))).toEqual([
-            "Bearer synthetic-connection-a-key",
-            "Bearer synthetic-connection-b-key",
-          ]);
+          expect(requests.map((request) => request.url)).toEqual(
+            billedConnections.map(
+              (id) =>
+                `https://127.0.0.1:${id === "connection-a" ? 41001 : 41002}/v1/chat/completions`,
+            ),
+          );
+          expect(requests.map((request) => request.headers.get("authorization"))).toEqual(
+            billedConnections.map((id) => `Bearer synthetic-${id}-key`),
+          );
           const bodies = await Promise.all(requests.map((request) => request.json()));
-          expect(bodies.map((body) => body.model)).toEqual([modelId, reviewModelId]);
+          expect(bodies.map((body) => body.model)).toEqual(
+            billedConnections.map((_, index) => (index === 0 ? modelId : reviewModelId)),
+          );
         }
         expect(new Set(ledger.map((row) => row.callId)).size).toBe(billedConnections.length);
         for (const row of ledger) expect(row.callId).toEqual(expect.any(String));

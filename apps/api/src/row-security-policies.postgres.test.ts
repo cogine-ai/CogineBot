@@ -1087,31 +1087,31 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     const empty = { model: null, revision: 0 };
     const model = { provider, modelId, modelCredentialId };
     const choice = { model: { ...model, expectedConnectionRevision: 1 }, expectedRevision: 0 };
-    const encrypted = await new EncryptedSecretStore("synthetic-audit-fixture-key").put(
-      "synthetic-review-key",
-      {
-        operationId: "synthetic-review-test",
-        traceId: "synthetic-review-test",
-        userId: userA,
-        spaceId: spaceA,
-        signal: new AbortController().signal,
-      },
-      { recordId: secretId },
-    );
-    await owner.prisma.secret.create({
-      data: { id: secretId, userId: userA, kind: "model", ciphertext: encrypted.ciphertext },
-    });
-    await owner.prisma.userModelCredential.create({
-      data: {
-        id: modelCredentialId,
-        userId: userA,
-        provider,
-        label: "Synthetic reviewer",
-        secretId,
-      },
-    });
     vi.stubEnv("RAKAZO_AUTO_REVIEW", "0");
     try {
+      const encrypted = await new EncryptedSecretStore("synthetic-audit-fixture-key").put(
+        "synthetic-review-key",
+        {
+          operationId: "synthetic-review-test",
+          traceId: "synthetic-review-test",
+          userId: userA,
+          spaceId: spaceA,
+          signal: new AbortController().signal,
+        },
+        { recordId: secretId },
+      );
+      await owner.prisma.secret.create({
+        data: { id: secretId, userId: userA, kind: "model", ciphertext: encrypted.ciphertext },
+      });
+      await owner.prisma.userModelCredential.create({
+        data: {
+          id: modelCredentialId,
+          userId: userA,
+          provider,
+          label: "Synthetic reviewer",
+          secretId,
+        },
+      });
       expect(await inA(() => api.getModel())).toEqual(empty);
       await expect(
         runAsTenant(otherScope, () => otherMember.setModel(choice)),
@@ -1217,6 +1217,10 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       await owner.prisma.userModelCredential.delete({ where: { id: modelCredentialId } });
       expect(await inA(() => api.get())).toEqual({ enabled: true, checkerAvailable: false });
       expect(await inA(() => api.getModel())).toEqual({ model, revision: 2 });
+      await expect(inA(() => api.setModel(choice))).rejects.toMatchObject({
+        code: "CONFLICT",
+        message: "Model settings changed. Reload and try again.",
+      });
       expect(await inA(() => api.setModel({ model: null, expectedRevision: 2 }))).toEqual({
         model: null,
         revision: 3,
@@ -1228,25 +1232,28 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       });
     } finally {
       vi.unstubAllEnvs();
-      await owner.prisma.auditEvent.deleteMany({
-        where: { spaceId: spaceA, actorId: userA, action: "approval.policy.changed" },
-      });
-      await owner.prisma.actionAutoReviewPreference.deleteMany({
-        where: { spaceId: spaceA, userId: userA },
-      });
-      await owner.prisma.spaceMember.update({
-        where: { spaceId_userId: { userId: userA, spaceId: spaceA } },
-        data: {
-          approvalModelProvider: null,
-          approvalModelId: null,
-          approvalModelCredentialId: null,
-          approvalModelRevision: 0,
-        },
-      });
-      await owner.prisma.userModelCredential.deleteMany({ where: { id: modelCredentialId } });
-      await owner.prisma.secret.deleteMany({ where: { id: secretId } });
-      await secondRuntime.prisma.$disconnect();
-      await secondRuntime.pool.end();
+      try {
+        await owner.prisma.auditEvent.deleteMany({
+          where: { spaceId: spaceA, actorId: userA, action: "approval.policy.changed" },
+        });
+        await owner.prisma.actionAutoReviewPreference.deleteMany({
+          where: { spaceId: spaceA, userId: userA },
+        });
+        await owner.prisma.spaceMember.update({
+          where: { spaceId_userId: { userId: userA, spaceId: spaceA } },
+          data: {
+            approvalModelProvider: null,
+            approvalModelId: null,
+            approvalModelCredentialId: null,
+            approvalModelRevision: 0,
+          },
+        });
+        await owner.prisma.userModelCredential.deleteMany({ where: { id: modelCredentialId } });
+        await owner.prisma.secret.deleteMany({ where: { id: secretId } });
+      } finally {
+        await secondRuntime.prisma.$disconnect();
+        await secondRuntime.pool.end();
+      }
     }
   });
 

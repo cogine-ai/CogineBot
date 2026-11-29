@@ -4796,6 +4796,67 @@ describe("codex live catalog", () => {
     );
   });
 
+  it("checks the saved approval model against a cold directory for its exact connection", async () => {
+    const provider = "openai-codex";
+    const connection = {
+      id: "fixture-approval-codex",
+      userId: actor.userId,
+      provider,
+      secretId: "fixture-approval-oauth",
+    };
+    const known = listPiCatalog().filter((entry) => entry.provider === provider);
+    const models = [spark, ...known.slice(0, Math.ceil(known.length / 4)).map((entry) => entry.id)];
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        models: models.map((slug) => ({ slug, visibility: "list", supported_in_api: true })),
+      }),
+    );
+    const refreshExpiredModelCredential = vi.fn();
+    const probe = vi.fn();
+    const deps = {
+      prisma: {
+        spaceMember: {
+          findUnique: vi.fn().mockResolvedValue({
+            approvalModelId: spark,
+            approvalModelProvider: provider,
+            approvalModelCredentialId: connection.id,
+            approvalModelRevision: 1,
+          }),
+        },
+        actionAutoReviewPreference: { findUnique: vi.fn().mockResolvedValue({ enabled: true }) },
+        userModelCredential: explicitCredentialFixture([connection]),
+        secret: {
+          findFirst: vi.fn().mockResolvedValue({ id: connection.secretId, ciphertext: "fixture" }),
+        },
+      },
+      secrets: { load: vi.fn().mockResolvedValue(oauth("fixture-approval-account")) },
+      env: {
+        defaultProvider: "fake",
+        defaultModel: "fake-model",
+        webOrigin: "http://127.0.0.1:5173",
+        screenProxySecret: "fake-test-secret",
+        sandboxProvider: "fake",
+      },
+      codexCatalog: new CodexCatalogCache({ fetch: fetchImpl }),
+      refreshExpiredModelCredential,
+      modelInferenceProbe: probe,
+      dataDir: "/tmp/rakazo-router-test",
+    } as unknown as RouterDeps;
+    const client = createRouterClient(createRouter(deps), { context: { actor } });
+    await expect(client.autoReview.get()).resolves.toEqual({
+      enabled: true,
+      checkerAvailable: true,
+    });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const request = new Request(...fetchImpl.mock.calls[0]!);
+    expect(request.method).toBe("GET");
+    expect(new URL(request.url).pathname).toMatch(/\/models$/);
+    expect(request.headers.get("authorization")).toBe("Bearer access-token");
+    expect(request.headers.get("chatgpt-account-id")).toBe("fixture-approval-account");
+    expect(refreshExpiredModelCredential).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
+  });
+
   it("keeps the static oauth catalog when the live read fails", async () => {
     const read = vi.fn().mockResolvedValue(undefined);
     const { handler } = catalogDeps({ read });
