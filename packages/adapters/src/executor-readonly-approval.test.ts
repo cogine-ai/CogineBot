@@ -3878,11 +3878,11 @@ describe("automatic review connection accounting", () => {
       const secretId = "fixture-codex-review-secret";
       const read = vi.fn<NonNullable<ExecutorDeps["codexCatalog"]>["read"]>(
         async (_userId, _account, options) =>
-          options?.waitMs && accountListsLevel
+          !options?.freshOnly || (options.waitMs && accountListsLevel)
             ? [
                 {
                   slug: modelId,
-                  reasoningEfforts: [requested],
+                  reasoningEfforts: options?.freshOnly ? [requested] : ["low"],
                   supportsImages: false,
                   supportsFastTier: false,
                 },
@@ -3947,7 +3947,7 @@ describe("automatic review connection accounting", () => {
         1,
         f.runRecord.userId,
         expect.objectContaining({ accountId: "fixture-account" }),
-        expect.objectContaining({ waitMs: 0 }),
+        expect.objectContaining({ freshOnly: true, waitMs: 0 }),
       );
       if (lookupCount === 2) {
         const [userId, account, options] = read.mock.calls[1]!;
