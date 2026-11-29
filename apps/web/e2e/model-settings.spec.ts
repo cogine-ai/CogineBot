@@ -1392,7 +1392,7 @@ test("sets account approval models and recovers an ambiguous Space override", as
   const rolledBack = page.waitForResponse(replaceEndpoint);
   await panel.getByRole("button", { name: "Save", exact: true }).click();
   expect((await rolledBack).status()).toBe(404);
-  await expect(panel.getByRole("alert")).toBeVisible();
+  await expect(panel.getByRole("alert")).toHaveText("Could not save model");
   await expect(primary).toHaveValue(scopedKey(modelId, second.id));
   expect(legacyWrites).toBe(0);
   expect((await scope()).space.overridesAccount).toBe(false);
@@ -1403,6 +1403,11 @@ test("sets account approval models and recovers an ambiguous Space override", as
   await panel.getByRole("button", { name: "Reload", exact: true }).click();
   await expect(panel.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
   const old = await scope();
+  const incomplete = await page.request.post("/rpc/autoReview/replaceInheritedModels", {
+    data: { json: { model: null, backups: [], expectedRevision: old.space.revision } },
+  });
+  expect(incomplete.status()).toBe(400);
+  expect((await scope()).space.overridesAccount).toBe(false);
   const concurrent = await page.request.post("/rpc/autoReview/updateModelDefaults", {
     headers: { "x-rakazo-space-id": other.id },
     data: {

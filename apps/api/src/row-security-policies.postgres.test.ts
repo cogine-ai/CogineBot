@@ -1558,6 +1558,37 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
         status: "updated",
         settings: { effective: { source: "account" } },
       });
+      const inheritedAgain = await inC(() => c.autoReview.modelDefaults());
+      const legacyWrite = {
+        enableSpaceOverride: true as const,
+        expectedRevision: inheritedAgain.space.revision,
+        model: replacement.model,
+        backups: [],
+      };
+      await expect(
+        inC(() =>
+          c.autoReview.setModel({
+            ...legacyWrite,
+            model: {
+              ...replacement.model,
+              modelCredentialId: aPrimary.id,
+              expectedConnectionRevision: aPrimary.connectionRevision,
+            },
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(inC(() => c.autoReview.setModel(legacyWrite))).resolves.toMatchObject({
+        model: { ...model, modelCredentialId: cPrimary.id },
+      });
+      const legacyOverride = await inC(() => c.autoReview.modelDefaults());
+      await expect(
+        inC(() =>
+          c.autoReview.updateModelDefaults(setScope(legacyOverride, false, "resume-legacy")),
+        ),
+      ).resolves.toMatchObject({
+        status: "updated",
+        settings: { effective: { source: "account" } },
+      });
       await inC(() =>
         c.models.disconnect({
           provider,
