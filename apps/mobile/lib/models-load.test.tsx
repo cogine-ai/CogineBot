@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 
-import type { ModelDefaults, ThinkingDefaults, UpdateModelDefaultsInput } from "@rakazo/contracts";
+import type {
+  ApprovalModelOption,
+  ApprovalModelSettings,
+  ModelDefaults,
+  ThinkingDefaults,
+  UpdateModelDefaultsInput,
+} from "@rakazo/contracts";
 import {
   defaultModelChoiceKey,
   MODEL_DIRECTORY_PROBE_TIMEOUT_MS,
   MODEL_INFERENCE_PROBE_TIMEOUT_MS,
+  modelConnectionLabel,
 } from "@rakazo/contracts";
 import { modelOptionKey } from "@rakazo/core";
 import type { ReactNode } from "react";
@@ -333,6 +340,8 @@ beforeEach(() => {
     if (procedure === "models/credentials") return [credential];
     if (procedure === "models/references") return { references: [] };
     if (procedure === "models/backups") return [];
+    if (procedure === "autoReview/getModel") return { model: null, revision: 0 };
+    if (procedure === "autoReview/modelOptions") return [];
     if (procedure === "routines/list")
       return [
         {
@@ -362,6 +371,160 @@ afterEach(async () => {
   container.remove();
   resetI18nForTests("en");
   vi.unstubAllGlobals();
+});
+
+it("binds an approval model save to the originating Space and ignores its late response", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  const oldSave = deferred<ApprovalModelSettings>();
+  const first = {
+    provider: credential.provider,
+    modelId: "model-a",
+    modelCredentialId: credential.id,
+  };
+  const second = { ...first, modelId: "model-b" };
+  const connectionLabel = modelConnectionLabel(credential);
+  const modelOption = (model: typeof first) => ({
+    ...model,
+    expectedConnectionRevision: 7,
+    connectionLabel,
+    modelLabel: model.modelId,
+  });
+  state.rpc.mockImplementation(async (procedure: string, input: unknown, options?: unknown) => {
+    if (procedure === "me")
+      return {
+        ...(await normal(procedure, input, options)),
+        spaceId: state.spaceId,
+      };
+    if (procedure === "autoReview/getModel")
+      return state.spaceId === "space-1"
+        ? { model: null, revision: 0 }
+        : { model: second, revision: 3 };
+    if (procedure === "autoReview/modelOptions")
+      return state.spaceId === "space-1"
+        ? [modelOption(first), modelOption(second)]
+        : [modelOption(first)];
+    if (procedure === "autoReview/setModel")
+      return state.spaceId === "space-1" ? oldSave.promise : { model: null, revision: 4 };
+    return normal(procedure, input, options);
+  });
+  await act(async () => root.render(<Models />));
+  await act(async () => button("Approval model: Use default").click());
+  const sheet = vi.mocked(presentMessageActionSheet).mock.lastCall![0];
+  await act(async () =>
+    sheet.actions.find((action) => action.text === `model-a · ${connectionLabel}`)!.onPress(),
+  );
+  await act(async () => button("Save").click());
+  expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
+    model: { ...first, expectedConnectionRevision: 7 },
+    expectedRevision: 0,
+  });
+  state.spaceId = "space-2";
+  state.spaceGeneration += 1;
+  await act(async () => root.render(<Models />));
+  await act(async () => {
+    oldSave.resolve({ model: first, revision: 1 });
+    sheet.actions[0]!.onPress();
+  });
+  expect(button("Approval model: model-b · Unavailable")).toBeTruthy();
+  expect(state.rpc.mock.calls.filter(([name]) => name === "autoReview/setModel")).toHaveLength(1);
+  await act(async () => button("Approval model: model-b · Unavailable").click());
+  await act(async () =>
+    vi.mocked(presentMessageActionSheet).mock.lastCall![0].actions[0]!.onPress(),
+  );
+  await act(async () => button("Save").click());
+  expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
+    model: null,
+    expectedRevision: 3,
+  });
+  expect(button("Approval model: Use default")).toBeTruthy();
+});
+
+it.each(["before", "after"] as const)(
+  "preserves the approval picker revision when a choice is made %s a background refresh",
+  async (picked) => {
+    const normal = state.rpc.getMockImplementation()!;
+    const model = {
+      provider: credential.provider,
+      modelId: "model-a",
+      modelCredentialId: credential.id,
+    };
+    const connectionLabel = modelConnectionLabel(credential);
+    let revision = 1;
+    state.rpc.mockImplementation(async (procedure: string, input: unknown, options?: unknown) => {
+      if (procedure === "autoReview/getModel")
+        return { model: revision > 1 ? { ...model, modelId: "another-model" } : null, revision };
+      if (procedure === "autoReview/modelOptions")
+        return [
+          {
+            ...model,
+            modelLabel: "Model A",
+            connectionLabel,
+            expectedConnectionRevision: 7,
+          },
+        ];
+      if (procedure === "models/credentials") return [{ ...credential }];
+      if (procedure === "autoReview/setModel")
+        throw new Error("Model settings changed. Reload and try again.");
+      return normal(procedure, input, options);
+    });
+    await act(async () => root.render(<Models />));
+    await act(async () => button("Approval model: Use default").click());
+    const pick = vi.mocked(presentMessageActionSheet).mock.lastCall![0].actions[1]!.onPress;
+    if (picked === "before") await act(async () => pick());
+    revision = 2;
+    await refocus();
+    expect(state.rpc.mock.calls.filter(([name]) => name === "autoReview/getModel")).toHaveLength(2);
+    if (picked === "after") await act(async () => pick());
+    await act(async () => button("Save").click());
+    expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
+      model: { ...model, expectedConnectionRevision: 7 },
+      expectedRevision: 1,
+    });
+    expect(container.textContent).toContain("Model settings changed. Reload and try again.");
+    expect(button(`Approval model: Model A · ${connectionLabel}`)).toBeTruthy();
+  },
+);
+
+it("refreshes the approval options again when connections change during a pending read", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  const firstRead = deferred<ApprovalModelOption[]>();
+  const model = {
+    provider: credential.provider,
+    modelId: "model-b",
+    modelCredentialId: credential.id,
+    modelLabel: "New model",
+    connectionLabel: "Server · https://replacement.example.test/v1",
+    expectedConnectionRevision: 9,
+  };
+  let reads = 0;
+  let connectionRevision = 7;
+  state.rpc.mockImplementation(async (procedure: string, input: unknown, options?: unknown) => {
+    if (procedure === "models/credentials") return [{ ...credential, connectionRevision }];
+    if (procedure === "autoReview/modelOptions") return ++reads === 1 ? firstRead.promise : [model];
+    return normal(procedure, input, options);
+  });
+  await act(async () => root.render(<Models />));
+  expect(reads).toBe(1);
+  connectionRevision = 8;
+  await refocus();
+  expect(reads).toBe(1);
+  await act(async () => firstRead.resolve([]));
+  expect(reads).toBe(2);
+  await act(async () => button("Approval model: Use default").click());
+  const actions = vi.mocked(presentMessageActionSheet).mock.lastCall![0].actions;
+  await act(async () =>
+    actions.find(({ text }) => text === `New model · ${model.connectionLabel}`)!.onPress(),
+  );
+  await act(async () => button("Save").click());
+  expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
+    model: {
+      provider: model.provider,
+      modelId: model.modelId,
+      modelCredentialId: model.modelCredentialId,
+      expectedConnectionRevision: 9,
+    },
+    expectedRevision: 0,
+  });
 });
 
 it("discards an old account model confirmation and saves only through the current Space", async () => {

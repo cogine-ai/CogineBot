@@ -107,6 +107,7 @@ import {
   listBotSecretMetadata,
   listNativeRoutineTriggers,
   listNativeRoutineTriggersBatch,
+  listOwnedModelConnections,
   listPiCatalog,
   listScratchpadItems,
   listSpaceBotCredentialMetadata,
@@ -9427,6 +9428,28 @@ export function createRouter(deps: RouterDeps) {
       getModel: authed.autoReview.getModel.handler(({ context }) =>
         readSpaceApprovalModel(deps.prisma, context.actor),
       ),
+      modelOptions: authed.autoReview.modelOptions.handler(async ({ context }) => {
+        const connections = await listOwnedModelConnections(
+          deps.prisma,
+          deps.secrets,
+          context.actor,
+          deps.env.modelLiveCatalogEnabled === false ? undefined : codexCatalog,
+          { providerSelections: deps.providerCatalogSelections },
+        );
+        const labels = new Map(
+          listPiCatalog().map((entry) => [JSON.stringify([entry.provider, entry.id]), entry.label]),
+        );
+        return connections.flatMap((connection) =>
+          connection.modelIds.map((modelId) => ({
+            provider: connection.provider,
+            modelId,
+            modelCredentialId: connection.modelCredentialId,
+            expectedConnectionRevision: connection.connectionRevision,
+            modelLabel: labels.get(JSON.stringify([connection.provider, modelId])) ?? modelId,
+            connectionLabel: connection.label,
+          })),
+        );
+      }),
       setModel: authed.autoReview.setModel.handler(async ({ context, input }) => {
         const { actor } = context;
         const conflict = () =>

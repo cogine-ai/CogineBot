@@ -7631,3 +7631,15 @@ msgstr "Test, abonelik kullanım kotanıza dahil edilebilir."
 #: src/lib/model-connection-preflight.ts
 msgid "Your subscription usage limit was reached."
 msgstr "Abonelik kullanım kotana ulaştın."
+
+msgid "Approval model"
+msgstr "Onay modeli"
+
+msgid "Use default"
+msgstr "Varsayılanı kullan"
+
+msgid "Loading models…"
+msgstr "Modeller yükleniyor…"
+
+msgid "Could not load models"
+msgstr "Modeller yüklenemedi"

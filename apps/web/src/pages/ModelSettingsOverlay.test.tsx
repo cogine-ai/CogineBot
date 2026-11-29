@@ -38,10 +38,15 @@ const models = vi.hoisted(() => ({
 }));
 
 const scope = vi.hoisted(() => ({ generation: 0, spaceId: "space-1" }));
+const autoReview = vi.hoisted(() => ({
+  getModel: vi.fn(async () => ({ model: null, revision: 0 })),
+  modelOptions: vi.fn(async () => []),
+  setModel: vi.fn(),
+}));
 const thinkingChange = vi.hoisted(() => ({ current: (_value: string | null) => {} }));
 
 vi.mock("../lib/rpc", () => {
-  const client = { models, me: vi.fn() };
+  const client = { models, autoReview, me: vi.fn() };
   return {
     currentSpaceSelectionGeneration: () => scope.generation,
     rpcRecoveryScopeKey: () => JSON.stringify([scope.generation, scope.spaceId]),

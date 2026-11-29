@@ -7631,3 +7631,15 @@ msgstr "La prueba puede descontarse de la cuota de tu suscripción."
 #: src/lib/model-connection-preflight.ts
 msgid "Your subscription usage limit was reached."
 msgstr "Alcanzaste el límite de uso de tu suscripción."
+
+msgid "Approval model"
+msgstr "Modelo de aprobación"
+
+msgid "Use default"
+msgstr "Usar el predeterminado"
+
+msgid "Loading models…"
+msgstr "Cargando modelos…"
+
+msgid "Could not load models"
+msgstr "No se pudieron cargar los modelos"

@@ -7631,3 +7631,15 @@ msgstr "O teste pode contar para o limite de uso da sua assinatura."
 #: src/lib/model-connection-preflight.ts
 msgid "Your subscription usage limit was reached."
 msgstr "Você atingiu o limite de uso da sua assinatura."
+
+msgid "Approval model"
+msgstr "Modelo de aprovação"
+
+msgid "Use default"
+msgstr "Usar o padrão"
+
+msgid "Loading models…"
+msgstr "Carregando modelos…"
+
+msgid "Could not load models"
+msgstr "Não foi possível carregar os modelos"

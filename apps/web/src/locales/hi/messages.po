@@ -7631,3 +7631,15 @@ msgstr "यह जाँच आपके सब्सक्रिप्शन �
 #: src/lib/model-connection-preflight.ts
 msgid "Your subscription usage limit was reached."
 msgstr "आपके सब्सक्रिप्शन की उपयोग सीमा पूरी हो गई है।"
+
+msgid "Approval model"
+msgstr "अनुमोदन मॉडल"
+
+msgid "Use default"
+msgstr "डिफ़ॉल्ट का उपयोग करें"
+
+msgid "Loading models…"
+msgstr "मॉडल लोड हो रहे हैं…"
+
+msgid "Could not load models"
+msgstr "मॉडल लोड नहीं हो सके"
