@@ -1354,7 +1354,12 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     const provider = "openai-compatible";
     const model = { provider, modelId: "fixture-approval-main", thinkingLevel: "low" as const };
     const backup = { provider, modelId: "fixture-approval-backup", thinkingLevel: "high" as const };
-    const connect = async (client: typeof a, spaceId: string, modelId: string) => {
+    const connect = async (
+      client: typeof a,
+      spaceId: string,
+      modelId: string,
+      options: { enabledModelIds?: string[]; reasoning?: boolean } = {},
+    ) => {
       const result = await runAsTenant({ userId: userA, spaceId }, () =>
         client.models.connect({
           provider,
@@ -1363,6 +1368,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
           reasoning: true,
           baseUrl: "http://127.0.0.1:8090/v1",
           apiKey: "synthetic-approval-scope-key",
+          ...options,
         }),
       );
       credentials.push(result.id);
@@ -1395,7 +1401,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       });
       const aPrimary = await connect(a, spaceA, model.modelId);
       await connect(a, spaceA, backup.modelId);
-      const cBackup = await connect(c, spaceC, backup.modelId);
+      const cBackup = await connect(c, spaceC, backup.modelId, { reasoning: false });
       const original = await inA(() => a.autoReview.getModel());
       const local = await inA(() =>
         a.autoReview.setModel({
@@ -1456,15 +1462,41 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
         source: "account",
         model: null,
         missing: [{ position: 0, choice: model, reason: "missing" }],
-        backups: [{ ...backup, modelCredentialId: cBackup.id }],
+        backups: [{ provider, modelId: backup.modelId, modelCredentialId: cBackup.id }],
+        unsupportedThinking: [1],
       });
-      const cPrimary = await connect(c, spaceC, model.modelId);
+      expect(incomplete.effective.backups?.[0]?.thinkingLevel).toBeUndefined();
+      await expect(
+        inC(() =>
+          c.autoReview.updateModelDefaults({
+            ...change,
+            expectedRevision: 1,
+            clientNonce: "unsupported-account-effort",
+            value: { model: backup, backups: [] },
+          }),
+        ),
+      ).resolves.toMatchObject({ status: "unavailable" });
+      const chatModel = "fixture-chat";
+      const cPrimary = await connect(c, spaceC, chatModel, {
+        enabledModelIds: [chatModel, model.modelId],
+      });
       const resolved = await inC(() => c.autoReview.modelDefaults());
       expect(resolved.effective).toMatchObject({
         source: "account",
         model: { ...model, modelCredentialId: cPrimary.id },
         missing: [],
       });
+      expect(await inC(() => c.autoReview.getModel())).toMatchObject({
+        model: { ...model, modelCredentialId: cPrimary.id },
+      });
+      await expect(
+        inC(() =>
+          c.autoReview.setModel({
+            expectedRevision: resolved.space.revision,
+            backups: [],
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
       const ambiguous = await connect(c, spaceC, model.modelId);
       await expect(
         inC(() => c.autoReview.updateModelDefaults(setScope(resolved, true, "stale-copy"))),
@@ -1493,11 +1525,23 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
           effective: {
             source: "space",
             model: { ...model, modelCredentialId: cPrimary.id },
-            backups: [{ ...backup, modelCredentialId: cBackup.id }],
+            backups: [{ provider, modelId: backup.modelId, modelCredentialId: cBackup.id }],
           },
         },
       });
       await expect(inC(() => c.autoReview.updateModelDefaults(copy))).resolves.toEqual(override);
+      const disconnectBackup = () =>
+        inC(() =>
+          c.models.disconnect({
+            provider,
+            credentialId: cBackup.id,
+            expectedRevision: cBackup.connectionRevision,
+          }),
+        );
+      await expect(disconnectBackup()).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: expect.stringContaining("Approval model backups"),
+      });
       const clear = await inA(() =>
         a.autoReview.updateModelDefaults({
           ...change,
@@ -1521,6 +1565,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
           effective: { source: "system", model: null },
         },
       });
+      await expect(disconnectBackup()).resolves.toMatchObject({ ok: true });
       expect(await inA(() => a.autoReview.getModel())).toEqual(local);
 
       const beforeRace = await inC(() => c.autoReview.modelDefaults());

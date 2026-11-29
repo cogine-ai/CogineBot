@@ -58,9 +58,12 @@ export const ApprovalModelDefaultsSchema = z.object({
         reason: z.enum(["missing", "ambiguous"]),
       }),
     ),
+    unsupportedThinking: z.array(z.number().int().nonnegative()),
     version: z.string(),
   }),
-  choices: ApprovalModelPreferenceSchema.array(),
+  choices: ApprovalModelPreferenceSchema.pick({ provider: true, modelId: true })
+    .extend({ thinkingLevels: z.array(ApprovalThinkingLevelSchema) })
+    .array(),
   followingSpaces: z.array(z.object({ id: Id, name: z.string() })),
 });
 export type ApprovalModelDefaults = z.infer<typeof ApprovalModelDefaultsSchema>;

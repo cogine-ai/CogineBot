@@ -477,6 +477,7 @@ import {
   helperModelChoicesDescription,
   isCatalogModelChoice,
   listHelperModelConnections,
+  listSpaceApprovalModelChoices,
   pinnedModelCredentialError,
   routineRunModelPin,
   runModelChoice,
@@ -7563,9 +7564,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const reviewable = !requiresMandatoryApproval && !blocked;
           const autoReviewPref = reviewable && (await loadAutoReviewPreference());
           const injectedReview = reviewable ? deps.autoReview : undefined;
+          const listApprovalChoices: Parameters<typeof findEffectiveApprovalModels>[2] = (
+            store,
+            actor,
+            providers,
+          ) =>
+            listSpaceApprovalModelChoices(store, deps.secretStore, actor, {
+              providers,
+              catalog: deps.codexCatalog,
+              providerSelections: deps.providerCatalogSelections,
+            });
           const approvalSettings =
             autoReviewPref && !injectedReview
-              ? await findEffectiveApprovalModels(deps.prisma, run)
+              ? await findEffectiveApprovalModels(deps.prisma, run, listApprovalChoices)
               : null;
           const approvalModel = approvalSettings?.model;
           const approvalBackups = approvalSettings?.backups ?? [];
@@ -7583,11 +7594,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
             connection: InheritedConnection | undefined,
             store: Pick<
               PrismaClient,
-              "spaceMember" | "spaceModelPreference" | "secret" | "actionAutoReviewPreference"
+              "spaceMember" | "userModelCredential" | "secret" | "actionAutoReviewPreference"
             > = deps.prisma,
           ) => {
             const [settings, enabled] = await Promise.all([
-              findEffectiveApprovalModels(store, run),
+              findEffectiveApprovalModels(store, run, listApprovalChoices),
               readAutoReviewPreference(store),
             ]);
             return (

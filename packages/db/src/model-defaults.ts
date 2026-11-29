@@ -50,25 +50,6 @@ function modelSecretScope(userId: string) {
   return { userId, spaceId: null, kind: "model" };
 }
 
-export async function resolveSpaceModelBinding(
-  prisma: ModelReader,
-  scope: Scope,
-  choice: DefaultModelChoice,
-) {
-  const [first, second] = await localModels(prisma, scope, choice);
-  const secret =
-    first && !second
-      ? await prisma.secret.findFirst({
-          where: { ...modelSecretScope(scope.userId), id: first.credential.secretId },
-          select: { id: true },
-        })
-      : null;
-  return {
-    credential: first && secret ? withModelPreference(first) : null,
-    unavailable: second ? ("ambiguous" as const) : secret ? null : ("missing" as const),
-  };
-}
-
 async function resolveDefault(
   prisma: ModelReader,
   scope: Scope,
@@ -76,10 +57,19 @@ async function resolveDefault(
   override: boolean,
 ): Promise<Resolution> {
   if (account && !override) {
+    const [first, second] = await localModels(prisma, scope, account);
+    const secret =
+      first && !second
+        ? await prisma.secret.findFirst({
+            where: { ...modelSecretScope(scope.userId), id: first.credential.secretId },
+            select: { id: true },
+          })
+        : null;
     return {
       choice: account,
+      credential: first && secret ? withModelPreference(first) : null,
       source: "account",
-      ...(await resolveSpaceModelBinding(prisma, scope, account)),
+      unavailable: second ? "ambiguous" : secret ? null : "missing",
     };
   }
   const credential = await findDefaultModelCredential(prisma, scope);
@@ -149,27 +139,10 @@ async function readSettings(tx: Prisma.TransactionClient, actor: Scope) {
     value: spaceHistory[0]?.value ?? false,
     revision: spaceHistory[0]?.revision ?? 0,
   };
-  const [{ credential, ...effective }, choices] = await Promise.all([
+  const [{ credential, ...effective }, rows] = await Promise.all([
     resolveDefault(tx, actor, account.value, space.value),
-    listAvailableSpaceModelChoices(tx, actor),
+    localModels(tx, actor),
   ]);
-  const settings: ModelDefaults = {
-    account,
-    space,
-    effective,
-    choices,
-    followingSpaces: memberships
-      .filter(
-        ({ modelOverrideHistory }) =>
-          !SpaceModelDefaultHistory.parse(modelOverrideHistory)[0]?.value,
-      )
-      .map(({ space }) => space),
-  };
-  return { settings, accountHistory, spaceHistory, credential };
-}
-
-export async function listAvailableSpaceModelChoices(tx: ModelReader, actor: Scope) {
-  const rows = await localModels(tx, actor);
   const candidates = new Map<
     string,
     { choice: DefaultModelChoice; count: number; secretId: string }
@@ -194,7 +167,19 @@ export async function listAvailableSpaceModelChoices(tx: ModelReader, actor: Sco
       })
     : [];
   const stored = new Set(secrets.map(({ id }) => id));
-  return unique.filter(({ secretId }) => stored.has(secretId)).map(({ choice }) => choice);
+  const settings: ModelDefaults = {
+    account,
+    space,
+    effective,
+    choices: unique.filter(({ secretId }) => stored.has(secretId)).map(({ choice }) => choice),
+    followingSpaces: memberships
+      .filter(
+        ({ modelOverrideHistory }) =>
+          !SpaceModelDefaultHistory.parse(modelOverrideHistory)[0]?.value,
+      )
+      .map(({ space }) => space),
+  };
+  return { settings, accountHistory, spaceHistory, credential };
 }
 
 export function readModelDefaults(prisma: PrismaClient, actor: Scope) {

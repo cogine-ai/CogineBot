@@ -17,15 +17,21 @@ import {
   spaceApprovalModelSelect,
   spaceApprovalModelSettings,
 } from "./model-credentials.js";
-import { listAvailableSpaceModelChoices, resolveSpaceModelBinding } from "./model-defaults.js";
 import type { PersonalSettingsScope } from "./personal-settings.js";
 import { lockPersonalSettings } from "./personal-settings.js";
 import { IsolationError } from "./scope.js";
 import { withTransactionRetry } from "./transaction-retry.js";
 
 type Scope = PersonalSettingsScope;
-type ApprovalReader = Pick<PrismaClient, "spaceMember" | "spaceModelPreference" | "secret">;
+type ApprovalReader = Pick<PrismaClient, "spaceMember" | "userModelCredential" | "secret">;
 type Account = ApprovalModelDefaults["account"];
+type Choice = ApprovalModelDefaults["choices"][number];
+type LocalChoice = Choice & { modelCredentialId: string; connectionRevision: number };
+type ApprovalChoiceReader = (
+  prisma: ApprovalReader,
+  scope: Scope,
+  providers?: string[],
+) => Promise<LocalChoice[]>;
 type Effective = Omit<ApprovalModelDefaults["effective"], "version"> & {
   accountRevision: number | null;
   connections: Array<ApprovalModelChoice & { connectionRevision: number }>;
@@ -33,6 +39,10 @@ type Effective = Omit<ApprovalModelDefaults["effective"], "version"> & {
 
 function memberKey({ userId, spaceId }: Scope) {
   return { spaceId_userId: { userId, spaceId } };
+}
+
+function preferenceKey({ provider, modelId }: Pick<Choice, "provider" | "modelId">) {
+  return backupChoiceKey({ provider, modelId });
 }
 
 function overridesAccount(member: {
@@ -49,7 +59,7 @@ function overridesAccount(member: {
   );
 }
 
-async function readApprovalSources(prisma: ApprovalReader, actor: Scope) {
+async function readApprovalSources(prisma: Pick<ApprovalReader, "spaceMember">, actor: Scope) {
   const membership = await prisma.spaceMember.findUnique({
     where: memberKey(actor),
     select: {
@@ -72,10 +82,9 @@ async function readApprovalSources(prisma: ApprovalReader, actor: Scope) {
 }
 
 async function resolveApprovalModels(
-  prisma: ApprovalReader,
-  actor: Scope,
   account: Account,
   space: ApprovalModelDefaults["space"],
+  listChoices: (providers: string[]) => Promise<LocalChoice[]>,
 ): Promise<Effective> {
   const { model, backups } = account.value;
   if (space.overridesAccount)
@@ -87,6 +96,7 @@ async function resolveApprovalModels(
       accountRevision: null,
       connections: [],
       missing: [],
+      unsupportedThinking: [],
     };
   if (!model && backups.length === 0)
     return {
@@ -96,27 +106,36 @@ async function resolveApprovalModels(
       accountRevision: null,
       connections: [],
       missing: [],
+      unsupportedThinking: [],
     };
-  const entries = await Promise.all(
-    [model, ...backups].map(async (choice, position) => {
-      if (!choice) return null;
-      const result = await resolveSpaceModelBinding(prisma, actor, choice);
-      return { choice, position, ...result };
-    }),
-  );
+  const entries = [model, ...backups];
+  const candidates = await listChoices([
+    ...new Set(entries.flatMap((choice) => choice?.provider ?? [])),
+  ]);
   const missing: Effective["missing"] = [];
+  const unsupportedThinking: number[] = [];
   const connections: Effective["connections"] = [];
   let primary: ApprovalModelChoice | null = null;
   const fallback: ApprovalModelChoice[] = [];
-  for (const entry of entries) {
-    if (!entry) continue;
-    const { choice, position, credential, unavailable } = entry;
-    if (!credential) {
-      missing.push({ choice, position, reason: unavailable ?? "missing" });
+  for (const [position, choice] of entries.entries()) {
+    if (!choice) continue;
+    const matches = candidates.filter((item) => preferenceKey(item) === preferenceKey(choice));
+    const [candidate] = matches;
+    if (matches.length !== 1 || !candidate) {
+      missing.push({ choice, position, reason: candidate ? "ambiguous" : "missing" });
       continue;
     }
-    const bound = { ...choice, modelCredentialId: credential.id };
-    connections.push({ ...bound, connectionRevision: credential.connectionRevision });
+    const { thinkingLevel, ...selection } = choice;
+    const applies = Boolean(
+      thinkingLevel && candidate.thinkingLevels.some((level) => level === thinkingLevel),
+    );
+    if (thinkingLevel && !applies) unsupportedThinking.push(position);
+    const bound = {
+      ...selection,
+      modelCredentialId: candidate.modelCredentialId,
+      ...(applies && thinkingLevel ? { thinkingLevel } : {}),
+    };
+    connections.push({ ...bound, connectionRevision: candidate.connectionRevision });
     if (position === 0) primary = bound;
     else fallback.push(bound);
   }
@@ -128,12 +147,33 @@ async function resolveApprovalModels(
     accountRevision: account.revision,
     connections,
     missing,
+    unsupportedThinking,
   };
 }
 
-export async function findEffectiveApprovalModels(prisma: ApprovalReader, actor: Scope) {
+export async function findEffectiveApprovalModels(
+  prisma: ApprovalReader,
+  actor: Scope,
+  listChoices: ApprovalChoiceReader,
+) {
   const { account, space } = await readApprovalSources(prisma, actor);
-  return resolveApprovalModels(prisma, actor, account, space);
+  return resolveApprovalModels(account, space, (providers) =>
+    listChoices(prisma, actor, providers),
+  );
+}
+
+/** A partial legacy write must not revive dormant Space settings. */
+export async function readLocalApprovalModelForEdit(
+  prisma: Pick<ApprovalReader, "spaceMember">,
+  actor: Scope,
+) {
+  const { membership, account, space } = await readApprovalSources(prisma, actor);
+  const followsAccount =
+    !space.overridesAccount &&
+    (membership?.approvalModelOverride === false ||
+      account.value.model !== null ||
+      account.value.backups.length > 0);
+  return { space, followsAccount };
 }
 
 /** The current Space must still authorize the exact inherited connection used to judge. */
@@ -144,6 +184,7 @@ export function currentInheritedApprovalConnection(
   return effective.connections.some(
     (connection) =>
       backupChoiceKey(connection) === backupChoiceKey(model) &&
+      connection.thinkingLevel === model.thinkingLevel &&
       connection.connectionRevision === model.connectionRevision,
   );
 }
@@ -166,11 +207,15 @@ function digest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-async function readSettings(tx: Prisma.TransactionClient, actor: Scope) {
-  const [{ membership, account, accountHistory, space }, choices, memberships, scope] =
+async function readSettings(
+  tx: Prisma.TransactionClient,
+  actor: Scope,
+  listChoices: ApprovalChoiceReader,
+) {
+  const [{ membership, account, accountHistory, space }, candidates, memberships, scope] =
     await Promise.all([
       readApprovalSources(tx, actor),
-      listAvailableSpaceModelChoices(tx, actor),
+      listChoices(tx, actor),
       tx.spaceMember.findMany({
         where: { userId: actor.userId, space: { deletingAt: null } },
         orderBy: [{ space: { name: "asc" } }, { spaceId: "asc" }],
@@ -189,11 +234,21 @@ async function readSettings(tx: Prisma.TransactionClient, actor: Scope) {
   if (!membership || !scope || !memberships.some(({ space }) => space.id === actor.spaceId))
     throw new IsolationError();
   const { accountRevision, connections, ...effective } = await resolveApprovalModels(
-    tx,
-    actor,
     account,
     space,
+    async () => candidates,
   );
+  const unique = new Map<string, Choice>();
+  const ambiguous = new Set<string>();
+  for (const candidate of candidates) {
+    const { provider, modelId, thinkingLevels } = candidate;
+    const key = preferenceKey(candidate);
+    if (unique.has(key)) ambiguous.add(key);
+    else unique.set(key, { provider, modelId, thinkingLevels });
+  }
+  const choices = [...unique.entries()]
+    .filter(([key]) => !ambiguous.has(key))
+    .map(([, choice]) => choice);
   const settings: ApprovalModelDefaults = {
     account,
     space,
@@ -209,8 +264,12 @@ async function readSettings(tx: Prisma.TransactionClient, actor: Scope) {
   };
 }
 
-export function readApprovalModelDefaults(prisma: PrismaClient, actor: Scope) {
-  return prisma.$transaction(async (tx) => (await readSettings(tx, actor)).settings, {
+export function readApprovalModelDefaults(
+  prisma: PrismaClient,
+  actor: Scope,
+  listChoices: ApprovalChoiceReader,
+) {
+  return prisma.$transaction(async (tx) => (await readSettings(tx, actor, listChoices)).settings, {
     isolationLevel: "RepeatableRead",
   });
 }
@@ -229,6 +288,7 @@ export function updateApprovalModelDefaults(
   prisma: PrismaClient,
   actor: Scope,
   input: UpdateApprovalModelDefaultsInput,
+  listChoices: ApprovalChoiceReader,
 ) {
   const { clientNonce, ...patch } = input;
   const requestHash = digest(
@@ -245,6 +305,7 @@ export function updateApprovalModelDefaults(
         const { settings, accountHistory, scopeHistory, connections } = await readSettings(
           tx,
           actor,
+          listChoices,
         );
         const conflict = { status: "conflict" as const, settings };
         const unavailable = { status: "unavailable" as const, settings };
@@ -264,12 +325,19 @@ export function updateApprovalModelDefaults(
             settings.followingSpaces.some(({ id }) => !following.has(id))
           )
             return conflict;
-          const allowed = new Set(settings.choices.map(backupChoiceKey));
+          const allowed = new Map(
+            settings.choices.map((choice) => [backupChoiceKey(choice), choice]),
+          );
           const { model, backups } = input.value;
           if (
-            [...(model ? [model] : []), ...backups].some(
-              (choice) => !allowed.has(backupChoiceKey(choice)),
-            )
+            [...(model ? [model] : []), ...backups].some((choice) => {
+              const candidate = allowed.get(backupChoiceKey(choice));
+              return (
+                !candidate ||
+                (choice.thinkingLevel &&
+                  !candidate.thinkingLevels.some((level) => level === choice.thinkingLevel))
+              );
+            })
           )
             return unavailable;
           await tx.user.update({
@@ -312,7 +380,10 @@ export function updateApprovalModelDefaults(
             },
           });
         }
-        return { status: "updated" as const, settings: (await readSettings(tx, actor)).settings };
+        return {
+          status: "updated" as const,
+          settings: (await readSettings(tx, actor, listChoices)).settings,
+        };
       },
       { isolationLevel: "Serializable" },
     ),

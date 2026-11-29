@@ -251,7 +251,10 @@ export async function listModelConnectionReferences(
         select: { ...pin, provider: true, position: true },
       }),
       prisma.spaceMember.findMany({
-        where: { userId },
+        where: {
+          userId,
+          OR: [{ approvalModelOverride: true }, { approvalModelOverride: null }],
+        },
         select: { spaceId: true, approvalModelBackups: true },
       }),
       prisma.spaceModelPreference.findMany({

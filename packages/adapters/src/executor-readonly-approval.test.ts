@@ -3636,13 +3636,7 @@ describe("automatic review connection accounting", () => {
         const chosen = preferences.find((row) => row.isDefault) ?? null;
         Object.assign(f.prisma.spaceModelPreference, {
           findFirst: vi.fn(async () => chosen),
-          findMany: vi.fn(async ({ where }: DbModule.Prisma.SpaceModelPreferenceFindManyArgs) =>
-            inheritedReviewer && where?.modelId === reviewModelId
-              ? preferences
-                  .filter((row) => reviewerBound && row.credentialId === "connection-b")
-                  .map((row) => ({ ...row, modelId: reviewModelId }))
-              : preferences,
-          ),
+          findMany: vi.fn(async () => preferences),
         });
         Object.assign(f.prisma.userModelCredential, {
           findFirst: vi.fn(async ({ where }: DbModule.Prisma.UserModelCredentialFindFirstArgs) => {
@@ -3659,52 +3653,79 @@ describe("automatic review connection accounting", () => {
               ? { ...row, preferences: preferences.filter((item) => item.credentialId === row.id) }
               : null;
           }),
-          findMany: vi.fn(async () => credentials),
+          findMany: vi.fn(async ({ where }: DbModule.Prisma.UserModelCredentialFindManyArgs) =>
+            where?.preferences
+              ? credentials
+                  .filter((row) => row.id === "connection-a" || reviewerBound)
+                  .map((row) => ({
+                    ...row,
+                    preferences: preferences.filter((item) => item.credentialId === row.id),
+                  }))
+              : credentials,
+          ),
         });
+        const readSecret = async ({
+          id,
+          userId,
+          spaceId,
+        }: {
+          id: string;
+          userId: string;
+          spaceId: null;
+        }) => {
+          const credential = credentials.find(
+            (row) => row.secretId === id && row.userId === userId,
+          );
+          if (!credential || missingSecret || spaceId !== null) return null;
+          if (slowBackupAuth && primaryReviewCompleted && credential.id === backupId)
+            await new Promise<void>((resolve) => {
+              finishBackupAuth = resolve;
+              signalBackupAuthStarted();
+            });
+          const settings = {
+            maxTokens: credential.id === "connection-a" ? 97 : 193,
+            contextWindow: credential.id === "connection-a" ? 64000 : 128000,
+          };
+          const key = `synthetic-${credential.id}-key`;
+          return {
+            id,
+            ciphertext: serializeModelSecret({
+              ...(customEndpoints
+                ? {
+                    kind: "openai_compatible",
+                    baseUrl: `https://127.0.0.1:${credential.id === "connection-a" ? 41001 : 41002}/v1`,
+                    apiProtocol: "chat-completions",
+                    enabledModelIds:
+                      !inheritedReviewer || credential.id === "connection-b"
+                        ? [modelId, reviewModelId]
+                        : [modelId],
+                    apiKey: key,
+                  }
+                : { kind: "api_key", key }),
+              maxTokens: 64,
+              models: {
+                [modelId]: { ...settings, ...(reviewThinking ? { reasoning: true } : {}) },
+                [reviewModelId]: {
+                  ...settings,
+                  ...(reviewThinking
+                    ? { reasoning: reviewThinking === "supported" || credential.id !== backupId }
+                    : {}),
+                },
+              },
+            }),
+          };
+        };
         Object.assign(f.prisma.secret, {
           findFirst: vi.fn(
             async ({ where }: { where: { id: string; userId: string; spaceId: null } }) => {
-              const credential = credentials.find(
-                (row) => row.secretId === where.id && row.userId === where.userId,
-              );
-              if (!credential || missingSecret || where.spaceId !== null) return null;
-              if (slowBackupAuth && primaryReviewCompleted && credential.id === backupId)
-                await new Promise<void>((resolve) => {
-                  finishBackupAuth = resolve;
-                  signalBackupAuthStarted();
-                });
-              const settings = {
-                maxTokens: credential.id === "connection-a" ? 97 : 193,
-                contextWindow: credential.id === "connection-a" ? 64000 : 128000,
-              };
-              const key = `synthetic-${credential.id}-key`;
-              return {
-                id: where.id,
-                ciphertext: serializeModelSecret({
-                  ...(customEndpoints
-                    ? {
-                        kind: "openai_compatible",
-                        baseUrl: `https://127.0.0.1:${credential.id === "connection-a" ? 41001 : 41002}/v1`,
-                        apiProtocol: "chat-completions",
-                        enabledModelIds: [modelId, reviewModelId],
-                        apiKey: key,
-                      }
-                    : { kind: "api_key", key }),
-                  maxTokens: 64,
-                  models: {
-                    [modelId]: { ...settings, ...(reviewThinking ? { reasoning: true } : {}) },
-                    [reviewModelId]: {
-                      ...settings,
-                      ...(reviewThinking
-                        ? {
-                            reasoning: reviewThinking === "supported" || credential.id !== backupId,
-                          }
-                        : {}),
-                    },
-                  },
-                }),
-              };
+              return readSecret(where);
             },
+          ),
+          findMany: vi.fn(
+            async ({ where }: { where: { id: { in: string[] }; userId: string; spaceId: null } }) =>
+              (await Promise.all(where.id.in.map((id) => readSecret({ ...where, id })))).filter(
+                Boolean,
+              ),
           ),
         });
         f.prisma.deploymentSettings.findUnique.mockResolvedValue({
