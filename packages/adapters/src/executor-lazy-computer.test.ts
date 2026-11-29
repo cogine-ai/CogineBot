@@ -13,10 +13,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as botMessages from "./bot-messages.js";
 import { BoxSandboxEmulator } from "./box-emulator.js";
 import type * as ComputerLifecycleModule from "./computer-lifecycle.js";
+import { ComputerRecoveryRequiredError } from "./computer-lifecycle.js";
 import { SingleScreenClaimTracker } from "./computer-screens.js";
 import { DaytonaSandboxEmulator } from "./daytona-emulator.js";
 import { ManagedSandboxEmulator } from "./e2b-emulator.js";
 import { createRunExecutor } from "./executor.js";
+import { ModelProviderRunError, TransientModelError } from "./model-output-recovery.js";
 
 const provisionComputer = vi.hoisted(() => vi.fn());
 
@@ -56,7 +58,7 @@ async function runRoutine(
     runtimeError?: Error;
     notifyOnFinish?: boolean;
     secrets?: string[];
-    finalizeResult?: { continuationRunId: string | null } | null;
+    finalizeResult?: { continuationRunId: string | null; routineRetryAt?: Date } | null;
     loseClaim?: boolean;
     emulator?: ManagedSandboxEmulator;
     resume?: {
@@ -466,6 +468,31 @@ afterEach(() => {
 });
 
 describe("run computer provisioning", () => {
+  it.each([
+    () => new ComputerRecoveryRequiredError(),
+    () => new SandboxUnavailableError(),
+    () => new SandboxUnresponsiveError("Could not reach the sandbox supervisor"),
+  ])(
+    "explains a failed computer start in chat without replaying the user's model turn",
+    async (failure) => {
+      provisionComputer.mockRejectedValueOnce(failure());
+      const run = await runRoutine([{ name: "list_files", args: { path: "" } }], {
+        trigger: "user",
+        onRunStarted: vi.fn(),
+      });
+      expect(run.runtimeRun).toHaveBeenCalledOnce();
+      expect(run.finalizeRun).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          outcome: "failed",
+          partialText: "I couldn't start the computer. Please try again when it's available.",
+        }),
+      );
+      expect(run.enqueue).not.toHaveBeenCalledWith(
+        expect.objectContaining({ name: "run.continue" }),
+      );
+    },
+  );
+
   it("preserves a provider start limit as safe computer retry advice", async () => {
     const failure = new SandboxRateLimitError({
       cause: new Error("private synthetic provider diagnosis"),
@@ -506,47 +533,47 @@ describe("run computer provisioning", () => {
   });
 
   it.each([
-    ["unresponsive", () => new SandboxUnresponsiveError("synthetic provider unavailable")],
-    ["accepted start", () => new SandboxUnavailableError()],
+    ["list_files", () => new SandboxUnresponsiveError("synthetic provider unavailable")],
+    ["read_file", () => new SandboxUnavailableError()],
   ] as const)(
-    "uses durable provider-outage backoff for %s without spending all retries in seconds",
-    async (_name, failure) => {
-      const now = Date.UTC(2026, 10, 3, 12);
-      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-      const delays = [15_000, 30_000, 60_000, 120_000, 240_000, 300_000, 300_000];
-      try {
-        for (const [priorFailures, delay] of delays.entries()) {
-          provisionComputer.mockRejectedValueOnce(failure());
-          const f = await runRoutine([{ name: "list_files", args: { path: "" } }], {
-            setupFailures: priorFailures,
-            onRunStarted: vi.fn(),
-          });
-          const retries = (
-            f.enqueue.mock.calls as unknown as [{ name: string; availableAt?: Date }][]
-          )
-            .map(([job]) => job)
-            .filter((job) => job.name === "run.continue");
-          expect(retries).toHaveLength(1);
-          expect(retries[0]!.availableAt?.getTime()).toBe(now + delay);
-          expect(f.run).toMatchObject({ status: "queued", wakeAt: retries[0]!.availableAt });
-          expect(f.finalizeRun).not.toHaveBeenCalled();
-        }
-        provisionComputer.mockRejectedValueOnce(failure());
-        const exhausted = await runRoutine([{ name: "list_files", args: { path: "" } }], {
-          setupFailures: 7,
-          onRunStarted: vi.fn(),
-        });
-        expect(exhausted.finalizeRun).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ outcome: "failed" }),
-        );
-        expect(
-          (exhausted.enqueue.mock.calls as unknown as [{ name: string }][]).some(
-            ([job]) => job.name === "run.continue",
-          ),
-        ).toBe(false);
-      } finally {
-        clock.mockRestore();
-      }
+    "finishes a routine with a notice and a separate retry when %s cannot start the computer",
+    async (name, failure) => {
+      const routineRetryAt = new Date();
+      provisionComputer.mockRejectedValueOnce(failure());
+      const f = await runRoutine([{ name, args: { path: "report.txt" } }], {
+        onRunStarted: vi.fn(),
+        finalizeResult: { continuationRunId: null, routineRetryAt },
+      });
+      expect(f.runtimeRun).toHaveBeenCalledOnce();
+      expect(f.finalizeRun).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          outcome: "failed",
+          retryRoutine: true,
+          unstartedComputerToolId: "exec-0",
+          failureNotice: "I couldn't run this routine because the computer is unavailable.",
+        }),
+      );
+      expect(f.enqueue).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "routine.retry", availableAt: routineRetryAt }),
+      );
+      expect(f.enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ name: "run.continue" }));
+    },
+  );
+
+  it.each([
+    new TransientModelError("Provider unavailable", true),
+    new ModelProviderRunError("404 model not found", true),
+  ])(
+    "notices the owner and requests a bounded routine retry after a model failure",
+    async (error) => {
+      const f = await runRoutine([], { runtimeError: error });
+      expect(f.finalizeRun).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          outcome: "failed",
+          retryRoutine: true,
+          failureNotice: "I couldn't run this routine because the selected model is unavailable.",
+        }),
+      );
     },
   );
 

@@ -85,6 +85,7 @@ import {
   serializeComposerPrompt,
   shouldResetHistoryAfterClear,
   speechFromBlocks,
+  TAKEOVER_REMINDER_TEXT,
   threadClearCancelledRunIds,
   timeSeparatorIds,
   truncateSlashDescription,
@@ -10442,7 +10443,11 @@ const MessageView = memo(function MessageView({
                 className="flex items-center justify-center gap-2 py-1 text-[13.5px] text-muted-foreground"
               >
                 <span className="text-warning">◷</span>
-                <span>{block.text}</span>
+                <span>
+                  {message.role === "system" && block.text === TAKEOVER_REMINDER_TEXT
+                    ? i18n._({ id: TAKEOVER_REMINDER_TEXT, message: TAKEOVER_REMINDER_TEXT })
+                    : block.text}
+                </span>
               </div>
             );
           }

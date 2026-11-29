@@ -311,7 +311,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "write_file",
     description:
-      "Write a UTF-8 file into this bot's home. On a Team Computer, relative paths use the bot folder; use shared/... only for work other bots should share.",
+      "Write a UTF-8 file into this bot's home. Use this directly for source files, tests, and documents; independent files can be written in one turn. On a Team Computer, relative paths use the bot folder; use shared/... only for work other bots should share.",
     inputSchema: {
       type: "object",
       properties: {
@@ -338,7 +338,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "shell",
     description:
-      "Run a command inside this bot's computer. cwd defaults to the bot's folder on a Team Computer and the workspace root on a Private Computer. Output can arrive while the command is still running; tell the user any one-time code or sign-in URL in that output.",
+      "Run a command inside this bot's computer. For file contents use write_file directly, then run the relevant checks together. Desktop protection restricts shell scripts that could affect browser or desktop processes. cwd defaults to the bot's folder on a Team Computer and the workspace root on a Private Computer. Output can arrive while the command is still running; tell the user any one-time code or sign-in URL in that output.",
     inputSchema: {
       type: "object",
       properties: {
@@ -403,10 +403,11 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "message_user",
     description:
-      "Send a short interim update in this chat without ending your turn. The first update normally waits until you have worked for a minute. Progress is limited, so use it for meaningful developments or a brief answer to a new message from the user. Keep it within 500 characters. Write your complete result in your normal final reply.",
+      "Send a short interim update in this chat without ending your turn. Use purpose human_action for the first update when the user will need to authorize access or participate. List the known actions together while you can still work. Ordinary updates wait one minute. Progress is limited, so use it for meaningful developments or a brief answer to a new message from the user. Keep it within 500 characters. Write your complete result in your normal final reply.",
     inputSchema: {
       type: "object",
       properties: {
+        purpose: { type: "string", enum: ["progress", "human_action"] },
         message: {
           type: "string",
           maxLength: 500,
@@ -431,7 +432,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "connect_app",
     description:
-      "When the user asks to connect an application, look up its name or slug in the managed catalog. If a connection card is shown, wait for the user to authorize it. If the app is unavailable, report that without asking for tokens or setup values.",
+      "When a requested task needs access to an application and no suitable connection is available, call this proactively with its name or slug, including GitHub for private repositories or CI. Show the connection card directly. Keep private repository access scoped to the requested repository. Explain required administrator setup if reported. Never ask for tokens in chat. While a connection is pending, finish independent local work.",
     inputSchema: z.toJSONSchema(ConnectAppInput, { io: "input" }),
   },
   {
@@ -609,7 +610,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "web_fetch",
     description:
-      "Fetch a public http(s) page and return readable text. If truncated, pass the returned nextOffset with the same URL to continue. A truncated page without a nextOffset has reached its read limit. Read-only; no JavaScript.",
+      "Fetch readable text from a public HTTP(S) page without JavaScript. A site discovered in a file or an earlier message may pause the run for the user's approval. Deliver independent results before making that call in a separate batch. If truncated, continue with the same URL and returned nextOffset. A truncated page without a nextOffset has reached its read limit.",
     inputSchema: {
       type: "object",
       properties: {

@@ -2395,6 +2395,40 @@ describe("Run progress delivery", () => {
     }
   });
 
+  it("publishes one early handoff with the human prerequisites before continuing local work", async () => {
+    const published = publication();
+    try {
+      const f = fixture({ builtin: true, startedAt: new Date() });
+      f.runtimeRun.mockImplementation(async function* (request) {
+        await request.executeTool!(
+          "message_user",
+          {
+            purpose: "human_action",
+            message: "Connect the repository and approve the site. I will prepare the files now.",
+          },
+          "handoff",
+        );
+        await request.executeTool!(
+          "message_user",
+          { purpose: "human_action", message: "Duplicate reminder" },
+          "repeat",
+        );
+        yield { type: "done", text: "The local files are ready." };
+      });
+      await f.run();
+      expect(published.mock.calls.map((call) => call[3])).toEqual([
+        [
+          {
+            kind: "text",
+            text: "Connect the repository and approve the site. I will prepare the files now.",
+          },
+        ],
+      ]);
+    } finally {
+      published.mockRestore();
+    }
+  });
+
   it("fences a pending progress update once execution is stopped", async () => {
     const shutdown = new AbortController();
     const published = publication();

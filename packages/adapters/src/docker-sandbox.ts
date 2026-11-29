@@ -18,7 +18,7 @@ import type {
   ScreenSession,
   TerminalRequest,
 } from "@rakazo/adapter-kit";
-import { ComputerStorageFullError } from "@rakazo/adapter-kit";
+import { ComputerStorageFullError, SandboxUnresponsiveError } from "@rakazo/adapter-kit";
 import type { ComputerDiskProbeOutcome, ManagedDiskProbe } from "@rakazo/contracts";
 import {
   COMPUTER_DISK_USAGE_MAX_RESPONSE_BYTES,
@@ -176,6 +176,9 @@ export class DockerSandboxProvider implements SandboxProvider {
         spaceId: context.spaceId,
       }),
       signal: context.signal,
+    }).catch((cause: unknown) => {
+      if (context.signal.aborted) throw cause;
+      throw new SandboxUnresponsiveError("Could not reach the sandbox supervisor", { cause });
     });
     if (!res.ok) {
       const detail = await safeBody(res, context.signal);
@@ -184,7 +187,9 @@ export class DockerSandboxProvider implements SandboxProvider {
       if (res.status === 429 && limitError) {
         throw new Error(limitError);
       }
-      throw new Error(`sandbox provision failed: ${res.status} ${detail}`.trim());
+      const message = `sandbox provision failed: ${res.status} ${detail}`.trim();
+      if (res.status >= 500) throw new SandboxUnresponsiveError(message);
+      throw new Error(message);
     }
     const body = await readSandboxJson<{ id: string; resumed?: boolean; started?: boolean }>(
       res,

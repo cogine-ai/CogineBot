@@ -1085,7 +1085,12 @@ const BOT_INTRO_PROMPT =
  * message states how it read its own instructions. The executor gives the
  * "created" trigger no tools (see executor.ts), so this turn can only speak.
  */
-export async function enqueueBotIntroRun(deps: RouterDeps, actor: Actor, bot: Bot): Promise<void> {
+export async function enqueueBotIntroRun(
+  deps: RouterDeps,
+  actor: Actor,
+  bot: Bot,
+  acceptLanguage?: string,
+): Promise<void> {
   const threadId = bot.threadId;
   if (!threadId) return;
   const clientNonce = isBotCreationSpawnKey(bot.spawnKey)
@@ -1156,13 +1161,18 @@ export async function enqueueBotIntroRun(deps: RouterDeps, actor: Actor, bot: Bo
         const existing = await tx.run.findUnique({ where, select });
         if (existing) return requireSameIntent(existing);
       }
+      const language = acceptLanguage?.split(/[,;]/, 1)[0]?.trim();
+      const prompt =
+        language && /^[a-z]{2,3}(?:-[a-z]{4})?(?:-[a-z]{2}|-\d{3})?$/i.test(language)
+          ? `${BOT_INTRO_PROMPT} Write this first reply in the user's interface language (${language}).`
+          : BOT_INTRO_PROMPT;
       const task = await tx.task.create({
         data: {
           spaceId: actor.spaceId,
           botId: bot.id,
           threadId,
           userId: actor.userId,
-          prompt: BOT_INTRO_PROMPT,
+          prompt,
           status: "queued",
         },
       });
@@ -1211,6 +1221,7 @@ interface RouterRequestContext {
   /** Server-authenticated user, independent of the currently selected Space. */
   sessionUserId?: string;
   supportsWebsiteLoginCard?: boolean;
+  acceptLanguage?: string;
   signal?: AbortSignal;
   diskUsageDeadline?: number;
   supportsStorageSelection?: boolean;
@@ -3221,9 +3232,11 @@ export function createRouter(deps: RouterDeps) {
             });
           throw mapSpaceLifecycleError(error);
         }
-        await enqueueBotIntroRun(deps, context.actor, bot).catch((error) => {
-          getLogger().error("bot intro run enqueue", error);
-        });
+        await enqueueBotIntroRun(deps, context.actor, bot, context.acceptLanguage).catch(
+          (error) => {
+            getLogger().error("bot intro run enqueue", error);
+          },
+        );
         return bot;
       }),
       duplicate: newWork.bots.duplicate.handler(async ({ context, input }) => {

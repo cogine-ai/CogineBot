@@ -4448,6 +4448,16 @@ describe("bot intro run", () => {
     );
   });
 
+  it("includes the user's preferred language in the creation prompt", async () => {
+    const { create, deps } = introDeps();
+    await enqueueBotIntroRun(deps, actor, bot, "zh-CN, en;q=0.7");
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ prompt: expect.stringContaining("zh-CN") }),
+      }),
+    );
+  });
+
   it("does nothing when the bot has no thread", async () => {
     const { create, enqueue, deps } = introDeps();
 

@@ -37,6 +37,11 @@ describe("computer lifecycle command guard", () => {
     }
   });
 
+  it("allows reporting the exit status of a project test", () => {
+    expect(protectedComputerLifecycleRefusal('python3 -m unittest; echo "$?"')).toBeUndefined();
+    expect(protectedComputerLifecycleRefusal(`python3 -m unittest; echo "\${?}"`)).toBeUndefined();
+  });
+
   it("keeps ordinary shell work available", () => {
     expect(isProtectedComputerLifecycleCommand("pwd && ls -la")).toBe(false);
     expect(isProtectedComputerLifecycleCommand("node scripts/check.js")).toBe(false);

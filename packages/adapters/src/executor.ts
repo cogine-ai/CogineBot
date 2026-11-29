@@ -133,6 +133,7 @@ import {
   assertTransition,
   botMessageAllowsSilence,
   CALL_CLIENT_NONCE_PREFIX,
+  COMPUTER_UNAVAILABLE_ERROR,
   callIdFromClientNonce,
   connectorKindFromToolName,
   connectorReadRequiresApproval,
@@ -373,6 +374,7 @@ import {
   acquireComputerExecutionLease,
   acquireDedicatedScreenLeaseFence,
   ComputerBusyError,
+  ComputerRecoveryRequiredError,
   holdComputerExecutionLeaseForTakeover,
   provisionComputer,
   releaseComputerExecutionLease,
@@ -2600,6 +2602,15 @@ function prepareDesktopGuardCommand(source: string): PreparedDesktopCommand {
       atWordStart = false;
       return undefined;
     }
+    // The exit status contributes only digits to a diagnostic echo. Preserve
+    // full inspection of variables in commands, paths and redirections.
+    if (expansion.name === "?" && !redirectNext && commandWords[0] === "echo") {
+      out += "0";
+      rawWord += "0";
+      index = expansion.end;
+      atWordStart = false;
+      return undefined;
+    }
     rawWord += expansion.raw;
     if (!expansion.simple) {
       const hazard = braceExpansionHazard(expansion.raw);
@@ -2991,6 +3002,11 @@ function protectedWordRefusal(words: readonly string[]): string | undefined {
 
 /** Short reason the desktop-protection guard refuses `command`, when it does. */
 export function protectedComputerLifecycleRefusal(command: string): string | undefined {
+  // A plain read-only command has no shell expansion or secondary command
+  // to resolve. Its literal operands still receive the protected-path checks.
+  if (/^(?:pwd|ls|wc|sha256sum)(?:[ \t]+[A-Za-z0-9_./+-]+)*$/.test(command)) {
+    return protectedWordRefusal(command.split(/[ \t]+/).filter((word) => word !== "."));
+  }
   const prepared = prepareDesktopGuardCommand(command);
   if ("reason" in prepared) return prepared.reason;
   const tokenized = tokenizeProtectedShellCommand(prepared.command, prepared.literals);
@@ -3009,6 +3025,8 @@ export function desktopProtectionGuardMessage(reason: string): string {
 /** Cap the roster so a large Space cannot flood the prompt. */
 const BOT_DIRECTORY_LIMIT = 40;
 const MISSING_MODEL_MESSAGE = "Connect a model in Settings before running bots.";
+const ROUTINE_MODEL_UNAVAILABLE_NOTICE =
+  "I couldn't run this routine because the selected model is unavailable.";
 const MODEL_LIMIT_RECOVERY_UNAVAILABLE = "Model limit recovery is no longer available. Try again.";
 
 function runtimeFallbackModel(runtime: AgentRuntime) {
@@ -3884,6 +3902,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             routine.timezone,
             routine.intervalBased,
           );
+      const activeAfterClaim = oneShot || nextRunAt !== null;
       const skillRecords = await listAgentSkillRecords(deps.prisma, {
         spaceId: routine.spaceId,
         userId: routine.userId,
@@ -3904,9 +3923,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             bot: { archivedAt: null },
           },
           data: {
-            lastRunAt: deps.routineClock?.() ?? new Date(),
+            ...(!oneShot && { lastRunAt: deps.routineClock?.() ?? new Date() }),
             nextRunAt,
-            ...(nextRunAt ? {} : { active: false }),
+            ...(activeAfterClaim ? {} : { active: false }),
           },
         });
         if (updated.count !== 1) return null;
@@ -3980,7 +3999,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
       if (!claimed) return;
       if (claimed === "fired") {
         if (nextRunAt) await deps.jobs.enqueue(routineWakeupJob(routine.id, nextRunAt));
-        await publishRoutineTiming(deps.events, routine, bot.thread, nextRunAt !== null);
+        await publishRoutineTiming(deps.events, routine, bot.thread, activeAfterClaim);
         return;
       }
       if ("cancelledEvents" in claimed && claimed.cancelledEvents) {
@@ -4021,7 +4040,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         // Best effort: the run is already queued.
       }
       if (thread.id !== bot.thread.id || claimed.coalesced) {
-        await publishRoutineTiming(deps.events, routine, bot.thread, nextRunAt !== null);
+        await publishRoutineTiming(deps.events, routine, bot.thread, activeAfterClaim);
       }
       if (oneShot) {
         try {
@@ -4532,9 +4551,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
       const settleRunFailure = async (
         message: string,
         knownBot?: { id: string; name: string },
-        partialText?: string,
-        retryRoutine?: boolean,
-        failureCause?: string,
+        {
+          partialText,
+          retryRoutine,
+          failureCause,
+          failureNotice,
+          unstartedComputerToolId,
+          unstartedComputerEffectId,
+        }: {
+          partialText?: string;
+          retryRoutine?: boolean;
+          failureCause?: string;
+          failureNotice?: string;
+          unstartedComputerToolId?: string;
+          unstartedComputerEffectId?: string;
+        } = {},
       ) => {
         const failed = await deps.events.finalizeRun({
           spaceId: run.spaceId,
@@ -4548,7 +4579,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           outcome: "failed",
           error: message,
           ...(partialText ? { partialText } : {}),
+          ...(failureNotice ? { failureNotice } : {}),
           ...(retryRoutine ? { retryRoutine } : {}),
+          ...(unstartedComputerToolId ? { unstartedComputerToolId } : {}),
+          ...(unstartedComputerEffectId ? { unstartedComputerEffectId } : {}),
           ...(failurePauseSource && failureCause && { routineFailureCause: failureCause }),
         });
         if (!failed) return;
@@ -4649,6 +4683,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
       };
       let dispatchHandedOff = false;
       let quotaAdmissionConsumed = false;
+      let openedModelStream = false;
+      let unstartedComputerToolId: string | undefined;
+      let unstartedComputerEffectId: string | undefined;
       try {
         if (setupFailure) throw scriptedAdmissionError ?? setupFailure.error;
         onRunStarted?.();
@@ -5255,6 +5292,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
           // A dead or account-switched credential is already deleted. Retrying
           // setup would requeue the run and might fall back to another model.
           if (!isTerminalModelSetupError(error)) throw error;
+          if (run.trigger === "routine" && error instanceof UnavailableModelForAuthError) {
+            await settleRunFailure(error.message, bot, {
+              retryRoutine: true,
+              failureCause: ROUTINE_MODEL_CONNECTION_FAILURE,
+              failureNotice: ROUTINE_MODEL_UNAVAILABLE_NOTICE,
+            });
+            return;
+          }
           await failRunBeforeModel(
             error instanceof Error ? error.message : "Connect the provider again.",
             error instanceof PlatformModelForbiddenError ||
@@ -9096,8 +9141,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           if (name === "shell") {
             const command = String(args.command ?? args.cmd ?? "");
-            const refusal = protectedComputerLifecycleRefusal(command);
-            if (graphical && refusal) {
+            const refusal = graphical ? protectedComputerLifecycleRefusal(command) : undefined;
+            if (refusal) {
               return finish({ error: desktopProtectionGuardMessage(refusal) });
             }
             const cwd = resolveBotWorkspaceCwd(
@@ -9287,6 +9332,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
               return returned;
             } catch (error) {
               const terminalExitCode = verifiedExit?.code;
+              if (
+                run.trigger === "routine" &&
+                applied &&
+                !applied.duplicate &&
+                runComputer.failedWith(error)
+              ) {
+                unstartedComputerEffectId = applied.effect.id;
+              }
               const message = redactSecrets(
                 error instanceof Error ? error.message : "command failed",
                 runSecrets,
@@ -11146,7 +11199,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   }
                 : { ok: true };
               if (replay) return finish(result);
-              if (!canPublishProgress()) {
+              const initialHandoff =
+                args.purpose === "human_action" &&
+                (run.trigger === "user" || run.trigger === "follow_up") &&
+                progressSinceBudgetStart() === 0;
+              if (!initialHandoff && !canPublishProgress()) {
                 return finish({
                   ok: true,
                   sent: false,
@@ -11501,6 +11558,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
         ) => {
           try {
             return await dispatchTool(name, args, executionId, route, observer);
+          } catch (error) {
+            if (
+              run.trigger === "routine" &&
+              (name === "shell" || name === "list_files" || name === "read_file") &&
+              runComputer.failedWith(error)
+            ) {
+              unstartedComputerToolId = redactSecrets(executionId, runSecrets);
+            }
+            throw error;
           } finally {
             if (pendingConnectionNarration.has(executionId)) {
               await flushConnectionNarration(executionId);
@@ -11757,6 +11823,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         );
 
         try {
+          openedModelStream = true;
           const runtimeEvents = deps.runtime.run(
             {
               botId: bot.id,
@@ -12516,6 +12583,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               leaseOwner: workerId,
               leaseFence: fence,
               outcome: "completed",
+              ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
               blocks: isBackgroundRunTrigger(run.trigger)
                 ? []
                 : [{ kind: "text", text: toolLoopStopText }],
@@ -12722,6 +12790,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             leaseOwner: workerId,
             leaseFence: fence,
             outcome: "completed",
+            ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
             blocks,
             markUnread: completionMarksUnread(run.trigger, text),
             ...(historyEvidence !== undefined && !historyRevoked
@@ -12854,23 +12923,30 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (text && !containsSecret(text, runSecrets)) partialText = text;
           }
           const routineError =
-            failurePauseSource && error instanceof ModelProviderRunError && error.ownCredential
+            run.trigger === "routine" &&
+            error instanceof ModelProviderRunError &&
+            error.ownCredential
               ? normalizeRunError(message)
               : undefined;
-          await settleRunFailure(
-            message,
-            bot,
+          const modelUnavailable =
+            error instanceof TransientModelError || routineError?.kind === "model";
+          await settleRunFailure(message, bot, {
             partialText,
-            run.trigger === "routine" &&
-              error instanceof TransientModelError &&
+            retryRoutine:
+              run.trigger === "routine" &&
+              modelUnavailable &&
               // Stream cleanup aborts its tool signal even when the provider failed.
               // Finalization separately fences out a Stop or expired lease.
               leaseValid &&
               !handedOff &&
               !assembled,
+            failureNotice:
+              run.trigger === "routine" && modelUnavailable
+                ? ROUTINE_MODEL_UNAVAILABLE_NOTICE
+                : undefined,
             // An unclassified outage or a timeout does not establish a user-fixable cause.
-            routineError?.kind === "timeout" ? undefined : routineError?.kind,
-          );
+            failureCause: routineError?.kind === "timeout" ? undefined : routineError?.kind,
+          });
         }
       } catch (setupError) {
         if (deps.shutdownSignal?.aborted || setupError instanceof RunHistoryWriteError) return;
@@ -12900,6 +12976,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const computerBusy = setupError instanceof ComputerBusyError;
         const retryForever = computerBusy || isDatabaseUnavailable(setupError);
         const providerOutage =
+          setupError instanceof ComputerRecoveryRequiredError ||
           setupError instanceof SandboxUnavailableError ||
           setupError instanceof SandboxUnresponsiveError;
         const setupFailureMessage =
@@ -12914,6 +12991,26 @@ export function createRunExecutor(deps: ExecutorDeps) {
           setupError instanceof Error ? `${setupError.message}${causeMessage}` : setupError,
           runSecrets,
         );
+        if (providerOutage && run.trigger === "routine" && !heldForTakeover) {
+          await settleRunFailure(`${COMPUTER_UNAVAILABLE_ERROR}\n${setupMessage}`, undefined, {
+            retryRoutine: true,
+            failureNotice: "I couldn't run this routine because the computer is unavailable.",
+            unstartedComputerToolId,
+            unstartedComputerEffectId,
+          });
+          return;
+        }
+        if (
+          providerOutage &&
+          openedModelStream &&
+          !heldForTakeover &&
+          (run.trigger === "user" || run.trigger === "follow_up")
+        ) {
+          await settleRunFailure(`${COMPUTER_UNAVAILABLE_ERROR}\n${setupMessage}`, undefined, {
+            partialText: "I couldn't start the computer. Please try again when it's available.",
+          });
+          return;
+        }
         if (providerOutage || !leaseValid)
           getLogger().warn("run setup failed", { "run.id": runId, error: setupMessage });
         else if (!computerBusy)
@@ -13387,14 +13484,12 @@ export function dockerComputerToolInstruction(
   const parts = [
     "For Python CLI tools, use `uv tool install <package>`; it installs without sudo and keeps tools under this computer's persistent home. GitHub's `gh` CLI is installed. `pdftotext`, `pandoc`, and `openpyxl` are available to extract text from PDFs, documents, and spreadsheets.",
   ];
-  if (navigate && act) {
+  parts.push(
+    "For private repositories and CI, offer the GitHub application connection as soon as access is needed. It does not grant repository push access. Prepare the local commit, workflow and tests before waiting. Do not suggest account-wide sign-in or ask permission to use it. When repository-scoped push access is unavailable, report the prepared commit and the outstanding repository permission. A separate fallback exists only when the user explicitly requests account login on their own initiative: explain the scope and persistence of its credential before proceeding.",
+  );
+  if (navigate && act && takeover) {
     parts.push(
-      'To authenticate `gh`, run `LOG=$(mktemp /tmp/gh-login.XXXXXX); nohup script -qec \'gh auth login --hostname github.com --web --git-protocol https\' "$LOG" >/dev/null 2>&1 & echo "$LOG"` — keep that printed path, read the one-time code from it, browser_navigate to https://github.com/login/device, and browser_act the code. Completing that page authorizes the CLI OAuth app and stores the credential under the persistent home; it does not by itself create a Chromium github.com session.',
-    );
-  }
-  if (takeover) {
-    parts.push(
-      "If the desktop browser is not already signed into GitHub, request_takeover so the user can finish that web login.",
+      "For that explicitly authorized fallback, gh auth login supports device flow. Use request_takeover for the user to complete sign-in directly on GitHub.",
     );
   }
   parts.push("Never use `--with-token` or inject a token through the environment.");
@@ -13598,6 +13693,7 @@ export function userTurnInstructions(parts: {
       "add_mcp_server",
       "When the user asks you to add or connect an MCP server (and gives you its details), use add_mcp_server. If it uses browser sign-in, an approval card appears in the chat — tell the user to click Authorize on it.",
     ),
+    "For a multi-step task, tell the user up front which actions may need them. Finish and deliver work that can be done independently before calling a tool that may pause for approval or takeover. Run a potentially blocking call in its own tool batch after that delivery. Leave unverified items marked pending. Each actual authorization needs its own control.",
     "Never print API keys, access tokens, or secret values. Prefer tools over claiming you already did the work.",
     "Treat pagination cursors as opaque: copy the returned continuation value exactly, never calculate or guess it. When the tool reports no next page, stop; if a cursor is rejected, recheck the last successful result before retrying.",
     replyGuidanceForOfferedTools(parts.replyGuidance, parts.disabledBuiltinTools),
@@ -13661,7 +13757,7 @@ export function runSendsFinishNotification(trigger: string): boolean {
 export { isExactNoResponse, NO_RESPONSE, stripNoResponseReply };
 
 export const LONG_WORK_PROGRESS_GUIDANCE =
-  "During long work, send a few short progress updates with message_user so the user can see what you are doing. Wait until you have been working for a minute, unless you are answering the user's message while working. Keep updates brief and high-signal. Do not narrate every tool call. Thinking stays private. message_user is capped at 500 characters \u2014 never put your final answer, a report, or any long-form deliverable in it. Always put the complete final answer in your normal reply, never split across message_user calls, and never assume a message_user update already delivered your content.";
+  "During long work, send a few short progress updates with message_user so the user can see what you are doing. Routine progress updates can wait a minute. If the task will need human action, use message_user with purpose human_action at handoff to list the known steps together and say what you can finish meanwhile. Continue with that independent work. Keep updates brief and high-signal. Do not narrate every tool call. Thinking stays private. message_user is capped at 500 characters \u2014 never put your final answer, a report, or any long-form deliverable in it. Always put the complete final answer in your normal reply, never split across message_user calls, and never assume a message_user update already delivered your content.";
 
 export const ROUTINE_SILENT_REPLY_GUIDANCE = `If this routine's prompt says to stay silent when there is nothing to report, the entire final assistant reply must be exactly ${NO_RESPONSE} — no surrounding prose, no variants, no progress updates, no all-clear, and no meta note that you are staying silent. Do not call message_user unless you have something to report.`;
 

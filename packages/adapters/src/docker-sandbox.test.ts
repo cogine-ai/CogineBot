@@ -1,4 +1,5 @@
 import type { ProcessEvent } from "@rakazo/adapter-kit";
+import { SandboxUnresponsiveError } from "@rakazo/adapter-kit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DockerSandboxProvider,
@@ -207,6 +208,20 @@ describe("Docker sandbox", () => {
     await expect(
       provider.provision({ botId: "bot", homePath: "/tmp/bot" }, context),
     ).rejects.toThrow("Computer limit reached for space (max: 5)");
+  });
+
+  it.each([
+    async () => {
+      throw new TypeError("fetch failed", { cause: new Error("ECONNREFUSED") });
+    },
+    async () => Response.json({ error: "Docker socket unavailable" }, { status: 503 }),
+  ])("classifies a supervisor outage during provisioning", async (response) => {
+    vi.stubGlobal("fetch", vi.fn(response));
+    const provider = new DockerSandboxProvider("http://supervisor.test", "test-token");
+
+    await expect(
+      provider.provision({ botId: "bot", homePath: "/tmp/bot" }, context),
+    ).rejects.toBeInstanceOf(SandboxUnresponsiveError);
   });
 
   it("stops a streamed file response at the caller-derived encoded limit", async () => {
