@@ -3344,6 +3344,7 @@ describe("automatic review connection accounting", () => {
     removeBackupDuringReview?: boolean;
     disableDuringReview?: boolean;
     disableAfterBackupDispatch?: boolean;
+    disableBeforeClaim?: boolean;
     usageFailure?: boolean;
     slowBackupAuth?: boolean;
   }> = [
@@ -3432,6 +3433,12 @@ describe("automatic review connection accounting", () => {
         backupUsed: true,
         needsManualApproval: true,
       },
+      {
+        primaryDecision: "invalid",
+        disableBeforeClaim: true,
+        backupUsed: true,
+        needsManualApproval: true,
+      },
       { primaryDecision: "ask", usageFailure: true, needsManualApproval: true },
       { primaryDecision: "invalid", slowBackupAuth: true, needsManualApproval: true },
     ].map((scenario) => ({
@@ -3463,6 +3470,7 @@ describe("automatic review connection accounting", () => {
       removeBackupDuringReview,
       disableDuringReview,
       disableAfterBackupDispatch,
+      disableBeforeClaim,
       usageFailure,
       slowBackupAuth,
     }) => {
@@ -3516,6 +3524,14 @@ describe("automatic review connection accounting", () => {
         f.prisma.actionAutoReviewPreference.findUnique.mockImplementation(async () => ({
           enabled: reviewEnabled,
         }));
+        if (disableBeforeClaim) {
+          const updateEffect = f.prisma.externalEffect.update.getMockImplementation()!;
+          f.prisma.externalEffect.update.mockImplementation(async (input) => {
+            const updated = await updateEffect(input);
+            if (input.data.reviewDecision === "pass") reviewEnabled = false;
+            return updated;
+          });
+        }
         let primaryReviewCompleted = false;
         let finishBackupAuth: (() => void) | undefined;
         if (nextApprovalConnection) {

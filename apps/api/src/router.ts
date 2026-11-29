@@ -9527,6 +9527,7 @@ export function createRouter(deps: RouterDeps) {
         const { enabled } = input;
         const scope = { spaceId: actor.spaceId, userId: actor.userId };
         const saved = await deps.prisma.$transaction(async (tx) => {
+          await lockSpaceModelSelection(tx, scope, "write");
           const select = { id: true, enabled: true } as const;
           // An explicit first save pins the preference, including the inherited value.
           const [created] = await tx.actionAutoReviewPreference.createManyAndReturn({
@@ -9534,12 +9535,22 @@ export function createRouter(deps: RouterDeps) {
             skipDuplicates: true,
             select,
           });
-          if (created) return created;
-          const [changed] = await tx.actionAutoReviewPreference.updateManyAndReturn({
-            where: { ...scope, enabled: { not: enabled } },
-            data: { enabled },
-            select,
-          });
+          const changed =
+            created ??
+            (
+              await tx.actionAutoReviewPreference.updateManyAndReturn({
+                where: { ...scope, enabled: { not: enabled } },
+                data: { enabled },
+                select,
+              })
+            )[0];
+          if (changed) {
+            // A previous review must not regain authority after an off/on sequence.
+            await tx.spaceMember.updateMany({
+              where: scope,
+              data: { approvalModelRevision: { increment: 1 } },
+            });
+          }
           return changed;
         });
         if (saved)

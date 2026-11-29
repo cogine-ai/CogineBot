@@ -213,6 +213,7 @@ import {
   loadRunProgressReset,
   loadRunTurnCheckpoint,
   lockMemoryWritePolicyRows,
+  lockSpaceModelSelection,
   MemoryWriteAuthorizationError,
   mergeHistorySourceReferences,
   Prisma,
@@ -5581,8 +5582,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
             select: { effect: true, matchKind: true, matchValue: true },
           })) as ActionApprovalRule[];
         let autoReviewPreferencePromise: Promise<boolean> | undefined;
-        const readAutoReviewPreference = () =>
-          deps.prisma.actionAutoReviewPreference
+        const readAutoReviewPreference = (
+          store: Pick<PrismaClient, "actionAutoReviewPreference"> = deps.prisma,
+        ) =>
+          store.actionAutoReviewPreference
             .findUnique({
               where: {
                 spaceId_userId: {
@@ -7560,6 +7563,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
               : null;
           const approvalModel = approvalSettings?.model;
           const approvalBackups = approvalSettings?.backups ?? [];
+          const backupConsentCurrent = async (
+            store: Pick<PrismaClient, "spaceMember" | "actionAutoReviewPreference"> = deps.prisma,
+          ) => {
+            const [settings, enabled] = await Promise.all([
+              readSpaceApprovalModel(store, run),
+              readAutoReviewPreference(store),
+            ]);
+            return enabled && settings.revision === approvalSettings?.revision;
+          };
           const checker = approvalModel
             ? { provider: approvalModel.provider, model: approvalModel.modelId }
             : reviewable
@@ -7610,6 +7622,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           let reviewReason: string | undefined;
           let appliedReviewDecision: AutoReviewJudgeDecision | undefined;
+          let passedWithBackup = false;
           // The URL-only reviewer is for an unauthenticated read. Other actions still
           // require their complete arguments, even when a destination is new.
           const newSite = siteGate === "new" && name === "web_fetch";
@@ -7868,6 +7881,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             };
           }
 
+          const usesIntendedClaim =
+            name !== "request_takeover" && name !== "connect_app" && pageMode !== "write";
           const runAutoReview = async () => {
             try {
               const task = memoryWriteGated
@@ -7904,11 +7919,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 });
 
               const assertBackupCurrent = async () => {
-                const [settings, enabled] = await Promise.all([
-                  readSpaceApprovalModel(deps.prisma, run),
-                  readAutoReviewPreference(),
-                ]);
-                if (!enabled || settings.revision !== approvalSettings?.revision)
+                if (!(await backupConsentCurrent()))
                   throw new UnavailableModelForAuthError("Approval model settings changed");
                 reviewContext.signal.throwIfAborted();
               };
@@ -8063,7 +8074,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 reviewContext.signal.throwIfAborted();
                 return provider.review(reviewRequest, reviewContext);
               };
-              const judge = injectedReview
+              const reviewed = injectedReview
                 ? await review(injectedReview)
                 : await reviewWithBackups(
                     candidates,
@@ -8074,13 +8085,20 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       // A local write failure cannot turn a checker's verdict into a retry.
                       if (usageFailed && result.decision === "error")
                         return { ...result, stop: true };
-                      if (candidate.backup && result.decision === "pass")
+                      if (candidate.backup && result.decision === "pass") {
                         await assertBackupCurrent();
+                        passedWithBackup = true;
+                      }
                       return result;
                     },
                     reviewContext.signal,
                   );
               if (context.signal.aborted) return;
+              const judge =
+                passedWithBackup && gated && !usesIntendedClaim
+                  ? { ...reviewed, decision: "ask" as const }
+                  : reviewed;
+              passedWithBackup &&= judge.decision === "pass";
               reviewReason = judge.reason;
               gateDecision = applyJudgeDecision({
                 decision: judge.decision,
@@ -8337,13 +8355,41 @@ export function createRunExecutor(deps: ExecutorDeps) {
             from: "approved" | "intended",
           ): Promise<unknown | undefined> => {
             const effect = applied!.effect;
+            const settingsChanged = "Automatic review settings changed.";
+            const claimWithBackupConsent = () =>
+              deps.prisma.$transaction(async (tx) => {
+                // The claim admits execution. Edits and the enable switch share this lock.
+                await lockSpaceModelSelection(tx, run, "read");
+                const current = await backupConsentCurrent(tx);
+                context.signal.throwIfAborted();
+                if (current) return claimIntendedEffect(tx, effect.id);
+                const changed = await tx.externalEffect.updateMany({
+                  where: { id: effect.id, status: "intended" },
+                  data: { reviewDecision: "error", reviewReason: settingsChanged },
+                });
+                return changed.count === 1 ? "withdrawn" : false;
+              });
             const claimed =
               from === "approved" && effect.requiresPeerApprovalRecheck
                 ? await claimDelegatedApprovedEffect(deps.prisma, delegatedApprovalScope(effect.id))
-                : await (from === "approved" ? claimApprovedEffect : claimIntendedEffect)(
-                    deps.prisma,
-                    effect.id,
-                  );
+                : from === "intended" && passedWithBackup
+                  ? await claimWithBackupConsent()
+                  : await (from === "approved" ? claimApprovedEffect : claimIntendedEffect)(
+                      deps.prisma,
+                      effect.id,
+                    );
+            if (claimed === "withdrawn") {
+              reviewReason = settingsChanged;
+              appliedReviewDecision = "error";
+              if (
+                siteGate === "new" &&
+                newSiteOutcome({ trigger: run.trigger, decision: "ask" }) === "deny"
+              )
+                return refuseIntendedEffect("unattended", {
+                  error: "This action needs approval, and a webhook run cannot ask.",
+                });
+              return requestApproval();
+            }
             if (claimed) {
               claimedEffect = true;
               claimedApproval = from === "approved";
@@ -8644,7 +8690,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 // recovery after action approval but before the card was committed.
               } else if (!needsApproval) {
                 // Page writes and app cards commit their receipts with the local change.
-                if (name !== "request_takeover" && name !== "connect_app" && pageMode !== "write") {
+                if (usesIntendedClaim) {
                   const early = await claimOrReturn("intended");
                   if (early !== undefined) return early;
                 }
@@ -8680,13 +8726,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           } else if (needsApproval && applied) {
             return requestApproval();
-          } else if (
-            bypassApproval &&
-            applied &&
-            name !== "request_takeover" &&
-            name !== "connect_app" &&
-            pageMode !== "write"
-          ) {
+          } else if (bypassApproval && applied && usesIntendedClaim) {
             const early = await claimOrReturn("intended");
             if (early !== undefined) return early;
           }

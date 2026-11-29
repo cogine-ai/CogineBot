@@ -1239,6 +1239,30 @@ test("keeps the exact approval model connection and safely clears it after a con
     },
   });
   expect(duplicatePrimary.status()).toBe(400);
+  const references = await rpc<{
+    references: Array<{ name: string; modelId: string; modelCredentialId: string }>;
+  }>(page, "models/references", {
+    credentialId: connections[0]!.id,
+  });
+  expect(
+    references.references.filter((item) => item.name === "Approval model backups"),
+  ).toMatchObject([{ modelId, modelCredentialId: connections[0]!.id }]);
+  const removeReferencedModel = await page.request.post("/rpc/models/connect", {
+    headers: { "x-rakazo-space-id": spaceId! },
+    data: {
+      json: {
+        provider,
+        credentialId: connections[0]!.id,
+        expectedRevision: connections[0]!.connectionRevision,
+        apiKey: "synthetic-first-key",
+        baseUrl: "http://127.0.0.1:8090/v1",
+        modelId: "fixture-other-model",
+        enabledModelIds: ["fixture-other-model"],
+      },
+    },
+  });
+  expect(removeReferencedModel.status()).toBe(400);
+  expect((await removeReferencedModel.json()).json.message).toContain("Approval model backups");
   expect(await scopedReview("getModel")).toEqual({
     model: null,
     backups: [model(1), model(0)],

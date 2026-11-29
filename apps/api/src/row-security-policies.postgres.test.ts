@@ -992,6 +992,10 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     try {
       const second = (await auditRouterFor(userA, spaceA, secondRuntime.prisma)).autoReview;
       expect(await inA(() => api.get())).toMatchObject({ enabled: true });
+      const originalRevision = (await inA(() => api.getModel())).revision;
+      const otherRevision = (
+        await runAsTenant({ spaceId: spaceC, userId: userA }, () => otherSpace.getModel())
+      ).revision;
       expect(await owner.prisma.actionAutoReviewPreference.count({ where: scope })).toBe(0);
       const repeated = async (enabled: boolean) => {
         const result = await Promise.all([
@@ -1013,6 +1017,11 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
         where: scope,
       });
       expect(preference.enabled).toBe(true);
+      expect((await inA(() => api.getModel())).revision).toBe(originalRevision + 3);
+      expect(
+        (await runAsTenant({ spaceId: spaceC, userId: userA }, () => otherSpace.getModel()))
+          .revision,
+      ).toBe(otherRevision);
       const expected = {
         organizationId: orgA,
         spaceId: spaceA,
@@ -1084,9 +1093,17 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     const modelId = "gpt-6.1-sol";
     const modelCredentialId = id("approval-model");
     const secretId = id("approval-model-secret");
-    const empty = { model: null, revision: 0 };
+    const originalRevision = (await inA(() => api.getModel())).revision;
+    const empty = { model: null, revision: originalRevision };
+    const otherSpaceBefore = await runAsTenant({ userId: userA, spaceId: spaceC }, () =>
+      otherSpace.getModel(),
+    );
+    const otherMemberBefore = await runAsTenant(otherScope, () => otherMember.getModel());
     const model = { provider, modelId, modelCredentialId };
-    const choice = { model: { ...model, expectedConnectionRevision: 1 }, expectedRevision: 0 };
+    const choice = {
+      model: { ...model, expectedConnectionRevision: 1 },
+      expectedRevision: originalRevision,
+    };
     vi.stubEnv("RAKAZO_AUTO_REVIEW", "0");
     try {
       const encrypted = await new EncryptedSecretStore("synthetic-audit-fixture-key").put(
@@ -1114,7 +1131,9 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       });
       expect(await inA(() => api.getModel())).toEqual(empty);
       await expect(
-        runAsTenant(otherScope, () => otherMember.setModel(choice)),
+        runAsTenant(otherScope, () =>
+          otherMember.setModel({ ...choice, expectedRevision: otherMemberBefore.revision }),
+        ),
       ).rejects.toMatchObject({
         code: "NOT_FOUND",
       });
@@ -1133,22 +1152,24 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       ]);
       expect(settled).toEqual(
         expect.arrayContaining([
-          { status: "fulfilled", value: { model, revision: 1 } },
+          { status: "fulfilled", value: { model, revision: originalRevision + 1 } },
           { status: "rejected", reason: expect.objectContaining({ code: "CONFLICT" }) },
         ]),
       );
-      expect(await inA(() => api.getModel())).toEqual({ model, revision: 1 });
+      expect(await inA(() => api.getModel())).toEqual({ model, revision: originalRevision + 1 });
       expect(await inA(() => api.get())).toEqual({ enabled: false, checkerAvailable: true });
       expect(
         await runAsTenant({ userId: userA, spaceId: spaceC }, () => otherSpace.getModel()),
-      ).toEqual(empty);
-      expect(await runAsTenant(otherScope, () => otherMember.getModel())).toEqual(empty);
+      ).toEqual(otherSpaceBefore);
+      expect(await runAsTenant(otherScope, () => otherMember.getModel())).toEqual(
+        otherMemberBefore,
+      );
       await owner.prisma.secret.update({
         where: { id: secretId },
         data: { ciphertext: "unreadable-synthetic-secret" },
       });
       expect(await inA(() => api.get())).toEqual({ enabled: false, checkerAvailable: false });
-      expect(await inA(() => api.getModel())).toEqual({ model, revision: 1 });
+      expect(await inA(() => api.getModel())).toEqual({ model, revision: originalRevision + 1 });
       await owner.prisma.secret.update({
         where: { id: secretId },
         data: { ciphertext: encrypted.ciphertext },
@@ -1162,9 +1183,9 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
           'SELECT id FROM public.space_members WHERE "spaceId" = $1 AND "userId" = $2 FOR UPDATE',
           [spaceA, userA],
         );
-        blockedSave = inA(() => api.setModel({ ...choice, expectedRevision: 1 })).catch(
-          (error: unknown) => error,
-        );
+        blockedSave = inA(() =>
+          api.setModel({ ...choice, expectedRevision: originalRevision + 1 }),
+        ).catch((error: unknown) => error);
         await vi.waitFor(
           async () => {
             const { rows } = await owner.pool.query<{ waiting: boolean }>(
@@ -1195,7 +1216,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
         lockedMember.release();
         await blockedSave;
       }
-      expect(await blockedSave).toEqual({ model, revision: 2 });
+      expect(await blockedSave).toEqual({ model, revision: originalRevision + 2 });
       const scope = { userId: userA, spaceId: spaceA };
       expect(await owner.prisma.actionAutoReviewPreference.count({ where: scope })).toBe(0);
       const load = vi
@@ -1229,7 +1250,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
           await releasePreparation.promise;
           throw new Error("Unreadable fixture");
         });
-      const staleChoice = { ...choice, expectedRevision: 2 };
+      const staleChoice = { ...choice, expectedRevision: originalRevision + 3 };
       const pending = Promise.allSettled([
         inA(() => api.setModel(staleChoice)),
         inA(() => api.setModel(staleChoice)),
@@ -1238,15 +1259,17 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
         await vi.waitFor(() => expect(preparing).toHaveBeenCalledTimes(2), { timeout: 2_000 });
         await owner.prisma.userModelCredential.delete({ where: { id: modelCredentialId } });
         expect(await inA(() => api.get())).toEqual({ enabled: true, checkerAvailable: false });
-        expect(await inA(() => api.getModel())).toEqual({ model, revision: 2 });
+        expect(await inA(() => api.getModel())).toEqual({ model, revision: originalRevision + 3 });
         const conflict = {
           code: "CONFLICT",
           message: "Model settings changed. Reload and try again.",
         };
         await expect(inA(() => api.setModel(choice))).rejects.toMatchObject(conflict);
-        expect(await inA(() => api.setModel({ model: null, expectedRevision: 2 }))).toEqual({
+        expect(
+          await inA(() => api.setModel({ model: null, expectedRevision: originalRevision + 3 })),
+        ).toEqual({
           model: null,
-          revision: 3,
+          revision: originalRevision + 4,
         });
         releasePreparation.resolve();
         expect(await pending).toEqual(
@@ -1255,7 +1278,10 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
             reason: expect.objectContaining(conflict),
           })),
         );
-        expect(await inA(() => api.getModel())).toEqual({ model: null, revision: 3 });
+        expect(await inA(() => api.getModel())).toEqual({
+          model: null,
+          revision: originalRevision + 4,
+        });
       } finally {
         releasePreparation.resolve();
         await pending;
@@ -1281,7 +1307,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
             approvalModelProvider: null,
             approvalModelId: null,
             approvalModelCredentialId: null,
-            approvalModelRevision: 0,
+            approvalModelRevision: originalRevision,
           },
         });
         await owner.prisma.userModelCredential.deleteMany({ where: { id: modelCredentialId } });
