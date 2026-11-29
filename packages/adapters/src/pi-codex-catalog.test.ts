@@ -1238,6 +1238,16 @@ describe("applyCodexLiveCatalog", () => {
   const liveFor = (entries: Record<string, CodexCatalogModel[]>) =>
     new Map(Object.entries(entries));
 
+  it("uses the first listed model consistently for duplicate account entries", () => {
+    const id = "gpt-6.2-sol";
+    const rows = [liveModel(id), liveModel(id, { supportsImages: true })];
+    const entries = applyCodexLiveCatalog(base, oauthAuth, liveFor({ "secret-a": rows }));
+    expect(
+      entries.find((entry) => entry.provider === CHATGPT_OAUTH_PROVIDER && entry.id === id)?.images,
+    ).toBe(false);
+    expect(codexConnectionDirectory(rows, id).images[id]).toBe(false);
+  });
+
   it.each([
     [undefined, true, undefined],
     [["text"], false, false],

@@ -412,6 +412,14 @@ export function trustedCodexDirectory(
     : undefined;
 }
 
+function firstCodexModelBySlug(models: readonly CodexCatalogModel[]) {
+  const bySlug = new Map<string, CodexCatalogModel>();
+  for (const model of models) {
+    if (!bySlug.has(model.slug)) bySlug.set(model.slug, model);
+  }
+  return bySlug;
+}
+
 /** Directory-only choices for the account whose credential the caller loaded. */
 export function codexConnectionDirectory(
   models: readonly CodexCatalogModel[] | undefined,
@@ -421,7 +429,7 @@ export function codexConnectionDirectory(
   const bundled = listPiCatalog().filter((entry) => entry.provider === CHATGPT_OAUTH_PROVIDER);
   const known = new Set(bundled.map(({ id }) => id));
   const anchor = bundled[0];
-  const accountImages = new Map(models?.map(({ slug, supportsImages }) => [slug, supportsImages]));
+  const accountModels = firstCodexModelBySlug(models ?? []);
   const observed = trustedCodexDirectory(models, known);
   const discovered = new Map<string, PiCatalogEntry>();
   const entryFor = (id: string, live?: CodexCatalogModel): PiCatalogEntry | undefined => {
@@ -456,7 +464,8 @@ export function codexConnectionDirectory(
     images: Object.fromEntries(
       bundled.map(({ id, images }) => [
         id,
-        accountImages.get(id) ?? (codexAccountCatalogModelIds.has(id) ? null : (images ?? null)),
+        accountModels.get(id)?.supportsImages ??
+          (codexAccountCatalogModelIds.has(id) ? null : (images ?? null)),
       ]),
     ),
     savedModelDirectory: retained
@@ -601,7 +610,7 @@ export function applyCodexLiveCatalog(
   const trusted = new Map<string, Map<string, CodexCatalogModel>>();
   for (const [secretId, models] of liveBySecretId) {
     if (!models.some((model) => knownSlugs.has(model.slug))) continue;
-    trusted.set(secretId, new Map(models.map((model) => [model.slug, model])));
+    trusted.set(secretId, firstCodexModelBySlug(models));
   }
   if (trusted.size === 0) return [...base];
   const baseSet = new Set(base);
