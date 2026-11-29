@@ -1617,6 +1617,17 @@ export const DE_MESSAGES: Record<string, string> = {
   "No free inodes.": "Keine freien Inodes.",
   "Approval model": "Freigabemodell",
   "Approval model backups": "Ersatzmodelle für Freigaben",
+  "Approval model scope": "Geltungsbereich des Freigabemodells",
+  "Approval model source": "Quelle des Freigabemodells",
+  "Saved value": "Gespeicherter Wert",
+  "Save without unavailable backups?": "Ohne nicht verfügbare Ersatzmodelle speichern?",
+  "Several connections match. Choose one for this Space.":
+    "Mehrere Verbindungen passen. Wähle eine für diesen Space aus.",
+  "Connect a model in this Space.": "Verbinde ein Modell in diesem Space.",
+  "Temporarily unavailable": "Vorübergehend nicht verfügbar",
+  "This connection uses its default thinking level.":
+    "Diese Verbindung verwendet ihre standardmäßige Denktiefe.",
+  "Change my default approval models?": "Meine Standardmodelle für Freigaben ändern?",
   "Use default": "Standard verwenden",
   "Loading models…": "Modelle werden geladen…",
 };

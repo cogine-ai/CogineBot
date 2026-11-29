@@ -9474,6 +9474,7 @@ export function createRouter(deps: RouterDeps) {
               modelId,
               modelCredentialId: connection.modelCredentialId,
               expectedConnectionRevision: connection.connectionRevision,
+              availableInSpace: connection.availableInSpace,
               modelLabel: labels.get(JSON.stringify([connection.provider, modelId])) ?? modelId,
               connectionLabel: connection.label,
               ...(thinkingLevels?.length ? { thinkingLevels } : {}),
@@ -9485,14 +9486,32 @@ export function createRouter(deps: RouterDeps) {
         const { actor } = context;
         const conflict = () =>
           new ORPCError("CONFLICT", { message: "Model settings changed. Reload and try again." });
-        const assertCurrentRevision = async (prisma: Pick<PrismaClient, "spaceMember">) => {
-          const { space, followsAccount } = await readLocalApprovalModelForEdit(prisma, actor);
+        const choices = input.overrideBaseline
+          ? approvalChoicesReader(deps, codexCatalog)
+          : undefined;
+        if (choices) await choices(deps.prisma, actor, undefined, true);
+        const assertCurrentRevision = async (
+          prisma: Pick<PrismaClient, "spaceMember" | "userModelCredential" | "secret">,
+        ) => {
+          const { space, accountRevision, effectiveVersion } = await readLocalApprovalModelForEdit(
+            prisma,
+            actor,
+            choices,
+          );
           if (space.revision !== input.expectedRevision) throw conflict();
-          if (followsAccount && !input.enableSpaceOverride)
+          if (
+            input.overrideBaseline &&
+            (input.overrideBaseline.accountRevision !== accountRevision ||
+              input.overrideBaseline.effectiveVersion !== effectiveVersion)
+          )
+            throw conflict();
+          if (space.requiresExplicitOverride && !input.enableSpaceOverride)
             throw new ORPCError("CONFLICT", {
               message: "Enable this Space's override to edit its models.",
             });
-          return followsAccount ? { model: null, backups: [], revision: space.revision } : space;
+          return space.requiresExplicitOverride
+            ? { model: null, backups: [], revision: space.revision }
+            : space;
         };
         const current = await assertCurrentRevision(deps.prisma);
         const primary = input.model === undefined ? current.model : input.model;

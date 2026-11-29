@@ -78,9 +78,15 @@ async function readApprovalSources(prisma: Pick<ApprovalReader, "spaceMember">, 
   const account: Account = accountHistory[0]
     ? { value: accountHistory[0].value, revision: accountHistory[0].revision }
     : { value: { model: null, backups: [] }, revision: 0 };
+  const overriding = membership ? overridesAccount(membership) : false;
   const space = {
     ...spaceApprovalModelSettings(membership),
-    overridesAccount: membership ? overridesAccount(membership) : false,
+    overridesAccount: overriding,
+    requiresExplicitOverride:
+      !overriding &&
+      (membership?.approvalModelOverride === false ||
+        account.value.model !== null ||
+        account.value.backups.length > 0),
   };
   return { membership, account, space, accountHistory };
 }
@@ -177,16 +183,23 @@ export async function findEffectiveApprovalModels(
 
 /** A partial legacy write must not revive dormant Space settings. */
 export async function readLocalApprovalModelForEdit(
-  prisma: Pick<ApprovalReader, "spaceMember">,
+  prisma: ApprovalReader,
   actor: Scope,
+  listChoices?: ApprovalChoiceReader,
 ) {
-  const { membership, account, space } = await readApprovalSources(prisma, actor);
-  const followsAccount =
-    !space.overridesAccount &&
-    (membership?.approvalModelOverride === false ||
-      account.value.model !== null ||
-      account.value.backups.length > 0);
-  return { space, followsAccount };
+  const { account, space } = await readApprovalSources(prisma, actor);
+  const effective = listChoices
+    ? withEffectiveVersion(
+        await resolveApprovalModels(account, space, (providers) =>
+          listChoices(prisma, actor, providers),
+        ),
+      )
+    : null;
+  return {
+    space,
+    accountRevision: account.revision,
+    effectiveVersion: effective?.settings.version,
+  };
 }
 
 /** The current Space must still authorize the exact inherited connection used to judge. */
@@ -220,6 +233,13 @@ function digest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
+function withEffectiveVersion({ accountRevision, connections, ...effective }: Effective) {
+  return {
+    settings: { ...effective, version: digest([effective, accountRevision, connections]) },
+    connections,
+  };
+}
+
 async function readSettings(
   tx: Prisma.TransactionClient,
   actor: Scope,
@@ -246,10 +266,8 @@ async function readSettings(
     ]);
   if (!membership || !scope || !memberships.some(({ space }) => space.id === actor.spaceId))
     throw new IsolationError();
-  const { accountRevision, connections, ...effective } = await resolveApprovalModels(
-    account,
-    space,
-    async () => candidates,
+  const { settings: effective, connections } = withEffectiveVersion(
+    await resolveApprovalModels(account, space, async () => candidates),
   );
   const unique = new Map<string, Choice>();
   const ambiguous = new Set<string>();
@@ -266,7 +284,7 @@ async function readSettings(
   const settings: ApprovalModelDefaults = {
     account,
     space,
-    effective: { ...effective, version: digest([effective, accountRevision, connections]) },
+    effective,
     choices,
     followingSpaces: memberships.filter((row) => !overridesAccount(row)).map(({ space }) => space),
   };
@@ -380,7 +398,11 @@ export function updateApprovalModelDefaults(
                 return conflict;
             }
           }
-          const { overridesAccount: _overridesAccount, ...previous } = settings.space;
+          const {
+            overridesAccount: _overridesAccount,
+            requiresExplicitOverride: _optIn,
+            ...previous
+          } = settings.space;
           await tx.spaceMember.update({
             where: memberKey(actor),
             data: {

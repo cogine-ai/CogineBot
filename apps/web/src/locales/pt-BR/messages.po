@@ -7647,3 +7647,83 @@ msgstr "Não foi possível carregar os modelos"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Approval model backups"
 msgstr "Modelos de reserva para aprovações"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model scope"
+msgstr "Escopo do modelo de aprovação"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model source"
+msgstr "Origem do modelo de aprovação"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Follow my default"
+msgstr "Usar meu padrão"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Override in this Space"
+msgstr "Personalizar neste espaço"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Several connections match. Choose one for this Space."
+msgstr "Várias conexões correspondem. Escolha uma para este espaço."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Connect a model in this Space."
+msgstr "Conecte um modelo neste espaço."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Temporarily unavailable"
+msgstr "Temporariamente indisponível"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This connection uses its default thinking level."
+msgstr "Esta conexão usa o nível de raciocínio padrão."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Change my default approval models?"
+msgstr "Alterar meus modelos de aprovação padrão?"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "My default"
+msgstr "Meu padrão"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This Space"
+msgstr "Este espaço"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "System default"
+msgstr "Padrão do sistema"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "No account default"
+msgstr "Sem padrão da conta"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Settings changed elsewhere."
+msgstr "As configurações foram alteradas em outro lugar."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Choose a model connection in this Space."
+msgstr "Escolha uma conexão de modelo neste espaço."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Following Spaces use their own connection for new runs."
+msgstr "Os espaços que seguem esse padrão usam sua própria conexão nas novas execuções."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Confirm"
+msgstr "Confirmar"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Reload"
+msgstr "Recarregar"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Saved value"
+msgstr "Valor salvo"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Save without unavailable backups?"
+msgstr "Salvar sem os modelos de reserva indisponíveis?"

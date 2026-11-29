@@ -2,6 +2,7 @@
 
 import { i18n } from "@lingui/core";
 import type {
+  ApprovalModelDefaults,
   ModelApiProtocol,
   ModelBackupChoice,
   ModelCredential,
@@ -39,7 +40,22 @@ const models = vi.hoisted(() => ({
 
 const scope = vi.hoisted(() => ({ generation: 0, spaceId: "space-1" }));
 const autoReview = vi.hoisted(() => ({
-  getModel: vi.fn(async () => ({ model: null, revision: 0 })),
+  modelDefaults: vi.fn(
+    async (): Promise<ApprovalModelDefaults> => ({
+      account: { value: { model: null, backups: [] }, revision: 0 },
+      space: { model: null, revision: 0, overridesAccount: false },
+      effective: {
+        model: null,
+        revision: 0,
+        source: "system",
+        missing: [],
+        unsupportedThinking: [],
+        version: "a".repeat(64),
+      },
+      choices: [],
+      followingSpaces: [],
+    }),
+  ),
   modelOptions: vi.fn(async () => []),
   setModel: vi.fn(),
 }));
