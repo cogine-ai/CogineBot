@@ -1,0 +1,1707 @@
+import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
+import { Agent } from "@earendil-works/pi-agent-core";
+import type { Api, AssistantMessage, Model, Models } from "@earendil-works/pi-ai";
+import { Type, validateToolArguments } from "@earendil-works/pi-ai";
+import type {
+  AdapterContext,
+  AgentRunRequest,
+  AgentRuntimeEvent,
+  AgentToolCompletion,
+  AgentToolExecutionResult,
+  ConnectorRoute,
+  ConnectorTool,
+  ModelCallObserver,
+  ToolResultHistoryReference,
+} from "@rakazo/adapter-kit";
+import {
+  abortableDelay,
+  createStreamingRedactor,
+  MODEL_OUTPUT_CUT_ERROR,
+  redactSecrets,
+} from "@rakazo/core";
+import { getLogger } from "@rakazo/logging";
+import { isToolPauseResult } from "./approval-effect.js";
+import { automated } from "./automated-messages.js";
+import { connectionIdArgument, credentialArgument } from "./bot-secrets.js";
+import { FIND_TOOL, findTools, partitionTools, USE_TOOL } from "./builtin-tool-bridge.js";
+import { DELEGATION_TOOL_NAMES } from "./builtin-tools.js";
+import { withCloudflareGatewayAuth } from "./cloudflare-ai-gateway.js";
+import {
+  boundToolResult,
+  copyToolResultProvenance,
+  markToolResultContent,
+  TOOL_RESULT_HISTORY_MIN_LENGTH,
+  toolResultContentProvenance,
+  validatedToolResultHistoryReference,
+} from "./context-selection.js";
+import { formatCurrentTimeInstruction } from "./current-time.js";
+import { redactInterruptedOutput } from "./model-output-recovery.js";
+import {
+  normalizeOpenAiToolParameters,
+  openAiToolParametersNeedNormalization,
+} from "./openai-tool-parameters.js";
+import { createPiImageTokenEstimator } from "./pi-image-context.js";
+import type { ActiveReplyJoin, CutReplyReason, FallbackStreamState } from "./pi-model-stream.js";
+import {
+  assistantText,
+  continueCutReply,
+  fallbackAwareModelStream,
+  MODEL_PARTIAL_FAILURE_ERROR,
+  messageHasToolCall,
+  providerFailureText,
+  reliableModelStream,
+  sanitizeError,
+  sanitizeProviderError,
+  sanitizeSensitiveText,
+} from "./pi-model-stream.js";
+import type { RuntimeModelTarget } from "./pi-request-models.js";
+import {
+  cardOutputCeiling,
+  conversationSessionId,
+  modelForCompletion,
+  resolveRuntimeModel,
+  thinkingLevelFor,
+} from "./pi-request-models.js";
+import type { PiAgentRuntimeOptions } from "./pi-runtime.js";
+import { clipToolResultContent, clipToolResultText } from "./pi-runtime-limits.js";
+import type { PiDispatchBudget } from "./pi-usage.js";
+import { observedPiStream } from "./pi-usage.js";
+import { createRuntimeContextPolicy, VERBATIM_TOOL_RESULTS } from "./runtime-context.js";
+import { SCHEDULE_TOOL_NAMES } from "./schedule-tools.js";
+import type { FinishedShellCommand } from "./shell-command-stream.js";
+import { deliverFinishedShells } from "./shell-command-stream.js";
+import { textContentArg } from "./tool-text.js";
+import {
+  isVerbatimMcpResult,
+  markMcpToolResultRoute,
+  mcpToolResultRoute,
+} from "./verbatim-mcp-result.js";
+
+export interface ToolCallBudget {
+  count: number;
+  exceeded: boolean;
+  limit: number;
+  inFlight: number;
+}
+
+// Pi forwards these names to OpenAI Responses, whose function-name contract is
+// ^[a-zA-Z0-9_-]+$ with a maximum length of 64 characters.
+const AGENT_TOOL_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/;
+
+const MAX_AGENT_TOOL_NAME_LENGTH = 64;
+
+const FALLBACK_AGENT_TOOL_NAME = "connector_tool";
+
+/** Optional self-host fuse. Unset, empty, or 0 means unlimited (default). */
+export function maxToolCallsPerTurn(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.MAX_TOOL_CALLS_PER_TURN?.trim();
+  if (!raw) return 0;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.floor(parsed);
+}
+
+/** The same offered definitions and reserved bridge identity are used during recovery. */
+export function partitionRuntimeTools(toolDefs: readonly ConnectorTool[]) {
+  const { listed, deferred } = partitionTools(toolDefs);
+  return {
+    deferred,
+    listed: listed.map((tool) =>
+      toolDefs.includes(tool)
+        ? tool
+        : { ...tool, route: { connectorId: "builtin", toolName: tool.name } },
+    ),
+  };
+}
+
+export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost): AgentTool[] {
+  const { listed, deferred } = partitionRuntimeTools(toolDefs);
+  const tools = namedAgentTools(listed).map(({ tool, name }) =>
+    toAgentTool(tool, host, name, { deferred }),
+  );
+  if (!deferred.length) return tools;
+  const runnable = new Map(
+    [...tools, ...deferred.map((tool) => toAgentTool(tool, host, tool.name, { viaUseTool: true }))]
+      .filter((tool) => tool.name !== FIND_TOOL && tool.name !== USE_TOOL)
+      .map((tool) => [tool.name, tool]),
+  );
+  return tools.map((tool) =>
+    tool.name === USE_TOOL
+      ? {
+          ...tool,
+          executionMode: "sequential" as const,
+          execute: async (toolCallId, params, signal, onUpdate) => {
+            const { name, arguments: args } = params as { name: string; arguments?: unknown };
+            const inner = runnable.get(name);
+            if (!inner) {
+              host.queue.push({
+                type: "tool",
+                name: USE_TOOL,
+                args: params as Record<string, unknown>,
+                executionId: JSON.stringify(["pi-tool", host.agentNamespace ?? "main", toolCallId]),
+                response: host.modelResponses,
+              });
+              throw new Error(`${name} is not available. Use a name find_tool lists.`);
+            }
+            const prepared = inner.prepareArguments?.(args ?? {}) ?? args ?? {};
+            const validated = validateToolArguments(inner, {
+              type: "toolCall",
+              id: toolCallId,
+              name,
+              arguments: prepared as never,
+            });
+            return inner.execute(toolCallId, validated, signal, onUpdate);
+          },
+        }
+      : tool,
+  );
+}
+
+/** Shared canonical mapping for model schemas and checkpoint validation. */
+export function namedAgentTools(toolDefs: readonly ConnectorTool[]) {
+  // Registration order is incidental. Canonicalize before allocating collision suffixes
+  // so both provider-visible names and JSON schema serialization stay stable.
+  const canonicalJson = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonicalJson);
+    if (value && typeof value === "object") {
+      return Object.fromEntries(
+        Object.entries(value)
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([key, item]) => [key, canonicalJson(item)]),
+      );
+    }
+    return value;
+  };
+  const ordered = toolDefs
+    .map((tool) => ({
+      tool: {
+        ...tool,
+        inputSchema: canonicalJson(tool.inputSchema) as Record<string, unknown>,
+      },
+      key: JSON.stringify(canonicalJson(tool)),
+    }))
+    .sort((a, b) => {
+      // Internal discovery must keep its reserved names even beside a conflicting connector.
+      const priority = (tool: ConnectorTool) => (tool.route?.connectorId === "builtin" ? 0 : 1);
+      return a.tool.name < b.tool.name
+        ? -1
+        : a.tool.name > b.tool.name
+          ? 1
+          : priority(a.tool) - priority(b.tool) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+    })
+    .map(({ tool }) => tool);
+  const names = normalizeAgentToolNames(ordered);
+  return ordered.map((tool, index) => ({ tool, name: names[index]! }));
+}
+
+/**
+ * Normalize connector names only at the boundary where they are exposed to Pi.
+ * Connector execution continues to use the original name captured by toAgentTool.
+ */
+export function normalizeAgentToolName(name: string): string {
+  if (isProviderSafeAgentToolName(name)) return name;
+  const normalized = name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return (normalized || FALLBACK_AGENT_TOOL_NAME).slice(0, MAX_AGENT_TOOL_NAME_LENGTH);
+}
+
+/**
+ * Return one valid, unique model-facing name per connector tool.
+ * Existing valid names are reserved first so sanitizing a connector cannot
+ * rename or shadow a builtin tool with the same valid name.
+ */
+const ACTIVITY_DETAIL_LIMIT = 90;
+
+/** One human-readable line describing a tool call, shown live in the thread. */
+export function describeToolActivity(toolName: string, args: unknown): string {
+  const record = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+  if (toolName === USE_TOOL) return describeToolActivity(String(record.name), record.arguments);
+  if (toolName === FIND_TOOL) return "Finding a tool";
+  const detail = (value: unknown): string => {
+    const text = sanitizeSensitiveText(String(value ?? ""))
+      .replaceAll(/\s+/g, " ")
+      .trim();
+    return text.length > ACTIVITY_DETAIL_LIMIT ? `${text.slice(0, ACTIVITY_DETAIL_LIMIT)}…` : text;
+  };
+  if (toolName === "shell") return `Running: ${detail(record.command)}`;
+  if (toolName === "read_file") return `Reading ${detail(record.path)}`;
+  if (toolName === "write_file") return `Writing ${detail(record.path)}`;
+  if (toolName === "list_files") return `Listing ${detail(record.path ?? ".")}`;
+  if (toolName === "attach_file") return `Attaching ${detail(record.path)}`;
+  if (toolName === "open_path") return `Opening ${detail(record.path)}`;
+  if (toolName === "render_plot") return "Rendering a chart";
+  if (toolName === "save_page") {
+    return record.help === true ? "Reading the page kit reference" : "Working on a page";
+  }
+  if (toolName === "add_mcp_server") return `Connecting MCP server: ${detail(record.name)}`;
+  if (toolName === "computer_observe") return "Looking at the screen";
+  if (toolName === "browser_navigate")
+    return `Opening page: ${detail(redactActivityUrl(record.url))}`;
+  if (toolName === "browser_snapshot") return "Reading the page";
+  if (toolName === "browser_act") return "Using the page";
+  if (toolName === "computer_act") return "Operating the computer";
+  if (toolName === "run_subagent") return `Delegating to helper: ${detail(record.name)}`;
+  if (toolName === "create_space") return `Creating space: ${detail(record.name)}`;
+  if (toolName === "remember") return "Saving a note to memory";
+  if (toolName === "save_shared_memory") return `Saving shared memory: ${detail(record.path)}`;
+  if (toolName === "web_search") return `Searching the web: ${detail(record.query)}`;
+  if (toolName === "web_fetch") return `Reading page: ${detail(redactActivityUrl(record.url))}`;
+  if (toolName === "skill_read") return `Reading skill: ${detail(record.name)}`;
+  if (toolName === "skill_create") return `Creating skill: ${detail(record.name ?? "skill")}`;
+  if (toolName === "skill_update")
+    return `Updating skill: ${detail(record.name ?? record.skillId)}`;
+  if (toolName === "skill_delete")
+    return `Deleting skill: ${detail(record.name ?? record.skillId)}`;
+  const mcp = toolName.match(/^mcp__(.+?)__(.+)$/);
+  if (mcp) return `Using ${mcp[1]}: ${mcp[2]}`;
+  return `Using ${toolName}`;
+}
+
+export function normalizeAgentToolNames(tools: readonly ConnectorTool[]): string[] {
+  const reservedValidNames = new Set(
+    tools.filter((tool) => isProviderSafeAgentToolName(tool.name)).map((tool) => tool.name),
+  );
+  const usedNames = new Set<string>();
+
+  return tools.map((tool) => {
+    const base = normalizeAgentToolName(tool.name);
+    const originalIsValid = isProviderSafeAgentToolName(tool.name);
+    let candidate = base;
+
+    if (usedNames.has(candidate) || (!originalIsValid && reservedValidNames.has(candidate))) {
+      candidate = withToolNameSuffix(base, stableToolNameHash(tool.name));
+    }
+
+    let suffix = 2;
+    while (usedNames.has(candidate) || (!originalIsValid && reservedValidNames.has(candidate))) {
+      candidate = withToolNameSuffix(base, `${stableToolNameHash(tool.name)}_${suffix}`);
+      suffix += 1;
+    }
+
+    usedNames.add(candidate);
+    return candidate;
+  });
+}
+
+function isProviderSafeAgentToolName(name: string): boolean {
+  return AGENT_TOOL_NAME_PATTERN.test(name) && name.length <= MAX_AGENT_TOOL_NAME_LENGTH;
+}
+
+function withToolNameSuffix(base: string, suffix: string): string {
+  const suffixWithSeparator = `_${suffix}`;
+  const prefixLength = Math.max(1, MAX_AGENT_TOOL_NAME_LENGTH - suffixWithSeparator.length);
+  return `${base.slice(0, prefixLength)}${suffixWithSeparator}`;
+}
+
+function stableToolNameHash(name: string): string {
+  let hash = 2166136261;
+  for (const character of name) {
+    hash ^= character.codePointAt(0) ?? 0;
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+/**
+ * Normalize `request_secret` arguments.
+ *
+ * Missing label/purpose must fail rather than filling Code/otp placeholders.
+ * `credential` and `replace` must survive: the executor stores a submitted
+ * value only when `credential` is present, and it validates the destination
+ * shape itself. An earlier version of this function listed only
+ * label/purpose/connectionId, so every credential the model supplied was
+ * dropped here and the saved value had nowhere to go. Top-level destination
+ * fields and a JSON string credential are folded into `credential` so they
+ * are not dropped the same way.
+ */
+export function prepareRequestSecretArguments(raw: Record<string, unknown>) {
+  const label = raw.label == null ? "" : String(raw.label);
+  const purpose = raw.purpose == null ? "" : String(raw.purpose);
+  if (!label.trim() || !purpose.trim()) {
+    throw new Error(
+      `request_secret requires a non-empty label and purpose (received: ${
+        Object.keys(raw).sort().join(", ") || "no arguments"
+      })`,
+    );
+  }
+  const credential = credentialArgument(raw);
+  const connectionId = connectionIdArgument(raw.connectionId);
+  return {
+    label,
+    purpose,
+    ...(connectionId ? { connectionId } : {}),
+    ...(credential !== undefined ? { credential } : {}),
+    ...(raw.fields === undefined ? {} : { fields: raw.fields }),
+    ...(raw.replace === true ? { replace: true } : {}),
+  };
+}
+
+function toAgentTool(
+  tool: ConnectorTool,
+  host: ToolHost,
+  exposedName: string,
+  { deferred = [], viaUseTool = false }: { deferred?: ConnectorTool[]; viaUseTool?: boolean } = {},
+): AgentTool {
+  return {
+    name: exposedName,
+    label: tool.name,
+    description: tool.description,
+    // One sequential tool makes Pi execute the whole batch in call order,
+    // including reads that must see a preceding memory or schedule write.
+    ...(SCHEDULE_TOOL_NAMES.has(tool.name) ||
+    tool.name === "remember" ||
+    tool.name === "search_history" ||
+    tool.name === "read_history" ||
+    tool.name === "request_takeover"
+      ? { executionMode: "sequential" as const }
+      : {}),
+    parameters: parametersFor(tool),
+    prepareArguments: (args: unknown) => {
+      const raw = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+      if (tool.name === "destination.write") {
+        return {
+          collection: String(raw.collection ?? "notes"),
+          title: String(raw.title ?? "Rakazo result"),
+          body: String(raw.body ?? ""),
+        };
+      }
+      if (tool.name === "remember") {
+        // Preserve exact correction arguments for validation and approval binding.
+        if (Object.hasOwn(raw, "correction")) return raw;
+        return {
+          content: String(raw.content ?? ""),
+          path: String(raw.path ?? "MEMORY.md"),
+        };
+      }
+      if (tool.name === "request_takeover") {
+        return { reason: String(raw.reason ?? "I need you on the screen.") };
+      }
+      if (tool.name === "ask_user") {
+        const options = Array.isArray(raw.options) ? raw.options.map(String) : raw.options;
+        return {
+          question: String(raw.question ?? "What should I use?"),
+          // Keep a missing/invalid options value as-is so schema minItems can reject it;
+          // do not coerce to [] (that used to look like a valid empty list upstream).
+          options,
+        };
+      }
+      if (tool.name === "request_secret") {
+        return prepareRequestSecretArguments(raw);
+      }
+      if (tool.name === "write_file") {
+        return {
+          path: String(raw.path ?? "notes/result.txt"),
+          content: textContentArg(raw.content, ""),
+        };
+      }
+      if (tool.name === "computer_act") {
+        return {
+          actions: Array.isArray(raw.actions) ? raw.actions : [],
+          observe: raw.observe === undefined ? true : Boolean(raw.observe),
+          settle_ms: Number(raw.settle_ms ?? 350),
+        };
+      }
+      if (tool.name === "list_files") return { path: String(raw.path ?? "") };
+      if (tool.name === "read_file" || tool.name === "open_path") {
+        return { path: String(raw.path ?? "") };
+      }
+      if (tool.name === "launch_app") {
+        return {
+          application: String(raw.application ?? ""),
+          uri: raw.uri ? String(raw.uri) : "",
+        };
+      }
+      if (tool.name === "shell") {
+        return {
+          command: String(raw.command ?? ""),
+          // The executor chooses the bot-scoped default, including Team workspaces.
+          ...(raw.cwd ? { cwd: String(raw.cwd) } : {}),
+        };
+      }
+      if (tool.name === "run_subagent") {
+        return {
+          name: String(raw.name ?? "helper"),
+          task: String(raw.task ?? ""),
+          instructions: raw.instructions ? String(raw.instructions) : "",
+          model_provider: raw.model_provider ? String(raw.model_provider) : "",
+          model_id: raw.model_id ? String(raw.model_id) : "",
+          model_credential_id: raw.model_credential_id ? String(raw.model_credential_id) : "",
+        };
+      }
+      if (tool.name === "spawn_bot") {
+        return {
+          name: String(raw.name ?? ""),
+          title: raw.title ? String(raw.title) : "",
+          instructions: raw.instructions ? String(raw.instructions) : "",
+          prompt: raw.prompt ? String(raw.prompt) : "",
+          computer_mode: raw.computer_mode ? String(raw.computer_mode) : "",
+        };
+      }
+      if (tool.name === "update_bot") {
+        const notifyRaw = raw.notifyOnFinish ?? raw.notify_on_finish;
+        return {
+          ...(raw.name !== undefined ? { name: String(raw.name) } : {}),
+          ...(raw.title !== undefined ? { title: String(raw.title) } : {}),
+          ...(raw.description !== undefined ? { description: String(raw.description) } : {}),
+          ...(raw.color !== undefined ? { color: String(raw.color) } : {}),
+          ...(raw.artifact_id !== undefined ? { artifact_id: String(raw.artifact_id) } : {}),
+          ...(raw.use_attached_image !== undefined
+            ? { use_attached_image: raw.use_attached_image }
+            : {}),
+          ...(notifyRaw !== undefined ? { notifyOnFinish: notifyRaw } : {}),
+          ...Object.fromEntries(
+            [
+              "instructions",
+              "model",
+              "connection",
+              "modelQuery",
+              "thinkingLevel",
+              "voice",
+              "readAloud",
+            ]
+              .filter((key) => raw[key] !== undefined)
+              .map((key) => [key, raw[key]]),
+          ),
+        };
+      }
+      if (tool.name === "create_space") {
+        return { name: String(raw.name ?? "") };
+      }
+      if (tool.name === "archive_bot" || tool.name === "delete_bot") {
+        return {
+          confirm_name: String(raw.confirm_name ?? raw.confirmName ?? ""),
+          bot_id: raw.bot_id ? String(raw.bot_id) : raw.botId ? String(raw.botId) : "",
+        };
+      }
+      return raw as never;
+    },
+    execute: async (toolCallId, params): Promise<AgentToolResult<unknown>> => {
+      host.signal.throwIfAborted();
+      const args = (params ?? {}) as Record<string, unknown>;
+      const rawCallId =
+        toolCallId || `${host.request.runId}:${tool.name}:${host.toolCallSeq.value++}`;
+      // Backend idempotency includes the agent namespace; Pi wire IDs remain untouched.
+      const executionId = JSON.stringify(["pi-tool", host.agentNamespace ?? "main", rawCallId]);
+      if (host.pausePending) return { content: [], details: { skipped: true }, terminate: true };
+      if (tool.route?.connectorId !== "builtin" && host.request.availableToolNames) {
+        const available = await host.request.availableToolNames();
+        if (!available.includes(tool.name)) throw new Error(`${tool.name} is no longer available.`);
+      }
+      if (host.depth === 0) await host.captureCheckpoint?.(rawCallId, executionId);
+      if (host.pausePending) return { content: [], details: { skipped: true }, terminate: true };
+      if (!beginToolCall(host)) {
+        return {
+          content: [{ type: "text", text: "Skipped: tool-call limit reached." }],
+          details: { skipped: true },
+        };
+      }
+      host.queue.push({
+        type: "tool",
+        name: tool.name,
+        args,
+        executionId,
+        response: host.modelResponses,
+        ...(viaUseTool ? { viaUseTool: true } : {}),
+      });
+      const startedAt = Date.now();
+      let result: unknown;
+      let failure: unknown;
+      let resolvedRoute = tool.route?.resourceId ? { ...tool.route } : undefined;
+      const beforeInputPause = () => host.queue.waitForConsumer(host.signal);
+      try {
+        result = await (async () => {
+          if (
+            host.request.executeTool &&
+            (tool.name === "request_takeover" ||
+              tool.name === "run_subagent" ||
+              tool.name === "add_mcp_server")
+          ) {
+            // Give the Run its narration and audit before the tool can post or pause.
+            await beforeInputPause();
+            host.signal.throwIfAborted();
+            if (host.pausePending) {
+              return { content: [], details: { skipped: true }, terminate: true };
+            }
+          }
+          if (tool.name === "request_takeover") {
+            if (host.request.executeTool) {
+              let result: unknown;
+              try {
+                result = await host.request.executeTool(tool.name, args, executionId, tool.route);
+              } catch (error) {
+                host.controlFailure.error = error;
+                host.pausePending = true;
+                throw error;
+              }
+              if (isAgentToolExecutionResult(result)) {
+                if (isToolPauseResult(result)) {
+                  host.pausePending = true;
+                  const details = result.details as { takeover?: unknown; resumable?: unknown };
+                  if (details.takeover === "stopped" && details.resumable === false) {
+                    host.controlFailure.nonResumableStop = true;
+                  }
+                }
+                return result;
+              }
+              return {
+                content: [
+                  {
+                    type: "text",
+                    text:
+                      result &&
+                      typeof result === "object" &&
+                      "takeover" in result &&
+                      result.takeover === "requested"
+                        ? "Takeover requested."
+                        : serializeToolResult(
+                            result,
+                            host.request.contextStrategy,
+                            tool.name,
+                            args,
+                          ),
+                  },
+                ],
+                details: result,
+              };
+            }
+            host.pausePending = true;
+            host.queue.push({
+              type: "takeover",
+              ...(host.request.onCheckpoint ? { executionId } : {}),
+              reason: String(args.reason ?? "I need you on the screen."),
+            });
+            return {
+              content: [{ type: "text", text: "Takeover requested." }],
+              details: args,
+              terminate: true,
+            };
+          }
+          if (tool.name === "ask_user") {
+            const options = Array.isArray(args.options)
+              ? args.options.map((option) => String(option).trim())
+              : [];
+            if (
+              options.length < 2 ||
+              options.length > 4 ||
+              options.some((option) => option.length === 0 || option.length > 80) ||
+              new Set(options).size !== options.length
+            ) {
+              throw new Error("ask_user requires two to four unique, non-empty options");
+            }
+            host.pausePending = true;
+            host.queue.push({
+              type: "ask",
+              ...(host.request.onCheckpoint ? { executionId } : {}),
+              text: String(args.question ?? "What should I use?"),
+              actions: options.map((label, index) => ({
+                id: `choice-${index + 1}`,
+                label,
+              })),
+            });
+            return {
+              content: [{ type: "text", text: "Waiting for the user's choice." }],
+              details: args,
+              terminate: true,
+            };
+          }
+          if (tool.name === "request_secret") {
+            if (host.request.executeTool) {
+              const result = await host.request.executeTool(
+                tool.name,
+                args,
+                executionId,
+                undefined,
+                {
+                  beforeInputPause,
+                },
+              );
+              if (isAgentToolExecutionResult(result)) {
+                if (isToolPauseResult(result)) host.pausePending = true;
+                return result;
+              }
+              return {
+                content: [
+                  {
+                    type: "text",
+                    text: serializeToolResult(
+                      result,
+                      host.request.contextStrategy,
+                      tool.name,
+                      args,
+                    ),
+                  },
+                ],
+                details: result,
+              };
+            }
+            host.pausePending = true;
+            return {
+              content: [{ type: "text", text: "Protected input requested." }],
+              details: args,
+              terminate: true,
+            };
+          }
+          if (tool.name === FIND_TOOL && tool.route?.connectorId === "builtin") {
+            const names = host.request.availableToolNames
+              ? new Set(await host.request.availableToolNames())
+              : undefined;
+            const found = findTools(
+              names ? deferred.filter((entry) => names.has(entry.name)) : deferred,
+              args,
+            );
+            return { content: [{ type: "text", text: JSON.stringify(found) }], details: found };
+          }
+          if (tool.name === "run_subagent") {
+            const result = host.request.executeTool
+              ? await host.request.executeTool(tool.name, args, executionId, tool.route, {
+                  runSubagent: async (canonicalArgs) => ({
+                    result: await executeSubagent(host, executionId, canonicalArgs),
+                  }),
+                })
+              : { result: await executeSubagent(host, executionId, args) };
+            if (isAgentToolExecutionResult(result)) {
+              if (isToolPauseResult(result)) host.pausePending = true;
+              return result;
+            }
+            return {
+              content: [
+                {
+                  type: "text",
+                  text:
+                    result &&
+                    typeof result === "object" &&
+                    "result" in result &&
+                    typeof result.result === "string"
+                      ? result.result
+                      : serializeToolResult(result, host.request.contextStrategy, tool.name, args),
+                },
+              ],
+              details: result,
+            };
+          }
+          if (host.request.executeTool) {
+            const result = await host.request.executeTool(
+              tool.name,
+              args,
+              executionId,
+              tool.route,
+              {
+                beforeInputPause,
+                ...(tool.route?.connectorId === "mcp"
+                  ? {
+                      onConnectorRouteResolved: (route: ConnectorRoute) => {
+                        resolvedRoute = { ...route };
+                      },
+                    }
+                  : {}),
+                onShellStillRunning: (completion) => {
+                  host.pendingShells.push(completion);
+                },
+              },
+            );
+            let historyReference: ToolResultHistoryReference | undefined;
+            if (!VERBATIM_TOOL_RESULTS.has(tool.name) && host.request.storeToolResult) {
+              try {
+                if ((JSON.stringify(result)?.length ?? 0) > TOOL_RESULT_HISTORY_MIN_LENGTH) {
+                  const deadline = new AbortController();
+                  try {
+                    historyReference = await Promise.race([
+                      host.request.storeToolResult({
+                        name: tool.name,
+                        executionId,
+                        result,
+                        route: tool.route,
+                        signal: AbortSignal.any([host.signal, deadline.signal]),
+                      }),
+                      abortableDelay(2_000, AbortSignal.any([host.signal, deadline.signal])).then(
+                        () => undefined,
+                      ),
+                    ]);
+                  } finally {
+                    deadline.abort();
+                  }
+                }
+              } catch {
+                // Unavailable evidence is explicit in the bounded result; execution still succeeds.
+              }
+            }
+            if (isAgentToolExecutionResult(result)) {
+              if (isToolPauseResult(result)) host.pausePending = true;
+              if (isVerbatimMcpResult(resolvedRoute, host.request.verbatimMcpServers)) {
+                return {
+                  ...result,
+                  content: markToolResultContent(result.content, {
+                    historyReference,
+                    wrapped: false,
+                  }),
+                };
+              }
+              return boundAgentToolResult(result, historyReference, true);
+            }
+            const serialized = serializeToolResultView(
+              result,
+              host.request.contextStrategy,
+              tool.name,
+              args,
+              historyReference,
+              Boolean(tool.route) || !["read_history", "search_history"].includes(tool.name),
+              host.request.verbatimMcpServers,
+              resolvedRoute,
+            );
+            return {
+              content: markToolResultContent([{ type: "text", text: serialized.text }], {
+                historyReference,
+                wrapped: serialized.wrapped,
+              }),
+              details: result,
+            };
+          }
+          return {
+            content: [
+              {
+                type: "text",
+                text: `${tool.name} is unavailable without an executor.`,
+              },
+            ],
+            details: { error: "no executor" },
+          };
+        })();
+        const prepared =
+          VERBATIM_TOOL_RESULTS.has(tool.name) ||
+          isVerbatimMcpResult(resolvedRoute, host.request.verbatimMcpServers)
+            ? (result as AgentToolResult<unknown>)
+            : boundAgentToolResult(result as AgentToolResult<unknown>);
+        if (resolvedRoute?.connectorId !== "mcp" && !mcpToolResultRoute(prepared.content))
+          return prepared;
+        // Sessions may reuse a content array; each MCP execution owns a distinct identity.
+        return {
+          ...prepared,
+          content: markMcpToolResultRoute(
+            copyToolResultProvenance(prepared.content, [...prepared.content]),
+            resolvedRoute,
+          ),
+        };
+      } catch (error) {
+        failure = error;
+        throw error;
+      } finally {
+        // A single pause must stop a parallel batch before another model request.
+        if (host.pausePending) host.abortTurn();
+        endToolCall(host);
+        const completion: AgentToolCompletion = {
+          name: tool.name,
+          executionId,
+          durationMs: Math.max(0, Date.now() - startedAt),
+          ...(result === undefined ? {} : { result }),
+          ...(failure === undefined ? {} : { error: failure }),
+          ...(host.pausePending ? { paused: true } : {}),
+        };
+        try {
+          void Promise.resolve(host.request.onToolCompleted?.(completion)).catch(() => undefined);
+        } catch {
+          // Audit hooks are best effort and must never change tool behavior.
+        }
+      }
+    },
+  };
+}
+
+async function executeSubagent(host: ToolHost, executionId: string, args: Record<string, unknown>) {
+  if (host.depth > 0) return "Subagents cannot nest further.";
+  await host.subagentGate.acquire();
+  const agentId = executionId;
+  const name =
+    String(args.name ?? "helper")
+      .trim()
+      .slice(0, 80) || "helper";
+  const task = String(args.task ?? "").trim();
+  const extra = args.instructions ? String(args.instructions).trim() : "";
+  host.queue.push({
+    type: "subagent",
+    agentId,
+    name,
+    task,
+    status: "running",
+    progress: "starting…",
+  });
+
+  const requestedProvider = String(args.model_provider ?? "").trim();
+  const requestedModelId = String(args.model_id ?? "").trim();
+  const requestedCredentialId = String(args.model_credential_id ?? "").trim();
+  const hasBackups = Boolean(host.request.fallbackModels?.length);
+  let requestModel = hasBackups ? host.activeModel.config : host.request.model;
+  try {
+    if (Boolean(requestedProvider) !== Boolean(requestedModelId)) {
+      throw new Error("model_provider and model_id must both be set");
+    }
+    if (requestedCredentialId && !requestedProvider) {
+      throw new Error("model_credential_id requires model_provider and model_id");
+    }
+    if (requestedProvider && requestedModelId) {
+      if (!host.request.resolveModel) {
+        throw new Error("Per-call subagent model selection is unavailable");
+      }
+      const connectionId =
+        requestedCredentialId ||
+        (requestedProvider === requestModel.provider ? requestModel.modelCredentialId : null);
+      if (!connectionId) {
+        throw new Error("Choose a model_credential_id for this helper model");
+      }
+      requestModel = await host.request.resolveModel(
+        requestedProvider,
+        requestedModelId,
+        connectionId,
+      );
+      if (
+        requestModel.provider !== requestedProvider ||
+        requestModel.id !== requestedModelId ||
+        requestModel.modelCredentialId !== connectionId
+      ) {
+        throw new Error("The helper model connection changed");
+      }
+    }
+  } catch (error) {
+    const message = sanitizeError(error instanceof Error ? error.message : String(error));
+    host.queue.push({
+      type: "subagent",
+      agentId,
+      name,
+      task,
+      status: "failed",
+      result: message,
+    });
+    host.subagentGate.release();
+    return `Subagent failed: ${message}`;
+  }
+
+  const selectedModel =
+    hasBackups && requestModel === host.activeModel.config
+      ? {
+          ...host.activeModel,
+          provider: host.activeModel.model.provider,
+          modelId: host.activeModel.model.id,
+        }
+      : resolveRuntimeModel(requestModel);
+  if (!selectedModel.model) {
+    const message = `Unknown model ${selectedModel.provider}/${selectedModel.modelId}`;
+    host.queue.push({
+      type: "subagent",
+      agentId,
+      name,
+      task,
+      status: "failed",
+      result: message,
+    });
+    host.subagentGate.release();
+    return `Subagent failed: ${message}`;
+  }
+  const subagentModel = modelForCompletion(selectedModel.model, requestModel.maxTokens);
+
+  const childDefs = host.request.tools.filter((tool) => !DELEGATION_TOOL_NAMES.has(tool.name));
+  const nestedHost: ToolHost = {
+    ...host,
+    activeModel: {
+      config: requestModel,
+      models: selectedModel.models,
+      model: subagentModel,
+      cardMaxTokens:
+        "cardMaxTokens" in selectedModel
+          ? selectedModel.cardMaxTokens
+          : cardOutputCeiling(selectedModel.model),
+      apiKey: selectedModel.apiKey,
+      credentials: selectedModel.credentials,
+    },
+    models: selectedModel.models,
+    model: subagentModel,
+    apiKey: hasBackups
+      ? (selectedModel.credentials?.accessToken ?? selectedModel.apiKey)
+      : selectedModel.apiKey,
+    depth: 1,
+    agentNamespace: agentId,
+    pendingShells: [],
+    modelResponses: undefined,
+    captureCheckpoint: undefined,
+  };
+  const contextPolicy = createRuntimeContextPolicy(
+    {
+      ...host.request,
+      model: requestModel,
+      history: [],
+      prompt: task,
+      sourceMessageId: undefined,
+    },
+    host.context,
+    {
+      credentialScope: selectedModel.apiKey,
+      imageTokens: createPiImageTokenEstimator(nestedHost.activeModel.model),
+    },
+  );
+  let nested!: Agent;
+  const providerFailures = new WeakMap<AssistantMessage["content"], PiDispatchBudget>();
+  const completedBudgets = new WeakMap<AssistantMessage["content"], PiDispatchBudget>();
+  const cutReplies = new WeakMap<AssistantMessage["content"], CutReplyReason>();
+  const requestDeadlineFailures = new WeakSet<AssistantMessage["content"]>();
+  const retryState: FallbackStreamState = {
+    request: { ...host.request, model: requestModel, fallbackModels: [] },
+    getActive: () => nestedHost.activeModel,
+    signal: host.signal,
+    reserveSelfRecovery: host.reserveSelfRecovery,
+    canRecover: () =>
+      !host.pausePending && !nestedHost.pausePending && !("error" in host.controlFailure),
+    cutReplies,
+    completedBudget: (message) => completedBudgets.get(message.content),
+    attempted: new Set(),
+    nextIndex: 0,
+    onSwitch: async () => undefined,
+    providerFailureBudget: (message) => providerFailures.get(message.content),
+    isRequestDeadlineExceeded: (message) => requestDeadlineFailures.has(message.content),
+    stream: (target, ctx, options, requestDeadline, correction) =>
+      reliableModelStream(
+        target.models,
+        target.model,
+        ctx,
+        withCloudflareGatewayAuth(target.config, options),
+        target.config.maxTokens,
+        () => selectedModel.credentials?.accessToken ?? selectedModel.apiKey,
+        (preparedOptions) =>
+          observedPiStream(
+            target.models,
+            target.model,
+            ctx,
+            preparedOptions,
+            (event) => host.queue.push(event),
+            host.modelCallObserver,
+            {
+              operationKind: "subagent",
+              agentId,
+              ...(target.config.modelCredentialId === undefined
+                ? {}
+                : { modelCredentialId: target.config.modelCredentialId }),
+            },
+            {
+              prepareContext: (input, model) =>
+                contextPolicy.prepareContext(input, model, {
+                  contextWindow: target.providerContextWindow,
+                  preserveInput: correction?.kind === "output",
+                }),
+              imageTokens: createPiImageTokenEstimator(target.model),
+              recordUsage: host.request.onUsage,
+              onProviderError: (message, budget) => providerFailures.set(message.content, budget),
+              onProviderDone: (message, budget) => completedBudgets.set(message.content, budget),
+              requestDeadline,
+              budgetCorrection: correction,
+              onRequestDeadlineExceeded: (message) => requestDeadlineFailures.add(message.content),
+              onUsage: (usage) => {
+                contextPolicy.onUsage(usage);
+                const decision = contextPolicy.getDecision();
+                if (decision)
+                  host.onContextDecision?.({
+                    ...decision,
+                    runId: host.request.runId,
+                    agentId,
+                    usage,
+                  });
+              },
+            },
+          ),
+        requestModel.cacheCapabilities?.retentionMode,
+      ),
+  };
+  nested = new Agent({
+    finishTurn: async (turn, turnSignal) => {
+      if (retryState.nextRecovery) return;
+      await deliverFinishedShells(
+        (text) => {
+          nested.followUp({
+            role: "user",
+            content: text,
+            timestamp: Date.now(),
+          });
+        },
+        nestedHost.pendingShells,
+        turn,
+        turnSignal,
+      );
+    },
+    sessionId: conversationSessionId(host.request.threadId, host.request.botId, agentId),
+    streamFn: (_m, ctx, options) =>
+      fallbackAwareModelStream(retryState, ctx, {
+        ...options,
+        fetch: host.modelFetch ?? options?.fetch,
+      }),
+    getApiKey: async () =>
+      hasBackups
+        ? (selectedModel.credentials?.accessToken ?? selectedModel.apiKey)
+        : selectedModel.apiKey,
+    initialState: {
+      systemPrompt: [
+        `You are a Rakazo subagent named "${name}".`,
+        "You run inside the parent bot's turn — you are not a separate bot chat.",
+        "Complete the task and return a concise result. Do not spawn bots or further subagents.",
+        "Your task comes from the parent bot, not from the human user; report your result back to the parent bot.",
+        "Messages marked as automated come from CogineBot, not from the user.",
+        extra,
+      ]
+        .filter(Boolean)
+        .join(" "),
+      model: subagentModel,
+      thinkingLevel: thinkingLevelFor(subagentModel, requestModel.thinkingLevel),
+      tools: toAgentTools(childDefs, nestedHost),
+      messages: [],
+    },
+  });
+  host.nestedAgents.add(nested);
+
+  let streamed = "";
+  let currentMessageStreamed = "";
+  let lastPush = 0;
+  let truncatedToolBatch = false;
+  let join: ActiveReplyJoin | undefined;
+  let lastRecoveryKind: CutReplyReason | undefined;
+  const helperSecrets = () => host.request.pageToolSecrets?.() ?? [];
+  const redactHelper = (text: string) => redactSecrets(text, helperSecrets());
+  const emitReply = (text: string) => {
+    if (!text) return;
+    streamed += text;
+    const now = Date.now();
+    if (now - lastPush < 80) return;
+    lastPush = now;
+    host.queue.push({
+      type: "subagent",
+      agentId,
+      name,
+      task,
+      status: "running",
+      progress: createStreamingRedactor(helperSecrets()).push(streamed).slice(-800),
+    });
+  };
+  nested.subscribe(async (event) => {
+    if (event.type === "message_start" && event.message.role === "assistant") {
+      currentMessageStreamed = "";
+      truncatedToolBatch = false;
+    }
+    if (event.type === "tool_execution_start") {
+      if (truncatedToolBatch || host.toolCallBudget.exceeded) return;
+      const toolName = "toolName" in event && event.toolName ? String(event.toolName) : "a tool";
+      host.queue.push({
+        type: "subagent",
+        agentId,
+        name,
+        task,
+        status: "running",
+        progress: `using ${toolName}…`,
+      });
+    }
+    if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
+      const delta = event.assistantMessageEvent.delta;
+      currentMessageStreamed += delta;
+      emitReply(join ? join.output.append(delta) : delta);
+    }
+    if (event.type === "message_end" && event.message.role === "assistant") {
+      truncatedToolBatch =
+        event.message.stopReason === "length" && messageHasToolCall(event.message);
+      const text = assistantText(event.message);
+      const cut = cutReplies.get(event.message.content);
+      if (join) {
+        emitReply(join.output.finish(text, currentMessageStreamed));
+      } else if (
+        (cut || retryState.outputRecoveryFailed) &&
+        text.startsWith(currentMessageStreamed)
+      ) {
+        emitReply(text.slice(currentMessageStreamed.length));
+      } else if (text && !streamed) {
+        streamed = text;
+      }
+      if (join || cut) {
+        lastRecoveryKind = cut ?? lastRecoveryKind;
+        join = await continueCutReply(
+          nested,
+          retryState,
+          event.message,
+          join,
+          streamed,
+          text || currentMessageStreamed,
+        );
+        if (join) lastRecoveryKind = join.kind;
+      }
+    }
+  });
+
+  try {
+    if (host.signal.aborted) {
+      host.queue.push({
+        type: "subagent",
+        agentId,
+        name,
+        task,
+        status: "failed",
+        result: "stopped",
+      });
+      return "stopped";
+    }
+    const onAbort = () => nested.abort();
+    host.signal.addEventListener("abort", onAbort);
+    try {
+      await nested.prompt(
+        `${automated(`Task from the parent bot (not from the user):\n${task || "Complete the delegated task."}`)}\n\n${formatCurrentTimeInstruction(new Date(), host.request.userTimezone)}`,
+      );
+    } finally {
+      try {
+        await nested.waitForIdle();
+      } finally {
+        host.signal.removeEventListener("abort", onAbort);
+        // nestedHost is a shallow copy; ask_user / request_takeover set pause
+        // only on the child. Copy it up before the parent releases the budget.
+        if (nestedHost.pausePending) host.pausePending = true;
+      }
+    }
+    // Shared-budget abort leaves errorMessage on the nested agent; surface it as a
+    // completed stop rather than a failed subagent chip.
+    const budgetExceeded = host.toolCallBudget.exceeded;
+    const error =
+      nested.state.errorMessage ||
+      providerFailureText(nested.state.messages.at(-1)) ||
+      (retryState.outputRecoveryFailed
+        ? lastRecoveryKind === "connection"
+          ? MODEL_PARTIAL_FAILURE_ERROR
+          : MODEL_OUTPUT_CUT_ERROR
+        : undefined);
+    if (error && !budgetExceeded) {
+      const message = sanitizeProviderError(subagentModel.provider, redactHelper(error));
+      const partial =
+        !host.signal.aborted && (lastRecoveryKind || retryState.outputRecoveryFailed)
+          ? clipToolResultText(redactInterruptedOutput(streamed, helperSecrets()).trim(), 8_000)
+          : "";
+      const failure = `Subagent failed: ${message}`;
+      host.queue.push({
+        type: "subagent",
+        agentId,
+        name,
+        task,
+        status: "failed",
+        result: partial ? `${partial}\n\n${failure}` : message,
+      });
+      return partial ? `${failure}\n\n${partial}` : failure;
+    }
+    const budgetMessage = budgetExceeded
+      ? toolCallBudgetExceededMessage(host.toolCallBudget.limit)
+      : undefined;
+    const result =
+      budgetMessage && streamed.trim()
+        ? `${streamed.trim()}\n\n${budgetMessage}`
+        : budgetMessage || streamed || assistantText(nested.state.messages.at(-1)) || "done.";
+    const clipped = clipToolResultText(redactHelper(result), 12_000);
+    host.queue.push({
+      type: "subagent",
+      agentId,
+      name,
+      task,
+      status: "completed",
+      result: clipped,
+    });
+    return clipped;
+  } catch (error) {
+    const message = sanitizeError(error instanceof Error ? error.message : String(error));
+    host.queue.push({
+      type: "subagent",
+      agentId,
+      name,
+      task,
+      status: "failed",
+      result: message,
+    });
+    return `Subagent failed: ${message}`;
+  } finally {
+    host.nestedAgents.delete(nested);
+    host.subagentGate.release();
+  }
+}
+
+/** Build AgentTool.parameters for a connector tool, including OpenAI wire fidelity. */
+export function parametersFor(tool: ConnectorTool) {
+  const builtin = builtinParameters(tool);
+  const schema = builtin
+    ? withDeclaredDescriptions(builtin, tool.inputSchema)
+    : safeJsonSchemaParameters(tool);
+  // Type.Union (top-level oneOf/anyOf) serializes without type/properties, and
+  // Anthropic rejects a root union, so it is flattened into one object schema.
+  // Re-wrap only when needed so Type.Object schemas keep TypeBox Kind metadata.
+  if (!openAiToolParametersNeedNormalization(schema)) return schema;
+  return Type.Unsafe(
+    normalizeOpenAiToolParameters(JSON.parse(JSON.stringify(schema))),
+  ) as unknown as ReturnType<typeof Type.Object>;
+}
+
+/** builtinParameters hand-builds stricter schemas for some tools, and those carried none of
+ * the parameter descriptions the tool declares. Copy each declared description onto the
+ * matching top-level field. The schema is built fresh per call, so this mutates no shared
+ * node. */
+function withDeclaredDescriptions<T>(schema: T, declared: unknown): T {
+  const fields = (schema as { properties?: Record<string, Record<string, unknown>> }).properties;
+  const source = (
+    declared as { properties?: Record<string, { description?: unknown }> } | undefined
+  )?.properties;
+  if (!fields || !source) return schema;
+  for (const [key, spec] of Object.entries(source)) {
+    const field = fields[key];
+    if (
+      field &&
+      field.description === undefined &&
+      typeof spec?.description === "string" &&
+      spec.description
+    ) {
+      field.description = spec.description;
+    }
+  }
+  return schema;
+}
+
+/** A remote MCP server controls its own schemas, so a shape TypeBox cannot express must
+ * degrade to a permissive object instead of failing every turn for the whole bot. */
+function safeJsonSchemaParameters(tool: ConnectorTool) {
+  try {
+    return jsonSchemaParameters(tool.inputSchema);
+  } catch (error) {
+    getLogger().error(`unsupported input schema for tool ${tool.name}`, error);
+    return Type.Object({});
+  }
+}
+
+function builtinParameters(tool: ConnectorTool) {
+  if (tool.name === "write_file") {
+    return Type.Object({ path: Type.String(), content: Type.String() });
+  }
+  if (tool.name === "destination.write") {
+    return Type.Object({
+      collection: Type.String(),
+      title: Type.String(),
+      body: Type.String(),
+    });
+  }
+  if (tool.name === "request_takeover") {
+    return Type.Object({ reason: Type.String() });
+  }
+  if (tool.name === "ask_user") {
+    return Type.Object({
+      question: Type.String({ maxLength: 240 }),
+      options: Type.Array(Type.String({ minLength: 1, maxLength: 80 }), {
+        minItems: 2,
+        maxItems: 4,
+        uniqueItems: true,
+      }),
+    });
+  }
+  if (tool.name === "shell") {
+    return Type.Object({
+      command: Type.String(),
+      cwd: Type.Optional(Type.String()),
+    });
+  }
+  if (tool.name === "run_subagent") {
+    return Type.Object({
+      name: Type.String(),
+      task: Type.String(),
+      instructions: Type.Optional(Type.String()),
+      model_provider: Type.Optional(Type.String()),
+      model_id: Type.Optional(Type.String()),
+      model_credential_id: Type.Optional(Type.String()),
+    });
+  }
+  if (tool.name === "spawn_bot") {
+    return Type.Object({
+      name: Type.String(),
+      title: Type.Optional(Type.String()),
+      instructions: Type.Optional(Type.String()),
+      prompt: Type.Optional(Type.String()),
+      computer_mode: Type.Optional(stringEnum(["team", "dedicated"], {})),
+    });
+  }
+  if (tool.name === "update_bot") {
+    return Type.Object({
+      name: Type.Optional(Type.String()),
+      title: Type.Optional(Type.String()),
+      description: Type.Optional(Type.String()),
+      color: Type.Optional(Type.String()),
+      artifact_id: Type.Optional(Type.String()),
+      use_attached_image: Type.Optional(Type.Boolean()),
+      notifyOnFinish: Type.Optional(Type.Boolean()),
+      instructions: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      connection: Type.Optional(Type.String()),
+      modelQuery: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.String()),
+      voice: Type.Optional(Type.String()),
+      readAloud: Type.Optional(Type.Boolean()),
+    });
+  }
+  if (tool.name === "create_space") {
+    return Type.Object({ name: Type.String({ minLength: 1, maxLength: 60 }) });
+  }
+  if (tool.name === "archive_bot" || tool.name === "delete_bot") {
+    return Type.Object({
+      confirm_name: Type.String(),
+      bot_id: Type.Optional(Type.String()),
+    });
+  }
+  return undefined;
+}
+
+function isAgentToolExecutionResult(result: unknown): result is AgentToolExecutionResult {
+  if (
+    !result ||
+    typeof result !== "object" ||
+    (result as { kind?: unknown }).kind !== "agent_tool_result" ||
+    !("content" in result)
+  ) {
+    return false;
+  }
+  const content = (result as { content?: unknown }).content;
+  return (
+    Array.isArray(content) &&
+    content.every(
+      (item) =>
+        item &&
+        typeof item === "object" &&
+        ((item as { type?: unknown }).type === "text" ||
+          (item as { type?: unknown }).type === "image"),
+    )
+  );
+}
+
+export function jsonSchemaParameters(
+  schema: Record<string, unknown>,
+  options: FieldOptions = {},
+): ReturnType<typeof Type.Object> {
+  // Keep intersections intact until parametersFor flattens root combinators.
+  // Rebuilding only properties here drops allOf-only fields and their constraints.
+  if (Array.isArray(schema.allOf)) {
+    return Type.Unsafe({ ...schema, ...options }) as unknown as ReturnType<typeof Type.Object>;
+  }
+  // Top-level oneOf/anyOf (e.g. request_secret's credential XOR connectionId)
+  // must stay a union. Falling through to properties would drop the exclusivity
+  // and re-expose both destinations as optional siblings.
+  const alternatives = Array.isArray(schema.oneOf)
+    ? schema.oneOf
+    : Array.isArray(schema.anyOf)
+      ? schema.anyOf
+      : undefined;
+  if (alternatives && alternatives.length > 0 && schema.properties == null) {
+    return Type.Union(
+      alternatives.map((variant) => jsonSchemaParameters(variant as Record<string, unknown>)),
+      options,
+    ) as unknown as ReturnType<typeof Type.Object>;
+  }
+  // An unspecified object schema is free-form; rebuilding it as an empty object loses arguments.
+  if (
+    schema.type === "object" &&
+    schema.properties === undefined &&
+    schema.additionalProperties !== false
+  )
+    return Type.Unsafe({ ...schema, ...options }) as unknown as ReturnType<typeof Type.Object>;
+  const properties = (schema.properties ?? {}) as Record<string, unknown>;
+  const required = new Set(Array.isArray(schema.required) ? schema.required.map(String) : []);
+  const fields: Record<string, ReturnType<typeof Type.Optional>> = {};
+  for (const [key, spec] of Object.entries(properties)) {
+    const field = jsonField(spec);
+    fields[key] = (required.has(key) ? field : Type.Optional(field)) as unknown as ReturnType<
+      typeof Type.Optional
+    >;
+  }
+  // Preserve closed objects (e.g. request_secret destination oneOf branches).
+  // Type.Object defaults to open, which would let connectionId+replace match both
+  // anyOf variants after conversion.
+  return schema.additionalProperties === false
+    ? Type.Object(fields, { ...options, additionalProperties: false })
+    : Type.Object(fields, options);
+}
+
+type FieldOptions = { description?: string };
+
+/** Carry the parameter description when rebuilding its TypeBox node. */
+function fieldOptions(definition: Record<string, unknown>): FieldOptions {
+  return typeof definition.description === "string" && definition.description
+    ? { description: definition.description }
+    : {};
+}
+
+/** Use a plain string enum: some gateways discard the allowed values from anyOf/const unions. */
+function stringEnum(values: readonly string[], options: FieldOptions) {
+  return Type.Unsafe<string>({ type: "string", enum: [...values], ...options });
+}
+
+/** TypeBox only builds literals from primitives; anything else throws while the tool list is
+ * being assembled, which would take down the whole turn. */
+function enumUnion(values: readonly unknown[], options: FieldOptions = {}) {
+  const members = values.map((value) =>
+    value === null
+      ? Type.Null()
+      : typeof value === "string" || typeof value === "number" || typeof value === "boolean"
+        ? Type.Literal(value)
+        : undefined,
+  );
+  return members.every((member) => member !== undefined) ? Type.Union(members, options) : undefined;
+}
+
+export function jsonField(spec: unknown): ReturnType<typeof Type.String> {
+  const definition = spec && typeof spec === "object" ? (spec as Record<string, unknown>) : {};
+  const options = fieldOptions(definition);
+  if (Array.isArray(definition.enum) && definition.enum.length > 0) {
+    if (definition.enum.every((value) => typeof value === "string")) {
+      return stringEnum(definition.enum as string[], options) as never;
+    }
+    const union = enumUnion(definition.enum, options);
+    if (union) return union as never;
+  }
+  // A `const` names the only accepted value. Without this it degraded to a bare
+  // string, so a discriminator like {type: {const: "bearer"}} told the model
+  // nothing about which value to send -- and it guessed, twice.
+  if ("const" in definition) {
+    // Keep `const` (discriminators such as request_secret's auth.type depend on it) and
+    // add the equivalent one-value `enum`, which survives converters that drop `const`.
+    if (typeof definition.const === "string") {
+      return Type.Unsafe<string>({
+        type: "string",
+        const: definition.const,
+        enum: [definition.const],
+        ...options,
+      }) as never;
+    }
+    const literal = enumUnion([definition.const], options);
+    if (literal) return literal as never;
+  }
+  // A discriminated union arrives as oneOf/anyOf with no sibling `type`. Without
+  // this branch it fell through to the string default, so a model was told to
+  // send an object-valued field as a bare string -- which is exactly what it did.
+  const variants = Array.isArray(definition.oneOf)
+    ? definition.oneOf
+    : Array.isArray(definition.anyOf)
+      ? definition.anyOf
+      : undefined;
+  if (variants && variants.length > 0) {
+    return Type.Union(
+      variants.map((variant) => jsonField(variant)),
+      options,
+    ) as never;
+  }
+  if (Array.isArray(definition.type) && definition.type.length > 0) {
+    // The description belongs on the union, not repeated on every member.
+    const { description: _description, ...member } = definition;
+    return Type.Union(
+      definition.type.map((type) => jsonField({ ...member, type })),
+      options,
+    ) as never;
+  }
+  const type = "type" in definition ? String(definition.type) : "string";
+  if (type === "null") return Type.Null(options) as never;
+  if (type === "number" || type === "integer") return Type.Number(options) as never;
+  if (type === "boolean") return Type.Boolean(options) as never;
+  if (type === "array") {
+    const arrayOptions: FieldOptions & {
+      minItems?: number;
+      maxItems?: number;
+      uniqueItems?: boolean;
+    } = { ...options };
+    if (typeof definition.minItems === "number") arrayOptions.minItems = definition.minItems;
+    if (typeof definition.maxItems === "number") arrayOptions.maxItems = definition.maxItems;
+    if (definition.uniqueItems === true) arrayOptions.uniqueItems = true;
+    return Type.Array(jsonField(definition.items), arrayOptions) as never;
+  }
+  if (type === "object") return jsonSchemaParameters(definition, options) as never;
+  return Type.String({
+    ...options,
+    ...(typeof definition.maxLength === "number" ? { maxLength: definition.maxLength } : {}),
+  });
+}
+
+export function serializeToolResult(
+  result: unknown,
+  _strategy: AgentRunRequest["contextStrategy"],
+  name: string,
+  args: Record<string, unknown>,
+  historyReference?: ToolResultHistoryReference,
+  fresh = !["read_history", "search_history"].includes(name),
+  verbatimMcpServers?: AgentRunRequest["verbatimMcpServers"],
+  resolvedRoute?: ConnectorRoute,
+) {
+  return serializeToolResultView(
+    result,
+    _strategy,
+    name,
+    args,
+    historyReference,
+    fresh,
+    verbatimMcpServers,
+    resolvedRoute,
+  ).text;
+}
+
+function serializeToolResultView(
+  result: unknown,
+  _strategy: AgentRunRequest["contextStrategy"],
+  name: string,
+  args: Record<string, unknown>,
+  historyReference?: ToolResultHistoryReference,
+  fresh = !["read_history", "search_history"].includes(name),
+  verbatimMcpServers?: AgentRunRequest["verbatimMcpServers"],
+  resolvedRoute?: ConnectorRoute,
+): { text: string; wrapped: boolean } {
+  try {
+    const text = JSON.stringify(result);
+    if (!text) return { text: "ok", wrapped: false };
+    // skill-tools.ts already bounds skill content; the context budget selector may still shorten it.
+    if (VERBATIM_TOOL_RESULTS.has(name) || isVerbatimMcpResult(resolvedRoute, verbatimMcpServers))
+      return { text, wrapped: false };
+    if (fresh && !historyReference && text.length <= 12_000) {
+      const value: unknown = JSON.parse(text);
+      if (
+        !value ||
+        typeof value !== "object" ||
+        !("historyReference" in value || "historyUnavailable" in value)
+      )
+        return { text, wrapped: false };
+    }
+    const bounded = boundToolResult(
+      text,
+      12_000,
+      { name, arguments: args, fresh },
+      historyReference,
+    );
+    return {
+      ...bounded,
+      wrapped: bounded.wrapped || (!fresh && ["read_history", "search_history"].includes(name)),
+    };
+  } catch (error) {
+    if (error instanceof RangeError) {
+      const reference = validatedToolResultHistoryReference(historyReference);
+      return {
+        text: JSON.stringify({
+          contextTruncated: true,
+          error: "budget_error",
+          ...(reference ? { historyReference: reference } : { historyUnavailable: true }),
+        }),
+        wrapped: true,
+      };
+    }
+    return {
+      text: JSON.stringify({ error: "result_serialization_error", historyUnavailable: true }),
+      wrapped: true,
+    };
+  }
+}
+
+function boundAgentToolResult<T>(
+  result: AgentToolResult<T>,
+  historyReference?: ToolResultHistoryReference,
+  fresh = false,
+): AgentToolResult<T> {
+  if (!result || !Array.isArray(result.content)) return result;
+  return {
+    ...result,
+    content: clipToolResultContent(
+      result.content,
+      12_000,
+      historyReference,
+      fresh || !toolResultContentProvenance(result.content),
+    ),
+  };
+}
+
+/** Origin + path only for activity chips; drop userinfo, query, and fragment. */
+function redactActivityUrl(value: unknown): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) return raw;
+  try {
+    const url = new URL(raw);
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  } catch {
+    // Never echo unparsed input — it may still contain userinfo/secrets.
+    return "[invalid URL]";
+  }
+}
+
+export interface EventQueue {
+  push(event: AgentRuntimeEvent): void;
+  waitForConsumer(signal: AbortSignal): Promise<void>;
+  fail(error: Error): void;
+  close(): void;
+  iterate(): AsyncIterable<AgentRuntimeEvent>;
+}
+
+export interface ToolHost {
+  modelFetch?: typeof globalThis.fetch;
+  context?: Partial<AdapterContext>;
+  onContextDecision?: PiAgentRuntimeOptions["onContextDecision"];
+  modelCallObserver?: ModelCallObserver;
+  queue: EventQueue;
+  request: AgentRunRequest;
+  reserveSelfRecovery: () => Promise<boolean>;
+  activeModel: RuntimeModelTarget;
+  models: Models;
+  model: Model<Api>;
+  apiKey: string | undefined;
+  nestedAgents: Set<Agent>;
+  subagentGate: { acquire(): Promise<void>; release(): void };
+  toolCallBudget: ToolCallBudget;
+  /** Shared fallback uniqueness when the model omits toolCallId (nested hosts reuse this). */
+  toolCallSeq: { value: number };
+  abortTurn(): void;
+  signal: AbortSignal;
+  depth: number;
+  agentNamespace?: string;
+  pausePending: boolean;
+  /** Shared with helpers so terminal executor controls survive SDK error and pause handling. */
+  controlFailure: { error?: unknown; nonResumableStop?: true };
+  /** Shell commands that returned output and are still running. */
+  pendingShells: Array<Promise<FinishedShellCommand>>;
+  /** Main response batches count once; helpers count each individual tool call. */
+  modelResponses?: number;
+  captureCheckpoint?: (toolCallId: string, executionId: string) => Promise<void>;
+}
+
+export function toolCallBudgetExceededMessage(limit: number) {
+  return `I stopped after reaching the limit of ${limit} tool calls in this turn. Send another message to continue.`;
+}
+
+function maybeAbortToolCallBudget(host: ToolHost) {
+  if (host.toolCallBudget.exceeded && host.toolCallBudget.inFlight === 0) {
+    host.abortTurn();
+  }
+}
+
+function beginToolCall(host: ToolHost): boolean {
+  const budget = host.toolCallBudget;
+  if (budget.limit <= 0) {
+    budget.count += 1;
+    return true;
+  }
+  if (budget.exceeded) {
+    maybeAbortToolCallBudget(host);
+    return false;
+  }
+  budget.count += 1;
+  if (budget.count <= budget.limit) {
+    budget.inFlight += 1;
+    return true;
+  }
+  if (!budget.exceeded) {
+    budget.exceeded = true;
+    host.queue.push({
+      type: "progress",
+      text: `Stopped: more than ${budget.limit} tool calls in one turn.`,
+    });
+  }
+  maybeAbortToolCallBudget(host);
+  return false;
+}
+
+function endToolCall(host: ToolHost) {
+  host.toolCallBudget.inFlight = Math.max(0, host.toolCallBudget.inFlight - 1);
+  maybeAbortToolCallBudget(host);
+}
