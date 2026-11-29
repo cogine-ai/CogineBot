@@ -8081,8 +8081,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 : await reviewWithBackups(
                     candidates,
                     async (candidate) => {
-                      const provider = await providerFor(candidate);
-                      if (!provider) return undefined;
                       if (
                         candidate.backup &&
                         applied?.effect.status === "intended" &&
@@ -8097,6 +8095,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                           return { decision: "ask", model: candidate.model, stop: true };
                         pendingBackup = true;
                       }
+                      const provider = await providerFor(candidate);
+                      if (!provider) return undefined;
                       const result = await review(provider);
                       // A local write failure cannot turn a checker's verdict into a retry.
                       if (usageFailed && result.decision === "error")

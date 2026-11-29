@@ -3530,6 +3530,10 @@ describe("automatic review connection accounting", () => {
           });
         }
         let primaryReviewCompleted = false;
+        let signalBackupAuthStarted!: () => void;
+        const backupAuthStarted = new Promise<void>((resolve) => {
+          signalBackupAuthStarted = resolve;
+        });
         let finishBackupAuth: (() => void) | undefined;
         if (nextApprovalConnection) {
           f.setCalls([
@@ -3613,6 +3617,7 @@ describe("automatic review connection accounting", () => {
               if (slowBackupAuth && primaryReviewCompleted && credential.id === backupId)
                 await new Promise<void>((resolve) => {
                   finishBackupAuth = resolve;
+                  signalBackupAuthStarted();
                 });
               const settings = {
                 maxTokens: credential.id === "connection-a" ? 97 : 193,
@@ -3691,11 +3696,33 @@ describe("automatic review connection accounting", () => {
             yield* primary(request);
           }
         });
-        await f.run();
+        const active = f.run();
         if (slowBackupAuth) {
-          expect(finishBackupAuth).toBeDefined();
-          finishBackupAuth?.();
+          try {
+            await Promise.race([
+              backupAuthStarted,
+              active.then(() => {
+                throw new Error("Run stopped before preparing the backup");
+              }),
+            ]);
+            const pending = f.effects.find((effect) => effect.kind === "demo_send_message");
+            expect(pending).toMatchObject({ status: "intended", reviewDecision: "ask" });
+            // A recovering worker sees the committed effect even during credential preparation.
+            const recovered = fixture({
+              name: "demo_send_message",
+              readOnly: false,
+              autoReview: false,
+            });
+            recovered.effects.push({ ...pending! });
+            await recovered.run();
+            expect(recovered.execute).not.toHaveBeenCalled();
+            expect(recovered.pauseRunForInput).toHaveBeenCalledOnce();
+          } finally {
+            await active.finally(() => finishBackupAuth?.());
+          }
           await new Promise<void>((resolve) => setImmediate(resolve));
+        } else {
+          await active;
         }
         expect(f.execute).toHaveBeenCalledTimes(
           needsManualApproval ? 0 : nextApprovalConnection ? 2 : 1,
