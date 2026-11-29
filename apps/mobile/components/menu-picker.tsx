@@ -48,35 +48,48 @@ export function MenuPicker({
   value,
   onChange,
   divider = false,
+  displayValue,
+  disabled = false,
 }: {
   label: string;
   choices: readonly MenuPickerChoice[];
   value: string;
   onChange: (key: string) => void;
   divider?: boolean;
+  displayValue?: string;
+  disabled?: boolean;
 }) {
   const styles = useThemedStyles(createStyles);
-  const current = choices.find((choice) => choice.key === value)?.label ?? choices[0]?.label ?? "";
+  const current =
+    displayValue ??
+    choices.find((choice) => choice.key === value)?.label ??
+    choices[0]?.label ??
+    "";
+  const row = (
+    <View
+      accessibilityLabel={label}
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      accessibilityValue={{ text: current }}
+      accessible
+      style={[styles.row, divider && styles.divider]}
+    >
+      <Text style={styles.label}>{label}</Text>
+      <Text numberOfLines={displayValue === undefined ? 1 : 2} style={styles.value}>
+        {current}
+      </Text>
+      <NativeSymbol
+        android="chevron-expand"
+        color={native.tertiaryLabel}
+        ios="chevron.up.chevron.down"
+        size={13}
+      />
+    </View>
+  );
+  if (disabled) return row;
   return (
     <MenuPickerMenu choices={choices} label={label} onChange={onChange} value={value}>
-      <View
-        accessibilityLabel={label}
-        accessibilityRole="button"
-        accessibilityValue={{ text: current }}
-        accessible
-        style={[styles.row, divider && styles.divider]}
-      >
-        <Text style={styles.label}>{label}</Text>
-        <Text numberOfLines={1} style={styles.value}>
-          {current}
-        </Text>
-        <NativeSymbol
-          android="chevron-expand"
-          color={native.tertiaryLabel}
-          ios="chevron.up.chevron.down"
-          size={13}
-        />
-      </View>
+      {row}
     </MenuPickerMenu>
   );
 }

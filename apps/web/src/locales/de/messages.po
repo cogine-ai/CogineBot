@@ -7687,3 +7687,15 @@ msgstr "Der Test kann auf dein Abonnementkontingent angerechnet werden."
 #: src/lib/model-connection-preflight.ts
 msgid "Your subscription usage limit was reached."
 msgstr "Du hast das Nutzungslimit deines Abonnements erreicht."
+
+msgid "Approval model"
+msgstr "Freigabemodell"
+
+msgid "Use default"
+msgstr "Standard verwenden"
+
+msgid "Loading models…"
+msgstr "Modelle werden geladen…"
+
+msgid "Could not load models"
+msgstr "Modelle konnten nicht geladen werden"

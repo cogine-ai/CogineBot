@@ -1529,4 +1529,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Partial results": "部分结果",
   "{free} available of {total}": "{total} 中有 {free} 可用",
   "No free inodes.": "没有可用的 inode。",
+  "Approval model": "审批模型",
+  "Use default": "使用默认模型",
+  "Loading models…": "正在加载模型…",
 };

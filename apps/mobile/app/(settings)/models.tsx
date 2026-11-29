@@ -25,7 +25,7 @@ import {
   MODEL_INFERENCE_PROBE_TIMEOUT_MS,
   ModelApiProtocolSchema,
   ModelHeaderRowsSchema,
-  modelConnectionLabel,
+  modelConnectionChoiceLabels,
   modelHeadersInput,
   moveBackupChoice,
   OPENAI_COMPATIBLE_BASE_URL_HINT,
@@ -89,6 +89,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { ApprovalModelSettingsRows } from "../../components/approval-model-settings";
 import { HeaderRowsEditor } from "../../components/header-rows-editor";
 import { MenuPicker } from "../../components/menu-picker";
 import { ModelDefaultSettingsRows } from "../../components/model-default-settings";
@@ -169,6 +170,7 @@ function ModelsForm({
   const colorScheme = useResolvedAppearance();
   const [catalog, setCatalog] = useState<MobileModel[]>([]);
   const [credentials, setCredentials] = useState<MobileModelCredential[]>([]);
+  const connectionLabels = useMemo(() => modelConnectionChoiceLabels(credentials), [credentials]);
   const [me, setMe] = useState<MobileMe | null>(null);
   const [defaultsRevision, setDefaultsRevision] = useState(0);
   const [thinkingRevision, setThinkingRevision] = useState(0);
@@ -1579,7 +1581,7 @@ function ModelsForm({
             : []),
           ...providerConnections.map((entry) => ({
             key: entry.id,
-            label: modelConnectionLabel(entry),
+            label: connectionLabels.get(entry.id) ?? entry.label,
           })),
           { key: "", label: t("New connection") },
         ]}
@@ -2626,6 +2628,13 @@ function ModelsForm({
           />
         ) : null}
 
+        {me ? (
+          <ApprovalModelSettingsRows
+            rpc={rpc}
+            isCurrent={settingsCurrent}
+            connections={credentials}
+          />
+        ) : null}
         <Text style={styles.sectionTitle}>{t("Providers")}</Text>
         <View style={styles.card}>
           {connectedGroups.length ? (

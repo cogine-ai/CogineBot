@@ -1,7 +1,11 @@
 import type { AgentRunRequest, SecretStore } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
 import type { Actor } from "@rakazo/contracts";
-import { BotSettingsRunSnapshot, usableModelId } from "@rakazo/contracts";
+import {
+  BotSettingsRunSnapshot,
+  modelConnectionChoiceLabels,
+  usableModelId,
+} from "@rakazo/contracts";
 import {
   chooseModelCredential,
   findBoundModelCredential,
@@ -38,6 +42,7 @@ import type { StoredModelSecret } from "./pi-oauth.js";
 import { CHATGPT_OAUTH_PROVIDER, parseModelSecret } from "./pi-oauth.js";
 import { OPENAI_COMPATIBLE_PROVIDER_ID } from "./pi-openai-compatible-provider.js";
 import type { ProviderCatalogSelections } from "./pi-provider-catalog.js";
+import { isLegacyConfiguredOpenRouterModel } from "./pi-provider-catalog.js";
 
 type ModelCredential = Awaited<ReturnType<typeof findDefaultModelCredential>>;
 
@@ -443,6 +448,7 @@ export async function listOwnedModelConnections(
   secretStore: Pick<SecretStore, "load">,
   actor: Pick<Actor, "userId" | "spaceId">,
   catalog?: CodexLiveCatalog,
+  savedChoices?: { providerSelections?: ProviderCatalogSelections },
 ) {
   const rows = await prisma.userModelCredential.findMany({
     where: { userId: actor.userId },
@@ -475,6 +481,21 @@ export async function listOwnedModelConnections(
       }),
     ),
   );
+  // Keep settings labels consistent with the connection picker even when a row
+  // has no selectable models in this Space.
+  const connectionLabels = savedChoices
+    ? modelConnectionChoiceLabels(
+        rows.map(({ id, provider, label, secretId }) => {
+          const parsed = parsedById.get(secretId);
+          return {
+            id,
+            provider,
+            label,
+            baseUrl: parsed?.kind === "openai_compatible" ? parsed.baseUrl : undefined,
+          };
+        }),
+      )
+    : undefined;
   const choices = await Promise.all(
     rows.map(async (row) => {
       const parsed = parsedById.get(row.secretId);
@@ -509,13 +530,29 @@ export async function listOwnedModelConnections(
           modelIds.push(...codexConnectionDirectory(live, undefined).models.map(({ id }) => id));
         }
       }
+      if (
+        savedChoices &&
+        parsed.kind === "api_key" &&
+        row.provider !== CHATGPT_OAUTH_PROVIDER &&
+        row.provider !== CHATGPT_PLAN_PROVIDER_ID &&
+        row.provider !== OPENAI_COMPATIBLE_PROVIDER_ID
+      ) {
+        modelIds.push(...(savedChoices.providerSelections?.read(row, parsed) ?? []));
+        const saved = usableModelId(row.preferences[0]?.modelId);
+        if (
+          saved &&
+          (!providerCatalogModel(row.provider, saved) ||
+            isLegacyConfiguredOpenRouterModel(row, parsed, saved))
+        )
+          modelIds.push(saved);
+      }
       if (modelIds.length === 0) return undefined;
       return {
         modelCredentialId: row.id,
         connectionRevision: row.connectionRevision,
-        label: row.label,
+        label: connectionLabels?.get(row.id) ?? row.label,
         provider: row.provider,
-        modelIds,
+        modelIds: [...new Set(modelIds)],
         baseUrl: parsed.kind === "openai_compatible" ? parsed.baseUrl : undefined,
       };
     }),

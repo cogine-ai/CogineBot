@@ -1364,6 +1364,23 @@ export const ApprovalModelSettingsSchema = z.object({
   model: ApprovalModelChoiceSchema.nullable(),
   revision: z.number().int().nonnegative(),
 });
+export type ApprovalModelSettings = z.infer<typeof ApprovalModelSettingsSchema>;
+
+const ApprovalModelSelectionSchema = ApprovalModelChoiceSchema.extend({
+  expectedConnectionRevision: z.number().int().positive(),
+});
+
+export const ApprovalModelSaveInputSchema = z.object({
+  model: ApprovalModelSelectionSchema.nullable(),
+  expectedRevision: z.number().int().nonnegative(),
+});
+export type ApprovalModelSaveInput = z.infer<typeof ApprovalModelSaveInputSchema>;
+
+export const ApprovalModelOptionSchema = ApprovalModelSelectionSchema.extend({
+  modelLabel: z.string(),
+  connectionLabel: z.string(),
+});
+export type ApprovalModelOption = z.infer<typeof ApprovalModelOptionSchema>;
 
 export const ModelBackupListSchema = z
   .array(ModelBackupChoiceSchema)

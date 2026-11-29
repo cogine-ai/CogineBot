@@ -7929,3 +7929,15 @@ msgstr "Testing may count toward your subscription usage."
 #: src/lib/model-connection-preflight.ts
 msgid "Your subscription usage limit was reached."
 msgstr "Your subscription usage limit was reached."
+
+msgid "Approval model"
+msgstr "Approval model"
+
+msgid "Use default"
+msgstr "Use default"
+
+msgid "Loading models…"
+msgstr "Loading models…"
+
+msgid "Could not load models"
+msgstr "Could not load models"

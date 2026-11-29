@@ -1605,4 +1605,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "Partial results": "Частичные результаты",
   "{free} available of {total}": "Доступно {free} из {total}",
   "No free inodes.": "Нет свободных inode.",
+  "Approval model": "Модель проверки",
+  "Use default": "Использовать модель по умолчанию",
+  "Loading models…": "Загрузка моделей…",
 };

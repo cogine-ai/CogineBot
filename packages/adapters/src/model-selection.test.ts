@@ -23,6 +23,7 @@ import {
 } from "./model-selection.js";
 import { listAvailablePiCatalog } from "./pi-catalog-availability.js";
 import { listPiCatalog } from "./pi-models.js";
+import { ProviderCatalogSelections } from "./pi-provider-catalog.js";
 
 type SelectionInput = Parameters<typeof selectConfiguredModel>[0];
 
@@ -1421,6 +1422,88 @@ describe("connected model validation", () => {
 });
 
 describe("helper model connections", () => {
+  it("keeps duplicate settings labels aligned when a legacy connection has no selectable model", async () => {
+    const actor = { userId: "user-1", spaceId: "space-1" };
+    const baseUrl = "https://models.example.test/v1";
+    const rows = ["c", "b", "a"].map((key) => ({
+      ...credential("openai-compatible", null),
+      id: `fixture-connection-${key}`,
+      secretId: `fixture-secret-${key}`,
+      label: "Model server",
+      preferences: [],
+    }));
+    const prisma = {
+      userModelCredential: { findMany: async () => rows },
+      secret: {
+        findMany: async () => rows.map(({ secretId }) => ({ id: secretId, ciphertext: secretId })),
+      },
+    } as unknown as PrismaClient;
+    const load = vi.fn(async (key: string) =>
+      JSON.stringify({
+        kind: "openai_compatible",
+        baseUrl,
+        ...(key.endsWith("-a") ? {} : { enabledModelIds: ["fixture-review"] }),
+      }),
+    );
+    const options = await listOwnedModelConnections(prisma, { load }, actor, undefined, {});
+    expect(options.map(({ modelCredentialId, label }) => [modelCredentialId, label])).toEqual([
+      ["fixture-connection-c", `Model server · ${baseUrl} · #3`],
+      ["fixture-connection-b", `Model server · ${baseUrl} · #2`],
+    ]);
+  });
+
+  it("admits a saved API-key directory choice only on the connection and key that confirmed it", async () => {
+    const actor = { userId: "user-1", spaceId: "space-1" };
+    const provider = "openai";
+    const savedModel = "gpt-fixture-new-reasoning";
+    const providerSelections = new ProviderCatalogSelections("fixture-selection-key");
+    const secret = { kind: "api_key" as const, key: "fixture-confirmed-key" };
+    const owner = { ...credential(provider, null), preferences: [{ modelId: savedModel }] };
+    const confirmed = {
+      ...owner,
+      providerCatalogSelection: providerSelections.sign(owner, secret, [savedModel]),
+    };
+    const other = {
+      ...confirmed,
+      id: "fixture-other-connection",
+      secretId: "fixture-replacement-secret",
+      connectionRevision: 2,
+    };
+    const findMany = vi.fn(async () => [confirmed, other]);
+    const prisma = {
+      userModelCredential: { findMany },
+      secret: {
+        findMany: async () =>
+          [confirmed, other].map(({ secretId }) => ({
+            id: secretId,
+            ciphertext: secretId,
+          })),
+      },
+    } as unknown as PrismaClient;
+    const load = vi.fn(async () => JSON.stringify(secret));
+    const options = await listOwnedModelConnections(prisma, { load }, actor, undefined, {
+      providerSelections,
+    });
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { userId: actor.userId } }),
+    );
+    expect(
+      options.find(({ modelCredentialId }) => modelCredentialId === confirmed.id),
+    ).toMatchObject({ connectionRevision: 1, modelIds: expect.arrayContaining([savedModel]) });
+    expect(
+      options.find(({ modelCredentialId }) => modelCredentialId === other.id)?.modelIds,
+    ).not.toContain(savedModel);
+    load.mockResolvedValue(JSON.stringify({ ...secret, key: "fixture-rotated-key" }));
+    const afterRotation = await listOwnedModelConnections(prisma, { load }, actor, undefined, {
+      providerSelections,
+    });
+    const sameConnection = afterRotation.find(
+      ({ modelCredentialId }) => modelCredentialId === confirmed.id,
+    );
+    expect(sameConnection).toBeDefined();
+    expect(sameConnection?.modelIds).not.toContain(savedModel);
+  });
+
   it("lists directory-only choices for the exact subscription connection that offers them", async () => {
     const actor = { userId: "user-1", spaceId: "space-1" };
     const provider = "openai-codex";

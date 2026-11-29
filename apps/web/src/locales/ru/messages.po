@@ -7687,3 +7687,15 @@ msgstr "Проверка может учитываться в лимите по�
 #: src/lib/model-connection-preflight.ts
 msgid "Your subscription usage limit was reached."
 msgstr "Достигнут лимит использования подписки."
+
+msgid "Approval model"
+msgstr "Модель проверки"
+
+msgid "Use default"
+msgstr "Использовать модель по умолчанию"
+
+msgid "Loading models…"
+msgstr "Загрузка моделей…"
+
+msgid "Could not load models"
+msgstr "Не удалось загрузить модели"

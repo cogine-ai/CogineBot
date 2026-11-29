@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  modelConnectionChoiceLabels,
   modelConnectionLabel,
   openAiCompatibleConnectReady,
   openAiCompatibleProbeSuccessMessage,
@@ -60,5 +61,20 @@ describe("openAiCompatibleConnectReady", () => {
 
   it("guides manual entry when a successful probe lists no models", () => {
     expect(openAiCompatibleProbeSuccessMessage(0)).toBe("Server found. Enter a model name.");
+  });
+});
+
+describe("modelConnectionChoiceLabels", () => {
+  it("keeps original labels and skips already named suffixes when disambiguating", () => {
+    const first = { id: "a", provider: "anthropic", label: "Team" };
+    const second = { id: "b", provider: "openai", label: "Team" };
+    const alreadyNumbered = { id: "c", provider: "openai", label: "Team · #1" };
+    const expected = new Map([
+      ["a", "Team · #2"],
+      ["b", "Team · #3"],
+      ["c", "Team · #1"],
+    ]);
+    expect(modelConnectionChoiceLabels([second, first, alreadyNumbered])).toEqual(expected);
+    expect(modelConnectionChoiceLabels([alreadyNumbered, first, second])).toEqual(expected);
   });
 });

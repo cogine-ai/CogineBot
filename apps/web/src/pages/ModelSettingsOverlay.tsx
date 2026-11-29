@@ -19,7 +19,7 @@ import {
   MAX_MODEL_MAX_TOKENS,
   ModelApiProtocolSchema,
   ModelHeaderRowsSchema,
-  modelConnectionLabel,
+  modelConnectionChoiceLabels,
   modelHeadersInput,
   OPENAI_COMPATIBLE_PROVIDER_ID,
   openAiCompatibleProbeSuccessMessage,
@@ -101,6 +101,7 @@ import { currentSpaceSelectionGeneration, rpcRecoveryScopeKey, selectedSpaceId }
 import { useBoundSpaceId, useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
 import { useModelOAuthSignIn } from "../lib/use-model-oauth-signin";
 import { errorCode, errorText } from "../lib/user-error";
+import { ApprovalModelSettings } from "./ApprovalModelSettings";
 import type { ModelConnectionSave } from "./ModelBackupsSettings";
 import { ModelBackupsSettings } from "./ModelBackupsSettings";
 import { ModelDefaultSettings } from "./ModelDefaultSettings";
@@ -123,6 +124,7 @@ export function ModelSettingsOverlay({
   const contextCurrent = useSpaceRpcCurrent();
   const [catalog, setCatalog] = useState<ModelCatalogEntry[]>([]);
   const [credentials, setCredentials] = useState<ModelCredential[]>([]);
+  const connectionLabels = useMemo(() => modelConnectionChoiceLabels(credentials), [credentials]);
   const [connectionSave, setConnectionSave] = useState<ModelConnectionSave | null>(null);
   const [chatgptProfiles, setChatgptProfiles] = useState<
     Awaited<ReturnType<typeof rpc.models.chatgptProfiles>>
@@ -2040,7 +2042,7 @@ export function ModelSettingsOverlay({
                       ) : null}
                       {providerConnections.map((entry) => (
                         <NativeSelectOption key={entry.id} value={entry.id}>
-                          {modelConnectionLabel(entry)}
+                          {connectionLabels.get(entry.id)}
                         </NativeSelectOption>
                       ))}
                       <NativeSelectOption value="">
@@ -2414,6 +2416,12 @@ export function ModelSettingsOverlay({
                 ))}
               </ul>
             </details>
+          ) : null}
+          {!localOwner && me ? (
+            <ApprovalModelSettings
+              key={JSON.stringify([me.userId, me.spaceId])}
+              connections={credentials}
+            />
           ) : null}
           {me ? (
             <ModelBackupsSettings

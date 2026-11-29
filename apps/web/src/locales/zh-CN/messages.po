@@ -8001,3 +8001,15 @@ msgstr "测试可能占用订阅额度。"
 #: src/lib/model-connection-preflight.ts
 msgid "Your subscription usage limit was reached."
 msgstr "已达到订阅使用额度。"
+
+msgid "Approval model"
+msgstr "审批模型"
+
+msgid "Use default"
+msgstr "使用默认模型"
+
+msgid "Loading models…"
+msgstr "正在加载模型…"
+
+msgid "Could not load models"
+msgstr "无法加载模型"

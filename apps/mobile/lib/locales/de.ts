@@ -1615,4 +1615,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "Partial results": "Teilergebnisse",
   "{free} available of {total}": "{free} von {total} verfügbar",
   "No free inodes.": "Keine freien Inodes.",
+  "Approval model": "Freigabemodell",
+  "Use default": "Standard verwenden",
+  "Loading models…": "Modelle werden geladen…",
 };
