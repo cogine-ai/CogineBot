@@ -27,7 +27,10 @@ type ApprovalReader = Pick<PrismaClient, "spaceMember" | "userModelCredential" |
 type Account = ApprovalModelDefaults["account"];
 type Choice = ApprovalModelDefaults["choices"][number];
 type LocalChoice = Choice & { modelCredentialId: string; connectionRevision: number };
-type LocalChoices = { choices: LocalChoice[]; uncertainProviders: ReadonlySet<string> };
+type LocalChoices = {
+  choices: LocalChoice[];
+  uncertainProviders: ReadonlyMap<string, "connection" | "directory">;
+};
 type ApprovalChoiceReader = (
   prisma: ApprovalReader,
   scope: Scope,
@@ -120,14 +123,19 @@ async function resolveApprovalModels(
   const fallback: ApprovalModelChoice[] = [];
   for (const [position, choice] of entries.entries()) {
     if (!choice) continue;
-    if (uncertainProviders.has(choice.provider)) {
+    const uncertainty = uncertainProviders.get(choice.provider);
+    if (uncertainty === "connection") {
       missing.push({ choice, position, reason: "unavailable" });
       continue;
     }
     const matches = candidates.filter((item) => preferenceKey(item) === preferenceKey(choice));
     const [candidate] = matches;
     if (matches.length !== 1 || !candidate) {
-      missing.push({ choice, position, reason: candidate ? "ambiguous" : "missing" });
+      missing.push({
+        choice,
+        position,
+        reason: candidate ? "ambiguous" : uncertainty === "directory" ? "unavailable" : "missing",
+      });
       continue;
     }
     const { thinkingLevel, ...selection } = choice;
@@ -246,7 +254,7 @@ async function readSettings(
   const unique = new Map<string, Choice>();
   const ambiguous = new Set<string>();
   for (const candidate of candidates.choices) {
-    if (candidates.uncertainProviders.has(candidate.provider)) continue;
+    if (candidates.uncertainProviders.get(candidate.provider) === "connection") continue;
     const { provider, modelId, thinkingLevels } = candidate;
     const key = preferenceKey(candidate);
     if (unique.has(key)) ambiguous.add(key);

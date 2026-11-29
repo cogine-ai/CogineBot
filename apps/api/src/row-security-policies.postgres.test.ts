@@ -1515,6 +1515,20 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
             expectedRevision: duplicate.space.revision,
             model: {
               ...model,
+              modelCredentialId: aPrimary.id,
+              expectedConnectionRevision: aPrimary.connectionRevision,
+            },
+            backups: [],
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(
+        inC(() =>
+          c.autoReview.setModel({
+            enableSpaceOverride: true,
+            expectedRevision: duplicate.space.revision,
+            model: {
+              ...model,
               modelCredentialId: cPrimary.id,
               expectedConnectionRevision: cPrimary.connectionRevision,
             },
@@ -1593,7 +1607,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       expect(await inA(() => a.autoReview.getModel())).toEqual(local);
 
       const beforeRace = await inC(() => c.autoReview.modelDefaults());
-      const [changeDefault, enableOverride] = await Promise.all([
+      const [accountWrite, spaceWrite] = await Promise.allSettled([
         inA(() =>
           a.autoReview.updateModelDefaults({
             ...change,
@@ -1605,6 +1619,10 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
           c.autoReview.updateModelDefaults(setScope(beforeRace, true, "override-races-account")),
         ),
       ]);
+      if (accountWrite.status === "rejected") throw accountWrite.reason;
+      if (spaceWrite.status === "rejected") throw spaceWrite.reason;
+      const changeDefault = accountWrite.value;
+      const enableOverride = spaceWrite.value;
       expect([changeDefault.status, enableOverride.status].sort()).toEqual(["conflict", "updated"]);
       const afterRace = await inC(() => c.autoReview.modelDefaults());
       if (changeDefault.status === "updated") {

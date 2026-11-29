@@ -1430,7 +1430,10 @@ describe("helper model connections", () => {
     const dynamicModel = "gpt-fixture-review";
     const known = listPiCatalog().filter((item) => item.provider === provider);
     const anchors = known.slice(0, Math.ceil(known.length / 4)).map(({ id }) => id);
-    const codex = { ...credential(provider, null), preferences: [{ modelId: anchors[0] }] };
+    const bundled = listAvailablePiCatalog({ [provider]: "oauth" }).find(
+      (entry) => entry.provider === provider,
+    )!;
+    const codex = { ...credential(provider, null), preferences: [{ modelId: bundled.id }] };
     const remote = { ...credential("openrouter", null), preferences: [{ modelId: "remote" }] };
     const local = { ...credential("openai-compatible", null), preferences: [{ modelId: "local" }] };
     const rows = [codex, remote, local];
@@ -1507,14 +1510,19 @@ describe("helper model connections", () => {
     expect(workerFetch).not.toHaveBeenCalled();
     workerVersion = 1;
     const expired = await worker(prisma, actor, undefined, true);
-    expect(expired.uncertainProviders).toEqual(new Set(["openrouter", provider]));
+    expect(expired.uncertainProviders).toEqual(
+      new Map([
+        ["openrouter", "connection"],
+        [provider, "connection"],
+      ]),
+    );
     expect(expired.choices).not.toContainEqual(expect.objectContaining(desired));
     expect(refreshExpired).toHaveBeenCalledExactlyOnceWith(actor, codex.secretId, provider);
     expect(workerFetch).not.toHaveBeenCalled();
     const preparedWorker = await worker(prisma, actor, undefined, true);
     expect(workerFetch).toHaveBeenCalledOnce();
     expect(preparedWorker.choices).toContainEqual(expect.objectContaining(desired));
-    expect(preparedWorker.uncertainProviders).toEqual(new Set(["openrouter"]));
+    expect(preparedWorker.uncertainProviders).toEqual(new Map([["openrouter", "connection"]]));
     expect(preparedWorker.choices).toContainEqual(
       expect.objectContaining({
         modelId: "local",
@@ -1531,10 +1539,35 @@ describe("helper model connections", () => {
     expect(await worker(prisma, actor)).toEqual(preparedWorker);
     rotate = true;
     const moved = await worker(prisma, actor);
-    expect(moved.uncertainProviders).toEqual(new Set(["openrouter", provider]));
+    expect(moved.uncertainProviders).toEqual(
+      new Map([
+        ["openrouter", "connection"],
+        [provider, "connection"],
+      ]),
+    );
     expect(moved.choices).not.toContainEqual(expect.objectContaining(desired));
     expect(load).not.toHaveBeenCalled();
     expect(workerFetch).toHaveBeenCalledOnce();
+    rotate = false;
+    const unavailableDirectory = new CodexCatalogCache({
+      fetch: vi.fn<typeof fetch>(async () => new Response(null, { status: 503 })),
+    });
+    const offline = spaceApprovalModelChoiceReader({ load }, { catalog: unavailableDirectory });
+    const degraded = await offline(prisma, actor, undefined, true);
+    expect(degraded.uncertainProviders).toEqual(
+      new Map([
+        ["openrouter", "connection"],
+        [provider, "directory"],
+      ]),
+    );
+    expect(degraded.choices).not.toContainEqual(expect.objectContaining(desired));
+    expect(degraded.choices).toContainEqual(
+      expect.objectContaining({
+        provider,
+        modelId: bundled.id,
+        modelCredentialId: codex.id,
+      }),
+    );
   });
 
   it("keeps duplicate settings labels aligned when a legacy connection has no selectable model", async () => {

@@ -488,7 +488,7 @@ export async function listOwnedModelConnections(
     cacheOnly?: boolean;
     catalogWaitMs?: number;
     refreshExpired?: (secretId: string, provider: string) => void;
-    uncertainProviders?: Set<string>;
+    uncertainProviders?: Map<string, "connection" | "directory">;
   },
 ) {
   const spacePreference = { userId: actor.userId, spaceId: actor.spaceId };
@@ -529,7 +529,8 @@ export async function listOwnedModelConnections(
           if (error instanceof SecretStoreUnavailableError) {
             if (!savedChoices?.uncertainProviders) throw error;
             for (const { provider, secretId } of rows)
-              if (secretId === secret.id) savedChoices.uncertainProviders.add(provider);
+              if (secretId === secret.id)
+                savedChoices.uncertainProviders.set(provider, "connection");
           }
           return [secret.id, undefined] as const;
         }
@@ -576,7 +577,7 @@ export async function listOwnedModelConnections(
       if (catalog && row.provider === CHATGPT_OAUTH_PROVIDER && parsed.kind === "oauth") {
         if (savedChoices?.uncertainProviders && parsed.credential.expires <= Date.now()) {
           savedChoices.refreshExpired?.(row.secretId, row.provider);
-          savedChoices.uncertainProviders.add(row.provider);
+          savedChoices.uncertainProviders.set(row.provider, "connection");
           return undefined;
         }
         const live = await readCodexLiveModels(catalog, actor.userId, parsed, {
@@ -599,9 +600,13 @@ export async function listOwnedModelConnections(
             new Map([[row.secretId, live]]),
           ).map(({ id }) => id);
           modelIds.push(...codexConnectionDirectory(live, undefined).models.map(({ id }) => id));
-        } else if (rows.filter(({ provider }) => provider === row.provider).length > 1) {
-          // Another eligible account may be hidden by missing directory evidence.
-          savedChoices?.uncertainProviders?.add(row.provider);
+        } else if (savedChoices?.uncertainProviders) {
+          const uncertainty = savedChoices.uncertainProviders;
+          // With one connection the bundled catalog is still usable. With
+          // several, a missing directory may hide a second eligible account.
+          if (rows.some(({ provider, id }) => provider === row.provider && id !== row.id))
+            uncertainty.set(row.provider, "connection");
+          else if (!uncertainty.has(row.provider)) uncertainty.set(row.provider, "directory");
         }
       }
       if (
@@ -683,7 +688,7 @@ export function spaceApprovalModelChoiceReader(
         return plaintext;
       },
     };
-    const uncertainProviders = new Set<string>();
+    const uncertainProviders = new Map<string, "connection" | "directory">();
     const rows = await listOwnedModelConnections(prisma, store, actor, options.catalog, {
       providers,
       providerSelections: options.providerSelections,
