@@ -7,8 +7,9 @@ This offline eval runs the production Pi runtime, in-process job worker, signed 
 Prepare a dedicated PostgreSQL database whose name starts with `coginebot_sandbox_`, using the local database instructions in [Development](../development.md). Keep the two connection URLs in a private, untracked `.env`. The local eval accepts port 5432 and does not start PostgreSQL.
 
 ```sh
-corepack pnpm db:generate
+corepack pnpm --filter @rakazo/db generate
 VERIFY_DATABASE=1 CI_SANDBOX_REPORT=test-report/evals/ci-sandbox.json \
+  CI_SANDBOX_REVISION="$(git rev-parse HEAD)" \
   node --env-file=.env node_modules/vitest/vitest.mjs run \
   packages/testkit/src/eval-ci-sandbox.postgres.test.ts
 ```
