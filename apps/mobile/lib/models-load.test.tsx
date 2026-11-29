@@ -23,6 +23,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Models from "../app/(settings)/models";
 import SpaceSettings from "../app/(settings)/space-settings";
 import RoutineDetail from "../app/routine";
+import type { MenuPickerChoice } from "../components/menu-picker";
 import { resetI18nForTests } from "./i18n";
 import { presentMessageActionSheet } from "./message-action-sheet";
 import { useSpaceSettings } from "./space-settings";
@@ -31,6 +32,7 @@ const state = vi.hoisted(() => ({
   rpc: vi.fn(),
   push: vi.fn(),
   alert: vi.fn(),
+  approvalPicker: vi.fn<(onChange: (key: string) => void) => void>(),
   params: { botId: "bot-1", routineId: "routine-1" } as Record<string, string>,
   apiBase: "https://api.example.test",
   spaceGeneration: 0,
@@ -178,20 +180,33 @@ vi.mock("../components/menu-picker", () => ({
     value,
     choices,
     onChange,
+    displayValue,
+    disabled,
   }: {
     label: string;
     value: string;
-    choices: Array<{ key: string; label: string }>;
+    choices: readonly MenuPickerChoice[];
     onChange: (key: string) => void;
-  }) => (
-    <select aria-label={label} value={value} onChange={(event) => onChange(event.target.value)}>
-      {choices.map((choice) => (
-        <option key={choice.key} value={choice.key}>
-          {choice.label}
-        </option>
-      ))}
-    </select>
-  ),
+    displayValue?: string;
+    disabled?: boolean;
+  }) => {
+    if (label === "Approval model" && !disabled) state.approvalPicker(onChange);
+    return (
+      <select
+        aria-label={label}
+        disabled={disabled}
+        data-display-value={displayValue}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        {choices.map((choice) => (
+          <option key={choice.key} value={choice.key}>
+            {choice.label}
+          </option>
+        ))}
+      </select>
+    );
+  },
 }));
 vi.mock("react-native", () => {
   const View = ({ children, testID }: { children?: ReactNode; testID?: string }) => (
@@ -296,6 +311,20 @@ function button(label: string) {
   if (!found) throw new Error(`Missing button: ${label}`);
   return found;
 }
+function approvalPicker() {
+  const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Approval model"]');
+  if (!picker) throw new Error("Missing approval model picker");
+  return picker;
+}
+async function chooseApprovalModel(label: string) {
+  const picker = approvalPicker();
+  const option = [...picker.options].find((entry) => entry.text === label);
+  if (!option) throw new Error(`Missing approval model choice: ${label}`);
+  await act(async () => {
+    picker.value = option.value;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
 function baseUrl() {
   const field = container.querySelector<HTMLInputElement>(
     'input[aria-label="OpenAI-compatible server URL"]',
@@ -321,6 +350,7 @@ beforeEach(() => {
   resetI18nForTests("en");
   state.push.mockReset();
   state.alert.mockReset();
+  state.approvalPicker.mockReset();
   state.params = { botId: "bot-1", routineId: "routine-1" };
   state.apiBase = "https://api.example.test";
   state.spaceGeneration = 0;
@@ -408,11 +438,8 @@ it("binds an approval model save to the originating Space and ignores its late r
     return normal(procedure, input, options);
   });
   await act(async () => root.render(<Models />));
-  await act(async () => button("Approval model: Use default").click());
-  const sheet = vi.mocked(presentMessageActionSheet).mock.lastCall![0];
-  await act(async () =>
-    sheet.actions.find((action) => action.text === `model-a · ${connectionLabel}`)!.onPress(),
-  );
+  const [pick] = state.approvalPicker.mock.lastCall!;
+  await chooseApprovalModel(`model-a · ${connectionLabel}`);
   await act(async () => button("Save").click());
   expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
     model: { ...first, expectedConnectionRevision: 7 },
@@ -423,20 +450,18 @@ it("binds an approval model save to the originating Space and ignores its late r
   await act(async () => root.render(<Models />));
   await act(async () => {
     oldSave.resolve({ model: first, revision: 1 });
-    sheet.actions[0]!.onPress();
+    pick("");
   });
-  expect(button("Approval model: model-b · Unavailable")).toBeTruthy();
+  expect(approvalPicker().dataset.displayValue).toBe("model-b · Unavailable");
   expect(state.rpc.mock.calls.filter(([name]) => name === "autoReview/setModel")).toHaveLength(1);
-  await act(async () => button("Approval model: model-b · Unavailable").click());
-  await act(async () =>
-    vi.mocked(presentMessageActionSheet).mock.lastCall![0].actions[0]!.onPress(),
-  );
+  // A native menu can choose its default action even if the saved item is absent.
+  await act(async () => state.approvalPicker.mock.lastCall![0](""));
   await act(async () => button("Save").click());
   expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
     model: null,
     expectedRevision: 3,
   });
-  expect(button("Approval model: Use default")).toBeTruthy();
+  expect(approvalPicker().dataset.displayValue).toBe("Use default");
 });
 
 it.each(["before", "after"] as const)(
@@ -468,20 +493,20 @@ it.each(["before", "after"] as const)(
       return normal(procedure, input, options);
     });
     await act(async () => root.render(<Models />));
-    await act(async () => button("Approval model: Use default").click());
-    const pick = vi.mocked(presentMessageActionSheet).mock.lastCall![0].actions[1]!.onPress;
-    if (picked === "before") await act(async () => pick());
+    const [pick] = state.approvalPicker.mock.lastCall!;
+    const choice = approvalPicker().options[1]!.value;
+    if (picked === "before") await act(async () => pick(choice));
     revision = 2;
     await refocus();
     expect(state.rpc.mock.calls.filter(([name]) => name === "autoReview/getModel")).toHaveLength(2);
-    if (picked === "after") await act(async () => pick());
+    if (picked === "after") await act(async () => pick(choice));
     await act(async () => button("Save").click());
     expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
       model: { ...model, expectedConnectionRevision: 7 },
       expectedRevision: 1,
     });
     expect(container.textContent).toContain("Model settings changed. Reload and try again.");
-    expect(button(`Approval model: Model A · ${connectionLabel}`)).toBeTruthy();
+    expect(approvalPicker().dataset.displayValue).toBe(`Model A · ${connectionLabel}`);
   },
 );
 
@@ -510,11 +535,7 @@ it("refreshes the approval options again when connections change during a pendin
   expect(reads).toBe(1);
   await act(async () => firstRead.resolve([]));
   expect(reads).toBe(2);
-  await act(async () => button("Approval model: Use default").click());
-  const actions = vi.mocked(presentMessageActionSheet).mock.lastCall![0].actions;
-  await act(async () =>
-    actions.find(({ text }) => text === `New model · ${model.connectionLabel}`)!.onPress(),
-  );
+  await chooseApprovalModel(`New model · ${model.connectionLabel}`);
   await act(async () => button("Save").click());
   expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
     model: {
@@ -525,6 +546,37 @@ it("refreshes the approval options again when connections change during a pendin
     },
     expectedRevision: 0,
   });
+});
+
+it("reaches the end of a large approval model catalogue from one native menu", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  const options: ApprovalModelOption[] = Array.from({ length: 120 }, (_, index) => ({
+    provider: credential.provider,
+    modelId: `model-${index + 1}`,
+    modelCredentialId: credential.id,
+    modelLabel: `Model ${index + 1}`,
+    connectionLabel: "Test connection",
+    expectedConnectionRevision: 7,
+  }));
+  state.rpc.mockImplementation(async (procedure: string, input: unknown, request?: unknown) => {
+    if (procedure === "autoReview/modelOptions") return options;
+    if (procedure === "autoReview/setModel") return { model: options.at(-1), revision: 1 };
+    return normal(procedure, input, request);
+  });
+  await act(async () => root.render(<Models />));
+  expect(approvalPicker().options).toHaveLength(121);
+  await chooseApprovalModel("Model 120 · Test connection");
+  await act(async () => button("Save").click());
+  expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
+    model: {
+      provider: credential.provider,
+      modelId: "model-120",
+      modelCredentialId: credential.id,
+      expectedConnectionRevision: 7,
+    },
+    expectedRevision: 0,
+  });
+  expect(approvalPicker().dataset.displayValue).toBe("Model 120 · Test connection");
 });
 
 it("discards an old account model confirmation and saves only through the current Space", async () => {

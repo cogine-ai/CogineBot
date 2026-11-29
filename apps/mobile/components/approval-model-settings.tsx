@@ -5,15 +5,16 @@ import type {
   ApprovalModelSettings,
   ModelCredential,
 } from "@rakazo/contracts";
+import { backupChoiceKey } from "@rakazo/contracts";
 import { useMemo } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import type { rpc as mobileRpc } from "../lib/api";
 import { mobileTokens } from "../lib/appearance";
 import { useI18n } from "../lib/i18n";
-import { presentMessageActionSheet } from "../lib/message-action-sheet";
 import { captureMobileScope, isMobileScopeCurrent } from "../lib/mobile-scope";
-import { native, useResolvedAppearance, useThemedStyles } from "../lib/native";
+import { useThemedStyles } from "../lib/native";
 import { errorText } from "../lib/user-error";
+import { MenuPicker } from "./menu-picker";
 import { NativeActionButton } from "./native-action-button";
 
 export function ApprovalModelSettingsRows({
@@ -27,7 +28,6 @@ export function ApprovalModelSettingsRows({
 }) {
   const { t } = useI18n();
   const styles = useThemedStyles(createStyles);
-  const colorScheme = useResolvedAppearance();
   const transport = useMemo(() => {
     const owner = captureMobileScope();
     return {
@@ -54,29 +54,26 @@ export function ApprovalModelSettingsRows({
 
   return (
     <View style={styles.section}>
-      <Text style={styles.title}>{title}</Text>
-      <NativeActionButton
-        label={currentLabel}
-        accessibilityLabel={`${title}: ${currentLabel}`}
-        prominence="secondary"
-        fill
+      <MenuPicker
+        label={title}
+        choices={[
+          { key: "", label: defaultLabel },
+          ...view.options.map((option) => ({
+            key: backupChoiceKey(option),
+            label: format(option),
+          })),
+        ]}
+        value={view.selection ? backupChoiceKey(view.selection) : ""}
+        displayValue={currentLabel}
         disabled={!view.editable}
-        onPress={() =>
-          presentMessageActionSheet({
-            title,
-            actions: [
-              { text: defaultLabel, onPress: () => view.pick(null) },
-              ...view.options.map((option) => ({
-                text: format(option),
-                onPress: () => view.pick(option),
-              })),
-            ],
-            cancel: t("Cancel"),
-            more: t("More"),
-            colorScheme,
-            isCurrent: transport.isCurrent,
-          })
-        }
+        onChange={(key) => {
+          if (!key) {
+            view.pick(null);
+            return;
+          }
+          const option = view.options.find((item) => backupChoiceKey(item) === key);
+          if (option) view.pick(option);
+        }}
       />
       {view.draft ? (
         <NativeActionButton
@@ -111,7 +108,6 @@ export function ApprovalModelSettingsRows({
 function createStyles() {
   return StyleSheet.create({
     section: { gap: 8 },
-    title: { fontSize: 16, fontWeight: "600", color: native.label },
     error: { color: mobileTokens().destructive, fontSize: 14 },
   });
 }

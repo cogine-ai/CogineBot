@@ -73,11 +73,22 @@ export function modelConnectionChoiceLabels(
     ids.push(credential.id);
     idsByLabel.set(label, ids);
   }
-  return new Map(
-    [...idsByLabel].flatMap(([label, ids]) =>
-      ids
-        .sort()
-        .map((id, index) => [id, ids.length === 1 ? label : `${label} · #${index + 1}`] as const),
-    ),
-  );
+  const reserved = new Set(idsByLabel.keys());
+  const labels = new Map<string, string>();
+  for (const [label, ids] of idsByLabel) {
+    if (ids.length === 1) {
+      labels.set(ids[0]!, label);
+      continue;
+    }
+    let suffix = 0;
+    for (const id of ids.sort()) {
+      let candidate: string;
+      do {
+        candidate = `${label} · #${++suffix}`;
+      } while (reserved.has(candidate));
+      reserved.add(candidate);
+      labels.set(id, candidate);
+    }
+  }
+  return labels;
 }
