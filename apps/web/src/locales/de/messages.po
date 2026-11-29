@@ -7779,3 +7779,7 @@ msgstr "Neu laden"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Saved value"
 msgstr "Gespeicherter Wert"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Save without unavailable backups?"
+msgstr "Ohne nicht verfügbare Ersatzmodelle speichern?"

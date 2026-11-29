@@ -441,6 +441,7 @@ it.each(["en", "de", "es", "fr", "hi", "ko", "pt-BR", "ru", "tr", "zh-CN"])(
       "This Space",
       "System default",
       "Saved value",
+      "Save without unavailable backups?",
       "Settings changed elsewhere.",
       "Choose a model connection in this Space.",
       "Several connections match. Choose one for this Space.",

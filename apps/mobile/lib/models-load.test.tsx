@@ -827,6 +827,59 @@ it("confirms account approval preferences with the current source and rejects a 
   expect(container.textContent).toContain("Approval model source · My default");
 });
 
+it("names unavailable backup models before an Expo Space override omits them", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  const first = { provider: credential.provider, modelId: "ready-review" };
+  const missing = { ...first, modelId: "missing-review" };
+  const bound = { ...first, modelCredentialId: credential.id };
+  const base = approvalDefaults({ model: null, revision: 3 }, false);
+  let snapshot: ApprovalModelDefaults = {
+    ...base,
+    account: { value: { model: first, backups: [missing] }, revision: 5 },
+    effective: {
+      ...base.effective,
+      model: bound,
+      source: "account",
+      missing: [{ choice: missing, reason: "missing", position: 1 }],
+    },
+  };
+  state.rpc.mockImplementation(async (procedure: string, input: unknown, options?: unknown) => {
+    if (procedure === "autoReview/modelDefaults") return snapshot;
+    if (procedure === "autoReview/modelOptions")
+      return [
+        {
+          ...bound,
+          modelLabel: "Ready review",
+          connectionLabel: "Local reviewer",
+          availableInSpace: true,
+          expectedConnectionRevision: 7,
+        },
+      ];
+    if (procedure === "autoReview/setModel") {
+      const space = { model: bound, revision: 4 };
+      snapshot = { ...snapshot, ...approvalDefaults(space), account: snapshot.account };
+      return space;
+    }
+    return normal(procedure, input, options);
+  });
+  await act(async () => root.render(<Models />));
+  await act(async () => button("Override in this Space").click());
+  await act(async () => button("Save").click());
+  const [title, copy, actions] = state.alert.mock.calls.at(-1)!;
+  expect(title).toBe("Save without unavailable backups?");
+  expect(copy).toContain("missing-review");
+  expect(state.rpc.mock.calls.some(([name]) => name === "autoReview/setModel")).toBe(false);
+  await act(async () => actions[1].onPress());
+  expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
+    model: { ...bound, expectedConnectionRevision: 7 },
+    backups: [],
+    expectedRevision: 3,
+    enableSpaceOverride: true,
+    overrideBaseline: { accountRevision: 5, effectiveVersion: base.effective.version },
+  });
+  expect(container.textContent).toContain("Approval model source · This Space");
+});
+
 it("discards an old account model confirmation and saves only through the current Space", async () => {
   const choice = { provider: "openai-compatible", modelId: "model-a" };
   const snapshot: ModelDefaults = {

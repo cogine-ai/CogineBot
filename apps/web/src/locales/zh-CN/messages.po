@@ -8049,3 +8049,7 @@ msgstr "更改我的默认审批模型？"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Saved value"
 msgstr "已保存值"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Save without unavailable backups?"
+msgstr "省略不可用的备用模型并保存？"

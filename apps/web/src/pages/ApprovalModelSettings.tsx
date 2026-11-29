@@ -59,6 +59,7 @@ export function ApprovalModelSettings({
   const [confirmation, setConfirmation] = useState<typeof view.preview>(null);
   const confirm =
     confirmation &&
+    confirmation.kind === view.preview?.kind &&
     confirmation.snapshot === view.preview?.snapshot &&
     confirmation.draft === view.preview.draft
       ? confirmation
@@ -324,17 +325,25 @@ export function ApprovalModelSettings({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              <Trans>Change my default approval models?</Trans>
+              {confirm?.kind === "omit-backups"
+                ? t`Save without unavailable backups?`
+                : t`Change my default approval models?`}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {confirm ? (
-                <strong>
-                  {preferenceSummary(confirm.snapshot.account.value)} →{" "}
-                  {preferenceSummary(confirm.value)}.{" "}
-                </strong>
+              {confirm?.kind === "omit-backups" ? (
+                confirm.omittedBackups
+                  .map(({ modelId, provider }) => `${modelId} · ${provider}`)
+                  .join(", ")
+              ) : confirm ? (
+                <>
+                  <strong>
+                    {preferenceSummary(confirm.snapshot.account.value)} →{" "}
+                    {preferenceSummary(confirm.value)}.{" "}
+                  </strong>
+                  <Trans>Following Spaces use their own connection for new runs.</Trans>{" "}
+                  {confirm.snapshot.followingSpaces.map(({ name }) => name).join(", ")}
+                </>
               ) : null}
-              <Trans>Following Spaces use their own connection for new runs.</Trans>{" "}
-              {confirm?.snapshot.followingSpaces.map(({ name }) => name).join(", ")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

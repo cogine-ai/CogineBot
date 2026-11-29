@@ -1610,6 +1610,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "Approval model scope": "Область модели проверки",
   "Approval model source": "Источник модели проверки",
   "Saved value": "Сохранённое значение",
+  "Save without unavailable backups?": "Сохранить без недоступных резервных моделей?",
   "Several connections match. Choose one for this Space.":
     "Подходят несколько подключений. Выберите одно для этого пространства.",
   "Connect a model in this Space.": "Подключите модель в этом пространстве.",

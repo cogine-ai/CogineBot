@@ -7723,3 +7723,7 @@ msgstr "다시 로드"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Saved value"
 msgstr "저장된 값"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Save without unavailable backups?"
+msgstr "사용할 수 없는 예비 모델을 제외하고 저장할까요?"

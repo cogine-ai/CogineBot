@@ -7723,3 +7723,7 @@ msgstr "Recharger"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Saved value"
 msgstr "Valeur enregistrée"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Save without unavailable backups?"
+msgstr "Enregistrer sans les modèles de secours indisponibles ?"

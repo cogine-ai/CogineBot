@@ -1620,6 +1620,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "Approval model scope": "Geltungsbereich des Freigabemodells",
   "Approval model source": "Quelle des Freigabemodells",
   "Saved value": "Gespeicherter Wert",
+  "Save without unavailable backups?": "Ohne nicht verfügbare Ersatzmodelle speichern?",
   "Several connections match. Choose one for this Space.":
     "Mehrere Verbindungen passen. Wähle eine für diesen Space aus.",
   "Connect a model in this Space.": "Verbinde ein Modell in diesem Space.",

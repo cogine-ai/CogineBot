@@ -426,10 +426,23 @@ export function useApprovalModelSettings(
     }));
   }
 
+  const omittedBackups = current.replacing
+    ? (current.defaults?.effective.missing ?? [])
+        .filter(
+          ({ position, choice }) =>
+            position > 0 &&
+            !backups.some(
+              ({ provider, modelId }) => provider === choice.provider && modelId === choice.modelId,
+            ),
+        )
+        .map(({ choice }) => choice)
+    : [];
+  const spaceDraft =
+    current.draft ?? (omittedBackups.length && saved ? { expectedRevision: saved.revision } : null);
   const write =
-    current.mode === "space" && current.defaults && current.draft && !unpickedPrimary
+    current.mode === "space" && current.defaults && spaceDraft && !unpickedPrimary
       ? spaceWrite(
-          current.draft,
+          spaceDraft,
           selection,
           backups,
           optionFor,
@@ -444,11 +457,19 @@ export function useApprovalModelSettings(
   const preview =
     current.mode === "account" && current.defaults && current.draft
       ? {
+          kind: "account" as const,
           snapshot: current.defaults,
           draft: current.draft,
           value: { model: selection && preference(selection), backups: backups.map(preference) },
         }
-      : null;
+      : write && current.defaults && omittedBackups.length
+        ? {
+            kind: "omit-backups" as const,
+            snapshot: current.defaults,
+            draft: current.draft,
+            omittedBackups,
+          }
+        : null;
   const scopeBusy = current.phase !== "idle" || Boolean(current.draft) || current.replacing;
   const offerScopeToggle =
     current.mode === "space" &&
@@ -507,17 +528,19 @@ export function useApprovalModelSettings(
 
   function save(confirmed?: NonNullable<typeof preview>) {
     if (!editable || draftNeedsReselection || backupNeedsReselection) return;
+    if (
+      preview &&
+      (confirmed?.kind !== preview.kind ||
+        confirmed.snapshot !== preview.snapshot ||
+        confirmed.draft !== preview.draft)
+    )
+      return;
     if (current.mode === "space" && write) {
       void mutate(async () => {
         await transport.setModel(write);
         return null;
       });
-    } else if (
-      current.mode === "account" &&
-      preview &&
-      confirmed?.snapshot === preview.snapshot &&
-      confirmed.draft === preview.draft
-    ) {
+    } else if (current.mode === "account" && preview && confirmed?.kind === "account") {
       const { snapshot, value, draft } = confirmed;
       void mutate(() =>
         transport.updateModelDefaults({

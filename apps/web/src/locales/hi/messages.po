@@ -7723,3 +7723,7 @@ msgstr "फिर लोड करें"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Saved value"
 msgstr "सहेजा हुआ मान"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Save without unavailable backups?"
+msgstr "अनुपलब्ध बैकअप मॉडल के बिना सहेजें?"

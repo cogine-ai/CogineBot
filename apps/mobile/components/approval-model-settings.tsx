@@ -95,20 +95,26 @@ export function ApprovalModelSettingsRows({
       return;
     }
     const preview = view.preview;
-    Alert.alert(
-      t("Change my default approval models?"),
-      [
-        `${preferenceSummary(preview.snapshot.account.value)} → ${preferenceSummary(preview.value)}`,
-        t("Following Spaces use their own connection for new runs."),
-        preview.snapshot.followingSpaces.map(({ name }) => name).join(", "),
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
-      [
-        { text: t("Cancel"), style: "cancel" },
-        { text: t("Confirm"), onPress: () => view.save(preview) },
-      ],
-    );
+    const title =
+      preview.kind === "omit-backups"
+        ? t("Save without unavailable backups?")
+        : t("Change my default approval models?");
+    const detail =
+      preview.kind === "omit-backups"
+        ? preview.omittedBackups
+            .map(({ modelId, provider }) => `${modelId} · ${provider}`)
+            .join(", ")
+        : [
+            `${preferenceSummary(preview.snapshot.account.value)} → ${preferenceSummary(preview.value)}`,
+            t("Following Spaces use their own connection for new runs."),
+            preview.snapshot.followingSpaces.map(({ name }) => name).join(", "),
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+    Alert.alert(title, detail, [
+      { text: t("Cancel"), style: "cancel" },
+      { text: t("Confirm"), onPress: () => view.save(preview) },
+    ]);
   }
   // Native events carry a key and can arrive after the menu props have changed.
   const version = `${transport.pickerScope}:${view.mode}:${view.settings?.revision}`;

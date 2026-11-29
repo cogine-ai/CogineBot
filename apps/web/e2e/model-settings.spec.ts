@@ -1440,6 +1440,40 @@ test("sets account approval models and recovers an ambiguous Space override", as
   await panel.getByRole("button", { name: "Override in this Space" }).click();
   await expect(source).toContainText("This Space");
   await expect(primary).toHaveValue(scopedKey(backupId, backup.id));
+
+  const elsewhere = "fixture-unavailable-backup";
+  await connect(other.id, elsewhere, "Unavailable backup");
+  const before = await scope();
+  const newBackup = await page.request.post("/rpc/autoReview/updateModelDefaults", {
+    headers: { "x-rakazo-space-id": other.id },
+    data: {
+      json: {
+        scope: "account",
+        expectedRevision: before.account.revision,
+        followingSpaceIds: before.followingSpaces.map(({ id }) => id),
+        clientNonce: "elsewhere-backup",
+        value: {
+          model: { provider, modelId: backupId },
+          backups: [{ provider, modelId: elsewhere }],
+        },
+      },
+    },
+  });
+  expect((await newBackup.json()).json.status).toBe("updated");
+  await page.reload();
+  await open();
+  await follow.click();
+  await expect(panel.getByText(`${elsewhere} · Connect a model in this Space.`)).toBeVisible();
+  await panel.getByRole("button", { name: "Override in this Space" }).click();
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  const omit = page.getByRole("alertdialog", { name: "Save without unavailable backups?" });
+  await expect(omit).toContainText(elsewhere);
+  await omit.getByRole("button", { name: "Cancel" }).click();
+  expect((await scope()).space.overridesAccount).toBe(false);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  await omit.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(source).toContainText("This Space");
+  expect((await scope()).space.backups ?? []).toEqual([]);
 });
 
 test("saves thinking for the exact approval connections and preserves a concurrent selection", async ({

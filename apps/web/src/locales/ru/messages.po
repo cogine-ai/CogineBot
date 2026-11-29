@@ -7779,3 +7779,7 @@ msgstr "Перезагрузить"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Saved value"
 msgstr "Сохранённое значение"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Save without unavailable backups?"
+msgstr "Сохранить без недоступных резервных моделей?"

@@ -7977,3 +7977,7 @@ msgstr "Change my default approval models?"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Saved value"
 msgstr "Saved value"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Save without unavailable backups?"
+msgstr "Save without unavailable backups?"

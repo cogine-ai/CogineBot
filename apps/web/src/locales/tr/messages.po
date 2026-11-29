@@ -7723,3 +7723,7 @@ msgstr "Yeniden yükle"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Saved value"
 msgstr "Kaydedilen değer"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Save without unavailable backups?"
+msgstr "Kullanılamayan yedek modeller olmadan kaydedilsin mi?"

@@ -7723,3 +7723,7 @@ msgstr "Volver a cargar"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Saved value"
 msgstr "Valor guardado"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Save without unavailable backups?"
+msgstr "¿Guardar sin los modelos de respaldo no disponibles?"
