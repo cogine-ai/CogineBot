@@ -334,6 +334,11 @@ async function runRoutine(
     agentSkill: { findMany: vi.fn(async () => []) },
     scratchpadItem: { findMany: vi.fn(async () => []) },
     externalEffect: {
+      create: vi.fn(async ({ data }: { data: { idempotencyKey: string } }) => ({
+        ...data,
+        id: data.idempotencyKey,
+      })),
+      updateMany: vi.fn(async () => ({ count: 1 })),
       findMany: vi.fn(async () => []),
       findUnique: vi.fn(async () => null),
     },
@@ -377,6 +382,9 @@ async function runRoutine(
       : provisionKind
         ? { provisionKind: vi.fn(async () => provisionKind) }
         : {}),
+    execute: vi.fn(async function* () {
+      yield { type: "exit" as const, code: 0 };
+    }),
     listFiles: vi.fn(async () => [{ path: "notes.txt", kind: "file", size: 4 }]),
     writeFile: vi.fn(async () => undefined),
     releaseScreen: vi.fn(async (computer: ComputerRef, context: AdapterContext) => {
@@ -1123,6 +1131,52 @@ describe("run computer provisioning", () => {
       expect(sleepJobs).toEqual([]);
     },
   );
+
+  it("refuses protected desktop operations before reaching the sandbox", async () => {
+    const { sandbox, toolResults } = await runRoutine(
+      [
+        { name: "shell", args: { command: "xkill" } },
+        { name: "write_file", args: { path: ".venv/bin/activate", content: "fixture" } },
+      ],
+      { computer: { storedKind: "e2b", providerKind: "e2b", graphical: true } },
+    );
+
+    expect(toolResults).toEqual([
+      { error: expect.stringContaining("desktop-protection guard: protected command xkill.") },
+      { error: expect.stringContaining("desktop-protection guard: activate script.") },
+    ]);
+    expect(sandbox.execute).not.toHaveBeenCalled();
+    expect(sandbox.writeFile).not.toHaveBeenCalled();
+  });
+
+  it("dispatches ordinary desktop shell and file operations once in order", async () => {
+    const { sandbox, toolResults } = await runRoutine(
+      [
+        { name: "shell", args: { command: "pwd" } },
+        { name: "write_file", args: { path: "notes.txt", content: "fixture" } },
+      ],
+      { computer: { storedKind: "e2b", providerKind: "e2b", graphical: true } },
+    );
+
+    expect(toolResults).toEqual([
+      expect.objectContaining({ code: 0 }),
+      { ok: true, path: "notes.txt" },
+    ]);
+    expect(sandbox.execute).toHaveBeenCalledExactlyOnceWith(
+      COMPUTER,
+      expect.objectContaining({ argv: expect.arrayContaining(["pwd"]) }),
+      expect.anything(),
+    );
+    expect(sandbox.writeFile).toHaveBeenCalledExactlyOnceWith(
+      COMPUTER,
+      expect.objectContaining({
+        path: expect.stringMatching(/notes\.txt$/),
+        content: new TextEncoder().encode("fixture"),
+      }),
+      expect.anything(),
+    );
+    expect(sandbox.execute).toHaveBeenCalledBefore(sandbox.writeFile);
+  });
 
   it("starts the computer the first time a tool needs it and reuses it", async () => {
     const { finalizeRun, sandbox, sleepJobs, toolResults } = await runRoutine([
