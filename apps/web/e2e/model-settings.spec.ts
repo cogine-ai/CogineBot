@@ -3487,6 +3487,15 @@ for (const { provider, providerName, modelId, rejection, rejectionText, variant 
       }),
     );
 
+    // Exercise the detail pane shrinking after an inference result has arrived.
+    const thinkingRead = variant === "GPT-5" ? Promise.withResolvers<void>() : null;
+    if (thinkingRead) {
+      await page.route("**/rpc/models/thinkingDefaults", async (route) => {
+        const response = await route.fetch();
+        await thinkingRead.promise;
+        await route.fulfill({ response });
+      });
+    }
     const settings = await openUserSettings(page, "models");
     await settings.getByPlaceholder("Search providers").fill(providerName);
     await settings
@@ -3506,9 +3515,16 @@ for (const { provider, providerName, modelId, rejection, rejectionText, variant 
       credentialId: saved.id,
       expectedRevision: saved.connectionRevision,
     });
-    await expect(
-      settings.getByRole("status").filter({ hasText: "accepted the test request" }),
-    ).toBeInViewport({ ratio: 0.98 });
+    const accepted = settings.getByRole("status").filter({ hasText: "accepted the test request" });
+    try {
+      await expect(accepted).toBeInViewport({ ratio: 0.98 });
+    } finally {
+      thinkingRead?.resolve();
+    }
+    if (thinkingRead) {
+      await expect(settings.getByRole("region", { name: "Thinking defaults" })).toBeVisible();
+      await expect(accepted).toBeInViewport({ ratio: 0.98 });
+    }
     await captureScreenshot(page, testInfo, `a1-${screenshotPrefix}-model-test-accepted`);
 
     const draft = settings.getByLabel("Replace API key", { exact: true });

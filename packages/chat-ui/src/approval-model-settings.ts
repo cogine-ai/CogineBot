@@ -124,13 +124,19 @@ function spaceWrite(
   };
   const chosen = baseline ? selection : draft.model;
   const model = chosen ? bind(chosen) : chosen;
-  const order = (baseline ? backups : draft.backups)?.map(bind);
-  if ((chosen && !model) || order?.some((item) => !item)) return null;
+  if (chosen && !model) return null;
+  const backupChoices = baseline ? backups : draft.backups;
+  const order: NonNullable<ApprovalModelSaveInput["backups"]> = [];
+  for (const choice of backupChoices ?? []) {
+    const bound = bind(choice);
+    if (!bound) return null;
+    order.push(bound);
+  }
   return {
     expectedRevision: draft.expectedRevision,
     ...(baseline && { enableSpaceOverride: true, overrideBaseline: baseline }),
     ...(chosen !== undefined && { model }),
-    ...(order && { backups: order.filter((item) => item !== null) }),
+    ...(backupChoices && { backups: order }),
   };
 }
 

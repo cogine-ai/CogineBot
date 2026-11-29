@@ -217,7 +217,7 @@ export function ModelSettingsOverlay({
   const inferenceFeedbackRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (preflightTarget === "inference" && (preflightSuccess || preflightFailure))
-      inferenceFeedbackRef.current?.scrollIntoView?.({ block: "nearest" });
+      inferenceFeedbackRef.current?.scrollIntoView?.({ block: "center" });
   }, [preflightTarget, preflightSuccess, preflightFailure]);
   const preflightRevisionRef = useRef(0);
   const checkedConnectionRef = useRef<{ credentialId: string; expectedRevision: number } | null>(
