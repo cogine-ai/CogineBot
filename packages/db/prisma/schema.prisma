@@ -41,6 +41,7 @@ model User {
   readAloudHistory            Json                         @default("[]")
   voiceDefaultHistory         Json                         @default("[]")
   modelDefaultHistory         Json                         @default("[]")
+  approvalModelDefaultHistory Json                         @default("[]")
   thinkingDefaultHistory      Json                         @default("[]")
   sessions                    Session[]
   accounts                    Account[]
@@ -310,6 +311,8 @@ model SpaceMember {
   approvalModelThinkingLevel String?
   approvalModelBackups Json @default("[]")
   approvalModelRevision Int              @default(0)
+  approvalModelOverride Boolean?
+  approvalModelScopeHistory Json @default("[]")
   aiDataConsents AiDataConsent[]
   backupModels SpaceBackupModel[]
 

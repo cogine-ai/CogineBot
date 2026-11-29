@@ -38,10 +38,12 @@ import type {
 } from "./pi-codex-catalog.js";
 import {
   applyCodexLiveCatalog,
+  CODEX_MODEL_CHECK_WAIT_MS,
   codexConnectionDirectory,
   codexLiveModel,
   liveThinkingLevels,
   readCodexLiveModels,
+  trustedCodexDirectory,
 } from "./pi-codex-catalog.js";
 import { codexDirectoryModel, providerCatalogModel } from "./pi-live-model.js";
 import { listPiCatalog, scriptedCatalogEntry } from "./pi-models.js";
@@ -476,17 +478,30 @@ export async function listHelperModelConnections(
 
 /** The eligible models and the revision they were read from. */
 export async function listOwnedModelConnections(
-  prisma: ModelSelectionClient,
+  prisma: Pick<ModelSelectionClient, "userModelCredential" | "secret">,
   secretStore: Pick<SecretStore, "load">,
   actor: Pick<Actor, "userId" | "spaceId">,
   catalog?: CodexLiveCatalog,
-  savedChoices?: { providerSelections?: ProviderCatalogSelections },
+  savedChoices?: {
+    providerSelections?: ProviderCatalogSelections;
+    spaceOnly?: boolean;
+    providers?: string[];
+    cacheOnly?: boolean;
+    catalogWaitMs?: number;
+    refreshExpired?: (secretId: string, provider: string) => void;
+    uncertainProviders?: Map<string, "connection" | "directory">;
+  },
 ) {
+  const spacePreference = { userId: actor.userId, spaceId: actor.spaceId };
   const rows = await prisma.userModelCredential.findMany({
-    where: { userId: actor.userId },
+    where: {
+      userId: actor.userId,
+      ...(savedChoices?.spaceOnly && { preferences: { some: spacePreference } }),
+      ...(savedChoices?.providers && { provider: { in: savedChoices.providers } }),
+    },
     include: {
       preferences: {
-        where: { userId: actor.userId, spaceId: actor.spaceId },
+        where: spacePreference,
         orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
       },
     },
@@ -494,7 +509,12 @@ export async function listOwnedModelConnections(
   });
   const secrets = rows.length
     ? await prisma.secret.findMany({
-        where: { userId: actor.userId, spaceId: null, id: { in: rows.map((row) => row.secretId) } },
+        where: {
+          userId: actor.userId,
+          spaceId: null,
+          id: { in: rows.map((row) => row.secretId) },
+          ...(savedChoices?.spaceOnly && { kind: "model" }),
+        },
         select: { id: true, ciphertext: true },
       })
     : [];
@@ -507,7 +527,12 @@ export async function listOwnedModelConnections(
             parseModelSecret(await secretStore.load(secret.ciphertext, secret.id)),
           ] as const;
         } catch (error) {
-          if (error instanceof SecretStoreUnavailableError) throw error;
+          if (error instanceof SecretStoreUnavailableError) {
+            if (!savedChoices?.uncertainProviders) throw error;
+            for (const { provider, secretId } of rows)
+              if (secretId === secret.id)
+                savedChoices.uncertainProviders.set(provider, "connection");
+          }
           return [secret.id, undefined] as const;
         }
       }),
@@ -550,11 +575,25 @@ export async function listOwnedModelConnections(
             : listAvailablePiCatalog({ [row.provider]: modelCredentialAuthKind(parsed) })
                 .filter((entry) => entry.provider === row.provider)
                 .map((entry) => entry.id);
-      if (catalog && row.provider === CHATGPT_OAUTH_PROVIDER && parsed.kind === "oauth") {
-        const live = await readCodexLiveModels(catalog, actor.userId, parsed, {
+      if (row.provider === CHATGPT_OAUTH_PROVIDER && parsed.kind === "oauth") {
+        if (
+          catalog &&
+          savedChoices?.uncertainProviders &&
+          parsed.credential.expires <= Date.now()
+        ) {
+          savedChoices.refreshExpired?.(row.secretId, row.provider);
+          savedChoices.uncertainProviders.set(row.provider, "connection");
+          return undefined;
+        }
+        const fetched = await readCodexLiveModels(catalog, actor.userId, parsed, {
           connection: row,
           freshOnly: true,
+          cacheOnly: savedChoices?.cacheOnly,
+          ...(savedChoices?.spaceOnly && {
+            waitMs: savedChoices.catalogWaitMs ?? CODEX_MODEL_CHECK_WAIT_MS,
+          }),
         });
+        const live = savedChoices?.uncertainProviders ? trustedCodexDirectory(fetched) : fetched;
         if (live) {
           for (const model of live) accountModels.set(model.slug, model);
           const byProvider = { [row.provider]: "oauth" as const };
@@ -567,6 +606,13 @@ export async function listOwnedModelConnections(
             new Map([[row.secretId, live]]),
           ).map(({ id }) => id);
           modelIds.push(...codexConnectionDirectory(live, undefined).models.map(({ id }) => id));
+        } else if (savedChoices?.uncertainProviders) {
+          const uncertainty = savedChoices.uncertainProviders;
+          // With one connection the bundled catalog is still usable. With
+          // several, a missing directory may hide a second eligible account.
+          if (rows.some(({ provider, id }) => provider === row.provider && id !== row.id))
+            uncertainty.set(row.provider, "connection");
+          else if (!uncertainty.has(row.provider)) uncertainty.set(row.provider, "directory");
         }
       }
       if (
@@ -613,6 +659,67 @@ export async function listOwnedModelConnections(
     }),
   );
   return choices.filter((choice) => choice !== undefined);
+}
+
+/** Prepare credential reads outside transactions. Later reads reapply the current Space bindings. */
+export function spaceApprovalModelChoiceReader(
+  secretStore: Pick<SecretStore, "load">,
+  options: {
+    catalog?: CodexLiveCatalog;
+    providerSelections?: ProviderCatalogSelections;
+    catalogWaitMs?: number;
+    refreshExpired?: (
+      scope: Pick<Actor, "userId" | "spaceId">,
+      secretId: string,
+      provider: string,
+    ) => void;
+    signal?: AbortSignal;
+  },
+) {
+  const secrets = new Map<string, { ciphertext: string; plaintext: Promise<string> }>();
+  return async (
+    prisma: Pick<ModelSelectionClient, "userModelCredential" | "secret">,
+    actor: Pick<Actor, "userId" | "spaceId">,
+    providers?: string[],
+    prepare = false,
+  ) => {
+    const store: Pick<SecretStore, "load"> = {
+      async load(ciphertext, context) {
+        const id = typeof context === "string" ? context : context?.recordId;
+        const previous = id && secrets.get(id);
+        if (previous && previous.ciphertext === ciphertext) return previous.plaintext;
+        if (!id || !prepare) throw new SecretStoreUnavailableError();
+        const plaintext = secretStore.load(ciphertext, { recordId: id, signal: options.signal });
+        secrets.set(id, { ciphertext, plaintext });
+        return plaintext;
+      },
+    };
+    const uncertainProviders = new Map<string, "connection" | "directory">();
+    const rows = await listOwnedModelConnections(prisma, store, actor, options.catalog, {
+      providers,
+      providerSelections: options.providerSelections,
+      spaceOnly: true,
+      cacheOnly: !prepare,
+      catalogWaitMs: options.catalogWaitMs,
+      refreshExpired: prepare
+        ? (secretId, provider) => options.refreshExpired?.(actor, secretId, provider)
+        : undefined,
+      uncertainProviders,
+    });
+    return {
+      choices: rows.flatMap(
+        ({ modelCredentialId, connectionRevision, provider, modelIds, thinkingLevels }) =>
+          modelIds.map((modelId) => ({
+            provider,
+            modelId,
+            modelCredentialId,
+            connectionRevision,
+            thinkingLevels: thinkingLevels?.get(modelId) ?? [],
+          })),
+      ),
+      uncertainProviders,
+    };
+  };
 }
 
 /** Bound optional helper hints without truncating the recipient inventory or changing authorization. */

@@ -3352,6 +3352,12 @@ describe("automatic review connection accounting", () => {
     usageFailure?: boolean;
     slowBackupAuth?: boolean;
     reviewThinking?: "supported" | "backup-disabled";
+    inheritedReviewer?:
+      | "available"
+      | "missing"
+      | "unbound-before-claim"
+      | "not-needed"
+      | "preparation-timeout";
   }> = [
     {
       selected: "connection-a",
@@ -3382,6 +3388,24 @@ describe("automatic review connection accounting", () => {
       approvalModelCredentialId: "connection-b",
       customEndpoints: true,
     },
+    ...(["available", "missing", "unbound-before-claim"] as const).map((inheritedReviewer) => ({
+      inheritedReviewer,
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: inheritedReviewer === "missing" ? null : "connection-b",
+      customEndpoints: true,
+      needsManualApproval: inheritedReviewer !== "available",
+    })),
+    ...(["not-needed", "preparation-timeout"] as const).map((inheritedReviewer) => ({
+      inheritedReviewer,
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: null,
+      customEndpoints: true,
+      needsManualApproval: inheritedReviewer === "preparation-timeout",
+    })),
     {
       selected: "connection-a",
       missingSecret: false,
@@ -3460,7 +3484,7 @@ describe("automatic review connection accounting", () => {
     })),
   ];
   it.each(cases)(
-    "attributes answer and review calls to their connection ($selected, approval=$approvalModelCredentialId, next=$nextApprovalConnection, custom=$customEndpoints, missing=$missingSecret)",
+    "attributes answer and review calls to their connection ($selected, approval=$approvalModelCredentialId, next=$nextApprovalConnection, custom=$customEndpoints, missing=$missingSecret, inherited=$inheritedReviewer)",
     async ({
       selected,
       missingSecret,
@@ -3481,6 +3505,7 @@ describe("automatic review connection accounting", () => {
       usageFailure,
       slowBackupAuth,
       reviewThinking,
+      inheritedReviewer,
     }) => {
       const provider = customEndpoints ? OPENAI_COMPATIBLE_PROVIDER_ID : "openrouter";
       const modelId = customEndpoints ? "fixture-chat" : "openai/gpt-5.6-luna";
@@ -3490,6 +3515,8 @@ describe("automatic review connection accounting", () => {
       vi.stubEnv("PI_DEFAULT_PROVIDER", provider);
       vi.stubEnv("OPENROUTER_API_KEY", "synthetic-host-key");
       if (slowBackupAuth) vi.stubEnv("RAKAZO_AUTO_REVIEW_TIMEOUT_MS", "500");
+      if (inheritedReviewer === "preparation-timeout")
+        vi.stubEnv("RAKAZO_AUTO_REVIEW_TIMEOUT_MS", "200");
       const reply = (content: string) =>
         `${[
           {
@@ -3520,23 +3547,42 @@ describe("automatic review connection accounting", () => {
       });
       try {
         const f = fixture({
-          name: "demo_send_message",
+          name: inheritedReviewer === "not-needed" ? "demo_get_item" : "demo_send_message",
           autoReview: true,
           reviewProvider: null,
           deploymentModelKey: "synthetic-host-key",
+          secretStore: {
+            async load(ciphertext, context) {
+              if (
+                inheritedReviewer === "preparation-timeout" &&
+                typeof context === "object" &&
+                context.signal
+              )
+                await new Promise<void>((_, reject) =>
+                  context.signal!.addEventListener("abort", () => reject(context.signal!.reason), {
+                    once: true,
+                  }),
+                );
+              return ciphertext;
+            },
+          },
         });
         let savedReviewer = approvalModelCredentialId;
         let savedBackup = backupId;
         let approvalModelRevision = 1;
         let reviewEnabled = true;
+        let reviewerBound = inheritedReviewer !== "missing";
         f.prisma.actionAutoReviewPreference.findUnique.mockImplementation(async () => ({
           enabled: reviewEnabled,
         }));
-        if (disableBeforeClaim) {
+        if (disableBeforeClaim || inheritedReviewer === "unbound-before-claim") {
           vi.spyOn(DbModule, "lockSpaceModelSelection").mockImplementationOnce(async () => {
-            reviewEnabled = false;
+            if (disableBeforeClaim) reviewEnabled = false;
+            else reviewerBound = false;
           });
         }
+        if (inheritedReviewer)
+          vi.spyOn(DbModule, "lockInheritedApprovalConnection").mockResolvedValue(true);
         let primaryReviewCompleted = false;
         let signalBackupAuthStarted!: () => void;
         const backupAuthStarted = new Promise<void>((resolve) => {
@@ -3549,7 +3595,7 @@ describe("automatic review connection accounting", () => {
             { args: { id: "item-2" }, executionId: "call-2" },
           ]);
         }
-        if (approvalModelCredentialId) {
+        if (approvalModelCredentialId || inheritedReviewer) {
           Object.assign(f.prisma.spaceMember, {
             findUnique: vi.fn(
               async ({ where, select }: DbModule.Prisma.SpaceMemberFindUniqueArgs) =>
@@ -3557,8 +3603,8 @@ describe("automatic review connection accounting", () => {
                 where.spaceId_userId?.spaceId === "space-1" &&
                 where.spaceId_userId.userId === "user-1"
                   ? {
-                      approvalModelProvider: provider,
-                      approvalModelId: reviewModelId,
+                      approvalModelProvider: inheritedReviewer ? null : provider,
+                      approvalModelId: inheritedReviewer ? null : reviewModelId,
                       approvalModelCredentialId: savedReviewer,
                       approvalModelThinkingLevel: reviewThinking ? "low" : null,
                       approvalModelRevision,
@@ -3572,6 +3618,23 @@ describe("automatic review connection accounting", () => {
                             },
                           ]
                         : [],
+                      ...(inheritedReviewer && {
+                        approvalModelOverride: false,
+                        member: {
+                          user: {
+                            approvalModelDefaultHistory: [
+                              {
+                                value: { model: { provider, modelId: reviewModelId }, backups: [] },
+                                revision: 1,
+                                receipt: {
+                                  clientNonce: "fixture-account-review",
+                                  requestHash: "fixture",
+                                },
+                              },
+                            ],
+                          },
+                        },
+                      }),
                     }
                   : null,
             ),
@@ -3621,52 +3684,79 @@ describe("automatic review connection accounting", () => {
               ? { ...row, preferences: preferences.filter((item) => item.credentialId === row.id) }
               : null;
           }),
-          findMany: vi.fn(async () => credentials),
+          findMany: vi.fn(async ({ where }: DbModule.Prisma.UserModelCredentialFindManyArgs) =>
+            where?.preferences
+              ? credentials
+                  .filter((row) => row.id === "connection-a" || reviewerBound)
+                  .map((row) => ({
+                    ...row,
+                    preferences: preferences.filter((item) => item.credentialId === row.id),
+                  }))
+              : credentials,
+          ),
         });
+        const readSecret = async ({
+          id,
+          userId,
+          spaceId,
+        }: {
+          id: string;
+          userId: string;
+          spaceId: null;
+        }) => {
+          const credential = credentials.find(
+            (row) => row.secretId === id && row.userId === userId,
+          );
+          if (!credential || missingSecret || spaceId !== null) return null;
+          if (slowBackupAuth && primaryReviewCompleted && credential.id === backupId)
+            await new Promise<void>((resolve) => {
+              finishBackupAuth = resolve;
+              signalBackupAuthStarted();
+            });
+          const settings = {
+            maxTokens: credential.id === "connection-a" ? 97 : 193,
+            contextWindow: credential.id === "connection-a" ? 64000 : 128000,
+          };
+          const key = `synthetic-${credential.id}-key`;
+          return {
+            id,
+            ciphertext: serializeModelSecret({
+              ...(customEndpoints
+                ? {
+                    kind: "openai_compatible",
+                    baseUrl: `https://127.0.0.1:${credential.id === "connection-a" ? 41001 : 41002}/v1`,
+                    apiProtocol: "chat-completions",
+                    enabledModelIds:
+                      !inheritedReviewer || credential.id === "connection-b"
+                        ? [modelId, reviewModelId]
+                        : [modelId],
+                    apiKey: key,
+                  }
+                : { kind: "api_key", key }),
+              maxTokens: 64,
+              models: {
+                [modelId]: { ...settings, ...(reviewThinking ? { reasoning: true } : {}) },
+                [reviewModelId]: {
+                  ...settings,
+                  ...(reviewThinking
+                    ? { reasoning: reviewThinking === "supported" || credential.id !== backupId }
+                    : {}),
+                },
+              },
+            }),
+          };
+        };
         Object.assign(f.prisma.secret, {
           findFirst: vi.fn(
             async ({ where }: { where: { id: string; userId: string; spaceId: null } }) => {
-              const credential = credentials.find(
-                (row) => row.secretId === where.id && row.userId === where.userId,
-              );
-              if (!credential || missingSecret || where.spaceId !== null) return null;
-              if (slowBackupAuth && primaryReviewCompleted && credential.id === backupId)
-                await new Promise<void>((resolve) => {
-                  finishBackupAuth = resolve;
-                  signalBackupAuthStarted();
-                });
-              const settings = {
-                maxTokens: credential.id === "connection-a" ? 97 : 193,
-                contextWindow: credential.id === "connection-a" ? 64000 : 128000,
-              };
-              const key = `synthetic-${credential.id}-key`;
-              return {
-                id: where.id,
-                ciphertext: serializeModelSecret({
-                  ...(customEndpoints
-                    ? {
-                        kind: "openai_compatible",
-                        baseUrl: `https://127.0.0.1:${credential.id === "connection-a" ? 41001 : 41002}/v1`,
-                        apiProtocol: "chat-completions",
-                        enabledModelIds: [modelId, reviewModelId],
-                        apiKey: key,
-                      }
-                    : { kind: "api_key", key }),
-                  maxTokens: 64,
-                  models: {
-                    [modelId]: { ...settings, ...(reviewThinking ? { reasoning: true } : {}) },
-                    [reviewModelId]: {
-                      ...settings,
-                      ...(reviewThinking
-                        ? {
-                            reasoning: reviewThinking === "supported" || credential.id !== backupId,
-                          }
-                        : {}),
-                    },
-                  },
-                }),
-              };
+              return readSecret(where);
             },
+          ),
+          findMany: vi.fn(
+            async ({ where }: { where: { id: { in: string[] }; userId: string; spaceId: null } }) =>
+              (await Promise.all(where.id.in.map((id) => readSecret({ ...where, id })))).filter(
+                Boolean,
+              ),
           ),
         });
         f.prisma.deploymentSettings.findUnique.mockResolvedValue({
@@ -3763,12 +3853,24 @@ describe("automatic review connection accounting", () => {
             }),
           }),
         );
+        if (inheritedReviewer === "not-needed")
+          expect(f.prisma.userModelCredential.findMany).not.toHaveBeenCalledWith(
+            expect.objectContaining({
+              where: expect.objectContaining({
+                preferences: expect.anything(),
+              }),
+            }),
+          );
         const expectedConnections =
-          needsManualApproval && !reviewId ? [answerId] : [answerId, reviewId];
+          (needsManualApproval || inheritedReviewer === "not-needed") && !reviewId
+            ? [answerId]
+            : [answerId, reviewId];
         if (nextApprovalConnection) expectedConnections.push(nextApprovalConnection);
         if (backupUsed) expectedConnections.push(backupId!);
         const sentConnections =
-          needsManualApproval && !primaryDecision ? [answerId] : expectedConnections;
+          needsManualApproval && !primaryDecision && !inheritedReviewer
+            ? [answerId]
+            : expectedConnections;
         const billedConnections = usageFailure ? [answerId] : sentConnections;
         expect(
           f.runtimeRun.mock.calls.map(([request]) => ({
@@ -3835,7 +3937,9 @@ describe("automatic review connection accounting", () => {
         expect(new Set(ledger.map((row) => row.callId)).size).toBe(billedConnections.length);
         for (const row of ledger) expect(row.callId).toEqual(expect.any(String));
       } finally {
-        if (disableBeforeClaim) vi.mocked(DbModule.lockSpaceModelSelection).mockRestore();
+        if (disableBeforeClaim || inheritedReviewer === "unbound-before-claim")
+          vi.mocked(DbModule.lockSpaceModelSelection).mockRestore();
+        if (inheritedReviewer) vi.mocked(DbModule.lockInheritedApprovalConnection).mockRestore();
         vi.unstubAllGlobals();
         vi.unstubAllEnvs();
       }

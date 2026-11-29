@@ -199,9 +199,11 @@ import {
   claimDelegatedApprovedEffect,
   claimRunQuotaResume,
   createSpaceForMember,
+  currentInheritedApprovalConnection,
   effectiveMemoryScope,
   failScriptedRunPreservingSteering,
   findAuthorizedSpaceModelCredential,
+  findEffectiveApprovalModels,
   findEffectiveModelDefault,
   findModelCredential,
   hasRunHistoryGrant,
@@ -212,6 +214,7 @@ import {
   loadRunHistoryMessages,
   loadRunProgressReset,
   loadRunTurnCheckpoint,
+  lockInheritedApprovalConnection,
   lockMemoryWritePolicyRows,
   lockSpaceModelSelection,
   MemoryWriteAuthorizationError,
@@ -222,7 +225,6 @@ import {
   RunHistoryWriteError,
   readHistory,
   readRunTimingFields,
-  readSpaceApprovalModel,
   recheckDelegatedApprovalDispatch,
   recheckDelegatedApprovalDispatchInTransaction,
   recordAutomaticApprovalAudit,
@@ -479,6 +481,7 @@ import {
   routineRunModelPin,
   runModelChoice,
   selectConfiguredModel,
+  spaceApprovalModelChoiceReader,
   UnavailableModelForAuthError,
   validateConnectedModelChoice,
   validateModelAuthAvailability,
@@ -534,6 +537,7 @@ import type { StoredModelSecret } from "./pi-oauth.js";
 import {
   CHATGPT_OAUTH_PROVIDER,
   isRetiredModelCredentialError,
+  kickModelCredentialRefresh,
   matchesFailedOAuthSecret,
   parseModelSecret,
   persistRefreshedModelCredential,
@@ -714,6 +718,7 @@ import {
   userProgressClientNonce,
 } from "./user-progress.js";
 import { createWebProvider } from "./web-provider-factory.js";
+import { withAbort } from "./web-ssrf.js";
 import { webFetchFromTool, webSearchFromTool } from "./web-tools.js";
 
 const MEMORY_MUTATION_TOOLS = new Set([
@@ -7561,24 +7566,79 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const reviewable = !requiresMandatoryApproval && !blocked;
           const autoReviewPref = reviewable && (await loadAutoReviewPreference());
           const injectedReview = reviewable ? deps.autoReview : undefined;
+          const gateInputs = {
+            resolved: approvalResolved,
+            consequential: requiresApprovalByDefault,
+            reviewOnly: connectorReadGated,
+            newDestination: siteGate === "new",
+            autoReviewEnabled: autoReviewPref,
+          };
+          const mayReview =
+            reviewable && planActionGate({ ...gateInputs, checkerConfigured: true }) === "judge";
+          const reviewBudget = autoReviewTimeoutMs();
+          const prepareStartedAt = performance.now();
+          const prepareSignal =
+            mayReview && !injectedReview
+              ? AbortSignal.any([context.signal, AbortSignal.timeout(reviewBudget)])
+              : context.signal;
+          let reviewPreparationTimedOut = false;
+          const listApprovalChoices = spaceApprovalModelChoiceReader(deps.secretStore, {
+            catalog: deps.codexCatalog,
+            providerSelections: deps.providerCatalogSelections,
+            catalogWaitMs: Math.floor(reviewBudget / 4),
+            signal: prepareSignal,
+            refreshExpired: (scope, secretId, provider) =>
+              kickModelCredentialRefresh(deps.prisma, deps.secretStore, scope, secretId, provider),
+          });
           const approvalSettings =
-            autoReviewPref && !injectedReview
-              ? await readSpaceApprovalModel(deps.prisma, run)
+            mayReview && !injectedReview
+              ? await withAbort(
+                  findEffectiveApprovalModels(deps.prisma, run, (store, scope, providers) =>
+                    listApprovalChoices(store, scope, providers, true),
+                  ),
+                  prepareSignal,
+                ).catch((error: unknown) => {
+                  context.signal.throwIfAborted();
+                  if (!prepareSignal.aborted) throw error;
+                  reviewPreparationTimedOut = true;
+                  return null;
+                })
               : null;
+          const prepareElapsedMs = performance.now() - prepareStartedAt;
           const approvalModel = approvalSettings?.model;
           const approvalBackups = approvalSettings?.backups ?? [];
-          const backupConsentCurrent = async (
-            store: Pick<PrismaClient, "spaceMember" | "actionAutoReviewPreference"> = deps.prisma,
+          const inheritedReview = approvalSettings?.source === "account";
+          const missingPrimary = approvalSettings?.missing.some(({ position }) => position === 0);
+          type InheritedConnection = NonNullable<typeof approvalSettings>["connections"][number];
+          const inheritedConnectionFor = (candidate: AutoReviewCandidate) =>
+            approvalSettings?.connections.find(
+              (connection) =>
+                connection.provider === candidate.provider &&
+                connection.modelId === candidate.model &&
+                connection.modelCredentialId === candidate.modelCredentialId,
+            );
+          const reviewConsentCurrent = async (
+            connection: InheritedConnection | undefined,
+            store: Pick<
+              PrismaClient,
+              "spaceMember" | "userModelCredential" | "secret" | "actionAutoReviewPreference"
+            > = deps.prisma,
           ) => {
             const [settings, enabled] = await Promise.all([
-              readSpaceApprovalModel(store, run),
+              findEffectiveApprovalModels(store, run, listApprovalChoices),
               readAutoReviewPreference(store),
             ]);
-            return enabled && settings.revision === approvalSettings?.revision;
+            return (
+              enabled &&
+              settings.revision === approvalSettings?.revision &&
+              settings.source === approvalSettings.source &&
+              settings.accountRevision === approvalSettings.accountRevision &&
+              (!connection || currentInheritedApprovalConnection(settings, connection))
+            );
           };
           const checker = approvalModel
             ? { provider: approvalModel.provider, model: approvalModel.modelId }
-            : reviewable
+            : mayReview && !missingPrimary && !reviewPreparationTimedOut
               ? resolveAutoReviewChecker()
               : undefined;
           // Attempt a saved checker even when its connection may be gone. The
@@ -7602,16 +7662,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     ),
                   )
                 : false));
-          const checkerConfigured = primaryCheckerConfigured || approvalBackups.length > 0;
+          const checkerConfigured =
+            primaryCheckerConfigured ||
+            approvalBackups.length > 0 ||
+            Boolean(approvalSettings?.missing.length);
           let plan =
-            requiresMandatoryApproval && !blocked
+            (requiresMandatoryApproval && !blocked) || reviewPreparationTimedOut
               ? "ask"
               : planActionGate({
-                  resolved: approvalResolved,
-                  consequential: requiresApprovalByDefault,
-                  reviewOnly: connectorReadGated,
-                  newDestination: siteGate === "new",
-                  autoReviewEnabled: autoReviewPref,
+                  ...gateInputs,
                   checkerConfigured,
                 });
           if (
@@ -7626,7 +7685,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           let reviewReason: string | undefined;
           let appliedReviewDecision: AutoReviewJudgeDecision | undefined;
-          let backupVerdict: { model: string; reason?: string } | undefined;
+          let guardedVerdict:
+            | { model: string; reason?: string; connection?: InheritedConnection }
+            | undefined;
           // The URL-only reviewer is for an unauthenticated read. Other actions still
           // require their complete arguments, even when a destination is new.
           const newSite = siteGate === "new" && name === "web_fetch";
@@ -7898,7 +7959,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 gateDecision = "ask";
                 return;
               }
-              const timeoutMs = autoReviewTimeoutMs();
+              const timeoutMs = Math.floor(reviewBudget - prepareElapsedMs);
+              if (timeoutMs <= 0) {
+                gateDecision = "ask";
+                return;
+              }
               const reviewDeadline = performance.now() + timeoutMs;
               let remainingCatalogWaitMs = Math.floor(timeoutMs / 4);
               const reviewContext: AdapterContext = {
@@ -7924,17 +7989,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   thinkingLevel: approvalModel?.thinkingLevel,
                 });
 
-              const assertBackupCurrent = async () => {
-                if (!(await backupConsentCurrent()))
+              const assertReviewCurrent = async (connection?: InheritedConnection) => {
+                if (!(await reviewConsentCurrent(connection)))
                   throw new UnavailableModelForAuthError("Approval model settings changed");
                 reviewContext.signal.throwIfAborted();
               };
               const attemptedConnections = new Set<string>();
               let usageFailed = false;
-              let passedWithBackup = false;
-              let pendingBackup = false;
+              let guardedPass: { connection?: InheritedConnection } | undefined;
+              let pendingGuardedReview = false;
               const providerFor = async (candidate: AutoReviewCandidate) => {
-                if (candidate.backup) await assertBackupCurrent();
+                const connection = inheritedConnectionFor(candidate);
+                if (candidate.backup || inheritedReview) await assertReviewCurrent(connection);
                 const { modelCredentialId } = candidate;
                 const kind = modelCredentialId ? "llm" : resolveAutoReviewProviderKind();
                 if (kind === "jev" || kind === "scripted") {
@@ -8027,7 +8093,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                             throw new UnavailableModelForAuthError(
                               "Model connection is unavailable",
                             );
-                          if (candidate.backup) await assertBackupCurrent();
+                          if (candidate.backup || inheritedReview)
+                            await assertReviewCurrent(connection);
                         }
                       : judgeKey.authorize;
                   return createAutoReviewProvider("llm", {
@@ -8133,9 +8200,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     candidates,
                     async (candidate) => {
                       if (
-                        candidate.backup &&
+                        (candidate.backup || inheritedReview) &&
                         applied?.effect.status === "intended" &&
-                        !pendingBackup
+                        !pendingGuardedReview
                       ) {
                         // Recovery must ask if the worker stops before committing the claim.
                         const pending = await deps.prisma.externalEffect.updateMany({
@@ -8144,7 +8211,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                         });
                         if (pending.count !== 1)
                           return { decision: "ask", model: candidate.model, stop: true };
-                        pendingBackup = true;
+                        pendingGuardedReview = true;
                       }
                       const provider = await providerFor(candidate);
                       if (!provider) return undefined;
@@ -8152,9 +8219,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       // A local write failure cannot turn a checker's verdict into a retry.
                       if (usageFailed && result.decision === "error")
                         return { ...result, stop: true };
-                      if (candidate.backup && result.decision === "pass") {
-                        await assertBackupCurrent();
-                        passedWithBackup = true;
+                      if ((candidate.backup || inheritedReview) && result.decision === "pass") {
+                        const connection = inheritedConnectionFor(candidate);
+                        await assertReviewCurrent(connection);
+                        guardedPass = { connection };
                       }
                       return result;
                     },
@@ -8162,22 +8230,22 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   );
               if (context.signal.aborted) return;
               const judge =
-                passedWithBackup && gated && !usesIntendedClaim
+                guardedPass && gated && !usesIntendedClaim
                   ? { ...reviewed, decision: "ask" as const }
                   : reviewed;
               if (
-                passedWithBackup &&
+                guardedPass &&
                 judge.decision === "pass" &&
                 applied?.effect.status === "intended" &&
                 gated
               )
-                backupVerdict = { model: judge.model, reason: judge.reason };
+                guardedVerdict = { model: judge.model, reason: judge.reason, ...guardedPass };
               reviewReason = judge.reason;
               gateDecision = applyJudgeDecision({
                 decision: judge.decision,
                 consequential: gated,
               });
-              if (applied && !backupVerdict) {
+              if (applied && !guardedVerdict) {
                 await deps.prisma.externalEffect.update({
                   where: { id: applied.effect.id },
                   data: {
@@ -8232,7 +8300,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             applied.effect.status !== "denied" &&
             (!authenticatedRequest || applied.effect.status === "intended") &&
             plan === "judge" &&
-            (injectedReview || checker || approvalBackups.length > 0)
+            (injectedReview || checker || checkerConfigured)
           ) {
             if (!applied.duplicate) {
               await runAutoReview();
@@ -8443,11 +8511,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ): Promise<unknown | undefined> => {
             const effect = applied!.effect;
             const settingsChanged = "Automatic review settings changed.";
-            const claimWithBackupConsent = (verdict: NonNullable<typeof backupVerdict>) =>
+            const claimWithReviewConsent = (verdict: NonNullable<typeof guardedVerdict>) =>
               deps.prisma.$transaction(async (tx) => {
                 // The claim admits execution. Edits and the enable switch share this lock.
                 await lockSpaceModelSelection(tx, run, "read");
-                const current = await backupConsentCurrent(tx);
+                const current =
+                  (!verdict.connection ||
+                    (await lockInheritedApprovalConnection(tx, run.userId, verdict.connection))) &&
+                  (await reviewConsentCurrent(verdict.connection, tx));
                 context.signal.throwIfAborted();
                 const changed = await tx.externalEffect.updateMany({
                   where: { id: effect.id, status: "intended" },
@@ -8465,8 +8536,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const claimed =
               from === "approved" && effect.requiresPeerApprovalRecheck
                 ? await claimDelegatedApprovedEffect(deps.prisma, delegatedApprovalScope(effect.id))
-                : from === "intended" && backupVerdict
-                  ? await claimWithBackupConsent(backupVerdict)
+                : from === "intended" && guardedVerdict
+                  ? await claimWithReviewConsent(guardedVerdict)
                   : await (from === "approved" ? claimApprovedEffect : claimIntendedEffect)(
                       deps.prisma,
                       effect.id,

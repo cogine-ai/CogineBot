@@ -2,6 +2,11 @@ import { eventIterator, oc } from "@orpc/contract";
 import * as z from "zod";
 import { AiConsentQuerySchema, AiConsentStatusSchema } from "./ai-consent.js";
 import {
+  ApprovalModelDefaultsSchema,
+  UpdateApprovalModelDefaultsInputSchema,
+  UpdateApprovalModelDefaultsResultSchema,
+} from "./approval-model-defaults.js";
+import {
   ARTIFACT_DESCRIPTION_MAX_LENGTH,
   ARTIFACT_NAME_MAX_LENGTH,
   ATTACHMENT_MAX_BASE64_LENGTH,
@@ -1335,6 +1340,10 @@ export const appContract = {
     getModel: oc.output(ApprovalModelSettingsSchema),
     modelOptions: oc.output(z.array(ApprovalModelOptionSchema)),
     setModel: oc.input(ApprovalModelSaveInputSchema).output(ApprovalModelSettingsSchema),
+    modelDefaults: oc.output(ApprovalModelDefaultsSchema),
+    updateModelDefaults: oc
+      .input(UpdateApprovalModelDefaultsInputSchema)
+      .output(UpdateApprovalModelDefaultsResultSchema),
   },
   artifacts: {
     list: oc.input(botId).output(z.array(ArtifactSchema)),
