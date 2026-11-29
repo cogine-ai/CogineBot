@@ -213,6 +213,7 @@ import {
   loadRunProgressReset,
   loadRunTurnCheckpoint,
   lockMemoryWritePolicyRows,
+  lockSpaceModelSelection,
   MemoryWriteAuthorizationError,
   mergeHistorySourceReferences,
   Prisma,
@@ -305,6 +306,8 @@ import {
   reviewArgsJson,
   TOO_LONG_TO_REVIEW,
 } from "./auto-review.js";
+import type { AutoReviewCandidate } from "./auto-review-backups.js";
+import { reviewWithBackups } from "./auto-review-backups.js";
 import { createAutoReviewProvider } from "./auto-review-factory.js";
 import { attachedImageArtifactIds, resolveUpdateBotAvatar } from "./bot-avatar.js";
 import { handoffToBotWithFiles, messageBotWithFiles } from "./bot-file-handoff.js";
@@ -5579,8 +5582,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
             select: { effect: true, matchKind: true, matchValue: true },
           })) as ActionApprovalRule[];
         let autoReviewPreferencePromise: Promise<boolean> | undefined;
-        const loadAutoReviewPreference = () => {
-          autoReviewPreferencePromise ??= deps.prisma.actionAutoReviewPreference
+        const readAutoReviewPreference = (
+          store: Pick<PrismaClient, "actionAutoReviewPreference"> = deps.prisma,
+        ) =>
+          store.actionAutoReviewPreference
             .findUnique({
               where: {
                 spaceId_userId: {
@@ -5591,8 +5596,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               select: { enabled: true },
             })
             .then((row) => row?.enabled ?? deploymentAutoReviewDefault());
-          return autoReviewPreferencePromise;
-        };
+        const loadAutoReviewPreference = () =>
+          (autoReviewPreferencePromise ??= readAutoReviewPreference());
         // The intro turn confirms how a bot read its own role before anyone hands it
         // real work — it must not be able to act on that reading (shell, computer,
         // scheduling, spawning another bot, ...) before the user has assigned any task.
@@ -7552,10 +7557,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const reviewable = !requiresMandatoryApproval && !blocked;
           const autoReviewPref = reviewable && (await loadAutoReviewPreference());
           const injectedReview = reviewable ? deps.autoReview : undefined;
-          const approvalModel =
+          const approvalSettings =
             autoReviewPref && !injectedReview
-              ? (await readSpaceApprovalModel(deps.prisma, run)).model
+              ? await readSpaceApprovalModel(deps.prisma, run)
               : null;
+          const approvalModel = approvalSettings?.model;
+          const approvalBackups = approvalSettings?.backups ?? [];
+          const backupConsentCurrent = async (
+            store: Pick<PrismaClient, "spaceMember" | "actionAutoReviewPreference"> = deps.prisma,
+          ) => {
+            const [settings, enabled] = await Promise.all([
+              readSpaceApprovalModel(store, run),
+              readAutoReviewPreference(store),
+            ]);
+            return enabled && settings.revision === approvalSettings?.revision;
+          };
           const checker = approvalModel
             ? { provider: approvalModel.provider, model: approvalModel.modelId }
             : reviewable
@@ -7563,7 +7579,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               : undefined;
           // Attempt a saved checker even when its connection may be gone. The
           // existing review failure path preserves manual approval for that action.
-          const checkerConfigured =
+          const primaryCheckerConfigured =
             autoReviewPref &&
             (Boolean(injectedReview || approvalModel) ||
               (checker
@@ -7582,6 +7598,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     ),
                   )
                 : false));
+          const checkerConfigured = primaryCheckerConfigured || approvalBackups.length > 0;
           let plan =
             requiresMandatoryApproval && !blocked
               ? "ask"
@@ -7605,6 +7622,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           let reviewReason: string | undefined;
           let appliedReviewDecision: AutoReviewJudgeDecision | undefined;
+          let backupVerdict: { model: string; reason?: string } | undefined;
           // The URL-only reviewer is for an unauthenticated read. Other actions still
           // require their complete arguments, even when a destination is new.
           const newSite = siteGate === "new" && name === "web_fetch";
@@ -7863,8 +7881,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             };
           }
 
+          const usesIntendedClaim =
+            name !== "request_takeover" && name !== "connect_app" && pageMode !== "write";
           const runAutoReview = async () => {
-            if (!injectedReview && !checker) return;
             try {
               const task = memoryWriteGated
                 ? await trust.loadMemoryOwnerWords()
@@ -7887,39 +7906,68 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   AbortSignal.timeout(autoReviewTimeoutMs()),
                 ]),
               };
-              let provider = injectedReview;
-              if (!provider) {
-                const kind = approvalModel ? "llm" : resolveAutoReviewProviderKind();
+              const candidates: AutoReviewCandidate[] = approvalBackups.map((backup) => ({
+                provider: backup.provider,
+                model: backup.modelId,
+                modelCredentialId: backup.modelCredentialId,
+                backup: true,
+              }));
+              if (checker && primaryCheckerConfigured)
+                candidates.unshift({
+                  ...checker,
+                  modelCredentialId: approvalModel?.modelCredentialId,
+                });
+
+              const assertBackupCurrent = async () => {
+                if (!(await backupConsentCurrent()))
+                  throw new UnavailableModelForAuthError("Approval model settings changed");
+                reviewContext.signal.throwIfAborted();
+              };
+              const attemptedConnections = new Set<string>();
+              let usageFailed = false;
+              let passedWithBackup = false;
+              let pendingBackup = false;
+              const providerFor = async (candidate: AutoReviewCandidate) => {
+                if (candidate.backup) await assertBackupCurrent();
+                const { modelCredentialId } = candidate;
+                const kind = modelCredentialId ? "llm" : resolveAutoReviewProviderKind();
                 if (kind === "jev" || kind === "scripted") {
-                  provider = createAutoReviewProvider(kind);
+                  return createAutoReviewProvider(kind);
                 } else {
                   const reviewCredential = await findConnectedModelCredential(
                     deps.prisma,
                     { userId: run.userId, spaceId: run.spaceId },
-                    checker!.provider,
-                    checker!.model,
-                    approvalModel?.modelCredentialId,
+                    candidate.provider,
+                    candidate.model,
+                    modelCredentialId,
                   );
                   const judgeKey = await resolveModelKey(
                     deps,
                     run.userId,
                     run.spaceId,
                     reviewCredential,
-                    checker!.provider,
-                    checker!.model,
+                    candidate.provider,
+                    candidate.model,
                     (values) => runSecrets.push(...values),
-                    Boolean(approvalModel),
+                    Boolean(modelCredentialId),
                   );
                   runSecrets.push(...judgeKey.redact);
+                  const effectiveChoice = JSON.stringify([
+                    candidate.provider,
+                    candidate.model,
+                    judgeKey.modelCredentialId,
+                  ]);
+                  if (attemptedConnections.has(effectiveChoice)) return undefined;
+                  attemptedConnections.add(effectiveChoice);
                   const authorize =
-                    approvalModel && reviewCredential
+                    modelCredentialId && reviewCredential
                       ? async () => {
                           await judgeKey.authorize?.();
                           const current = await deps.prisma.userModelCredential.findFirst({
                             where: {
                               id: reviewCredential.id,
                               userId: run.userId,
-                              provider: approvalModel.provider,
+                              provider: candidate.provider,
                               secretId: reviewCredential.secretId,
                               connectionRevision: reviewCredential.connectionRevision,
                             },
@@ -7929,22 +7977,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
                             throw new UnavailableModelForAuthError(
                               "Model connection is unavailable",
                             );
+                          if (candidate.backup) await assertBackupCurrent();
                         }
                       : judgeKey.authorize;
-                  provider = createAutoReviewProvider("llm", {
+                  return createAutoReviewProvider("llm", {
                     llm: {
-                      onUsage: (event) =>
-                        recordUsage(deps.prisma, event, {
-                          spaceId: run.spaceId,
-                          userId: run.userId,
-                          botId: bot.id,
-                          parentRunId: runId,
-                          runId,
-                          operationId: `auto-review:${runId}`,
-                          operationKind: "setup",
-                        }),
+                      onUsage: async (event) => {
+                        try {
+                          await recordUsage(deps.prisma, event, {
+                            spaceId: run.spaceId,
+                            userId: run.userId,
+                            botId: bot.id,
+                            parentRunId: runId,
+                            runId,
+                            operationId: `auto-review:${runId}`,
+                            operationKind: "setup",
+                          });
+                        } catch (error) {
+                          usageFailed = true;
+                          throw error;
+                        }
+                      },
                       runtime: deps.runtime,
-                      checker: checker!,
+                      checker: candidate,
                       authorize,
                       modelCredentialId: judgeKey.modelCredentialId,
                       apiKey: judgeKey.oauth ? undefined : judgeKey.apiKey,
@@ -7976,53 +8031,102 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     },
                   });
                 }
-              }
-              // Resolve checker credentials first so all currently known secrets are redacted.
-              const reviewArgs = redactToolArgsForReview(
-                newSite
-                  ? { url: outboundUrl }
-                  : SEMANTIC_MEMORY_MUTATION_TOOLS.has(name) && semanticMemoryTarget
-                    ? {
-                        ...args,
-                        scope: semanticMemoryTarget.scope,
-                        provider: semanticMemoryTarget.provider,
-                      }
-                    : args,
-                runSecrets,
-              );
-              const redactedArgsJson = reviewArgs && reviewArgsJson(reviewArgs);
-              if (
-                !reviewArgs ||
-                redactedArgsJson === undefined ||
-                redactedArgsJson.length > MAX_REVIEW_ARGS_CHARS
-              ) {
-                reviewReason = reviewArgs
-                  ? TOO_LONG_TO_REVIEW
-                  : "Tool arguments could not be shown in full.";
-                gateDecision = "ask";
-                return;
-              }
-              const reviewRequest: AutoReviewRequest = {
-                toolName: name,
-                connectorKind,
-                args: reviewArgs,
-                userTask: redactSecrets(task, runSecrets),
-                ...(newSite ? { newSite: true } : {}),
-                ...(memoryWriteGated ? { memoryWrite: true } : {}),
-                botDescription: redactSecrets(
-                  `${bot.name}: ${bot.title}\n${bot.description}`,
-                  runSecrets,
-                ),
-                matchingRules: approvalResolved.matchingRules,
               };
-              const judge = await provider.review(reviewRequest, reviewContext);
+              const review = async (provider: AutoReviewProvider) => {
+                // Resolve checker credentials first so all currently known secrets are redacted.
+                const reviewArgs = redactToolArgsForReview(
+                  newSite
+                    ? { url: outboundUrl }
+                    : SEMANTIC_MEMORY_MUTATION_TOOLS.has(name) && semanticMemoryTarget
+                      ? {
+                          ...args,
+                          scope: semanticMemoryTarget.scope,
+                          provider: semanticMemoryTarget.provider,
+                        }
+                      : args,
+                  runSecrets,
+                );
+                const redactedArgsJson = reviewArgs && reviewArgsJson(reviewArgs);
+                if (
+                  !reviewArgs ||
+                  redactedArgsJson === undefined ||
+                  redactedArgsJson.length > MAX_REVIEW_ARGS_CHARS
+                ) {
+                  return {
+                    decision: "ask" as const,
+                    model: provider.describe().id,
+                    reason: reviewArgs
+                      ? TOO_LONG_TO_REVIEW
+                      : "Tool arguments could not be shown in full.",
+                  };
+                }
+                const reviewRequest: AutoReviewRequest = {
+                  toolName: name,
+                  connectorKind,
+                  args: reviewArgs,
+                  userTask: redactSecrets(task, runSecrets),
+                  ...(newSite ? { newSite: true } : {}),
+                  ...(memoryWriteGated ? { memoryWrite: true } : {}),
+                  botDescription: redactSecrets(
+                    `${bot.name}: ${bot.title}\n${bot.description}`,
+                    runSecrets,
+                  ),
+                  matchingRules: approvalResolved.matchingRules,
+                };
+                reviewContext.signal.throwIfAborted();
+                return provider.review(reviewRequest, reviewContext);
+              };
+              const reviewed = injectedReview
+                ? await review(injectedReview)
+                : await reviewWithBackups(
+                    candidates,
+                    async (candidate) => {
+                      if (
+                        candidate.backup &&
+                        applied?.effect.status === "intended" &&
+                        !pendingBackup
+                      ) {
+                        // Recovery must ask if the worker stops before committing the claim.
+                        const pending = await deps.prisma.externalEffect.updateMany({
+                          where: { id: applied.effect.id, status: "intended" },
+                          data: { reviewDecision: "ask", reviewReason: null, reviewModel: null },
+                        });
+                        if (pending.count !== 1)
+                          return { decision: "ask", model: candidate.model, stop: true };
+                        pendingBackup = true;
+                      }
+                      const provider = await providerFor(candidate);
+                      if (!provider) return undefined;
+                      const result = await review(provider);
+                      // A local write failure cannot turn a checker's verdict into a retry.
+                      if (usageFailed && result.decision === "error")
+                        return { ...result, stop: true };
+                      if (candidate.backup && result.decision === "pass") {
+                        await assertBackupCurrent();
+                        passedWithBackup = true;
+                      }
+                      return result;
+                    },
+                    reviewContext.signal,
+                  );
               if (context.signal.aborted) return;
+              const judge =
+                passedWithBackup && gated && !usesIntendedClaim
+                  ? { ...reviewed, decision: "ask" as const }
+                  : reviewed;
+              if (
+                passedWithBackup &&
+                judge.decision === "pass" &&
+                applied?.effect.status === "intended" &&
+                gated
+              )
+                backupVerdict = { model: judge.model, reason: judge.reason };
               reviewReason = judge.reason;
               gateDecision = applyJudgeDecision({
                 decision: judge.decision,
                 consequential: gated,
               });
-              if (applied) {
+              if (applied && !backupVerdict) {
                 await deps.prisma.externalEffect.update({
                   where: { id: applied.effect.id },
                   data: {
@@ -8031,8 +8135,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     reviewModel: judge.model,
                   },
                 });
-                if (applied.effect.status === "intended") appliedReviewDecision = judge.decision;
               }
+              if (applied?.effect.status === "intended") appliedReviewDecision = judge.decision;
             } catch {
               // Cancellation must not write a review the next attempt would reuse.
               if (context.signal.aborted) return;
@@ -8058,12 +8162,26 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           };
 
+          const priorDecision = applied?.effect.reviewDecision;
           if (
+            applied?.duplicate &&
+            applied.effect.status === "intended" &&
+            (priorDecision === "ask" || priorDecision === "error") &&
+            approvalResolved.source !== "always_allow" &&
+            !blocked
+          ) {
+            appliedReviewDecision = priorDecision;
+            reviewReason =
+              typeof applied.effect.reviewReason === "string"
+                ? applied.effect.reviewReason
+                : undefined;
+            gateDecision = "ask";
+          } else if (
             applied &&
             applied.effect.status !== "denied" &&
             (!authenticatedRequest || applied.effect.status === "intended") &&
             plan === "judge" &&
-            (injectedReview || checker)
+            (injectedReview || checker || approvalBackups.length > 0)
           ) {
             if (!applied.duplicate) {
               await runAutoReview();
@@ -8273,13 +8391,47 @@ export function createRunExecutor(deps: ExecutorDeps) {
             from: "approved" | "intended",
           ): Promise<unknown | undefined> => {
             const effect = applied!.effect;
+            const settingsChanged = "Automatic review settings changed.";
+            const claimWithBackupConsent = (verdict: NonNullable<typeof backupVerdict>) =>
+              deps.prisma.$transaction(async (tx) => {
+                // The claim admits execution. Edits and the enable switch share this lock.
+                await lockSpaceModelSelection(tx, run, "read");
+                const current = await backupConsentCurrent(tx);
+                context.signal.throwIfAborted();
+                const changed = await tx.externalEffect.updateMany({
+                  where: { id: effect.id, status: "intended" },
+                  data: current
+                    ? {
+                        status: "executing",
+                        reviewDecision: "pass",
+                        reviewModel: verdict.model,
+                        reviewReason: verdict.reason ?? null,
+                      }
+                    : { reviewDecision: "error", reviewReason: settingsChanged },
+                });
+                return changed.count === 1 ? (current ? true : "withdrawn") : false;
+              });
             const claimed =
               from === "approved" && effect.requiresPeerApprovalRecheck
                 ? await claimDelegatedApprovedEffect(deps.prisma, delegatedApprovalScope(effect.id))
-                : await (from === "approved" ? claimApprovedEffect : claimIntendedEffect)(
-                    deps.prisma,
-                    effect.id,
-                  );
+                : from === "intended" && backupVerdict
+                  ? await claimWithBackupConsent(backupVerdict)
+                  : await (from === "approved" ? claimApprovedEffect : claimIntendedEffect)(
+                      deps.prisma,
+                      effect.id,
+                    );
+            if (claimed === "withdrawn") {
+              reviewReason = settingsChanged;
+              appliedReviewDecision = "error";
+              if (
+                siteGate === "new" &&
+                newSiteOutcome({ trigger: run.trigger, decision: "ask" }) === "deny"
+              )
+                return refuseIntendedEffect("unattended", {
+                  error: "This action needs approval, and a webhook run cannot ask.",
+                });
+              return requestApproval();
+            }
             if (claimed) {
               claimedEffect = true;
               claimedApproval = from === "approved";
@@ -8580,7 +8732,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 // recovery after action approval but before the card was committed.
               } else if (!needsApproval) {
                 // Page writes and app cards commit their receipts with the local change.
-                if (name !== "request_takeover" && name !== "connect_app" && pageMode !== "write") {
+                if (usesIntendedClaim) {
                   const early = await claimOrReturn("intended");
                   if (early !== undefined) return early;
                 }
@@ -8616,13 +8768,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           } else if (needsApproval && applied) {
             return requestApproval();
-          } else if (
-            bypassApproval &&
-            applied &&
-            name !== "request_takeover" &&
-            name !== "connect_app" &&
-            pageMode !== "write"
-          ) {
+          } else if (bypassApproval && applied && usesIntendedClaim) {
             const early = await claimOrReturn("intended");
             if (early !== undefined) return early;
           }

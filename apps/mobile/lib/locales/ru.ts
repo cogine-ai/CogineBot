@@ -1606,6 +1606,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "{free} available of {total}": "Доступно {free} из {total}",
   "No free inodes.": "Нет свободных inode.",
   "Approval model": "Модель проверки",
+  "Approval model backups": "Резервные модели проверки",
   "Use default": "Использовать модель по умолчанию",
   "Loading models…": "Загрузка моделей…",
 };

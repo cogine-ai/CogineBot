@@ -196,6 +196,7 @@ import type { Auth } from "@rakazo/auth";
 import type {
   ActionApprovalRule,
   Actor,
+  ApprovalModelChoice,
   BoardEvent,
   Bot,
   BotCredentialRevisionInput,
@@ -222,6 +223,7 @@ import {
   BOT_CREATION_NOT_WRITTEN_REASON,
   BOT_INSTRUCTIONS_CONFLICT_REASON,
   BotSecretAuth,
+  backupChoiceKey,
   ComputerCommandSchema,
   DelegatedApprovalAction,
   decodeLoginSecret,
@@ -9455,47 +9457,72 @@ export function createRouter(deps: RouterDeps) {
         const conflict = () =>
           new ORPCError("CONFLICT", { message: "Model settings changed. Reload and try again." });
         const assertCurrentRevision = async (prisma: Pick<PrismaClient, "spaceMember">) => {
-          if ((await readSpaceApprovalModel(prisma, actor)).revision !== input.expectedRevision)
-            throw conflict();
+          const state = await readSpaceApprovalModel(prisma, actor);
+          if (state.revision !== input.expectedRevision) throw conflict();
+          return state;
         };
-        await assertCurrentRevision(deps.prisma);
-        const requested = input.model;
-        const binding = requested && {
-          modelProvider: requested.provider,
-          modelId: requested.modelId,
-          modelCredentialId: requested.modelCredentialId,
-          expectedRevision: requested.expectedConnectionRevision,
-        };
-        const prepared = binding
-          ? await prepareBoundModelAuth(deps, actor, binding, codexCatalog, (secretId, provider) =>
-              refreshExpiredCredential(actor, secretId, provider),
-            ).catch(async (error: unknown) => {
-              // Another save can commit while the connection is being prepared.
-              if (error instanceof ORPCError) await assertCurrentRevision(deps.prisma);
-              throw error;
-            })
-          : undefined;
-        return withSerializableRetry(() =>
-          deps.prisma.$transaction(async (tx) => {
-            await lockSpaceModelSelection(tx, actor, "write");
-            await assertCurrentRevision(tx);
-            if (binding)
-              await validateModelBinding(tx, deps.secrets, actor, binding, prepared, {
-                lockConnection: true,
-              });
-            const scope = { spaceId: actor.spaceId, userId: actor.userId };
-            const { count } = await tx.spaceMember.updateMany({
-              where: { ...scope, approvalModelRevision: input.expectedRevision },
-              data: {
-                approvalModelProvider: requested?.provider ?? null,
-                approvalModelId: requested?.modelId ?? null,
-                approvalModelCredentialId: requested?.modelCredentialId ?? null,
-                approvalModelRevision: { increment: 1 },
-              },
-            });
-            if (count !== 1) throw conflict();
-            return readSpaceApprovalModel(tx, scope);
+        const current = await assertCurrentRevision(deps.prisma);
+        const primary = input.model === undefined ? current.model : input.model;
+        const finalChoices = [
+          ...(primary ? [primary] : []),
+          ...(input.backups ?? current.backups ?? []),
+        ];
+        if (new Set(finalChoices.map(backupChoiceKey)).size !== finalChoices.length)
+          throw new ORPCError("BAD_REQUEST", { message: "Choose each approval model once." });
+        const bindings = [...(input.model ? [input.model] : []), ...(input.backups ?? [])].map(
+          ({ provider, modelId, modelCredentialId, expectedConnectionRevision }) => ({
+            modelProvider: provider,
+            modelId,
+            modelCredentialId,
+            expectedRevision: expectedConnectionRevision,
           }),
+        );
+        const prepared = await Promise.all(
+          bindings.map((binding) =>
+            prepareBoundModelAuth(deps, actor, binding, codexCatalog, (secretId, provider) =>
+              refreshExpiredCredential(actor, secretId, provider),
+            ),
+          ),
+        ).catch(async (error: unknown) => {
+          // Another save can commit while the connections are being prepared.
+          if (error instanceof ORPCError) await assertCurrentRevision(deps.prisma);
+          throw error;
+        });
+        return withSerializableRetry(() =>
+          deps.prisma.$transaction(
+            async (tx) => {
+              await lockSpaceModelSelection(tx, actor, "write");
+              await assertCurrentRevision(tx);
+              for (const [index, binding] of bindings.entries())
+                await validateModelBinding(tx, deps.secrets, actor, binding, prepared[index], {
+                  lockConnection: true,
+                });
+              const scope = { spaceId: actor.spaceId, userId: actor.userId };
+              const { count } = await tx.spaceMember.updateMany({
+                where: { ...scope, approvalModelRevision: input.expectedRevision },
+                data: {
+                  ...(input.model !== undefined && {
+                    approvalModelProvider: input.model?.provider ?? null,
+                    approvalModelId: input.model?.modelId ?? null,
+                    approvalModelCredentialId: input.model?.modelCredentialId ?? null,
+                  }),
+                  ...(input.backups !== undefined && {
+                    approvalModelBackups: input.backups.map(
+                      ({ provider, modelId, modelCredentialId }) => ({
+                        provider,
+                        modelId,
+                        modelCredentialId,
+                      }),
+                    ),
+                  }),
+                  approvalModelRevision: { increment: 1 },
+                },
+              });
+              if (count !== 1) throw conflict();
+              return readSpaceApprovalModel(tx, scope);
+            },
+            { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+          ),
         );
       }),
       set: authed.autoReview.set.handler(async ({ context, input }) => {
@@ -9503,6 +9530,7 @@ export function createRouter(deps: RouterDeps) {
         const { enabled } = input;
         const scope = { spaceId: actor.spaceId, userId: actor.userId };
         const saved = await deps.prisma.$transaction(async (tx) => {
+          await lockSpaceModelSelection(tx, scope, "write");
           const select = { id: true, enabled: true } as const;
           // An explicit first save pins the preference, including the inherited value.
           const [created] = await tx.actionAutoReviewPreference.createManyAndReturn({
@@ -9510,12 +9538,22 @@ export function createRouter(deps: RouterDeps) {
             skipDuplicates: true,
             select,
           });
-          if (created) return created;
-          const [changed] = await tx.actionAutoReviewPreference.updateManyAndReturn({
-            where: { ...scope, enabled: { not: enabled } },
-            data: { enabled },
-            select,
-          });
+          const changed =
+            created ??
+            (
+              await tx.actionAutoReviewPreference.updateManyAndReturn({
+                where: { ...scope, enabled: { not: enabled } },
+                data: { enabled },
+                select,
+              })
+            )[0];
+          if (changed) {
+            // A previous review must not regain authority after an off/on sequence.
+            await tx.spaceMember.updateMany({
+              where: scope,
+              data: { approvalModelRevision: { increment: 1 } },
+            });
+          }
           return changed;
         });
         if (saved)
@@ -10109,55 +10147,61 @@ async function loadAutoReviewSettings(
     readSpaceApprovalModel(deps.prisma, actor),
   ]);
   const enabled = preference?.enabled ?? deploymentAutoReviewDefault(process.env);
-  if (approval.model) {
-    const credential = await findBoundModelCredential(deps.prisma, actor, approval.model);
-    if (!credential) return { enabled, checkerAvailable: false };
+  const boundCheckerAvailable = async (model: ApprovalModelChoice) => {
+    const credential = await findBoundModelCredential(deps.prisma, actor, model);
+    if (!credential) return false;
     try {
       const { secret, catalogModelId } = await prepareModelCredentialAuth(
         deps,
         actor,
         credential,
-        approval.model.modelId,
+        model.modelId,
         codexCatalog,
         { waitMs: CODEX_MODEL_CHECK_WAIT_MS },
       );
       if (credential.provider !== CHATGPT_PLAN_PROVIDER_ID) {
-        assertBoundModelChoice(credential, approval.model.modelId, secret, catalogModelId);
+        assertBoundModelChoice(credential, model.modelId, secret, catalogModelId);
       } else if (secret.kind === "oauth") {
         // Preparation already checked that the subscription lists the selected model.
         const plan = readChatGPTPlanCredential(secret.credential);
         const now = Date.now();
-        if (plan && plan.expires <= now && chatGPTPlanRefreshDeferred(plan, now))
-          return { enabled, checkerAvailable: false };
+        if (plan && plan.expires <= now && chatGPTPlanRefreshDeferred(plan, now)) return false;
       }
-      return { enabled, checkerAvailable: true };
+      return true;
     } catch (error) {
       if (
         error instanceof ORPCError &&
         (error.code === "BAD_REQUEST" || error.code === "SERVICE_UNAVAILABLE")
       )
-        return { enabled, checkerAvailable: false };
+        return false;
       throw error;
     }
+  };
+  if (approval.model) {
+    if (await boundCheckerAvailable(approval.model)) return { enabled, checkerAvailable: true };
+  } else {
+    const environmentAvailable = isAutoReviewCheckerConfigured({
+      env: process.env,
+      platformModelAllowed: await canUsePlatformModel(
+        deps.prisma,
+        deps.env.platformModelAllowlist,
+        actor.userId,
+      ),
+    });
+    const checker = environmentAvailable ? null : resolveAutoReviewChecker(process.env);
+    const requiredUserProvider = checker?.provider === "scripted" ? null : checker?.provider;
+    const credential = requiredUserProvider
+      ? await deps.prisma.userModelCredential.findFirst({
+          where: { userId: actor.userId, provider: requiredUserProvider },
+          select: { id: true },
+        })
+      : null;
+    if (environmentAvailable || credential) return { enabled, checkerAvailable: true };
   }
-  const environmentAvailable = isAutoReviewCheckerConfigured({
-    env: process.env,
-    platformModelAllowed: await canUsePlatformModel(
-      deps.prisma,
-      deps.env.platformModelAllowlist,
-      actor.userId,
-    ),
-  });
-  const checker = environmentAvailable ? null : resolveAutoReviewChecker(process.env);
-  const requiredUserProvider = checker?.provider === "scripted" ? null : checker?.provider;
-  const credential = requiredUserProvider
-    ? await deps.prisma.userModelCredential.findFirst({
-        where: { userId: actor.userId, provider: requiredUserProvider },
-        select: { id: true },
-      })
-    : null;
-  const checkerAvailable = environmentAvailable || Boolean(credential);
-  return { enabled, checkerAvailable };
+  for (const backup of approval.backups ?? []) {
+    if (await boundCheckerAvailable(backup)) return { enabled, checkerAvailable: true };
+  }
+  return { enabled, checkerAvailable: false };
 }
 
 function hostCredentials(active: boolean, provider: string) {

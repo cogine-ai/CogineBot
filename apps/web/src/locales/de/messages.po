@@ -7699,3 +7699,7 @@ msgstr "Modelle werden geladen…"
 
 msgid "Could not load models"
 msgstr "Modelle konnten nicht geladen werden"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model backups"
+msgstr "Ersatzmodelle für Freigaben"

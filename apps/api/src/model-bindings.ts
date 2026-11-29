@@ -15,7 +15,11 @@ import {
   SUBSCRIPTION_SIGN_IN_PROVIDERS,
 } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
-import { OPENAI_COMPATIBLE_PROVIDER_ID } from "@rakazo/contracts";
+import {
+  ApprovalModelBackupListSchema,
+  backupChoiceKey,
+  OPENAI_COMPATIBLE_PROVIDER_ID,
+} from "@rakazo/contracts";
 import { ACTIVE_RUN_STATUSES } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { findBoundModelCredential, Prisma } from "@rakazo/db";
@@ -28,6 +32,7 @@ type ReferenceClient = Pick<
   | "run"
   | "steeringMessage"
   | "spaceBackupModel"
+  | "spaceMember"
   | "spaceModelPreference"
   | "userModelCredential"
 >;
@@ -234,47 +239,52 @@ export async function listModelConnectionReferences(
     modelId: { not: null },
     ...(credentialId ? { modelCredentialId: credentialId } : {}),
   };
-  const [bots, routines, backups, preferences, runs, steering, credentials] = await Promise.all([
-    prisma.bot.findMany({ where, select: { ...pin, id: true, name: true, modelProvider: true } }),
-    prisma.routine.findMany({
-      where,
-      select: { ...pin, id: true, name: true, modelProvider: true },
-    }),
-    prisma.spaceBackupModel.findMany({
-      where: { userId, ...(credentialId ? { modelCredentialId: credentialId } : {}) },
-      select: { ...pin, provider: true, position: true },
-    }),
-    prisma.spaceModelPreference.findMany({
-      where: { userId, isDefault: true, ...(credentialId ? { credentialId } : {}) },
-      select: { spaceId: true, id: true, modelId: true, credentialId: true },
-    }),
-    prisma.run.findMany({
-      where: { ...where, status: { in: liveStatuses } },
-      select: { ...pin, id: true, modelProvider: true, bot: { select: { name: true } } },
-    }),
-    prisma.steeringMessage.findMany({
-      where: {
-        userId,
-        modelProvider: { not: null },
-        modelId: { not: null },
-        ...(credentialId ? { modelCredentialId: credentialId } : {}),
-        // Claimed context can be released after recovery until the run finishes.
-        OR: [{ runId: null }, { run: { status: { in: liveStatuses } } }],
-      },
-      select: {
-        id: true,
-        modelProvider: true,
-        modelId: true,
-        modelCredentialId: true,
-        bot: { select: { name: true } },
-        message: { select: { thread: { select: { spaceId: true } } } },
-      },
-    }),
-    prisma.userModelCredential.findMany({
-      where: { userId },
-      select: { id: true, provider: true },
-    }),
-  ]);
+  const [bots, routines, backups, members, preferences, runs, steering, credentials] =
+    await Promise.all([
+      prisma.bot.findMany({ where, select: { ...pin, id: true, name: true, modelProvider: true } }),
+      prisma.routine.findMany({
+        where,
+        select: { ...pin, id: true, name: true, modelProvider: true },
+      }),
+      prisma.spaceBackupModel.findMany({
+        where: { userId, ...(credentialId ? { modelCredentialId: credentialId } : {}) },
+        select: { ...pin, provider: true, position: true },
+      }),
+      prisma.spaceMember.findMany({
+        where: { userId },
+        select: { spaceId: true, approvalModelBackups: true },
+      }),
+      prisma.spaceModelPreference.findMany({
+        where: { userId, isDefault: true, ...(credentialId ? { credentialId } : {}) },
+        select: { spaceId: true, id: true, modelId: true, credentialId: true },
+      }),
+      prisma.run.findMany({
+        where: { ...where, status: { in: liveStatuses } },
+        select: { ...pin, id: true, modelProvider: true, bot: { select: { name: true } } },
+      }),
+      prisma.steeringMessage.findMany({
+        where: {
+          userId,
+          modelProvider: { not: null },
+          modelId: { not: null },
+          ...(credentialId ? { modelCredentialId: credentialId } : {}),
+          // Claimed context can be released after recovery until the run finishes.
+          OR: [{ runId: null }, { run: { status: { in: liveStatuses } } }],
+        },
+        select: {
+          id: true,
+          modelProvider: true,
+          modelId: true,
+          modelCredentialId: true,
+          bot: { select: { name: true } },
+          message: { select: { thread: { select: { spaceId: true } } } },
+        },
+      }),
+      prisma.userModelCredential.findMany({
+        where: { userId },
+        select: { id: true, provider: true },
+      }),
+    ]);
   const providers = new Map(credentials.map((row) => [row.id, row.provider]));
   const bound = (id: string | null, provider: string) =>
     Boolean(id && providers.get(id) === provider);
@@ -311,6 +321,18 @@ export async function listModelConnectionReferences(
       modelCredentialId: row.modelCredentialId,
       unresolved: !bound(row.modelCredentialId, row.provider),
     })),
+    ...members.flatMap(({ spaceId, approvalModelBackups }) =>
+      (ApprovalModelBackupListSchema.safeParse(approvalModelBackups).data ?? [])
+        .filter((choice) => !credentialId || choice.modelCredentialId === credentialId)
+        .map((choice) => ({
+          kind: "backup" as const,
+          id: JSON.stringify(["approval", spaceId, backupChoiceKey(choice)]),
+          name: "Approval model backups",
+          spaceId,
+          ...choice,
+          unresolved: !bound(choice.modelCredentialId, choice.provider),
+        })),
+    ),
     ...preferences.map((row) => ({
       kind: "space-default" as const,
       id: row.id,

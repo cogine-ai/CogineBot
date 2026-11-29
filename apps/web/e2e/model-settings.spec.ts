@@ -1183,6 +1183,117 @@ test("keeps the exact approval model connection and safely clears it after a con
   expect((await (await clear).json()).json).toEqual({ model: null, revision: 3 });
   await expect(reloaded.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
   expect(await scopedReview("getModel")).toEqual({ model: null, revision: 3 });
+
+  const backups = reloaded.getByLabel("Approval model backups", { exact: true });
+  await backups.selectOption(key(0));
+  await backups.selectOption(key(1));
+  await reloaded
+    .getByRole("button", { name: /^Move .* up$/ })
+    .last()
+    .click();
+  const savedBackups = savedApproval();
+  await reloaded.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await (await savedBackups).json()).json).toEqual({
+    model: null,
+    backups: [model(1), model(0)],
+    revision: 4,
+  });
+
+  await page.reload();
+  const savedPanel = (await openUserSettings(page, "models")).getByTestId(
+    "approval-model-settings",
+  );
+  const rows = savedPanel.getByRole("listitem");
+  await expect(rows).toHaveCount(2);
+  const savedFirst =
+    [connections[0]!.id, connections[1]!.id].sort()[0] === connections[1]!.id ? 1 : 2;
+  await expect(rows.first()).toContainText(`· #${savedFirst}`);
+  await savedPanel.scrollIntoViewIfNeeded();
+  await expect(rows.first()).toBeInViewport({ ratio: 1 });
+  await captureScreenshot(page, testInfo, "a1-approval-model-backups-saved");
+  const staleBackupSave = await page.request.post("/rpc/autoReview/setModel", {
+    headers: { "x-rakazo-space-id": spaceId! },
+    data: { json: { backups: [], expectedRevision: 3 } },
+  });
+  expect(staleBackupSave.status()).toBe(409);
+  const unknownConnection = await page.request.post("/rpc/autoReview/setModel", {
+    headers: { "x-rakazo-space-id": spaceId! },
+    data: {
+      json: {
+        backups: [
+          {
+            ...model(0),
+            modelCredentialId: "unknown-test-connection",
+            expectedConnectionRevision: 1,
+          },
+        ],
+        expectedRevision: 4,
+      },
+    },
+  });
+  expect(unknownConnection.status()).toBe(404);
+  const duplicatePrimary = await page.request.post("/rpc/autoReview/setModel", {
+    headers: { "x-rakazo-space-id": spaceId! },
+    data: {
+      json: { model: { ...model(1), expectedConnectionRevision: 1 }, expectedRevision: 4 },
+    },
+  });
+  expect(duplicatePrimary.status()).toBe(400);
+  const references = await rpc<{
+    references: Array<{ name: string; modelId: string; modelCredentialId: string }>;
+  }>(page, "models/references", {
+    credentialId: connections[0]!.id,
+  });
+  expect(
+    references.references.filter((item) => item.name === "Approval model backups"),
+  ).toMatchObject([{ modelId, modelCredentialId: connections[0]!.id }]);
+  const removeReferencedModel = await page.request.post("/rpc/models/connect", {
+    headers: { "x-rakazo-space-id": spaceId! },
+    data: {
+      json: {
+        provider,
+        credentialId: connections[0]!.id,
+        expectedRevision: connections[0]!.connectionRevision,
+        apiKey: "synthetic-first-key",
+        baseUrl: "http://127.0.0.1:8090/v1",
+        modelId: "fixture-other-model",
+        enabledModelIds: ["fixture-other-model"],
+      },
+    },
+  });
+  expect(removeReferencedModel.status()).toBe(400);
+  expect((await removeReferencedModel.json()).json.message).toContain("Approval model backups");
+  expect(await scopedReview("getModel")).toEqual({
+    model: null,
+    backups: [model(1), model(0)],
+    revision: 4,
+  });
+  await savedPanel
+    .getByRole("button", { name: /^Remove / })
+    .first()
+    .click();
+  await scopedReview("setModel", {
+    backups: [{ ...model(1), expectedConnectionRevision: connections[1]!.connectionRevision }],
+    expectedRevision: 4,
+  });
+  await savedPanel.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(savedPanel.getByRole("alert")).toContainText("Model settings changed");
+  await expect(rows.first()).toContainText(`· #${3 - savedFirst}`);
+  await savedPanel.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(rows.first()).toContainText(`· #${savedFirst}`);
+  await expect(savedPanel.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
+  await savedPanel
+    .getByRole("button", { name: /^Remove / })
+    .first()
+    .click();
+  const clearedBackups = savedApproval();
+  const refreshedReferences = page.waitForResponse(
+    (response) => response.url().endsWith("/rpc/models/references") && response.ok(),
+  );
+  await savedPanel.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await (await clearedBackups).json()).json).toEqual({ model: null, revision: 6 });
+  const refreshed = (await (await refreshedReferences).json()).json as typeof references;
+  expect(refreshed.references.every((item) => item.name !== "Approval model backups")).toBe(true);
 });
 
 test("saves and reloads an ordered backup model list for connected models", async ({

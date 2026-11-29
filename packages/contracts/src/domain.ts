@@ -1359,9 +1359,15 @@ export const ApprovalModelChoiceSchema = ModelBackupChoiceSchema.pick({
   provider: true,
   modelId: true,
 }).extend({ modelCredentialId: Id });
+export type ApprovalModelChoice = z.infer<typeof ApprovalModelChoiceSchema>;
+
+export const ApprovalModelBackupListSchema = z
+  .array(ApprovalModelChoiceSchema)
+  .max(MAX_MODEL_BACKUPS);
 
 export const ApprovalModelSettingsSchema = z.object({
   model: ApprovalModelChoiceSchema.nullable(),
+  backups: ApprovalModelBackupListSchema.optional(),
   revision: z.number().int().nonnegative(),
 });
 export type ApprovalModelSettings = z.infer<typeof ApprovalModelSettingsSchema>;
@@ -1370,10 +1376,15 @@ const ApprovalModelSelectionSchema = ApprovalModelChoiceSchema.extend({
   expectedConnectionRevision: z.number().int().positive(),
 });
 
-export const ApprovalModelSaveInputSchema = z.object({
-  model: ApprovalModelSelectionSchema.nullable(),
-  expectedRevision: z.number().int().nonnegative(),
-});
+export const ApprovalModelSaveInputSchema = z
+  .object({
+    model: ApprovalModelSelectionSchema.nullable().optional(),
+    backups: z.array(ApprovalModelSelectionSchema).max(MAX_MODEL_BACKUPS).optional(),
+    expectedRevision: z.number().int().nonnegative(),
+  })
+  .refine(({ model, backups }) => model !== undefined || backups !== undefined, {
+    message: "Choose which approval models to update",
+  });
 export type ApprovalModelSaveInput = z.infer<typeof ApprovalModelSaveInputSchema>;
 
 export const ApprovalModelOptionSchema = ApprovalModelSelectionSchema.extend({

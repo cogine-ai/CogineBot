@@ -181,6 +181,16 @@ function ModelsForm({
   const [connectionRevision, setConnectionRevision] = useState<number | undefined>();
   const [savedBaseUrl, setSavedBaseUrl] = useState<string | undefined>();
   const [references, setReferences] = useState<ModelCredentialReference[]>([]);
+  const referenceRequest = useRef(0);
+  const refreshReferences = useCallback(() => {
+    const revision = ++referenceRequest.current;
+    void rpc<{ references: ModelCredentialReference[] }>("models/references", {})
+      .then((result) => {
+        if (settingsCurrent() && revision === referenceRequest.current)
+          setReferences(result.references);
+      })
+      .catch(() => undefined);
+  }, [rpc, settingsCurrent]);
   const backupOptionsSnapshotRef = useRef(new Map<string, ModelBackupChoice>());
   const savedBackupOptionsRef = useRef(new Map<string, Map<string, ModelBackupChoice>>());
   const savedBackupOwnerRef = useRef<{
@@ -394,6 +404,9 @@ function ModelsForm({
     async (preferred: ModelLoadOptions = {}): Promise<ModelLoadResult | undefined> => {
       setError(null);
       const generation = ++modelRequestGenerationRef.current;
+      const referenceRevision = preferred.keepConnectionState
+        ? undefined
+        : ++referenceRequest.current;
       if (!preferred.keepConnectionState && !preferred.keepCatalogCheck) invalidateCatalogCheck();
       const selectionRevision = selectionRevisionRef.current;
       const spaceGeneration = currentSpaceSelectionGeneration();
@@ -424,7 +437,7 @@ function ModelsForm({
       if (preferred.keepConnectionState) return { me: nextMe };
       if (!preferred.keepCatalogCheck) invalidateCatalogCheck();
       setDefaultsRevision((revision) => revision + 1);
-      setReferences(nextReferences.references);
+      if (referenceRevision === referenceRequest.current) setReferences(nextReferences.references);
       backupOptionsSnapshotRef.current = new Map(
         connectedBackupOptions(nextCatalog, nextCredentials).map((option) => [
           backupChoiceKey(option),
@@ -2633,6 +2646,7 @@ function ModelsForm({
             rpc={rpc}
             isCurrent={settingsCurrent}
             connections={credentials}
+            onSaved={refreshReferences}
           />
         ) : null}
         <Text style={styles.sectionTitle}>{t("Providers")}</Text>

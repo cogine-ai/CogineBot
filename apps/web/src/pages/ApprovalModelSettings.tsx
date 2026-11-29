@@ -9,19 +9,27 @@ import { errorText } from "../lib/user-error";
 
 const UNAVAILABLE_CHOICE = "unavailable";
 
-export function ApprovalModelSettings({ connections }: { connections: ModelCredential[] }) {
+export function ApprovalModelSettings({
+  connections,
+  onSaved,
+}: {
+  connections: ModelCredential[];
+  onSaved(): void;
+}) {
   const { t } = useLingui();
   const rpc = useSpaceRpc();
   const isCurrent = useSpaceRpcCurrent();
   const id = useId();
+  const backupPickerId = useId();
   const transport = useMemo(
     () => ({
       isCurrent,
       getModel: () => rpc.autoReview.getModel(),
       modelOptions: () => rpc.autoReview.modelOptions(),
       setModel: rpc.autoReview.setModel,
+      onSaved,
     }),
-    [rpc, isCurrent],
+    [rpc, isCurrent, onSaved],
   );
   const view = useApprovalModelSettings(transport, connections);
   const unavailable = view.selection && (!view.option || view.draftNeedsReselection);
@@ -48,7 +56,7 @@ export function ApprovalModelSettings({ connections }: { connections: ModelCrede
           }
           onChange={(event) => {
             const value = event.target.value;
-            const option = view.options.find((item) => backupChoiceKey(item) === value);
+            const option = view.primaryOptions.find((item) => backupChoiceKey(item) === value);
             if (!value || option) view.pick(option ?? null);
           }}
         >
@@ -61,22 +69,94 @@ export function ApprovalModelSettings({ connections }: { connections: ModelCrede
               {view.optionReadFailed || view.phase === "loading" ? "" : ` · ${t`Unavailable`}`}
             </NativeSelectOption>
           ) : null}
-          {view.options.map((option) => (
+          {view.primaryOptions.map((option) => (
             <NativeSelectOption key={backupChoiceKey(option)} value={backupChoiceKey(option)}>
               {`${option.modelLabel} · ${option.connectionLabel}`}
             </NativeSelectOption>
           ))}
         </NativeSelect>
-        {view.draft ? (
-          <Button
-            size="sm"
-            disabled={!view.editable || view.draftNeedsReselection}
-            onClick={() => void view.save()}
-          >
-            {view.phase === "saving" ? t`Saving…` : t`Save`}
-          </Button>
-        ) : null}
       </div>
+      <div className="mt-3 space-y-1.5">
+        <Label htmlFor={backupPickerId}>
+          <Trans>Approval model backups</Trans>
+        </Label>
+        {view.backups.length ? (
+          <ol className="divide-y divide-border">
+            {view.backups.map((backup, position) => {
+              const option = view.backupOptionFor(backup);
+              const full = option
+                ? `${option.modelLabel} · ${option.connectionLabel}`
+                : `${backup.modelId} · ${t`Unavailable`}`;
+              return (
+                <li
+                  key={backupChoiceKey(backup)}
+                  className="flex flex-wrap items-center gap-1 py-1"
+                >
+                  <span className="min-w-0 flex-1 break-words">{full}</span>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={t`Move ${full} up`}
+                    disabled={!view.editable || position === 0}
+                    onClick={() => view.moveBackup(backup, -1)}
+                  >
+                    <span aria-hidden="true">↑</span>
+                  </Button>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={t`Move ${full} down`}
+                    disabled={!view.editable || position === view.backups.length - 1}
+                    onClick={() => view.moveBackup(backup, 1)}
+                  >
+                    <span aria-hidden="true">↓</span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={t`Remove ${full}`}
+                    disabled={!view.editable}
+                    onClick={() => view.removeBackup(backup)}
+                  >
+                    <Trans>Remove</Trans>
+                  </Button>
+                </li>
+              );
+            })}
+          </ol>
+        ) : null}
+        <NativeSelect
+          id={backupPickerId}
+          value=""
+          className="w-full"
+          disabled={!view.editable || view.backupOptions.length === 0}
+          onChange={(event) => {
+            const option = view.backupOptions.find(
+              (item) => backupChoiceKey(item) === event.target.value,
+            );
+            if (option) view.addBackup(option);
+          }}
+        >
+          <NativeSelectOption value="">
+            <Trans>Add connected model</Trans>
+          </NativeSelectOption>
+          {view.backupOptions.map((option) => (
+            <NativeSelectOption key={backupChoiceKey(option)} value={backupChoiceKey(option)}>
+              {`${option.modelLabel} · ${option.connectionLabel}`}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      </div>
+      {view.draft ? (
+        <Button
+          size="sm"
+          className="mt-2"
+          disabled={!view.editable || view.draftNeedsReselection || view.backupNeedsReselection}
+          onClick={() => void view.save()}
+        >
+          {view.phase === "saving" ? t`Saving…` : t`Save`}
+        </Button>
+      ) : null}
       {showRetry ? (
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <p role="alert" className="text-destructive">

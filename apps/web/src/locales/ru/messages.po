@@ -7699,3 +7699,7 @@ msgstr "Загрузка моделей…"
 
 msgid "Could not load models"
 msgstr "Не удалось загрузить модели"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model backups"
+msgstr "Резервные модели проверки"

@@ -78,7 +78,7 @@ import {
 } from "@rakazo/ui-web";
 import { Check, ChevronDown, Copy, X } from "lucide-react";
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ModelPreflightFeedback,
   modelPreflightTestingLabel,
@@ -141,6 +141,8 @@ export function ModelSettingsOverlay({
   const [connectionRevision, setConnectionRevision] = useState<number | undefined>();
   const [savedBaseUrl, setSavedBaseUrl] = useState<string | undefined>();
   const [references, setReferences] = useState<ModelCredentialReference[]>([]);
+  const [referenceRevision, setReferenceRevision] = useState(0);
+  const refreshReferences = useCallback(() => setReferenceRevision((revision) => revision + 1), []);
   // The provider whose optional personal-key form is open.
   const [ownKeyProvider, setOwnKeyProvider] = useState<string | null>(null);
   const [providerQuery, setProviderQuery] = useState("");
@@ -1012,7 +1014,7 @@ export function ModelSettingsOverlay({
     return () => {
       current = false;
     };
-  }, [credentials, me?.userId, me?.spaceId]);
+  }, [credentials, me?.userId, me?.spaceId, referenceRevision]);
 
   async function setModelDefault() {
     const revision = selectionRevisionRef.current;
@@ -2421,6 +2423,7 @@ export function ModelSettingsOverlay({
             <ApprovalModelSettings
               key={JSON.stringify([me.userId, me.spaceId])}
               connections={credentials}
+              onSaved={refreshReferences}
             />
           ) : null}
           {me ? (
