@@ -427,7 +427,7 @@ it("binds an approval model save to the originating Space and ignores its late r
       };
     if (procedure === "autoReview/getModel")
       return state.spaceId === "space-1"
-        ? { model: null, revision: 0 }
+        ? { model: null, revision: 3 }
         : { model: second, revision: 3 };
     if (procedure === "autoReview/modelOptions")
       return state.spaceId === "space-1"
@@ -439,23 +439,26 @@ it("binds an approval model save to the originating Space and ignores its late r
   });
   await act(async () => root.render(<Models />));
   const [pick] = state.approvalPicker.mock.lastCall!;
+  const defaultKey = approvalPicker().options[0]!.value;
   await chooseApprovalModel(`model-a · ${connectionLabel}`);
   await act(async () => button("Save").click());
   expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
     model: { ...first, expectedConnectionRevision: 7 },
-    expectedRevision: 0,
+    expectedRevision: 3,
   });
   state.spaceId = "space-2";
   state.spaceGeneration += 1;
   await act(async () => root.render(<Models />));
   await act(async () => {
-    oldSave.resolve({ model: first, revision: 1 });
-    pick("");
+    oldSave.resolve({ model: first, revision: 4 });
+    pick(defaultKey);
+    state.approvalPicker.mock.lastCall![0](defaultKey);
   });
   expect(approvalPicker().dataset.displayValue).toBe("model-b · Unavailable");
+  expect(approvalPicker().options[0]!.value).not.toBe(defaultKey);
   expect(state.rpc.mock.calls.filter(([name]) => name === "autoReview/setModel")).toHaveLength(1);
   // A native menu can choose its default action even if the saved item is absent.
-  await act(async () => state.approvalPicker.mock.lastCall![0](""));
+  await act(async () => state.approvalPicker.mock.lastCall![0](approvalPicker().options[0]!.value));
   await act(async () => button("Save").click());
   expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
     model: null,
@@ -507,6 +510,50 @@ it.each(["before", "after"] as const)(
     });
     expect(container.textContent).toContain("Model settings changed. Reload and try again.");
     expect(approvalPicker().dataset.displayValue).toBe(`Model A · ${connectionLabel}`);
+  },
+);
+
+it.each(["settings", "connection"] as const)(
+  "ignores native events delivered to new props after the %s revision changes",
+  async (changed) => {
+    const normal = state.rpc.getMockImplementation()!;
+    const model = {
+      provider: credential.provider,
+      modelId: "model-a",
+      modelCredentialId: credential.id,
+    };
+    let settingsRevision = 1;
+    let connectionRevision = 7;
+    state.rpc.mockImplementation(async (procedure: string, input: unknown, request?: unknown) => {
+      if (procedure === "autoReview/getModel") return { model: null, revision: settingsRevision };
+      if (procedure === "autoReview/modelOptions")
+        return [
+          {
+            ...model,
+            modelLabel: "Model A",
+            connectionLabel: "Test connection",
+            expectedConnectionRevision: connectionRevision,
+          },
+        ];
+      if (procedure === "models/credentials") return [{ ...credential, connectionRevision }];
+      if (procedure === "autoReview/setModel") return { model, revision: settingsRevision + 1 };
+      return normal(procedure, input, request);
+    });
+    await act(async () => root.render(<Models />));
+    const staleKey = approvalPicker().options[1]!.value;
+    if (changed === "settings") settingsRevision++;
+    else connectionRevision++;
+    await refocus();
+    expect(approvalPicker().options[1]!.value).not.toBe(staleKey);
+    await act(async () => state.approvalPicker.mock.lastCall![0](staleKey));
+    expect(approvalPicker().dataset.displayValue).toBe("Use default");
+    expect(approvalPicker().parentElement?.querySelector("button")).toBeNull();
+    await chooseApprovalModel("Model A · Test connection");
+    await act(async () => button("Save").click());
+    expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
+      model: { ...model, expectedConnectionRevision: connectionRevision },
+      expectedRevision: settingsRevision,
+    });
   },
 );
 

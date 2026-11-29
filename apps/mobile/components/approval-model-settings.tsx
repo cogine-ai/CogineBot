@@ -32,6 +32,7 @@ export function ApprovalModelSettingsRows({
     const owner = captureMobileScope();
     return {
       isCurrent: () => isCurrent() && isMobileScopeCurrent(owner),
+      pickerScope: `${owner.apiGeneration}:${owner.sessionGeneration}:${owner.spaceGeneration}:${owner.selectionSeq}`,
       getModel: () => rpc<ApprovalModelSettings>("autoReview/getModel"),
       modelOptions: () => rpc<ApprovalModelOption[]>("autoReview/modelOptions"),
       setModel: (input: ApprovalModelSaveInput) =>
@@ -42,6 +43,11 @@ export function ApprovalModelSettingsRows({
   const title = t("Approval model");
   const defaultLabel = t("Use default");
   const format = (item: ApprovalModelOption) => `${item.modelLabel} · ${item.connectionLabel}`;
+  // Native events carry a key and can arrive after the menu props have changed.
+  const version = `${transport.pickerScope}:${view.settings?.revision}`;
+  const defaultKey = `${version}:default`;
+  const optionKey = (item: ApprovalModelOption) =>
+    `${version}:${item.expectedConnectionRevision}:${backupChoiceKey(item)}`;
   const currentLabel = view.selection
     ? view.option && !view.draftNeedsReselection
       ? format(view.option)
@@ -57,21 +63,27 @@ export function ApprovalModelSettingsRows({
       <MenuPicker
         label={title}
         choices={[
-          { key: "", label: defaultLabel },
+          { key: defaultKey, label: defaultLabel },
           ...view.options.map((option) => ({
-            key: backupChoiceKey(option),
+            key: optionKey(option),
             label: format(option),
           })),
         ]}
-        value={view.selection ? backupChoiceKey(view.selection) : ""}
+        value={
+          view.option && !view.draftNeedsReselection
+            ? optionKey(view.option)
+            : view.selection
+              ? ""
+              : defaultKey
+        }
         displayValue={currentLabel}
         disabled={!view.editable}
         onChange={(key) => {
-          if (!key) {
+          if (key === defaultKey) {
             view.pick(null);
             return;
           }
-          const option = view.options.find((item) => backupChoiceKey(item) === key);
+          const option = view.options.find((item) => optionKey(item) === key);
           if (option) view.pick(option);
         }}
       />
