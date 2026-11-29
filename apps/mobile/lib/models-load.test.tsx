@@ -522,7 +522,9 @@ it.each(["before", "after"] as const)(
         ];
       if (procedure === "models/credentials") return [{ ...credential }];
       if (procedure === "autoReview/setModel")
-        throw new Error("Model settings changed. Reload and try again.");
+        throw Object.assign(new Error("Model settings changed. Reload and try again."), {
+          code: "CONFLICT",
+        });
       return normal(procedure, input, options);
     });
     await act(async () => root.render(<Models />));
@@ -540,7 +542,8 @@ it.each(["before", "after"] as const)(
       model: { ...model, expectedConnectionRevision: 7 },
       expectedRevision: 1,
     });
-    expect(container.textContent).toContain("Model settings changed. Reload and try again.");
+    expect(container.textContent).toContain("Settings changed elsewhere.");
+    expect(container.textContent).toContain("Saved value · another-model");
     expect(approvalPicker().dataset.displayValue).toBe(`Model A · ${connectionLabel}`);
   },
 );

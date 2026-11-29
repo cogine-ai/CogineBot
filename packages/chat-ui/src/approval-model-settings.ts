@@ -190,10 +190,7 @@ export function useApprovalModelSettings(
   const saved = formSettings(current.defaults, current.mode);
   const options = formOptions(current);
   const inherited =
-    current.mode === "space" &&
-    !current.defaults?.space.overridesAccount &&
-    current.defaults?.effective.source === "account" &&
-    !current.replacing;
+    current.mode === "space" && requiresExplicitOverride(current.defaults) && !current.replacing;
   const unpickedPrimary =
     current.replacing && current.draft?.model === undefined
       ? current.defaults?.effective.missing.find(({ position }) => position === 0)?.choice
@@ -537,8 +534,25 @@ export function useApprovalModelSettings(
       return;
     if (current.mode === "space" && write) {
       void mutate(async () => {
-        await transport.setModel(write);
-        return null;
+        try {
+          await transport.setModel(write);
+          return null;
+        } catch (error) {
+          if (
+            typeof error !== "object" ||
+            error === null ||
+            !("code" in error) ||
+            error.code !== "CONFLICT" ||
+            owner.current?.transport !== transport ||
+            !transport.isCurrent()
+          )
+            throw error;
+          try {
+            return { status: "conflict", settings: await transport.modelDefaults() };
+          } catch {
+            throw error;
+          }
+        }
       });
     } else if (current.mode === "account" && preview && confirmed?.kind === "account") {
       const { snapshot, value, draft } = confirmed;

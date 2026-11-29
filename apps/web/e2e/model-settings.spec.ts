@@ -1181,7 +1181,7 @@ test("keeps the exact approval model connection and safely clears it after a con
   });
   await reloadedPicker.selectOption("");
   await reloaded.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(reloaded.getByRole("alert")).toContainText("Model settings changed");
+  await expect(reloaded.getByRole("alert")).toContainText("Settings changed elsewhere.");
   await expect(reloadedPicker).toHaveValue("");
   expect(await scopedReview("getModel")).toEqual({ model: model(0), revision: 2 });
   await reloaded.getByRole("button", { name: "Reload", exact: true }).click();
@@ -1284,7 +1284,7 @@ test("keeps the exact approval model connection and safely clears it after a con
     expectedRevision: 4,
   });
   await savedPanel.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(savedPanel.getByRole("alert")).toContainText("Model settings changed");
+  await expect(savedPanel.getByRole("alert")).toContainText("Settings changed elsewhere.");
   await expect(rows.first()).toContainText(`· #${3 - savedFirst}`);
   await savedPanel.getByRole("button", { name: "Reload", exact: true }).click();
   await expect(rows.first()).toContainText(`· #${savedFirst}`);
@@ -1308,7 +1308,7 @@ test("sets account approval models and recovers an ambiguous Space override", as
 }, testInfo) => {
   await signup(page, `approval-scopes-${Date.now()}@example.test`, "password12", "Review settings");
   await completeOnboarding(page);
-  const { spaceId } = await rpc<Me>(page, "me");
+  const { spaceId } = await rpc<Me>(page, "me", {});
   const other = await rpc<{ id: string }>(page, "spaces/create", { name: "Other Space" });
   const provider = "openai-compatible";
   const modelId = "fixture-scope-review";
@@ -1344,7 +1344,7 @@ test("sets account approval models and recovers an ambiguous Space override", as
   const backups = panel.getByLabel("Approval model backups", { exact: true });
   const scopedKey = (model: string, connection: string) =>
     JSON.stringify([provider, model, connection]);
-  const scope = () => rpc<ApprovalModelDefaults>(page, "autoReview/modelDefaults");
+  const scope = () => rpc<ApprovalModelDefaults>(page, "autoReview/modelDefaults", {});
   await expect(source).toContainText("System default");
   await expect(primary.locator("option", { hasText: "Other Space reviewer" })).toHaveCount(1);
   await target.selectOption("account");
@@ -1402,7 +1402,8 @@ test("sets account approval models and recovers an ambiguous Space override", as
   const rejected = page.waitForResponse("**/rpc/autoReview/setModel");
   await panel.getByRole("button", { name: "Save", exact: true }).click();
   expect((await rejected).status()).toBe(409);
-  await expect(panel.getByRole("alert")).toContainText("Model settings changed");
+  await expect(panel.getByRole("alert")).toContainText("Settings changed elsewhere.");
+  await expect(panel.getByText(/Saved value.*fixture-scope-backup.*Low/)).toBeVisible();
   expect((await scope()).space.overridesAccount).toBe(false);
   await panel.getByRole("button", { name: "Reload", exact: true }).click();
   await expect(primary).toHaveValue(scopedKey(modelId, second.id));
@@ -1474,6 +1475,24 @@ test("sets account approval models and recovers an ambiguous Space override", as
   await omit.getByRole("button", { name: "Confirm", exact: true }).click();
   await expect(source).toContainText("This Space");
   expect((await scope()).space.backups ?? []).toEqual([]);
+
+  const empty = await scope();
+  const cleared = await rpc<{ status: string }>(page, "autoReview/updateModelDefaults", {
+    scope: "account",
+    expectedRevision: empty.account.revision,
+    followingSpaceIds: empty.followingSpaces.map(({ id }) => id),
+    clientNonce: "clear-approval-account",
+    value: { model: null, backups: [] },
+  });
+  expect(cleared.status).toBe("updated");
+  await page.reload();
+  await open();
+  await follow.click();
+  await expect(source).toContainText("System default");
+  await expect(primary).toBeDisabled();
+  await panel.getByRole("button", { name: "Override in this Space" }).click();
+  await expect(source).toContainText("This Space");
+  await expect(primary).toHaveValue("");
 });
 
 test("saves thinking for the exact approval connections and preserves a concurrent selection", async ({
@@ -1563,7 +1582,7 @@ test("saves thinking for the exact approval connections and preserves a concurre
   await thinking("Reviewer A").selectOption("medium");
   expect((await review("setModel", { model: null, expectedRevision: 2 })).ok()).toBe(true);
   await save.click();
-  await expect(panel.getByRole("alert")).toContainText("Model settings changed");
+  await expect(panel.getByRole("alert")).toContainText("Settings changed elsewhere.");
   await expect(thinking("Reviewer A")).toHaveValue("medium");
   await panel.getByRole("button", { name: "Reload", exact: true }).click();
   await expect(primary).toHaveValue("");
@@ -1591,7 +1610,7 @@ test("saves thinking for the exact approval connections and preserves a concurre
     ).ok(),
   ).toBe(true);
   await save.click();
-  await expect(panel.getByRole("alert")).toContainText("Model settings changed");
+  await expect(panel.getByRole("alert")).toContainText("Settings changed elsewhere.");
   await panel.getByRole("button", { name: "Reload", exact: true }).click();
   await expect(thinking("Reviewer A")).toHaveValue("high");
   await expect(save).toHaveCount(0);
