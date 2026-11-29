@@ -1,20 +1,22 @@
 import { createHash } from "node:crypto";
 import type { RealtimeFanout } from "@rakazo/adapter-kit";
-import type { SharedPageUpdateRequest } from "@rakazo/contracts";
+import type {
+  BotSecretDestination,
+  MessageBlock,
+  SharedPageUpdateRequest,
+  WebsiteLoginAnswer,
+} from "@rakazo/contracts";
 import {
-  type BotSecretDestination,
   loginCardAnswer,
-  type MessageBlock,
   MessageBlock as MessageBlockSchema,
   runQuotaWaitStateSchema,
   SHARED_PAGE_UPDATE_REQUEST_KIND,
   SharedPageUpdateRequestSchema,
   sharedPageUpdateApprovalTitle,
-  type WebsiteLoginAnswer,
 } from "@rakazo/contracts";
+import type { ConnectorBatchActionNames } from "@rakazo/core";
 import {
   ACTIVE_RUN_STATUSES,
-  type ConnectorBatchActionNames,
   callIdFromClientNonce,
   canonicalApprovalSite,
   displayedBatchApprovalRuleNames,
