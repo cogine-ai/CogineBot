@@ -307,6 +307,7 @@ model SpaceMember {
   approvalModelProvider String?
   approvalModelId String?
   approvalModelCredentialId String?
+  approvalModelThinkingLevel String?
   approvalModelBackups Json @default("[]")
   approvalModelRevision Int              @default(0)
   aiDataConsents AiDataConsent[]

@@ -1,9 +1,10 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useApprovalModelSettings } from "@rakazo/chat-ui/approval-model-settings";
-import type { ModelCredential } from "@rakazo/contracts";
+import type { ApprovalModelChoice, ApprovalModelOption, ModelCredential } from "@rakazo/contracts";
 import { backupChoiceKey } from "@rakazo/contracts";
 import { Button, Label, NativeSelect, NativeSelectOption } from "@rakazo/ui-web";
 import { useId, useMemo } from "react";
+import { thinkingLevelLabel } from "../lib/model-catalog";
 import { useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
 
@@ -76,6 +77,14 @@ export function ApprovalModelSettings({
           ))}
         </NativeSelect>
       </div>
+      {view.selection && view.option && !view.draftNeedsReselection ? (
+        <ApprovalThinkingPicker
+          choice={view.selection}
+          option={view.option}
+          disabled={!view.editable}
+          onChange={view.setPrimaryThinking}
+        />
+      ) : null}
       <div className="mt-3 space-y-1.5">
         <Label htmlFor={backupPickerId}>
           <Trans>Approval model backups</Trans>
@@ -120,6 +129,14 @@ export function ApprovalModelSettings({
                   >
                     <Trans>Remove</Trans>
                   </Button>
+                  {option ? (
+                    <ApprovalThinkingPicker
+                      choice={backup}
+                      option={option}
+                      disabled={!view.editable}
+                      onChange={(level) => view.setBackupThinking(backup, level)}
+                    />
+                  ) : null}
                 </li>
               );
             })}
@@ -174,6 +191,58 @@ export function ApprovalModelSettings({
           </Button>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function ApprovalThinkingPicker({
+  choice,
+  option,
+  disabled,
+  onChange,
+}: {
+  choice: ApprovalModelChoice;
+  option: ApprovalModelOption;
+  disabled: boolean;
+  onChange(level: NonNullable<ApprovalModelChoice["thinkingLevel"]> | null): void;
+}) {
+  const { t } = useLingui();
+  const levels = option.thinkingLevels ?? [];
+  const level = choice.thinkingLevel;
+  if (!levels.length && !level) return null;
+  const unavailable = level && !levels.includes(level);
+  return (
+    <div className="mt-1.5 flex w-full flex-wrap items-center gap-2">
+      <span>
+        <Trans>Thinking</Trans>
+      </span>
+      <NativeSelect
+        aria-label={`${t`Thinking`} · ${option.modelLabel} · ${option.connectionLabel}`}
+        disabled={disabled}
+        value={level ?? ""}
+        onChange={(event) => {
+          const value = event.target.value;
+          if (!value) onChange(null);
+          else {
+            const selected = levels.find((item) => item === value);
+            if (selected) onChange(selected);
+          }
+        }}
+      >
+        <NativeSelectOption value="">
+          <Trans>Model default</Trans>
+        </NativeSelectOption>
+        {unavailable ? (
+          <NativeSelectOption value={level} disabled>
+            {`${thinkingLevelLabel(level)} · ${t`Unavailable`}`}
+          </NativeSelectOption>
+        ) : null}
+        {levels.map((item) => (
+          <NativeSelectOption key={item} value={item}>
+            {thinkingLevelLabel(item)}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
     </div>
   );
 }

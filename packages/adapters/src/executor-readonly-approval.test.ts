@@ -47,6 +47,7 @@ import {
   DENIED_ACTION_ERROR,
   isApprovalPausedResult,
 } from "./approval-effect.js";
+import { autoReviewTimeoutMs } from "./auto-review.js";
 import { encodeRunLogin } from "./bot-secrets.js";
 import { MAX_SHARED_MEMORY_CHARS } from "./builtin-tools.js";
 import * as ChildBotsModule from "./child-bots.js";
@@ -131,6 +132,7 @@ function fixture({
   rules = [] as ActionApprovalRule[],
   autoReview = false,
   reviewProvider = autoReviewProvider,
+  codexCatalog,
   deploymentModelKey,
   trigger = "user",
   secrets = [] as string[],
@@ -199,6 +201,7 @@ function fixture({
   steering?: ClaimedSteeringMessage[];
   bot?: { name: string; title: string; description: string; instructions?: string };
   shutdownSignal?: AbortSignal;
+  codexCatalog?: ExecutorDeps["codexCatalog"];
   connections?: TestConnection[];
   connectionIds?: string[];
   onConnectionRead?: (count: number) => void;
@@ -678,6 +681,7 @@ function fixture({
     secretStore,
     deploymentModelKey,
     autoReview: reviewProvider ?? undefined,
+    codexCatalog,
     cloudAgent,
     web: webProvider,
     secretHttp,
@@ -3347,6 +3351,7 @@ describe("automatic review connection accounting", () => {
     disableBeforeClaim?: boolean;
     usageFailure?: boolean;
     slowBackupAuth?: boolean;
+    reviewThinking?: "supported" | "backup-disabled";
   }> = [
     {
       selected: "connection-a",
@@ -3441,6 +3446,8 @@ describe("automatic review connection accounting", () => {
       },
       { primaryDecision: "ask", usageFailure: true, needsManualApproval: true },
       { primaryDecision: "invalid", slowBackupAuth: true, needsManualApproval: true },
+      { primaryDecision: "invalid", backupUsed: true, reviewThinking: "supported" as const },
+      { primaryDecision: "invalid", backupUsed: true, reviewThinking: "backup-disabled" as const },
     ].map((scenario) => ({
       ...scenario,
       selected: "connection-a",
@@ -3473,6 +3480,7 @@ describe("automatic review connection accounting", () => {
       disableBeforeClaim,
       usageFailure,
       slowBackupAuth,
+      reviewThinking,
     }) => {
       const provider = customEndpoints ? OPENAI_COMPATIBLE_PROVIDER_ID : "openrouter";
       const modelId = customEndpoints ? "fixture-chat" : "openai/gpt-5.6-luna";
@@ -3552,9 +3560,17 @@ describe("automatic review connection accounting", () => {
                       approvalModelProvider: provider,
                       approvalModelId: reviewModelId,
                       approvalModelCredentialId: savedReviewer,
+                      approvalModelThinkingLevel: reviewThinking ? "low" : null,
                       approvalModelRevision,
                       approvalModelBackups: savedBackup
-                        ? [{ provider, modelId: reviewModelId, modelCredentialId: savedBackup }]
+                        ? [
+                            {
+                              provider,
+                              modelId: reviewModelId,
+                              modelCredentialId: savedBackup,
+                              ...(reviewThinking ? { thinkingLevel: "high" } : {}),
+                            },
+                          ]
                         : [],
                     }
                   : null,
@@ -3637,7 +3653,17 @@ describe("automatic review connection accounting", () => {
                       }
                     : { kind: "api_key", key }),
                   maxTokens: 64,
-                  models: { [modelId]: settings, [reviewModelId]: settings },
+                  models: {
+                    [modelId]: { ...settings, ...(reviewThinking ? { reasoning: true } : {}) },
+                    [reviewModelId]: {
+                      ...settings,
+                      ...(reviewThinking
+                        ? {
+                            reasoning: reviewThinking === "supported" || credential.id !== backupId,
+                          }
+                        : {}),
+                    },
+                  },
                 }),
               };
             },
@@ -3654,7 +3680,7 @@ describe("automatic review connection accounting", () => {
             modelProvider: provider,
             modelId,
             modelCredentialId: "connection-a",
-            thinkingLevel: null,
+            thinkingLevel: reviewThinking ? "minimal" : null,
           }));
         }
         const ledger: Array<Record<string, unknown>> = [];
@@ -3798,6 +3824,13 @@ describe("automatic review connection accounting", () => {
           expect(bodies.map((body) => body.model)).toEqual(
             sentConnections.map((_, index) => (index === 0 ? modelId : reviewModelId)),
           );
+          if (reviewThinking) {
+            const efforts = ["minimal", "low", reviewThinking === "supported" ? "high" : undefined];
+            expect(bodies.map((body) => body.reasoning_effort)).toEqual(efforts);
+            expect(f.runtimeRun.mock.calls.map(([request]) => request.model.thinkingLevel)).toEqual(
+              efforts,
+            );
+          }
         }
         expect(new Set(ledger.map((row) => row.callId)).size).toBe(billedConnections.length);
         for (const row of ledger) expect(row.callId).toEqual(expect.any(String));
@@ -3829,6 +3862,151 @@ describe("automatic review connection accounting", () => {
       await f.run();
       expect(f.execute).not.toHaveBeenCalled();
       expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { requested: "low", accountListsLevel: false, expectedLevel: "low", lookupCount: 1 },
+    { requested: "minimal", accountListsLevel: true, expectedLevel: "minimal", lookupCount: 2 },
+    { requested: "minimal", accountListsLevel: false, expectedLevel: undefined, lookupCount: 2 },
+    {
+      requested: "minimal",
+      accountListsLevel: false,
+      expectedLevel: undefined,
+      lookupCount: 5,
+      sharedBudget: true,
+    },
+  ])(
+    "dispatches an approval while the account catalog refreshes ($requested, accountLists=$accountListsLevel)",
+    async ({ requested, accountListsLevel, expectedLevel, lookupCount, sharedBudget }) => {
+      const provider = "openai-codex";
+      const modelId = "gpt-6-sol";
+      const modelCredentialId = "fixture-codex-review";
+      const backups = sharedBudget ? ["fixture-codex-backup-a", "fixture-codex-backup-b"] : [];
+      const connections = [modelCredentialId, ...backups];
+      const catalogWaits: number[] = [];
+      let elapsed = 0;
+      const read = vi.fn<NonNullable<ExecutorDeps["codexCatalog"]>["read"]>(
+        async (_userId, _account, options) => {
+          if (options?.waitMs) {
+            const waitMs = options.waitMs;
+            elapsed += catalogWaits.length ? waitMs : Math.floor(waitMs / 2);
+            catalogWaits.push(waitMs);
+          }
+          if (!options?.freshOnly || (options.waitMs && accountListsLevel))
+            return [
+              {
+                slug: modelId,
+                reasoningEfforts: options?.freshOnly ? [requested] : ["low"],
+                supportsImages: false,
+                supportsFastTier: false,
+              },
+            ];
+          return undefined;
+        },
+      );
+      const f = fixture({
+        name: "demo_send_message",
+        readOnly: false,
+        autoReview: true,
+        reviewProvider: null,
+        codexCatalog: { read },
+      });
+      const secret = serializeModelSecret({
+        kind: "oauth",
+        credential: {
+          type: "oauth",
+          access: "fixture-access",
+          refresh: "fixture-refresh",
+          expires: Date.now() + 3_600_000,
+          accountId: "fixture-account",
+        },
+      });
+      Object.assign(f.prisma.spaceMember, {
+        findUnique: vi.fn(async () => ({
+          approvalModelProvider: provider,
+          approvalModelId: modelId,
+          approvalModelCredentialId: modelCredentialId,
+          approvalModelThinkingLevel: requested,
+          approvalModelBackups: backups.map((id) => ({
+            provider,
+            modelId,
+            modelCredentialId: id,
+            thinkingLevel: requested,
+          })),
+          approvalModelRevision: 1,
+        })),
+      });
+      Object.assign(f.prisma.userModelCredential, {
+        findFirst: vi.fn(async ({ where }: DbModule.Prisma.UserModelCredentialFindFirstArgs) => {
+          const id = connections.find((id) => id === where?.id);
+          return id
+            ? {
+                id,
+                userId: f.runRecord.userId,
+                provider,
+                secretId: `secret-${id}`,
+                connectionRevision: 1,
+                preferences: [],
+              }
+            : null;
+        }),
+      });
+      Object.assign(f.prisma.secret, {
+        findFirst: vi.fn(async ({ where }: { where: { id: string } }) => ({
+          id: where.id,
+          ciphertext: secret,
+        })),
+      });
+      const runMain = f.runtimeRun.getMockImplementation()!;
+      const reviewers: string[] = [];
+      f.runtimeRun.mockImplementation(async function* (request, context) {
+        if (request.runId.endsWith(":auto-review")) {
+          const expectedConnection = connections[reviewers.length]!;
+          expect(request.model).toMatchObject({
+            provider,
+            id: modelId,
+            modelCredentialId: expectedConnection,
+            thinkingLevel: expectedLevel,
+            supportedThinkingLevels: accountListsLevel ? [requested] : undefined,
+          });
+          reviewers.push(expectedConnection);
+          yield {
+            type: "done",
+            text: reviewers.length < connections.length ? "No verdict" : '{"decision":"pass"}',
+          };
+        } else yield* runMain(request, context);
+      });
+      const clock = sharedBudget
+        ? vi.spyOn(performance, "now").mockImplementation(() => elapsed)
+        : undefined;
+      try {
+        await f.run();
+      } finally {
+        clock?.mockRestore();
+      }
+      expect(reviewers).toEqual(connections);
+      expect(read).toHaveBeenCalledTimes(lookupCount);
+      expect(read).toHaveBeenNthCalledWith(
+        1,
+        f.runRecord.userId,
+        expect.objectContaining({ accountId: "fixture-account" }),
+        expect.objectContaining({ freshOnly: true, waitMs: 0 }),
+      );
+      if (lookupCount === 2) {
+        const [userId, account, options] = read.mock.calls[1]!;
+        expect(userId).toBe(f.runRecord.userId);
+        expect(account.connection?.connectionRevision).toBe(1);
+        expect(options?.freshOnly).toBe(true);
+        expect(options?.waitMs).toBeGreaterThan(0);
+        expect(options?.waitMs).toBeLessThanOrEqual(Math.floor(autoReviewTimeoutMs() / 4));
+      }
+      if (sharedBudget) {
+        const allowance = Math.floor(autoReviewTimeoutMs() / 4);
+        expect(catalogWaits).toEqual([allowance, allowance - Math.floor(allowance / 2)]);
+      }
+      expect(f.execute).toHaveBeenCalledOnce();
+      expect(f.pauseRunForInput).not.toHaveBeenCalled();
     },
   );
 });

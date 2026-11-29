@@ -2,7 +2,13 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import type { Me, ModelCatalogEntry, ModelCredential, ThreadSnapshot } from "@rakazo/contracts";
+import type {
+  ApprovalModelSettings,
+  Me,
+  ModelCatalogEntry,
+  ModelCredential,
+  ThreadSnapshot,
+} from "@rakazo/contracts";
 import {
   activeBotId,
   captureScreenshot,
@@ -1294,6 +1300,127 @@ test("keeps the exact approval model connection and safely clears it after a con
   expect((await (await clearedBackups).json()).json).toEqual({ model: null, revision: 6 });
   const refreshed = (await (await refreshedReferences).json()).json as typeof references;
   expect(refreshed.references.every((item) => item.name !== "Approval model backups")).toBe(true);
+});
+
+test("saves thinking for the exact approval connections and preserves a concurrent selection", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `review-thinking-${Date.now()}@example.test`, "password12", "Review settings");
+  await completeOnboarding(page);
+  const provider = "openai-compatible";
+  const modelId = "fixture-review";
+  const connections: Array<{ id: string; connectionRevision: number }> = [];
+  for (const [label, reasoning] of [
+    ["Reviewer A", true],
+    ["Reviewer B", true],
+    ["Plain reviewer", false],
+  ] as const) {
+    connections.push(
+      await rpc(page, "models/connect", {
+        provider,
+        modelId,
+        label,
+        reasoning,
+        apiKey: `fixture-key-${connections.length}`,
+        baseUrl: "http://127.0.0.1:8090/v1",
+        enabledModelIds: [modelId],
+      }),
+    );
+  }
+  const firstRead = page.waitForRequest("**/rpc/autoReview/getModel");
+  const panel = (await openUserSettings(page, "models")).getByTestId("approval-model-settings");
+  const space = (await firstRead).headers()["x-rakazo-space-id"];
+  expect(space).toBeTruthy();
+  const review = async (action: "getModel" | "setModel", input: unknown = {}) =>
+    page.request.post(`/rpc/autoReview/${action}`, {
+      headers: { "x-rakazo-space-id": space! },
+      data: { json: input },
+    });
+  const choice = (index: number) => ({
+    provider,
+    modelId,
+    modelCredentialId: connections[index]!.id,
+  });
+  const key = (index: number) => JSON.stringify([provider, modelId, connections[index]!.id]);
+  const primary = panel.getByLabel("Approval model", { exact: true });
+  const addBackup = panel.getByLabel("Approval model backups", { exact: true });
+  const thinking = (label: string) =>
+    panel.getByRole("combobox", { name: new RegExp(`^Thinking .* ${label}`) });
+  const save = panel.getByRole("button", { name: "Save", exact: true });
+  const saveSettings = async () => {
+    const write = page.waitForResponse("**/rpc/autoReview/setModel");
+    await save.click();
+    const response = await write;
+    expect(response.ok(), await response.text()).toBe(true);
+    await expect(save).toHaveCount(0);
+  };
+  await primary.selectOption(key(0));
+  await thinking("Reviewer A").selectOption("low");
+  await addBackup.selectOption(key(1));
+  await thinking("Reviewer B").selectOption("high");
+  await addBackup.selectOption(key(2));
+  await expect(thinking("Plain reviewer")).toHaveCount(0);
+  await saveSettings();
+  const stored: ApprovalModelSettings = (await (await review("getModel")).json()).json;
+  expect(stored).toEqual({
+    model: { ...choice(0), thinkingLevel: "low" },
+    backups: [{ ...choice(1), thinkingLevel: "high" }, choice(2)],
+    revision: 1,
+  });
+  const plain = await review("setModel", {
+    backups: [
+      {
+        ...choice(2),
+        expectedConnectionRevision: connections[2]!.connectionRevision,
+        thinkingLevel: "high",
+      },
+    ],
+    expectedRevision: 1,
+  });
+  expect(plain.status()).toBe(400);
+
+  await panel.getByRole("button", { name: /^Move .*Plain reviewer.* up$/ }).click();
+  await saveSettings();
+  await expect(thinking("Reviewer A")).toHaveValue("low");
+  await expect(thinking("Reviewer B")).toHaveValue("high");
+  await panel.scrollIntoViewIfNeeded();
+  await captureScreenshot(page, testInfo, "a1-approval-model-thinking");
+
+  await thinking("Reviewer A").selectOption("medium");
+  expect((await review("setModel", { model: null, expectedRevision: 2 })).ok()).toBe(true);
+  await save.click();
+  await expect(panel.getByRole("alert")).toContainText("Model settings changed");
+  await expect(thinking("Reviewer A")).toHaveValue("medium");
+  await panel.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(primary).toHaveValue("");
+  await expect(save).toHaveCount(0);
+  await expect(thinking("Reviewer B")).toHaveValue("high");
+  await thinking("Reviewer B").selectOption("");
+  await saveSettings();
+  expect((await (await review("getModel")).json()).json).toEqual({
+    model: null,
+    backups: [choice(2), choice(1)],
+    revision: 4,
+  });
+  await primary.selectOption(key(0));
+  await expect(thinking("Reviewer A")).toHaveValue("");
+  expect(
+    (
+      await review("setModel", {
+        model: {
+          ...choice(0),
+          expectedConnectionRevision: connections[0]!.connectionRevision,
+          thinkingLevel: "high",
+        },
+        expectedRevision: 4,
+      })
+    ).ok(),
+  ).toBe(true);
+  await save.click();
+  await expect(panel.getByRole("alert")).toContainText("Model settings changed");
+  await panel.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(thinking("Reviewer A")).toHaveValue("high");
+  await expect(save).toHaveCount(0);
 });
 
 test("saves and reloads an ordered backup model list for connected models", async ({

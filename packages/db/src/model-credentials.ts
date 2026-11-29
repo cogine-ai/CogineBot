@@ -1,4 +1,8 @@
-import { ApprovalModelBackupListSchema, usableModelId } from "@rakazo/contracts";
+import {
+  ApprovalModelBackupListSchema,
+  ApprovalThinkingLevelSchema,
+  usableModelId,
+} from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "./client.js";
 
 export const newestCredentialOrder = [
@@ -21,16 +25,21 @@ export async function readSpaceApprovalModel(
       approvalModelProvider: true,
       approvalModelId: true,
       approvalModelCredentialId: true,
+      approvalModelThinkingLevel: true,
       approvalModelBackups: true,
       approvalModelRevision: true,
     },
   });
+  const thinkingLevel = ApprovalThinkingLevelSchema.safeParse(
+    member?.approvalModelThinkingLevel,
+  ).data;
   const model =
     member?.approvalModelProvider && member.approvalModelId && member.approvalModelCredentialId
       ? {
           provider: member.approvalModelProvider,
           modelId: member.approvalModelId,
           modelCredentialId: member.approvalModelCredentialId,
+          ...(thinkingLevel ? { thinkingLevel } : {}),
         }
       : null;
   const backups = ApprovalModelBackupListSchema.safeParse(member?.approvalModelBackups).data;

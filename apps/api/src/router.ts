@@ -45,6 +45,7 @@ import {
   acquireComputerExecutionLease,
   applyCodexLiveCatalog,
   applyTeachingDesktopInput,
+  approvalConnectionThinkingLevels,
   archiveBot,
   assertSafeRemoteUrl,
   BotSecretConflictError,
@@ -65,6 +66,7 @@ import {
   codexDirectoryModel,
   codexLiveCatalogsForSpace,
   codexLiveListsModel,
+  codexLiveModel,
   commentTicket,
   compatibleThinkingLevels,
   computerActiveDeadline,
@@ -9442,14 +9444,18 @@ export function createRouter(deps: RouterDeps) {
           listPiCatalog().map((entry) => [JSON.stringify([entry.provider, entry.id]), entry.label]),
         );
         return connections.flatMap((connection) =>
-          connection.modelIds.map((modelId) => ({
-            provider: connection.provider,
-            modelId,
-            modelCredentialId: connection.modelCredentialId,
-            expectedConnectionRevision: connection.connectionRevision,
-            modelLabel: labels.get(JSON.stringify([connection.provider, modelId])) ?? modelId,
-            connectionLabel: connection.label,
-          })),
+          connection.modelIds.map((modelId) => {
+            const thinkingLevels = connection.thinkingLevels?.get(modelId);
+            return {
+              provider: connection.provider,
+              modelId,
+              modelCredentialId: connection.modelCredentialId,
+              expectedConnectionRevision: connection.connectionRevision,
+              modelLabel: labels.get(JSON.stringify([connection.provider, modelId])) ?? modelId,
+              connectionLabel: connection.label,
+              ...(thinkingLevels?.length ? { thinkingLevels } : {}),
+            };
+          }),
         );
       }),
       setModel: authed.autoReview.setModel.handler(async ({ context, input }) => {
@@ -9469,12 +9475,20 @@ export function createRouter(deps: RouterDeps) {
         ];
         if (new Set(finalChoices.map(backupChoiceKey)).size !== finalChoices.length)
           throw new ORPCError("BAD_REQUEST", { message: "Choose each approval model once." });
-        const bindings = [...(input.model ? [input.model] : []), ...(input.backups ?? [])].map(
-          ({ provider, modelId, modelCredentialId, expectedConnectionRevision }) => ({
+        const updates = [...(input.model ? [input.model] : []), ...(input.backups ?? [])];
+        const bindings = updates.map(
+          ({
+            provider,
+            modelId,
+            modelCredentialId,
+            expectedConnectionRevision,
+            thinkingLevel,
+          }) => ({
             modelProvider: provider,
             modelId,
             modelCredentialId,
             expectedRevision: expectedConnectionRevision,
+            checkApprovalThinking: Boolean(thinkingLevel),
           }),
         );
         const prepared = await Promise.all(
@@ -9488,15 +9502,33 @@ export function createRouter(deps: RouterDeps) {
           if (error instanceof ORPCError) await assertCurrentRevision(deps.prisma);
           throw error;
         });
+        const savedChoices = [
+          ...(current.model ? [current.model] : []),
+          ...(current.backups ?? []),
+        ];
+        const savedThinking = new Map(
+          savedChoices.map((choice) => [backupChoiceKey(choice), choice.thinkingLevel]),
+        );
+        const thinkingFor = (choice: (typeof updates)[number]) =>
+          choice.thinkingLevel === undefined
+            ? (savedThinking.get(backupChoiceKey(choice)) ?? null)
+            : choice.thinkingLevel;
         return withSerializableRetry(() =>
           deps.prisma.$transaction(
             async (tx) => {
               await lockSpaceModelSelection(tx, actor, "write");
               await assertCurrentRevision(tx);
-              for (const [index, binding] of bindings.entries())
-                await validateModelBinding(tx, deps.secrets, actor, binding, prepared[index], {
+              for (const [index, binding] of bindings.entries()) {
+                const auth = prepared[index];
+                await validateModelBinding(tx, deps.secrets, actor, binding, auth, {
                   lockConnection: true,
                 });
+                const level = updates[index]?.thinkingLevel;
+                if (level && !auth?.approvalThinkingLevels?.includes(level))
+                  throw new ORPCError("BAD_REQUEST", {
+                    message: "Thinking level is unavailable for this model.",
+                  });
+              }
               const scope = { spaceId: actor.spaceId, userId: actor.userId };
               const { count } = await tx.spaceMember.updateMany({
                 where: { ...scope, approvalModelRevision: input.expectedRevision },
@@ -9505,15 +9537,19 @@ export function createRouter(deps: RouterDeps) {
                     approvalModelProvider: input.model?.provider ?? null,
                     approvalModelId: input.model?.modelId ?? null,
                     approvalModelCredentialId: input.model?.modelCredentialId ?? null,
+                    approvalModelThinkingLevel: input.model && thinkingFor(input.model),
                   }),
                   ...(input.backups !== undefined && {
-                    approvalModelBackups: input.backups.map(
-                      ({ provider, modelId, modelCredentialId }) => ({
+                    approvalModelBackups: input.backups.map((choice) => {
+                      const { provider, modelId, modelCredentialId } = choice;
+                      const thinkingLevel = thinkingFor(choice);
+                      return {
                         provider,
                         modelId,
                         modelCredentialId,
-                      }),
-                    ),
+                        ...(thinkingLevel ? { thinkingLevel } : {}),
+                      };
+                    }),
                   }),
                   approvalModelRevision: { increment: 1 },
                 },
@@ -10776,6 +10812,7 @@ async function prepareBoundModelAuth(
     modelId?: string | null;
     modelCredentialId?: string | null;
     expectedRevision?: number;
+    checkApprovalThinking?: boolean;
   },
   codexCatalog: CodexLiveCatalog,
   onExpiredToken?: (secretId: string, provider: string) => void,
@@ -10792,6 +10829,7 @@ async function prepareBoundModelAuth(
   assertConnectionRevision(credential, binding.expectedRevision);
   return prepareModelCredentialAuth(deps, actor, credential, binding.modelId, codexCatalog, {
     onExpiredToken,
+    checkApprovalThinking: binding.checkApprovalThinking,
   });
 }
 
@@ -10804,6 +10842,7 @@ async function prepareModelCredentialAuth(
   options: {
     onExpiredToken?: (secretId: string, provider: string) => void;
     waitMs?: number;
+    checkApprovalThinking?: boolean;
   },
 ) {
   const { provider } = credential;
@@ -10845,6 +10884,26 @@ async function prepareModelCredentialAuth(
     if (plaintext === undefined || prepared.ref === null)
       throw new ORPCError("BAD_REQUEST", { message: "Model connection is unavailable." });
     const secret = parseModelSecret(plaintext);
+    let approvalThinkingLevels: ReturnType<typeof approvalConnectionThinkingLevels> | undefined;
+    if (options.checkApprovalThinking) {
+      const accountModel =
+        provider === CHATGPT_PLAN_PROVIDER_ID && secret.kind === "oauth"
+          ? readChatGPTPlanModels(secret.credential).find(({ id }) => id === modelId)
+          : (prepared.codexModel ??
+            (provider === CHATGPT_OAUTH_PROVIDER && deps.env.modelLiveCatalogEnabled !== false
+              ? await codexLiveModel(codexCatalog, actor.userId, secret, modelId, {
+                  connection: credential,
+                  freshOnly: true,
+                })
+              : undefined));
+      approvalThinkingLevels = approvalConnectionThinkingLevels(
+        provider,
+        modelId,
+        secret,
+        credential,
+        accountModel,
+      );
+    }
     return {
       modelCredentialId: credential.id,
       connectionRevision: credential.connectionRevision,
@@ -10852,6 +10911,7 @@ async function prepareModelCredentialAuth(
       ciphertext: prepared.ref,
       plaintext,
       secret,
+      approvalThinkingLevels,
       legacyOpenRouterModel:
         credential.defaultModel === modelId &&
         isLegacyConfiguredOpenRouterModel(credential, secret, modelId),

@@ -1,5 +1,6 @@
 import { useApprovalModelSettings } from "@rakazo/chat-ui/approval-model-settings";
 import type {
+  ApprovalModelChoice,
   ApprovalModelOption,
   ApprovalModelSaveInput,
   ApprovalModelSettings,
@@ -12,6 +13,7 @@ import type { rpc as mobileRpc } from "../lib/api";
 import { mobileTokens } from "../lib/appearance";
 import { useI18n } from "../lib/i18n";
 import { captureMobileScope, isMobileScopeCurrent } from "../lib/mobile-scope";
+import { thinkingLevelLabel } from "../lib/model-catalog";
 import { useThemedStyles } from "../lib/native";
 import { errorText } from "../lib/user-error";
 import { MenuPicker } from "./menu-picker";
@@ -90,6 +92,15 @@ export function ApprovalModelSettingsRows({
           if (option) view.pick(option);
         }}
       />
+      {view.selection && view.option && !view.draftNeedsReselection ? (
+        <ApprovalThinkingRow
+          choice={view.selection}
+          option={view.option}
+          version={`primary:${optionKey(view.option)}`}
+          disabled={!view.editable}
+          onChange={view.setPrimaryThinking}
+        />
+      ) : null}
       <MenuPicker
         label={t("Approval model backups")}
         choices={view.backupOptions.map((option) => ({
@@ -135,6 +146,15 @@ export function ApprovalModelSettingsRows({
                 onPress={() => view.removeBackup(backup)}
               />
             </View>
+            {option ? (
+              <ApprovalThinkingRow
+                choice={backup}
+                option={option}
+                version={`backup:${optionKey(option)}`}
+                disabled={!view.editable}
+                onChange={(level) => view.setBackupThinking(backup, level)}
+              />
+            ) : null}
           </View>
         );
       })}
@@ -165,6 +185,50 @@ export function ApprovalModelSettingsRows({
         </>
       ) : null}
     </View>
+  );
+}
+
+function ApprovalThinkingRow({
+  choice,
+  option,
+  version,
+  disabled,
+  onChange,
+}: {
+  choice: ApprovalModelChoice;
+  option: ApprovalModelOption;
+  version: string;
+  disabled: boolean;
+  onChange(level: NonNullable<ApprovalModelChoice["thinkingLevel"]> | null): void;
+}) {
+  const { t } = useI18n();
+  const levels = option.thinkingLevels ?? [];
+  const level = choice.thinkingLevel;
+  if (!levels.length && !level) return null;
+  const key = (item: string) => `${version}:thinking:${item}`;
+  const defaultLabel = t("Model default");
+  return (
+    <MenuPicker
+      label={t("Thinking")}
+      choices={[
+        { key: key("default"), label: defaultLabel },
+        ...levels.map((item) => ({ key: key(item), label: thinkingLevelLabel(item, t) })),
+      ]}
+      value={key(level ?? "default")}
+      displayValue={
+        level && !levels.includes(level)
+          ? `${thinkingLevelLabel(level, t)} · ${t("Unavailable")}`
+          : undefined
+      }
+      disabled={disabled}
+      onChange={(value) => {
+        if (value === key("default")) onChange(null);
+        else {
+          const selected = levels.find((item) => key(item) === value);
+          if (selected) onChange(selected);
+        }
+      }}
+    />
   );
 }
 

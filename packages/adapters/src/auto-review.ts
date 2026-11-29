@@ -46,6 +46,7 @@ const SENSITIVE_REVIEW_ARG_KEY =
 export type AutoReviewChecker = {
   provider: string;
   model: string;
+  thinkingLevel?: AgentRunModel["thinkingLevel"];
 };
 
 export type AutoReviewJudgeResult = AutoReviewResult;
@@ -489,6 +490,7 @@ export async function runAutoReviewJudge(input: {
   contextWindow?: number;
   maxTokens?: number;
   reasoning?: boolean;
+  supportedThinkingLevels?: AgentRunModel["supportedThinkingLevels"];
   oauth?: AgentRunModel["oauth"];
   prompt: string;
   runId: string;
@@ -539,6 +541,8 @@ export async function runAutoReviewJudge(input: {
           contextWindow: input.contextWindow,
           maxTokens: input.maxTokens,
           reasoning: input.reasoning,
+          thinkingLevel: input.checker.thinkingLevel,
+          supportedThinkingLevels: input.supportedThinkingLevels,
           oauth: input.oauth,
         },
       },
@@ -595,6 +599,7 @@ export type LlmAutoReviewOptions = {
   contextWindow?: number;
   maxTokens?: number;
   reasoning?: boolean;
+  supportedThinkingLevels?: AgentRunModel["supportedThinkingLevels"];
   oauth?: AgentRunModel["oauth"];
   runId: string;
   spaceId: string;

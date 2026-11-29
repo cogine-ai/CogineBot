@@ -1536,18 +1536,28 @@ describe("helper model connections", () => {
       async (_, account) =>
         [...anchors, ...(account.accountId === "fixture-a" ? [model] : [])].map((slug) => ({
           slug,
-          reasoningEfforts: [],
+          reasoningEfforts: account.accountId === "fixture-a" ? ["low"] : ["high"],
           supportsImages: false,
           supportsFastTier: false,
         })),
     );
-    const choices = await listOwnedModelConnections(prisma, { load }, actor, { read });
+    const choices = await listOwnedModelConnections(prisma, { load }, actor, { read }, {});
     expect(
       choices.find(({ modelCredentialId }) => modelCredentialId === first.id)?.modelIds,
     ).toContain(model);
     expect(
       choices.find(({ modelCredentialId }) => modelCredentialId === second.id)?.modelIds,
     ).not.toContain(model);
+    expect(
+      choices
+        .find(({ modelCredentialId }) => modelCredentialId === first.id)
+        ?.thinkingLevels?.get(model),
+    ).toEqual(["low"]);
+    expect(
+      choices
+        .find(({ modelCredentialId }) => modelCredentialId === second.id)
+        ?.thinkingLevels?.get(anchors[0]!),
+    ).toEqual(["high"]);
     expect(read).toHaveBeenCalledWith(
       actor.userId,
       expect.objectContaining({
