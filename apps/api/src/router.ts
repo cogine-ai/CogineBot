@@ -891,6 +891,7 @@ function mcpAssignmentDto(row: {
 }
 
 export interface RouterDeps {
+  routineClock?: () => Date;
   deploymentTransfer?: ReturnType<typeof createDeploymentTransferService>;
   /** Supplied only when this deployment can serve links and guard every Page writer. */
   pageSharingEnabled?: boolean;
@@ -5654,7 +5655,7 @@ export function createRouter(deps: RouterDeps) {
           });
         }
         const bot = await repos.getBot(context.actor, input.botId);
-        const now = new Date();
+        const now = deps.routineClock?.() ?? new Date();
         const repeating = input.crons.length > 0 && !isOneShotRoutineCrons(input.crons);
         if (input.startAt && !repeating) {
           throw new ORPCError("BAD_REQUEST", {
