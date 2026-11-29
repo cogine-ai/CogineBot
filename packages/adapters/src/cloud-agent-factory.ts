@@ -26,10 +26,11 @@ export function cloudAgentsEnabled(
 
 export function createCloudAgentConnection(
   source: NodeJS.ProcessEnv = process.env,
+  offlineProvider?: EmulatorCloudAgentProvider,
 ): CloudAgentConnection | null {
   const kind = resolveCloudAgentProvider(source);
   if (kind === "emulator") {
-    return { provider: new EmulatorCloudAgentProvider(), key: "emulator" };
+    return { provider: offlineProvider ?? new EmulatorCloudAgentProvider(), key: "emulator" };
   }
   if (kind !== "cursor") return null;
   const apiKey = source.CURSOR_API_KEY!.trim();

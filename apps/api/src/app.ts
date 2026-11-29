@@ -49,6 +49,7 @@ import {
   deletePushToken,
   destroyBot,
   EmailEmulator,
+  type EmulatorCloudAgentProvider,
   ExpoPushProvider,
   endSessionPushToken,
   GraphileJobPublisher,
@@ -214,6 +215,8 @@ async function buildApp(
     logger?: Logger;
     runtime?: AgentRuntime;
     contextStrategy?: AgentContextStrategy;
+    routineClock?: () => Date;
+    cloudAgentEmulator?: EmulatorCloudAgentProvider;
     readinessCheck?: () => Promise<unknown>;
     secretStore?: SecretStore;
     codexCatalog?: CodexLiveCatalog;
@@ -236,6 +239,8 @@ async function buildApp(
     logger: loggerOverride,
     runtime: runtimeOverride,
     contextStrategy,
+    routineClock,
+    cloudAgentEmulator,
     readinessCheck: readinessCheckOverride,
     secretStore: secretStoreOverride,
     codexCatalog: codexCatalogOverride,
@@ -339,7 +344,7 @@ async function buildApp(
   }
 
   const jobKind = env.wakeupDriver;
-  const inMemoryJobs = jobKind === "memory" ? new InMemoryJobQueue() : undefined;
+  const inMemoryJobs = jobKind === "memory" ? new InMemoryJobQueue(routineClock) : undefined;
   // prismaOverride skips createDb, so there is no shared pool. The previous
   // GraphileJobPublisher(databaseUrl) path opened its own connections; keep a
   // bounded pool for that override path instead of passing undefined.
@@ -577,17 +582,21 @@ async function buildApp(
     },
   });
   // One provider instance so emulator launches and polls share the same Map.
-  const cloudAgent = createCloudAgentConnection({
-    CLOUD_AGENT_PROVIDER: env.cloudAgentProvider,
-    CURSOR_API_KEY: env.cursorApiKey,
-    CLOUD_AGENT_SPACE_ID: env.cloudAgentSpaceId,
-  });
+  const cloudAgent = createCloudAgentConnection(
+    {
+      CLOUD_AGENT_PROVIDER: env.cloudAgentProvider,
+      CURSOR_API_KEY: env.cursorApiKey,
+      CLOUD_AGENT_SPACE_ID: env.cloudAgentSpaceId,
+    },
+    cloudAgentEmulator,
+  );
   // One cache serves models.list, selection validation, and run-time model
   // resolution alike, so a list call warms the run path in this process.
   const codexCatalog = codexCatalogOverride ?? new CodexCatalogCache();
   const providerCatalogSelections = new ProviderCatalogSelections(env.encryptionKey);
   const executor = createRunExecutor({
     contextStrategy,
+    routineClock,
     prisma,
     runtime,
     codexCatalog,
@@ -690,6 +699,7 @@ async function buildApp(
     peer: deploymentTransferPeer ?? createDeploymentTransferPeer(),
   });
   const router = createRouter({
+    routineClock,
     deploymentTransfer,
     pageSharingEnabled: env.pageSharingEnabled,
     pluginRead,

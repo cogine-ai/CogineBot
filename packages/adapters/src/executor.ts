@@ -3023,6 +3023,8 @@ const pendingRunConnection = {
 export interface ExecutorDeps {
   runLease?: RunLease & { runId: string };
   contextStrategy?: AgentContextStrategy;
+  /** Routine schedule and model-visible current time. Leases use wall time. */
+  routineClock?: () => Date;
   prisma: PrismaClient;
   events: ThreadEvents;
   runtime: AgentRuntime;
@@ -3270,8 +3272,9 @@ export async function deferFutureRoutine(
   jobs: JobPublisher,
   routineId: string,
   scheduledAt: Date,
+  clock?: () => Date,
 ): Promise<boolean> {
-  if (scheduledAt.getTime() <= Date.now() + 1_000) return false;
+  if (scheduledAt.getTime() <= (clock?.().getTime() ?? Date.now()) + 1_000) return false;
   await jobs.enqueue(routineWakeupJob(routineId, scheduledAt));
   return true;
 }
@@ -3820,7 +3823,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         where: { id: routineId },
       });
       if (!routine?.active || routine.nextRunAt?.getTime() !== scheduledAt.getTime()) return;
-      if (await deferFutureRoutine(deps.jobs, routineId, scheduledAt)) return;
+      if (await deferFutureRoutine(deps.jobs, routineId, scheduledAt, deps.routineClock)) return;
       const bot = await deps.prisma.bot.findUnique({
         where: { id: routine.botId },
         include: { thread: true },
@@ -3877,7 +3880,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         : nextRoutineOccurrence(
             routine.crons,
             scheduledAt,
-            new Date(),
+            deps.routineClock?.() ?? new Date(),
             routine.timezone,
             routine.intervalBased,
           );
@@ -3901,7 +3904,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             bot: { archivedAt: null },
           },
           data: {
-            lastRunAt: new Date(),
+            lastRunAt: deps.routineClock?.() ?? new Date(),
             nextRunAt,
             ...(nextRunAt ? {} : { active: false }),
           },
@@ -11582,7 +11585,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           // A hang-up turn is read, not heard: no spoken-reply constraint.
           voiceCall && !callEndRun ? voiceCallInstruction(disabledBuiltinTools) : undefined,
           // Per-turn, not in the system prompt: the timestamp changes every call and would break the cacheable prefix.
-          formatCurrentTimeInstruction(new Date(), userTimezone),
+          formatCurrentTimeInstruction(deps.routineClock?.() ?? new Date(), userTimezone),
         ]
           .filter(Boolean)
           .join("\n\n");

@@ -26,6 +26,38 @@ function handlers(): BackgroundJobHandlers {
 describe("InMemoryJobQueue", () => {
   afterEach(() => vi.useRealTimers());
 
+  it("advances scheduled routine work independently of wall-clock delays", async () => {
+    vi.useFakeTimers();
+    let time = Date.parse("2030-01-01T00:59:00Z");
+    const due = new Date(time + 60_000);
+    const queue = new InMemoryJobQueue(() => new Date(time));
+    const target = handlers();
+    await queue.start(target);
+    try {
+      await queue.enqueue({
+        name: "routine.wakeup",
+        payload: { routineId: "routine-1", scheduledFor: due.toISOString() },
+        availableAt: due,
+      });
+      await queue.enqueue({
+        name: "computer.sleep",
+        payload: { computerId: "computer-1" },
+        availableAt: new Date(Date.now() + 5_000),
+      });
+      await queue.awaitIdle();
+      expect(target["routine.wakeup"]).not.toHaveBeenCalled();
+      time = due.getTime();
+      await queue.awaitIdle();
+      expect(target["routine.wakeup"]).toHaveBeenCalledExactlyOnceWith({
+        routineId: "routine-1",
+        scheduledFor: due.toISOString(),
+      });
+      expect(target["computer.sleep"]).not.toHaveBeenCalled();
+    } finally {
+      await queue.close();
+    }
+  });
+
   it("resets the enqueuing tenant before dispatching delayed work and its descendants", async () => {
     vi.useFakeTimers();
     const queue = new InMemoryJobQueue();

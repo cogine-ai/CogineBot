@@ -96,10 +96,14 @@ export class EmulatorCloudAgentProvider implements CloudAgentProvider {
     return { ...run, cancellationConfirmed: true as const };
   }
 
-  complete(id: string, options: { branch?: string; prUrl?: string; failed?: boolean } = {}) {
+  complete(
+    id: string,
+    options: { title?: string; branch?: string; prUrl?: string; failed?: boolean } = {},
+  ) {
     const agent = this.require(id);
     const run = agent.runs.get(agent.latestRunId)!;
     run.status = options.failed ? "failed" : "finished";
+    if (options.title) run.title = options.title;
     run.branch = options.branch ?? "emulator/task";
     run.prUrl =
       options.prUrl ??
