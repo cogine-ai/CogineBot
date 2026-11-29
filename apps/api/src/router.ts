@@ -223,6 +223,7 @@ import {
   BOT_CREATION_NOT_WRITTEN_REASON,
   BOT_INSTRUCTIONS_CONFLICT_REASON,
   BotSecretAuth,
+  backupChoiceKey,
   ComputerCommandSchema,
   DelegatedApprovalAction,
   decodeLoginSecret,
@@ -9456,10 +9457,18 @@ export function createRouter(deps: RouterDeps) {
         const conflict = () =>
           new ORPCError("CONFLICT", { message: "Model settings changed. Reload and try again." });
         const assertCurrentRevision = async (prisma: Pick<PrismaClient, "spaceMember">) => {
-          if ((await readSpaceApprovalModel(prisma, actor)).revision !== input.expectedRevision)
-            throw conflict();
+          const state = await readSpaceApprovalModel(prisma, actor);
+          if (state.revision !== input.expectedRevision) throw conflict();
+          return state;
         };
-        await assertCurrentRevision(deps.prisma);
+        const current = await assertCurrentRevision(deps.prisma);
+        const primary = input.model === undefined ? current.model : input.model;
+        const finalChoices = [
+          ...(primary ? [primary] : []),
+          ...(input.backups ?? current.backups ?? []),
+        ];
+        if (new Set(finalChoices.map(backupChoiceKey)).size !== finalChoices.length)
+          throw new ORPCError("BAD_REQUEST", { message: "Choose each approval model once." });
         const bindings = [...(input.model ? [input.model] : []), ...(input.backups ?? [])].map(
           ({ provider, modelId, modelCredentialId, expectedConnectionRevision }) => ({
             modelProvider: provider,
@@ -9468,13 +9477,6 @@ export function createRouter(deps: RouterDeps) {
             expectedRevision: expectedConnectionRevision,
           }),
         );
-        const keys = new Set(
-          bindings.map(({ modelProvider, modelId, modelCredentialId }) =>
-            JSON.stringify([modelProvider, modelId, modelCredentialId]),
-          ),
-        );
-        if (keys.size !== bindings.length)
-          throw new ORPCError("BAD_REQUEST", { message: "Choose each approval model once." });
         const prepared = await Promise.all(
           bindings.map((binding) =>
             prepareBoundModelAuth(deps, actor, binding, codexCatalog, (secretId, provider) =>

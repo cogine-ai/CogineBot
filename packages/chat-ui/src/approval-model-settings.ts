@@ -22,7 +22,10 @@ type Transport = {
 };
 type Scope = { transport: Transport; busy: boolean; loadPending: boolean };
 type BackupDraft = ApprovalModelChoice & { expectedConnectionRevision?: number };
-type Draft = Omit<ApprovalModelSaveInput, "backups"> & { backups?: BackupDraft[] };
+type Draft = Omit<ApprovalModelSaveInput, "backups"> & {
+  backups?: BackupDraft[];
+  savedBackupsWhenEdited?: ApprovalModelChoice[];
+};
 
 type State = {
   transport: Transport | null;
@@ -56,7 +59,12 @@ function changedDraft(settings: ApprovalModelSettings, draft: Draft): Draft | nu
       ? draft.backups
       : undefined;
   return model !== undefined || backups !== undefined
-    ? { expectedRevision: draft.expectedRevision, model, backups }
+    ? {
+        expectedRevision: draft.expectedRevision,
+        model,
+        backups,
+        savedBackupsWhenEdited: backups ? draft.savedBackupsWhenEdited : undefined,
+      }
     : null;
 }
 
@@ -91,6 +99,7 @@ export function useApprovalModelSettings(
   const backupNeedsReselection = current.draft?.backups?.some(
     (backup) =>
       backup.expectedConnectionRevision === undefined ||
+      sameChoice(backup, selection) ||
       optionFor(backup)?.expectedConnectionRevision !== backup.expectedConnectionRevision,
   );
   const backupOptions =
@@ -140,11 +149,19 @@ export function useApprovalModelSettings(
     }
     setState((previous) => {
       const settings = saved.status === "fulfilled" ? saved.value : previous.settings;
+      const rebase = refreshDraft && saved.status === "fulfilled";
+      const backupListChanged = Boolean(
+        rebase &&
+          previous.draft?.savedBackupsWhenEdited &&
+          !sameBackupChoices(previous.draft.savedBackupsWhenEdited, settings?.backups ?? []),
+      );
       const draft =
         previous.draft && settings
           ? changedDraft(settings, {
               ...previous.draft,
-              expectedRevision: refreshDraft ? settings.revision : previous.draft.expectedRevision,
+              expectedRevision: rebase ? settings.revision : previous.draft.expectedRevision,
+              // Reload a changed saved list so retry cannot remove another editor's choices.
+              backups: backupListChanged ? undefined : previous.draft.backups,
             })
           : null;
       const saveFailure =
@@ -216,6 +233,7 @@ export function useApprovalModelSettings(
   function editBackups(update: (choices: BackupDraft[]) => BackupDraft[]) {
     edit((draft, settings) => ({
       ...draft,
+      savedBackupsWhenEdited: draft.savedBackupsWhenEdited ?? settings.backups ?? [],
       backups: update(
         draft.backups ??
           (settings.backups ?? []).map((choice) => ({
@@ -241,7 +259,8 @@ export function useApprovalModelSettings(
     scope.busy = true;
     setState((previous) => ({ ...previous, phase: "saving", failure: null }));
     try {
-      const { backups, ...draft } = current.draft;
+      const { backups, model, expectedRevision } = current.draft;
+      const draft = { model, expectedRevision };
       const settings = await transport.setModel(
         backups
           ? {

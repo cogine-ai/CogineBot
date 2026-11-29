@@ -5581,8 +5581,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             select: { effect: true, matchKind: true, matchValue: true },
           })) as ActionApprovalRule[];
         let autoReviewPreferencePromise: Promise<boolean> | undefined;
-        const loadAutoReviewPreference = () => {
-          autoReviewPreferencePromise ??= deps.prisma.actionAutoReviewPreference
+        const readAutoReviewPreference = () =>
+          deps.prisma.actionAutoReviewPreference
             .findUnique({
               where: {
                 spaceId_userId: {
@@ -5593,8 +5593,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               select: { enabled: true },
             })
             .then((row) => row?.enabled ?? deploymentAutoReviewDefault());
-          return autoReviewPreferencePromise;
-        };
+        const loadAutoReviewPreference = () =>
+          (autoReviewPreferencePromise ??= readAutoReviewPreference());
         // The intro turn confirms how a bot read its own role before anyone hands it
         // real work — it must not be able to act on that reading (shell, computer,
         // scheduling, spawning another bot, ...) before the user has assigned any task.
@@ -7903,16 +7903,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   modelCredentialId: approvalModel?.modelCredentialId,
                 });
 
+              const assertBackupCurrent = async () => {
+                const [settings, enabled] = await Promise.all([
+                  readSpaceApprovalModel(deps.prisma, run),
+                  readAutoReviewPreference(),
+                ]);
+                if (!enabled || settings.revision !== approvalSettings?.revision)
+                  throw new UnavailableModelForAuthError("Approval model settings changed");
+                reviewContext.signal.throwIfAborted();
+              };
               const attemptedConnections = new Set<string>();
+              let usageFailed = false;
               const providerFor = async (candidate: AutoReviewCandidate) => {
-                const assertBackupCurrent = async () => {
-                  if (
-                    candidate.backup &&
-                    (await readSpaceApprovalModel(deps.prisma, run)).revision !==
-                      approvalSettings?.revision
-                  )
-                    throw new UnavailableModelForAuthError("Approval model settings changed");
-                };
                 if (candidate.backup) await assertBackupCurrent();
                 const { modelCredentialId } = candidate;
                 const kind = modelCredentialId ? "llm" : resolveAutoReviewProviderKind();
@@ -7967,16 +7969,22 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       : judgeKey.authorize;
                   return createAutoReviewProvider("llm", {
                     llm: {
-                      onUsage: (event) =>
-                        recordUsage(deps.prisma, event, {
-                          spaceId: run.spaceId,
-                          userId: run.userId,
-                          botId: bot.id,
-                          parentRunId: runId,
-                          runId,
-                          operationId: `auto-review:${runId}`,
-                          operationKind: "setup",
-                        }),
+                      onUsage: async (event) => {
+                        try {
+                          await recordUsage(deps.prisma, event, {
+                            spaceId: run.spaceId,
+                            userId: run.userId,
+                            botId: bot.id,
+                            parentRunId: runId,
+                            runId,
+                            operationId: `auto-review:${runId}`,
+                            operationKind: "setup",
+                          });
+                        } catch (error) {
+                          usageFailed = true;
+                          throw error;
+                        }
+                      },
                       runtime: deps.runtime,
                       checker: candidate,
                       authorize,
@@ -8061,7 +8069,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     candidates,
                     async (candidate) => {
                       const provider = await providerFor(candidate);
-                      return provider && review(provider);
+                      if (!provider) return undefined;
+                      const result = await review(provider);
+                      // A local write failure cannot turn a checker's verdict into a retry.
+                      if (usageFailed && result.decision === "error")
+                        return { ...result, stop: true };
+                      if (candidate.backup && result.decision === "pass")
+                        await assertBackupCurrent();
+                      return result;
                     },
                     reviewContext.signal,
                   );

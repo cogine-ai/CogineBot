@@ -1,15 +1,18 @@
 import type { AutoReviewResult } from "@rakazo/adapter-kit";
 import type { AutoReviewChecker } from "./auto-review.js";
+import { withAbort } from "./web-ssrf.js";
 
 export type AutoReviewCandidate = AutoReviewChecker & {
   modelCredentialId?: string;
   backup?: true;
 };
 
+type AutoReviewAttempt = AutoReviewResult & { stop?: true };
+
 /** A completed verdict is final. Only a checker error advances to the next connection. */
 export async function reviewWithBackups(
   candidates: readonly AutoReviewCandidate[],
-  review: (candidate: AutoReviewCandidate) => Promise<AutoReviewResult | undefined>,
+  review: (candidate: AutoReviewCandidate) => Promise<AutoReviewAttempt | undefined>,
   signal: AbortSignal,
 ): Promise<AutoReviewResult> {
   let result: AutoReviewResult = {
@@ -24,8 +27,18 @@ export async function reviewWithBackups(
     if (seen.has(key)) continue;
     seen.add(key);
     try {
-      result = (await review(candidate)) ?? result;
+      // Stop waiting without interrupting a credential rotation already in progress.
+      const attempted = await withAbort(
+        Promise.resolve().then(() => {
+          signal.throwIfAborted();
+          return review(candidate);
+        }),
+        signal,
+      );
+      if (attempted?.stop) return attempted;
+      result = attempted ?? result;
     } catch {
+      if (signal.aborted) break;
       result = {
         decision: "error",
         model: `${candidate.provider}/${candidate.model}`,

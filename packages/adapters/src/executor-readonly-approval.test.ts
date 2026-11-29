@@ -3342,6 +3342,10 @@ describe("automatic review connection accounting", () => {
     primaryDecision?: string;
     backupUsed?: boolean;
     removeBackupDuringReview?: boolean;
+    disableDuringReview?: boolean;
+    disableAfterBackupDispatch?: boolean;
+    usageFailure?: boolean;
+    slowBackupAuth?: boolean;
   }> = [
     {
       selected: "connection-a",
@@ -3421,6 +3425,15 @@ describe("automatic review connection accounting", () => {
       { primaryDecision: "invalid", backupUsed: true },
       { primaryDecision: "ask", needsManualApproval: true },
       { primaryDecision: "invalid", removeBackupDuringReview: true, needsManualApproval: true },
+      { primaryDecision: "invalid", disableDuringReview: true, needsManualApproval: true },
+      {
+        primaryDecision: "invalid",
+        disableAfterBackupDispatch: true,
+        backupUsed: true,
+        needsManualApproval: true,
+      },
+      { primaryDecision: "ask", usageFailure: true, needsManualApproval: true },
+      { primaryDecision: "invalid", slowBackupAuth: true, needsManualApproval: true },
     ].map((scenario) => ({
       ...scenario,
       selected: "connection-a",
@@ -3448,6 +3461,10 @@ describe("automatic review connection accounting", () => {
       primaryDecision,
       backupUsed,
       removeBackupDuringReview,
+      disableDuringReview,
+      disableAfterBackupDispatch,
+      usageFailure,
+      slowBackupAuth,
     }) => {
       const provider = customEndpoints ? OPENAI_COMPATIBLE_PROVIDER_ID : "openrouter";
       const modelId = customEndpoints ? "fixture-chat" : "openai/gpt-5.6-luna";
@@ -3456,6 +3473,7 @@ describe("automatic review connection accounting", () => {
       vi.stubEnv("RAKAZO_AUTO_REVIEW_MODEL", modelId);
       vi.stubEnv("PI_DEFAULT_PROVIDER", provider);
       vi.stubEnv("OPENROUTER_API_KEY", "synthetic-host-key");
+      if (slowBackupAuth) vi.stubEnv("RAKAZO_AUTO_REVIEW_TIMEOUT_MS", "500");
       const reply = (content: string) =>
         `${[
           {
@@ -3494,6 +3512,12 @@ describe("automatic review connection accounting", () => {
         let savedReviewer = approvalModelCredentialId;
         let savedBackup = backupId;
         let approvalModelRevision = 1;
+        let reviewEnabled = true;
+        f.prisma.actionAutoReviewPreference.findUnique.mockImplementation(async () => ({
+          enabled: reviewEnabled,
+        }));
+        let primaryReviewCompleted = false;
+        let finishBackupAuth: (() => void) | undefined;
         if (nextApprovalConnection) {
           f.setCalls([
             { args: { id: "item-1" }, executionId: "call-1" },
@@ -3573,6 +3597,10 @@ describe("automatic review connection accounting", () => {
                 (row) => row.secretId === where.id && row.userId === where.userId,
               );
               if (!credential || missingSecret || where.spaceId !== null) return null;
+              if (slowBackupAuth && primaryReviewCompleted && credential.id === backupId)
+                await new Promise<void>((resolve) => {
+                  finishBackupAuth = resolve;
+                });
               const settings = {
                 maxTokens: credential.id === "connection-a" ? 97 : 193,
                 contextWindow: credential.id === "connection-a" ? 64000 : 128000,
@@ -3615,6 +3643,8 @@ describe("automatic review connection accounting", () => {
         Object.assign(f.prisma, {
           usageRecord: {
             createMany: vi.fn(async ({ data }: { data: Array<Record<string, unknown>> }) => {
+              if (usageFailure && data.some((row) => row.operationKind === "setup"))
+                throw new Error("Fixture ledger unavailable");
               ledger.push(...data);
               return { count: data.length };
             }),
@@ -3634,6 +3664,12 @@ describe("automatic review connection accounting", () => {
           yield* pi.run({ ...request, tools: [], claimSteering: undefined }, context);
           if (request.runId.endsWith(":auto-review")) {
             if (nextApprovalConnection) savedReviewer = nextApprovalConnection;
+            if (request.model.modelCredentialId === approvalModelCredentialId) {
+              primaryReviewCompleted = true;
+              if (disableDuringReview) reviewEnabled = false;
+            }
+            if (disableAfterBackupDispatch && request.model.modelCredentialId === backupId)
+              reviewEnabled = false;
             if (removeBackupDuringReview) {
               savedBackup = undefined;
               approvalModelRevision++;
@@ -3643,6 +3679,11 @@ describe("automatic review connection accounting", () => {
           }
         });
         await f.run();
+        if (slowBackupAuth) {
+          expect(finishBackupAuth).toBeDefined();
+          finishBackupAuth?.();
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
         expect(f.execute).toHaveBeenCalledTimes(
           needsManualApproval ? 0 : nextApprovalConnection ? 2 : 1,
         );
@@ -3660,8 +3701,9 @@ describe("automatic review connection accounting", () => {
           needsManualApproval && !reviewId ? [answerId] : [answerId, reviewId];
         if (nextApprovalConnection) expectedConnections.push(nextApprovalConnection);
         if (backupUsed) expectedConnections.push(backupId!);
-        const billedConnections =
+        const sentConnections =
           needsManualApproval && !primaryDecision ? [answerId] : expectedConnections;
+        const billedConnections = usageFailure ? [answerId] : sentConnections;
         expect(
           f.runtimeRun.mock.calls.map(([request]) => ({
             id: request.model.modelCredentialId,
@@ -3700,21 +3742,21 @@ describe("automatic review connection accounting", () => {
             model: index === 0 ? modelId : reviewModelId,
           })),
         );
-        expect(fetcher).toHaveBeenCalledTimes(billedConnections.length);
+        expect(fetcher).toHaveBeenCalledTimes(sentConnections.length);
         if (customEndpoints) {
           const requests = fetcher.mock.calls.map((call) => new Request(...call));
           expect(requests.map((request) => request.url)).toEqual(
-            billedConnections.map(
+            sentConnections.map(
               (id) =>
                 `https://127.0.0.1:${id === "connection-a" ? 41001 : 41002}/v1/chat/completions`,
             ),
           );
           expect(requests.map((request) => request.headers.get("authorization"))).toEqual(
-            billedConnections.map((id) => `Bearer synthetic-${id}-key`),
+            sentConnections.map((id) => `Bearer synthetic-${id}-key`),
           );
           const bodies = await Promise.all(requests.map((request) => request.json()));
           expect(bodies.map((body) => body.model)).toEqual(
-            billedConnections.map((_, index) => (index === 0 ? modelId : reviewModelId)),
+            sentConnections.map((_, index) => (index === 0 ? modelId : reviewModelId)),
           );
         }
         expect(new Set(ledger.map((row) => row.callId)).size).toBe(billedConnections.length);

@@ -1375,7 +1375,6 @@ export type ApprovalModelSettings = z.infer<typeof ApprovalModelSettingsSchema>;
 const ApprovalModelSelectionSchema = ApprovalModelChoiceSchema.extend({
   expectedConnectionRevision: z.number().int().positive(),
 });
-export type ApprovalModelSelection = z.infer<typeof ApprovalModelSelectionSchema>;
 
 export const ApprovalModelSaveInputSchema = z
   .object({
