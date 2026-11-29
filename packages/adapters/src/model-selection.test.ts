@@ -1549,25 +1549,27 @@ describe("helper model connections", () => {
     expect(load).not.toHaveBeenCalled();
     expect(workerFetch).toHaveBeenCalledOnce();
     rotate = false;
-    const unavailableDirectory = new CodexCatalogCache({
-      fetch: vi.fn<typeof fetch>(async () => new Response(null, { status: 503 })),
-    });
-    const offline = spaceApprovalModelChoiceReader({ load }, { catalog: unavailableDirectory });
-    const degraded = await offline(prisma, actor, undefined, true);
-    expect(degraded.uncertainProviders).toEqual(
-      new Map([
-        ["openrouter", "connection"],
-        [provider, "directory"],
-      ]),
-    );
-    expect(degraded.choices).not.toContainEqual(expect.objectContaining(desired));
-    expect(degraded.choices).toContainEqual(
-      expect.objectContaining({
-        provider,
-        modelId: bundled.id,
-        modelCredentialId: codex.id,
-      }),
-    );
+    for (const slugs of [undefined, [], anchors.slice(1), anchors]) {
+      const directory = new CodexCatalogCache({
+        fetch: vi.fn<typeof fetch>(async () =>
+          slugs
+            ? Response.json({
+                models: slugs.map((slug) => ({ slug, visibility: "list", supported_in_api: true })),
+              })
+            : new Response(null, { status: 503 }),
+        ),
+      });
+      const read = spaceApprovalModelChoiceReader({ load }, { catalog: directory });
+      const result = await read(prisma, actor, undefined, true);
+      expect(result.uncertainProviders.get(provider)).toBe(
+        slugs === anchors ? undefined : "directory",
+      );
+      expect(result.choices).not.toContainEqual(expect.objectContaining(desired));
+      if (slugs !== anchors)
+        expect(result.choices).toContainEqual(
+          expect.objectContaining({ provider, modelId: bundled.id, modelCredentialId: codex.id }),
+        );
+    }
   });
 
   it("keeps duplicate settings labels aligned when a legacy connection has no selectable model", async () => {

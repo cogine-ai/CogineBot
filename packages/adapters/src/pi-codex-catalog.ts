@@ -394,9 +394,9 @@ export async function codexLiveModel(
   return models?.find((model) => model.slug === modelId);
 }
 
-function trustedCodexDirectory(
+export function trustedCodexDirectory(
   models: readonly CodexCatalogModel[] | undefined,
-  known: ReadonlySet<string>,
+  known: ReadonlySet<string> = knownCodexSlugs(),
 ) {
   return models &&
     known.size > 0 &&

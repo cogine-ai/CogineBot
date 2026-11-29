@@ -43,6 +43,7 @@ import {
   codexLiveModel,
   liveThinkingLevels,
   readCodexLiveModels,
+  trustedCodexDirectory,
 } from "./pi-codex-catalog.js";
 import { codexDirectoryModel, providerCatalogModel } from "./pi-live-model.js";
 import { listPiCatalog, scriptedCatalogEntry } from "./pi-models.js";
@@ -580,7 +581,7 @@ export async function listOwnedModelConnections(
           savedChoices.uncertainProviders.set(row.provider, "connection");
           return undefined;
         }
-        const live = await readCodexLiveModels(catalog, actor.userId, parsed, {
+        const fetched = await readCodexLiveModels(catalog, actor.userId, parsed, {
           connection: row,
           freshOnly: true,
           cacheOnly: savedChoices?.cacheOnly,
@@ -588,6 +589,7 @@ export async function listOwnedModelConnections(
             waitMs: savedChoices.catalogWaitMs ?? CODEX_MODEL_CHECK_WAIT_MS,
           }),
         });
+        const live = savedChoices?.uncertainProviders ? trustedCodexDirectory(fetched) : fetched;
         if (live) {
           for (const model of live) accountModels.set(model.slug, model);
           const byProvider = { [row.provider]: "oauth" as const };
