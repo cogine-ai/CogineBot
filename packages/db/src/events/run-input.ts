@@ -1,0 +1,1493 @@
+import { createHash } from "node:crypto";
+import type { RealtimeFanout } from "@rakazo/adapter-kit";
+import type {
+  BotSecretDestination,
+  MessageBlock,
+  SharedPageUpdateRequest,
+  WebsiteLoginAnswer,
+} from "@rakazo/contracts";
+import {
+  loginCardAnswer,
+  MessageBlock as MessageBlockSchema,
+  runQuotaWaitStateSchema,
+  SHARED_PAGE_UPDATE_REQUEST_KIND,
+  SharedPageUpdateRequestSchema,
+  sharedPageUpdateApprovalTitle,
+} from "@rakazo/contracts";
+import type { ConnectorBatchActionNames } from "@rakazo/core";
+import {
+  ACTIVE_RUN_STATUSES,
+  callIdFromClientNonce,
+  canonicalApprovalSite,
+  displayedBatchApprovalRuleNames,
+  formatBotSecretHttpApprovalDetail,
+  isApprovalAskBlock,
+  isCallClientNonce,
+  isSecretAskBlock,
+  messageReaction,
+  readBotSecretHttpEffect,
+  releasedTakeoverComputerBlocks,
+  resolveAskChoice,
+  SITE_SENDING_TOOLS,
+} from "@rakazo/core";
+import { urlSite } from "@rakazo/core/egress";
+import { stableJsonValue } from "@rakazo/core/node/approval-effect-key";
+import type { CommittedApprovalDecision } from "../audit-events.js";
+import { recordManualApprovalAudit } from "../audit-events.js";
+import type { Prisma, PrismaClient } from "../client.js";
+import { expireComputerExecutionLeases } from "../computers.js";
+import type { AnswerDelegatedApprovalInput } from "../delegated-approvals.js";
+import {
+  lockDelegatedApproval,
+  ordinaryApprovalCard,
+  PROTECTED_APPROVAL_TOOLS,
+} from "../delegated-approvals.js";
+import { lockRunHistoryGrant } from "../history-retrieval.js";
+import type { RunLease } from "../messages.js";
+import { createThreadMessageInTransaction, findPendingAsk } from "../messages.js";
+import { clearEndedRunState, runLoginGenerationKind } from "../run-secrets.js";
+import { loadRunTurnCheckpointSecretEffectId } from "../run-turn-checkpoint.js";
+import { withTransactionRetry } from "../transaction-retry.js";
+import {
+  appendEventInTransaction,
+  notifyCommittedEvent,
+  notifyDelegatedApprovalParent,
+  notifyRealtime,
+} from "./stream.js";
+
+export interface FinalizeComputerControlReleaseInput {
+  spaceId: string;
+  computerId: string;
+  botId: string;
+  runId: string | null;
+  leaseId: string;
+  holder: "bot" | "none";
+  reason: "done" | "expired" | "released" | "skipped";
+}
+
+export interface FinalizeComputerControlReleaseResult {
+  runId: string | null;
+}
+
+export interface PauseRunForInput {
+  spaceId: string;
+  threadId: string;
+  botId: string;
+  runId: string;
+  attemptId: string;
+  leaseOwner: string;
+  leaseFence: number;
+  blocks: MessageBlock[];
+  historyGrant?: { userId: string; sourceMessageId: string | null };
+  /**
+   * Unredacted choice actions for resume. Persisted only on the run checkpoint
+   * (not in message blocks) so clients still see redacted labels.
+   */
+  offeredActions?: Array<{ id: string; label: string }>;
+  /** Internal scripted progress; associated with the new card in this transaction. */
+  scriptedState?: Prisma.InputJsonObject;
+}
+
+const CHOICE_ASK_CHECKPOINT_KIND = "choice_ask_v1";
+
+function choiceAskCheckpoint(actions: Array<{ id: string; label: string }>): string {
+  return JSON.stringify({ kind: CHOICE_ASK_CHECKPOINT_KIND, actions });
+}
+
+function resumeChoiceLabel(
+  selected: { id: string; label: string },
+  checkpoint: string | null | undefined,
+): string {
+  if (!checkpoint) return selected.label;
+  try {
+    const parsed = JSON.parse(checkpoint) as {
+      kind?: string;
+      actions?: Array<{ id?: unknown; label?: unknown }>;
+    };
+    if (parsed.kind !== CHOICE_ASK_CHECKPOINT_KIND || !Array.isArray(parsed.actions)) {
+      return selected.label;
+    }
+    const offered = parsed.actions.find((action) => action.id === selected.id);
+    return typeof offered?.label === "string" && offered.label.length > 0
+      ? offered.label
+      : selected.label;
+  } catch {
+    return selected.label;
+  }
+}
+
+export interface PauseRunForTakeover {
+  spaceId: string;
+  threadId: string;
+  botId: string;
+  runId: string;
+  attemptId: string;
+  leaseOwner: string;
+  leaseFence: number;
+  reason: string;
+  /** Computer that should expose the pending takeover to the UI via controlRunId. */
+  computerId: string;
+  /** Internal scripted progress; associated with the takeover pause atomically. */
+  scriptedState?: Prisma.InputJsonObject;
+  /** Executor-authorized local effect; its receipt commits with the actual pause. */
+  effect?: { id: string; expectedStatus: "intended" | "approved" };
+}
+
+export interface AnswerRunInput {
+  spaceId: string;
+  threadId: string;
+  runId: string;
+  messageId: string;
+  answeredByUserId: string;
+  answer: string;
+  /** Internal model prompt with generated context separated from owner instructions. */
+  taskPrompt?: string;
+  /** Raw owner answer for choice matching when `answer` includes generated context. */
+  choiceAnswer?: string;
+  /** Server-owned composer message carrying the original answer and its provenance. */
+  answerSourceMessageId?: string;
+  /** Identifies a spoken answer as part of a live voice call. */
+  clientNonce?: string;
+  /** Only for a login card; `answer` carries its password. */
+  username?: string;
+  login?: WebsiteLoginAnswer;
+}
+
+export interface RunSecretWriter {
+  withPrepared?<T>(
+    prisma: PrismaClient,
+    input: AnswerRunInput,
+    commit: (writer: RunSecretWriter) => Promise<T>,
+  ): Promise<T>;
+  store(input: {
+    botId: string;
+    credential?: BotSecretDestination;
+    runId: string;
+    userId: string;
+    spaceId: string;
+    plaintext: string;
+    remember?: boolean;
+    effectId?: string;
+    expectedRevision?: string | null;
+    tx: Prisma.TransactionClient;
+  }): Promise<void>;
+}
+
+export type ApprovalBatchResolutionContext = {
+  batchCard: boolean;
+  loadInstalledKind(resourceId: string): Promise<string | undefined>;
+};
+
+export type ResolveApprovalBatch = (
+  effect: { kind: string; request: unknown },
+  context: ApprovalBatchResolutionContext,
+) => ConnectorBatchActionNames | undefined | Promise<ConnectorBatchActionNames | undefined>;
+
+function matchesSharedPageApprovalCard(
+  card: Extract<MessageBlock, { kind: "ask" }>,
+  request: SharedPageUpdateRequest,
+): boolean {
+  return (
+    card.reviewMode === "screen" &&
+    card.text === sharedPageUpdateApprovalTitle(request.page.title) &&
+    card.detail === request.detail &&
+    card.actions?.length === 2 &&
+    isApprovalAskBlock(card)
+  );
+}
+
+async function commitAnswerRunInput(
+  tx: Prisma.TransactionClient,
+  input: AnswerRunInput,
+  runSecretWriter?: RunSecretWriter,
+  resolveApprovalBatch?: ResolveApprovalBatch,
+  delegation?: { effectId: string; nonceDigest: string },
+): Promise<{
+  threadId: string;
+  seq: number;
+  ordinaryApproval?: true;
+  approvalDecision?: CommittedApprovalDecision;
+} | null> {
+  // Thread row first, then run rows — the same order as clearThread and finalizeRun, so a
+  // concurrent clear cannot deadlock against this transaction.
+  await tx.$queryRaw`SELECT id FROM threads WHERE id = ${input.threadId} FOR UPDATE`;
+  const run = await tx.run.findFirst({
+    where: {
+      id: input.runId,
+      spaceId: input.spaceId,
+      threadId: input.threadId,
+      status: "waiting_input",
+    },
+    select: {
+      botId: true,
+      userId: true,
+      origin: true,
+      parentRunId: true,
+      collaborationMessageId: true,
+      collaborationSourceBotId: true,
+      collaborationSourceSpaceId: true,
+      checkpoint: true,
+      quotaWait: true,
+    },
+  });
+  if (!run) return null;
+  const message = await tx.message.findFirst({
+    where: {
+      id: input.messageId,
+      threadId: input.threadId,
+      runId: input.runId,
+      role: "bot",
+    },
+  });
+  const parsed = MessageBlockSchema.array().safeParse(message?.blocks);
+  if (!message || !parsed.success) return null;
+  const pendingAsk = parsed.data.find(
+    (block) => block.kind === "ask" && block.status !== "answered",
+  );
+  if (pendingAsk?.kind !== "ask") return null;
+  if (
+    delegation &&
+    (!ordinaryApprovalCard(pendingAsk) || pendingAsk.approvalEffectId !== delegation.effectId)
+  )
+    return null;
+  const approvalAsk = isApprovalAskBlock(pendingAsk);
+  if ((pendingAsk.approvalEffectId || pendingAsk.reviewMode) && !approvalAsk) return null;
+  const secretAsk = isSecretAskBlock(pendingAsk);
+  const choiceAsk = !approvalAsk && !secretAsk && Boolean(pendingAsk.actions?.length);
+  const selectedChoice = choiceAsk
+    ? resolveAskChoice(input.choiceAnswer ?? input.answer, pendingAsk.actions)
+    : undefined;
+  if (secretAsk && !runSecretWriter) return null;
+  if (secretAsk && pendingAsk.credential && run.userId !== input.answeredByUserId) return null;
+  const loginAsk = secretAsk && pendingAsk.credential?.auth.type === "login";
+  const login = loginAsk ? loginCardAnswer(pendingAsk.loginFields, input) : undefined;
+  if (loginAsk ? !login : input.login !== undefined || input.username !== undefined) return null;
+  const pendingSecretEffectId = secretAsk
+    ? await loadRunTurnCheckpointSecretEffectId(tx, { id: input.runId, spaceId: input.spaceId })
+    : undefined;
+  const namedLogin = Boolean(login && pendingAsk.loginFields);
+  if (
+    namedLogin &&
+    (!pendingSecretEffectId ||
+      pendingSecretEffectId !== pendingAsk.loginRequestEffectId ||
+      pendingAsk.loginExpectedRevision === undefined)
+  )
+    return null;
+  let approvalEffect: {
+    id: string;
+    kind: string;
+    request: Prisma.JsonValue;
+    idempotencyKey: string;
+  } | null = null;
+  let approvalSite: string | undefined;
+  let approvalTools: string[] = [];
+
+  if (approvalAsk) {
+    if (!pendingAsk.actions?.some((action) => action.id === input.answer)) return null;
+    if (run.origin === "bot_peer") {
+      if (run.userId !== input.answeredByUserId) return null;
+      const current = await findPendingAsk(tx, input);
+      if (
+        current?.messageId !== input.messageId ||
+        current.pendingAsk.approvalEffectId !== pendingAsk.approvalEffectId
+      )
+        return null;
+    }
+    approvalEffect = await tx.externalEffect.findFirst({
+      where: {
+        id: pendingAsk.approvalEffectId,
+        spaceId: input.spaceId,
+        runId: input.runId,
+        status: "intended",
+      },
+    });
+    if (!approvalEffect || (delegation && PROTECTED_APPROVAL_TOOLS.includes(approvalEffect.kind)))
+      return null;
+    if (approvalEffect.kind === "schedule_update" && run.userId !== input.answeredByUserId)
+      return null;
+    const request = approvalEffect.request;
+    const sharedPageRequest =
+      approvalEffect.kind === "save_page" &&
+      request !== null &&
+      typeof request === "object" &&
+      Object.hasOwn(request, "requestKind");
+    const authenticated = approvalEffect.kind === "secret_request";
+    if (sharedPageRequest || authenticated || pendingAsk.reviewMode === "screen") {
+      if (
+        run.userId !== input.answeredByUserId ||
+        (input.answer !== "allow" && input.answer !== "deny") ||
+        isCallClientNonce(input.clientNonce) ||
+        delegation
+      )
+        return null;
+      if (authenticated) {
+        if (input.answer === "allow") {
+          const bound = readBotSecretHttpEffect(request);
+          const detail = bound && formatBotSecretHttpApprovalDetail(bound.args);
+          if (pendingAsk.reviewMode !== "screen" || !detail || pendingAsk.detail !== detail)
+            return null;
+        }
+      } else if (pendingAsk.botSettings) {
+        if (
+          approvalEffect.kind !== "update_bot" ||
+          !request ||
+          typeof request !== "object" ||
+          Array.isArray(request) ||
+          request.kind !== "own-bot-settings" ||
+          request.botId !== pendingAsk.botSettings.botId ||
+          request.botId !== run.botId ||
+          request.userId !== run.userId ||
+          request.spaceId !== input.spaceId ||
+          request.runId !== input.runId
+        )
+          return null;
+      } else {
+        const bound = SharedPageUpdateRequestSchema.safeParse(request);
+        if (
+          !sharedPageRequest ||
+          !bound.success ||
+          !matchesSharedPageApprovalCard(pendingAsk, bound.data)
+        )
+          return null;
+      }
+    }
+    if (input.answer === "always") {
+      if (run.userId !== input.answeredByUserId) return null;
+      approvalSite = alwaysAllowedSite(approvalEffect);
+      const batchCard = pendingAsk.approvalScope === "connector_batch";
+      const batch = await resolveApprovalBatch?.(approvalEffect, {
+        batchCard,
+        loadInstalledKind: async (id) =>
+          (
+            await tx.capabilityInstall.findFirst({
+              where: { id, spaceId: input.spaceId, userId: run.userId },
+              select: { kind: true },
+            })
+          )?.kind,
+      });
+      if (batch || batchCard) {
+        if (!batch || !batchCard) return null;
+        const names = displayedBatchApprovalRuleNames(batch, pendingAsk.detail);
+        if (!names) return null;
+        approvalTools = names;
+      } else if (!SITE_SENDING_TOOLS.has(approvalEffect.kind)) {
+        approvalTools = [approvalEffect.kind];
+      }
+      if (approvalSite) {
+        // An older card can still offer Always after the owner added a site rule.
+        const requiredSites = await tx.actionApprovalRule.findMany({
+          where: {
+            spaceId: input.spaceId,
+            createdByUserId: input.answeredByUserId,
+            matchKind: "site",
+            effect: "require_approval",
+          },
+          select: { matchValue: true },
+        });
+        if (requiredSites.some((rule) => canonicalApprovalSite(rule.matchValue) === approvalSite))
+          return null;
+      }
+    }
+  }
+
+  const quotaWait =
+    run.quotaWait == null ? undefined : runQuotaWaitStateSchema.safeParse(run.quotaWait).data;
+  const queued = await tx.run.updateMany({
+    where: {
+      id: input.runId,
+      spaceId: input.spaceId,
+      threadId: input.threadId,
+      status: "waiting_input",
+    },
+    data: {
+      status: "queued",
+      wakeAt: new Date(),
+      ...(choiceAsk ? { checkpoint: null } : {}),
+      ...(quotaWait && quotaWait.dispatchedFence !== null
+        ? { quotaWait: { ...quotaWait, humanResume: "input" } }
+        : {}),
+    },
+  });
+  if (queued.count !== 1) return null;
+
+  const recordedAnswer = secretAsk ? "" : (selectedChoice?.id ?? input.answer);
+  const callId = callIdFromClientNonce(input.clientNonce);
+  const recordsCallUtterance = Boolean(callId && !secretAsk);
+
+  // Give spoken answers the same durable, call-scoped user utterance as other voice turns.
+  // Secret asks stay out of message history; the call UI requires those answers on screen.
+  if (recordsCallUtterance) {
+    const blocks = [{ kind: "text" as const, text: input.answer }];
+    const utterance = await createThreadMessageInTransaction(tx, {
+      threadId: input.threadId,
+      role: "user",
+      authorUserId: input.answeredByUserId,
+      blocks,
+      botId: run.botId,
+      runId: input.runId,
+      clientNonce: input.clientNonce,
+    });
+    await appendEventInTransaction(tx, {
+      spaceId: input.spaceId,
+      threadId: input.threadId,
+      botId: run.botId,
+      type: "thread.message.created",
+      runId: input.runId,
+      payload: { messageId: utterance.id, messageSeq: utterance.seq, role: "user", blocks, callId },
+    });
+  }
+
+  const ordinaryApproval =
+    approvalEffect &&
+    ordinaryApprovalCard(pendingAsk) &&
+    !PROTECTED_APPROVAL_TOOLS.includes(approvalEffect.kind);
+  let createdRules: CommittedApprovalDecision["createdRules"] = [];
+  if (approvalEffect) {
+    const allowed = input.answer === "allow" || input.answer === "always";
+    const requiresPeerApprovalRecheck =
+      allowed &&
+      ordinaryApproval &&
+      Boolean(
+        delegation ||
+          (run.origin === "bot_peer" &&
+            run.parentRunId &&
+            run.collaborationMessageId &&
+            run.collaborationSourceBotId &&
+            run.collaborationSourceSpaceId === input.spaceId &&
+            (await tx.run.findFirst({
+              where: {
+                id: run.parentRunId,
+                parentRunId: null,
+                spaceId: input.spaceId,
+                userId: run.userId,
+                botId: run.collaborationSourceBotId,
+                thread: {
+                  botId: run.collaborationSourceBotId,
+                  groupId: null,
+                  externalConversationId: null,
+                },
+              },
+              select: { id: true },
+            }))),
+      );
+    await tx.externalEffect.update({
+      where: { id: approvalEffect.id },
+      data: {
+        status: allowed ? "approved" : "denied",
+        ...(delegation ? { delegatedApprovalNonce: delegation.nonceDigest } : {}),
+        ...(requiresPeerApprovalRecheck ? { requiresPeerApprovalRecheck } : {}),
+      },
+    });
+    if (!allowed && approvalEffect.kind === "generate_secret") {
+      const request = approvalEffect.request;
+      if (
+        request &&
+        typeof request === "object" &&
+        !Array.isArray(request) &&
+        request.type === "login" &&
+        typeof request.inputId === "string"
+      ) {
+        await tx.secret.deleteMany({
+          where: {
+            id: request.inputId,
+            userId: run.userId,
+            spaceId: input.spaceId,
+            kind: runLoginGenerationKind(input.runId, approvalEffect.idempotencyKey),
+          },
+        });
+      }
+    }
+    // Save the approved destination or individual actions in the same transaction.
+    const ruleValues = approvalSite ? [approvalSite] : approvalTools;
+    if (ruleValues.length > 0) {
+      createdRules = await tx.actionApprovalRule.createManyAndReturn({
+        data: ruleValues.map((matchValue) => ({
+          spaceId: input.spaceId,
+          createdByUserId: input.answeredByUserId,
+          effect: "always_allow",
+          matchKind: approvalSite ? "site" : "tool",
+          matchValue,
+        })),
+        skipDuplicates: true,
+        select: { id: true, createdAt: true, effect: true, matchKind: true },
+      });
+    }
+  } else if (secretAsk) {
+    await runSecretWriter!.store({
+      botId: run.botId,
+      credential: pendingAsk.credential,
+      runId: input.runId,
+      userId: run.userId,
+      spaceId: input.spaceId,
+      plaintext: login?.plaintext ?? input.answer,
+      ...(namedLogin
+        ? {
+            remember: login!.remember,
+            effectId: pendingSecretEffectId,
+            expectedRevision: pendingAsk.loginExpectedRevision,
+          }
+        : {}),
+      tx,
+    });
+    const approved = await tx.externalEffect.updateMany({
+      where: {
+        ...(pendingSecretEffectId === undefined ? {} : { id: pendingSecretEffectId }),
+        runId: input.runId,
+        spaceId: input.spaceId,
+        kind: "request_secret",
+        status: "intended",
+      },
+      data: {
+        status: "approved",
+        ...(pendingAsk.credential
+          ? {
+              result:
+                login?.remember === false
+                  ? { loginProvided: pendingAsk.credential, remember: false }
+                  : { credentialSaved: pendingAsk.credential },
+            }
+          : {}),
+      },
+    });
+    if (pendingSecretEffectId !== undefined && approved.count !== 1)
+      throw new Error("Protected input request changed; retry");
+  } else {
+    let prompt = input.taskPrompt ?? input.answer;
+    if (selectedChoice) {
+      prompt = `Selected choice ${selectedChoice.id}: ${resumeChoiceLabel(selectedChoice, run.checkpoint)}`;
+      if (input.choiceAnswer !== undefined && input.taskPrompt !== undefined)
+        prompt += `\n\n${input.taskPrompt}`;
+    }
+    const task = await tx.task.updateMany({
+      where: { runs: { some: { id: input.runId } } },
+      data: { prompt },
+    });
+    if (task.count !== 1) throw new Error("Run task was not available to answer");
+  }
+
+  const blocks = parsed.data.map((block) =>
+    block === pendingAsk
+      ? {
+          ...block,
+          status: "answered" as const,
+          answer: recordedAnswer,
+        }
+      : block,
+  );
+  await tx.message.update({ where: { id: message.id }, data: { blocks } });
+  const updated = await appendEventInTransaction(tx, {
+    spaceId: input.spaceId,
+    threadId: input.threadId,
+    botId: run.botId,
+    type: "thread.message.updated",
+    runId: input.runId,
+    payload: {
+      messageId: message.id,
+      messageSeq: message.seq,
+      role: "bot",
+      blocks,
+      ...(input.answerSourceMessageId
+        ? { answerSourceMessageId: input.answerSourceMessageId }
+        : {}),
+    },
+  });
+  return {
+    threadId: updated.threadId,
+    seq: updated.seq,
+    ...(ordinaryApproval ? { ordinaryApproval: true } : {}),
+    ...(approvalEffect
+      ? {
+          approvalDecision: {
+            effectId: approvalEffect.id,
+            decision:
+              input.answer === "always" ? "always" : input.answer === "allow" ? "allow" : "deny",
+            happenedAt: updated.createdAt,
+            createdRules,
+          },
+        }
+      : {}),
+  };
+}
+
+export async function answerRunInput(
+  prisma: PrismaClient,
+  input: AnswerRunInput,
+  realtime?: RealtimeFanout,
+  runSecretWriter?: RunSecretWriter,
+  resolveApprovalBatch?: ResolveApprovalBatch,
+): Promise<boolean> {
+  const commit = (writer = runSecretWriter) =>
+    prisma.$transaction(async (tx: Prisma.TransactionClient) =>
+      commitAnswerRunInput(tx, input, writer, resolveApprovalBatch),
+    );
+  const committed = runSecretWriter?.withPrepared
+    ? await runSecretWriter.withPrepared(prisma, input, commit)
+    : await commit();
+
+  if (!committed) return false;
+  await notifyRealtime(realtime, committed.threadId, committed.seq);
+  if (committed.ordinaryApproval)
+    await notifyDelegatedApprovalParent(prisma, realtime, input.runId);
+  if (committed.approvalDecision) {
+    await recordManualApprovalAudit(
+      prisma,
+      { spaceId: input.spaceId, userId: input.answeredByUserId },
+      { runId: input.runId, threadId: committed.threadId },
+      committed.approvalDecision,
+    );
+  }
+  return true;
+}
+
+export async function answerDelegatedApproval(
+  prisma: PrismaClient,
+  input: AnswerDelegatedApprovalInput,
+  realtime?: RealtimeFanout,
+  resolveApprovalBatch?: ResolveApprovalBatch,
+): Promise<"accepted" | "already_answered" | "conflict"> {
+  const result = await withTransactionRetry(() =>
+    prisma.$transaction(async (tx) => {
+      const run = await lockDelegatedApproval(tx, input);
+      if (!run) return "conflict" as const;
+      const [message, effect] = await Promise.all([
+        tx.message.findFirst({
+          where: {
+            id: input.messageId,
+            threadId: run.threadId,
+            botId: run.botId,
+            runId: run.id,
+            role: "bot",
+          },
+          select: { blocks: true },
+        }),
+        tx.externalEffect.findFirst({
+          where: {
+            id: input.effectId,
+            spaceId: input.spaceId,
+            runId: run.id,
+            kind: { notIn: PROTECTED_APPROVAL_TOOLS },
+          },
+          select: { status: true },
+        }),
+      ]);
+      const parsed = MessageBlockSchema.array().safeParse(message?.blocks);
+      const ask = parsed.data
+        ?.filter(ordinaryApprovalCard)
+        .find((block) => block.approvalEffectId === input.effectId);
+      if (!ask || !effect) return "conflict" as const;
+      if (ask.status === "answered")
+        return ask.answer === input.action ? ("already_answered" as const) : ("conflict" as const);
+      if (
+        ask.status !== "pending" ||
+        effect.status !== "intended" ||
+        run.status !== "waiting_input"
+      )
+        return "conflict" as const;
+      const nonceDigest = createHash("sha256").update(input.clientNonce).digest("hex");
+      const priorNonce = await tx.externalEffect.findFirst({
+        where: { id: { not: input.effectId }, runId: run.id, delegatedApprovalNonce: nonceDigest },
+        select: { id: true },
+      });
+      if (priorNonce) return "conflict" as const;
+      return (
+        (await commitAnswerRunInput(
+          tx,
+          {
+            spaceId: input.spaceId,
+            threadId: run.threadId,
+            runId: run.id,
+            messageId: input.messageId,
+            answeredByUserId: input.userId,
+            answer: input.action,
+          },
+          undefined,
+          resolveApprovalBatch,
+          { effectId: input.effectId, nonceDigest },
+        )) ?? "conflict"
+      );
+    }),
+  );
+  if (typeof result === "string") return result;
+  await notifyRealtime(realtime, result.threadId, result.seq);
+  await notifyDelegatedApprovalParent(prisma, realtime, input.runId);
+  if (result.approvalDecision) {
+    await recordManualApprovalAudit(
+      prisma,
+      { spaceId: input.spaceId, userId: input.userId },
+      { runId: input.runId, threadId: result.threadId },
+      result.approvalDecision,
+    );
+  }
+  return "accepted";
+}
+
+/** The caller holds the thread row lock acquired while accepting the new user message. */
+export async function retireWaitingQuestionInTransaction(
+  tx: Prisma.TransactionClient,
+  input: { spaceId: string; threadId: string; botId: string; runId: string; answer: string },
+): Promise<boolean> {
+  const answer = input.answer.trim();
+  if (!answer) return false;
+  const where = {
+    id: input.runId,
+    spaceId: input.spaceId,
+    threadId: input.threadId,
+    botId: input.botId,
+    status: "waiting_input",
+  };
+  const run = await tx.run.findFirst({ where, select: { taskId: true, userId: true } });
+  if (!run) return false;
+  const messages = await tx.message.findMany({
+    where: { threadId: input.threadId, runId: input.runId, role: "bot" },
+    select: { id: true, seq: true, blocks: true },
+  });
+  const questions = [];
+  for (const message of messages) {
+    const parsed = MessageBlockSchema.array().safeParse(message.blocks);
+    if (!parsed.success) return false;
+    const pending = parsed.data.filter(
+      (block) => block.kind === "ask" && block.status !== "answered",
+    );
+    // Never implicitly dismiss credentials or authorize an external effect, even on a mixed card.
+    if (
+      pending.some(
+        (block) => block.kind === "ask" && (block.input === "secret" || block.approvalEffectId),
+      )
+    )
+      return false;
+    if (pending.length) {
+      questions.push({
+        id: message.id,
+        seq: message.seq,
+        blocks: parsed.data.map((block) =>
+          pending.includes(block) ? { ...block, status: "answered" as const, answer } : block,
+        ),
+      });
+    }
+  }
+  if (!questions.length) return false;
+  const now = new Date();
+  const retired = await tx.run.updateMany({
+    where,
+    data: {
+      status: "cancelled",
+      completedAt: now,
+      checkpoint: null,
+      leaseOwner: null,
+      leaseExpiresAt: null,
+    },
+  });
+  if (retired.count !== 1) return false;
+  await clearEndedRunState(tx, [{ id: input.runId, userId: run.userId, spaceId: input.spaceId }]);
+  await tx.attempt.updateMany({
+    where: { runId: input.runId, status: "waiting_input" },
+    data: { status: "cancelled", finishedAt: now },
+  });
+  await tx.task.updateMany({
+    where: { id: run.taskId, runs: { none: { status: { in: [...ACTIVE_RUN_STATUSES] } } } },
+    data: { status: "cancelled" },
+  });
+  for (const question of questions) {
+    await tx.message.update({ where: { id: question.id }, data: { blocks: question.blocks } });
+    await appendEventInTransaction(tx, {
+      ...input,
+      type: "thread.message.updated",
+      allowCancelledRun: true,
+      payload: {
+        messageId: question.id,
+        messageSeq: question.seq,
+        role: "bot",
+        blocks: question.blocks,
+      },
+    });
+  }
+  await appendEventInTransaction(tx, { ...input, type: "run.cancelled", payload: {} });
+  return true;
+}
+
+/** Read-only eligibility for an ordinary question immediately preceding composer text. */
+export async function eligibleWaitingTextAnswer(
+  tx: Prisma.TransactionClient,
+  input: {
+    spaceId: string;
+    threadId: string;
+    runId: string;
+    answeredByUserId: string;
+    answer: string;
+    taskPrompt?: string;
+    choiceAnswer?: string;
+    answerSourceMessageId?: string;
+    beforeMessageSeq?: number;
+  },
+): Promise<string | null> {
+  if (!input.answer.trim()) return null;
+  const found = await findPendingAsk(tx, input);
+  if (!found || isApprovalAskBlock(found.pendingAsk) || isSecretAskBlock(found.pendingAsk))
+    return null;
+  let beforeSeq = input.beforeMessageSeq;
+  while (true) {
+    const latest = await tx.message.findFirst({
+      where: {
+        threadId: input.threadId,
+        ...(beforeSeq === undefined ? {} : { seq: { lt: beforeSeq } }),
+      },
+      orderBy: { seq: "desc" },
+      select: { id: true, seq: true, role: true, blocks: true, replyToMessageId: true },
+    });
+    if (!latest) return null;
+    if (!messageReaction({ ...latest, blocks: latest.blocks as MessageBlock[] }))
+      return latest.id === found.messageId ? found.messageId : null;
+    beforeSeq = latest.seq;
+  }
+}
+
+/** Commit only ordinary answers that pass the read-only composer eligibility check. */
+export async function answerWaitingRunWithTextInTransaction(
+  tx: Prisma.TransactionClient,
+  input: Parameters<typeof eligibleWaitingTextAnswer>[1],
+): Promise<{ threadId: string; seq: number } | null> {
+  const messageId = await eligibleWaitingTextAnswer(tx, input);
+  return messageId
+    ? commitAnswerRunInput(tx, { ...input, messageId, answer: input.answer.trim() })
+    : null;
+}
+
+async function bindScriptedPause(
+  tx: Prisma.TransactionClient,
+  input: {
+    runId: string;
+    spaceId: string;
+    attemptId: string;
+    leaseFence: number;
+    scriptedState?: Prisma.InputJsonObject;
+    blocks?: MessageBlock[];
+  },
+  pause: { kind: "input"; messageId: string } | { kind: "takeover"; eventSeq: number },
+): Promise<void> {
+  if (!input.scriptedState) return;
+  const stored = input.scriptedState;
+  if (
+    stored.kind !== "scripted-state" ||
+    (stored.version !== 2 && stored.version !== 4) ||
+    stored.runId !== input.runId ||
+    stored.attemptId !== input.attemptId ||
+    stored.fence !== input.leaseFence
+  )
+    throw new Error("Scripted pause does not belong to this attempt");
+  if (stored.version === 4) {
+    const pending = stored.pendingEffect;
+    const [card, otherAsk] = input.blocks?.filter((block) => block.kind === "ask") ?? [];
+    if (
+      pause.kind !== "input" ||
+      !pending ||
+      typeof pending !== "object" ||
+      Array.isArray(pending) ||
+      !("id" in pending) ||
+      typeof pending.id !== "string" ||
+      pending.kind !== "save_page" ||
+      pending.requestKind !== SHARED_PAGE_UPDATE_REQUEST_KIND ||
+      typeof pending.idempotencyKey !== "string" ||
+      typeof pending.requestDigest !== "string" ||
+      !card ||
+      otherAsk ||
+      card.status !== "pending" ||
+      card.approvalEffectId !== pending.id
+    ) {
+      throw new Error("Scripted Page approval does not match this pause");
+    }
+    const effect = await tx.externalEffect.findFirst({
+      where: {
+        id: pending.id,
+        runId: input.runId,
+        spaceId: input.spaceId,
+        kind: "save_page",
+        idempotencyKey: pending.idempotencyKey,
+        status: "intended",
+      },
+      select: { request: true },
+    });
+    const request = SharedPageUpdateRequestSchema.safeParse(effect?.request);
+    if (
+      !request.success ||
+      !matchesSharedPageApprovalCard(card, request.data) ||
+      createHash("sha256").update(stableJsonValue(effect?.request)).digest("hex") !==
+        pending.requestDigest
+    ) {
+      throw new Error("Scripted Page approval does not match this pause");
+    }
+  }
+  const updated = await tx.run.updateMany({
+    where: {
+      id: input.runId,
+      leaseFence: input.leaseFence,
+      status: pause.kind === "input" ? "waiting_input" : "waiting_takeover",
+    },
+    data: {
+      scriptedState: {
+        ...stored,
+        pause: { ...pause, attemptId: input.attemptId, fence: input.leaseFence },
+      },
+    },
+  });
+  if (updated.count !== 1) throw new Error("Scripted pause lost its run fence");
+}
+
+export async function pauseRunForInput(
+  prisma: PrismaClient,
+  input: PauseRunForInput,
+  realtime?: RealtimeFanout,
+): Promise<boolean> {
+  const committed = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    // Thread row first, then run rows — the same order as clearThread and finalizeRun, so a
+    // concurrent clear cannot deadlock against this transaction.
+    await tx.$queryRaw`SELECT id FROM threads WHERE id = ${input.threadId} FOR UPDATE`;
+    if (
+      input.historyGrant &&
+      !(await lockRunHistoryGrant(tx, {
+        ...input.historyGrant,
+        id: input.runId,
+        spaceId: input.spaceId,
+        threadId: input.threadId,
+        leaseOwner: input.leaseOwner,
+        leaseFence: input.leaseFence,
+      }))
+    )
+      return null;
+    const paused = await tx.run.updateMany({
+      where: {
+        id: input.runId,
+        spaceId: input.spaceId,
+        threadId: input.threadId,
+        botId: input.botId,
+        status: "running",
+        leaseOwner: input.leaseOwner,
+        leaseFence: input.leaseFence,
+      },
+      data: {
+        status: "waiting_input",
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        ...(input.offeredActions?.length
+          ? { checkpoint: choiceAskCheckpoint(input.offeredActions) }
+          : {}),
+      },
+    });
+    if (paused.count !== 1) return null;
+    await expireComputerExecutionLeases(tx, { runId: input.runId });
+
+    const attempt = await tx.attempt.updateMany({
+      where: {
+        id: input.attemptId,
+        runId: input.runId,
+        fence: input.leaseFence,
+        status: "running",
+      },
+      data: { status: "waiting_input", finishedAt: new Date() },
+    });
+    if (attempt.count !== 1) throw new Error("Active run attempt was not available to pause");
+
+    const message = await createThreadMessageInTransaction(tx, {
+      threadId: input.threadId,
+      role: "bot",
+      blocks: input.blocks,
+      botId: input.botId,
+      runId: input.runId,
+    });
+    await bindScriptedPause(tx, input, { kind: "input", messageId: message.id });
+    const response = await appendEventInTransaction(tx, {
+      spaceId: input.spaceId,
+      threadId: input.threadId,
+      botId: input.botId,
+      type: "thread.message.created",
+      runId: input.runId,
+      payload: {
+        messageId: message.id,
+        messageSeq: message.seq,
+        role: "bot",
+        blocks: input.blocks,
+      },
+    });
+    const waitingEvent = await appendEventInTransaction(tx, {
+      spaceId: input.spaceId,
+      threadId: input.threadId,
+      botId: input.botId,
+      type: "run.waiting_input",
+      runId: input.runId,
+      payload: {},
+    });
+    await tx.event.deleteMany({ where: { runId: input.runId, type: "thread.progress" } });
+    return {
+      threadId: waitingEvent.threadId,
+      seq: waitingEvent.seq,
+      firstResponseRunId: response.firstResponse ? input.runId : undefined,
+    };
+  });
+
+  if (!committed) return false;
+  await notifyCommittedEvent(
+    prisma,
+    realtime,
+    committed.threadId,
+    committed.seq,
+    committed.firstResponseRunId,
+  );
+  if (input.blocks.some(ordinaryApprovalCard))
+    await notifyDelegatedApprovalParent(prisma, realtime, input.runId);
+  return true;
+}
+
+export async function pauseRunForTakeover(
+  prisma: PrismaClient,
+  input: PauseRunForTakeover,
+  realtime?: RealtimeFanout,
+): Promise<boolean> {
+  const committed = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    await tx.$queryRaw`SELECT id FROM threads WHERE id = ${input.threadId} FOR UPDATE`;
+    const paused = await tx.run.updateMany({
+      where: {
+        id: input.runId,
+        spaceId: input.spaceId,
+        threadId: input.threadId,
+        botId: input.botId,
+        status: "running",
+        leaseOwner: input.leaseOwner,
+        leaseFence: input.leaseFence,
+      },
+      data: {
+        status: "waiting_takeover",
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        checkpoint: null,
+      },
+    });
+    if (paused.count !== 1) return null;
+
+    const attempt = await tx.attempt.updateMany({
+      where: {
+        id: input.attemptId,
+        runId: input.runId,
+        fence: input.leaseFence,
+        status: "running",
+      },
+      data: { status: "waiting_takeover", finishedAt: new Date() },
+    });
+    if (attempt.count !== 1) throw new Error("Active run attempt was not available to pause");
+
+    const now = new Date();
+    // Serialize with concurrent computer/takeover grants that mutate the same row.
+    await tx.$queryRaw`
+      SELECT id FROM computers WHERE id = ${input.computerId} AND "spaceId" = ${input.spaceId} FOR UPDATE`;
+    const computer = await tx.computer.findFirst({
+      where: { id: input.computerId, spaceId: input.spaceId },
+      select: {
+        controlHolder: true,
+        controlBotId: true,
+        controlLeaseId: true,
+        controlLeaseExpiresAt: true,
+      },
+    });
+    const activeUserLease = Boolean(
+      computer?.controlHolder === "user" &&
+        computer.controlLeaseId &&
+        computer.controlLeaseExpiresAt &&
+        computer.controlLeaseExpiresAt.getTime() > now.getTime(),
+    );
+    // Keep an active same-bot user lease so Skip / I'm done appear immediately.
+    // Preserve another bot's active lease — computer/takeover owns revocation. Do not attach
+    // this run to that lease: release validates controlBotId and could clear the binding without
+    // resuming the waiting run. The requesting bot's takeover flow binds it after revocation.
+    // Otherwise clear stale control, but bind controlRunId so takeoverRequested is true.
+    const retainControl = Boolean(activeUserLease && computer?.controlBotId === input.botId);
+    const preserveForeignLease = Boolean(
+      activeUserLease && computer?.controlBotId && computer.controlBotId !== input.botId,
+    );
+    const marked = await tx.computer.updateMany({
+      where: {
+        id: input.computerId,
+        spaceId: input.spaceId,
+        state: "running",
+        restorePending: false,
+        stopRequestedAt: null,
+      },
+      data: retainControl
+        ? { state: "running", controlRunId: input.runId }
+        : preserveForeignLease
+          ? { state: "running" }
+          : {
+              state: "running",
+              controlHolder: "none",
+              controlLeaseId: null,
+              controlLeaseExpiresAt: null,
+              controlBotId: null,
+              controlRunId: input.runId,
+            },
+    });
+    if (marked.count !== 1) throw new Error("Computer was not available to mark for takeover");
+
+    if (input.effect) {
+      const completed = await tx.externalEffect.updateMany({
+        where: {
+          id: input.effect.id,
+          spaceId: input.spaceId,
+          runId: input.runId,
+          kind: "request_takeover",
+          status: { equals: input.effect.expectedStatus, in: ["intended", "approved"] },
+        },
+        data: { status: "completed", result: { takeover: "requested" } },
+      });
+      if (completed.count !== 1) throw new Error("Takeover approval effect was not available");
+    }
+
+    let firstResponse = false;
+    if (input.scriptedState || input.effect) {
+      // Durable cards commit with the receipt that makes their pause resumable.
+      const blocks: MessageBlock[] = [{ kind: "computer", state: "Needs you", text: input.reason }];
+      const message = await createThreadMessageInTransaction(tx, {
+        threadId: input.threadId,
+        role: "bot",
+        blocks,
+        botId: input.botId,
+        runId: input.runId,
+        markUnread: true,
+      });
+      const response = await appendEventInTransaction(tx, {
+        spaceId: input.spaceId,
+        threadId: input.threadId,
+        botId: input.botId,
+        type: "thread.message.created",
+        runId: input.runId,
+        payload: { messageId: message.id, messageSeq: message.seq, role: "bot", blocks },
+      });
+      firstResponse = response.firstResponse;
+    }
+
+    const waitingEvent = await appendEventInTransaction(tx, {
+      spaceId: input.spaceId,
+      threadId: input.threadId,
+      botId: input.botId,
+      type: "computer.takeover.requested",
+      runId: input.runId,
+      payload: {
+        reason: input.reason,
+        takeoverRequested: true,
+        retainedControl: retainControl,
+      },
+    });
+    await bindScriptedPause(tx, input, { kind: "takeover", eventSeq: waitingEvent.seq });
+    await tx.event.deleteMany({ where: { runId: input.runId, type: "thread.progress" } });
+    return {
+      threadId: waitingEvent.threadId,
+      seq: waitingEvent.seq,
+      firstResponseRunId: firstResponse ? input.runId : undefined,
+    };
+  });
+
+  if (!committed) return false;
+  await notifyCommittedEvent(
+    prisma,
+    realtime,
+    committed.threadId,
+    committed.seq,
+    committed.firstResponseRunId,
+  );
+  return true;
+}
+
+export async function finalizeComputerControlRelease(
+  prisma: PrismaClient,
+  input: FinalizeComputerControlReleaseInput,
+  realtime?: RealtimeFanout,
+): Promise<FinalizeComputerControlReleaseResult | false> {
+  const committed = await withTransactionRetry(() =>
+    prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const runScope = input.runId
+        ? {
+            id: input.runId,
+            spaceId: input.spaceId,
+            botId: input.botId,
+            thread: takeoverThreadScope(input),
+          }
+        : null;
+      const controlledRun = runScope
+        ? await tx.run.findFirst({
+            where: runScope,
+            select: { threadId: true, status: true },
+          })
+        : null;
+      const bot = await tx.bot.findFirst({
+        where: { id: input.botId, spaceId: input.spaceId },
+        select: { thread: { select: { id: true } } },
+      });
+      const threadId = controlledRun?.threadId ?? bot?.thread?.id;
+      if (threadId) {
+        // Match pause, clear and Stop: Thread, then Run, then Computer.
+        await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} AND "spaceId" = ${input.spaceId} FOR UPDATE`;
+      }
+
+      const lockedRun =
+        controlledRun && input.runId
+          ? await lockTakeoverRunInTransaction(tx, {
+              ...input,
+              runId: input.runId,
+              threadId: controlledRun.threadId,
+            })
+          : null;
+
+      const cleared = await tx.computer.updateMany({
+        where: {
+          id: input.computerId,
+          spaceId: input.spaceId,
+          controlBotId: input.botId,
+          controlLeaseId: input.leaseId,
+          controlRunId: input.runId,
+          state: { notIn: ["suspending", "restoring", "quarantined", "needs_recovery"] },
+          stopRequestedAt: null,
+        },
+        data: {
+          controlHolder: input.holder,
+          controlLeaseId: null,
+          controlLeaseExpiresAt: null,
+          controlBotId: null,
+          controlRunId: null,
+        },
+      });
+      if (cleared.count !== 1) return null;
+
+      const checkpoint =
+        input.reason === "skipped" || input.reason === "expired" ? "takeover-skipped" : "takeover";
+      const resumed =
+        lockedRun && input.runId
+          ? await tx.run.updateMany({
+              where: {
+                id: input.runId,
+                spaceId: input.spaceId,
+                botId: input.botId,
+                status: "waiting_takeover",
+              },
+              data: {
+                status: "queued",
+                wakeAt: new Date(),
+                checkpoint,
+              },
+            })
+          : { count: 0 };
+      // A steered continue may already hold the run as leased/running. Stamp the
+      // checkpoint without stealing the lease so the worker can restore tools.
+      const stamped =
+        lockedRun && input.runId && resumed.count !== 1
+          ? await tx.run.updateMany({
+              where: {
+                id: input.runId,
+                spaceId: input.spaceId,
+                botId: input.botId,
+                status: { in: ["leased", "running"] },
+              },
+              data: { checkpoint },
+            })
+          : { count: 0 };
+      const runId = resumed.count === 1 || stamped.count === 1 ? input.runId : null;
+
+      if (!threadId) return { threadId: null, seq: null, runId };
+      if (lockedRun && input.runId) {
+        await settleReleasedTakeoverCardsInTransaction(tx, {
+          spaceId: input.spaceId,
+          threadId,
+          botId: input.botId,
+          runId: input.runId,
+          reason: input.reason,
+        });
+      }
+      const event = await appendEventInTransaction(tx, {
+        spaceId: input.spaceId,
+        threadId,
+        botId: input.botId,
+        runId: runId ?? undefined,
+        type: "computer.takeover.released",
+        payload: {
+          holder: input.holder,
+          leaseId: input.leaseId,
+          reason: input.reason,
+        },
+      });
+      return { threadId: event.threadId, seq: event.seq, runId };
+    }),
+  );
+
+  if (!committed) return false;
+  if (committed.threadId && committed.seq !== null) {
+    await notifyRealtime(realtime, committed.threadId, committed.seq);
+  }
+  return { runId: committed.runId };
+}
+
+/** A Run may own a private thread, a group, or an external conversation. */
+function takeoverThreadScope(input: { spaceId: string; botId: string }): Prisma.ThreadWhereInput {
+  return {
+    spaceId: input.spaceId,
+    OR: [
+      { botId: input.botId },
+      { groupId: { not: null } },
+      { externalConversationId: { not: null } },
+    ],
+  };
+}
+
+async function lockTakeoverRunInTransaction(
+  tx: Prisma.TransactionClient,
+  input: { spaceId: string; threadId: string; botId: string; runId: string },
+) {
+  await tx.$queryRaw`SELECT id FROM runs WHERE id = ${input.runId} AND "spaceId" = ${input.spaceId}
+    AND "botId" = ${input.botId} AND "threadId" = ${input.threadId} FOR UPDATE`;
+  return tx.run.findFirst({
+    where: {
+      id: input.runId,
+      spaceId: input.spaceId,
+      botId: input.botId,
+      threadId: input.threadId,
+      thread: takeoverThreadScope(input),
+    },
+    select: { status: true },
+  });
+}
+
+export interface BindWaitingTakeoverControlInput {
+  spaceId: string;
+  botId: string;
+  computerId: string;
+  controlLeaseId: string;
+  controlRunId: string | null;
+}
+
+/** Bind the current execution fence and its grant event in one commit. */
+export async function bindWaitingTakeoverControl(
+  prisma: PrismaClient,
+  input: BindWaitingTakeoverControlInput,
+  notify?: (threadId: string, seq: number) => Promise<void>,
+): Promise<boolean> {
+  const committed = await withTransactionRetry(() =>
+    prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const observedLease = await tx.computerExecutionLease.findUnique({
+        where: { computerId_botId: { computerId: input.computerId, botId: input.botId } },
+        select: { runId: true, fence: true },
+      });
+      if (!observedLease || observedLease.runId === input.controlRunId) return null;
+      const candidate = await tx.run.findFirst({
+        where: {
+          id: observedLease.runId,
+          spaceId: input.spaceId,
+          botId: input.botId,
+          thread: takeoverThreadScope(input),
+        },
+        select: { threadId: true, status: true },
+      });
+      if (candidate?.status !== "waiting_takeover") return null;
+      const threadId = candidate.threadId;
+      await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} AND "spaceId" = ${input.spaceId} FOR UPDATE`;
+      const run = await lockTakeoverRunInTransaction(tx, {
+        ...input,
+        threadId,
+        runId: observedLease.runId,
+      });
+      if (run?.status !== "waiting_takeover") return null;
+      const [currentLease] = await tx.$queryRaw<Array<{ runId: string; fence: number }>>`
+      SELECT "runId", fence FROM computer_execution_leases
+      WHERE "computerId" = ${input.computerId} AND "botId" = ${input.botId} FOR UPDATE`;
+      if (
+        !currentLease ||
+        currentLease.runId !== observedLease.runId ||
+        currentLease.fence !== observedLease.fence
+      )
+        return null;
+      const bound = await tx.computer.updateMany({
+        where: {
+          id: input.computerId,
+          spaceId: input.spaceId,
+          controlLeaseId: input.controlLeaseId,
+          controlBotId: input.botId,
+          controlRunId: input.controlRunId,
+        },
+        data: { controlRunId: currentLease.runId },
+      });
+      if (bound.count !== 1) return null;
+      const event = await appendEventInTransaction(tx, {
+        spaceId: input.spaceId,
+        threadId,
+        botId: input.botId,
+        runId: currentLease.runId,
+        type: "computer.takeover.granted",
+        payload: { leaseId: input.controlLeaseId, takeoverRequested: true },
+      });
+      return { threadId, seq: event.seq };
+    }),
+  );
+  if (!committed) return false;
+  await notify?.(committed.threadId, committed.seq);
+  return true;
+}
+
+interface SettleReleasedTakeoverCardsInput {
+  spaceId: string;
+  threadId: string;
+  botId: string;
+  runId: string;
+  reason: unknown;
+  lease?: RunLease;
+}
+
+/** Resume repairs a missed settlement without rewriting an already settled card. */
+export async function settleReleasedTakeoverCards(
+  prisma: PrismaClient,
+  input: SettleReleasedTakeoverCardsInput,
+  notify?: (threadId: string, seq: number) => Promise<void>,
+): Promise<void> {
+  const seq = await withTransactionRetry(() =>
+    prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await tx.$queryRaw`SELECT id FROM threads WHERE id = ${input.threadId} AND "spaceId" = ${input.spaceId} FOR UPDATE`;
+      return settleReleasedTakeoverCardsInTransaction(tx, input);
+    }),
+  );
+  if (seq !== null) await notify?.(input.threadId, seq);
+}
+
+async function settleReleasedTakeoverCardsInTransaction(
+  tx: Prisma.TransactionClient,
+  input: SettleReleasedTakeoverCardsInput,
+): Promise<number | null> {
+  const run = await lockTakeoverRunInTransaction(tx, input);
+  if (!run || run.status === "cancelled") return null;
+  const messages = await tx.message.findMany({
+    where: { threadId: input.threadId, runId: input.runId, botId: input.botId, role: "bot" },
+    select: { id: true, seq: true, blocks: true },
+  });
+  let lastSeq: number | null = null;
+  for (const message of messages) {
+    const parsed = MessageBlockSchema.array().safeParse(message.blocks);
+    if (!parsed.success) continue;
+    const blocks = releasedTakeoverComputerBlocks(parsed.data, input.reason);
+    if (!blocks) continue;
+    await tx.message.update({
+      where: { id: message.id },
+      data: { blocks: blocks as Prisma.InputJsonValue },
+    });
+    const updated = await appendEventInTransaction(tx, {
+      spaceId: input.spaceId,
+      threadId: input.threadId,
+      botId: input.botId,
+      type: "thread.message.updated",
+      runId: input.runId,
+      lease: input.lease,
+      payload: { messageId: message.id, messageSeq: message.seq, role: "bot", blocks },
+    });
+    lastSeq = updated.seq;
+  }
+  return lastSeq;
+}
+
+function alwaysAllowedSite(effect: {
+  kind: string;
+  request: Prisma.JsonValue;
+}): string | undefined {
+  if (!SITE_SENDING_TOOLS.has(effect.kind)) return undefined;
+  const request = effect.request as { url?: unknown } | null;
+  return typeof request?.url === "string" ? urlSite(request.url) : undefined;
+}
