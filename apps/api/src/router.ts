@@ -52,12 +52,14 @@ import {
   buildModelConnectPlaintext,
   CHATGPT_OAUTH_PROVIDER,
   CHATGPT_PLAN_PROVIDER_ID,
+  CODEX_MODEL_CHECK_WAIT_MS,
   CodexCatalogCache,
   ComputerBusyError,
   ComputerCheckpointChangedError,
   ComputerRecoveryRequiredError,
   canTrustComputerGoneError,
   canUsePlatformModel,
+  chatGPTPlanRefreshDeferred,
   clearInactiveUserComputerControl,
   codexConnectionDirectory,
   codexDirectoryModel,
@@ -142,6 +144,7 @@ import {
   publishComputerPowerStatus,
   queueComputerUpdate,
   RoutineTimingError,
+  readChatGPTPlanCredential,
   readChatGPTPlanModels,
   readCodexLiveModels,
   releaseComputerExecutionLease,
@@ -329,6 +332,7 @@ import {
   readAloudSettings,
   readModelDefaults,
   readPluginCleanupRefs,
+  readSpaceApprovalModel,
   readThinkingDefaults,
   readThinkingPreferences,
   readVoiceDefaults,
@@ -440,6 +444,7 @@ import {
 } from "./memory-provider-config.js";
 import type { PreparedModelBindingSecret } from "./model-bindings.js";
 import {
+  assertBoundModelChoice,
   assertConnectionRevision,
   listModelConnectionReferences,
   loadConnectionSecret,
@@ -9417,7 +9422,58 @@ export function createRouter(deps: RouterDeps) {
     },
     autoReview: {
       get: authed.autoReview.get.handler(async ({ context }) => {
-        return loadAutoReviewSettings(deps, context.actor);
+        return loadAutoReviewSettings(deps, context.actor, codexCatalog);
+      }),
+      getModel: authed.autoReview.getModel.handler(({ context }) =>
+        readSpaceApprovalModel(deps.prisma, context.actor),
+      ),
+      setModel: authed.autoReview.setModel.handler(async ({ context, input }) => {
+        const { actor } = context;
+        const conflict = () =>
+          new ORPCError("CONFLICT", { message: "Model settings changed. Reload and try again." });
+        const assertCurrentRevision = async (prisma: Pick<PrismaClient, "spaceMember">) => {
+          if ((await readSpaceApprovalModel(prisma, actor)).revision !== input.expectedRevision)
+            throw conflict();
+        };
+        await assertCurrentRevision(deps.prisma);
+        const requested = input.model;
+        const binding = requested && {
+          modelProvider: requested.provider,
+          modelId: requested.modelId,
+          modelCredentialId: requested.modelCredentialId,
+          expectedRevision: requested.expectedConnectionRevision,
+        };
+        const prepared = binding
+          ? await prepareBoundModelAuth(deps, actor, binding, codexCatalog, (secretId, provider) =>
+              refreshExpiredCredential(actor, secretId, provider),
+            ).catch(async (error: unknown) => {
+              // Another save can commit while the connection is being prepared.
+              if (error instanceof ORPCError) await assertCurrentRevision(deps.prisma);
+              throw error;
+            })
+          : undefined;
+        return withSerializableRetry(() =>
+          deps.prisma.$transaction(async (tx) => {
+            await lockSpaceModelSelection(tx, actor, "write");
+            await assertCurrentRevision(tx);
+            if (binding)
+              await validateModelBinding(tx, deps.secrets, actor, binding, prepared, {
+                lockConnection: true,
+              });
+            const scope = { spaceId: actor.spaceId, userId: actor.userId };
+            const { count } = await tx.spaceMember.updateMany({
+              where: { ...scope, approvalModelRevision: input.expectedRevision },
+              data: {
+                approvalModelProvider: requested?.provider ?? null,
+                approvalModelId: requested?.modelId ?? null,
+                approvalModelCredentialId: requested?.modelCredentialId ?? null,
+                approvalModelRevision: { increment: 1 },
+              },
+            });
+            if (count !== 1) throw conflict();
+            return readSpaceApprovalModel(tx, scope);
+          }),
+        );
       }),
       set: authed.autoReview.set.handler(async ({ context, input }) => {
         const { actor } = context;
@@ -9447,7 +9503,7 @@ export function createRouter(deps: RouterDeps) {
             new Date(),
             await context.auditRequestIp?.(),
           );
-        return loadAutoReviewSettings(deps, actor);
+        return loadAutoReviewSettings(deps, actor, codexCatalog);
       }),
     },
     artifacts: {
@@ -10017,7 +10073,50 @@ function partitionBySpace<T extends { spaceId: string }>(rows: T[]): Map<string,
   return partitioned;
 }
 
-async function loadAutoReviewSettings(deps: RouterDeps, actor: Actor) {
+async function loadAutoReviewSettings(
+  deps: RouterDeps,
+  actor: Actor,
+  codexCatalog: CodexLiveCatalog,
+) {
+  const [preference, approval] = await Promise.all([
+    deps.prisma.actionAutoReviewPreference.findUnique({
+      where: { spaceId_userId: { spaceId: actor.spaceId, userId: actor.userId } },
+      select: { enabled: true },
+    }),
+    readSpaceApprovalModel(deps.prisma, actor),
+  ]);
+  const enabled = preference?.enabled ?? deploymentAutoReviewDefault(process.env);
+  if (approval.model) {
+    const credential = await findBoundModelCredential(deps.prisma, actor, approval.model);
+    if (!credential) return { enabled, checkerAvailable: false };
+    try {
+      const { secret, catalogModelId } = await prepareModelCredentialAuth(
+        deps,
+        actor,
+        credential,
+        approval.model.modelId,
+        codexCatalog,
+        { waitMs: CODEX_MODEL_CHECK_WAIT_MS },
+      );
+      if (credential.provider !== CHATGPT_PLAN_PROVIDER_ID) {
+        assertBoundModelChoice(credential, approval.model.modelId, secret, catalogModelId);
+      } else if (secret.kind === "oauth") {
+        // Preparation already checked that the subscription lists the selected model.
+        const plan = readChatGPTPlanCredential(secret.credential);
+        const now = Date.now();
+        if (plan && plan.expires <= now && chatGPTPlanRefreshDeferred(plan, now))
+          return { enabled, checkerAvailable: false };
+      }
+      return { enabled, checkerAvailable: true };
+    } catch (error) {
+      if (
+        error instanceof ORPCError &&
+        (error.code === "BAD_REQUEST" || error.code === "SERVICE_UNAVAILABLE")
+      )
+        return { enabled, checkerAvailable: false };
+      throw error;
+    }
+  }
   const environmentAvailable = isAutoReviewCheckerConfigured({
     env: process.env,
     platformModelAllowed: await canUsePlatformModel(
@@ -10028,24 +10127,12 @@ async function loadAutoReviewSettings(deps: RouterDeps, actor: Actor) {
   });
   const checker = environmentAvailable ? null : resolveAutoReviewChecker(process.env);
   const requiredUserProvider = checker?.provider === "scripted" ? null : checker?.provider;
-  const [preference, credential] = await Promise.all([
-    deps.prisma.actionAutoReviewPreference.findUnique({
-      where: {
-        spaceId_userId: {
-          spaceId: actor.spaceId,
-          userId: actor.userId,
-        },
-      },
-      select: { enabled: true },
-    }),
-    requiredUserProvider
-      ? deps.prisma.userModelCredential.findFirst({
-          where: { userId: actor.userId, provider: requiredUserProvider },
-          select: { id: true },
-        })
-      : Promise.resolve(null),
-  ]);
-  const enabled = preference?.enabled ?? deploymentAutoReviewDefault(process.env);
+  const credential = requiredUserProvider
+    ? await deps.prisma.userModelCredential.findFirst({
+        where: { userId: actor.userId, provider: requiredUserProvider },
+        select: { id: true },
+      })
+    : null;
   const checkerAvailable = environmentAvailable || Boolean(credential);
   return { enabled, checkerAvailable };
 }
@@ -10636,13 +10723,29 @@ async function prepareBoundModelAuth(
   });
   if (!credential) throw new ORPCError("NOT_FOUND", { message: "Model connection not found." });
   assertConnectionRevision(credential, binding.expectedRevision);
+  return prepareModelCredentialAuth(deps, actor, credential, binding.modelId, codexCatalog, {
+    onExpiredToken,
+  });
+}
+
+async function prepareModelCredentialAuth(
+  deps: RouterDeps,
+  actor: Actor,
+  credential: NonNullable<Awaited<ReturnType<typeof findBoundModelCredential>>>,
+  modelId: string,
+  codexCatalog: CodexLiveCatalog,
+  options: {
+    onExpiredToken?: (secretId: string, provider: string) => void;
+    waitMs?: number;
+  },
+) {
+  const { provider } = credential;
   const directoryModel =
-    binding.modelProvider === CHATGPT_OAUTH_PROVIDER &&
-    !isCatalogModelChoice(binding.modelProvider, binding.modelId);
+    provider === CHATGPT_OAUTH_PROVIDER && !isCatalogModelChoice(provider, modelId);
   if (
     directoryModel &&
     deps.env.modelLiveCatalogEnabled === false &&
-    credential.defaultModel !== binding.modelId
+    credential.defaultModel !== modelId
   )
     throw new ORPCError("BAD_REQUEST", { message: "Unknown model for that provider." });
   try {
@@ -10657,14 +10760,15 @@ async function prepareBoundModelAuth(
       },
       actor.userId,
       credential.secretId,
-      binding.modelProvider,
-      binding.modelId,
+      provider,
+      modelId,
       codexCatalog,
       {
         connection: credential,
         freshOnly: directoryModel,
+        waitMs: options.waitMs,
         onExpiredToken: () =>
-          onExpiredToken?.(credential.secretId, binding.modelProvider!) ?? Promise.resolve(),
+          options.onExpiredToken?.(credential.secretId, provider) ?? Promise.resolve(),
       },
     );
     if (prepared.auth.status === "unreadable")
@@ -10680,13 +10784,14 @@ async function prepareBoundModelAuth(
       secretId: credential.secretId,
       ciphertext: prepared.ref,
       plaintext,
+      secret,
       legacyOpenRouterModel:
-        credential.defaultModel === binding.modelId &&
-        isLegacyConfiguredOpenRouterModel(credential, secret, binding.modelId),
+        credential.defaultModel === modelId &&
+        isLegacyConfiguredOpenRouterModel(credential, secret, modelId),
       catalogModelId:
         prepared.codexModel ||
-        deps.providerCatalogSelections?.read(credential, secret).includes(binding.modelId)
-          ? binding.modelId
+        deps.providerCatalogSelections?.read(credential, secret).includes(modelId)
+          ? modelId
           : undefined,
       catalogThinkingLevels:
         prepared.codexModel &&

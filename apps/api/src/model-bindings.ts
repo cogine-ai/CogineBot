@@ -1,6 +1,7 @@
 import { ORPCError } from "@orpc/server";
 import type { SecretStore } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
+import type { StoredModelSecret } from "@rakazo/adapters";
 import {
   CHATGPT_PLAN_PROVIDER_ID,
   enabledOpenAiCompatibleModelIds,
@@ -109,15 +110,18 @@ export async function validateModelBinding(
   actor: Pick<Actor, "userId" | "spaceId">,
   binding: ModelBindingInput,
   prepared?: PreparedModelBindingSecret,
+  options?: { lockConnection: true },
 ) {
   if (!binding.modelProvider && !binding.modelId && !binding.modelCredentialId) return null;
   if (!binding.modelProvider || !binding.modelId || !binding.modelCredentialId) {
     throw new ORPCError("BAD_REQUEST", { message: "Choose a model connection." });
   }
-  if (Object.hasOwn(SUBSCRIPTION_SIGN_IN_PROVIDERS, binding.modelProvider)) {
-    // Disconnect takes FOR UPDATE before checking scalar pin references. Hold
-    // the matching row through this transaction's pin write, so disconnect
-    // either sees the committed pin or removes the connection before validation.
+  if (
+    options?.lockConnection ||
+    Object.hasOwn(SUBSCRIPTION_SIGN_IN_PROVIDERS, binding.modelProvider)
+  ) {
+    // Hold the selected connection through the pin write, including changes
+    // made by another Space that uses the same account-owned connection.
     const locked = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       SELECT id FROM user_model_credentials
       WHERE id=${binding.modelCredentialId} AND "userId"=${actor.userId}
@@ -155,34 +159,7 @@ export async function validateModelBinding(
   } catch {
     throw new ORPCError("BAD_REQUEST", { message: "Model connection is unavailable." });
   }
-  if (binding.modelProvider === OPENAI_COMPATIBLE_PROVIDER_ID) {
-    if (
-      secret.kind !== "openai_compatible" ||
-      !enabledOpenAiCompatibleModelIds(secret, credential.defaultModel).includes(binding.modelId)
-    ) {
-      throw new ORPCError("BAD_REQUEST", {
-        message: "That model is not enabled for this connection.",
-      });
-    }
-  } else if (binding.modelProvider === CHATGPT_PLAN_PROVIDER_ID) {
-    if (
-      secret.kind !== "oauth" ||
-      !readChatGPTPlanCredential(secret.credential) ||
-      !readChatGPTPlanModels(secret.credential).some((model) => model.id === binding.modelId)
-    ) {
-      throw new ORPCError("BAD_REQUEST", {
-        message: "That model is not available for this ChatGPT connection.",
-      });
-    }
-  } else if (
-    !isCatalogModelChoice(binding.modelProvider, binding.modelId) &&
-    prepared?.catalogModelId !== binding.modelId &&
-    (credential.defaultModel !== binding.modelId ||
-      (providerCatalogModel(binding.modelProvider, binding.modelId) !== undefined &&
-        !isLegacyConfiguredOpenRouterModel(credential, secret, binding.modelId)))
-  ) {
-    throw new ORPCError("BAD_REQUEST", { message: "Unknown model for that provider." });
-  }
+  assertBoundModelChoice(credential, binding.modelId, secret, prepared?.catalogModelId);
   return {
     credential,
     secret,
@@ -190,6 +167,43 @@ export async function validateModelBinding(
     plaintext: loaded.plaintext,
     ciphertext: loaded.ciphertext,
   };
+}
+
+export function assertBoundModelChoice(
+  credential: NonNullable<Awaited<ReturnType<typeof findBoundModelCredential>>>,
+  modelId: string,
+  secret: StoredModelSecret,
+  confirmedCatalogModelId?: string,
+) {
+  const { provider, defaultModel } = credential;
+  if (provider === OPENAI_COMPATIBLE_PROVIDER_ID) {
+    if (
+      secret.kind !== "openai_compatible" ||
+      !enabledOpenAiCompatibleModelIds(secret, defaultModel).includes(modelId)
+    ) {
+      throw new ORPCError("BAD_REQUEST", {
+        message: "That model is not enabled for this connection.",
+      });
+    }
+  } else if (provider === CHATGPT_PLAN_PROVIDER_ID) {
+    if (
+      secret.kind !== "oauth" ||
+      !readChatGPTPlanCredential(secret.credential) ||
+      !readChatGPTPlanModels(secret.credential).some((model) => model.id === modelId)
+    ) {
+      throw new ORPCError("BAD_REQUEST", {
+        message: "That model is not available for this ChatGPT connection.",
+      });
+    }
+  } else if (
+    !isCatalogModelChoice(provider, modelId) &&
+    confirmedCatalogModelId !== modelId &&
+    (defaultModel !== modelId ||
+      (providerCatalogModel(provider, modelId) !== undefined &&
+        !isLegacyConfiguredOpenRouterModel(credential, secret, modelId)))
+  ) {
+    throw new ORPCError("BAD_REQUEST", { message: "Unknown model for that provider." });
+  }
 }
 
 export type ModelConnectionReference = {

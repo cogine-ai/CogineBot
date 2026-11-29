@@ -304,6 +304,10 @@ model SpaceMember {
   voiceOverrideHistory Json              @default("[]")
   modelOverrideHistory Json              @default("[]")
   thinkingOverrideHistory Json           @default("[]")
+  approvalModelProvider String?
+  approvalModelId String?
+  approvalModelCredentialId String?
+  approvalModelRevision Int              @default(0)
   aiDataConsents AiDataConsent[]
   backupModels SpaceBackupModel[]
 

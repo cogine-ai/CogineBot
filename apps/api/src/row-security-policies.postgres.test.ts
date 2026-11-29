@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ManagedConnectorProvider } from "@rakazo/adapter-kit";
+import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
 import type { Prisma, RowSecurityPolicyStatus } from "@rakazo/db";
 import {
   answerRunInput,
@@ -1069,6 +1070,226 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       await owner.pool.query(`GRANT INSERT ON cogine_audit.audit_events TO ${grant}`);
       warn.mockRestore();
       await owner.prisma.actionAutoReviewPreference.deleteMany({ where: scope });
+    }
+  });
+
+  it("saves the approval model for this Space with an owned revision and an independent toggle", async () => {
+    const { EncryptedSecretStore } = await import("../../../packages/adapters/src/secrets.js");
+    const api = (await auditRouterFor(userA, spaceA)).autoReview;
+    const otherSpace = (await auditRouterFor(userA, spaceC)).autoReview;
+    const otherMember = (await auditRouterFor(userB, spaceA)).autoReview;
+    const otherScope = { userId: userB, spaceId: spaceA };
+    const secondRuntime = createDb(runtimeUrl, { poolMax: 1, rowSecurity: true });
+    const provider = "openai";
+    const modelId = "gpt-6.1-sol";
+    const modelCredentialId = id("approval-model");
+    const secretId = id("approval-model-secret");
+    const empty = { model: null, revision: 0 };
+    const model = { provider, modelId, modelCredentialId };
+    const choice = { model: { ...model, expectedConnectionRevision: 1 }, expectedRevision: 0 };
+    vi.stubEnv("RAKAZO_AUTO_REVIEW", "0");
+    try {
+      const encrypted = await new EncryptedSecretStore("synthetic-audit-fixture-key").put(
+        "synthetic-review-key",
+        {
+          operationId: "synthetic-review-test",
+          traceId: "synthetic-review-test",
+          userId: userA,
+          spaceId: spaceA,
+          signal: new AbortController().signal,
+        },
+        { recordId: secretId },
+      );
+      await owner.prisma.secret.create({
+        data: { id: secretId, userId: userA, kind: "model", ciphertext: encrypted.ciphertext },
+      });
+      await owner.prisma.userModelCredential.create({
+        data: {
+          id: modelCredentialId,
+          userId: userA,
+          provider,
+          label: "Synthetic reviewer",
+          secretId,
+        },
+      });
+      expect(await inA(() => api.getModel())).toEqual(empty);
+      await expect(
+        runAsTenant(otherScope, () => otherMember.setModel(choice)),
+      ).rejects.toMatchObject({
+        code: "NOT_FOUND",
+      });
+      await expect(
+        inA(() =>
+          api.setModel({
+            ...choice,
+            model: { ...choice.model, expectedConnectionRevision: 2 },
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      const second = (await auditRouterFor(userA, spaceA, secondRuntime.prisma)).autoReview;
+      const settled = await Promise.allSettled([
+        inA(() => api.setModel(choice)),
+        inA(() => second.setModel(choice)),
+      ]);
+      expect(settled).toEqual(
+        expect.arrayContaining([
+          { status: "fulfilled", value: { model, revision: 1 } },
+          { status: "rejected", reason: expect.objectContaining({ code: "CONFLICT" }) },
+        ]),
+      );
+      expect(await inA(() => api.getModel())).toEqual({ model, revision: 1 });
+      expect(await inA(() => api.get())).toEqual({ enabled: false, checkerAvailable: true });
+      expect(
+        await runAsTenant({ userId: userA, spaceId: spaceC }, () => otherSpace.getModel()),
+      ).toEqual(empty);
+      expect(await runAsTenant(otherScope, () => otherMember.getModel())).toEqual(empty);
+      await owner.prisma.secret.update({
+        where: { id: secretId },
+        data: { ciphertext: "unreadable-synthetic-secret" },
+      });
+      expect(await inA(() => api.get())).toEqual({ enabled: false, checkerAvailable: false });
+      expect(await inA(() => api.getModel())).toEqual({ model, revision: 1 });
+      await owner.prisma.secret.update({
+        where: { id: secretId },
+        data: { ciphertext: encrypted.ciphertext },
+      });
+      const lockedMember = await owner.pool.connect();
+      let blockedSave: Promise<unknown> | undefined;
+      try {
+        await lockedMember.query("BEGIN");
+        const locker = await lockedMember.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+        await lockedMember.query(
+          'SELECT id FROM public.space_members WHERE "spaceId" = $1 AND "userId" = $2 FOR UPDATE',
+          [spaceA, userA],
+        );
+        blockedSave = inA(() => api.setModel({ ...choice, expectedRevision: 1 })).catch(
+          (error: unknown) => error,
+        );
+        await vi.waitFor(
+          async () => {
+            const { rows } = await owner.pool.query<{ waiting: boolean }>(
+              `SELECT EXISTS (
+              SELECT FROM pg_stat_activity
+              WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))
+            ) AS waiting`,
+              [locker.rows[0]!.pid],
+            );
+            expect(rows).toEqual([{ waiting: true }]);
+          },
+          { timeout: 2_000 },
+        );
+        const replacement = runAsTenant({ userId: userA, spaceId: spaceC }, () =>
+          secondRuntime.prisma.$transaction(async (tx) => {
+            await tx.$executeRaw`SET LOCAL lock_timeout = '250ms'`;
+            return tx.userModelCredential.update({
+              where: { id: modelCredentialId },
+              data: { connectionRevision: { increment: 1 } },
+            });
+          }),
+        );
+        expect(databaseCodes(await replacement.catch((error: unknown) => error))).toContain(
+          "55P03",
+        );
+      } finally {
+        await lockedMember.query("ROLLBACK");
+        lockedMember.release();
+        await blockedSave;
+      }
+      expect(await blockedSave).toEqual({ model, revision: 2 });
+      const scope = { userId: userA, spaceId: spaceA };
+      expect(await owner.prisma.actionAutoReviewPreference.count({ where: scope })).toBe(0);
+      const load = vi
+        .spyOn(EncryptedSecretStore.prototype, "load")
+        .mockRejectedValueOnce(new SecretStoreUnavailableError());
+      try {
+        await expect(inA(() => api.set({ enabled: true }))).resolves.toEqual({
+          enabled: true,
+          checkerAvailable: false,
+        });
+        expect(
+          await owner.prisma.actionAutoReviewPreference.findFirst({ where: scope }),
+        ).toMatchObject({
+          enabled: true,
+        });
+      } finally {
+        load.mockRestore();
+      }
+      const releasePreparation = Promise.withResolvers<void>();
+      const readSecret = EncryptedSecretStore.prototype.load;
+      const preparing = vi
+        .spyOn(EncryptedSecretStore.prototype, "load")
+        .mockImplementationOnce(async function (
+          this: InstanceType<typeof EncryptedSecretStore>,
+          ...args
+        ) {
+          await releasePreparation.promise;
+          return readSecret.apply(this, args);
+        })
+        .mockImplementationOnce(async () => {
+          await releasePreparation.promise;
+          throw new Error("Unreadable fixture");
+        });
+      const staleChoice = { ...choice, expectedRevision: 2 };
+      const pending = Promise.allSettled([
+        inA(() => api.setModel(staleChoice)),
+        inA(() => api.setModel(staleChoice)),
+      ]);
+      try {
+        await vi.waitFor(() => expect(preparing).toHaveBeenCalledTimes(2), { timeout: 2_000 });
+        await owner.prisma.userModelCredential.delete({ where: { id: modelCredentialId } });
+        expect(await inA(() => api.get())).toEqual({ enabled: true, checkerAvailable: false });
+        expect(await inA(() => api.getModel())).toEqual({ model, revision: 2 });
+        const conflict = {
+          code: "CONFLICT",
+          message: "Model settings changed. Reload and try again.",
+        };
+        await expect(inA(() => api.setModel(choice))).rejects.toMatchObject(conflict);
+        expect(await inA(() => api.setModel({ model: null, expectedRevision: 2 }))).toEqual({
+          model: null,
+          revision: 3,
+        });
+        releasePreparation.resolve();
+        expect(await pending).toEqual(
+          Array.from({ length: 2 }, () => ({
+            status: "rejected",
+            reason: expect.objectContaining(conflict),
+          })),
+        );
+        expect(await inA(() => api.getModel())).toEqual({ model: null, revision: 3 });
+      } finally {
+        releasePreparation.resolve();
+        await pending;
+        preparing.mockRestore();
+      }
+      expect(
+        await owner.prisma.actionAutoReviewPreference.findFirst({ where: scope }),
+      ).toMatchObject({
+        enabled: true,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      try {
+        await owner.prisma.auditEvent.deleteMany({
+          where: { spaceId: spaceA, actorId: userA, action: "approval.policy.changed" },
+        });
+        await owner.prisma.actionAutoReviewPreference.deleteMany({
+          where: { spaceId: spaceA, userId: userA },
+        });
+        await owner.prisma.spaceMember.update({
+          where: { spaceId_userId: { userId: userA, spaceId: spaceA } },
+          data: {
+            approvalModelProvider: null,
+            approvalModelId: null,
+            approvalModelCredentialId: null,
+            approvalModelRevision: 0,
+          },
+        });
+        await owner.prisma.userModelCredential.deleteMany({ where: { id: modelCredentialId } });
+        await owner.prisma.secret.deleteMany({ where: { id: secretId } });
+      } finally {
+        await secondRuntime.prisma.$disconnect();
+        await secondRuntime.pool.end();
+      }
     }
   });
 

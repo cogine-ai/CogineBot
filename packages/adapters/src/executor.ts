@@ -221,6 +221,7 @@ import {
   RunHistoryWriteError,
   readHistory,
   readRunTimingFields,
+  readSpaceApprovalModel,
   recheckDelegatedApprovalDispatch,
   recheckDelegatedApprovalDispatchInTransaction,
   recordAutomaticApprovalAudit,
@@ -518,7 +519,11 @@ import {
   savePageFromTool,
 } from "./page-tools.js";
 import type { CodexLiveCatalog } from "./pi-codex-catalog.js";
-import { codexLiveModel, liveThinkingLevels } from "./pi-codex-catalog.js";
+import {
+  CODEX_MODEL_CHECK_WAIT_MS,
+  codexLiveModel,
+  liveThinkingLevels,
+} from "./pi-codex-catalog.js";
 import { toOAuthCredential } from "./pi-credentials.js";
 import { providerCatalogModel } from "./pi-live-model.js";
 import { LOCAL_PROVIDER_ID } from "./pi-local-provider.js";
@@ -7547,10 +7552,20 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const reviewable = !requiresMandatoryApproval && !blocked;
           const autoReviewPref = reviewable && (await loadAutoReviewPreference());
           const injectedReview = reviewable ? deps.autoReview : undefined;
-          const checker = reviewable ? resolveAutoReviewChecker() : undefined;
+          const approvalModel =
+            autoReviewPref && !injectedReview
+              ? (await readSpaceApprovalModel(deps.prisma, run)).model
+              : null;
+          const checker = approvalModel
+            ? { provider: approvalModel.provider, model: approvalModel.modelId }
+            : reviewable
+              ? resolveAutoReviewChecker()
+              : undefined;
+          // Attempt a saved checker even when its connection may be gone. The
+          // existing review failure path preserves manual approval for that action.
           const checkerConfigured =
             autoReviewPref &&
-            (Boolean(injectedReview) ||
+            (Boolean(injectedReview || approvalModel) ||
               (checker
                 ? isAutoReviewCheckerConfigured({
                     platformModelAllowed: await canUsePlatformModel(
@@ -7874,15 +7889,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
               };
               let provider = injectedReview;
               if (!provider) {
-                const kind = resolveAutoReviewProviderKind();
+                const kind = approvalModel ? "llm" : resolveAutoReviewProviderKind();
                 if (kind === "jev" || kind === "scripted") {
                   provider = createAutoReviewProvider(kind);
                 } else {
-                  const reviewCredential = await findModelCredential(
+                  const reviewCredential = await findConnectedModelCredential(
                     deps.prisma,
                     { userId: run.userId, spaceId: run.spaceId },
                     checker!.provider,
                     checker!.model,
+                    approvalModel?.modelCredentialId,
                   );
                   const judgeKey = await resolveModelKey(
                     deps,
@@ -7892,8 +7908,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     checker!.provider,
                     checker!.model,
                     (values) => runSecrets.push(...values),
+                    Boolean(approvalModel),
                   );
                   runSecrets.push(...judgeKey.redact);
+                  const authorize =
+                    approvalModel && reviewCredential
+                      ? async () => {
+                          await judgeKey.authorize?.();
+                          const current = await deps.prisma.userModelCredential.findFirst({
+                            where: {
+                              id: reviewCredential.id,
+                              userId: run.userId,
+                              provider: approvalModel.provider,
+                              secretId: reviewCredential.secretId,
+                              connectionRevision: reviewCredential.connectionRevision,
+                            },
+                            select: { id: true },
+                          });
+                          if (!current)
+                            throw new UnavailableModelForAuthError(
+                              "Model connection is unavailable",
+                            );
+                        }
+                      : judgeKey.authorize;
                   provider = createAutoReviewProvider("llm", {
                     llm: {
                       onUsage: (event) =>
@@ -7908,7 +7945,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                         }),
                       runtime: deps.runtime,
                       checker: checker!,
-                      authorize: judgeKey.authorize,
+                      authorize,
                       modelCredentialId: judgeKey.modelCredentialId,
                       apiKey: judgeKey.oauth ? undefined : judgeKey.apiKey,
                       accountId: judgeKey.accountId,
@@ -14067,13 +14104,6 @@ async function deploymentModelAccess(
   };
 }
 
-/**
- * A run can afford a longer catalog wait than the models.list read bound — the
- * account answer decides whether a statically excluded model is allowed at all.
- * Still bounded well under the fetch's own abort timeout.
- */
-const CODEX_LIVE_RUN_WAIT_MS = 8_000;
-
 function assertCompatibleModelEnabled(
   credential: { provider: string; defaultModel?: string | null },
   secret: StoredModelSecret,
@@ -14231,7 +14261,7 @@ async function resolveModelKey(
             resolved = await resolveAuth();
             liveCodex = await codexLiveModel(deps.codexCatalog, userId, resolved.secret, modelId, {
               connection: credential,
-              waitMs: CODEX_LIVE_RUN_WAIT_MS,
+              waitMs: CODEX_MODEL_CHECK_WAIT_MS,
             });
             liveListed = Boolean(liveCodex);
           }
@@ -14255,7 +14285,7 @@ async function resolveModelKey(
         if (provider === CHATGPT_OAUTH_PROVIDER && !liveCodex) {
           liveCodex = await codexLiveModel(deps.codexCatalog, userId, resolved.secret, modelId, {
             connection: credential,
-            waitMs: waitForThinkingCapabilities ? CODEX_LIVE_RUN_WAIT_MS : 0,
+            waitMs: waitForThinkingCapabilities ? CODEX_MODEL_CHECK_WAIT_MS : 0,
           });
         }
         assertCompatibleModelEnabled(credential, resolved.secret, modelId);

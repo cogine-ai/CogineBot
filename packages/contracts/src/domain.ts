@@ -1354,6 +1354,17 @@ export const ModelBackupChoiceSchema = z.object({
   expectedRevision: z.number().int().positive().optional(),
 });
 export type ModelBackupChoice = z.infer<typeof ModelBackupChoiceSchema>;
+
+export const ApprovalModelChoiceSchema = ModelBackupChoiceSchema.pick({
+  provider: true,
+  modelId: true,
+}).extend({ modelCredentialId: Id });
+
+export const ApprovalModelSettingsSchema = z.object({
+  model: ApprovalModelChoiceSchema.nullable(),
+  revision: z.number().int().nonnegative(),
+});
+
 export const ModelBackupListSchema = z
   .array(ModelBackupChoiceSchema)
   .max(MAX_MODEL_BACKUPS)

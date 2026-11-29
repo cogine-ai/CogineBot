@@ -6,6 +6,9 @@ import { RPCHandler } from "@orpc/server/fetch";
 import type { ManagedConnectorProvider } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
 import {
+  CHATGPT_PLAN_ISSUER,
+  CHATGPT_PLAN_PROVIDER_ID,
+  CHATGPT_PLAN_SCOPE,
   COMPUTER_SCREEN_UNAVAILABLE,
   CodexCatalogCache,
   ComputerBusyError,
@@ -388,6 +391,77 @@ describe("model setup gate", () => {
     );
     return response;
   }
+
+  it.each([
+    { expiryOffset: -1, refreshOffset: 60_000, checkerAvailable: false },
+    { expiryOffset: -1, refreshOffset: -1, checkerAvailable: true },
+    { expiryOffset: 60_000, refreshOffset: 30_000, checkerAvailable: true },
+    { expiryOffset: 60_000, refreshOffset: 30_000, checkerAvailable: false, listsModel: false },
+  ])(
+    "reports approval model readiness without renewing a subscription (expires=$expiryOffset, renew=$refreshOffset, available=$checkerAvailable)",
+    async ({ expiryOffset, refreshOffset, checkerAvailable, listsModel = true }) => {
+      const { actor, deps } = modelGateDeps({ agentRuntime: "pi" });
+      const provider = CHATGPT_PLAN_PROVIDER_ID;
+      const modelId = "fixture-review-model";
+      const connection = {
+        id: "fixture-review-connection",
+        userId: actor.userId,
+        provider,
+        secretId: "fixture-review-secret",
+      };
+      const now = Date.now();
+      Object.assign(deps.prisma, {
+        spaceMember: {
+          findUnique: vi.fn().mockResolvedValue({
+            approvalModelProvider: provider,
+            approvalModelId: modelId,
+            approvalModelCredentialId: connection.id,
+            approvalModelRevision: 1,
+          }),
+        },
+        actionAutoReviewPreference: { findUnique: vi.fn().mockResolvedValue({ enabled: true }) },
+        userModelCredential: explicitCredentialFixture([connection]),
+        secret: {
+          findFirst: vi.fn().mockResolvedValue({ id: connection.secretId, ciphertext: "fixture" }),
+        },
+      });
+      Object.assign(deps, {
+        secrets: {
+          load: vi.fn().mockResolvedValue(
+            serializeModelSecret({
+              kind: "oauth",
+              credential: {
+                type: "oauth",
+                access: "fake-access",
+                refresh: "fake-refresh",
+                expires: now + expiryOffset,
+                earliestRefreshAt: now + refreshOffset,
+                issuer: CHATGPT_PLAN_ISSUER,
+                clientId: "oaiapp_fake",
+                hostId: "urn:uuid:11111111-1111-4111-8111-111111111111",
+                subject: "fake-subject",
+                idToken: "fake-id-token",
+                scopes: [CHATGPT_PLAN_SCOPE],
+                chatgptPlanModels: listsModel
+                  ? [{ id: modelId, name: "Fixture review model" }]
+                  : [],
+              },
+            }),
+          ),
+        },
+      });
+      const fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockRejectedValue(new Error("Settings must not contact the provider"));
+      try {
+        const client = createRouterClient(createRouter(deps), { context: { actor } });
+        await expect(client.autoReview.get()).resolves.toEqual({ enabled: true, checkerAvailable });
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        fetch.mockRestore();
+      }
+    },
+  );
 
   it("refuses to start a run when no model is configured", async () => {
     const { actor, handler } = modelGateDeps({ agentRuntime: "pi" });
@@ -4723,6 +4797,67 @@ describe("codex live catalog", () => {
         },
       }),
     );
+  });
+
+  it("checks the saved approval model against a cold directory for its exact connection", async () => {
+    const provider = "openai-codex";
+    const connection = {
+      id: "fixture-approval-codex",
+      userId: actor.userId,
+      provider,
+      secretId: "fixture-approval-oauth",
+    };
+    const known = listPiCatalog().filter((entry) => entry.provider === provider);
+    const models = [spark, ...known.slice(0, Math.ceil(known.length / 4)).map((entry) => entry.id)];
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        models: models.map((slug) => ({ slug, visibility: "list", supported_in_api: true })),
+      }),
+    );
+    const refreshExpiredModelCredential = vi.fn();
+    const probe = vi.fn();
+    const deps = {
+      prisma: {
+        spaceMember: {
+          findUnique: vi.fn().mockResolvedValue({
+            approvalModelId: spark,
+            approvalModelProvider: provider,
+            approvalModelCredentialId: connection.id,
+            approvalModelRevision: 1,
+          }),
+        },
+        actionAutoReviewPreference: { findUnique: vi.fn().mockResolvedValue({ enabled: true }) },
+        userModelCredential: explicitCredentialFixture([connection]),
+        secret: {
+          findFirst: vi.fn().mockResolvedValue({ id: connection.secretId, ciphertext: "fixture" }),
+        },
+      },
+      secrets: { load: vi.fn().mockResolvedValue(oauth("fixture-approval-account")) },
+      env: {
+        defaultProvider: "fake",
+        defaultModel: "fake-model",
+        webOrigin: "http://127.0.0.1:5173",
+        screenProxySecret: "fake-test-secret",
+        sandboxProvider: "fake",
+      },
+      codexCatalog: new CodexCatalogCache({ fetch: fetchImpl }),
+      refreshExpiredModelCredential,
+      modelInferenceProbe: probe,
+      dataDir: "/tmp/rakazo-router-test",
+    } as unknown as RouterDeps;
+    const client = createRouterClient(createRouter(deps), { context: { actor } });
+    await expect(client.autoReview.get()).resolves.toEqual({
+      enabled: true,
+      checkerAvailable: true,
+    });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const request = new Request(...fetchImpl.mock.calls[0]!);
+    expect(request.method).toBe("GET");
+    expect(new URL(request.url).pathname).toMatch(/\/models$/);
+    expect(request.headers.get("authorization")).toBe("Bearer access-token");
+    expect(request.headers.get("chatgpt-account-id")).toBe("fixture-approval-account");
+    expect(refreshExpiredModelCredential).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
   });
 
   it("keeps the static oauth catalog when the live read fails", async () => {

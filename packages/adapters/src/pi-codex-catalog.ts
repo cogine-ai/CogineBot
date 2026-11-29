@@ -32,6 +32,8 @@ const MAX_CATALOG_CACHE_ENTRIES = 256;
 const CATALOG_TTL_MS = 15 * 60_000;
 const CATALOG_FAILURE_TTL_MS = 60_000;
 const CATALOG_READ_WAIT_MS = 1_500;
+// Verifying a specific directory model can wait longer than browsing the list.
+export const CODEX_MODEL_CHECK_WAIT_MS = 8_000;
 /**
  * How long a last-good catalog may keep answering after its TTL while refreshes
  * keep failing. Beyond this window the account's list is distrusted entirely —

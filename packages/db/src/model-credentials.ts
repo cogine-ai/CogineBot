@@ -11,6 +11,30 @@ export const newestModelCredentialOrder = newestCredentialOrder;
 
 type ModelCredentialScope = { userId: string; spaceId: string };
 
+export async function readSpaceApprovalModel(
+  prisma: Pick<PrismaClient, "spaceMember">,
+  scope: ModelCredentialScope,
+) {
+  const member = await prisma.spaceMember.findUnique({
+    where: { spaceId_userId: { spaceId: scope.spaceId, userId: scope.userId } },
+    select: {
+      approvalModelProvider: true,
+      approvalModelId: true,
+      approvalModelCredentialId: true,
+      approvalModelRevision: true,
+    },
+  });
+  const model =
+    member?.approvalModelProvider && member.approvalModelId && member.approvalModelCredentialId
+      ? {
+          provider: member.approvalModelProvider,
+          modelId: member.approvalModelId,
+          modelCredentialId: member.approvalModelCredentialId,
+        }
+      : null;
+  return { model, revision: member?.approvalModelRevision ?? 0 };
+}
+
 /** Hold one Space model selection across all recipients of an image send. */
 export async function lockSpaceModelSelection(
   tx: Pick<Prisma.TransactionClient, "$queryRaw">,

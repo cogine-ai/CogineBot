@@ -77,6 +77,8 @@ import {
   AgentSkillCatalogEntrySchema,
   AgentSkillSchema,
   AppBootstrapSchema,
+  ApprovalModelChoiceSchema,
+  ApprovalModelSettingsSchema,
   ArtifactSchema,
   ArtifactVersionSchema,
   ArtifactWithContentSchema,
@@ -1329,6 +1331,17 @@ export const appContract = {
   autoReview: {
     get: oc.output(ActionAutoReviewSettingsSchema),
     set: oc.input(z.object({ enabled: z.boolean() })).output(ActionAutoReviewSettingsSchema),
+    getModel: oc.output(ApprovalModelSettingsSchema),
+    setModel: oc
+      .input(
+        z.object({
+          model: ApprovalModelChoiceSchema.extend({
+            expectedConnectionRevision: z.number().int().positive(),
+          }).nullable(),
+          expectedRevision: z.number().int().nonnegative(),
+        }),
+      )
+      .output(ApprovalModelSettingsSchema),
   },
   artifacts: {
     list: oc.input(botId).output(z.array(ArtifactSchema)),

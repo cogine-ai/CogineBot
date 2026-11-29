@@ -34,6 +34,7 @@ import { Prisma } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import {
   CHATGPT_PLAN_TERMINAL_REFRESH_ERROR_CODES,
+  chatGPTPlanRefreshDeferred,
   chatGPTPlanRotationCheckpoint,
   createChatGPTPlanOAuthAuth,
   readChatGPTPlanCredential,
@@ -726,17 +727,12 @@ export async function resolveModelAuth(
   const now = opts?.now ?? Date.now();
   let credential = parsed.credential;
   const kept = keptModelSettings(parsed);
-  const earliestRefreshAt =
-    provider === CHATGPT_PLAN_PROVIDER_ID
-      ? readChatGPTPlanCredential(credential)?.earliestRefreshAt
-      : undefined;
-  const hasPendingRotation =
-    provider === CHATGPT_PLAN_PROVIDER_ID &&
-    readChatGPTPlanCredential(credential)?.pendingRotation !== undefined;
+  const chatGPTPlan =
+    provider === CHATGPT_PLAN_PROVIDER_ID ? readChatGPTPlanCredential(credential) : undefined;
   if (
-    hasPendingRotation ||
+    chatGPTPlan?.pendingRotation !== undefined ||
     (credential.expires - now < MIN_OAUTH_VALIDITY_MS &&
-      (earliestRefreshAt === undefined || now >= earliestRefreshAt))
+      (!chatGPTPlan || !chatGPTPlanRefreshDeferred(chatGPTPlan, now)))
   ) {
     try {
       credential = await oauth.refresh(credential, opts?.signal ?? new AbortController().signal);

@@ -191,6 +191,14 @@ export function readChatGPTPlanCredential(value: unknown): ChatGPTPlanCredential
   return { ...data, scopes } as ChatGPTPlanCredential;
 }
 
+export function chatGPTPlanRefreshDeferred(credential: ChatGPTPlanCredential, now: number) {
+  return (
+    credential.pendingRotation === undefined &&
+    credential.earliestRefreshAt !== undefined &&
+    now < credential.earliestRefreshAt
+  );
+}
+
 function readPendingRotation(value: unknown): ChatGPTPlanPendingRotation | undefined {
   const data = record(value);
   const response = record(data?.response);
@@ -724,7 +732,7 @@ function createClient(options: ChatGPTPlanAuthOptions) {
           credential.pendingRotation.receivedAt,
         );
       }
-      if (credential.earliestRefreshAt !== undefined && now() < credential.earliestRefreshAt) {
+      if (chatGPTPlanRefreshDeferred(credential, now())) {
         throw new Error("ChatGPT token renewal is not available yet. Try again later.");
       }
       const body = await tokenRequest(
