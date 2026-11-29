@@ -15,21 +15,30 @@ export const newestModelCredentialOrder = newestCredentialOrder;
 
 type ModelCredentialScope = { userId: string; spaceId: string };
 
+export const spaceApprovalModelSelect = {
+  approvalModelProvider: true,
+  approvalModelId: true,
+  approvalModelCredentialId: true,
+  approvalModelThinkingLevel: true,
+  approvalModelBackups: true,
+  approvalModelRevision: true,
+} as const;
+
 export async function readSpaceApprovalModel(
   prisma: Pick<PrismaClient, "spaceMember">,
   scope: ModelCredentialScope,
 ) {
-  const member = await prisma.spaceMember.findUnique({
-    where: { spaceId_userId: { spaceId: scope.spaceId, userId: scope.userId } },
-    select: {
-      approvalModelProvider: true,
-      approvalModelId: true,
-      approvalModelCredentialId: true,
-      approvalModelThinkingLevel: true,
-      approvalModelBackups: true,
-      approvalModelRevision: true,
-    },
-  });
+  return spaceApprovalModelSettings(
+    await prisma.spaceMember.findUnique({
+      where: { spaceId_userId: { spaceId: scope.spaceId, userId: scope.userId } },
+      select: spaceApprovalModelSelect,
+    }),
+  );
+}
+
+export function spaceApprovalModelSettings(
+  member: Prisma.SpaceMemberGetPayload<{ select: typeof spaceApprovalModelSelect }> | null,
+) {
   const thinkingLevel = ApprovalThinkingLevelSchema.safeParse(
     member?.approvalModelThinkingLevel,
   ).data;

@@ -302,6 +302,7 @@ import {
   ensureBoard,
   findBoundModelCredential,
   findDefaultVoiceCredential,
+  findEffectiveApprovalModels,
   findEffectiveModelDefault,
   findModelCredential,
   findNewestUserModelCredential,
@@ -335,6 +336,7 @@ import {
   pushSessionExpiresAt,
   readAloudForBot,
   readAloudSettings,
+  readApprovalModelDefaults,
   readModelDefaults,
   readPluginCleanupRefs,
   readSpaceApprovalModel,
@@ -370,6 +372,7 @@ import {
   toTicketDto,
   touchActionApprovalPolicy,
   touchGroupUpdatedAt,
+  updateApprovalModelDefaults,
   updateModelDefaults,
   updateReadAloud,
   updateSpaceCollaborationForMember,
@@ -9432,6 +9435,12 @@ export function createRouter(deps: RouterDeps) {
       getModel: authed.autoReview.getModel.handler(({ context }) =>
         readSpaceApprovalModel(deps.prisma, context.actor),
       ),
+      modelDefaults: authed.autoReview.modelDefaults.handler(({ context }) =>
+        readApprovalModelDefaults(deps.prisma, context.actor),
+      ),
+      updateModelDefaults: authed.autoReview.updateModelDefaults.handler(({ context, input }) =>
+        updateApprovalModelDefaults(deps.prisma, context.actor, input),
+      ),
       modelOptions: authed.autoReview.modelOptions.handler(async ({ context }) => {
         const connections = await listOwnedModelConnections(
           deps.prisma,
@@ -9552,6 +9561,7 @@ export function createRouter(deps: RouterDeps) {
                     }),
                   }),
                   approvalModelRevision: { increment: 1 },
+                  approvalModelOverride: true,
                 },
               });
               if (count !== 1) throw conflict();
@@ -10180,7 +10190,7 @@ async function loadAutoReviewSettings(
       where: { spaceId_userId: { spaceId: actor.spaceId, userId: actor.userId } },
       select: { enabled: true },
     }),
-    readSpaceApprovalModel(deps.prisma, actor),
+    findEffectiveApprovalModels(deps.prisma, actor),
   ]);
   const enabled = preference?.enabled ?? deploymentAutoReviewDefault(process.env);
   const boundCheckerAvailable = async (model: ApprovalModelChoice) => {
@@ -10215,7 +10225,7 @@ async function loadAutoReviewSettings(
   };
   if (approval.model) {
     if (await boundCheckerAvailable(approval.model)) return { enabled, checkerAvailable: true };
-  } else {
+  } else if (!approval.missing.some(({ position }) => position === 0)) {
     const environmentAvailable = isAutoReviewCheckerConfigured({
       env: process.env,
       platformModelAllowed: await canUsePlatformModel(

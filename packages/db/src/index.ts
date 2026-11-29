@@ -1,3 +1,4 @@
+export * from "./approval-model-defaults.js";
 export * from "./artifact-versions.js";
 export type { ConnectionRevocationRemoteOutcome } from "./audit-events.js";
 export {

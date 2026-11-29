@@ -3352,6 +3352,7 @@ describe("automatic review connection accounting", () => {
     usageFailure?: boolean;
     slowBackupAuth?: boolean;
     reviewThinking?: "supported" | "backup-disabled";
+    inheritedReviewer?: "available" | "missing" | "unbound-before-claim";
   }> = [
     {
       selected: "connection-a",
@@ -3382,6 +3383,15 @@ describe("automatic review connection accounting", () => {
       approvalModelCredentialId: "connection-b",
       customEndpoints: true,
     },
+    ...(["available", "missing", "unbound-before-claim"] as const).map((inheritedReviewer) => ({
+      inheritedReviewer,
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: inheritedReviewer === "missing" ? null : "connection-b",
+      customEndpoints: true,
+      needsManualApproval: inheritedReviewer !== "available",
+    })),
     {
       selected: "connection-a",
       missingSecret: false,
@@ -3460,7 +3470,7 @@ describe("automatic review connection accounting", () => {
     })),
   ];
   it.each(cases)(
-    "attributes answer and review calls to their connection ($selected, approval=$approvalModelCredentialId, next=$nextApprovalConnection, custom=$customEndpoints, missing=$missingSecret)",
+    "attributes answer and review calls to their connection ($selected, approval=$approvalModelCredentialId, next=$nextApprovalConnection, custom=$customEndpoints, missing=$missingSecret, inherited=$inheritedReviewer)",
     async ({
       selected,
       missingSecret,
@@ -3481,6 +3491,7 @@ describe("automatic review connection accounting", () => {
       usageFailure,
       slowBackupAuth,
       reviewThinking,
+      inheritedReviewer,
     }) => {
       const provider = customEndpoints ? OPENAI_COMPATIBLE_PROVIDER_ID : "openrouter";
       const modelId = customEndpoints ? "fixture-chat" : "openai/gpt-5.6-luna";
@@ -3529,14 +3540,18 @@ describe("automatic review connection accounting", () => {
         let savedBackup = backupId;
         let approvalModelRevision = 1;
         let reviewEnabled = true;
+        let reviewerBound = inheritedReviewer !== "missing";
         f.prisma.actionAutoReviewPreference.findUnique.mockImplementation(async () => ({
           enabled: reviewEnabled,
         }));
-        if (disableBeforeClaim) {
+        if (disableBeforeClaim || inheritedReviewer === "unbound-before-claim") {
           vi.spyOn(DbModule, "lockSpaceModelSelection").mockImplementationOnce(async () => {
-            reviewEnabled = false;
+            if (disableBeforeClaim) reviewEnabled = false;
+            else reviewerBound = false;
           });
         }
+        if (inheritedReviewer)
+          vi.spyOn(DbModule, "lockInheritedApprovalConnection").mockResolvedValue(true);
         let primaryReviewCompleted = false;
         let signalBackupAuthStarted!: () => void;
         const backupAuthStarted = new Promise<void>((resolve) => {
@@ -3549,7 +3564,7 @@ describe("automatic review connection accounting", () => {
             { args: { id: "item-2" }, executionId: "call-2" },
           ]);
         }
-        if (approvalModelCredentialId) {
+        if (approvalModelCredentialId || inheritedReviewer) {
           Object.assign(f.prisma.spaceMember, {
             findUnique: vi.fn(
               async ({ where, select }: DbModule.Prisma.SpaceMemberFindUniqueArgs) =>
@@ -3557,8 +3572,8 @@ describe("automatic review connection accounting", () => {
                 where.spaceId_userId?.spaceId === "space-1" &&
                 where.spaceId_userId.userId === "user-1"
                   ? {
-                      approvalModelProvider: provider,
-                      approvalModelId: reviewModelId,
+                      approvalModelProvider: inheritedReviewer ? null : provider,
+                      approvalModelId: inheritedReviewer ? null : reviewModelId,
                       approvalModelCredentialId: savedReviewer,
                       approvalModelThinkingLevel: reviewThinking ? "low" : null,
                       approvalModelRevision,
@@ -3572,6 +3587,23 @@ describe("automatic review connection accounting", () => {
                             },
                           ]
                         : [],
+                      ...(inheritedReviewer && {
+                        approvalModelOverride: false,
+                        member: {
+                          user: {
+                            approvalModelDefaultHistory: [
+                              {
+                                value: { model: { provider, modelId: reviewModelId }, backups: [] },
+                                revision: 1,
+                                receipt: {
+                                  clientNonce: "fixture-account-review",
+                                  requestHash: "fixture",
+                                },
+                              },
+                            ],
+                          },
+                        },
+                      }),
                     }
                   : null,
             ),
@@ -3604,7 +3636,13 @@ describe("automatic review connection accounting", () => {
         const chosen = preferences.find((row) => row.isDefault) ?? null;
         Object.assign(f.prisma.spaceModelPreference, {
           findFirst: vi.fn(async () => chosen),
-          findMany: vi.fn(async () => preferences),
+          findMany: vi.fn(async ({ where }: DbModule.Prisma.SpaceModelPreferenceFindManyArgs) =>
+            inheritedReviewer && where?.modelId === reviewModelId
+              ? preferences
+                  .filter((row) => reviewerBound && row.credentialId === "connection-b")
+                  .map((row) => ({ ...row, modelId: reviewModelId }))
+              : preferences,
+          ),
         });
         Object.assign(f.prisma.userModelCredential, {
           findFirst: vi.fn(async ({ where }: DbModule.Prisma.UserModelCredentialFindFirstArgs) => {
@@ -3768,7 +3806,9 @@ describe("automatic review connection accounting", () => {
         if (nextApprovalConnection) expectedConnections.push(nextApprovalConnection);
         if (backupUsed) expectedConnections.push(backupId!);
         const sentConnections =
-          needsManualApproval && !primaryDecision ? [answerId] : expectedConnections;
+          needsManualApproval && !primaryDecision && !inheritedReviewer
+            ? [answerId]
+            : expectedConnections;
         const billedConnections = usageFailure ? [answerId] : sentConnections;
         expect(
           f.runtimeRun.mock.calls.map(([request]) => ({
@@ -3835,7 +3875,9 @@ describe("automatic review connection accounting", () => {
         expect(new Set(ledger.map((row) => row.callId)).size).toBe(billedConnections.length);
         for (const row of ledger) expect(row.callId).toEqual(expect.any(String));
       } finally {
-        if (disableBeforeClaim) vi.mocked(DbModule.lockSpaceModelSelection).mockRestore();
+        if (disableBeforeClaim || inheritedReviewer === "unbound-before-claim")
+          vi.mocked(DbModule.lockSpaceModelSelection).mockRestore();
+        if (inheritedReviewer) vi.mocked(DbModule.lockInheritedApprovalConnection).mockRestore();
         vi.unstubAllGlobals();
         vi.unstubAllEnvs();
       }

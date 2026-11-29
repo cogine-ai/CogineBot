@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ManagedConnectorProvider } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
+import type { ApprovalModelDefaults } from "@rakazo/contracts";
 import type { Prisma, RowSecurityPolicyStatus } from "@rakazo/db";
 import {
   answerRunInput,
@@ -1317,6 +1318,269 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
         await secondRuntime.prisma.$disconnect();
         await secondRuntime.pool.end();
       }
+    }
+  });
+
+  it("inherits approval preferences through each Space's own model bindings", async () => {
+    const scopeC = { userId: userA, spaceId: spaceC };
+    const inC = <T>(fn: () => Promise<T>) => runAsTenant(scopeC, fn);
+    const a = await auditRouterFor(userA, spaceA);
+    const c = await auditRouterFor(userA, spaceC);
+    const peer = await auditRouterFor(userB, spaceA);
+    const where = { userId: userA, spaceId: { in: [spaceA, spaceC] } };
+    const savedMembers = await owner.prisma.spaceMember.findMany({
+      where,
+      select: {
+        id: true,
+        approvalModelProvider: true,
+        approvalModelId: true,
+        approvalModelCredentialId: true,
+        approvalModelThinkingLevel: true,
+        approvalModelBackups: true,
+        approvalModelRevision: true,
+        approvalModelOverride: true,
+        approvalModelScopeHistory: true,
+      },
+    });
+    const savedAccount = await owner.prisma.user.findUniqueOrThrow({
+      where: { id: userA },
+      select: { approvalModelDefaultHistory: true },
+    });
+    const savedDefaults = await owner.prisma.spaceModelPreference.findMany({
+      where: { ...where, isDefault: true },
+      select: { id: true },
+    });
+    const credentials: string[] = [];
+    const provider = "openai-compatible";
+    const model = { provider, modelId: "fixture-approval-main", thinkingLevel: "low" as const };
+    const backup = { provider, modelId: "fixture-approval-backup", thinkingLevel: "high" as const };
+    const connect = async (client: typeof a, spaceId: string, modelId: string) => {
+      const result = await runAsTenant({ userId: userA, spaceId }, () =>
+        client.models.connect({
+          provider,
+          modelId,
+          enabledModelIds: [modelId],
+          reasoning: true,
+          baseUrl: "http://127.0.0.1:8090/v1",
+          apiKey: "synthetic-approval-scope-key",
+        }),
+      );
+      credentials.push(result.id);
+      return result;
+    };
+    const setScope = (settings: ApprovalModelDefaults, enabled: boolean, clientNonce: string) => ({
+      scope: "space" as const,
+      enabled,
+      clientNonce,
+      expectedRevision: settings.space.revision,
+      expectedAccountRevision: settings.account.revision,
+      expectedEffectiveVersion: settings.effective.version,
+    });
+    try {
+      await owner.prisma.spaceMember.updateMany({
+        where,
+        data: {
+          approvalModelProvider: null,
+          approvalModelId: null,
+          approvalModelCredentialId: null,
+          approvalModelThinkingLevel: null,
+          approvalModelBackups: [],
+          approvalModelOverride: null,
+          approvalModelScopeHistory: [],
+        },
+      });
+      await owner.prisma.user.update({
+        where: { id: userA },
+        data: { approvalModelDefaultHistory: [] },
+      });
+      const aPrimary = await connect(a, spaceA, model.modelId);
+      await connect(a, spaceA, backup.modelId);
+      const cBackup = await connect(c, spaceC, backup.modelId);
+      const original = await inA(() => a.autoReview.getModel());
+      const local = await inA(() =>
+        a.autoReview.setModel({
+          model: {
+            ...model,
+            modelCredentialId: aPrimary.id,
+            expectedConnectionRevision: aPrimary.connectionRevision,
+          },
+          expectedRevision: original.revision,
+        }),
+      );
+      const accountPreview = await inA(() => a.autoReview.modelDefaults());
+      expect(accountPreview.space.overridesAccount).toBe(true);
+      expect(accountPreview.followingSpaces.map(({ id }) => id)).toEqual([spaceC]);
+      const change = {
+        scope: "account" as const,
+        expectedRevision: accountPreview.account.revision,
+        clientNonce: "account-review-fixture",
+        value: { model, backups: [backup] },
+        followingSpaceIds: [spaceC],
+      };
+      await expect(
+        inA(() =>
+          a.autoReview.updateModelDefaults({
+            ...change,
+            followingSpaceIds: [],
+          }),
+        ),
+      ).resolves.toMatchObject({ status: "conflict" });
+      const invalidModel = { ...model, modelCredentialId: aPrimary.id };
+      await expect(
+        inA(() =>
+          a.autoReview.updateModelDefaults({
+            ...change,
+            value: { model: invalidModel, backups: [] },
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      const accountSave = await inA(() => a.autoReview.updateModelDefaults(change));
+      expect(accountSave).toMatchObject({
+        status: "updated",
+        settings: {
+          account: { value: { model, backups: [backup] }, revision: 1 },
+          effective: { source: "space", model: local.model },
+        },
+      });
+      expect(accountSave.settings.account.value).toEqual({ model, backups: [backup] });
+      await expect(inA(() => a.autoReview.updateModelDefaults(change))).resolves.toMatchObject({
+        status: "updated",
+        settings: { account: { revision: 1 } },
+      });
+      await expect(
+        runAsTenant({ userId: userB, spaceId: spaceA }, () => peer.autoReview.modelDefaults()),
+      ).resolves.toMatchObject({ account: { value: { model: null, backups: [] }, revision: 0 } });
+
+      const incomplete = await inC(() => c.autoReview.modelDefaults());
+      expect(incomplete.effective).toMatchObject({
+        source: "account",
+        model: null,
+        missing: [{ position: 0, choice: model, reason: "missing" }],
+        backups: [{ ...backup, modelCredentialId: cBackup.id }],
+      });
+      const cPrimary = await connect(c, spaceC, model.modelId);
+      const resolved = await inC(() => c.autoReview.modelDefaults());
+      expect(resolved.effective).toMatchObject({
+        source: "account",
+        model: { ...model, modelCredentialId: cPrimary.id },
+        missing: [],
+      });
+      const ambiguous = await connect(c, spaceC, model.modelId);
+      await expect(
+        inC(() => c.autoReview.updateModelDefaults(setScope(resolved, true, "stale-copy"))),
+      ).resolves.toMatchObject({ status: "conflict" });
+      const duplicate = await inC(() => c.autoReview.modelDefaults());
+      expect(duplicate.effective.missing).toEqual([
+        { choice: model, position: 0, reason: "ambiguous" },
+      ]);
+      await expect(
+        inC(() => c.autoReview.updateModelDefaults(setScope(duplicate, true, "ambiguous-copy"))),
+      ).resolves.toMatchObject({ status: "unavailable" });
+      await inC(() =>
+        c.models.disconnect({
+          provider,
+          credentialId: ambiguous.id,
+          expectedRevision: ambiguous.connectionRevision,
+        }),
+      );
+      const ready = await inC(() => c.autoReview.modelDefaults());
+      const copy = setScope(ready, true, "enable-review-override");
+      const override = await inC(() => c.autoReview.updateModelDefaults(copy));
+      expect(override).toMatchObject({
+        status: "updated",
+        settings: {
+          space: { overridesAccount: true },
+          effective: {
+            source: "space",
+            model: { ...model, modelCredentialId: cPrimary.id },
+            backups: [{ ...backup, modelCredentialId: cBackup.id }],
+          },
+        },
+      });
+      await expect(inC(() => c.autoReview.updateModelDefaults(copy))).resolves.toEqual(override);
+      const clear = await inA(() =>
+        a.autoReview.updateModelDefaults({
+          ...change,
+          value: { model: null, backups: [] },
+          expectedRevision: 1,
+          followingSpaceIds: [],
+          clientNonce: "clear-review-default",
+        }),
+      );
+      expect(clear.status).toBe("updated");
+      const beforeDisable = await inC(() => c.autoReview.modelDefaults());
+      expect(beforeDisable.effective.model?.modelCredentialId).toBe(cPrimary.id);
+      await expect(
+        inC(() =>
+          c.autoReview.updateModelDefaults(setScope(beforeDisable, false, "follow-review-default")),
+        ),
+      ).resolves.toMatchObject({
+        status: "updated",
+        settings: {
+          space: { overridesAccount: false, model: { ...model, modelCredentialId: cPrimary.id } },
+          effective: { source: "system", model: null },
+        },
+      });
+      expect(await inA(() => a.autoReview.getModel())).toEqual(local);
+
+      const beforeRace = await inC(() => c.autoReview.modelDefaults());
+      const [changeDefault, enableOverride] = await Promise.all([
+        inA(() =>
+          a.autoReview.updateModelDefaults({
+            ...change,
+            expectedRevision: beforeRace.account.revision,
+            clientNonce: "account-races-override",
+          }),
+        ),
+        inC(() =>
+          c.autoReview.updateModelDefaults(setScope(beforeRace, true, "override-races-account")),
+        ),
+      ]);
+      expect([changeDefault.status, enableOverride.status].sort()).toEqual(["conflict", "updated"]);
+      const afterRace = await inC(() => c.autoReview.modelDefaults());
+      if (changeDefault.status === "updated") {
+        expect(afterRace.effective).toMatchObject({
+          source: "account",
+          model: { ...model, modelCredentialId: cPrimary.id },
+        });
+      } else {
+        expect(afterRace).toMatchObject({
+          space: { overridesAccount: true, model: null },
+          account: { revision: beforeRace.account.revision },
+        });
+      }
+    } finally {
+      for (const { id, approvalModelBackups, approvalModelScopeHistory, ...member } of savedMembers)
+        await owner.prisma.spaceMember.update({
+          where: { id },
+          data: {
+            ...member,
+            approvalModelBackups: approvalModelBackups as Prisma.InputJsonValue,
+            approvalModelScopeHistory: approvalModelScopeHistory as Prisma.InputJsonValue,
+          },
+        });
+      await owner.prisma.user.update({
+        where: { id: userA },
+        data: {
+          approvalModelDefaultHistory:
+            savedAccount.approvalModelDefaultHistory as Prisma.InputJsonValue,
+        },
+      });
+      const stored = await owner.prisma.userModelCredential.findMany({
+        where: { id: { in: credentials } },
+        select: { secretId: true },
+      });
+      await owner.prisma.spaceModelPreference.deleteMany({
+        where: { credentialId: { in: credentials } },
+      });
+      await owner.prisma.userModelCredential.deleteMany({ where: { id: { in: credentials } } });
+      await owner.prisma.secret.deleteMany({
+        where: { id: { in: stored.map(({ secretId }) => secretId) } },
+      });
+      await owner.prisma.spaceModelPreference.updateMany({
+        where: { id: { in: savedDefaults.map(({ id }) => id) } },
+        data: { isDefault: true },
+      });
     }
   });
 
