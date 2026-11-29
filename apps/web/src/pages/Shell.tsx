@@ -10445,7 +10445,11 @@ const MessageView = memo(function MessageView({
                 <span className="text-warning">◷</span>
                 <span>
                   {message.role === "system" && block.text === TAKEOVER_REMINDER_TEXT
-                    ? i18n._({ id: TAKEOVER_REMINDER_TEXT, message: TAKEOVER_REMINDER_TEXT })
+                    ? t({
+                        id: "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task.",
+                        message:
+                          "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task.",
+                      })
                     : block.text}
                 </span>
               </div>
