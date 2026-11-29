@@ -1381,18 +1381,31 @@ const ApprovalModelSelectionSchema = ApprovalModelChoiceSchema.extend({
   expectedConnectionRevision: z.number().int().positive(),
 });
 
-export const ApprovalModelSaveInputSchema = z
-  .object({
-    model: ApprovalModelSelectionSchema.nullable().optional(),
-    backups: z.array(ApprovalModelSelectionSchema).max(MAX_MODEL_BACKUPS).optional(),
-    expectedRevision: z.number().int().nonnegative(),
+const ApprovalModelWriteSchema = z.object({
+  model: ApprovalModelSelectionSchema.nullable(),
+  backups: z.array(ApprovalModelSelectionSchema).max(MAX_MODEL_BACKUPS),
+  expectedRevision: z.number().int().nonnegative(),
+});
+
+const ApprovalModelOverrideBaselineSchema = z.object({
+  accountRevision: z.number().int().nonnegative(),
+  effectiveVersion: z.string().regex(/^[a-f0-9]{64}$/u),
+});
+
+export const ReplaceInheritedApprovalModelsInputSchema = ApprovalModelWriteSchema.extend({
+  overrideBaseline: ApprovalModelOverrideBaselineSchema,
+});
+export type ReplaceInheritedApprovalModelsInput = z.infer<
+  typeof ReplaceInheritedApprovalModelsInputSchema
+>;
+
+export const ApprovalModelSaveInputSchema = ApprovalModelWriteSchema.partial({
+  model: true,
+  backups: true,
+})
+  .extend({
     enableSpaceOverride: z.literal(true).optional(),
-    overrideBaseline: z
-      .object({
-        accountRevision: z.number().int().nonnegative(),
-        effectiveVersion: z.string().regex(/^[a-f0-9]{64}$/u),
-      })
-      .optional(),
+    overrideBaseline: ApprovalModelOverrideBaselineSchema.optional(),
   })
   .refine(({ model, backups }) => model !== undefined || backups !== undefined, {
     message: "Choose which approval models to update",

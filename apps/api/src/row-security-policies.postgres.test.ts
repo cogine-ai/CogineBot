@@ -1508,39 +1508,82 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       await expect(
         inC(() => c.autoReview.updateModelDefaults(setScope(duplicate, true, "ambiguous-copy"))),
       ).resolves.toMatchObject({ status: "unavailable" });
+      const replacement = {
+        expectedRevision: duplicate.space.revision,
+        overrideBaseline: {
+          accountRevision: duplicate.account.revision,
+          effectiveVersion: duplicate.effective.version,
+        },
+        model: {
+          ...model,
+          modelCredentialId: cPrimary.id,
+          expectedConnectionRevision: cPrimary.connectionRevision,
+        },
+        backups: [],
+      };
       await expect(
         inC(() =>
-          c.autoReview.setModel({
-            enableSpaceOverride: true,
-            expectedRevision: duplicate.space.revision,
+          c.autoReview.replaceInheritedModels({
+            ...replacement,
             model: {
               ...model,
               modelCredentialId: aPrimary.id,
               expectedConnectionRevision: aPrimary.connectionRevision,
             },
-            backups: [],
           }),
         ),
       ).rejects.toMatchObject({ code: "CONFLICT" });
       await expect(
         inC(() =>
-          c.autoReview.setModel({
-            enableSpaceOverride: true,
-            expectedRevision: duplicate.space.revision,
-            model: {
-              ...model,
-              modelCredentialId: cPrimary.id,
-              expectedConnectionRevision: cPrimary.connectionRevision,
+          c.autoReview.replaceInheritedModels({
+            ...replacement,
+            overrideBaseline: {
+              ...replacement.overrideBaseline,
+              effectiveVersion: resolved.effective.version,
             },
-            backups: [],
           }),
         ),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      expect((await inC(() => c.autoReview.modelDefaults())).space.overridesAccount).toBe(false);
+      await expect(
+        inC(() => c.autoReview.replaceInheritedModels(replacement)),
       ).resolves.toMatchObject({ model: { ...model, modelCredentialId: cPrimary.id } });
       const explicit = await inC(() => c.autoReview.modelDefaults());
       expect(explicit.effective).toMatchObject({ source: "space", missing: [] });
       await expect(
         inC(() =>
           c.autoReview.updateModelDefaults(setScope(explicit, false, "resume-after-explicit")),
+        ),
+      ).resolves.toMatchObject({
+        status: "updated",
+        settings: { effective: { source: "account" } },
+      });
+      const inheritedAgain = await inC(() => c.autoReview.modelDefaults());
+      const legacyWrite = {
+        enableSpaceOverride: true as const,
+        expectedRevision: inheritedAgain.space.revision,
+        model: replacement.model,
+        backups: [],
+      };
+      await expect(
+        inC(() =>
+          c.autoReview.setModel({
+            ...legacyWrite,
+            model: {
+              ...replacement.model,
+              modelCredentialId: aPrimary.id,
+              expectedConnectionRevision: aPrimary.connectionRevision,
+            },
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(inC(() => c.autoReview.setModel(legacyWrite))).resolves.toMatchObject({
+        model: { ...model, modelCredentialId: cPrimary.id },
+      });
+      const legacyOverride = await inC(() => c.autoReview.modelDefaults());
+      await expect(
+        inC(() =>
+          c.autoReview.updateModelDefaults(setScope(legacyOverride, false, "resume-legacy")),
         ),
       ).resolves.toMatchObject({
         status: "updated",
