@@ -9431,8 +9431,11 @@ export function createRouter(deps: RouterDeps) {
         const { actor } = context;
         const conflict = () =>
           new ORPCError("CONFLICT", { message: "Model settings changed. Reload and try again." });
-        if ((await readSpaceApprovalModel(deps.prisma, actor)).revision !== input.expectedRevision)
-          throw conflict();
+        const assertCurrentRevision = async (prisma: Pick<PrismaClient, "spaceMember">) => {
+          if ((await readSpaceApprovalModel(prisma, actor)).revision !== input.expectedRevision)
+            throw conflict();
+        };
+        await assertCurrentRevision(deps.prisma);
         const requested = input.model;
         const binding = requested && {
           modelProvider: requested.provider,
@@ -9443,11 +9446,16 @@ export function createRouter(deps: RouterDeps) {
         const prepared = binding
           ? await prepareBoundModelAuth(deps, actor, binding, codexCatalog, (secretId, provider) =>
               refreshExpiredCredential(actor, secretId, provider),
-            )
+            ).catch(async (error: unknown) => {
+              // Another save can commit while the connection is being prepared.
+              if (error instanceof ORPCError) await assertCurrentRevision(deps.prisma);
+              throw error;
+            })
           : undefined;
         return withSerializableRetry(() =>
           deps.prisma.$transaction(async (tx) => {
             await lockSpaceModelSelection(tx, actor, "write");
+            await assertCurrentRevision(tx);
             if (binding)
               await validateModelBinding(tx, deps.secrets, actor, binding, prepared, {
                 lockConnection: true,
@@ -10090,8 +10098,10 @@ async function loadAutoReviewSettings(
         codexCatalog,
         { waitMs: CODEX_MODEL_CHECK_WAIT_MS },
       );
-      assertBoundModelChoice(credential, approval.model.modelId, secret, catalogModelId);
-      if (credential.provider === CHATGPT_PLAN_PROVIDER_ID && secret.kind === "oauth") {
+      if (credential.provider !== CHATGPT_PLAN_PROVIDER_ID) {
+        assertBoundModelChoice(credential, approval.model.modelId, secret, catalogModelId);
+      } else if (secret.kind === "oauth") {
+        // Preparation already checked that the subscription lists the selected model.
         const plan = readChatGPTPlanCredential(secret.credential);
         const now = Date.now();
         if (plan && plan.expires <= now && chatGPTPlanRefreshDeferred(plan, now))

@@ -1214,17 +1214,53 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       } finally {
         load.mockRestore();
       }
-      await owner.prisma.userModelCredential.delete({ where: { id: modelCredentialId } });
-      expect(await inA(() => api.get())).toEqual({ enabled: true, checkerAvailable: false });
-      expect(await inA(() => api.getModel())).toEqual({ model, revision: 2 });
-      await expect(inA(() => api.setModel(choice))).rejects.toMatchObject({
-        code: "CONFLICT",
-        message: "Model settings changed. Reload and try again.",
-      });
-      expect(await inA(() => api.setModel({ model: null, expectedRevision: 2 }))).toEqual({
-        model: null,
-        revision: 3,
-      });
+      const releasePreparation = Promise.withResolvers<void>();
+      const readSecret = EncryptedSecretStore.prototype.load;
+      const preparing = vi
+        .spyOn(EncryptedSecretStore.prototype, "load")
+        .mockImplementationOnce(async function (
+          this: InstanceType<typeof EncryptedSecretStore>,
+          ...args
+        ) {
+          await releasePreparation.promise;
+          return readSecret.apply(this, args);
+        })
+        .mockImplementationOnce(async () => {
+          await releasePreparation.promise;
+          throw new Error("Unreadable fixture");
+        });
+      const staleChoice = { ...choice, expectedRevision: 2 };
+      const pending = Promise.allSettled([
+        inA(() => api.setModel(staleChoice)),
+        inA(() => api.setModel(staleChoice)),
+      ]);
+      try {
+        await vi.waitFor(() => expect(preparing).toHaveBeenCalledTimes(2), { timeout: 2_000 });
+        await owner.prisma.userModelCredential.delete({ where: { id: modelCredentialId } });
+        expect(await inA(() => api.get())).toEqual({ enabled: true, checkerAvailable: false });
+        expect(await inA(() => api.getModel())).toEqual({ model, revision: 2 });
+        const conflict = {
+          code: "CONFLICT",
+          message: "Model settings changed. Reload and try again.",
+        };
+        await expect(inA(() => api.setModel(choice))).rejects.toMatchObject(conflict);
+        expect(await inA(() => api.setModel({ model: null, expectedRevision: 2 }))).toEqual({
+          model: null,
+          revision: 3,
+        });
+        releasePreparation.resolve();
+        expect(await pending).toEqual(
+          Array.from({ length: 2 }, () => ({
+            status: "rejected",
+            reason: expect.objectContaining(conflict),
+          })),
+        );
+        expect(await inA(() => api.getModel())).toEqual({ model: null, revision: 3 });
+      } finally {
+        releasePreparation.resolve();
+        await pending;
+        preparing.mockRestore();
+      }
       expect(
         await owner.prisma.actionAutoReviewPreference.findFirst({ where: scope }),
       ).toMatchObject({

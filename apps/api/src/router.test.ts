@@ -396,9 +396,10 @@ describe("model setup gate", () => {
     { expiryOffset: -1, refreshOffset: 60_000, checkerAvailable: false },
     { expiryOffset: -1, refreshOffset: -1, checkerAvailable: true },
     { expiryOffset: 60_000, refreshOffset: 30_000, checkerAvailable: true },
+    { expiryOffset: 60_000, refreshOffset: 30_000, checkerAvailable: false, listsModel: false },
   ])(
-    "reports approval model readiness without renewing a subscription ($expiryOffset, $refreshOffset)",
-    async ({ expiryOffset, refreshOffset, checkerAvailable }) => {
+    "reports approval model readiness without renewing a subscription (expires=$expiryOffset, renew=$refreshOffset, available=$checkerAvailable)",
+    async ({ expiryOffset, refreshOffset, checkerAvailable, listsModel = true }) => {
       const { actor, deps } = modelGateDeps({ agentRuntime: "pi" });
       const provider = CHATGPT_PLAN_PROVIDER_ID;
       const modelId = "fixture-review-model";
@@ -441,7 +442,9 @@ describe("model setup gate", () => {
                 subject: "fake-subject",
                 idToken: "fake-id-token",
                 scopes: [CHATGPT_PLAN_SCOPE],
-                chatgptPlanModels: [{ id: modelId, name: "Fixture review model" }],
+                chatgptPlanModels: listsModel
+                  ? [{ id: modelId, name: "Fixture review model" }]
+                  : [],
               },
             }),
           ),
