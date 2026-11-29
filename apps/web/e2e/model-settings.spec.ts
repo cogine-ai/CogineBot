@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import type {
+  ApprovalModelDefaults,
   ApprovalModelSettings,
   Me,
   ModelCatalogEntry,
@@ -1125,7 +1126,7 @@ test("keeps the exact approval model connection and safely clears it after a con
   });
   const key = (index: number) => JSON.stringify([provider, modelId, connections[index]!.id]);
   const firstRead = page.waitForRequest((request) =>
-    request.url().endsWith("/autoReview/getModel"),
+    request.url().endsWith("/autoReview/modelDefaults"),
   );
   const panel = (await openUserSettings(page, "models")).getByTestId("approval-model-settings");
   const spaceId = (await firstRead).headers()["x-rakazo-space-id"];
@@ -1302,6 +1303,118 @@ test("keeps the exact approval model connection and safely clears it after a con
   expect(refreshed.references.every((item) => item.name !== "Approval model backups")).toBe(true);
 });
 
+test("sets account approval models and recovers an ambiguous Space override", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `approval-scopes-${Date.now()}@example.test`, "password12", "Review settings");
+  await completeOnboarding(page);
+  const { spaceId } = await rpc<Me>(page, "me");
+  const other = await rpc<{ id: string }>(page, "spaces/create", { name: "Other Space" });
+  const provider = "openai-compatible";
+  const modelId = "fixture-scope-review";
+  const backupId = "fixture-scope-backup";
+  async function connect(target: string, modelId: string, label: string) {
+    const response = await page.request.post("/rpc/models/connect", {
+      headers: { "x-rakazo-space-id": target },
+      data: {
+        json: {
+          provider,
+          modelId,
+          label,
+          apiKey: "fixture-approval-key",
+          baseUrl: "http://127.0.0.1:8090/v1",
+          enabledModelIds: [modelId],
+          reasoning: true,
+        },
+      },
+    });
+    expect(response.ok(), await response.text()).toBe(true);
+    return (await response.json()).json as { id: string };
+  }
+  const first = await connect(spaceId, modelId, "First reviewer");
+  const backup = await connect(spaceId, backupId, "Backup reviewer");
+  const otherConnection = await connect(other.id, modelId, "Other Space reviewer");
+  const open = async () =>
+    (await openUserSettings(page, "models")).getByTestId("approval-model-settings");
+  const panel = await open();
+  const source = panel.getByTestId("approval-model-source");
+  const target = panel.getByRole("combobox", { name: "Approval model scope" });
+  const primary = panel.getByLabel("Approval model", { exact: true });
+  const backups = panel.getByLabel("Approval model backups", { exact: true });
+  const scopedKey = (model: string, connection: string) =>
+    JSON.stringify([provider, model, connection]);
+  const scope = () => rpc<ApprovalModelDefaults>(page, "autoReview/modelDefaults");
+  await expect(source).toContainText("System default");
+  await target.selectOption("account");
+  await primary.selectOption(JSON.stringify([provider, modelId]));
+  await backups.selectOption(JSON.stringify([provider, backupId]));
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Change my default approval models?" });
+  await expect(dialog).toContainText("Other Space");
+  await expect(dialog).toContainText(backupId);
+  await captureScreenshot(page, testInfo, "a1-approval-model-scope-account");
+  const saved = page.waitForResponse("**/rpc/autoReview/updateModelDefaults");
+  await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
+  expect((await saved).request().postDataJSON().json.value).toEqual({
+    model: { provider, modelId },
+    backups: [{ provider, modelId: backupId }],
+  });
+  await target.selectOption("space");
+  await expect(source).toContainText("My default");
+  await expect(primary).toHaveValue(scopedKey(modelId, first.id));
+  const otherRead = await page.request.post("/rpc/autoReview/modelDefaults", {
+    headers: { "x-rakazo-space-id": other.id },
+    data: { json: {} },
+  });
+  expect(otherRead.ok(), await otherRead.text()).toBe(true);
+  expect((await otherRead.json()).json.effective).toMatchObject({
+    source: "account",
+    model: { modelCredentialId: otherConnection.id },
+  });
+
+  const second = await connect(spaceId, modelId, "Second reviewer");
+  await page.reload();
+  await open();
+  await expect(panel.getByText(/Several connections match/)).toBeVisible();
+  await panel.getByRole("button", { name: "Override in this Space" }).click();
+  await expect(primary.locator("option", { hasText: "Other Space reviewer" })).toHaveCount(0);
+  await primary.selectOption(scopedKey(modelId, second.id));
+  const replacement = page.waitForResponse("**/rpc/autoReview/setModel");
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  const response = await replacement;
+  expect(response.ok(), await response.text()).toBe(true);
+  expect(response.request().postDataJSON().json).toMatchObject({
+    enableSpaceOverride: true,
+    model: { modelCredentialId: second.id },
+    backups: [{ modelCredentialId: backup.id }],
+  });
+  await expect(source).toContainText("This Space");
+  await expect(primary).toHaveValue(scopedKey(modelId, second.id));
+  await panel.scrollIntoViewIfNeeded();
+  await captureScreenshot(page, testInfo, "a1-approval-model-scope-override");
+
+  const snapshot = await scope();
+  await rpc(page, "autoReview/updateModelDefaults", {
+    scope: "account",
+    expectedRevision: snapshot.account.revision,
+    followingSpaceIds: snapshot.followingSpaces.map(({ id }) => id),
+    clientNonce: "concurrent-update",
+    value: { model: { provider, modelId: backupId }, backups: [] },
+  });
+  const follow = panel.getByRole("button", { name: "Follow my default" });
+  await follow.click();
+  await expect(panel.getByRole("alert")).toContainText("Settings changed elsewhere.");
+  await expect(primary).toHaveValue(scopedKey(modelId, second.id));
+  await panel.getByRole("button", { name: "Reload", exact: true }).click();
+  await follow.click();
+  await expect(source).toContainText("My default");
+  await expect(primary).toHaveValue(scopedKey(backupId, backup.id));
+  expect((await scope()).space.model?.modelCredentialId).toBe(second.id);
+  await panel.getByRole("button", { name: "Override in this Space" }).click();
+  await expect(source).toContainText("This Space");
+  await expect(primary).toHaveValue(scopedKey(backupId, backup.id));
+});
+
 test("saves thinking for the exact approval connections and preserves a concurrent selection", async ({
   page,
 }, testInfo) => {
@@ -1327,7 +1440,7 @@ test("saves thinking for the exact approval connections and preserves a concurre
       }),
     );
   }
-  const firstRead = page.waitForRequest("**/rpc/autoReview/getModel");
+  const firstRead = page.waitForRequest("**/rpc/autoReview/modelDefaults");
   const panel = (await openUserSettings(page, "models")).getByTestId("approval-model-settings");
   const space = (await firstRead).headers()["x-rakazo-space-id"];
   expect(space).toBeTruthy();

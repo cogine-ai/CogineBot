@@ -7703,3 +7703,39 @@ msgstr "Modelle konnten nicht geladen werden"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Approval model backups"
 msgstr "Ersatzmodelle für Freigaben"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model scope"
+msgstr "Geltungsbereich des Freigabemodells"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model source"
+msgstr "Quelle des Freigabemodells"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Follow my default"
+msgstr "Meinen Standard verwenden"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Override in this Space"
+msgstr "In diesem Space überschreiben"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Several connections match. Choose one for this Space."
+msgstr "Mehrere Verbindungen passen. Wähle eine für diesen Space aus."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Connect a model in this Space."
+msgstr "Verbinde ein Modell in diesem Space."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Temporarily unavailable"
+msgstr "Vorübergehend nicht verfügbar"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This connection uses its default thinking level."
+msgstr "Diese Verbindung verwendet ihre standardmäßige Denktiefe."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Change my default approval models?"
+msgstr "Meine Standardmodelle für Freigaben ändern?"

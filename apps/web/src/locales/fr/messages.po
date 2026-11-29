@@ -7647,3 +7647,39 @@ msgstr "Impossible de charger les modèles"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Approval model backups"
 msgstr "Modèles de secours pour les approbations"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model scope"
+msgstr "Portée du modèle d’approbation"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model source"
+msgstr "Source du modèle d’approbation"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Follow my default"
+msgstr "Utiliser mes valeurs par défaut"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Override in this Space"
+msgstr "Personnaliser dans cet espace"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Several connections match. Choose one for this Space."
+msgstr "Plusieurs connexions correspondent. Choisissez-en une pour cet espace."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Connect a model in this Space."
+msgstr "Connectez un modèle dans cet espace."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Temporarily unavailable"
+msgstr "Temporairement indisponible"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This connection uses its default thinking level."
+msgstr "Cette connexion utilise son niveau de raisonnement par défaut."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Change my default approval models?"
+msgstr "Modifier mes modèles d’approbation par défaut ?"

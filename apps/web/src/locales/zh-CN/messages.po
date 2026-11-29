@@ -8017,3 +8017,31 @@ msgstr "无法加载模型"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Approval model backups"
 msgstr "备用审批模型"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model scope"
+msgstr "审批模型范围"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model source"
+msgstr "审批模型来源"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Several connections match. Choose one for this Space."
+msgstr "有多个连接匹配，请为此 Space 选择一个。"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Connect a model in this Space."
+msgstr "请在此 Space 连接模型。"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Temporarily unavailable"
+msgstr "暂不可用"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This connection uses its default thinking level."
+msgstr "此连接使用默认思考级别。"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Change my default approval models?"
+msgstr "更改我的默认审批模型？"

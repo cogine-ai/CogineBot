@@ -95,3 +95,6 @@ export const UpdateApprovalModelDefaultsResultSchema = z.object({
   status: z.enum(["updated", "conflict", "unavailable"]),
   settings: ApprovalModelDefaultsSchema,
 });
+export type UpdateApprovalModelDefaultsResult = z.infer<
+  typeof UpdateApprovalModelDefaultsResultSchema
+>;

@@ -7647,3 +7647,39 @@ msgstr "Modeller yüklenemedi"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Approval model backups"
 msgstr "Yedek onay modelleri"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model scope"
+msgstr "Onay modeli kapsamı"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model source"
+msgstr "Onay modeli kaynağı"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Follow my default"
+msgstr "Varsayılanımı kullan"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Override in this Space"
+msgstr "Bu alanda geçersiz kıl"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Several connections match. Choose one for this Space."
+msgstr "Birden fazla bağlantı eşleşiyor. Bu alan için birini seçin."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Connect a model in this Space."
+msgstr "Bu alanda bir model bağlayın."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Temporarily unavailable"
+msgstr "Geçici olarak kullanılamıyor"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This connection uses its default thinking level."
+msgstr "Bu bağlantı varsayılan düşünme düzeyini kullanır."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Change my default approval models?"
+msgstr "Varsayılan onay modellerim değiştirilsin mi?"

@@ -1404,6 +1404,7 @@ export const ApprovalModelOptionSchema = ApprovalModelSelectionSchema.extend({
   modelLabel: z.string(),
   connectionLabel: z.string(),
   thinkingLevels: z.array(ApprovalThinkingLevelSchema).optional(),
+  availableInSpace: z.boolean().optional(),
 });
 export type ApprovalModelOption = z.infer<typeof ApprovalModelOptionSchema>;
 

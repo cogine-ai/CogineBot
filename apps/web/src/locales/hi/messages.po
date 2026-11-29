@@ -7647,3 +7647,39 @@ msgstr "मॉडल लोड नहीं हो सके"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Approval model backups"
 msgstr "अनुमोदन के बैकअप मॉडल"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model scope"
+msgstr "अनुमोदन मॉडल का दायरा"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model source"
+msgstr "अनुमोदन मॉडल का स्रोत"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Follow my default"
+msgstr "मेरी डिफ़ॉल्ट सेटिंग अपनाएँ"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Override in this Space"
+msgstr "इस स्पेस में अलग सेटिंग रखें"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Several connections match. Choose one for this Space."
+msgstr "एक से अधिक कनेक्शन मेल खाते हैं। इस स्पेस के लिए एक चुनें।"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Connect a model in this Space."
+msgstr "इस स्पेस में कोई मॉडल कनेक्ट करें।"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Temporarily unavailable"
+msgstr "अस्थायी रूप से अनुपलब्ध"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This connection uses its default thinking level."
+msgstr "यह कनेक्शन अपने डिफ़ॉल्ट तर्क स्तर का उपयोग करता है।"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Change my default approval models?"
+msgstr "मेरे डिफ़ॉल्ट अनुमोदन मॉडल बदलें?"

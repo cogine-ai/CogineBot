@@ -9474,6 +9474,7 @@ export function createRouter(deps: RouterDeps) {
               modelId,
               modelCredentialId: connection.modelCredentialId,
               expectedConnectionRevision: connection.connectionRevision,
+              availableInSpace: connection.availableInSpace,
               modelLabel: labels.get(JSON.stringify([connection.provider, modelId])) ?? modelId,
               connectionLabel: connection.label,
               ...(thinkingLevels?.length ? { thinkingLevels } : {}),

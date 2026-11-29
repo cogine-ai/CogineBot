@@ -472,7 +472,8 @@ export async function listHelperModelConnections(
   actor: Pick<Actor, "userId" | "spaceId">,
 ) {
   return (await listOwnedModelConnections(prisma, secretStore, actor)).map(
-    ({ label: _label, connectionRevision: _revision, ...choice }) => choice,
+    ({ label: _label, connectionRevision: _revision, availableInSpace: _available, ...choice }) =>
+      choice,
   );
 }
 
@@ -650,6 +651,7 @@ export async function listOwnedModelConnections(
       return {
         modelCredentialId: row.id,
         connectionRevision: row.connectionRevision,
+        availableInSpace: row.preferences.length > 0,
         label: connectionLabels?.get(row.id) ?? row.label,
         provider: row.provider,
         modelIds: uniqueModelIds,

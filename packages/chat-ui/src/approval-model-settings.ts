@@ -1,49 +1,135 @@
 import type {
-  ApprovalModelChoice,
+  ApprovalModelDefaults,
   ApprovalModelOption,
+  ApprovalModelPreference,
   ApprovalModelSaveInput,
-  ApprovalModelSettings,
   ModelCredential,
+  UpdateApprovalModelDefaultsInput,
+  UpdateApprovalModelDefaultsResult,
 } from "@rakazo/contracts";
 import { backupChoiceKey, MAX_MODEL_BACKUPS, moveBackupChoice } from "@rakazo/contracts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-type Model = ApprovalModelSettings["model"];
-type Transport = {
+export type ApprovalEditorChoice = ApprovalModelPreference & {
+  modelCredentialId?: string;
+};
+export type ApprovalEditorOption = ApprovalEditorChoice &
+  Pick<ApprovalModelOption, "modelLabel" | "thinkingLevels"> & {
+    connectionLabel?: string;
+    expectedConnectionRevision?: number;
+  };
+type Mode = "space" | "account";
+type Model = ApprovalEditorChoice | null;
+type Settings = { model: Model; backups?: ApprovalEditorChoice[]; revision: number };
+export type ApprovalModelEditorTransport = {
   isCurrent(): boolean;
-  getModel(): Promise<ApprovalModelSettings>;
+  modelDefaults(): Promise<ApprovalModelDefaults>;
   modelOptions(): Promise<ApprovalModelOption[]>;
-  setModel(input: ApprovalModelSaveInput): Promise<ApprovalModelSettings>;
+  setModel(input: ApprovalModelSaveInput): Promise<unknown>;
+  updateModelDefaults(
+    input: UpdateApprovalModelDefaultsInput,
+  ): Promise<UpdateApprovalModelDefaultsResult>;
+  nonce(): string;
   onSaved?(): void;
 };
+type Transport = ApprovalModelEditorTransport;
 type Scope = { transport: Transport; busy: boolean; loadPending: boolean };
-type BackupDraft = ApprovalModelChoice & { expectedConnectionRevision?: number };
-type ApprovalEffort = NonNullable<ApprovalModelChoice["thinkingLevel"]>;
-type Draft = Omit<ApprovalModelSaveInput, "backups"> & {
+type BackupDraft = ApprovalEditorChoice & { expectedConnectionRevision?: number };
+type ApprovalEffort = NonNullable<ApprovalEditorChoice["thinkingLevel"]>;
+type Draft = {
+  expectedRevision: number;
+  model?: BackupDraft | null;
   backups?: BackupDraft[];
-  savedBackupsWhenEdited?: ApprovalModelChoice[];
-  savedPrimaryWhenThinkingEdited?: ApprovalModelChoice;
+  savedBackupsWhenEdited?: ApprovalEditorChoice[];
+  savedPrimaryWhenThinkingEdited?: ApprovalEditorChoice;
 };
 
 type State = {
   transport: Transport | null;
-  settings: ApprovalModelSettings | null;
+  defaults: ApprovalModelDefaults | null;
+  mode: Mode;
+  replacing: boolean;
   options: ApprovalModelOption[];
   draft: Draft | null;
   phase: "loading" | "saving" | "idle";
   optionReadFailed: boolean;
   failure: { action: "load" | "save"; error: unknown } | null;
+  problem: "conflict" | "unavailable" | null;
 };
 
 const initial: State = {
   transport: null,
-  settings: null,
+  defaults: null,
+  mode: "space",
+  replacing: false,
   options: [],
   draft: null,
   phase: "loading",
   optionReadFailed: false,
   failure: null,
+  problem: null,
 };
+
+function formSettings(defaults: ApprovalModelDefaults | null, mode: Mode): Settings | null {
+  if (!defaults) return null;
+  if (mode === "account") return { ...defaults.account.value, revision: defaults.account.revision };
+  return defaults.space.overridesAccount ? defaults.space : defaults.effective;
+}
+
+function preference({ provider, modelId, thinkingLevel }: ApprovalEditorChoice) {
+  return { provider, modelId, ...(thinkingLevel && { thinkingLevel }) };
+}
+
+function formOptions(state: State): ApprovalEditorOption[] {
+  if (state.mode === "account")
+    return (state.defaults?.choices ?? []).map((choice) => {
+      const option = state.options.find(
+        ({ provider, modelId }) => provider === choice.provider && modelId === choice.modelId,
+      );
+      return {
+        ...choice,
+        modelLabel: `${option?.modelLabel ?? choice.modelId} · ${choice.provider}`,
+      };
+    });
+  return state.defaults?.space.overridesAccount
+    ? state.options
+    : state.options.filter(({ availableInSpace }) => availableInSpace === true);
+}
+
+function spaceWrite(
+  draft: Draft,
+  selection: Model,
+  backups: ApprovalEditorChoice[],
+  optionFor: (choice: ApprovalEditorChoice) => ApprovalEditorOption | undefined,
+  complete: boolean,
+): ApprovalModelSaveInput | null {
+  const bind = ({ provider, modelId, modelCredentialId, thinkingLevel }: ApprovalEditorChoice) => {
+    const revision = optionFor({
+      provider,
+      modelId,
+      modelCredentialId,
+    })?.expectedConnectionRevision;
+    if (!modelCredentialId || revision === undefined) return null;
+    return {
+      provider,
+      modelId,
+      modelCredentialId,
+      thinkingLevel,
+      expectedConnectionRevision: revision,
+    };
+  };
+  const includeModel = complete || draft.model !== undefined;
+  const includeBackups = complete || draft.backups !== undefined;
+  const model = includeModel && selection ? bind(selection) : null;
+  const order = includeBackups ? backups.map(bind) : undefined;
+  if ((includeModel && selection && !model) || order?.some((item) => !item)) return null;
+  return {
+    expectedRevision: draft.expectedRevision,
+    ...(complete && { enableSpaceOverride: true }),
+    ...(includeModel && { model }),
+    ...(order && { backups: order.filter((item) => item !== null) }),
+  };
+}
 
 function sameChoice(a: Model, b: Model) {
   return a && b ? backupChoiceKey(a) === backupChoiceKey(b) : a === b;
@@ -53,14 +139,11 @@ function sameSavedChoice(a: Model, b: Model) {
   return sameChoice(a, b) && (a?.thinkingLevel ?? null) === (b?.thinkingLevel ?? null);
 }
 
-function sameSavedBackups(a: ApprovalModelChoice[], b: ApprovalModelChoice[]) {
+function sameSavedBackups(a: ApprovalEditorChoice[], b: ApprovalEditorChoice[]) {
   return a.length === b.length && a.every((choice, index) => sameSavedChoice(choice, b[index]!));
 }
 
-function withSavedThinking<T extends ApprovalModelChoice>(
-  choice: T,
-  settings: ApprovalModelSettings,
-): T {
+function withSavedThinking<T extends ApprovalEditorChoice>(choice: T, settings: Settings): T {
   if (choice.thinkingLevel !== undefined) return choice;
   const saved = sameChoice(settings.model, choice)
     ? settings.model
@@ -68,7 +151,7 @@ function withSavedThinking<T extends ApprovalModelChoice>(
   return { ...choice, thinkingLevel: saved?.thinkingLevel };
 }
 
-function changedDraft(settings: ApprovalModelSettings, draft: Draft): Draft | null {
+function changedDraft(settings: Settings, draft: Draft): Draft | null {
   const draftModel = draft.model ? withSavedThinking(draft.model, settings) : draft.model;
   const draftBackups = draft.backups?.map((choice) => withSavedThinking(choice, settings));
   const model =
@@ -96,8 +179,19 @@ export function useApprovalModelSettings(
 ) {
   const [state, setState] = useState(initial);
   const owner = useRef<Scope | null>(null);
+  const latest = useRef(state);
+  useLayoutEffect(() => {
+    latest.current = state;
+  }, [state]);
   const current = state.transport === transport && transport.isCurrent() ? state : initial;
-  const saved = current.settings;
+  const saved = formSettings(current.defaults, current.mode);
+  const options = formOptions(current);
+  const inherited =
+    current.mode === "space" &&
+    !current.defaults?.space.overridesAccount &&
+    current.defaults?.effective.source === "account" &&
+    !current.replacing;
+  const complete = current.mode === "account" || !current.defaults?.space.overridesAccount;
   const chosen = current.draft?.model !== undefined ? current.draft.model : (saved?.model ?? null);
   const selection = chosen && saved ? withSavedThinking(chosen, saved) : chosen;
   const backups = saved
@@ -105,14 +199,14 @@ export function useApprovalModelSettings(
       saved.backups ??
       [])
     : [];
-  const optionFor = (choice: ApprovalModelChoice) =>
-    current.options.find((candidate) => sameChoice(candidate, choice));
+  const optionFor = (choice: ApprovalEditorChoice) =>
+    options.find((candidate) => sameChoice(candidate, choice));
   const option = selection ? optionFor(selection) : undefined;
-  const primaryOptions = current.options.filter(
+  const primaryOptions = options.filter(
     (candidate) =>
       sameChoice(candidate, selection) || !backups.some((item) => sameChoice(item, candidate)),
   );
-  const backupOptionFor = (choice: ApprovalModelChoice) => {
+  const backupOptionFor = (choice: ApprovalEditorChoice) => {
     const option = optionFor(choice);
     const edited = current.draft?.backups?.find((item) => sameChoice(item, choice));
     return edited && edited.expectedConnectionRevision !== option?.expectedConnectionRevision
@@ -121,18 +215,19 @@ export function useApprovalModelSettings(
   };
   const draftModel = current.draft?.model;
   const draftNeedsReselection = Boolean(
-    draftModel && option?.expectedConnectionRevision !== draftModel.expectedConnectionRevision,
+    draftModel &&
+      (!option || option.expectedConnectionRevision !== draftModel.expectedConnectionRevision),
   );
   const backupNeedsReselection = current.draft?.backups?.some(
     (backup) =>
-      backup.expectedConnectionRevision === undefined ||
       sameChoice(backup, selection) ||
+      !optionFor(backup) ||
       optionFor(backup)?.expectedConnectionRevision !== backup.expectedConnectionRevision,
   );
   const backupOptions =
     backups.length >= MAX_MODEL_BACKUPS
       ? []
-      : current.options.filter(
+      : options.filter(
           (candidate) =>
             !sameChoice(candidate, selection) &&
             !backups.some((item) => sameChoice(item, candidate)),
@@ -167,7 +262,7 @@ export function useApprovalModelSettings(
       phase: "loading",
     }));
     const [saved, options] = await Promise.allSettled([
-      transport.getModel(),
+      transport.modelDefaults(),
       transport.modelOptions(),
     ]);
     if (owner.current !== scope || !transport.isCurrent()) {
@@ -175,7 +270,17 @@ export function useApprovalModelSettings(
       return;
     }
     setState((previous) => {
-      const settings = saved.status === "fulfilled" ? saved.value : previous.settings;
+      const defaults = saved.status === "fulfilled" ? saved.value : previous.defaults;
+      const settings = formSettings(defaults, previous.mode);
+      const scopeChanged = Boolean(
+        previous.mode === "space" &&
+          (previous.draft || previous.replacing) &&
+          previous.defaults &&
+          defaults &&
+          (previous.defaults.space.overridesAccount !== defaults.space.overridesAccount ||
+            (!defaults.space.overridesAccount &&
+              previous.defaults.effective.version !== defaults.effective.version)),
+      );
       const rebase = refreshDraft && saved.status === "fulfilled";
       const backupListChanged = Boolean(
         rebase &&
@@ -202,13 +307,14 @@ export function useApprovalModelSettings(
         !refreshDraft && draft && previous.failure?.action === "save" ? previous.failure : null;
       return {
         ...previous,
-        settings,
+        defaults,
         draft,
         options: options.status === "fulfilled" ? options.value : [],
         phase: "idle",
         optionReadFailed: options.status === "rejected",
         failure:
           saved.status === "rejected" ? { action: "load", error: saved.reason } : saveFailure,
+        problem: refreshDraft ? null : (previous.problem ?? (scopeChanged ? "conflict" : null)),
       };
     });
     finish(scope);
@@ -219,13 +325,15 @@ export function useApprovalModelSettings(
   }, [transport, connections]);
 
   const editable =
-    current.settings !== null &&
+    saved !== null &&
+    !inherited &&
     current.phase === "idle" &&
     !current.failure &&
+    !current.problem &&
     transport.isCurrent();
 
-  function edit(update: (draft: Draft, settings: ApprovalModelSettings) => Draft) {
-    const expectedRevision = current.draft?.expectedRevision ?? current.settings?.revision;
+  function edit(update: (draft: Draft, settings: Settings) => Draft) {
+    const expectedRevision = current.draft?.expectedRevision ?? saved?.revision;
     if (
       !editable ||
       expectedRevision === undefined ||
@@ -235,24 +343,25 @@ export function useApprovalModelSettings(
     )
       return;
     setState((previous) => {
+      const settings = formSettings(previous.defaults, previous.mode);
       if (
-        !previous.settings ||
+        !settings ||
         previous.transport !== transport ||
+        previous.mode !== current.mode ||
+        previous.replacing !== current.replacing ||
         previous.failure ||
+        previous.problem ||
         previous.phase !== "idle"
       )
         return previous;
       return {
         ...previous,
-        draft: changedDraft(
-          previous.settings,
-          update(previous.draft ?? { expectedRevision }, previous.settings),
-        ),
+        draft: changedDraft(settings, update(previous.draft ?? { expectedRevision }, settings)),
       };
     });
   }
 
-  function pick(choice: ApprovalModelOption | null) {
+  function pick(choice: ApprovalEditorOption | null) {
     edit((draft) => ({
       ...draft,
       savedPrimaryWhenThinkingEdited: undefined,
@@ -303,40 +412,68 @@ export function useApprovalModelSettings(
     }));
   }
 
-  async function save() {
+  const write =
+    current.mode === "space" && saved && (current.draft || current.replacing)
+      ? spaceWrite(
+          current.draft ?? { expectedRevision: saved.revision },
+          selection,
+          backups,
+          optionFor,
+          complete,
+        )
+      : null;
+  const preview =
+    current.mode === "account" && current.defaults && current.draft
+      ? {
+          snapshot: current.defaults,
+          draft: current.draft,
+          value: { model: selection && preference(selection), backups: backups.map(preference) },
+        }
+      : null;
+  const scopeBusy = current.phase !== "idle" || Boolean(current.draft) || current.replacing;
+  const offerScopeToggle =
+    current.mode === "space" &&
+    !current.replacing &&
+    (current.defaults?.space.overridesAccount || inherited);
+  const account = current.defaults?.account.value;
+  const accountOrder = account ? [account.model, ...account.backups] : [];
+  const unsupportedThinking = (current.defaults?.effective.unsupportedThinking ?? []).flatMap(
+    (position) => (accountOrder[position] ? [accountOrder[position]] : []),
+  );
+
+  async function mutate(change: () => Promise<UpdateApprovalModelDefaultsResult | null>) {
     const scope = owner.current;
     if (
       scope?.transport !== transport ||
       scope.busy ||
-      !editable ||
-      !current.settings ||
-      !current.draft ||
-      draftNeedsReselection ||
-      backupNeedsReselection
+      latest.current !== current ||
+      !transport.isCurrent()
     )
       return;
     scope.busy = true;
     setState((previous) => ({ ...previous, phase: "saving", failure: null }));
     try {
-      const { backups, model, expectedRevision } = current.draft;
-      const draft = { model, expectedRevision };
-      const settings = await transport.setModel(
-        backups
-          ? {
-              ...draft,
-              backups: backups.map((choice) => ({
-                provider: choice.provider,
-                modelId: choice.modelId,
-                modelCredentialId: choice.modelCredentialId,
-                expectedConnectionRevision: choice.expectedConnectionRevision!,
-                ...(choice.thinkingLevel !== undefined && { thinkingLevel: choice.thinkingLevel }),
-              })),
-            }
-          : draft,
-      );
+      const result = await change();
       if (owner.current !== scope || !transport.isCurrent()) return;
-      setState((previous) => ({ ...previous, settings, draft: null, phase: "idle" }));
-      transport.onSaved?.();
+      if (result && result.status !== "updated") {
+        const problem = result.status;
+        setState((previous) => ({
+          ...previous,
+          defaults: result.settings,
+          problem,
+          phase: "idle",
+        }));
+      } else {
+        setState((previous) => ({
+          ...previous,
+          defaults: result?.settings ?? null,
+          draft: null,
+          replacing: false,
+          phase: "idle",
+        }));
+        if (!result) scope.loadPending = true;
+        transport.onSaved?.();
+      }
     } catch (error) {
       if (owner.current !== scope || !transport.isCurrent()) return;
       setState((previous) => ({
@@ -349,8 +486,65 @@ export function useApprovalModelSettings(
     }
   }
 
+  function save(confirmed?: NonNullable<typeof preview>) {
+    if (!editable || draftNeedsReselection || backupNeedsReselection) return;
+    if (current.mode === "space" && write) {
+      void mutate(async () => {
+        await transport.setModel(write);
+        return null;
+      });
+    } else if (
+      current.mode === "account" &&
+      preview &&
+      confirmed?.snapshot === preview.snapshot &&
+      confirmed.draft === preview.draft
+    ) {
+      const { snapshot, value, draft } = confirmed;
+      void mutate(() =>
+        transport.updateModelDefaults({
+          scope: "account",
+          value,
+          expectedRevision: draft.expectedRevision,
+          followingSpaceIds: snapshot.followingSpaces.map(({ id }) => id),
+          clientNonce: transport.nonce(),
+        }),
+      );
+    }
+  }
+
+  function toggleOverride(enabled: boolean) {
+    const snapshot = current.defaults;
+    if (
+      !snapshot ||
+      current.mode !== "space" ||
+      current.phase !== "idle" ||
+      current.draft ||
+      current.failure ||
+      current.problem ||
+      latest.current !== current ||
+      !transport.isCurrent()
+    )
+      return;
+    if (enabled && snapshot.effective.missing.length) {
+      setState((previous) => ({ ...previous, replacing: true }));
+      return;
+    }
+    void mutate(() =>
+      transport.updateModelDefaults({
+        scope: "space",
+        enabled,
+        expectedRevision: snapshot.space.revision,
+        expectedAccountRevision: snapshot.account.revision,
+        expectedEffectiveVersion: snapshot.effective.version,
+        clientNonce: transport.nonce(),
+      }),
+    );
+  }
+
   return {
     ...current,
+    settings: saved,
+    inherited,
     selection,
     option,
     primaryOptions,
@@ -362,7 +556,7 @@ export function useApprovalModelSettings(
     backupNeedsReselection,
     pick,
     setPrimaryThinking,
-    setBackupThinking: (choice: ApprovalModelChoice, level: ApprovalEffort | null) => {
+    setBackupThinking: (choice: ApprovalEditorChoice, level: ApprovalEffort | null) => {
       const option = backupOptionFor(choice);
       if (!option || (level && !option.thinkingLevels?.includes(level))) return;
       editBackups((choices) =>
@@ -371,17 +565,17 @@ export function useApprovalModelSettings(
         ),
       );
     },
-    addBackup: (choice: ApprovalModelOption) => {
+    addBackup: (choice: ApprovalEditorOption) => {
       editBackups((choices) =>
         choices.length >= MAX_MODEL_BACKUPS || choices.some((item) => sameChoice(item, choice))
           ? choices
           : [...choices, choice],
       );
     },
-    removeBackup: (choice: ApprovalModelChoice) => {
+    removeBackup: (choice: ApprovalEditorChoice) => {
       editBackups((choices) => choices.filter((item) => !sameChoice(item, choice)));
     },
-    moveBackup: (choice: ApprovalModelChoice, direction: -1 | 1) => {
+    moveBackup: (choice: ApprovalEditorChoice, direction: -1 | 1) => {
       editBackups((choices) =>
         moveBackupChoice(
           choices,
@@ -390,6 +584,31 @@ export function useApprovalModelSettings(
         ),
       );
     },
+    toggleOverride,
+    scopeBusy,
+    offerScopeToggle,
+    unsupportedThinking,
+    scopeToggleDisabled: scopeBusy || Boolean(current.failure || current.problem),
+    setMode: (mode: Mode) => {
+      if (
+        !current.draft &&
+        !current.replacing &&
+        !owner.current?.busy &&
+        latest.current === current &&
+        transport.isCurrent()
+      )
+        setState((previous) => ({ ...previous, mode, problem: null }));
+    },
+    cancel: () => {
+      if (!owner.current?.busy && latest.current === current && transport.isCurrent())
+        setState((previous) => ({ ...previous, draft: null, replacing: false }));
+    },
+    blockedSave:
+      !editable ||
+      draftNeedsReselection ||
+      backupNeedsReselection ||
+      (current.mode === "space" && !write),
+    preview,
     save,
     reload: () => load(true),
   };

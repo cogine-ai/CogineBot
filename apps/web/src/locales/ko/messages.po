@@ -7647,3 +7647,39 @@ msgstr "모델을 불러오지 못했습니다"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Approval model backups"
 msgstr "승인용 예비 모델"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model scope"
+msgstr "승인 모델 적용 범위"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model source"
+msgstr "승인 모델 설정 출처"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Follow my default"
+msgstr "내 기본값 따르기"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Override in this Space"
+msgstr "이 스페이스에서 재정의"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Several connections match. Choose one for this Space."
+msgstr "일치하는 연결이 여러 개 있습니다. 이 스페이스에서 사용할 연결을 선택하세요."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Connect a model in this Space."
+msgstr "이 스페이스에서 모델을 연결하세요."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Temporarily unavailable"
+msgstr "일시적으로 사용할 수 없음"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This connection uses its default thinking level."
+msgstr "이 연결은 기본 사고 수준을 사용합니다."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Change my default approval models?"
+msgstr "내 기본 승인 모델을 변경할까요?"
