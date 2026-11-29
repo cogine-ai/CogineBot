@@ -1508,6 +1508,30 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       await expect(
         inC(() => c.autoReview.updateModelDefaults(setScope(duplicate, true, "ambiguous-copy"))),
       ).resolves.toMatchObject({ status: "unavailable" });
+      await expect(
+        inC(() =>
+          c.autoReview.setModel({
+            enableSpaceOverride: true,
+            expectedRevision: duplicate.space.revision,
+            model: {
+              ...model,
+              modelCredentialId: cPrimary.id,
+              expectedConnectionRevision: cPrimary.connectionRevision,
+            },
+            backups: [],
+          }),
+        ),
+      ).resolves.toMatchObject({ model: { ...model, modelCredentialId: cPrimary.id } });
+      const explicit = await inC(() => c.autoReview.modelDefaults());
+      expect(explicit.effective).toMatchObject({ source: "space", missing: [] });
+      await expect(
+        inC(() =>
+          c.autoReview.updateModelDefaults(setScope(explicit, false, "resume-after-explicit")),
+        ),
+      ).resolves.toMatchObject({
+        status: "updated",
+        settings: { effective: { source: "account" } },
+      });
       await inC(() =>
         c.models.disconnect({
           provider,

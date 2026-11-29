@@ -18,10 +18,12 @@ import {
   runModelChoice,
   selectConfiguredModel,
   selectDefaultCredentialId,
+  spaceApprovalModelChoiceReader,
   validateConnectedModelChoice,
   validateModelAuthAvailability,
 } from "./model-selection.js";
 import { listAvailablePiCatalog } from "./pi-catalog-availability.js";
+import { CodexCatalogCache } from "./pi-codex-catalog.js";
 import { listPiCatalog } from "./pi-models.js";
 import { ProviderCatalogSelections } from "./pi-provider-catalog.js";
 
@@ -1422,6 +1424,107 @@ describe("connected model validation", () => {
 });
 
 describe("helper model connections", () => {
+  it("prepares approval-only Codex choices in a cold worker and rechecks without external reads", async () => {
+    const actor = { userId: "user-1", spaceId: "space-1" };
+    const provider = "openai-codex";
+    const dynamicModel = "gpt-fixture-review";
+    const known = listPiCatalog().filter((item) => item.provider === provider);
+    const anchors = known.slice(0, Math.ceil(known.length / 4)).map(({ id }) => id);
+    const codex = { ...credential(provider, null), preferences: [{ modelId: anchors[0] }] };
+    const remote = { ...credential("openrouter", null), preferences: [{ modelId: "remote" }] };
+    const local = { ...credential("openai-compatible", null), preferences: [{ modelId: "local" }] };
+    const rows = [codex, remote, local];
+    let rotate = false;
+    const findMany = vi.fn(async () => rows);
+    const prisma = {
+      userModelCredential: { findMany },
+      secret: {
+        findMany: async () =>
+          rows.map(({ secretId }) => ({
+            id: secretId,
+            ciphertext: rotate && secretId === codex.secretId ? "rotated" : secretId,
+          })),
+      },
+    } as unknown as PrismaClient;
+    const load = vi.fn(async (value: string) => {
+      if (value === remote.secretId) throw new SecretStoreUnavailableError();
+      return JSON.stringify(
+        value === codex.secretId
+          ? {
+              type: "oauth",
+              access: "fixture-access",
+              refresh: "fixture-refresh",
+              expires: Date.now() + 60_000,
+              accountId: "fixture-oauth-account",
+            }
+          : {
+              kind: "openai_compatible",
+              apiKey: "fixture-key",
+              baseUrl: "https://models.example.test/v1",
+              enabledModelIds: ["local"],
+            },
+      );
+    });
+    const directoryFetch = () =>
+      vi.fn<typeof fetch>(async () =>
+        Response.json({
+          models: [...anchors, dynamicModel].map((slug) => ({
+            slug,
+            visibility: "list",
+            supported_in_api: true,
+          })),
+        }),
+      );
+    const settingsFetch = directoryFetch();
+    const workerFetch = directoryFetch();
+    const settings = spaceApprovalModelChoiceReader(
+      { load },
+      {
+        catalog: new CodexCatalogCache({ fetch: settingsFetch }),
+      },
+    );
+    const worker = spaceApprovalModelChoiceReader(
+      { load },
+      {
+        catalog: new CodexCatalogCache({ fetch: workerFetch }),
+      },
+    );
+    const desired = {
+      provider,
+      modelId: dynamicModel,
+      modelCredentialId: codex.id,
+      connectionRevision: codex.connectionRevision,
+    };
+    const preparedSettings = await settings(prisma, actor, undefined, true);
+    expect(preparedSettings.choices).toContainEqual(expect.objectContaining(desired));
+    expect(settingsFetch).toHaveBeenCalledOnce();
+    expect(workerFetch).not.toHaveBeenCalled();
+    const preparedWorker = await worker(prisma, actor, undefined, true);
+    expect(workerFetch).toHaveBeenCalledOnce();
+    expect(preparedWorker.choices).toContainEqual(expect.objectContaining(desired));
+    expect(preparedWorker.uncertainProviders).toEqual(new Set(["openrouter"]));
+    expect(preparedWorker.choices).toContainEqual(
+      expect.objectContaining({
+        modelId: "local",
+        modelCredentialId: local.id,
+      }),
+    );
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId: actor.userId, preferences: { some: actor } },
+      }),
+    );
+
+    load.mockClear();
+    expect(await worker(prisma, actor)).toEqual(preparedWorker);
+    rotate = true;
+    const moved = await worker(prisma, actor);
+    expect(moved.uncertainProviders).toEqual(new Set(["openrouter", provider]));
+    expect(moved.choices).not.toContainEqual(expect.objectContaining(desired));
+    expect(load).not.toHaveBeenCalled();
+    expect(workerFetch).toHaveBeenCalledOnce();
+  });
+
   it("keeps duplicate settings labels aligned when a legacy connection has no selectable model", async () => {
     const actor = { userId: "user-1", spaceId: "space-1" };
     const baseUrl = "https://models.example.test/v1";

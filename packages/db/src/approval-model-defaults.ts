@@ -27,11 +27,12 @@ type ApprovalReader = Pick<PrismaClient, "spaceMember" | "userModelCredential" |
 type Account = ApprovalModelDefaults["account"];
 type Choice = ApprovalModelDefaults["choices"][number];
 type LocalChoice = Choice & { modelCredentialId: string; connectionRevision: number };
+type LocalChoices = { choices: LocalChoice[]; uncertainProviders: ReadonlySet<string> };
 type ApprovalChoiceReader = (
   prisma: ApprovalReader,
   scope: Scope,
   providers?: string[],
-) => Promise<LocalChoice[]>;
+) => Promise<LocalChoices>;
 type Effective = Omit<ApprovalModelDefaults["effective"], "version"> & {
   accountRevision: number | null;
   connections: Array<ApprovalModelChoice & { connectionRevision: number }>;
@@ -84,7 +85,7 @@ async function readApprovalSources(prisma: Pick<ApprovalReader, "spaceMember">, 
 async function resolveApprovalModels(
   account: Account,
   space: ApprovalModelDefaults["space"],
-  listChoices: (providers: string[]) => Promise<LocalChoice[]>,
+  listChoices: (providers: string[]) => Promise<LocalChoices>,
 ): Promise<Effective> {
   const { model, backups } = account.value;
   if (space.overridesAccount)
@@ -109,7 +110,7 @@ async function resolveApprovalModels(
       unsupportedThinking: [],
     };
   const entries = [model, ...backups];
-  const candidates = await listChoices([
+  const { choices: candidates, uncertainProviders } = await listChoices([
     ...new Set(entries.flatMap((choice) => choice?.provider ?? [])),
   ]);
   const missing: Effective["missing"] = [];
@@ -119,6 +120,10 @@ async function resolveApprovalModels(
   const fallback: ApprovalModelChoice[] = [];
   for (const [position, choice] of entries.entries()) {
     if (!choice) continue;
+    if (uncertainProviders.has(choice.provider)) {
+      missing.push({ choice, position, reason: "unavailable" });
+      continue;
+    }
     const matches = candidates.filter((item) => preferenceKey(item) === preferenceKey(choice));
     const [candidate] = matches;
     if (matches.length !== 1 || !candidate) {
@@ -240,7 +245,8 @@ async function readSettings(
   );
   const unique = new Map<string, Choice>();
   const ambiguous = new Set<string>();
-  for (const candidate of candidates) {
+  for (const candidate of candidates.choices) {
+    if (candidates.uncertainProviders.has(candidate.provider)) continue;
     const { provider, modelId, thinkingLevels } = candidate;
     const key = preferenceKey(candidate);
     if (unique.has(key)) ambiguous.add(key);

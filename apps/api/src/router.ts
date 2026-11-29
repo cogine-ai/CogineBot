@@ -112,7 +112,6 @@ import {
   listOwnedModelConnections,
   listPiCatalog,
   listScratchpadItems,
-  listSpaceApprovalModelChoices,
   listSpaceBotCredentialMetadata,
   liveThinkingLevels,
   loadStoredModelSecret,
@@ -178,6 +177,7 @@ import {
   screenLeaseIdForRun,
   scriptedCatalogEntry,
   serializeModelSecret,
+  spaceApprovalModelChoiceReader,
   stopCancelledGroupComputer,
   stoppedComputerControl,
   storeBotSecret,
@@ -301,6 +301,7 @@ import {
   deleteEmptySpaceForMember,
   deleteUnreferencedCredentialSecret,
   ensureBoard,
+  findAuthorizedSpaceModelCredential,
   findBoundModelCredential,
   findDefaultVoiceCredential,
   findEffectiveApprovalModels,
@@ -1341,7 +1342,6 @@ export function createRouter(deps: RouterDeps) {
       },
     );
   const codexCatalog = deps.codexCatalog ?? new CodexCatalogCache();
-  const approvalChoices = approvalChoicesReader(deps, codexCatalog);
   const inferenceProbesEnabled = deps.env.agentRuntime === "pi" && !deps.scriptedRuntime;
   const probeInference = deps.modelInferenceProbe ?? probeModelInference;
   const canProbeInference = (provider: string, modelId: string) =>
@@ -9436,18 +9436,24 @@ export function createRouter(deps: RouterDeps) {
         return loadAutoReviewSettings(deps, context.actor, codexCatalog);
       }),
       getModel: authed.autoReview.getModel.handler(async ({ context }) => {
-        const { model, backups, revision } = await findEffectiveApprovalModels(
-          deps.prisma,
+        const { model, backups, revision } = await effectiveApprovalModels(
+          deps,
           context.actor,
-          approvalChoices,
+          codexCatalog,
         );
         return { model, ...(backups ? { backups } : {}), revision };
       }),
-      modelDefaults: authed.autoReview.modelDefaults.handler(({ context }) =>
-        readApprovalModelDefaults(deps.prisma, context.actor, approvalChoices),
-      ),
-      updateModelDefaults: authed.autoReview.updateModelDefaults.handler(({ context, input }) =>
-        updateApprovalModelDefaults(deps.prisma, context.actor, input, approvalChoices),
+      modelDefaults: authed.autoReview.modelDefaults.handler(async ({ context }) => {
+        const choices = approvalChoicesReader(deps, codexCatalog);
+        await choices(deps.prisma, context.actor, undefined, true);
+        return readApprovalModelDefaults(deps.prisma, context.actor, choices);
+      }),
+      updateModelDefaults: authed.autoReview.updateModelDefaults.handler(
+        async ({ context, input }) => {
+          const choices = approvalChoicesReader(deps, codexCatalog);
+          await choices(deps.prisma, context.actor, undefined, true);
+          return updateApprovalModelDefaults(deps.prisma, context.actor, input, choices);
+        },
       ),
       modelOptions: authed.autoReview.modelOptions.handler(async ({ context }) => {
         const connections = await listOwnedModelConnections(
@@ -9482,11 +9488,11 @@ export function createRouter(deps: RouterDeps) {
         const assertCurrentRevision = async (prisma: Pick<PrismaClient, "spaceMember">) => {
           const { space, followsAccount } = await readLocalApprovalModelForEdit(prisma, actor);
           if (space.revision !== input.expectedRevision) throw conflict();
-          if (followsAccount)
+          if (followsAccount && !input.enableSpaceOverride)
             throw new ORPCError("CONFLICT", {
               message: "Enable this Space's override to edit its models.",
             });
-          return space;
+          return followsAccount ? { model: null, backups: [], revision: space.revision } : space;
         };
         const current = await assertCurrentRevision(deps.prisma);
         const primary = input.model === undefined ? current.model : input.model;
@@ -9544,6 +9550,18 @@ export function createRouter(deps: RouterDeps) {
                 await validateModelBinding(tx, deps.secrets, actor, binding, auth, {
                   lockConnection: true,
                 });
+                if (
+                  input.enableSpaceOverride &&
+                  !(await findAuthorizedSpaceModelCredential(
+                    tx,
+                    actor,
+                    binding.modelProvider,
+                    binding.modelCredentialId,
+                  ))
+                )
+                  throw new ORPCError("CONFLICT", {
+                    message: "Model connection is unavailable in this Space.",
+                  });
                 const level = updates[index]?.thinkingLevel;
                 if (level && !auth?.approvalThinkingLevels?.includes(level))
                   throw new ORPCError("BAD_REQUEST", {
@@ -10192,16 +10210,18 @@ function partitionBySpace<T extends { spaceId: string }>(rows: T[]): Map<string,
   return partitioned;
 }
 
-function approvalChoicesReader(
-  deps: RouterDeps,
-  codexCatalog: CodexLiveCatalog,
-): Parameters<typeof findEffectiveApprovalModels>[2] {
-  return (prisma, actor, providers) =>
-    listSpaceApprovalModelChoices(prisma, deps.secrets, actor, {
-      providers,
-      catalog: deps.env.modelLiveCatalogEnabled === false ? undefined : codexCatalog,
-      providerSelections: deps.providerCatalogSelections,
-    });
+function approvalChoicesReader(deps: RouterDeps, codexCatalog: CodexLiveCatalog) {
+  return spaceApprovalModelChoiceReader(deps.secrets, {
+    catalog: deps.env.modelLiveCatalogEnabled === false ? undefined : codexCatalog,
+    providerSelections: deps.providerCatalogSelections,
+  });
+}
+
+function effectiveApprovalModels(deps: RouterDeps, actor: Actor, codexCatalog: CodexLiveCatalog) {
+  const choices = approvalChoicesReader(deps, codexCatalog);
+  return findEffectiveApprovalModels(deps.prisma, actor, (store, scope, providers) =>
+    choices(store, scope, providers, true),
+  );
 }
 
 async function loadAutoReviewSettings(
@@ -10214,7 +10234,7 @@ async function loadAutoReviewSettings(
       where: { spaceId_userId: { spaceId: actor.spaceId, userId: actor.userId } },
       select: { enabled: true },
     }),
-    findEffectiveApprovalModels(deps.prisma, actor, approvalChoicesReader(deps, codexCatalog)),
+    effectiveApprovalModels(deps, actor, codexCatalog),
   ]);
   const enabled = preference?.enabled ?? deploymentAutoReviewDefault(process.env);
   const boundCheckerAvailable = async (model: ApprovalModelChoice) => {

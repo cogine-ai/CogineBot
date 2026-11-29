@@ -1386,10 +1386,18 @@ export const ApprovalModelSaveInputSchema = z
     model: ApprovalModelSelectionSchema.nullable().optional(),
     backups: z.array(ApprovalModelSelectionSchema).max(MAX_MODEL_BACKUPS).optional(),
     expectedRevision: z.number().int().nonnegative(),
+    enableSpaceOverride: z.literal(true).optional(),
   })
   .refine(({ model, backups }) => model !== undefined || backups !== undefined, {
     message: "Choose which approval models to update",
-  });
+  })
+  .refine(
+    ({ enableSpaceOverride, model, backups }) =>
+      !enableSpaceOverride || (model !== undefined && backups !== undefined),
+    {
+      message: "Choose the complete Space approval settings.",
+    },
+  );
 export type ApprovalModelSaveInput = z.infer<typeof ApprovalModelSaveInputSchema>;
 
 export const ApprovalModelOptionSchema = ApprovalModelSelectionSchema.extend({

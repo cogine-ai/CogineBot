@@ -55,7 +55,7 @@ export const ApprovalModelDefaultsSchema = z.object({
       z.object({
         choice: ApprovalModelPreferenceSchema,
         position: z.number().int().nonnegative(),
-        reason: z.enum(["missing", "ambiguous"]),
+        reason: z.enum(["missing", "ambiguous", "unavailable"]),
       }),
     ),
     unsupportedThinking: z.array(z.number().int().nonnegative()),
