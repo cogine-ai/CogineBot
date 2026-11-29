@@ -68,8 +68,10 @@ type CodexConnectionScope = { secretId: string; connectionRevision: number };
  */
 export type CodexCatalogAccount = {
   accountId: string;
+  /** Identifies the bearer snapshot even before it belongs to a saved connection. */
+  bearerDigest: string;
   accessToken: () => Promise<string | null>;
-  connection?: CodexConnectionScope & { bearerDigest: string };
+  connection?: CodexConnectionScope;
 };
 
 type CodexCacheReadOptions = {
@@ -296,7 +298,7 @@ export class CodexCatalogCache implements CodexLiveCatalog {
       account.accountId,
       account.connection?.secretId,
       account.connection?.connectionRevision,
-      account.connection?.bearerDigest,
+      account.bearerDigest,
     ]);
     const { models, failure } = await this.cache.readObservation(
       key,
@@ -363,9 +365,8 @@ function codexAccountHandle(
   const { access, expires } = credential;
   return {
     accountId,
-    ...(connection && {
-      connection: { ...connection, bearerDigest: credentialDigest(access) },
-    }),
+    bearerDigest: credentialDigest(access),
+    ...(connection && { connection }),
     accessToken: async () => {
       if (expires > Date.now()) return access;
       onExpiredToken?.();

@@ -309,6 +309,7 @@ describe("parseCodexCatalog", () => {
 describe("CodexCatalogCache", () => {
   const account = (accessToken: string | null = ACCESS_TOKEN) => ({
     accountId: ACCOUNT_ID,
+    bearerDigest: credentialDigest(accessToken ?? ACCESS_TOKEN),
     accessToken: async () => accessToken,
   });
 
@@ -474,7 +475,7 @@ describe("CodexCatalogCache", () => {
       });
       const fetchImpl = listFetch();
       const cache = new CodexCatalogCache({ fetch: fetchImpl, waitMs: 10, deadlineMs: 40 });
-      const read = cache.read("user-1", { accountId: ACCOUNT_ID, accessToken: () => lateToken });
+      const read = cache.read("user-1", { ...account(), accessToken: () => lateToken });
       await vi.advanceTimersByTimeAsync(40);
       expect(await read).toBeUndefined();
       unlock(ACCESS_TOKEN);
@@ -528,7 +529,6 @@ describe("CodexCatalogCache", () => {
         connection: {
           secretId: "fixture-secret",
           connectionRevision: 7,
-          bearerDigest: credentialDigest(ACCESS_TOKEN),
         },
       };
       expect(await cache.read("user-1", scope, { freshOnly: true, onFailure })).toBeUndefined();
@@ -541,10 +541,7 @@ describe("CodexCatalogCache", () => {
       const refreshed = {
         ...scope,
         accessToken: async () => "fixture-refreshed-token",
-        connection: {
-          ...scope.connection,
-          bearerDigest: credentialDigest("fixture-refreshed-token"),
-        },
+        bearerDigest: credentialDigest("fixture-refreshed-token"),
       };
       expect(await cache.read("user-1", refreshed, { freshOnly: true, onFailure })).toEqual([]);
       expect(onFailure).not.toHaveBeenCalled();
@@ -661,7 +658,7 @@ describe("CodexCatalogCache", () => {
 
     await cache.read("user-1", account());
     await cache.read("user-2", account());
-    await cache.read("user-1", { accountId: "acct-other", accessToken: async () => ACCESS_TOKEN });
+    await cache.read("user-1", { ...account(), accountId: "acct-other" });
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
@@ -669,8 +666,8 @@ describe("CodexCatalogCache", () => {
     const fetchImpl = listFetch();
     const cache = new CodexCatalogCache({ fetch: fetchImpl, now: () => 0, waitMs: 50 });
 
-    await cache.read("ab", { accountId: "c", accessToken: async () => ACCESS_TOKEN });
-    await cache.read("a", { accountId: "bc", accessToken: async () => ACCESS_TOKEN });
+    await cache.read("ab", { ...account(), accountId: "c" });
+    await cache.read("a", { ...account(), accountId: "bc" });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
@@ -722,7 +719,7 @@ describe("CodexCatalogCache", () => {
       failureTtlMs: 30_000,
     });
     let bearer: string | null = ACCESS_TOKEN;
-    const liveAccount = { accountId: ACCOUNT_ID, accessToken: async () => bearer };
+    const liveAccount = { ...account(), accessToken: async () => bearer };
 
     expect((await cache.read("user-1", liveAccount))?.[0]?.slug).toBe(SPARK);
 
@@ -812,19 +809,19 @@ describe("codexLiveListsModel", () => {
     const old = {
       accountId: ACCOUNT_ID,
       accessToken: async () => "old-access",
+      bearerDigest: credentialDigest("old-access"),
       connection: {
         secretId: "secret-a",
         connectionRevision: 1,
-        bearerDigest: credentialDigest("old-access"),
       },
     };
     const current = {
       ...old,
       accessToken: async () => "next-access",
+      bearerDigest: credentialDigest("next-access"),
       connection: {
         secretId: "secret-b",
         connectionRevision: 2,
-        bearerDigest: credentialDigest("next-access"),
       },
     };
     const [oldList, newList] = await Promise.all([
@@ -836,9 +833,14 @@ describe("codexLiveListsModel", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["cached", "pending"] as const)(
-    "keeps a %s directory result scoped to the bearer even at the same connection revision",
-    async (state) => {
+  it.each([
+    ["cached", undefined],
+    ["pending", undefined],
+    ["cached", { secretId: "fixture-secret", connectionRevision: 7 }],
+    ["pending", { secretId: "fixture-secret", connectionRevision: 7 }],
+  ] as const)(
+    "keeps a %s catalog result scoped to the bearer with connection %j",
+    async (state, connection) => {
       const listed = () =>
         okResponse(catalogPayload([{ slug: SPARK, visibility: "list", supported_in_api: true }]));
       let finishOldRequest: ((response: Response) => void) | undefined;
@@ -851,7 +853,6 @@ describe("codexLiveListsModel", () => {
         });
       });
       const cache = new CodexCatalogCache({ fetch: fetchImpl, waitMs: 500 });
-      const connection = { secretId: "fixture-secret", connectionRevision: 7 };
       const previous = readCodexLiveModels(cache, "user-1", oauthSecret("old-access"), {
         connection,
       });
@@ -893,7 +894,8 @@ describe("codexLiveListsModel", () => {
     expect(read).toHaveBeenCalledWith(
       "user-1",
       expect.objectContaining({
-        connection: { ...connection, bearerDigest: credentialDigest(ACCESS_TOKEN) },
+        connection,
+        bearerDigest: credentialDigest(ACCESS_TOKEN),
       }),
       { connection },
     );
@@ -1065,8 +1067,8 @@ describe("codexLiveCatalogsForSpace", () => {
         connection: {
           secretId: "secret-a",
           connectionRevision: 1,
-          bearerDigest: credentialDigest(ACCESS_TOKEN),
         },
+        bearerDigest: credentialDigest(ACCESS_TOKEN),
       }),
     );
     expect(read).toHaveBeenCalledWith(
@@ -1076,8 +1078,8 @@ describe("codexLiveCatalogsForSpace", () => {
         connection: {
           secretId: "secret-b",
           connectionRevision: 2,
-          bearerDigest: credentialDigest(ACCESS_TOKEN),
         },
+        bearerDigest: credentialDigest(ACCESS_TOKEN),
       }),
     );
     expect(secrets.put).not.toHaveBeenCalled();
