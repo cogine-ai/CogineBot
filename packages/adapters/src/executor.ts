@@ -7899,7 +7899,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 return;
               }
               const timeoutMs = autoReviewTimeoutMs();
-              const reviewDeadline = Date.now() + timeoutMs;
+              const reviewDeadline = performance.now() + timeoutMs;
+              let remainingCatalogWaitMs = Math.floor(timeoutMs / 4);
               const reviewContext: AdapterContext = {
                 operationId: `auto-review:${runId}`,
                 traceId: `auto-review:${runId}`,
@@ -7988,9 +7989,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     judgeKey.oauth &&
                     deps.codexCatalog
                   ) {
-                    // The API and worker have separate caches. Give an account-only
-                    // effort a chance to load while reserving time for inference.
-                    const waitMs = Math.floor(Math.max(0, reviewDeadline - Date.now()) / 4);
+                    // Bound delays from separate worker caches across all checker attempts.
+                    const startedAt = performance.now();
+                    const waitMs = Math.floor(
+                      Math.min(remainingCatalogWaitMs, Math.max(0, reviewDeadline - startedAt) / 4),
+                    );
                     if (waitMs > 0) {
                       const model = await codexLiveModel(
                         deps.codexCatalog,
@@ -7999,6 +8002,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                         candidate.model,
                         { connection: reviewCredential, freshOnly: true, waitMs },
                       );
+                      remainingCatalogWaitMs -= performance.now() - startedAt;
                       reviewContext.signal.throwIfAborted();
                       supportedThinkingLevels = model && liveThinkingLevels(model);
                       if (supportedThinkingLevels?.includes(requestedThinkingLevel))

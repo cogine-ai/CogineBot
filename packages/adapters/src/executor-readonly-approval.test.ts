@@ -3869,25 +3869,41 @@ describe("automatic review connection accounting", () => {
     { requested: "low", accountListsLevel: false, expectedLevel: "low", lookupCount: 1 },
     { requested: "minimal", accountListsLevel: true, expectedLevel: "minimal", lookupCount: 2 },
     { requested: "minimal", accountListsLevel: false, expectedLevel: undefined, lookupCount: 2 },
+    {
+      requested: "minimal",
+      accountListsLevel: false,
+      expectedLevel: undefined,
+      lookupCount: 5,
+      sharedBudget: true,
+    },
   ])(
     "dispatches an approval while the account catalog refreshes ($requested, accountLists=$accountListsLevel)",
-    async ({ requested, accountListsLevel, expectedLevel, lookupCount }) => {
+    async ({ requested, accountListsLevel, expectedLevel, lookupCount, sharedBudget }) => {
       const provider = "openai-codex";
       const modelId = "gpt-6-sol";
       const modelCredentialId = "fixture-codex-review";
-      const secretId = "fixture-codex-review-secret";
+      const backups = sharedBudget ? ["fixture-codex-backup-a", "fixture-codex-backup-b"] : [];
+      const connections = [modelCredentialId, ...backups];
+      const catalogWaits: number[] = [];
+      let elapsed = 0;
       const read = vi.fn<NonNullable<ExecutorDeps["codexCatalog"]>["read"]>(
-        async (_userId, _account, options) =>
-          !options?.freshOnly || (options.waitMs && accountListsLevel)
-            ? [
-                {
-                  slug: modelId,
-                  reasoningEfforts: options?.freshOnly ? [requested] : ["low"],
-                  supportsImages: false,
-                  supportsFastTier: false,
-                },
-              ]
-            : undefined,
+        async (_userId, _account, options) => {
+          if (options?.waitMs) {
+            const waitMs = options.waitMs;
+            elapsed += catalogWaits.length ? waitMs : Math.floor(waitMs / 2);
+            catalogWaits.push(waitMs);
+          }
+          if (!options?.freshOnly || (options.waitMs && accountListsLevel))
+            return [
+              {
+                slug: modelId,
+                reasoningEfforts: options?.freshOnly ? [requested] : ["low"],
+                supportsImages: false,
+                supportsFastTier: false,
+              },
+            ];
+          return undefined;
+        },
       );
       const f = fixture({
         name: "demo_send_message",
@@ -3912,36 +3928,64 @@ describe("automatic review connection accounting", () => {
           approvalModelId: modelId,
           approvalModelCredentialId: modelCredentialId,
           approvalModelThinkingLevel: requested,
+          approvalModelBackups: backups.map((id) => ({
+            provider,
+            modelId,
+            modelCredentialId: id,
+            thinkingLevel: requested,
+          })),
           approvalModelRevision: 1,
         })),
       });
       Object.assign(f.prisma.userModelCredential, {
-        findFirst: vi.fn(async () => ({
-          id: modelCredentialId,
-          userId: f.runRecord.userId,
-          provider,
-          secretId,
-          connectionRevision: 1,
-          preferences: [],
-        })),
+        findFirst: vi.fn(async ({ where }: DbModule.Prisma.UserModelCredentialFindFirstArgs) => {
+          const id = connections.find((id) => id === where?.id);
+          return id
+            ? {
+                id,
+                userId: f.runRecord.userId,
+                provider,
+                secretId: `secret-${id}`,
+                connectionRevision: 1,
+                preferences: [],
+              }
+            : null;
+        }),
       });
       Object.assign(f.prisma.secret, {
-        findFirst: vi.fn(async () => ({ id: secretId, ciphertext: secret })),
+        findFirst: vi.fn(async ({ where }: { where: { id: string } }) => ({
+          id: where.id,
+          ciphertext: secret,
+        })),
       });
       const runMain = f.runtimeRun.getMockImplementation()!;
+      const reviewers: string[] = [];
       f.runtimeRun.mockImplementation(async function* (request, context) {
         if (request.runId.endsWith(":auto-review")) {
+          const expectedConnection = connections[reviewers.length]!;
           expect(request.model).toMatchObject({
             provider,
             id: modelId,
-            modelCredentialId,
+            modelCredentialId: expectedConnection,
             thinkingLevel: expectedLevel,
             supportedThinkingLevels: accountListsLevel ? [requested] : undefined,
           });
-          yield { type: "done", text: '{"decision":"pass"}' };
+          reviewers.push(expectedConnection);
+          yield {
+            type: "done",
+            text: reviewers.length < connections.length ? "No verdict" : '{"decision":"pass"}',
+          };
         } else yield* runMain(request, context);
       });
-      await f.run();
+      const clock = sharedBudget
+        ? vi.spyOn(performance, "now").mockImplementation(() => elapsed)
+        : undefined;
+      try {
+        await f.run();
+      } finally {
+        clock?.mockRestore();
+      }
+      expect(reviewers).toEqual(connections);
       expect(read).toHaveBeenCalledTimes(lookupCount);
       expect(read).toHaveBeenNthCalledWith(
         1,
@@ -3956,6 +4000,10 @@ describe("automatic review connection accounting", () => {
         expect(options?.freshOnly).toBe(true);
         expect(options?.waitMs).toBeGreaterThan(0);
         expect(options?.waitMs).toBeLessThanOrEqual(Math.floor(autoReviewTimeoutMs() / 4));
+      }
+      if (sharedBudget) {
+        const allowance = Math.floor(autoReviewTimeoutMs() / 4);
+        expect(catalogWaits).toEqual([allowance, allowance - Math.floor(allowance / 2)]);
       }
       expect(f.execute).toHaveBeenCalledOnce();
       expect(f.pauseRunForInput).not.toHaveBeenCalled();
