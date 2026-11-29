@@ -1,3 +1,4 @@
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { AgentRunRequest, SecretStore } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
 import type { Actor, ThinkingLevel } from "@rakazo/contracts";
@@ -14,7 +15,12 @@ import {
   type PrismaClient,
 } from "@rakazo/db";
 import { readChatGPTPlanCredential } from "./chatgpt-plan-auth.js";
-import { CHATGPT_PLAN_PROVIDER_ID, readChatGPTPlanModels } from "./chatgpt-plan-provider.js";
+import type { ChatGPTPlanModelDescriptor } from "./chatgpt-plan-provider.js";
+import {
+  buildPiChatGPTPlanModel,
+  CHATGPT_PLAN_PROVIDER_ID,
+  readChatGPTPlanModels,
+} from "./chatgpt-plan-provider.js";
 import type { modelCredentialDto } from "./model-connect.js";
 import { compatibleModelThinkingLevels } from "./model-connect.js";
 import type { ModelCredentialAuthKind } from "./pi-catalog-availability.js";
@@ -44,6 +50,7 @@ import { CHATGPT_OAUTH_PROVIDER, parseModelSecret } from "./pi-oauth.js";
 import { OPENAI_COMPATIBLE_PROVIDER_ID } from "./pi-openai-compatible-provider.js";
 import type { ProviderCatalogSelections } from "./pi-provider-catalog.js";
 import { isLegacyConfiguredOpenRouterModel } from "./pi-provider-catalog.js";
+import { runtimeThinkingLevels } from "./thinking-defaults.js";
 
 type ModelCredential = Awaited<ReturnType<typeof findDefaultModelCredential>>;
 
@@ -52,6 +59,30 @@ export function isCatalogModelChoice(provider: string, modelId: string) {
   return [...listPiCatalog(), scriptedCatalogEntry].some(
     (item) => item.provider === provider && item.id === modelId,
   );
+}
+
+export function approvalConnectionThinkingLevels(
+  provider: string,
+  modelId: string,
+  secret: StoredModelSecret,
+  credential: { supportsImages?: boolean; defaultModel?: string | null },
+  accountModel?: CodexCatalogModel | ChatGPTPlanModelDescriptor,
+) {
+  let levels: readonly ThinkingLevel[];
+  if (provider === OPENAI_COMPATIBLE_PROVIDER_ID && secret.kind === "openai_compatible") {
+    levels = compatibleModelThinkingLevels(secret, modelId, credential);
+  } else if (accountModel && "id" in accountModel) {
+    const model = buildPiChatGPTPlanModel(accountModel);
+    levels = model.reasoning ? getSupportedThinkingLevels(model) : [];
+  } else {
+    // A directory-only model has no bundled effort fallback.
+    levels =
+      (accountModel && liveThinkingLevels(accountModel)) ??
+      (isCatalogModelChoice(provider, modelId)
+        ? runtimeThinkingLevels({ provider, id: modelId })
+        : []);
+  }
+  return levels.filter((level) => level !== "off");
 }
 
 export function defaultCatalogModelId(
@@ -497,24 +528,21 @@ export async function listOwnedModelConnections(
         }),
       )
     : undefined;
-  const catalogThinking = savedChoices
-    ? new Map(
-        listPiCatalog().map((entry) => [
-          JSON.stringify([entry.provider, entry.id]),
-          entry.thinkingLevels,
-        ]),
-      )
-    : undefined;
   const choices = await Promise.all(
     rows.map(async (row) => {
       const parsed = parsedById.get(row.secretId);
       if (!parsed) return undefined;
-      let codexThinking: Map<string, ThinkingLevel[] | undefined> | undefined;
+      const accountModels = new Map<string, CodexCatalogModel | ChatGPTPlanModelDescriptor>();
+      const planModels =
+        row.provider === CHATGPT_PLAN_PROVIDER_ID &&
+        parsed.kind === "oauth" &&
+        readChatGPTPlanCredential(parsed.credential)
+          ? readChatGPTPlanModels(parsed.credential)
+          : [];
+      for (const model of planModels) accountModels.set(model.id, model);
       let modelIds =
         row.provider === CHATGPT_PLAN_PROVIDER_ID
-          ? parsed.kind === "oauth" && readChatGPTPlanCredential(parsed.credential)
-            ? readChatGPTPlanModels(parsed.credential).map((entry) => entry.id)
-            : []
+          ? planModels.map((entry) => entry.id)
           : row.provider === OPENAI_COMPATIBLE_PROVIDER_ID
             ? parsed.kind === "openai_compatible"
               ? enabledOpenAiCompatibleModelIds(parsed, row.preferences[0]?.modelId)
@@ -528,8 +556,7 @@ export async function listOwnedModelConnections(
           freshOnly: true,
         });
         if (live) {
-          if (catalogThinking)
-            codexThinking = new Map(live.map((entry) => [entry.slug, liveThinkingLevels(entry)]));
+          for (const model of live) accountModels.set(model.slug, model);
           const byProvider = { [row.provider]: "oauth" as const };
           const available = listAvailablePiCatalog(byProvider).filter(
             (item) => item.provider === row.provider,
@@ -561,19 +588,18 @@ export async function listOwnedModelConnections(
       if (modelIds.length === 0) return undefined;
       const uniqueModelIds = [...new Set(modelIds)];
       const thinkingLevels =
-        catalogThinking &&
+        savedChoices &&
         new Map(
-          uniqueModelIds.map((modelId) => {
-            const allowed: ThinkingLevel[] | undefined =
-              parsed.kind === "openai_compatible"
-                ? compatibleModelThinkingLevels(parsed, modelId, {
-                    supportsImages: row.supportsImages,
-                    defaultModel: row.preferences[0]?.modelId,
-                  })
-                : (codexThinking?.get(modelId) ??
-                  catalogThinking.get(JSON.stringify([row.provider, modelId])));
-            return [modelId, allowed?.filter((level) => level !== "off") ?? []] as const;
-          }),
+          uniqueModelIds.map((modelId) => [
+            modelId,
+            approvalConnectionThinkingLevels(
+              row.provider,
+              modelId,
+              parsed,
+              { supportsImages: row.supportsImages, defaultModel: row.preferences[0]?.modelId },
+              accountModels.get(modelId),
+            ),
+          ]),
         );
       return {
         modelCredentialId: row.id,
@@ -581,7 +607,7 @@ export async function listOwnedModelConnections(
         label: connectionLabels?.get(row.id) ?? row.label,
         provider: row.provider,
         modelIds: uniqueModelIds,
-        thinkingLevels,
+        ...(thinkingLevels && { thinkingLevels }),
         baseUrl: parsed.kind === "openai_compatible" ? parsed.baseUrl : undefined,
       };
     }),

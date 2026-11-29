@@ -57,13 +57,26 @@ function sameSavedBackups(a: ApprovalModelChoice[], b: ApprovalModelChoice[]) {
   return a.length === b.length && a.every((choice, index) => sameSavedChoice(choice, b[index]!));
 }
 
+function withSavedThinking<T extends ApprovalModelChoice>(
+  choice: T,
+  settings: ApprovalModelSettings,
+): T {
+  if (choice.thinkingLevel !== undefined) return choice;
+  const saved = sameChoice(settings.model, choice)
+    ? settings.model
+    : settings.backups?.find((item) => sameChoice(item, choice));
+  return { ...choice, thinkingLevel: saved?.thinkingLevel };
+}
+
 function changedDraft(settings: ApprovalModelSettings, draft: Draft): Draft | null {
+  const draftModel = draft.model ? withSavedThinking(draft.model, settings) : draft.model;
+  const draftBackups = draft.backups?.map((choice) => withSavedThinking(choice, settings));
   const model =
-    draft.model !== undefined && !sameSavedChoice(draft.model, settings.model)
+    draftModel !== undefined && !sameSavedChoice(draftModel, settings.model)
       ? draft.model
       : undefined;
   const backups =
-    draft.backups && !sameSavedBackups(draft.backups, settings.backups ?? [])
+    draftBackups && !sameSavedBackups(draftBackups, settings.backups ?? [])
       ? draft.backups
       : undefined;
   return model !== undefined || backups !== undefined
@@ -84,16 +97,17 @@ export function useApprovalModelSettings(
   const [state, setState] = useState(initial);
   const owner = useRef<Scope | null>(null);
   const current = state.transport === transport && transport.isCurrent() ? state : initial;
-  const selection =
-    current.draft?.model !== undefined ? current.draft.model : (current.settings?.model ?? null);
-  const backups = current.draft?.backups ?? current.settings?.backups ?? [];
+  const saved = current.settings;
+  const chosen = current.draft?.model !== undefined ? current.draft.model : (saved?.model ?? null);
+  const selection = chosen && saved ? withSavedThinking(chosen, saved) : chosen;
+  const backups = saved
+    ? (current.draft?.backups?.map((choice) => withSavedThinking(choice, saved)) ??
+      saved.backups ??
+      [])
+    : [];
   const optionFor = (choice: ApprovalModelChoice) =>
     current.options.find((candidate) => sameChoice(candidate, choice));
   const option = selection ? optionFor(selection) : undefined;
-  const savedChoiceFor = (settings: ApprovalModelSettings, choice: ApprovalModelChoice) =>
-    sameChoice(settings.model, choice)
-      ? settings.model
-      : settings.backups?.find((saved) => sameChoice(saved, choice));
   const primaryOptions = current.options.filter(
     (candidate) =>
       sameChoice(candidate, selection) || !backups.some((item) => sameChoice(item, candidate)),
@@ -239,7 +253,7 @@ export function useApprovalModelSettings(
   }
 
   function pick(choice: ApprovalModelOption | null) {
-    edit((draft, settings) => ({
+    edit((draft) => ({
       ...draft,
       savedPrimaryWhenThinkingEdited: undefined,
       model: choice
@@ -248,7 +262,6 @@ export function useApprovalModelSettings(
             modelId: choice.modelId,
             modelCredentialId: choice.modelCredentialId,
             expectedConnectionRevision: choice.expectedConnectionRevision,
-            thinkingLevel: savedChoiceFor(settings, choice)?.thinkingLevel,
           }
         : null,
     }));
@@ -260,9 +273,9 @@ export function useApprovalModelSettings(
     const { provider, modelId, modelCredentialId, expectedConnectionRevision } = option;
     edit((draft, settings) => ({
       ...draft,
-      savedPrimaryWhenThinkingEdited: sameChoice(settings.model, option)
-        ? (settings.model ?? undefined)
-        : undefined,
+      savedPrimaryWhenThinkingEdited:
+        draft.savedPrimaryWhenThinkingEdited ??
+        (sameChoice(settings.model, option) ? (settings.model ?? undefined) : undefined),
       model: {
         provider,
         modelId,
@@ -279,9 +292,12 @@ export function useApprovalModelSettings(
       savedBackupsWhenEdited: draft.savedBackupsWhenEdited ?? settings.backups ?? [],
       backups: update(
         draft.backups ??
-          (settings.backups ?? []).map((choice) => ({
-            ...choice,
-            expectedConnectionRevision: optionFor(choice)?.expectedConnectionRevision,
+          (settings.backups ?? []).map(({ provider, modelId, modelCredentialId }) => ({
+            provider,
+            modelId,
+            modelCredentialId,
+            expectedConnectionRevision: optionFor({ provider, modelId, modelCredentialId })
+              ?.expectedConnectionRevision,
           })),
       ),
     }));
@@ -303,15 +319,7 @@ export function useApprovalModelSettings(
     setState((previous) => ({ ...previous, phase: "saving", failure: null }));
     try {
       const { backups, model, expectedRevision } = current.draft;
-      const updatedThinking = (choice: ApprovalModelChoice) =>
-        (choice.thinkingLevel ?? null) ===
-        (savedChoiceFor(current.settings!, choice)?.thinkingLevel ?? null)
-          ? undefined
-          : (choice.thinkingLevel ?? null);
-      const draft = {
-        model: model ? { ...model, thinkingLevel: updatedThinking(model) } : model,
-        expectedRevision,
-      };
+      const draft = { model, expectedRevision };
       const settings = await transport.setModel(
         backups
           ? {
@@ -321,7 +329,7 @@ export function useApprovalModelSettings(
                 modelId: choice.modelId,
                 modelCredentialId: choice.modelCredentialId,
                 expectedConnectionRevision: choice.expectedConnectionRevision!,
-                thinkingLevel: updatedThinking(choice),
+                ...(choice.thinkingLevel !== undefined && { thinkingLevel: choice.thinkingLevel }),
               })),
             }
           : draft,
@@ -367,15 +375,7 @@ export function useApprovalModelSettings(
       editBackups((choices) =>
         choices.length >= MAX_MODEL_BACKUPS || choices.some((item) => sameChoice(item, choice))
           ? choices
-          : [
-              ...choices,
-              {
-                ...choice,
-                thinkingLevel: current.settings
-                  ? savedChoiceFor(current.settings, choice)?.thinkingLevel
-                  : undefined,
-              },
-            ],
+          : [...choices, choice],
       );
     },
     removeBackup: (choice: ApprovalModelChoice) => {

@@ -1402,6 +1402,25 @@ test("saves thinking for the exact approval connections and preserves a concurre
     backups: [choice(2), choice(1)],
     revision: 4,
   });
+  await primary.selectOption(key(0));
+  await expect(thinking("Reviewer A")).toHaveValue("");
+  expect(
+    (
+      await review("setModel", {
+        model: {
+          ...choice(0),
+          expectedConnectionRevision: connections[0]!.connectionRevision,
+          thinkingLevel: "high",
+        },
+        expectedRevision: 4,
+      })
+    ).ok(),
+  ).toBe(true);
+  await save.click();
+  await expect(panel.getByRole("alert")).toContainText("Model settings changed");
+  await panel.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(thinking("Reviewer A")).toHaveValue("high");
+  await expect(save).toHaveCount(0);
 });
 
 test("saves and reloads an ordered backup model list for connected models", async ({

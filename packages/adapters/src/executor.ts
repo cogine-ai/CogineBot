@@ -7956,7 +7956,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     candidate.model,
                     (values) => runSecrets.push(...values),
                     Boolean(modelCredentialId),
-                    Boolean(candidate.thinkingLevel),
                   );
                   runSecrets.push(...judgeKey.redact);
                   const effectiveChoice = JSON.stringify([

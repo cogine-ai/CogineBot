@@ -131,6 +131,7 @@ function fixture({
   rules = [] as ActionApprovalRule[],
   autoReview = false,
   reviewProvider = autoReviewProvider,
+  codexCatalog,
   deploymentModelKey,
   trigger = "user",
   secrets = [] as string[],
@@ -199,6 +200,7 @@ function fixture({
   steering?: ClaimedSteeringMessage[];
   bot?: { name: string; title: string; description: string; instructions?: string };
   shutdownSignal?: AbortSignal;
+  codexCatalog?: ExecutorDeps["codexCatalog"];
   connections?: TestConnection[];
   connectionIds?: string[];
   onConnectionRead?: (count: number) => void;
@@ -678,6 +680,7 @@ function fixture({
     secretStore,
     deploymentModelKey,
     autoReview: reviewProvider ?? undefined,
+    codexCatalog,
     cloudAgent,
     web: webProvider,
     secretHttp,
@@ -3860,6 +3863,77 @@ describe("automatic review connection accounting", () => {
       expect(f.pauseRunForInput).toHaveBeenCalledOnce();
     },
   );
+
+  it("dispatches a configured approval effort while the account catalog refreshes", async () => {
+    const provider = "openai-codex";
+    const modelId = "gpt-6-sol";
+    const modelCredentialId = "fixture-codex-review";
+    const secretId = "fixture-codex-review-secret";
+    const read = vi.fn<NonNullable<ExecutorDeps["codexCatalog"]>["read"]>(
+      async (_userId, _account, options) =>
+        options?.waitMs === 0 ? undefined : new Promise(() => undefined),
+    );
+    const f = fixture({
+      name: "demo_send_message",
+      readOnly: false,
+      autoReview: true,
+      reviewProvider: null,
+      codexCatalog: { read },
+    });
+    const secret = serializeModelSecret({
+      kind: "oauth",
+      credential: {
+        type: "oauth",
+        access: "fixture-access",
+        refresh: "fixture-refresh",
+        expires: Date.now() + 3_600_000,
+        accountId: "fixture-account",
+      },
+    });
+    Object.assign(f.prisma.spaceMember, {
+      findUnique: vi.fn(async () => ({
+        approvalModelProvider: provider,
+        approvalModelId: modelId,
+        approvalModelCredentialId: modelCredentialId,
+        approvalModelThinkingLevel: "low",
+        approvalModelRevision: 1,
+      })),
+    });
+    Object.assign(f.prisma.userModelCredential, {
+      findFirst: vi.fn(async () => ({
+        id: modelCredentialId,
+        userId: f.runRecord.userId,
+        provider,
+        secretId,
+        connectionRevision: 1,
+        preferences: [],
+      })),
+    });
+    Object.assign(f.prisma.secret, {
+      findFirst: vi.fn(async () => ({ id: secretId, ciphertext: secret })),
+    });
+    const runMain = f.runtimeRun.getMockImplementation()!;
+    f.runtimeRun.mockImplementation(async function* (request, context) {
+      if (request.runId.endsWith(":auto-review")) {
+        expect(request.model).toMatchObject({
+          provider,
+          id: modelId,
+          modelCredentialId,
+          thinkingLevel: "low",
+        });
+        yield { type: "done", text: '{"decision":"pass"}' };
+      } else yield* runMain(request, context);
+    });
+    await f.run();
+    expect(read).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledWith(
+      f.runRecord.userId,
+      expect.objectContaining({ accountId: "fixture-account" }),
+      expect.objectContaining({ waitMs: 0 }),
+    );
+    expect(f.execute).toHaveBeenCalledOnce();
+    expect(f.pauseRunForInput).not.toHaveBeenCalled();
+  });
 });
 
 describe("optional helper model discovery", () => {
