@@ -21,10 +21,12 @@ export function ApprovalModelSettingsRows({
   rpc,
   isCurrent,
   connections,
+  onSaved,
 }: {
   rpc: typeof mobileRpc;
   isCurrent: () => boolean;
   connections: ModelCredential[];
+  onSaved(): void;
 }) {
   const { t } = useI18n();
   const styles = useThemedStyles(createStyles);
@@ -37,8 +39,9 @@ export function ApprovalModelSettingsRows({
       modelOptions: () => rpc<ApprovalModelOption[]>("autoReview/modelOptions"),
       setModel: (input: ApprovalModelSaveInput) =>
         rpc<ApprovalModelSettings>("autoReview/setModel", input),
+      onSaved,
     };
-  }, [rpc, isCurrent]);
+  }, [rpc, isCurrent, onSaved]);
   const view = useApprovalModelSettings(transport, connections);
   const title = t("Approval model");
   const defaultLabel = t("Use default");

@@ -664,12 +664,18 @@ it("edits ordered approval backups without rewriting the primary model", async (
     });
   }
   await act(async () => button("Move second · Test connection up").click());
+  const referenceReads = state.rpc.mock.calls.filter(
+    ([path]) => path === "models/references",
+  ).length;
   await act(async () => button("Save").click());
   expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
     backups: [second, first].map((model) => ({ ...model, expectedConnectionRevision: 7 })),
     expectedRevision: 5,
   });
   expect(approvalPicker().dataset.displayValue).toBe("primary · Test connection");
+  expect(state.rpc.mock.calls.filter(([path]) => path === "models/references")).toHaveLength(
+    referenceReads + 1,
+  );
 });
 
 it("discards an old account model confirmation and saves only through the current Space", async () => {

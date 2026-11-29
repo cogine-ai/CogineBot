@@ -7622,7 +7622,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           let reviewReason: string | undefined;
           let appliedReviewDecision: AutoReviewJudgeDecision | undefined;
-          let passedWithBackup = false;
+          let backupVerdict: { model: string; reason?: string } | undefined;
           // The URL-only reviewer is for an unauthenticated read. Other actions still
           // require their complete arguments, even when a destination is new.
           const newSite = siteGate === "new" && name === "web_fetch";
@@ -7925,6 +7925,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               };
               const attemptedConnections = new Set<string>();
               let usageFailed = false;
+              let passedWithBackup = false;
+              let pendingBackup = false;
               const providerFor = async (candidate: AutoReviewCandidate) => {
                 if (candidate.backup) await assertBackupCurrent();
                 const { modelCredentialId } = candidate;
@@ -8081,6 +8083,20 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     async (candidate) => {
                       const provider = await providerFor(candidate);
                       if (!provider) return undefined;
+                      if (
+                        candidate.backup &&
+                        applied?.effect.status === "intended" &&
+                        !pendingBackup
+                      ) {
+                        // Recovery must ask if the worker stops before committing the claim.
+                        const pending = await deps.prisma.externalEffect.updateMany({
+                          where: { id: applied.effect.id, status: "intended" },
+                          data: { reviewDecision: "ask", reviewReason: null, reviewModel: null },
+                        });
+                        if (pending.count !== 1)
+                          return { decision: "ask", model: candidate.model, stop: true };
+                        pendingBackup = true;
+                      }
                       const result = await review(provider);
                       // A local write failure cannot turn a checker's verdict into a retry.
                       if (usageFailed && result.decision === "error")
@@ -8098,13 +8114,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 passedWithBackup && gated && !usesIntendedClaim
                   ? { ...reviewed, decision: "ask" as const }
                   : reviewed;
-              passedWithBackup &&= judge.decision === "pass";
+              if (
+                passedWithBackup &&
+                judge.decision === "pass" &&
+                applied?.effect.status === "intended" &&
+                gated
+              )
+                backupVerdict = { model: judge.model, reason: judge.reason };
               reviewReason = judge.reason;
               gateDecision = applyJudgeDecision({
                 decision: judge.decision,
                 consequential: gated,
               });
-              if (applied) {
+              if (applied && !backupVerdict) {
                 await deps.prisma.externalEffect.update({
                   where: { id: applied.effect.id },
                   data: {
@@ -8113,8 +8135,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     reviewModel: judge.model,
                   },
                 });
-                if (applied.effect.status === "intended") appliedReviewDecision = judge.decision;
               }
+              if (applied?.effect.status === "intended") appliedReviewDecision = judge.decision;
             } catch {
               // Cancellation must not write a review the next attempt would reuse.
               if (context.signal.aborted) return;
@@ -8140,7 +8162,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           };
 
+          const priorDecision = applied?.effect.reviewDecision;
           if (
+            applied?.duplicate &&
+            applied.effect.status === "intended" &&
+            (priorDecision === "ask" || priorDecision === "error") &&
+            approvalResolved.source !== "always_allow" &&
+            !blocked
+          ) {
+            appliedReviewDecision = priorDecision;
+            reviewReason =
+              typeof applied.effect.reviewReason === "string"
+                ? applied.effect.reviewReason
+                : undefined;
+            gateDecision = "ask";
+          } else if (
             applied &&
             applied.effect.status !== "denied" &&
             (!authenticatedRequest || applied.effect.status === "intended") &&
@@ -8356,24 +8392,30 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ): Promise<unknown | undefined> => {
             const effect = applied!.effect;
             const settingsChanged = "Automatic review settings changed.";
-            const claimWithBackupConsent = () =>
+            const claimWithBackupConsent = (verdict: NonNullable<typeof backupVerdict>) =>
               deps.prisma.$transaction(async (tx) => {
                 // The claim admits execution. Edits and the enable switch share this lock.
                 await lockSpaceModelSelection(tx, run, "read");
                 const current = await backupConsentCurrent(tx);
                 context.signal.throwIfAborted();
-                if (current) return claimIntendedEffect(tx, effect.id);
                 const changed = await tx.externalEffect.updateMany({
                   where: { id: effect.id, status: "intended" },
-                  data: { reviewDecision: "error", reviewReason: settingsChanged },
+                  data: current
+                    ? {
+                        status: "executing",
+                        reviewDecision: "pass",
+                        reviewModel: verdict.model,
+                        reviewReason: verdict.reason ?? null,
+                      }
+                    : { reviewDecision: "error", reviewReason: settingsChanged },
                 });
-                return changed.count === 1 ? "withdrawn" : false;
+                return changed.count === 1 ? (current ? true : "withdrawn") : false;
               });
             const claimed =
               from === "approved" && effect.requiresPeerApprovalRecheck
                 ? await claimDelegatedApprovedEffect(deps.prisma, delegatedApprovalScope(effect.id))
-                : from === "intended" && passedWithBackup
-                  ? await claimWithBackupConsent()
+                : from === "intended" && backupVerdict
+                  ? await claimWithBackupConsent(backupVerdict)
                   : await (from === "approved" ? claimApprovedEffect : claimIntendedEffect)(
                       deps.prisma,
                       effect.id,

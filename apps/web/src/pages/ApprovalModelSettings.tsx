@@ -9,7 +9,13 @@ import { errorText } from "../lib/user-error";
 
 const UNAVAILABLE_CHOICE = "unavailable";
 
-export function ApprovalModelSettings({ connections }: { connections: ModelCredential[] }) {
+export function ApprovalModelSettings({
+  connections,
+  onSaved,
+}: {
+  connections: ModelCredential[];
+  onSaved(): void;
+}) {
   const { t } = useLingui();
   const rpc = useSpaceRpc();
   const isCurrent = useSpaceRpcCurrent();
@@ -21,8 +27,9 @@ export function ApprovalModelSettings({ connections }: { connections: ModelCrede
       getModel: () => rpc.autoReview.getModel(),
       modelOptions: () => rpc.autoReview.modelOptions(),
       setModel: rpc.autoReview.setModel,
+      onSaved,
     }),
-    [rpc, isCurrent],
+    [rpc, isCurrent, onSaved],
   );
   const view = useApprovalModelSettings(transport, connections);
   const unavailable = view.selection && (!view.option || view.draftNeedsReselection);

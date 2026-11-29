@@ -9489,37 +9489,40 @@ export function createRouter(deps: RouterDeps) {
           throw error;
         });
         return withSerializableRetry(() =>
-          deps.prisma.$transaction(async (tx) => {
-            await lockSpaceModelSelection(tx, actor, "write");
-            await assertCurrentRevision(tx);
-            for (const [index, binding] of bindings.entries())
-              await validateModelBinding(tx, deps.secrets, actor, binding, prepared[index], {
-                lockConnection: true,
+          deps.prisma.$transaction(
+            async (tx) => {
+              await lockSpaceModelSelection(tx, actor, "write");
+              await assertCurrentRevision(tx);
+              for (const [index, binding] of bindings.entries())
+                await validateModelBinding(tx, deps.secrets, actor, binding, prepared[index], {
+                  lockConnection: true,
+                });
+              const scope = { spaceId: actor.spaceId, userId: actor.userId };
+              const { count } = await tx.spaceMember.updateMany({
+                where: { ...scope, approvalModelRevision: input.expectedRevision },
+                data: {
+                  ...(input.model !== undefined && {
+                    approvalModelProvider: input.model?.provider ?? null,
+                    approvalModelId: input.model?.modelId ?? null,
+                    approvalModelCredentialId: input.model?.modelCredentialId ?? null,
+                  }),
+                  ...(input.backups !== undefined && {
+                    approvalModelBackups: input.backups.map(
+                      ({ provider, modelId, modelCredentialId }) => ({
+                        provider,
+                        modelId,
+                        modelCredentialId,
+                      }),
+                    ),
+                  }),
+                  approvalModelRevision: { increment: 1 },
+                },
               });
-            const scope = { spaceId: actor.spaceId, userId: actor.userId };
-            const { count } = await tx.spaceMember.updateMany({
-              where: { ...scope, approvalModelRevision: input.expectedRevision },
-              data: {
-                ...(input.model !== undefined && {
-                  approvalModelProvider: input.model?.provider ?? null,
-                  approvalModelId: input.model?.modelId ?? null,
-                  approvalModelCredentialId: input.model?.modelCredentialId ?? null,
-                }),
-                ...(input.backups !== undefined && {
-                  approvalModelBackups: input.backups.map(
-                    ({ provider, modelId, modelCredentialId }) => ({
-                      provider,
-                      modelId,
-                      modelCredentialId,
-                    }),
-                  ),
-                }),
-                approvalModelRevision: { increment: 1 },
-              },
-            });
-            if (count !== 1) throw conflict();
-            return readSpaceApprovalModel(tx, scope);
-          }),
+              if (count !== 1) throw conflict();
+              return readSpaceApprovalModel(tx, scope);
+            },
+            { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+          ),
         );
       }),
       set: authed.autoReview.set.handler(async ({ context, input }) => {

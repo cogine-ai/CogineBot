@@ -19,6 +19,7 @@ type Transport = {
   getModel(): Promise<ApprovalModelSettings>;
   modelOptions(): Promise<ApprovalModelOption[]>;
   setModel(input: ApprovalModelSaveInput): Promise<ApprovalModelSettings>;
+  onSaved?(): void;
 };
 type Scope = { transport: Transport; busy: boolean; loadPending: boolean };
 type BackupDraft = ApprovalModelChoice & { expectedConnectionRevision?: number };
@@ -278,6 +279,7 @@ export function useApprovalModelSettings(
       );
       if (owner.current !== scope || !transport.isCurrent()) return;
       setState((previous) => ({ ...previous, settings, draft: null, phase: "idle" }));
+      transport.onSaved?.();
     } catch (error) {
       if (owner.current !== scope || !transport.isCurrent()) return;
       setState((previous) => ({

@@ -30,6 +30,7 @@ import {
 import { getLogger } from "@rakazo/logging";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ROW_SECURITY_POLICIES } from "../../../packages/db/src/row-security-policies.js";
+import * as modelBindings from "./model-bindings.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 // DDL below uses only generated fixture identifiers and synthetic SCRAM values.
@@ -1315,6 +1316,97 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       } finally {
         await secondRuntime.prisma.$disconnect();
         await secondRuntime.pool.end();
+      }
+    }
+  });
+
+  it("rejects a compatible model edit racing a backup selection in another Space", async () => {
+    const scope = { userId: userA, spaceId: spaceA };
+    const inOtherSpace = <T>(fn: () => Promise<T>) =>
+      runAsTenant({ userId: userA, spaceId: spaceC }, fn);
+    const otherRuntime = createDb(runtimeUrl, { poolMax: 1, rowSecurity: true });
+    const settings = (await auditRouterFor(userA, spaceA)).autoReview;
+    const { models } = await auditRouterFor(userA, spaceC, otherRuntime.prisma);
+    const before = await inA(() => settings.getModel());
+    const provider = "openai-compatible";
+    const modelId = "fixture-review-model";
+    const apiKey = "synthetic-review-key";
+    const baseUrl = "http://127.0.0.1:8090/v1";
+    const initial = { provider, modelId, apiKey, baseUrl, enabledModelIds: [modelId] };
+    let credentialId: string | undefined;
+    try {
+      const connection = await inOtherSpace(() => models.connect(initial));
+      credentialId = connection.id;
+      const backup = { provider, modelId, modelCredentialId: connection.id };
+      const scanned = Promise.withResolvers<void>();
+      const resumeEdit = Promise.withResolvers<void>();
+      const listReferences = modelBindings.listModelConnectionReferences;
+      const scan = vi
+        .spyOn(modelBindings, "listModelConnectionReferences")
+        .mockImplementationOnce(async (...args) => {
+          const references = await listReferences(...args);
+          scanned.resolve();
+          await resumeEdit.promise;
+          return references;
+        });
+      const edit = inOtherSpace(() =>
+        models.connect({
+          ...initial,
+          credentialId: connection.id,
+          expectedRevision: connection.connectionRevision,
+          modelId: "fixture-other-model",
+          enabledModelIds: ["fixture-other-model"],
+        }),
+      ).then(
+        (result) => ({ result }),
+        (error: unknown) => ({ error }),
+      );
+      try {
+        await Promise.race([
+          scanned.promise,
+          edit.then(() => Promise.reject(new Error("Edit finished without checking references."))),
+        ]);
+        await expect(
+          inA(() =>
+            settings.setModel({
+              backups: [{ ...backup, expectedConnectionRevision: connection.connectionRevision }],
+              expectedRevision: before.revision,
+            }),
+          ),
+        ).resolves.toMatchObject({ backups: [backup], revision: before.revision + 1 });
+      } finally {
+        resumeEdit.resolve();
+        await edit;
+        scan.mockRestore();
+      }
+      expect(await edit).toMatchObject({
+        error: { code: "BAD_REQUEST", message: expect.stringContaining("Approval model backups") },
+      });
+      expect(await inA(() => settings.getModel())).toMatchObject({ backups: [backup] });
+      expect(await inA(() => settings.modelOptions())).toContainEqual(
+        expect.objectContaining(backup),
+      );
+    } finally {
+      try {
+        await owner.prisma.spaceMember.update({
+          where: { spaceId_userId: scope },
+          data: {
+            approvalModelBackups: before.backups ?? [],
+            approvalModelRevision: before.revision,
+          },
+        });
+        if (credentialId) {
+          const stored = await owner.prisma.userModelCredential.findUnique({
+            where: { id: credentialId },
+            select: { secretId: true },
+          });
+          await owner.prisma.spaceModelPreference.deleteMany({ where: { credentialId } });
+          await owner.prisma.userModelCredential.delete({ where: { id: credentialId } });
+          if (stored) await owner.prisma.secret.deleteMany({ where: { id: stored.secretId } });
+        }
+      } finally {
+        await otherRuntime.prisma.$disconnect();
+        await otherRuntime.pool.end();
       }
     }
   });

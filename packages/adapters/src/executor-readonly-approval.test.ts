@@ -3525,11 +3525,8 @@ describe("automatic review connection accounting", () => {
           enabled: reviewEnabled,
         }));
         if (disableBeforeClaim) {
-          const updateEffect = f.prisma.externalEffect.update.getMockImplementation()!;
-          f.prisma.externalEffect.update.mockImplementation(async (input) => {
-            const updated = await updateEffect(input);
-            if (input.data.reviewDecision === "pass") reviewEnabled = false;
-            return updated;
+          vi.spyOn(DbModule, "lockSpaceModelSelection").mockImplementationOnce(async () => {
+            reviewEnabled = false;
           });
         }
         let primaryReviewCompleted = false;
@@ -3778,9 +3775,33 @@ describe("automatic review connection accounting", () => {
         expect(new Set(ledger.map((row) => row.callId)).size).toBe(billedConnections.length);
         for (const row of ledger) expect(row.callId).toEqual(expect.any(String));
       } finally {
+        if (disableBeforeClaim) vi.mocked(DbModule.lockSpaceModelSelection).mockRestore();
         vi.unstubAllGlobals();
         vi.unstubAllEnvs();
       }
+    },
+  );
+
+  it.each(["ask", "error"])(
+    "keeps a pending reviewed action manual after review is turned off (%s)",
+    async (reviewDecision) => {
+      const name = "demo_send_message";
+      const args = { id: "fixture-item" };
+      const f = fixture({ name, readOnly: false, autoReview: false });
+      f.setCalls([{ args, executionId: "replay-pending" }]);
+      f.effects.push({
+        id: "pending-effect",
+        kind: name,
+        status: "intended",
+        idempotencyKey: approvalEffectKey(f.runRecord.id, name, args),
+        request: args,
+        reviewDecision,
+        runId: f.runRecord.id,
+        spaceId: f.runRecord.spaceId,
+      });
+      await f.run();
+      expect(f.execute).not.toHaveBeenCalled();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
     },
   );
 });

@@ -1287,8 +1287,13 @@ test("keeps the exact approval model connection and safely clears it after a con
     .first()
     .click();
   const clearedBackups = savedApproval();
+  const refreshedReferences = page.waitForResponse(
+    (response) => response.url().endsWith("/rpc/models/references") && response.ok(),
+  );
   await savedPanel.getByRole("button", { name: "Save", exact: true }).click();
   expect((await (await clearedBackups).json()).json).toEqual({ model: null, revision: 6 });
+  const refreshed = (await (await refreshedReferences).json()).json as typeof references;
+  expect(refreshed.references.every((item) => item.name !== "Approval model backups")).toBe(true);
 });
 
 test("saves and reloads an ordered backup model list for connected models", async ({
