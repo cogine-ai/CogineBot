@@ -1332,12 +1332,24 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     const modelId = "fixture-review-model";
     const apiKey = "synthetic-review-key";
     const baseUrl = "http://127.0.0.1:8090/v1";
-    const initial = { provider, modelId, apiKey, baseUrl, enabledModelIds: [modelId] };
+    const initial = {
+      provider,
+      modelId,
+      apiKey,
+      baseUrl,
+      reasoning: true,
+      enabledModelIds: [modelId],
+    };
     let credentialId: string | undefined;
     try {
       const connection = await inOtherSpace(() => models.connect(initial));
       credentialId = connection.id;
-      const backup = { provider, modelId, modelCredentialId: connection.id };
+      const backup = {
+        provider,
+        modelId,
+        modelCredentialId: connection.id,
+        thinkingLevel: "high" as const,
+      };
       const scanned = Promise.withResolvers<void>();
       const resumeEdit = Promise.withResolvers<void>();
       const listReferences = modelBindings.listModelConnectionReferences;
@@ -1384,8 +1396,18 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       });
       expect(await inA(() => settings.getModel())).toMatchObject({ backups: [backup] });
       expect(await inA(() => settings.modelOptions())).toContainEqual(
-        expect.objectContaining(backup),
+        expect.objectContaining({
+          provider,
+          modelId,
+          modelCredentialId: connection.id,
+          thinkingLevels: expect.arrayContaining(["high"]),
+        }),
       );
+      expect(
+        await inOtherSpace(async () =>
+          (await auditRouterFor(userA, spaceC, otherRuntime.prisma)).autoReview.getModel(),
+        ),
+      ).not.toMatchObject({ backups: [backup] });
     } finally {
       try {
         await owner.prisma.spaceMember.update({

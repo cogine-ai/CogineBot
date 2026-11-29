@@ -1,6 +1,6 @@
 import type { AgentRunRequest, SecretStore } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
-import type { Actor } from "@rakazo/contracts";
+import type { Actor, ThinkingLevel } from "@rakazo/contracts";
 import {
   BotSettingsRunSnapshot,
   modelConnectionChoiceLabels,
@@ -34,6 +34,7 @@ import {
   applyCodexLiveCatalog,
   codexConnectionDirectory,
   codexLiveModel,
+  liveThinkingLevels,
   readCodexLiveModels,
 } from "./pi-codex-catalog.js";
 import { codexDirectoryModel, providerCatalogModel } from "./pi-live-model.js";
@@ -496,10 +497,19 @@ export async function listOwnedModelConnections(
         }),
       )
     : undefined;
+  const catalogThinking = savedChoices
+    ? new Map(
+        listPiCatalog().map((entry) => [
+          JSON.stringify([entry.provider, entry.id]),
+          entry.thinkingLevels,
+        ]),
+      )
+    : undefined;
   const choices = await Promise.all(
     rows.map(async (row) => {
       const parsed = parsedById.get(row.secretId);
       if (!parsed) return undefined;
+      let codexThinking: Map<string, ThinkingLevel[] | undefined> | undefined;
       let modelIds =
         row.provider === CHATGPT_PLAN_PROVIDER_ID
           ? parsed.kind === "oauth" && readChatGPTPlanCredential(parsed.credential)
@@ -518,6 +528,8 @@ export async function listOwnedModelConnections(
           freshOnly: true,
         });
         if (live) {
+          if (catalogThinking)
+            codexThinking = new Map(live.map((entry) => [entry.slug, liveThinkingLevels(entry)]));
           const byProvider = { [row.provider]: "oauth" as const };
           const available = listAvailablePiCatalog(byProvider).filter(
             (item) => item.provider === row.provider,
@@ -547,12 +559,29 @@ export async function listOwnedModelConnections(
           modelIds.push(saved);
       }
       if (modelIds.length === 0) return undefined;
+      const uniqueModelIds = [...new Set(modelIds)];
+      const thinkingLevels =
+        catalogThinking &&
+        new Map(
+          uniqueModelIds.map((modelId) => {
+            const allowed: ThinkingLevel[] | undefined =
+              parsed.kind === "openai_compatible"
+                ? compatibleModelThinkingLevels(parsed, modelId, {
+                    supportsImages: row.supportsImages,
+                    defaultModel: row.preferences[0]?.modelId,
+                  })
+                : (codexThinking?.get(modelId) ??
+                  catalogThinking.get(JSON.stringify([row.provider, modelId])));
+            return [modelId, allowed?.filter((level) => level !== "off") ?? []] as const;
+          }),
+        );
       return {
         modelCredentialId: row.id,
         connectionRevision: row.connectionRevision,
         label: connectionLabels?.get(row.id) ?? row.label,
         provider: row.provider,
-        modelIds: [...new Set(modelIds)],
+        modelIds: uniqueModelIds,
+        thinkingLevels,
         baseUrl: parsed.kind === "openai_compatible" ? parsed.baseUrl : undefined,
       };
     }),

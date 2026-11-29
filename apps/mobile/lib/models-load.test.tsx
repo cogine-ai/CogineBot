@@ -640,12 +640,17 @@ it("edits ordered approval backups without rewriting the primary model", async (
     expectedConnectionRevision: 7,
     modelLabel: model.modelId,
     connectionLabel: "Test connection",
+    ...(model.modelId === second.modelId ? { thinkingLevels: ["high" as const] } : {}),
   }));
   state.rpc.mockImplementation(async (path: string, input: unknown, optionsContext?: unknown) => {
     if (path === "autoReview/getModel") return { model: primary, revision: 5 };
     if (path === "autoReview/modelOptions") return options;
     if (path === "autoReview/setModel")
-      return { model: primary, backups: [second, first], revision: 6 };
+      return {
+        model: primary,
+        backups: [{ ...second, thinkingLevel: "high" }, first],
+        revision: 6,
+      };
     return normal(path, input, optionsContext);
   });
   await act(async () => root.render(<Models />));
@@ -663,13 +668,22 @@ it("edits ordered approval backups without rewriting the primary model", async (
       picker.dispatchEvent(new Event("change", { bubbles: true }));
     });
   }
+  const thinking = container.querySelector<HTMLSelectElement>('select[aria-label="Thinking"]')!;
+  expect([...thinking.options].map((item) => item.text)).toEqual(["Model default", "High"]);
+  await act(async () => {
+    thinking.value = thinking.options[1]!.value;
+    thinking.dispatchEvent(new Event("change", { bubbles: true }));
+  });
   await act(async () => button("Move second · Test connection up").click());
   const referenceReads = state.rpc.mock.calls.filter(
     ([path]) => path === "models/references",
   ).length;
   await act(async () => button("Save").click());
   expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
-    backups: [second, first].map((model) => ({ ...model, expectedConnectionRevision: 7 })),
+    backups: [
+      { ...second, expectedConnectionRevision: 7, thinkingLevel: "high" },
+      { ...first, expectedConnectionRevision: 7 },
+    ],
     expectedRevision: 5,
   });
   expect(approvalPicker().dataset.displayValue).toBe("primary · Test connection");

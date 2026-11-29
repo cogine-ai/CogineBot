@@ -1355,10 +1355,15 @@ export const ModelBackupChoiceSchema = z.object({
 });
 export type ModelBackupChoice = z.infer<typeof ModelBackupChoiceSchema>;
 
+export const ApprovalThinkingLevelSchema = ThinkingLevelSchema.exclude(["off"]);
+
 export const ApprovalModelChoiceSchema = ModelBackupChoiceSchema.pick({
   provider: true,
   modelId: true,
-}).extend({ modelCredentialId: Id });
+}).extend({
+  modelCredentialId: Id,
+  thinkingLevel: ApprovalThinkingLevelSchema.nullable().optional(),
+});
 export type ApprovalModelChoice = z.infer<typeof ApprovalModelChoiceSchema>;
 
 export const ApprovalModelBackupListSchema = z
@@ -1390,6 +1395,7 @@ export type ApprovalModelSaveInput = z.infer<typeof ApprovalModelSaveInputSchema
 export const ApprovalModelOptionSchema = ApprovalModelSelectionSchema.extend({
   modelLabel: z.string(),
   connectionLabel: z.string(),
+  thinkingLevels: z.array(ApprovalThinkingLevelSchema).optional(),
 });
 export type ApprovalModelOption = z.infer<typeof ApprovalModelOptionSchema>;
 

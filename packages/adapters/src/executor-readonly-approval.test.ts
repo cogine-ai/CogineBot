@@ -3347,6 +3347,7 @@ describe("automatic review connection accounting", () => {
     disableBeforeClaim?: boolean;
     usageFailure?: boolean;
     slowBackupAuth?: boolean;
+    reviewThinking?: "supported" | "backup-disabled";
   }> = [
     {
       selected: "connection-a",
@@ -3441,6 +3442,8 @@ describe("automatic review connection accounting", () => {
       },
       { primaryDecision: "ask", usageFailure: true, needsManualApproval: true },
       { primaryDecision: "invalid", slowBackupAuth: true, needsManualApproval: true },
+      { primaryDecision: "invalid", backupUsed: true, reviewThinking: "supported" as const },
+      { primaryDecision: "invalid", backupUsed: true, reviewThinking: "backup-disabled" as const },
     ].map((scenario) => ({
       ...scenario,
       selected: "connection-a",
@@ -3473,6 +3476,7 @@ describe("automatic review connection accounting", () => {
       disableBeforeClaim,
       usageFailure,
       slowBackupAuth,
+      reviewThinking,
     }) => {
       const provider = customEndpoints ? OPENAI_COMPATIBLE_PROVIDER_ID : "openrouter";
       const modelId = customEndpoints ? "fixture-chat" : "openai/gpt-5.6-luna";
@@ -3552,9 +3556,17 @@ describe("automatic review connection accounting", () => {
                       approvalModelProvider: provider,
                       approvalModelId: reviewModelId,
                       approvalModelCredentialId: savedReviewer,
+                      approvalModelThinkingLevel: reviewThinking ? "low" : null,
                       approvalModelRevision,
                       approvalModelBackups: savedBackup
-                        ? [{ provider, modelId: reviewModelId, modelCredentialId: savedBackup }]
+                        ? [
+                            {
+                              provider,
+                              modelId: reviewModelId,
+                              modelCredentialId: savedBackup,
+                              ...(reviewThinking ? { thinkingLevel: "high" } : {}),
+                            },
+                          ]
                         : [],
                     }
                   : null,
@@ -3637,7 +3649,17 @@ describe("automatic review connection accounting", () => {
                       }
                     : { kind: "api_key", key }),
                   maxTokens: 64,
-                  models: { [modelId]: settings, [reviewModelId]: settings },
+                  models: {
+                    [modelId]: { ...settings, ...(reviewThinking ? { reasoning: true } : {}) },
+                    [reviewModelId]: {
+                      ...settings,
+                      ...(reviewThinking
+                        ? {
+                            reasoning: reviewThinking === "supported" || credential.id !== backupId,
+                          }
+                        : {}),
+                    },
+                  },
                 }),
               };
             },
@@ -3654,7 +3676,7 @@ describe("automatic review connection accounting", () => {
             modelProvider: provider,
             modelId,
             modelCredentialId: "connection-a",
-            thinkingLevel: null,
+            thinkingLevel: reviewThinking ? "minimal" : null,
           }));
         }
         const ledger: Array<Record<string, unknown>> = [];
@@ -3798,6 +3820,13 @@ describe("automatic review connection accounting", () => {
           expect(bodies.map((body) => body.model)).toEqual(
             sentConnections.map((_, index) => (index === 0 ? modelId : reviewModelId)),
           );
+          if (reviewThinking) {
+            const efforts = ["minimal", "low", reviewThinking === "supported" ? "high" : undefined];
+            expect(bodies.map((body) => body.reasoning_effort)).toEqual(efforts);
+            expect(f.runtimeRun.mock.calls.map(([request]) => request.model.thinkingLevel)).toEqual(
+              efforts,
+            );
+          }
         }
         expect(new Set(ledger.map((row) => row.callId)).size).toBe(billedConnections.length);
         for (const row of ledger) expect(row.callId).toEqual(expect.any(String));

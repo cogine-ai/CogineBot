@@ -671,7 +671,11 @@ import {
 } from "./takeover-resume.js";
 import { TASK_CATALOG_GUIDANCE, taskCatalogFromTool } from "./task-catalog.js";
 import { getActiveTeachingSession, parsePlaybook } from "./teaching-session.js";
-import { applyThinkingDefault, thinkingPreferencesForModel } from "./thinking-defaults.js";
+import {
+  applyThinkingDefault,
+  runtimeThinkingLevels,
+  thinkingPreferencesForModel,
+} from "./thinking-defaults.js";
 import {
   attachWorkspaceFileToThread,
   currentTurnFilesInstruction,
@@ -7910,12 +7914,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 provider: backup.provider,
                 model: backup.modelId,
                 modelCredentialId: backup.modelCredentialId,
+                thinkingLevel: backup.thinkingLevel,
                 backup: true,
               }));
               if (checker && primaryCheckerConfigured)
                 candidates.unshift({
                   ...checker,
                   modelCredentialId: approvalModel?.modelCredentialId,
+                  thinkingLevel: approvalModel?.thinkingLevel,
                 });
 
               const assertBackupCurrent = async () => {
@@ -7950,6 +7956,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     candidate.model,
                     (values) => runSecrets.push(...values),
                     Boolean(modelCredentialId),
+                    Boolean(candidate.thinkingLevel),
                   );
                   runSecrets.push(...judgeKey.redact);
                   const effectiveChoice = JSON.stringify([
@@ -7959,6 +7966,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   ]);
                   if (attemptedConnections.has(effectiveChoice)) return undefined;
                   attemptedConnections.add(effectiveChoice);
+                  const supportedThinkingLevels = candidate.thinkingLevel
+                    ? judgeKey.thinkingLevels
+                    : undefined;
+                  const thinkingLevel =
+                    candidate.thinkingLevel &&
+                    runtimeThinkingLevels({
+                      ...effortModelFromResolved(candidate.provider, candidate.model, judgeKey),
+                      apiKey: judgeKey.apiKey,
+                      providerCatalogModel: judgeKey.providerCatalogModel,
+                      supportedThinkingLevels,
+                    }).includes(candidate.thinkingLevel)
+                      ? candidate.thinkingLevel
+                      : undefined;
                   const authorize =
                     modelCredentialId && reviewCredential
                       ? async () => {
@@ -7999,7 +8019,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                         }
                       },
                       runtime: deps.runtime,
-                      checker: candidate,
+                      checker: { ...candidate, thinkingLevel },
                       authorize,
                       modelCredentialId: judgeKey.modelCredentialId,
                       apiKey: judgeKey.oauth ? undefined : judgeKey.apiKey,
@@ -8013,6 +8033,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       contextWindow: judgeKey.contextWindow,
                       maxTokens: judgeKey.maxTokens,
                       reasoning: judgeKey.reasoning,
+                      supportedThinkingLevels,
                       oauth: judgeKey.oauth
                         ? {
                             credential: judgeKey.oauth,

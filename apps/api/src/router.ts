@@ -9442,14 +9442,18 @@ export function createRouter(deps: RouterDeps) {
           listPiCatalog().map((entry) => [JSON.stringify([entry.provider, entry.id]), entry.label]),
         );
         return connections.flatMap((connection) =>
-          connection.modelIds.map((modelId) => ({
-            provider: connection.provider,
-            modelId,
-            modelCredentialId: connection.modelCredentialId,
-            expectedConnectionRevision: connection.connectionRevision,
-            modelLabel: labels.get(JSON.stringify([connection.provider, modelId])) ?? modelId,
-            connectionLabel: connection.label,
-          })),
+          connection.modelIds.map((modelId) => {
+            const thinkingLevels = connection.thinkingLevels?.get(modelId);
+            return {
+              provider: connection.provider,
+              modelId,
+              modelCredentialId: connection.modelCredentialId,
+              expectedConnectionRevision: connection.connectionRevision,
+              modelLabel: labels.get(JSON.stringify([connection.provider, modelId])) ?? modelId,
+              connectionLabel: connection.label,
+              ...(thinkingLevels?.length ? { thinkingLevels } : {}),
+            };
+          }),
         );
       }),
       setModel: authed.autoReview.setModel.handler(async ({ context, input }) => {
@@ -9469,7 +9473,8 @@ export function createRouter(deps: RouterDeps) {
         ];
         if (new Set(finalChoices.map(backupChoiceKey)).size !== finalChoices.length)
           throw new ORPCError("BAD_REQUEST", { message: "Choose each approval model once." });
-        const bindings = [...(input.model ? [input.model] : []), ...(input.backups ?? [])].map(
+        const updates = [...(input.model ? [input.model] : []), ...(input.backups ?? [])];
+        const bindings = updates.map(
           ({ provider, modelId, modelCredentialId, expectedConnectionRevision }) => ({
             modelProvider: provider,
             modelId,
@@ -9488,15 +9493,29 @@ export function createRouter(deps: RouterDeps) {
           if (error instanceof ORPCError) await assertCurrentRevision(deps.prisma);
           throw error;
         });
+        const savedChoices = [
+          ...(current.model ? [current.model] : []),
+          ...(current.backups ?? []),
+        ];
+        const savedThinking = new Map(
+          savedChoices.map((choice) => [backupChoiceKey(choice), choice.thinkingLevel]),
+        );
+        const thinkingFor = (choice: (typeof updates)[number]) =>
+          choice.thinkingLevel === undefined
+            ? (savedThinking.get(backupChoiceKey(choice)) ?? null)
+            : choice.thinkingLevel;
         return withSerializableRetry(() =>
           deps.prisma.$transaction(
             async (tx) => {
               await lockSpaceModelSelection(tx, actor, "write");
               await assertCurrentRevision(tx);
-              for (const [index, binding] of bindings.entries())
-                await validateModelBinding(tx, deps.secrets, actor, binding, prepared[index], {
+              for (const [index, binding] of bindings.entries()) {
+                const auth = prepared[index];
+                const checked = await validateModelBinding(tx, deps.secrets, actor, binding, auth, {
                   lockConnection: true,
                 });
+                assertBoundThinkingLevel(checked, updates[index]?.thinkingLevel, auth, true);
+              }
               const scope = { spaceId: actor.spaceId, userId: actor.userId };
               const { count } = await tx.spaceMember.updateMany({
                 where: { ...scope, approvalModelRevision: input.expectedRevision },
@@ -9505,15 +9524,19 @@ export function createRouter(deps: RouterDeps) {
                     approvalModelProvider: input.model?.provider ?? null,
                     approvalModelId: input.model?.modelId ?? null,
                     approvalModelCredentialId: input.model?.modelCredentialId ?? null,
+                    approvalModelThinkingLevel: input.model && thinkingFor(input.model),
                   }),
                   ...(input.backups !== undefined && {
-                    approvalModelBackups: input.backups.map(
-                      ({ provider, modelId, modelCredentialId }) => ({
+                    approvalModelBackups: input.backups.map((choice) => {
+                      const { provider, modelId, modelCredentialId } = choice;
+                      const thinkingLevel = thinkingFor(choice);
+                      return {
                         provider,
                         modelId,
                         modelCredentialId,
-                      }),
-                    ),
+                        ...(thinkingLevel ? { thinkingLevel } : {}),
+                      };
+                    }),
                   }),
                   approvalModelRevision: { increment: 1 },
                 },
@@ -10719,6 +10742,7 @@ function assertBoundThinkingLevel(
   checked: Awaited<ReturnType<typeof validateModelBinding>>,
   thinkingLevel: string | null | undefined,
   prepared: Awaited<ReturnType<typeof prepareBoundModelAuth>>,
+  requireKnown = false,
 ) {
   if (!checked || !thinkingLevel) return;
   const provider = checked.credential.provider;
@@ -10737,6 +10761,10 @@ function assertBoundThinkingLevel(
       : (prepared?.catalogThinkingLevels ??
         listPiCatalog().find((entry) => entry.provider === provider && entry.id === checked.modelId)
           ?.thinkingLevels);
+  if (requireKnown && !allowed?.includes(thinkingLevel))
+    throw new ORPCError("BAD_REQUEST", {
+      message: "Thinking level is unavailable for this model.",
+    });
   if (allowed && !allowed.includes(thinkingLevel))
     throw new ORPCError("BAD_REQUEST", {
       message: `Thinking level must be one of: ${allowed.join(", ")}`,
