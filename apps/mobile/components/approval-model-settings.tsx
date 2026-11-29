@@ -115,15 +115,17 @@ export function ApprovalModelSettingsRows({
   const defaultKey = `${version}:default`;
   const optionKey = (item: ApprovalEditorOption) =>
     `${version}:${item.expectedConnectionRevision}:${backupChoiceKey(item)}`;
-  const currentLabel = view.selection
-    ? view.option && !view.draftNeedsReselection
-      ? format(view.option)
-      : view.optionReadFailed || view.phase === "loading"
-        ? view.selection.modelId
-        : `${view.selection.modelId} · ${t("Unavailable")}`
-    : view.phase === "loading" && !view.settings
-      ? t("Loading models…")
-      : defaultLabel;
+  const currentLabel = view.unpickedPrimary
+    ? `${view.unpickedPrimary.modelId} · ${t("Unavailable")}`
+    : view.selection
+      ? view.option && !view.draftNeedsReselection
+        ? format(view.option)
+        : view.optionReadFailed || view.phase === "loading"
+          ? view.selection.modelId
+          : `${view.selection.modelId} · ${t("Unavailable")}`
+      : view.phase === "loading" && !view.settings
+        ? t("Loading models…")
+        : defaultLabel;
 
   return (
     <View style={styles.section}>
@@ -190,7 +192,7 @@ export function ApprovalModelSettingsRows({
         value={
           view.option && !view.draftNeedsReselection
             ? optionKey(view.option)
-            : view.selection
+            : view.selection || view.unpickedPrimary
               ? ""
               : defaultKey
         }
@@ -304,6 +306,15 @@ export function ApprovalModelSettingsRows({
                           : t("Could not load models"),
                       )
                     : t("Could not load models")}
+            </Text>
+          ) : null}
+          {view.problem === "conflict" && view.settings ? (
+            <Text style={styles.status}>
+              {t("Saved value")} ·{" "}
+              {preferenceSummary({
+                model: view.settings.model,
+                backups: view.settings.backups ?? [],
+              })}
             </Text>
           ) : null}
           <NativeActionButton

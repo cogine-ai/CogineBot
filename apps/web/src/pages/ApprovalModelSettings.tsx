@@ -87,11 +87,12 @@ export function ApprovalModelSettings({
       )
       .join(", ");
   const unavailable = view.selection && (!view.option || view.draftNeedsReselection);
-  const selection = unavailable
-    ? UNAVAILABLE_CHOICE
-    : view.selection
-      ? backupChoiceKey(view.selection)
-      : "";
+  const selection =
+    unavailable || view.unpickedPrimary
+      ? UNAVAILABLE_CHOICE
+      : view.selection
+        ? backupChoiceKey(view.selection)
+        : "";
   const showRetry = view.failure || view.optionReadFailed || view.problem;
 
   return (
@@ -174,9 +175,9 @@ export function ApprovalModelSettings({
           <NativeSelectOption value="">
             {view.phase === "loading" && !view.settings ? t`Loading models…` : defaultLabel}
           </NativeSelectOption>
-          {unavailable ? (
+          {unavailable || view.unpickedPrimary ? (
             <NativeSelectOption value={UNAVAILABLE_CHOICE} disabled>
-              {view.option?.modelLabel ?? view.selection?.modelId}
+              {view.unpickedPrimary?.modelId ?? view.option?.modelLabel ?? view.selection?.modelId}
               {view.optionReadFailed || view.phase === "loading" ? "" : ` · ${t`Unavailable`}`}
             </NativeSelectOption>
           ) : null}
@@ -305,6 +306,15 @@ export function ApprovalModelSettings({
                     )
                   : t`Could not load models`}
           </p>
+          {view.problem === "conflict" && view.settings ? (
+            <p className="basis-full text-muted-foreground">
+              <Trans>Saved value</Trans> ·{" "}
+              {preferenceSummary({
+                model: view.settings.model,
+                backups: view.settings.backups ?? [],
+              })}
+            </p>
+          ) : null}
           <Button size="sm" variant="outline" onClick={() => void view.reload()}>
             <Trans>Reload</Trans>
           </Button>

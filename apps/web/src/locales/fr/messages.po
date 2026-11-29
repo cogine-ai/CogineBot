@@ -7683,3 +7683,43 @@ msgstr "Cette connexion utilise son niveau de raisonnement par défaut."
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Change my default approval models?"
 msgstr "Modifier mes modèles d’approbation par défaut ?"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "My default"
+msgstr "Mes valeurs par défaut"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This Space"
+msgstr "Cet espace"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "System default"
+msgstr "Valeurs par défaut du système"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "No account default"
+msgstr "Aucune valeur par défaut du compte"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Settings changed elsewhere."
+msgstr "Les paramètres ont été modifiés ailleurs."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Choose a model connection in this Space."
+msgstr "Choisissez une connexion de modèle dans cet espace."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Following Spaces use their own connection for new runs."
+msgstr "Les espaces qui suivent ces valeurs utilisent leur propre connexion pour les nouvelles exécutions."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Confirm"
+msgstr "Confirmer"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Reload"
+msgstr "Recharger"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Saved value"
+msgstr "Valeur enregistrée"

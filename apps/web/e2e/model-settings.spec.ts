@@ -1334,6 +1334,7 @@ test("sets account approval models and recovers an ambiguous Space override", as
   const first = await connect(spaceId, modelId, "First reviewer");
   const backup = await connect(spaceId, backupId, "Backup reviewer");
   const otherConnection = await connect(other.id, modelId, "Other Space reviewer");
+  await connect(other.id, backupId, "Other Space backup");
   const open = async () =>
     (await openUserSettings(page, "models")).getByTestId("approval-model-settings");
   const panel = await open();
@@ -1345,6 +1346,7 @@ test("sets account approval models and recovers an ambiguous Space override", as
     JSON.stringify([provider, model, connection]);
   const scope = () => rpc<ApprovalModelDefaults>(page, "autoReview/modelDefaults");
   await expect(source).toContainText("System default");
+  await expect(primary.locator("option", { hasText: "Other Space reviewer" })).toHaveCount(1);
   await target.selectOption("account");
   await primary.selectOption(JSON.stringify([provider, modelId]));
   await backups.selectOption(JSON.stringify([provider, backupId]));
@@ -1377,8 +1379,33 @@ test("sets account approval models and recovers an ambiguous Space override", as
   await open();
   await expect(panel.getByText(/Several connections match/)).toBeVisible();
   await panel.getByRole("button", { name: "Override in this Space" }).click();
+  await expect(panel.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   await expect(primary.locator("option", { hasText: "Other Space reviewer" })).toHaveCount(0);
   await primary.selectOption(scopedKey(modelId, second.id));
+  const old = await scope();
+  const concurrent = await page.request.post("/rpc/autoReview/updateModelDefaults", {
+    headers: { "x-rakazo-space-id": other.id },
+    data: {
+      json: {
+        scope: "account",
+        expectedRevision: old.account.revision,
+        followingSpaceIds: old.followingSpaces.map(({ id }) => id),
+        clientNonce: "concurrent-backup-effort",
+        value: {
+          model: { provider, modelId },
+          backups: [{ provider, modelId: backupId, thinkingLevel: "low" }],
+        },
+      },
+    },
+  });
+  expect((await concurrent.json()).json.status).toBe("updated");
+  const rejected = page.waitForResponse("**/rpc/autoReview/setModel");
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await rejected).status()).toBe(409);
+  await expect(panel.getByRole("alert")).toContainText("Model settings changed");
+  expect((await scope()).space.overridesAccount).toBe(false);
+  await panel.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(primary).toHaveValue(scopedKey(modelId, second.id));
   const replacement = page.waitForResponse("**/rpc/autoReview/setModel");
   await panel.getByRole("button", { name: "Save", exact: true }).click();
   const response = await replacement;
@@ -1386,7 +1413,7 @@ test("sets account approval models and recovers an ambiguous Space override", as
   expect(response.request().postDataJSON().json).toMatchObject({
     enableSpaceOverride: true,
     model: { modelCredentialId: second.id },
-    backups: [{ modelCredentialId: backup.id }],
+    backups: [{ modelCredentialId: backup.id, thinkingLevel: "low" }],
   });
   await expect(source).toContainText("This Space");
   await expect(primary).toHaveValue(scopedKey(modelId, second.id));

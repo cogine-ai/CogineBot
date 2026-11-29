@@ -7683,3 +7683,43 @@ msgstr "Esta conexión usa su nivel de razonamiento predeterminado."
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Change my default approval models?"
 msgstr "¿Cambiar mis modelos de aprobación predeterminados?"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "My default"
+msgstr "Mi configuración predeterminada"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This Space"
+msgstr "Este espacio"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "System default"
+msgstr "Valor predeterminado del sistema"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "No account default"
+msgstr "Sin configuración predeterminada de cuenta"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Settings changed elsewhere."
+msgstr "La configuración cambió en otro lugar."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Choose a model connection in this Space."
+msgstr "Elige una conexión de modelo en este espacio."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Following Spaces use their own connection for new runs."
+msgstr "Los espacios que sigan este valor usarán su propia conexión en las nuevas ejecuciones."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Confirm"
+msgstr "Confirmar"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Reload"
+msgstr "Volver a cargar"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Saved value"
+msgstr "Valor guardado"

@@ -7683,3 +7683,43 @@ msgstr "यह कनेक्शन अपने डिफ़ॉल्ट त�
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Change my default approval models?"
 msgstr "मेरे डिफ़ॉल्ट अनुमोदन मॉडल बदलें?"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "My default"
+msgstr "मेरी डिफ़ॉल्ट सेटिंग"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This Space"
+msgstr "यह स्पेस"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "System default"
+msgstr "सिस्टम की डिफ़ॉल्ट सेटिंग"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "No account default"
+msgstr "कोई खाता डिफ़ॉल्ट सेटिंग नहीं"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Settings changed elsewhere."
+msgstr "सेटिंग कहीं और बदल गई हैं।"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Choose a model connection in this Space."
+msgstr "इस स्पेस में मॉडल कनेक्शन चुनें।"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Following Spaces use their own connection for new runs."
+msgstr "इस सेटिंग को अपनाने वाले स्पेस नए रन के लिए अपने कनेक्शन का उपयोग करेंगे।"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Confirm"
+msgstr "पुष्टि करें"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Reload"
+msgstr "फिर लोड करें"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Saved value"
+msgstr "सहेजा हुआ मान"

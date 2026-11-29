@@ -7683,3 +7683,43 @@ msgstr "Bu bağlantı varsayılan düşünme düzeyini kullanır."
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Change my default approval models?"
 msgstr "Varsayılan onay modellerim değiştirilsin mi?"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "My default"
+msgstr "Varsayılanım"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This Space"
+msgstr "Bu alan"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "System default"
+msgstr "Sistem varsayılanı"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "No account default"
+msgstr "Hesap varsayılanı yok"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Settings changed elsewhere."
+msgstr "Ayarlar başka bir yerde değiştirildi."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Choose a model connection in this Space."
+msgstr "Bu alanda bir model bağlantısı seçin."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Following Spaces use their own connection for new runs."
+msgstr "Bu ayarı izleyen alanlar yeni çalıştırmalarda kendi bağlantılarını kullanır."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Confirm"
+msgstr "Onayla"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Reload"
+msgstr "Yeniden yükle"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Saved value"
+msgstr "Kaydedilen değer"

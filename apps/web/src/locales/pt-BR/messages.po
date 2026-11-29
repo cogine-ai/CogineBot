@@ -7683,3 +7683,43 @@ msgstr "Esta conexão usa o nível de raciocínio padrão."
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Change my default approval models?"
 msgstr "Alterar meus modelos de aprovação padrão?"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "My default"
+msgstr "Meu padrão"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This Space"
+msgstr "Este espaço"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "System default"
+msgstr "Padrão do sistema"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "No account default"
+msgstr "Sem padrão da conta"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Settings changed elsewhere."
+msgstr "As configurações foram alteradas em outro lugar."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Choose a model connection in this Space."
+msgstr "Escolha uma conexão de modelo neste espaço."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Following Spaces use their own connection for new runs."
+msgstr "Os espaços que seguem esse padrão usam sua própria conexão nas novas execuções."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Confirm"
+msgstr "Confirmar"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Reload"
+msgstr "Recarregar"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Saved value"
+msgstr "Valor salvo"

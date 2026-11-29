@@ -426,3 +426,34 @@ it.each(["en", "de", "es", "fr", "hi", "ko", "pt-BR", "ru", "tr", "zh-CN"])(
     }
   },
 );
+
+it.each(["en", "de", "es", "fr", "hi", "ko", "pt-BR", "ru", "tr", "zh-CN"])(
+  "translates the approval model scope and recovery controls in %s",
+  (locale) => {
+    const catalog = readFileSync(
+      fileURLToPath(new URL(`../locales/${locale}/messages.po`, import.meta.url)),
+      "utf8",
+    );
+    for (const message of [
+      "Approval model scope",
+      "Approval model source",
+      "My default",
+      "This Space",
+      "System default",
+      "Saved value",
+      "Settings changed elsewhere.",
+      "Choose a model connection in this Space.",
+      "Several connections match. Choose one for this Space.",
+      "Connect a model in this Space.",
+      "Temporarily unavailable",
+      "This connection uses its default thinking level.",
+      "Change my default approval models?",
+      "Following Spaces use their own connection for new runs.",
+    ]) {
+      const entry = catalog
+        .split("\n\n")
+        .find((block) => block.includes(`msgid ${JSON.stringify(message)}\n`));
+      expect(entry, `${locale}: ${message}`).toMatch(/msgstr ".+"/);
+    }
+  },
+);

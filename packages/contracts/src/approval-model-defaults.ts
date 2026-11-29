@@ -48,7 +48,10 @@ export const SpaceApprovalModelScopeHistory = z
 
 export const ApprovalModelDefaultsSchema = z.object({
   account: accountVersion,
-  space: ApprovalModelSettingsSchema.extend({ overridesAccount: z.boolean() }),
+  space: ApprovalModelSettingsSchema.extend({
+    overridesAccount: z.boolean(),
+    requiresExplicitOverride: z.boolean().optional(),
+  }),
   effective: ApprovalModelSettingsSchema.extend({
     source: z.enum(["space", "account", "system"]),
     missing: z.array(

@@ -8045,3 +8045,7 @@ msgstr "此连接使用默认思考级别。"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Change my default approval models?"
 msgstr "更改我的默认审批模型？"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Saved value"
+msgstr "已保存值"

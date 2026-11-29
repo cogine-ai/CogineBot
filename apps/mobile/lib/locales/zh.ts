@@ -1533,6 +1533,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Approval model backups": "备用审批模型",
   "Approval model scope": "审批模型范围",
   "Approval model source": "审批模型来源",
+  "Saved value": "已保存值",
   "Several connections match. Choose one for this Space.":
     "有多个连接匹配，请为此 Space 选择一个。",
   "Connect a model in this Space.": "请在此 Space 连接模型。",

@@ -7973,3 +7973,7 @@ msgstr "This connection uses its default thinking level."
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Change my default approval models?"
 msgstr "Change my default approval models?"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Saved value"
+msgstr "Saved value"

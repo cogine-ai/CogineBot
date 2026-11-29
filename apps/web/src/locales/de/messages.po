@@ -7739,3 +7739,43 @@ msgstr "Diese Verbindung verwendet ihre standardmäßige Denktiefe."
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Change my default approval models?"
 msgstr "Meine Standardmodelle für Freigaben ändern?"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "My default"
+msgstr "Mein Standard"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This Space"
+msgstr "Dieser Space"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "System default"
+msgstr "Systemstandard"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "No account default"
+msgstr "Kein Kontostandard"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Settings changed elsewhere."
+msgstr "Die Einstellungen wurden an anderer Stelle geändert."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Choose a model connection in this Space."
+msgstr "Wähle eine Modellverbindung für diesen Space."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Following Spaces use their own connection for new runs."
+msgstr "Spaces, die dem Standard folgen, verwenden bei neuen Ausführungen ihre eigene Verbindung."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Confirm"
+msgstr "Bestätigen"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Reload"
+msgstr "Neu laden"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Saved value"
+msgstr "Gespeicherter Wert"

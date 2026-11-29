@@ -80,6 +80,10 @@ function preference({ provider, modelId, thinkingLevel }: ApprovalEditorChoice) 
   return { provider, modelId, ...(thinkingLevel && { thinkingLevel }) };
 }
 
+function requiresExplicitOverride(defaults: ApprovalModelDefaults | null) {
+  return defaults?.space.requiresExplicitOverride ?? defaults?.effective.source === "account";
+}
+
 function formOptions(state: State): ApprovalEditorOption[] {
   if (state.mode === "account")
     return (state.defaults?.choices ?? []).map((choice) => {
@@ -91,9 +95,9 @@ function formOptions(state: State): ApprovalEditorOption[] {
         modelLabel: `${option?.modelLabel ?? choice.modelId} · ${choice.provider}`,
       };
     });
-  return state.defaults?.space.overridesAccount
-    ? state.options
-    : state.options.filter(({ availableInSpace }) => availableInSpace === true);
+  return requiresExplicitOverride(state.defaults)
+    ? state.options.filter(({ availableInSpace }) => availableInSpace === true)
+    : state.options;
 }
 
 function spaceWrite(
@@ -101,7 +105,7 @@ function spaceWrite(
   selection: Model,
   backups: ApprovalEditorChoice[],
   optionFor: (choice: ApprovalEditorChoice) => ApprovalEditorOption | undefined,
-  complete: boolean,
+  baseline: ApprovalModelSaveInput["overrideBaseline"],
 ): ApprovalModelSaveInput | null {
   const bind = ({ provider, modelId, modelCredentialId, thinkingLevel }: ApprovalEditorChoice) => {
     const revision = optionFor({
@@ -118,15 +122,14 @@ function spaceWrite(
       expectedConnectionRevision: revision,
     };
   };
-  const includeModel = complete || draft.model !== undefined;
-  const includeBackups = complete || draft.backups !== undefined;
-  const model = includeModel && selection ? bind(selection) : null;
-  const order = includeBackups ? backups.map(bind) : undefined;
-  if ((includeModel && selection && !model) || order?.some((item) => !item)) return null;
+  const chosen = baseline ? selection : draft.model;
+  const model = chosen ? bind(chosen) : chosen;
+  const order = (baseline ? backups : draft.backups)?.map(bind);
+  if ((chosen && !model) || order?.some((item) => !item)) return null;
   return {
     expectedRevision: draft.expectedRevision,
-    ...(complete && { enableSpaceOverride: true }),
-    ...(includeModel && { model }),
+    ...(baseline && { enableSpaceOverride: true, overrideBaseline: baseline }),
+    ...(chosen !== undefined && { model }),
     ...(order && { backups: order.filter((item) => item !== null) }),
   };
 }
@@ -151,11 +154,11 @@ function withSavedThinking<T extends ApprovalEditorChoice>(choice: T, settings: 
   return { ...choice, thinkingLevel: saved?.thinkingLevel };
 }
 
-function changedDraft(settings: Settings, draft: Draft): Draft | null {
+function changedDraft(settings: Settings, draft: Draft, keepPrimaryChoice: boolean): Draft | null {
   const draftModel = draft.model ? withSavedThinking(draft.model, settings) : draft.model;
   const draftBackups = draft.backups?.map((choice) => withSavedThinking(choice, settings));
   const model =
-    draftModel !== undefined && !sameSavedChoice(draftModel, settings.model)
+    draftModel !== undefined && (keepPrimaryChoice || !sameSavedChoice(draftModel, settings.model))
       ? draft.model
       : undefined;
   const backups =
@@ -191,7 +194,10 @@ export function useApprovalModelSettings(
     !current.defaults?.space.overridesAccount &&
     current.defaults?.effective.source === "account" &&
     !current.replacing;
-  const complete = current.mode === "account" || !current.defaults?.space.overridesAccount;
+  const unpickedPrimary =
+    current.replacing && current.draft?.model === undefined
+      ? current.defaults?.effective.missing.find(({ position }) => position === 0)?.choice
+      : undefined;
   const chosen = current.draft?.model !== undefined ? current.draft.model : (saved?.model ?? null);
   const selection = chosen && saved ? withSavedThinking(chosen, saved) : chosen;
   const backups = saved
@@ -295,13 +301,17 @@ export function useApprovalModelSettings(
       );
       const draft =
         previous.draft && settings
-          ? changedDraft(settings, {
-              ...previous.draft,
-              expectedRevision: rebase ? settings.revision : previous.draft.expectedRevision,
-              // Reload a changed saved list so retry cannot remove another editor's choices.
-              backups: backupListChanged ? undefined : previous.draft.backups,
-              model: primaryThinkingChanged ? undefined : previous.draft.model,
-            })
+          ? changedDraft(
+              settings,
+              {
+                ...previous.draft,
+                expectedRevision: rebase ? settings.revision : previous.draft.expectedRevision,
+                // Reload a changed saved list so retry cannot remove another editor's choices.
+                backups: backupListChanged ? undefined : previous.draft.backups,
+                model: primaryThinkingChanged ? undefined : previous.draft.model,
+              },
+              previous.replacing,
+            )
           : null;
       const saveFailure =
         !refreshDraft && draft && previous.failure?.action === "save" ? previous.failure : null;
@@ -356,7 +366,11 @@ export function useApprovalModelSettings(
         return previous;
       return {
         ...previous,
-        draft: changedDraft(settings, update(previous.draft ?? { expectedRevision }, settings)),
+        draft: changedDraft(
+          settings,
+          update(previous.draft ?? { expectedRevision }, settings),
+          previous.replacing,
+        ),
       };
     });
   }
@@ -413,13 +427,18 @@ export function useApprovalModelSettings(
   }
 
   const write =
-    current.mode === "space" && saved && (current.draft || current.replacing)
+    current.mode === "space" && current.defaults && current.draft && !unpickedPrimary
       ? spaceWrite(
-          current.draft ?? { expectedRevision: saved.revision },
+          current.draft,
           selection,
           backups,
           optionFor,
-          complete,
+          requiresExplicitOverride(current.defaults)
+            ? {
+                accountRevision: current.defaults.account.revision,
+                effectiveVersion: current.defaults.effective.version,
+              }
+            : undefined,
         )
       : null;
   const preview =
@@ -588,6 +607,7 @@ export function useApprovalModelSettings(
     scopeBusy,
     offerScopeToggle,
     unsupportedThinking,
+    unpickedPrimary,
     scopeToggleDisabled: scopeBusy || Boolean(current.failure || current.problem),
     setMode: (mode: Mode) => {
       if (

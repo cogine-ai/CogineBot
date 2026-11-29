@@ -682,7 +682,11 @@ it("edits ordered approval backups without rewriting the primary model", async (
   }));
   state.rpc.mockImplementation(async (path: string, input: unknown, optionsContext?: unknown) => {
     if (path === "autoReview/modelDefaults")
-      return approvalDefaults({ model: primary, revision: 5 });
+      return approvalDefaults({
+        model: primary,
+        backups: [{ ...first, thinkingLevel: "high" }],
+        revision: 5,
+      });
     if (path === "autoReview/modelOptions") return options;
     if (path === "autoReview/setModel")
       return {
@@ -696,18 +700,14 @@ it("edits ordered approval backups without rewriting the primary model", async (
   const picker = container.querySelector<HTMLSelectElement>(
     'select[aria-label="Approval model backups"]',
   )!;
-  expect([...picker.options].map((entry) => entry.text)).toEqual([
-    "first · Test connection",
-    "second · Test connection",
-  ]);
-  for (const label of ["first · Test connection", "second · Test connection"]) {
-    const option = [...picker.options].find((item) => item.text === label)!;
-    await act(async () => {
-      picker.value = option.value;
-      picker.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-  }
-  const thinking = container.querySelector<HTMLSelectElement>('select[aria-label="Thinking"]')!;
+  expect([...picker.options].map((entry) => entry.text)).toEqual(["second · Test connection"]);
+  await act(async () => {
+    picker.value = picker.options[0]!.value;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const thinking = [
+    ...container.querySelectorAll<HTMLSelectElement>('select[aria-label="Thinking"]'),
+  ].find((menu) => [...menu.options].some((entry) => entry.text === "High"))!;
   expect([...thinking.options].map((item) => item.text)).toEqual(["Model default", "High"]);
   await act(async () => {
     thinking.value = thinking.options[1]!.value;
@@ -734,6 +734,7 @@ it("edits ordered approval backups without rewriting the primary model", async (
 it("confirms account approval preferences with the current source and rejects a stale confirmation", async () => {
   const normal = state.rpc.getMockImplementation()!;
   const model = { provider: credential.provider, modelId: "fixture-review" };
+  const concurrent = { ...model, modelId: "other-review" };
   let snapshot: ApprovalModelDefaults = {
     ...approvalDefaults({ model: null, revision: 4 }, false),
     choices: [{ ...model, thinkingLevels: ["low"] }],
@@ -756,16 +757,20 @@ it("confirms account approval preferences with the current source and rejects a 
           },
         ];
       if (procedure === "autoReview/updateModelDefaults" && input.scope === "account") {
+        const conflict = input.expectedRevision === 0;
         snapshot = {
           ...snapshot,
-          account: { value: input.value, revision: 1 },
+          account: {
+            value: conflict ? { model: concurrent, backups: [] } : input.value,
+            revision: input.expectedRevision + 1,
+          },
           effective: {
             ...snapshot.effective,
             source: "account",
-            model: { ...model, modelCredentialId: credential.id },
+            model: { ...(conflict ? concurrent : model), modelCredentialId: credential.id },
           },
         };
-        return { status: "updated", settings: snapshot };
+        return { status: conflict ? "conflict" : "updated", settings: snapshot };
       }
       return normal(procedure, input, options);
     },
@@ -801,6 +806,21 @@ it("confirms account approval preferences with the current source and rejects a 
     scope: "account",
     value: { model, backups: [] },
     expectedRevision: 0,
+    followingSpaceIds: ["space-1"],
+    clientNonce: expect.any(String),
+  });
+  expect(container.textContent).toContain("Settings changed elsewhere.");
+  expect(container.textContent).toContain("Saved value · other-review");
+  expect(approvalPicker().dataset.displayValue).toBe("Review model · openai-compatible");
+  await act(async () => button("Reload").click());
+  await act(async () => button("Save").click());
+  const [, copy, actions] = state.alert.mock.calls.at(-1)!;
+  expect(copy).toContain("other-review");
+  await act(async () => actions[1].onPress());
+  expect(state.rpc).toHaveBeenCalledWith("autoReview/updateModelDefaults", {
+    scope: "account",
+    value: { model, backups: [] },
+    expectedRevision: 1,
     followingSpaceIds: ["space-1"],
     clientNonce: expect.any(String),
   });

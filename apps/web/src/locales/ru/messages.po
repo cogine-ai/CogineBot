@@ -7739,3 +7739,43 @@ msgstr "Это подключение использует уровень рас
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Change my default approval models?"
 msgstr "Изменить мои модели проверки по умолчанию?"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "My default"
+msgstr "Мои настройки по умолчанию"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This Space"
+msgstr "Это пространство"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "System default"
+msgstr "По умолчанию в системе"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "No account default"
+msgstr "По умолчанию для аккаунта не задано"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Settings changed elsewhere."
+msgstr "Настройки были изменены в другом месте."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Choose a model connection in this Space."
+msgstr "Выберите подключение модели в этом пространстве."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Following Spaces use their own connection for new runs."
+msgstr "Пространства, использующие этот вариант, будут использовать собственное подключение для новых запусков."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Confirm"
+msgstr "Подтвердить"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Reload"
+msgstr "Перезагрузить"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Saved value"
+msgstr "Сохранённое значение"
