@@ -1248,6 +1248,13 @@ describe("applyCodexLiveCatalog", () => {
     expect(codexConnectionDirectory(rows, id).images[id]).toBe(false);
   });
 
+  it("leaves unlisted bundled model capabilities on the shared catalog", () => {
+    const images = codexConnectionDirectory([liveModel("gpt-6.1-sol")], undefined).images;
+    expect(Object.hasOwn(images, LUNA)).toBe(false);
+    expect(images["gpt-6.1-sol"]).toBe(false);
+    expect(images["gpt-6.2-sol"]).toBeNull();
+  });
+
   it.each([
     [undefined, true, undefined],
     [["text"], false, false],

@@ -462,11 +462,13 @@ export function codexConnectionDirectory(
   return {
     models: [...discovered.values(), ...(retained ? [retained] : [])],
     images: Object.fromEntries(
-      bundled.map(({ id, images }) => [
-        id,
-        accountModels.get(id)?.supportsImages ??
-          (codexAccountCatalogModelIds.has(id) ? null : (images ?? null)),
-      ]),
+      bundled
+        .filter(({ id }) => codexAccountCatalogModelIds.has(id) || accountModels.has(id))
+        .map(({ id, images }) => [
+          id,
+          accountModels.get(id)?.supportsImages ??
+            (codexAccountCatalogModelIds.has(id) ? null : (images ?? null)),
+        ]),
     ),
     savedModelDirectory: retained
       ? {
