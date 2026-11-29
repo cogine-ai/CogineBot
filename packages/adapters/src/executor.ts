@@ -305,6 +305,8 @@ import {
   reviewArgsJson,
   TOO_LONG_TO_REVIEW,
 } from "./auto-review.js";
+import type { AutoReviewCandidate } from "./auto-review-backups.js";
+import { reviewWithBackups } from "./auto-review-backups.js";
 import { createAutoReviewProvider } from "./auto-review-factory.js";
 import { attachedImageArtifactIds, resolveUpdateBotAvatar } from "./bot-avatar.js";
 import { handoffToBotWithFiles, messageBotWithFiles } from "./bot-file-handoff.js";
@@ -7552,10 +7554,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const reviewable = !requiresMandatoryApproval && !blocked;
           const autoReviewPref = reviewable && (await loadAutoReviewPreference());
           const injectedReview = reviewable ? deps.autoReview : undefined;
-          const approvalModel =
+          const approvalSettings =
             autoReviewPref && !injectedReview
-              ? (await readSpaceApprovalModel(deps.prisma, run)).model
+              ? await readSpaceApprovalModel(deps.prisma, run)
               : null;
+          const approvalModel = approvalSettings?.model;
+          const approvalBackups = approvalSettings?.backups ?? [];
           const checker = approvalModel
             ? { provider: approvalModel.provider, model: approvalModel.modelId }
             : reviewable
@@ -7563,7 +7567,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               : undefined;
           // Attempt a saved checker even when its connection may be gone. The
           // existing review failure path preserves manual approval for that action.
-          const checkerConfigured =
+          const primaryCheckerConfigured =
             autoReviewPref &&
             (Boolean(injectedReview || approvalModel) ||
               (checker
@@ -7582,6 +7586,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     ),
                   )
                 : false));
+          const checkerConfigured = primaryCheckerConfigured || approvalBackups.length > 0;
           let plan =
             requiresMandatoryApproval && !blocked
               ? "ask"
@@ -7864,7 +7869,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
 
           const runAutoReview = async () => {
-            if (!injectedReview && !checker) return;
             try {
               const task = memoryWriteGated
                 ? await trust.loadMemoryOwnerWords()
@@ -7887,39 +7891,68 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   AbortSignal.timeout(autoReviewTimeoutMs()),
                 ]),
               };
-              let provider = injectedReview;
-              if (!provider) {
-                const kind = approvalModel ? "llm" : resolveAutoReviewProviderKind();
+              const candidates: AutoReviewCandidate[] = approvalBackups.map((backup) => ({
+                provider: backup.provider,
+                model: backup.modelId,
+                modelCredentialId: backup.modelCredentialId,
+                backup: true,
+              }));
+              if (checker && primaryCheckerConfigured)
+                candidates.unshift({
+                  ...checker,
+                  modelCredentialId: approvalModel?.modelCredentialId,
+                });
+
+              const attemptedConnections = new Set<string>();
+              const providerFor = async (candidate: AutoReviewCandidate) => {
+                const assertBackupCurrent = async () => {
+                  if (
+                    candidate.backup &&
+                    (await readSpaceApprovalModel(deps.prisma, run)).revision !==
+                      approvalSettings?.revision
+                  )
+                    throw new UnavailableModelForAuthError("Approval model settings changed");
+                };
+                if (candidate.backup) await assertBackupCurrent();
+                const { modelCredentialId } = candidate;
+                const kind = modelCredentialId ? "llm" : resolveAutoReviewProviderKind();
                 if (kind === "jev" || kind === "scripted") {
-                  provider = createAutoReviewProvider(kind);
+                  return createAutoReviewProvider(kind);
                 } else {
                   const reviewCredential = await findConnectedModelCredential(
                     deps.prisma,
                     { userId: run.userId, spaceId: run.spaceId },
-                    checker!.provider,
-                    checker!.model,
-                    approvalModel?.modelCredentialId,
+                    candidate.provider,
+                    candidate.model,
+                    modelCredentialId,
                   );
                   const judgeKey = await resolveModelKey(
                     deps,
                     run.userId,
                     run.spaceId,
                     reviewCredential,
-                    checker!.provider,
-                    checker!.model,
+                    candidate.provider,
+                    candidate.model,
                     (values) => runSecrets.push(...values),
-                    Boolean(approvalModel),
+                    Boolean(modelCredentialId),
                   );
                   runSecrets.push(...judgeKey.redact);
+                  const effectiveChoice = JSON.stringify([
+                    candidate.provider,
+                    candidate.model,
+                    judgeKey.modelCredentialId,
+                  ]);
+                  if (attemptedConnections.has(effectiveChoice)) return undefined;
+                  attemptedConnections.add(effectiveChoice);
                   const authorize =
-                    approvalModel && reviewCredential
+                    modelCredentialId && reviewCredential
                       ? async () => {
                           await judgeKey.authorize?.();
                           const current = await deps.prisma.userModelCredential.findFirst({
                             where: {
                               id: reviewCredential.id,
                               userId: run.userId,
-                              provider: approvalModel.provider,
+                              provider: candidate.provider,
                               secretId: reviewCredential.secretId,
                               connectionRevision: reviewCredential.connectionRevision,
                             },
@@ -7929,9 +7962,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
                             throw new UnavailableModelForAuthError(
                               "Model connection is unavailable",
                             );
+                          if (candidate.backup) await assertBackupCurrent();
                         }
                       : judgeKey.authorize;
-                  provider = createAutoReviewProvider("llm", {
+                  return createAutoReviewProvider("llm", {
                     llm: {
                       onUsage: (event) =>
                         recordUsage(deps.prisma, event, {
@@ -7944,7 +7978,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                           operationKind: "setup",
                         }),
                       runtime: deps.runtime,
-                      checker: checker!,
+                      checker: candidate,
                       authorize,
                       modelCredentialId: judgeKey.modelCredentialId,
                       apiKey: judgeKey.oauth ? undefined : judgeKey.apiKey,
@@ -7976,46 +8010,61 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     },
                   });
                 }
-              }
-              // Resolve checker credentials first so all currently known secrets are redacted.
-              const reviewArgs = redactToolArgsForReview(
-                newSite
-                  ? { url: outboundUrl }
-                  : SEMANTIC_MEMORY_MUTATION_TOOLS.has(name) && semanticMemoryTarget
-                    ? {
-                        ...args,
-                        scope: semanticMemoryTarget.scope,
-                        provider: semanticMemoryTarget.provider,
-                      }
-                    : args,
-                runSecrets,
-              );
-              const redactedArgsJson = reviewArgs && reviewArgsJson(reviewArgs);
-              if (
-                !reviewArgs ||
-                redactedArgsJson === undefined ||
-                redactedArgsJson.length > MAX_REVIEW_ARGS_CHARS
-              ) {
-                reviewReason = reviewArgs
-                  ? TOO_LONG_TO_REVIEW
-                  : "Tool arguments could not be shown in full.";
-                gateDecision = "ask";
-                return;
-              }
-              const reviewRequest: AutoReviewRequest = {
-                toolName: name,
-                connectorKind,
-                args: reviewArgs,
-                userTask: redactSecrets(task, runSecrets),
-                ...(newSite ? { newSite: true } : {}),
-                ...(memoryWriteGated ? { memoryWrite: true } : {}),
-                botDescription: redactSecrets(
-                  `${bot.name}: ${bot.title}\n${bot.description}`,
-                  runSecrets,
-                ),
-                matchingRules: approvalResolved.matchingRules,
               };
-              const judge = await provider.review(reviewRequest, reviewContext);
+              const review = async (provider: AutoReviewProvider) => {
+                // Resolve checker credentials first so all currently known secrets are redacted.
+                const reviewArgs = redactToolArgsForReview(
+                  newSite
+                    ? { url: outboundUrl }
+                    : SEMANTIC_MEMORY_MUTATION_TOOLS.has(name) && semanticMemoryTarget
+                      ? {
+                          ...args,
+                          scope: semanticMemoryTarget.scope,
+                          provider: semanticMemoryTarget.provider,
+                        }
+                      : args,
+                  runSecrets,
+                );
+                const redactedArgsJson = reviewArgs && reviewArgsJson(reviewArgs);
+                if (
+                  !reviewArgs ||
+                  redactedArgsJson === undefined ||
+                  redactedArgsJson.length > MAX_REVIEW_ARGS_CHARS
+                ) {
+                  return {
+                    decision: "ask" as const,
+                    model: provider.describe().id,
+                    reason: reviewArgs
+                      ? TOO_LONG_TO_REVIEW
+                      : "Tool arguments could not be shown in full.",
+                  };
+                }
+                const reviewRequest: AutoReviewRequest = {
+                  toolName: name,
+                  connectorKind,
+                  args: reviewArgs,
+                  userTask: redactSecrets(task, runSecrets),
+                  ...(newSite ? { newSite: true } : {}),
+                  ...(memoryWriteGated ? { memoryWrite: true } : {}),
+                  botDescription: redactSecrets(
+                    `${bot.name}: ${bot.title}\n${bot.description}`,
+                    runSecrets,
+                  ),
+                  matchingRules: approvalResolved.matchingRules,
+                };
+                reviewContext.signal.throwIfAborted();
+                return provider.review(reviewRequest, reviewContext);
+              };
+              const judge = injectedReview
+                ? await review(injectedReview)
+                : await reviewWithBackups(
+                    candidates,
+                    async (candidate) => {
+                      const provider = await providerFor(candidate);
+                      return provider && review(provider);
+                    },
+                    reviewContext.signal,
+                  );
               if (context.signal.aborted) return;
               reviewReason = judge.reason;
               gateDecision = applyJudgeDecision({
@@ -8063,7 +8112,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             applied.effect.status !== "denied" &&
             (!authenticatedRequest || applied.effect.status === "intended") &&
             plan === "judge" &&
-            (injectedReview || checker)
+            (injectedReview || checker || approvalBackups.length > 0)
           ) {
             if (!applied.duplicate) {
               await runAutoReview();

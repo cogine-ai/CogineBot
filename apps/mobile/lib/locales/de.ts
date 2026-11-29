@@ -1616,6 +1616,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "{free} available of {total}": "{free} von {total} verfügbar",
   "No free inodes.": "Keine freien Inodes.",
   "Approval model": "Freigabemodell",
+  "Approval model backups": "Ersatzmodelle für Freigaben",
   "Use default": "Standard verwenden",
   "Loading models…": "Modelle werden geladen…",
 };

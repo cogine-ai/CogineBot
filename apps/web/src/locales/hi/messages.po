@@ -7643,3 +7643,7 @@ msgstr "मॉडल लोड हो रहे हैं…"
 
 msgid "Could not load models"
 msgstr "मॉडल लोड नहीं हो सके"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model backups"
+msgstr "अनुमोदन के बैकअप मॉडल"

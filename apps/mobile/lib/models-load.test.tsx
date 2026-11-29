@@ -626,6 +626,52 @@ it("reaches the end of a large approval model catalogue from one native menu", a
   expect(approvalPicker().dataset.displayValue).toBe("Model 120 · Test connection");
 });
 
+it("edits ordered approval backups without rewriting the primary model", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  const primary = {
+    provider: credential.provider,
+    modelId: "primary",
+    modelCredentialId: credential.id,
+  };
+  const first = { ...primary, modelId: "first" };
+  const second = { ...primary, modelId: "second" };
+  const options = [primary, first, second].map((model) => ({
+    ...model,
+    expectedConnectionRevision: 7,
+    modelLabel: model.modelId,
+    connectionLabel: "Test connection",
+  }));
+  state.rpc.mockImplementation(async (path: string, input: unknown, optionsContext?: unknown) => {
+    if (path === "autoReview/getModel") return { model: primary, revision: 5 };
+    if (path === "autoReview/modelOptions") return options;
+    if (path === "autoReview/setModel")
+      return { model: primary, backups: [second, first], revision: 6 };
+    return normal(path, input, optionsContext);
+  });
+  await act(async () => root.render(<Models />));
+  const picker = container.querySelector<HTMLSelectElement>(
+    'select[aria-label="Approval model backups"]',
+  )!;
+  expect([...picker.options].map((entry) => entry.text)).toEqual([
+    "first · Test connection",
+    "second · Test connection",
+  ]);
+  for (const label of ["first · Test connection", "second · Test connection"]) {
+    const option = [...picker.options].find((item) => item.text === label)!;
+    await act(async () => {
+      picker.value = option.value;
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+  await act(async () => button("Move second · Test connection up").click());
+  await act(async () => button("Save").click());
+  expect(state.rpc).toHaveBeenCalledWith("autoReview/setModel", {
+    backups: [second, first].map((model) => ({ ...model, expectedConnectionRevision: 7 })),
+    expectedRevision: 5,
+  });
+  expect(approvalPicker().dataset.displayValue).toBe("primary · Test connection");
+});
+
 it("discards an old account model confirmation and saves only through the current Space", async () => {
   const choice = { provider: "openai-compatible", modelId: "model-a" };
   const snapshot: ModelDefaults = {

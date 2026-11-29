@@ -64,7 +64,7 @@ export function ApprovalModelSettingsRows({
         label={title}
         choices={[
           { key: defaultKey, label: defaultLabel },
-          ...view.options.map((option) => ({
+          ...view.primaryOptions.map((option) => ({
             key: optionKey(option),
             label: format(option),
           })),
@@ -83,14 +83,62 @@ export function ApprovalModelSettingsRows({
             view.pick(null);
             return;
           }
-          const option = view.options.find((item) => optionKey(item) === key);
+          const option = view.primaryOptions.find((item) => optionKey(item) === key);
           if (option) view.pick(option);
         }}
       />
+      <MenuPicker
+        label={t("Approval model backups")}
+        choices={view.backupOptions.map((option) => ({
+          key: optionKey(option),
+          label: format(option),
+        }))}
+        value=""
+        displayValue={t("Add connected model")}
+        disabled={!view.editable || view.backupOptions.length === 0}
+        onChange={(key) => {
+          const option = view.backupOptions.find((item) => optionKey(item) === key);
+          if (option) view.addBackup(option);
+        }}
+      />
+      {view.backups.map((backup, index) => {
+        const option = view.backupOptionFor(backup);
+        const label = option ? format(option) : `${backup.modelId} · ${t("Unavailable")}`;
+        return (
+          <View key={backupChoiceKey(backup)} style={styles.backup}>
+            <Text style={styles.backupLabel}>
+              {index + 1}. {label}
+            </Text>
+            <View style={styles.actions}>
+              <NativeActionButton
+                label="↑"
+                accessibilityLabel={t("Move {model} up", { model: label })}
+                prominence="quiet"
+                disabled={!view.editable || index === 0}
+                onPress={() => view.moveBackup(backup, -1)}
+              />
+              <NativeActionButton
+                label="↓"
+                accessibilityLabel={t("Move {model} down", { model: label })}
+                prominence="quiet"
+                disabled={!view.editable || index === view.backups.length - 1}
+                onPress={() => view.moveBackup(backup, 1)}
+              />
+              <NativeActionButton
+                label={t("Remove")}
+                accessibilityLabel={t("Remove {model}", { model: label })}
+                prominence="quiet"
+                disabled={!view.editable}
+                onPress={() => view.removeBackup(backup)}
+              />
+            </View>
+          </View>
+        );
+      })}
       {view.draft ? (
         <NativeActionButton
           label={view.phase === "saving" ? t("Saving…") : t("Save")}
-          disabled={!view.editable || view.draftNeedsReselection}
+          disabled={!view.editable || view.draftNeedsReselection || view.backupNeedsReselection}
           onPress={() => void view.save()}
         />
       ) : null}
@@ -120,6 +168,9 @@ export function ApprovalModelSettingsRows({
 function createStyles() {
   return StyleSheet.create({
     section: { gap: 8 },
+    backup: { paddingHorizontal: 16, gap: 4 },
+    backupLabel: { color: mobileTokens().foreground, fontSize: 14 },
+    actions: { flexDirection: "row", flexWrap: "wrap", gap: 4 },
     error: { color: mobileTokens().destructive, fontSize: 14 },
   });
 }

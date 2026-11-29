@@ -397,9 +397,16 @@ describe("model setup gate", () => {
     { expiryOffset: -1, refreshOffset: -1, checkerAvailable: true },
     { expiryOffset: 60_000, refreshOffset: 30_000, checkerAvailable: true },
     { expiryOffset: 60_000, refreshOffset: 30_000, checkerAvailable: false, listsModel: false },
+    { expiryOffset: 60_000, refreshOffset: 30_000, checkerAvailable: true, backup: true },
   ])(
     "reports approval model readiness without renewing a subscription (expires=$expiryOffset, renew=$refreshOffset, available=$checkerAvailable)",
-    async ({ expiryOffset, refreshOffset, checkerAvailable, listsModel = true }) => {
+    async ({
+      expiryOffset,
+      refreshOffset,
+      checkerAvailable,
+      listsModel = true,
+      backup = false,
+    }) => {
       const { actor, deps } = modelGateDeps({ agentRuntime: "pi" });
       const provider = CHATGPT_PLAN_PROVIDER_ID;
       const modelId = "fixture-review-model";
@@ -415,7 +422,10 @@ describe("model setup gate", () => {
           findUnique: vi.fn().mockResolvedValue({
             approvalModelProvider: provider,
             approvalModelId: modelId,
-            approvalModelCredentialId: connection.id,
+            approvalModelCredentialId: backup ? "missing-primary" : connection.id,
+            approvalModelBackups: backup
+              ? [{ provider, modelId, modelCredentialId: connection.id }]
+              : [],
             approvalModelRevision: 1,
           }),
         },

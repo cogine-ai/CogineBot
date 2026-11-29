@@ -8013,3 +8013,7 @@ msgstr "正在加载模型…"
 
 msgid "Could not load models"
 msgstr "无法加载模型"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model backups"
+msgstr "备用审批模型"

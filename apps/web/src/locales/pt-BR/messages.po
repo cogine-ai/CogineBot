@@ -7643,3 +7643,7 @@ msgstr "Carregando modelos…"
 
 msgid "Could not load models"
 msgstr "Não foi possível carregar os modelos"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model backups"
+msgstr "Modelos de reserva para aprovações"

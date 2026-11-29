@@ -1,4 +1,4 @@
-import { usableModelId } from "@rakazo/contracts";
+import { ApprovalModelBackupListSchema, usableModelId } from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "./client.js";
 
 export const newestCredentialOrder = [
@@ -21,6 +21,7 @@ export async function readSpaceApprovalModel(
       approvalModelProvider: true,
       approvalModelId: true,
       approvalModelCredentialId: true,
+      approvalModelBackups: true,
       approvalModelRevision: true,
     },
   });
@@ -32,7 +33,12 @@ export async function readSpaceApprovalModel(
           modelCredentialId: member.approvalModelCredentialId,
         }
       : null;
-  return { model, revision: member?.approvalModelRevision ?? 0 };
+  const backups = ApprovalModelBackupListSchema.safeParse(member?.approvalModelBackups).data;
+  return {
+    model,
+    ...(backups?.length ? { backups } : {}),
+    revision: member?.approvalModelRevision ?? 0,
+  };
 }
 
 /** Hold one Space model selection across all recipients of an image send. */

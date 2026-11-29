@@ -3328,7 +3328,21 @@ describe("bot instructions in actual model requests", () => {
 });
 
 describe("automatic review connection accounting", () => {
-  it.each([
+  const cases: Array<{
+    selected: string | null;
+    missingSecret: boolean;
+    answerId: string | null;
+    reviewId: string | null;
+    approvalModelCredentialId?: string;
+    nextApprovalConnection?: string;
+    customEndpoints?: boolean;
+    needsManualApproval?: boolean;
+    rotateBeforeDispatch?: boolean;
+    backupId?: string;
+    primaryDecision?: string;
+    backupUsed?: boolean;
+    removeBackupDuringReview?: boolean;
+  }> = [
     {
       selected: "connection-a",
       missingSecret: false,
@@ -3384,7 +3398,41 @@ describe("automatic review connection accounting", () => {
       needsManualApproval: true,
       rotateBeforeDispatch: true,
     },
-  ])(
+    {
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: "connection-b",
+      approvalModelCredentialId: "removed-connection",
+      backupId: "connection-b",
+      customEndpoints: true,
+    },
+    {
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: null,
+      approvalModelCredentialId: "removed-connection",
+      backupId: "removed-backup",
+      needsManualApproval: true,
+      customEndpoints: true,
+    },
+    ...[
+      { primaryDecision: "invalid", backupUsed: true },
+      { primaryDecision: "ask", needsManualApproval: true },
+      { primaryDecision: "invalid", removeBackupDuringReview: true, needsManualApproval: true },
+    ].map((scenario) => ({
+      ...scenario,
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: "connection-b",
+      approvalModelCredentialId: "connection-b",
+      backupId: "connection-a",
+      customEndpoints: true,
+    })),
+  ];
+  it.each(cases)(
     "attributes answer and review calls to their connection ($selected, approval=$approvalModelCredentialId, next=$nextApprovalConnection, custom=$customEndpoints, missing=$missingSecret)",
     async ({
       selected,
@@ -3396,6 +3444,10 @@ describe("automatic review connection accounting", () => {
       rotateBeforeDispatch,
       customEndpoints,
       nextApprovalConnection,
+      backupId,
+      primaryDecision,
+      backupUsed,
+      removeBackupDuringReview,
     }) => {
       const provider = customEndpoints ? OPENAI_COMPATIBLE_PROVIDER_ID : "openrouter";
       const modelId = customEndpoints ? "fixture-chat" : "openai/gpt-5.6-luna";
@@ -3404,24 +3456,31 @@ describe("automatic review connection accounting", () => {
       vi.stubEnv("RAKAZO_AUTO_REVIEW_MODEL", modelId);
       vi.stubEnv("PI_DEFAULT_PROVIDER", provider);
       vi.stubEnv("OPENROUTER_API_KEY", "synthetic-host-key");
-      const reply = `${[
-        {
-          choices: [
-            {
-              index: 0,
-              delta: { role: "assistant", content: '{"decision":"pass"}' },
-              finish_reason: null,
-            },
-          ],
-        },
-        { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
-        { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } },
-      ]
-        .map((frame) => `data: ${JSON.stringify({ id: "review-fixture", ...frame })}\n\n`)
-        .join("")}data: [DONE]\n\n`;
-      const fetcher = vi.fn<typeof globalThis.fetch>(
-        async () => new Response(reply, { headers: { "content-type": "text/event-stream" } }),
-      );
+      const reply = (content: string) =>
+        `${[
+          {
+            choices: [
+              {
+                index: 0,
+                delta: { role: "assistant", content },
+                finish_reason: null,
+              },
+            ],
+          },
+          { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+          { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } },
+        ]
+          .map((frame) => `data: ${JSON.stringify({ id: "review-fixture", ...frame })}\n\n`)
+          .join("")}data: [DONE]\n\n`;
+      const fetcher = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        const request = new Request(input, init);
+        const body = await request.json();
+        const primaryReview = body.model === reviewModelId && request.url.includes(":41002/");
+        const decision = primaryReview && primaryDecision ? primaryDecision : "pass";
+        return new Response(reply(JSON.stringify({ decision })), {
+          headers: { "content-type": "text/event-stream" },
+        });
+      });
       vi.stubGlobal("fetch", () => {
         throw new Error("Unexpected fetch outside the model fixture");
       });
@@ -3433,6 +3492,8 @@ describe("automatic review connection accounting", () => {
           deploymentModelKey: "synthetic-host-key",
         });
         let savedReviewer = approvalModelCredentialId;
+        let savedBackup = backupId;
+        let approvalModelRevision = 1;
         if (nextApprovalConnection) {
           f.setCalls([
             { args: { id: "item-1" }, executionId: "call-1" },
@@ -3450,7 +3511,10 @@ describe("automatic review connection accounting", () => {
                       approvalModelProvider: provider,
                       approvalModelId: reviewModelId,
                       approvalModelCredentialId: savedReviewer,
-                      approvalModelRevision: 1,
+                      approvalModelRevision,
+                      approvalModelBackups: savedBackup
+                        ? [{ provider, modelId: reviewModelId, modelCredentialId: savedBackup }]
+                        : [],
                     }
                   : null,
             ),
@@ -3570,6 +3634,10 @@ describe("automatic review connection accounting", () => {
           yield* pi.run({ ...request, tools: [], claimSteering: undefined }, context);
           if (request.runId.endsWith(":auto-review")) {
             if (nextApprovalConnection) savedReviewer = nextApprovalConnection;
+            if (removeBackupDuringReview) {
+              savedBackup = undefined;
+              approvalModelRevision++;
+            }
           } else {
             yield* primary(request);
           }
@@ -3591,7 +3659,9 @@ describe("automatic review connection accounting", () => {
         const expectedConnections =
           needsManualApproval && !reviewId ? [answerId] : [answerId, reviewId];
         if (nextApprovalConnection) expectedConnections.push(nextApprovalConnection);
-        const billedConnections = needsManualApproval ? [answerId] : expectedConnections;
+        if (backupUsed) expectedConnections.push(backupId!);
+        const billedConnections =
+          needsManualApproval && !primaryDecision ? [answerId] : expectedConnections;
         expect(
           f.runtimeRun.mock.calls.map(([request]) => ({
             id: request.model.modelCredentialId,

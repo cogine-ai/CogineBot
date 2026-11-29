@@ -7643,3 +7643,7 @@ msgstr "모델 불러오는 중…"
 
 msgid "Could not load models"
 msgstr "모델을 불러오지 못했습니다"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model backups"
+msgstr "승인용 예비 모델"

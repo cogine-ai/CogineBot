@@ -7643,3 +7643,7 @@ msgstr "Modeller yükleniyor…"
 
 msgid "Could not load models"
 msgstr "Modeller yüklenemedi"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model backups"
+msgstr "Yedek onay modelleri"
