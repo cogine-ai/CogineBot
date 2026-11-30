@@ -1897,7 +1897,10 @@ export function ShellPage() {
     // Apply threads.get as soon as it returns so stop/takeover status is not held behind
     // routines/skills/screen fetches (progress can advance the cursor meanwhile).
     const client = isCurrent ? createSpaceRpc(spaceId ?? null, isCurrent) : rpc;
-    const snap = await client.threads.get({ botId: id }, signal ? { signal } : undefined);
+    const snap = await client.threads.get(
+      { botId: id, includeRunActivity: true },
+      signal ? { signal } : undefined,
+    );
     markOnce("rk:renderer:thread-response");
     if (
       isCurrent?.() === false ||

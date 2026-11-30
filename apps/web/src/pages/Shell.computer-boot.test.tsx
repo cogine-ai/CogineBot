@@ -372,6 +372,50 @@ async function openPanelAndStartComputer() {
   expect(bootCalls).toEqual(["chief"]);
 }
 
+it("restores a tool already running when switching to another Bot's chat", async () => {
+  const worker = snapshot(status("worker"));
+  const run: NonNullable<ThreadSnapshot["run"]> = {
+    id: "worker-run",
+    botId: "worker",
+    threadId: worker.threadId,
+    taskId: "worker-task",
+    status: "running",
+    trigger: "user",
+    routineId: null,
+    modelProvider: null,
+    modelId: null,
+    error: null,
+    startedAt: chief.createdAt,
+    completedAt: null,
+    createdAt: chief.createdAt,
+  };
+  const fallback = boundary.call.getMockImplementation()!;
+  boundary.call.mockImplementation(async (path, input, options) => {
+    if (path !== "threads.get" || input?.botId !== "worker") return fallback(path, input, options);
+    return {
+      ...worker,
+      cursor: 5,
+      run,
+      ...(input.includeRunActivity && {
+        runActivities: [
+          {
+            runId: run.id,
+            attempt: 1,
+            steps: [{ stepId: 1, seq: 5, kind: "shell", object: "echo" }],
+            lastStartedSeq: 5,
+            lastStartedStepId: 1,
+          },
+        ],
+      }),
+    } satisfies ThreadSnapshot;
+  });
+
+  await render();
+  await act(async () => navigate("/app/worker"));
+
+  expect(container.querySelector('[data-testid="run-status"]')?.textContent).toBe("Running echo");
+});
+
 it.each(["stopped", "error", undefined] as const)(
   "keeps a %s computer passive when its side panel opens",
   async (state) => {
