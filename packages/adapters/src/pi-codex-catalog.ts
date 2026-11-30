@@ -460,24 +460,27 @@ export function codexConnectionDirectory(
     if (entry && !discovered.has(entry.id)) discovered.set(entry.id, entry);
   }
   const retained = savedId && !discovered.has(savedId) ? entryFor(savedId) : undefined;
-  const savedBundled = bundled.find(({ id }) => id === savedId);
-  const listed = savedBundled && accountModels.get(savedBundled.id);
-  const bundledNeedsConfirmation =
-    savedBundled &&
-    !listed &&
-    (observed !== undefined ||
-      !catalogModelAvailableForAuth(CHATGPT_OAUTH_PROVIDER, savedBundled.id, "oauth"));
+  let bundledNeedsConfirmation = false;
+  const bundledModels = bundled.flatMap((entry) => {
+    const listed = accountModels.get(entry.id);
+    const unavailable =
+      !listed &&
+      (observed !== undefined ||
+        !catalogModelAvailableForAuth(CHATGPT_OAUTH_PROVIDER, entry.id, "oauth"));
+    if (unavailable) {
+      if (entry.id !== savedId) return [];
+      bundledNeedsConfirmation = true;
+    }
+    return [
+      {
+        ...(listed ? withLiveFields(entry, listed) : entry),
+        inferenceProbe: !unavailable && inferenceProbesEnabled ? entry.inferenceProbe : undefined,
+      },
+    ];
+  });
   return {
     models: [...discovered.values(), ...(retained ? [retained] : [])],
-    savedBundledModel: savedBundled
-      ? {
-          ...(listed ? withLiveFields(savedBundled, listed) : savedBundled),
-          inferenceProbe:
-            !bundledNeedsConfirmation && inferenceProbesEnabled
-              ? savedBundled.inferenceProbe
-              : undefined,
-        }
-      : undefined,
+    bundledModels,
     images: Object.fromEntries(
       bundled
         .filter(({ id }) => codexAccountCatalogModelIds.has(id) || accountModels.has(id))

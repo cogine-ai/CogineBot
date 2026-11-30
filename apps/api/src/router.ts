@@ -2369,7 +2369,7 @@ export function createRouter(deps: RouterDeps) {
                 return {
                   ...credential,
                   ...(directory.models.length ? { connectionCatalogModels: directory.models } : {}),
-                  connectionCatalogSavedModel: directory.savedBundledModel,
+                  connectionCatalogBundledModels: directory.bundledModels,
                   connectionCatalogImages: directory.images,
                   savedModelDirectory: directory.savedModelDirectory,
                 };

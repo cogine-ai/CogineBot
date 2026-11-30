@@ -293,30 +293,41 @@ test("settings retain a saved bundled subscription model missing from the provid
   );
   await completeOnboarding(page);
   const provider = "openai-codex";
+  const unavailable: ModelCatalogEntry = {
+    provider,
+    id: "gpt-6.2-sol",
+    label: "GPT-6.2 Sol",
+    billing: "",
+    auth: "oauth",
+    subscription: true,
+    signIn: "device-code",
+  };
+  const alternative = { ...unavailable, id: "gpt-6.2-astra", label: "GPT-6.2 Astra" };
+  const otherOption = { ...unavailable, id: "gpt-6.1-sol", label: "GPT-6.1 Sol" };
   const saved: ModelCredential = {
     id: "fixture-retained-subscription",
     provider,
-    label: "Subscription fixture",
-    modelId: "gpt-6.2-sol",
+    label: "Selected subscription",
+    modelId: unavailable.id,
     authKind: "oauth",
     hasKey: false,
     isDefault: false,
     connectionRevision: 3,
-    connectionCatalogSavedModel: {
-      provider,
-      id: "gpt-6.2-sol",
-      label: "GPT-6.2 Sol",
-      billing: "",
-      auth: "oauth",
-      subscription: true,
-      signIn: "device-code",
-    },
+    connectionCatalogBundledModels: [unavailable, alternative],
     savedModelDirectory: { confirmationRequired: true, notListed: true },
+  };
+  const other: ModelCredential = {
+    ...saved,
+    id: "fixture-other-subscription",
+    label: "Other subscription",
+    modelId: otherOption.id,
+    connectionCatalogBundledModels: [otherOption],
+    savedModelDirectory: undefined,
   };
   await page.route("**/rpc/models/credentials", async (route) => {
     const response = await route.fetch();
     const { json } = (await response.json()) as { json: ModelCredential[] };
-    await route.fulfill({ response, json: { json: [...json, saved] } });
+    await route.fulfill({ response, json: { json: [...json, saved, other] } });
   });
   const settings = await openUserSettings(page, "models");
   await settings.getByPlaceholder("Search providers").fill(provider);
@@ -325,6 +336,7 @@ test("settings retain a saved bundled subscription model missing from the provid
     .first()
     .click();
   const picker = settings.getByRole("combobox", { name: "Model", exact: true });
+  await expect(settings.getByText("Connected · Selected subscription")).toBeVisible();
   await expect(picker).toHaveText("GPT-6.2 Sol");
   await expect(
     settings.getByText(
@@ -333,13 +345,29 @@ test("settings retain a saved bundled subscription model missing from the provid
   ).toBeVisible();
   const useModel = settings.getByRole("button", { name: "Use this model", exact: true });
   await expect(useModel).toBeDisabled();
+  await expect(settings.getByRole("button", { name: "Save limits", exact: true })).toHaveCount(0);
   await expect(settings.getByRole("button", { name: "Test model", exact: true })).toHaveCount(0);
   await captureScreenshot(page, testInfo, "a1-retained-subscription-model");
 
   await picker.click();
-  await settings.getByRole("option", { name: "GPT-6.1 Sol", exact: true }).click();
-  await expect(picker).toHaveText("GPT-6.1 Sol");
+  await expect(settings.getByRole("option", { name: otherOption.label, exact: true })).toHaveCount(
+    0,
+  );
+  await settings.getByRole("option", { name: alternative.label, exact: true }).click();
+  await expect(picker).toHaveText(alternative.label);
   await expect(useModel).toBeEnabled();
+  await expect(settings.getByRole("button", { name: "Save limits", exact: true })).toBeVisible();
+  await page.route("**/rpc/models/setDefault", (route) =>
+    route.fulfill({ json: { json: { ok: true } } }),
+  );
+  const applied = page.waitForRequest("**/rpc/models/setDefault");
+  await useModel.click();
+  expect((await applied).postDataJSON().json).toMatchObject({
+    provider,
+    modelId: alternative.id,
+    modelCredentialId: saved.id,
+    expectedRevision: saved.connectionRevision,
+  });
 });
 
 test("settings checks and saves a subscription directory model and retains it if the account stops listing it", async ({

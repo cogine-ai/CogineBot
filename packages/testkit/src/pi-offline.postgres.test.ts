@@ -302,6 +302,8 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
         .slice(0, Math.ceil(codexAnchors.length / 4))
         .map(({ id }) => id);
       const sharedImageModel = "gpt-6.1-sol";
+      const selectedSubscriptionModel = "gpt-6.2-astra";
+      const otherSubscriptionModel = "gpt-6.2-sol";
       const catalogProbe: typeof probeCatalogProviderModels = (input, _fetch, signal) =>
         probeCatalogProviderModels(
           input,
@@ -360,20 +362,29 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
                     : discovered
                       ? [...subscriptionModels, modelId]
                       : [modelId];
+                const scopedModels = discovered
+                  ? [
+                      ...modelIds.filter(
+                        (id) => id !== selectedSubscriptionModel && id !== otherSubscriptionModel,
+                      ),
+                      sharedImageModel,
+                      requestedAccount === otherAccountId
+                        ? otherSubscriptionModel
+                        : selectedSubscriptionModel,
+                    ]
+                  : modelIds;
                 return Response.json({
-                  models: [...new Set(discovered ? [...modelIds, sharedImageModel] : modelIds)].map(
-                    (slug) => ({
-                      slug,
-                      visibility: "list",
-                      supported_in_api: true,
-                      input_modalities:
-                        slug === subscriptionDirectoryModel ||
-                        (slug === sharedImageModel && requestedAccount === otherAccountId)
-                          ? ["text", "image"]
-                          : ["text"],
-                      supported_reasoning_levels: [{ effort: "low" }],
-                    }),
-                  ),
+                  models: [...new Set(scopedModels)].map((slug) => ({
+                    slug,
+                    visibility: "list",
+                    supported_in_api: true,
+                    input_modalities:
+                      slug === subscriptionDirectoryModel ||
+                      (slug === sharedImageModel && requestedAccount === otherAccountId)
+                        ? ["text", "image"]
+                        : ["text"],
+                    supported_reasoning_levels: [{ effort: "low" }],
+                  })),
                 });
               },
             })
@@ -474,6 +485,16 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           const connections = await rpc<ModelCredential[]>(app, cookie, "models/credentials", {
             includeProviderCatalog: true,
           });
+          const selectedModels = connections
+            .find(({ id }) => id === connection.id)
+            ?.connectionCatalogBundledModels?.map(({ id }) => id);
+          const otherModels = connections
+            .find(({ id }) => id === otherConnection.id)
+            ?.connectionCatalogBundledModels?.map(({ id }) => id);
+          expect(selectedModels).toContain(selectedSubscriptionModel);
+          expect(selectedModels).not.toContain(otherSubscriptionModel);
+          expect(otherModels).toContain(otherSubscriptionModel);
+          expect(otherModels).not.toContain(selectedSubscriptionModel);
           expect(
             connections.find(({ id }) => id === connection.id)?.connectionCatalogImages,
           ).toMatchObject({ [sharedImageModel]: false });
@@ -754,10 +775,13 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           expect(saved).toMatchObject({
             modelId,
             isDefault: true,
-            connectionCatalogSavedModel: { provider, id: modelId },
+            connectionCatalogBundledModels: expect.arrayContaining([
+              expect.objectContaining({ provider, id: modelId }),
+            ]),
             savedModelDirectory: { confirmationRequired: true, notListed: true },
           });
-          expect(saved?.connectionCatalogSavedModel).not.toHaveProperty("inferenceProbe");
+          const option = saved?.connectionCatalogBundledModels?.find(({ id }) => id === modelId);
+          expect(option).not.toHaveProperty("inferenceProbe");
           await expect(rpc(app, cookie, "me", null)).resolves.toMatchObject({
             defaultModel: modelId,
             defaultModelCredentialId: connection.id,
@@ -800,6 +824,20 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
               thinkingLevel: "low",
             }),
           ).resolves.toMatchObject({ modelId: replacement.id, thinkingLevel: "low" });
+          await expect(
+            rpc(app, cookie, "models/setDefault", {
+              ...selection,
+              modelId: otherSubscriptionModel,
+            }),
+          ).rejects.toThrow(/models\/setDefault: 400/);
+          await rpc(app, cookie, "models/setDefault", {
+            ...selection,
+            modelId: selectedSubscriptionModel,
+          });
+          await expect(rpc(app, cookie, "me", null)).resolves.toMatchObject({
+            defaultModel: selectedSubscriptionModel,
+            defaultModelCredentialId: connection.id,
+          });
           expect(modelFetch).toHaveBeenCalledTimes(2);
         }
       } finally {

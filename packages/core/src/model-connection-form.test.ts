@@ -116,19 +116,24 @@ it("retains a saved bundled model for the selected subscription", () => {
     images: true,
   };
   const alternative = { ...savedModel, id: "gpt-6.1-sol" };
+  const accountAlternative = { ...savedModel, id: "gpt-6.2-astra" };
   const unrelated = { ...savedModel, provider: "openai" };
   const saved = credential({
     provider,
     modelId: savedModel.id,
-    connectionCatalogSavedModel: savedModel,
+    connectionCatalogBundledModels: [savedModel, accountAlternative],
     connectionCatalogImages: { [savedModel.id]: null },
   });
   const base = [unrelated, alternative];
   const retained = { ...savedModel, images: undefined };
-  expect(withConnectionCatalogModels(base, saved)).toEqual([...base, retained]);
+  expect(withConnectionCatalogModels(base, saved)).toEqual([
+    unrelated,
+    retained,
+    accountAlternative,
+  ]);
   expect(
     withConnectionCatalogModels([...base, { ...savedModel, inferenceProbe: true }], saved),
-  ).toEqual([...base, retained]);
+  ).toEqual([unrelated, retained, accountAlternative]);
   expect(withConnectionCatalogModels(base, saved, 6)).toBe(base);
 });
 

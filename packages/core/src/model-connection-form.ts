@@ -174,7 +174,7 @@ export function withConnectionCatalogModels(
         | "provider"
         | "providerListedModelIds"
         | "connectionCatalogModels"
-        | "connectionCatalogSavedModel"
+        | "connectionCatalogBundledModels"
         | "connectionCatalogImages"
         | "savedProviderCatalogModelIds"
         | "providerCatalogInferenceProbe"
@@ -190,24 +190,22 @@ export function withConnectionCatalogModels(
     return models;
   const provider = canonicalPiProviderId(credential.provider);
   const hasDraft = Boolean(draftKey.trim());
-  const savedChoice = credential.connectionCatalogSavedModel;
+  const bundled = credential.connectionCatalogBundledModels;
   if (
     !hasDraft &&
-    (savedChoice ||
-      credential.connectionCatalogModels?.length ||
-      credential.connectionCatalogImages)
+    (bundled || credential.connectionCatalogModels?.length || credential.connectionCatalogImages)
   ) {
     const images = credential.connectionCatalogImages;
-    const matchesSaved = (model: ModelCatalogEntry) =>
-      model.id === savedChoice?.id && canonicalPiProviderId(model.provider) === provider;
-    const base = savedChoice && !models.some(matchesSaved) ? [...models, savedChoice] : models;
-    const scoped = base.map((model) => {
-      if (canonicalPiProviderId(model.provider) !== provider) return model;
-      const entry = savedChoice?.id === model.id ? savedChoice : model;
-      return images && Object.hasOwn(images, entry.id)
-        ? { ...entry, images: images[entry.id] ?? undefined }
-        : entry;
-    });
+    const sameProvider = (model: ModelCatalogEntry) =>
+      canonicalPiProviderId(model.provider) === provider;
+    const base = bundled ? [...models.filter((model) => !sameProvider(model)), ...bundled] : models;
+    const scoped = images
+      ? base.map((model) =>
+          sameProvider(model) && Object.hasOwn(images, model.id)
+            ? { ...model, images: images[model.id] ?? undefined }
+            : model,
+        )
+      : base;
     return [...scoped, ...(credential.connectionCatalogModels ?? [])];
   }
   const anchor = models.find((entry) => canonicalPiProviderId(entry.provider) === provider);

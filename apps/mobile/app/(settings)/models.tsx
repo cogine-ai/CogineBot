@@ -36,6 +36,7 @@ import {
 import {
   CHATGPT_USAGE_SETTINGS_URL,
   canUseCompatibleModelAsDefault,
+  catalogEntryFor,
   clampCatalogThinkingLevel,
   compatibleConnectionReady,
   compatibleModelRows,
@@ -858,8 +859,15 @@ function ModelsForm({
     !isOpenAiCompatible &&
     provider !== "chatgpt-plan" &&
     Boolean(credential) &&
+    !cannotConfirmModel &&
     selected !== undefined &&
-    catalog.includes(selected) &&
+    Boolean(
+      catalogEntryFor(
+        credential?.connectionCatalogBundledModels ?? catalog,
+        selected.provider,
+        selected.id,
+      ),
+    ) &&
     apiKey.trim().length === 0;
 
   function applyConnectionFields(fields: ReturnType<typeof connectionFormFields>) {

@@ -7120,15 +7120,16 @@ describe("saved model catalog checks", () => {
     readDirectory.mockResolvedValue(codexBundled.filter(({ slug }) => slug !== codexProbe.modelId));
     expect((await credentials())[0]).toMatchObject({
       modelId: codexProbe.modelId,
-      connectionCatalogSavedModel: { id: codexProbe.modelId, provider: codexProbe.provider },
+      connectionCatalogBundledModels: expect.arrayContaining([
+        expect.objectContaining({ id: codexProbe.modelId, provider: codexProbe.provider }),
+      ]),
       savedModelDirectory: { confirmationRequired: true, notListed: true },
     });
     readDirectory.mockResolvedValue([catalogRow(codexProbe.modelId)]);
     const recovered = (await credentials())[0];
-    expect(recovered.connectionCatalogSavedModel).toMatchObject({
-      id: codexProbe.modelId,
-      inferenceProbe: true,
-    });
+    expect(recovered.connectionCatalogBundledModels).toContainEqual(
+      expect.objectContaining({ id: codexProbe.modelId, inferenceProbe: true }),
+    );
     expect(recovered.savedModelDirectory).toBeUndefined();
   });
 

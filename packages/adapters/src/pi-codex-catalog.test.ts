@@ -1261,18 +1261,21 @@ describe("applyCodexLiveCatalog", () => {
       .filter(({ provider, id }) => provider === CHATGPT_OAUTH_PROVIDER && id !== saved)
       .map(({ id }) => liveModel(id));
     const missing = codexConnectionDirectory(others, saved, true);
-    expect(missing.savedBundledModel).toMatchObject({
+    const retained = missing.bundledModels.find(({ id }) => id === saved);
+    expect(retained).toMatchObject({
       id: saved,
       provider: CHATGPT_OAUTH_PROVIDER,
     });
-    expect(missing.savedBundledModel?.inferenceProbe).toBeUndefined();
+    expect(retained?.inferenceProbe).toBeUndefined();
     expect(missing.savedModelDirectory).toEqual({ confirmationRequired: true, notListed: true });
     expect(codexConnectionDirectory([], saved).savedModelDirectory).toEqual({
       confirmationRequired: true,
       confirmationUnavailable: true,
     });
     const restored = codexConnectionDirectory([liveModel(saved)], saved, true);
-    expect(restored.savedBundledModel).toMatchObject({ id: saved, inferenceProbe: true });
+    expect(restored.bundledModels).toContainEqual(
+      expect.objectContaining({ id: saved, inferenceProbe: true }),
+    );
     expect(restored.savedModelDirectory).toBeUndefined();
     expect(codexConnectionDirectory(undefined, "gpt-6.1-sol").savedModelDirectory).toBeUndefined();
   });
