@@ -116,6 +116,7 @@ export interface RouterRequestContext {
   /** Server-authenticated user, independent of the currently selected Space. */
   sessionUserId?: string;
   supportsWebsiteLoginCard?: boolean;
+  acceptLanguage?: string;
   signal?: AbortSignal;
   diskUsageDeadline?: number;
   supportsStorageSelection?: boolean;

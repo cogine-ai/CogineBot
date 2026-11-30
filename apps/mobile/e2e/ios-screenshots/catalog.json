@@ -33,5 +33,10 @@
     "id": "settings",
     "title": "Settings",
     "flow": "flows/settings.yaml"
+  },
+  {
+    "id": "model-settings",
+    "title": "Model settings",
+    "flow": "flows/model-settings.yaml"
   }
 ]

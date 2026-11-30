@@ -73,6 +73,23 @@ function authPrisma(options: { secrets?: Array<{ id: string; ciphertext: string 
 }
 
 describe("fetchCodexCatalog", () => {
+  it("retries a reset connection to the same account's model directory", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError("fetch failed", { cause: { code: "ECONNRESET" } }))
+      .mockResolvedValueOnce(
+        okResponse(
+          catalogPayload([{ slug: "gpt-6.2-sol", visibility: "list", supported_in_api: true }]),
+        ),
+      );
+
+    const result = await fetchCodexCatalog(ACCESS_TOKEN, ACCOUNT_ID, fetchImpl);
+
+    expect(result).toMatchObject({ status: "ok", models: [{ slug: "gpt-6.2-sol" }] });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl.mock.calls[0]).toEqual(fetchImpl.mock.calls[1]);
+  });
+
   it("requests the backend catalog with OAuth headers and the pinned client version", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => okResponse(catalogPayload([])));
 
@@ -428,6 +445,33 @@ describe("CodexCatalogCache", () => {
       expect(later?.[0]?.slug).toBe(SPARK);
     });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for a fresh catalog when validating a model after a cached network failure expires", async () => {
+    let now = 0;
+    const reset = new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
+    const modelId = "gpt-6.2-sol";
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(reset)
+      .mockRejectedValueOnce(reset)
+      .mockImplementation(async () =>
+        okResponse(catalogPayload([{ slug: modelId, visibility: "list", supported_in_api: true }])),
+      );
+    const cache = new CodexCatalogCache({ fetch: fetchImpl, now: () => now, failureTtlMs: 1_000 });
+    const secret = parseModelSecret(oauthPlaintext());
+    const validate = () =>
+      codexLiveListsModel(cache, "user-1", secret, modelId, {
+        waitMs: 500,
+        connection: { secretId: "test-connection", connectionRevision: 1 },
+      });
+
+    expect(await validate()).toBe(false);
+    expect(await validate()).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    now += 1_001;
+    expect(await validate()).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
   it("a hung fetch never delays reads and later recovers", async () => {

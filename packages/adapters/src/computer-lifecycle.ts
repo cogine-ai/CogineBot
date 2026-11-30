@@ -316,7 +316,7 @@ export async function provisionComputer(
   let retainedDamage: { ref: ComputerRef; error: unknown } | undefined;
   const homePath = resolveAgentHomePath(deps.home, existing.homeKey, deps.dataDir ?? "./data");
   if (deps.home instanceof LocalAgentHomeStore) {
-    await deps.home.ensureHomeDirectory(existing.homeKey);
+    await deps.home.ensureHomeDirectory(existing.homeKey, context.botId ?? existing.homeKey);
   } else {
     await mkdir(homePath, { recursive: true });
   }

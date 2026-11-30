@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ThreadRoute from "../app/thread";
 import type * as Api from "./api";
 import { resetI18nForTests } from "./i18n";
+import type { MessageMenuEntry } from "./message-context-menu";
 
 const state = vi.hoisted(() => ({
   rpc: vi.fn(),
@@ -28,6 +29,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("@rakazo/chat-ui/native", () => ({
+  LinkifiedText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
   ChatMarkdown: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   visibleNativeTextFromMarkdown: (text: string) => text,
 }));
@@ -136,6 +138,7 @@ vi.mock("./call-sounds", () => ({
 vi.mock("@react-native-vector-icons/ionicons", () => ({ default: () => null }));
 vi.mock("@expo/ui/community/menu", () => ({
   Menu: ({ children }: { children: ReactNode }) => <>{children}</>,
+  MenuView: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -187,7 +190,32 @@ vi.mock("react-native", () => {
     Text: host,
     ScrollView: scroll,
     Image: () => null,
-    TextInput: () => null,
+    TextInput: ({
+      value,
+      accessibilityLabel,
+      onChangeText,
+      onSelectionChange,
+    }: {
+      value: string;
+      accessibilityLabel?: string;
+      onChangeText?: (text: string) => void;
+      onSelectionChange?: (event: {
+        nativeEvent: { selection: { start: number; end: number } };
+      }) => void;
+    }) => (
+      <textarea
+        aria-label={accessibilityLabel}
+        value={value}
+        onChange={(event) => onChangeText?.(event.currentTarget.value)}
+        onSelect={({ currentTarget }) =>
+          onSelectionChange?.({
+            nativeEvent: {
+              selection: { start: currentTarget.selectionStart, end: currentTarget.selectionEnd },
+            },
+          })
+        }
+      />
+    ),
     ActivityIndicator: () => <span role="progressbar" />,
     StyleSheet: { create: <T,>(value: T) => value, hairlineWidth: 1 },
     Platform: {
@@ -254,10 +282,28 @@ vi.mock("react-native", () => {
     ),
   };
 });
-// These controls need native hosts; their thread-level callbacks are not under test here.
-vi.mock("../components/thread-composer", () => ({ ThreadComposer: () => null }));
 vi.mock("../components/message-context-menu", () => ({
-  MessageContextMenu: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  MessageContextMenu: ({
+    children,
+    actions,
+    onAction,
+  }: {
+    children: ReactNode;
+    actions: MessageMenuEntry[];
+    onAction: (id: string) => void;
+  }) => (
+    <div>
+      {children}
+      {actions
+        .flatMap((entry) => entry.subactions ?? [entry])
+        .filter((entry) => entry.id === "quote")
+        .map((entry) => (
+          <button type="button" key={entry.id} onClick={() => onAction(entry.id)}>
+            Menu {entry.title}
+          </button>
+        ))}
+    </div>
+  ),
 }));
 vi.mock("../components/select-text-sheet", () => ({ SelectTextSheet: () => null }));
 vi.mock("../components/markdown-artifact-preview", () => ({ MarkdownArtifactPreview: () => null }));
@@ -268,6 +314,7 @@ let container: HTMLDivElement;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   resetI18nForTests("en");
+  state.params.botId = "bot-a";
   state.params.readOnly = "1";
   state.approvals = [];
   state.files = [];
@@ -303,6 +350,7 @@ beforeEach(() => {
           { botId: "bot-b", name: "Research" },
         ],
       };
+    if (procedure === "threads/send") return { seq: 4 };
     if (procedure === "me") return { userId: "user-a", spaceId: "space-a" };
     if (procedure === "bots/list" || procedure === "bots/listArchived")
       return [
@@ -330,6 +378,99 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   vi.unstubAllGlobals();
+});
+
+it("keeps the second bot's rows in inverted list order when the first snapshot resolves late", async () => {
+  const originalRpc = state.rpc.getMockImplementation()!;
+  let release!: () => void;
+  const firstResponse = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  state.rpc.mockImplementation(async (procedure, body) => {
+    if (procedure !== "threads/get") return originalRpc(procedure, body);
+    const { botId } = body;
+    if (botId === "bot-a") await firstResponse;
+    const threadId = `thread-${botId}`;
+    return {
+      threadId,
+      botId,
+      cursor: 2,
+      olderCursor: null,
+      run: null,
+      members: [],
+      messages: [1, 2].map((seq) => ({
+        id: `${botId}-${seq}`,
+        botId,
+        threadId,
+        seq,
+        role: "user",
+        blocks: [{ kind: "text", text: `row ${botId} ${seq}` }],
+      })),
+    };
+  });
+
+  await act(async () => root.render(<ThreadRoute />));
+  expect(state.rpc).toHaveBeenCalledWith("threads/get", { botId: "bot-a" });
+  state.params.botId = "bot-b";
+  await act(async () => root.render(<ThreadRoute />));
+  const rows = () => container.textContent?.match(/row bot-[ab] [12]/g);
+  expect(rows()).toEqual(["row bot-b 2", "row bot-b 1"]);
+  await act(async () => release());
+  expect(rows()).toEqual(["row bot-b 2", "row bot-b 1"]);
+});
+
+it("sends the selected quote and latest edits once from the focused composer", async () => {
+  state.params.readOnly = "0";
+  state.block = { kind: "text", text: "Quote these words here" };
+  await act(async () => root.render(<ThreadRoute />));
+  const composer = container.querySelector<HTMLTextAreaElement>("textarea[aria-label]")!;
+  const change = (text: string) => {
+    // Use the native setter so React observes each host input event.
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+      composer,
+      text,
+    );
+    composer.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  act(() => {
+    composer.focus();
+    change("Draft");
+  });
+  const quoteAction = [...container.querySelectorAll("button")].find(
+    (node) => node.textContent === "Menu Quote",
+  )!;
+  await act(async () => quoteAction.click());
+  const excerpt = container.querySelector<HTMLTextAreaElement>("textarea:not([aria-label])")!;
+  act(() => {
+    excerpt.focus();
+    excerpt.setSelectionRange(6, 17);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  const quote = container.querySelector<HTMLButtonElement>('button[aria-label="Quote"]')!;
+  expect(quote.disabled).toBe(false);
+  await act(async () => quote.click());
+  expect(container.contains(excerpt)).toBe(false);
+  expect(composer.value).toBe("Draft");
+  act(() => composer.focus());
+  await act(async () => {
+    change("Draft one");
+    change("Draft final");
+    expect(document.activeElement).toBe(composer);
+    container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.click();
+  });
+  expect(
+    state.rpc.mock.calls.filter(([name]) => name === "threads/send").map(([, body]) => body),
+  ).toEqual([
+    expect.objectContaining({
+      botId: "bot-a",
+      text: "Draft final",
+      replyToMessageId: "message-a",
+      replyQuote: "these words",
+      clientNonce: expect.stringMatching(/.+/),
+    }),
+  ]);
+  expect(composer.value).toBe("");
+  expect(document.activeElement).toBe(composer);
 });
 
 it("shows stopped automatic collaboration on the actual sender receipt without revealing its body", async () => {

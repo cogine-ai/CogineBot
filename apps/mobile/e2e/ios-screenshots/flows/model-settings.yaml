@@ -1,0 +1,70 @@
+appId: ai.cogine.coginebot
+name: Offline model settings
+---
+- runFlow:
+    file: ../subflows/sign-in.yaml
+    env:
+      RAKAZO_ACTIVE_EMAIL: ${RAKAZO_SCREENSHOT_EMAIL}
+- openLink: "coginebot:///models"
+- scrollUntilVisible:
+    element: "OpenAI-compatible server URL"
+- copyTextFrom: "OpenAI-compatible server URL"
+- assertTrue: ${maestro.copiedText === "http://127.0.0.1:11435/v1"}
+- tapOn: "OpenAI-compatible server URL"
+- eraseText: 80
+- inputText: "http://127.0.0.1:11436/v1"
+- hideKeyboard
+- scrollUntilVisible:
+    element: "OpenAI-compatible server URL"
+- copyTextFrom: "OpenAI-compatible server URL"
+- assertTrue: ${maestro.copiedText === "http://127.0.0.1:11436/v1"}
+- takeScreenshot: 01a-url-draft
+- scrollUntilVisible:
+    element: "Custom headers"
+- tapOn: "Custom headers"
+- tapOn: "Add header"
+- tapOn: "Header name"
+- inputText: "X-Fixture-Draft"
+- hideKeyboard
+- takeScreenshot: 01-connection-draft
+# Leave without saving, then re-open the same connection.
+- tapOn: "Back"
+- openLink: "coginebot:///models"
+- scrollUntilVisible:
+    element: "OpenAI-compatible server URL"
+- copyTextFrom: "OpenAI-compatible server URL"
+- assertTrue: ${maestro.copiedText === "http://127.0.0.1:11435/v1"}
+- takeScreenshot: 02a-url-reopened
+- scrollUntilVisible:
+    element: "Custom headers"
+- tapOn: "Custom headers"
+- assertVisible: "Add header"
+- assertNotVisible: "Remove header"
+- takeScreenshot: 02-connection-reopened
+- scrollUntilVisible:
+    element: "Add connected model"
+- tapOn: "Add connected model"
+- assertVisible: ".*fixture-backup"
+- takeScreenshot: 03-backup-picker
+- tapOn: "Cancel"
+- tapOn: "Back"
+- openLink: "coginebot:///models"
+- scrollUntilVisible:
+    element: "Add connected model"
+- assertVisible: "1[.] .*fixture-primary"
+- assertNotVisible: "2[.] .*fixture-backup"
+- takeScreenshot: 04-backup-cancelled
+- tapOn: "Add connected model"
+- tapOn: ".*fixture-backup"
+- scrollUntilVisible:
+    element: "Save backups"
+- tapOn: "Save backups"
+- scrollUntilVisible:
+    element: "Backup models saved[.]"
+- takeScreenshot: 05-backup-saved
+- tapOn: "Back"
+- openLink: "coginebot:///models"
+- scrollUntilVisible:
+    element: "2[.] .*fixture-backup"
+- assertVisible: "1[.] .*fixture-primary"
+- takeScreenshot: 06-backups-reopened

@@ -26,7 +26,6 @@ import {
   MessagingDeliverySchema,
   WEBSITE_LOGIN_CARD_HEADER,
 } from "@rakazo/contracts";
-import type { ThreadHistory } from "@rakazo/core";
 import {
   aiConsentTarget,
   aiDataUsesForProcedure,
@@ -50,6 +49,8 @@ import {
   runFailureError,
   sanitizeRunErrorDetails,
   signupRequiresEmailVerification,
+  TAKEOVER_REMINDER_TEXT,
+  type ThreadHistory,
   takeLiveMessage,
   threadClearCancelledRunIds,
   updateCloudAgentMessages,
@@ -60,7 +61,7 @@ import { promptAiConsent } from "./ai-consent";
 import { getCachedAvatarStyle, saveAvatarStyle } from "./avatar-style";
 import type { EndpointResult } from "./endpoint";
 import { defaultApiBase, normalizeApiBase } from "./endpoint";
-import { t } from "./i18n";
+import { getActiveUiLocale, t } from "./i18n";
 import { resumeLiveNotifications } from "./live-notifications";
 import type { RejectedDraftCapture } from "./rejected-session-draft";
 import {
@@ -1060,6 +1061,7 @@ export async function rpc<T>(
           "content-type": "application/json",
           origin: "coginebot://",
           ...requestHeaders,
+          ...(proc === "bots/create" && { "Accept-Language": getActiveUiLocale() }),
           [WEBSITE_LOGIN_CARD_HEADER]: "1",
           ...(proc === "computer/diskUsage" ? { [COMPUTER_STORAGE_SELECTION_HEADER]: "1" } : {}),
         },
@@ -1563,6 +1565,12 @@ export function copyableMobileMessageText(message: MobileMessage): string {
 export function blockText(message: MobileMessage) {
   return message.blocks
     .map((block) => {
+      if (
+        message.role === "system" &&
+        block.kind === "meta" &&
+        block.text === TAKEOVER_REMINDER_TEXT
+      )
+        return t(TAKEOVER_REMINDER_TEXT);
       if (block.kind === "channel_message") {
         return `${messagingProviderLabel(block.provider, block.transport)} · ${block.fromLabel}: ${block.text}`;
       }

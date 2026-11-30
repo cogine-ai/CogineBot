@@ -63,6 +63,7 @@ import {
   xdotoolCommand,
 } from "./computer-spec.js";
 import { assertComputerHomeWritable } from "./home-ownership.js";
+import { projectCommandCwd, projectContainerOptions } from "./project-execution.js";
 import {
   assertRequestIdentity,
   attemptComputerControl,
@@ -137,7 +138,7 @@ export const MAX_SUPERVISOR_FILE_REQUEST_BYTES = 16 * 1024 * 1024 + 64 * 1024;
 
 /** Keep normal control requests small while allowing the existing 16 MiB file payload. */
 export function supervisorRequestBodyLimit(method: string, pathname: string): number {
-  return method === "POST" && /^\/computers\/[^/]+\/files\/?$/.test(pathname)
+  return method === "POST" && /^\/computers\/[^/]+\/(?:project-)?files\/?$/.test(pathname)
     ? MAX_SUPERVISOR_FILE_REQUEST_BYTES
     : MAX_SUPERVISOR_REQUEST_BYTES;
 }
@@ -212,6 +213,10 @@ app.post("/computers", async (c) => {
       // user-controlled paths at runtime; Compose data-init handles legacy data.
       if (hostUid !== 0) await mkdir(serviceHomePath, { recursive: true });
       const storage = computerHomeStorage(serviceHomePath, dataDir, runtimeInfo);
+      const projectDirectory = path.join(dataDir, "project-workspaces", body.botId);
+      const projectStorage = existsSync(projectDirectory)
+        ? computerHomeStorage(projectDirectory, dataDir, runtimeInfo)
+        : undefined;
       if (storage.homeVolume) {
         assertVolumeSubpathSupport((await docker.version()).ApiVersion);
       }
@@ -266,6 +271,9 @@ app.post("/computers", async (c) => {
           // deleted mid-recreate leaves HostConfig.NetworkMode set while
           // NetworkSettings is empty, and resuming that yields no connectivity.
           runtimeConfigMatches &&
+          (!projectStorage ||
+            info.State.Running ||
+            info.Mounts.some((m) => m.Destination === "/workspace" && !m.RW)) &&
           // Keep running work on its existing DNS until a saved, stopped computer can be replaced.
           (dnsMatches || info.State.Running) &&
           // A computer that cannot rejoin its network is replaced below instead.
@@ -360,6 +368,7 @@ app.post("/computers", async (c) => {
               botId: body.botId,
               spaceId: body.spaceId,
               ...storage,
+              projectStorage,
               user: computerUser,
               networkMode,
               controlToken: randomUUID(),
@@ -412,6 +421,93 @@ app.get("/computers/:id", async (c) => {
     if (error && typeof error === "object" && "statusCode" in error && error.statusCode === 404)
       return c.json({ id, powerState: "gone", error: "computer not found" }, 404);
     return c.json({ error: "computer state is unavailable" }, 500);
+  }
+});
+
+async function withProjectContainer<T>(
+  c: Context,
+  lifetimeMs: number,
+  work: (job: Docker.Container) => Promise<T>,
+) {
+  const homeKey = c.req.header("x-rakazo-bot-id");
+  const owner = c.req.header("x-rakazo-screen-id") ?? homeKey;
+  if (![homeKey, owner].every((id) => id && /^[A-Za-z0-9_-]+$/.test(id))) {
+    throw new ComputerIdentityError("invalid project owner");
+  }
+  const { info } = await managedContainer(
+    c.req.param("id")!,
+    homeKey,
+    c.req.header("x-rakazo-space-id"),
+    c.req.raw.signal,
+  );
+  if (!info.State.Running) throw new Error("The computer is stopped");
+  const storage = computerHomeStorage(
+    path.join(dataDir, "project-workspaces", homeKey!, owner!),
+    dataDir,
+    await inspectSupervisorContainer(),
+  );
+  if (storage.homeVolume) assertVolumeSubpathSupport((await docker.version()).ApiVersion);
+  const job = await docker.createContainer(
+    projectContainerOptions({
+      image: (await docker.getImage(COMPUTER_IMAGE).inspect()).Id,
+      user: info.Config.User,
+      storage,
+      lifetimeMs,
+    }),
+  );
+  try {
+    c.req.raw.signal.throwIfAborted();
+    await job.start();
+    c.req.raw.signal.throwIfAborted();
+    return await work(job);
+  } finally {
+    await job.remove({ force: true }).catch((error: { statusCode?: number }) => {
+      if (error.statusCode !== 404 && error.statusCode !== 409) throw error;
+    });
+  }
+}
+
+app.post("/computers/:id/project-exec", async (c) => {
+  const body = z
+    .strictObject({
+      command: z.string().min(1),
+      cwd: z.string().optional(),
+      timeoutMs: z.number().int().positive().optional(),
+    })
+    .parse(await c.req.json());
+  const timeoutMs = boundedSandboxCommandTimeoutMs(body.timeoutMs);
+  try {
+    const workingDir = projectCommandCwd(body.cwd);
+    const result = await withProjectContainer(c, timeoutMs + 10_000, (job) =>
+      runContainerCommand(
+        job,
+        [
+          "/usr/bin/env",
+          "-i",
+          "HOME=/tmp",
+          "LANG=C.UTF-8",
+          "PATH=/opt/rakazo-project/bin:/usr/local/bin:/usr/bin:/bin",
+          "/bin/bash",
+          "--noprofile",
+          "--norc",
+          "-c",
+          body.command,
+        ],
+        {
+          workingDir,
+          env: [],
+          timeoutMs,
+          signal: c.req.raw.signal,
+          maxOutputBytes: 4 * 1024 * 1024,
+        },
+      ),
+    );
+    return c.json(result);
+  } catch (error) {
+    return c.json(
+      { error: error instanceof Error ? error.message : "Project execution unavailable" },
+      503,
+    );
   }
 });
 
@@ -694,62 +790,79 @@ app.post("/computers/:id/actions", async (c) => {
   }
 });
 
-app.get("/computers/:id/files", async (c) => {
+async function withFileContainer<T>(
+  c: Context,
+  work: (container: Docker.Container, root: string) => Promise<T>,
+) {
+  if (c.req.routePath === "/computers/:id/project-files") {
+    return withProjectContainer(c, 30_000, (job) => work(job, "/workspace"));
+  }
+  if (c.req.routePath !== "/computers/:id/files") throw new Error("Unknown workspace file route");
+  const { container } = await managedContainer(
+    c.req.param("id")!,
+    c.req.header("x-rakazo-bot-id"),
+    c.req.header("x-rakazo-space-id"),
+  );
+  return work(container, workspaceTarget(""));
+}
+
+app.on("GET", ["/computers/:id/files", "/computers/:id/project-files"], async (c) => {
   try {
-    const { container } = await managedContainer(
-      c.req.param("id"),
-      c.req.header("x-rakazo-bot-id"),
-      c.req.header("x-rakazo-space-id"),
-    );
-    const relative = normalizeWorkspaceRelative(c.req.query("path") ?? "");
-    const target = workspaceTarget(relative);
-    if (c.req.query("mode") === "read") {
-      const maxBytesRaw = c.req.query("maxBytes");
-      const maxBytes = maxBytesRaw === undefined ? undefined : Number(maxBytesRaw);
-      if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes < 0)) {
-        return c.json({ error: "invalid maxBytes" }, 400);
+    return await withFileContainer(c, async (container, root) => {
+      const relative = normalizeWorkspaceRelative(c.req.query("path") ?? "");
+      const target = path.posix.join(root, relative);
+      if (c.req.query("mode") === "read") {
+        const maxBytesRaw = c.req.query("maxBytes");
+        const maxBytes = maxBytesRaw === undefined ? undefined : Number(maxBytesRaw);
+        if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes < 0)) {
+          return c.json({ error: "invalid maxBytes" }, 400);
+        }
+        const script = [
+          "import base64, sys",
+          "target, limit = sys.argv[1], int(sys.argv[2])",
+          "with open(target, 'rb') as source:",
+          "  content = source.read() if limit < 0 else source.read(limit + 1)",
+          "if limit >= 0 and len(content) > limit: sys.exit(42)",
+          "sys.stdout.write(base64.b64encode(content).decode())",
+        ].join("\n");
+        const result = await runContainerCommand(container, [
+          "/usr/bin/python3",
+          "-I",
+          "-S",
+          "-c",
+          script,
+          target,
+          String(maxBytes ?? -1),
+        ]);
+        if (result.code === 42) {
+          return c.json({ error: `computer file exceeds ${maxBytes} bytes` }, 413);
+        }
+        if (result.code !== 0) return c.json({ error: result.stderr || "file not found" }, 404);
+        return c.json({ content: result.stdout.trim() });
       }
       const script = [
-        "import base64, sys",
-        "target, limit = sys.argv[1], int(sys.argv[2])",
-        "with open(target, 'rb') as source:",
-        "  content = source.read() if limit < 0 else source.read(limit + 1)",
-        "if limit >= 0 and len(content) > limit: sys.exit(42)",
-        "sys.stdout.write(base64.b64encode(content).decode())",
+        "import json, os, stat, sys",
+        "root, rel = sys.argv[1], sys.argv[2]",
+        "out = []",
+        "for item in os.scandir(root):",
+        "  if item.is_symlink(): continue",
+        "  info = item.stat(follow_symlinks=False)",
+        "  child = '/'.join(x for x in (rel, item.name) if x)",
+        "  out.append({'path': child, 'kind': 'dir' if item.is_dir(follow_symlinks=False) else 'file', 'size': info.st_size, **({'executable': True} if item.is_file(follow_symlinks=False) and bool(info.st_mode & stat.S_IXUSR) else {})})",
+        "print(json.dumps(sorted(out, key=lambda x: x['path'])))",
       ].join("\n");
       const result = await runContainerCommand(container, [
-        "python3",
+        "/usr/bin/python3",
+        "-I",
+        "-S",
         "-c",
         script,
         target,
-        String(maxBytes ?? -1),
+        relative,
       ]);
-      if (result.code === 42) {
-        return c.json({ error: `computer file exceeds ${maxBytes} bytes` }, 413);
-      }
-      if (result.code !== 0) return c.json({ error: result.stderr || "file not found" }, 404);
-      return c.json({ content: result.stdout.trim() });
-    }
-    const script = [
-      "import json, os, stat, sys",
-      "root, rel = sys.argv[1], sys.argv[2]",
-      "out = []",
-      "for item in os.scandir(root):",
-      "  if item.is_symlink(): continue",
-      "  info = item.stat(follow_symlinks=False)",
-      "  child = '/'.join(x for x in (rel, item.name) if x)",
-      "  out.append({'path': child, 'kind': 'dir' if item.is_dir(follow_symlinks=False) else 'file', 'size': info.st_size, **({'executable': True} if item.is_file(follow_symlinks=False) and bool(info.st_mode & stat.S_IXUSR) else {})})",
-      "print(json.dumps(sorted(out, key=lambda x: x['path'])))",
-    ].join("\n");
-    const result = await runContainerCommand(container, [
-      "python3",
-      "-c",
-      script,
-      target,
-      relative,
-    ]);
-    if (result.code !== 0) return c.json({ error: result.stderr || "directory not found" }, 404);
-    return c.json(JSON.parse(result.stdout));
+      if (result.code !== 0) return c.json({ error: result.stderr || "directory not found" }, 404);
+      return c.json(JSON.parse(result.stdout));
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return c.json({ error: message }, 400);
@@ -825,7 +938,7 @@ app.post("/computers/:id/disk-usage", bodyLimit({ maxSize: 1024 }), async (c) =>
   }
 });
 
-app.post("/computers/:id/files", async (c) => {
+app.on("POST", ["/computers/:id/files", "/computers/:id/project-files"], async (c) => {
   const body = z
     .object({
       path: z.string(),
@@ -834,28 +947,26 @@ app.post("/computers/:id/files", async (c) => {
     })
     .parse(await c.req.json());
   try {
-    const { container } = await managedContainer(
-      c.req.param("id"),
-      c.req.header("x-rakazo-bot-id"),
-      c.req.header("x-rakazo-space-id"),
-    );
-    const relative = normalizeWorkspaceRelative(body.path);
-    const result = await writeContainerFile(
-      container,
-      relative,
-      Buffer.from(body.content, "base64"),
-      body.executable,
-    );
-    if (result === "disk_full")
-      return c.json(
-        ManagedWorkspaceFullSchema.parse({
-          error: "ENOSPC",
-          source: "workspace_write",
-          version: 1,
-        }),
-        507,
+    return await withFileContainer(c, async (container, root) => {
+      const relative = normalizeWorkspaceRelative(body.path);
+      const result = await writeContainerFile(
+        container,
+        relative,
+        Buffer.from(body.content, "base64"),
+        body.executable,
+        root,
       );
-    return c.json({ ok: true });
+      if (result === "disk_full")
+        return c.json(
+          ManagedWorkspaceFullSchema.parse({
+            error: "ENOSPC",
+            source: "workspace_write",
+            version: 1,
+          }),
+          507,
+        );
+      return c.json({ ok: true });
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return c.json({ error: message }, 400);
@@ -2254,6 +2365,7 @@ async function writeContainerFile(
   relative: string,
   content: Buffer,
   executable = false,
+  root = workspaceTarget(""),
 ) {
   const exec = await container.exec({
     Cmd: [
@@ -2262,7 +2374,7 @@ async function writeContainerFile(
       "-S",
       "-c",
       workspaceWrite,
-      workspaceTarget(""),
+      root,
       relative,
       executable ? "1" : "0",
     ],

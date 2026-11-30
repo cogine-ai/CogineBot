@@ -46,6 +46,7 @@ export class LiveCatalogCache<T, Failure = never> {
       cacheOnly = false,
       waitForRefresh = false,
       waitForRevalidation = false,
+      waitIfMissing = false,
     } = {},
   ): Promise<CatalogObservation<T, Failure>> {
     const entry = this.entries.get(key);
@@ -68,7 +69,12 @@ export class LiveCatalogCache<T, Failure = never> {
       this.pending.set(key, work);
     }
     if (waitForRefresh) return work.result;
-    if ((entry && !waitForRevalidation) || waitMs === 0) return { models: lastGood };
+    if (
+      waitMs === 0 ||
+      (entry && !waitForRevalidation && (!waitIfMissing || lastGood !== undefined))
+    ) {
+      return { models: lastGood };
+    }
 
     return new Promise((resolve) => {
       const timer = setTimeout(() => resolve({}), waitMs);

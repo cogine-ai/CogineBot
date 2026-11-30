@@ -110,7 +110,8 @@ export async function connectApp(
         ? UNAVAILABLE_APP
         : INVALID_APP;
       let message: Awaited<ReturnType<typeof persistMessageInTransaction>> | undefined;
-      if (parsed.success && matchAppCatalog(catalog, parsed.data.app)) {
+      const requested = parsed.success ? matchAppCatalog(catalog, parsed.data.app) : undefined;
+      if (parsed.success && requested) {
         const rows = await tx.connection.findMany({
           where: { userId: run.userId, spaceId: run.spaceId, status: "connected" },
           select: { connectorId: true, provider: true },
@@ -127,10 +128,9 @@ export async function connectApp(
           ),
           parsed.data.app,
         );
-        // Native apps choose a deployed configuration before authorizing. Their
-        // existing settings flow handles that separately from managed app OAuth.
+        // Native cards open the application's source picker before authorization.
         const available = matchAppCatalog(
-          catalog.filter((item) => item.connectable !== false && item.connectorId !== "native"),
+          catalog.filter((item) => item.connectable !== false),
           parsed.data.app,
         );
         if (connected) result = ALREADY_CONNECTED;
@@ -167,6 +167,16 @@ export async function connectApp(
               lease,
             );
           }
+        } else if (
+          requested.connectorId === "native" &&
+          requested.connectable === false &&
+          !failed
+        ) {
+          result = {
+            status: "setup_required",
+            message:
+              "Ask a workspace administrator to configure this application in Settings before connecting it. Do not request credentials in chat.",
+          };
         }
       }
       if (failed && result === UNAVAILABLE_APP)

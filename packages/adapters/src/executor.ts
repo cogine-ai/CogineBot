@@ -95,6 +95,7 @@ import {
   assertTransition,
   botMessageAllowsSilence,
   CALL_CLIENT_NONCE_PREFIX,
+  COMPUTER_UNAVAILABLE_ERROR,
   callIdFromClientNonce,
   connectorKindFromToolName,
   connectorReadRequiresApproval,
@@ -315,6 +316,7 @@ import {
   acquireComputerExecutionLease,
   acquireDedicatedScreenLeaseFence,
   ComputerBusyError,
+  ComputerRecoveryRequiredError,
   holdComputerExecutionLeaseForTakeover,
   provisionComputer,
   releaseComputerExecutionLease,
@@ -1004,6 +1006,9 @@ async function savedUserTimezone(
   }
 }
 
+const ROUTINE_MODEL_UNAVAILABLE_NOTICE =
+  "I couldn't run this routine because the selected model is unavailable.";
+
 export function createRunExecutor(deps: ExecutorDeps) {
   const baseDeps = deps;
   const remoteMcpSessions = new RemoteMcpSessionPool({
@@ -1284,6 +1289,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             routine.timezone,
             routine.intervalBased,
           );
+      const activeAfterClaim = oneShot || nextRunAt !== null;
       const skillRecords = await listAgentSkillRecords(deps.prisma, {
         spaceId: routine.spaceId,
         userId: routine.userId,
@@ -1304,9 +1310,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             bot: { archivedAt: null },
           },
           data: {
-            lastRunAt: deps.routineClock?.() ?? new Date(),
+            ...(!oneShot && { lastRunAt: deps.routineClock?.() ?? new Date() }),
             nextRunAt,
-            ...(nextRunAt ? {} : { active: false }),
+            ...(activeAfterClaim ? {} : { active: false }),
           },
         });
         if (updated.count !== 1) return null;
@@ -1380,7 +1386,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
       if (!claimed) return;
       if (claimed === "fired") {
         if (nextRunAt) await deps.jobs.enqueue(routineWakeupJob(routine.id, nextRunAt));
-        await publishRoutineTiming(deps.events, routine, bot.thread, nextRunAt !== null);
+        await publishRoutineTiming(deps.events, routine, bot.thread, activeAfterClaim);
         return;
       }
       if ("cancelledEvents" in claimed && claimed.cancelledEvents) {
@@ -1421,7 +1427,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         // Best effort: the run is already queued.
       }
       if (thread.id !== bot.thread.id || claimed.coalesced) {
-        await publishRoutineTiming(deps.events, routine, bot.thread, nextRunAt !== null);
+        await publishRoutineTiming(deps.events, routine, bot.thread, activeAfterClaim);
       }
       if (oneShot) {
         try {
@@ -1932,9 +1938,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
       const settleRunFailure = async (
         message: string,
         knownBot?: { id: string; name: string },
-        partialText?: string,
-        retryRoutine?: boolean,
-        failureCause?: string,
+        {
+          partialText,
+          retryRoutine,
+          failureCause,
+          failureNotice,
+          unstartedComputerToolId,
+          unstartedComputerEffectId,
+        }: {
+          partialText?: string;
+          retryRoutine?: boolean;
+          failureCause?: string;
+          failureNotice?: string;
+          unstartedComputerToolId?: string;
+          unstartedComputerEffectId?: string;
+        } = {},
       ) => {
         const failed = await deps.events.finalizeRun({
           spaceId: run.spaceId,
@@ -1948,7 +1966,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           outcome: "failed",
           error: message,
           ...(partialText ? { partialText } : {}),
+          ...(failureNotice ? { failureNotice } : {}),
           ...(retryRoutine ? { retryRoutine } : {}),
+          ...(unstartedComputerToolId ? { unstartedComputerToolId } : {}),
+          ...(unstartedComputerEffectId ? { unstartedComputerEffectId } : {}),
           ...(failurePauseSource && failureCause && { routineFailureCause: failureCause }),
         });
         if (!failed) return;
@@ -2049,6 +2070,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
       };
       let dispatchHandedOff = false;
       let quotaAdmissionConsumed = false;
+      let openedModelStream = false;
+      let unstartedComputerToolId: string | undefined;
+      let unstartedComputerEffectId: string | undefined;
       try {
         if (setupFailure) throw scriptedAdmissionError ?? setupFailure.error;
         onRunStarted?.();
@@ -2663,6 +2687,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
           // A dead or account-switched credential is already deleted. Retrying
           // setup would requeue the run and might fall back to another model.
           if (!isTerminalModelSetupError(error)) throw error;
+          if (run.trigger === "routine" && error instanceof UnavailableModelForAuthError) {
+            await settleRunFailure(error.message, bot, {
+              retryRoutine: true,
+              failureCause: ROUTINE_MODEL_CONNECTION_FAILURE,
+              failureNotice: ROUTINE_MODEL_UNAVAILABLE_NOTICE,
+            });
+            return;
+          }
           await failRunBeforeModel(
             error instanceof Error ? error.message : "Connect the provider again.",
             error instanceof PlatformModelForbiddenError ||
@@ -2776,6 +2808,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const artifacts = deps.artifacts;
         const recentFilesInput = {
           context,
+          projectWorkspace: computerKind === "docker",
           computerMode,
           skipMessageId: currentTurnMessage?.id,
           maxTurns: RECENT_TURN_IMAGE_TURNS,
@@ -3137,9 +3170,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ? `${baseComputerInstruction} ${dockerToolInstruction}`
           : baseComputerInstruction;
         const workspaceInstruction =
-          computerMode === "team"
-            ? `Your Team Computer home is ${teamBotWorkspaceDirectory(bot.id)}. Relative file paths and shell working directories start there. Put intentionally shared work under shared/. Other bots' folders are visible under bots/; treat them as their working areas.`
-            : "This entire computer workspace is your private home. Relative file paths and shell working directories start at its root.";
+          computerKind === "docker"
+            ? "Shell commands run offline in an isolated project at /workspace. Only project files persist between commands. For tools such as write_file, read_file, list_files and attach_file, use project:// followed by the same relative path (for example project://src/main.py). Shell cwd is relative to /workspace. Ordinary file paths still refer to the desktop home. Use the connected tools or browser for authorized online work."
+            : computerMode === "team"
+              ? `Your Team Computer home is ${teamBotWorkspaceDirectory(bot.id)}. Relative file paths and shell working directories start there. Put intentionally shared work under shared/. Other bots' folders are visible under bots/; treat them as their working areas.`
+              : "This entire computer workspace is your private home. Relative file paths and shell working directories start at its root.";
 
         const restoredOutput = scriptedResume.stored
           ? redactScriptedOutput(scriptedResume.stored.output, runSecrets)
@@ -6512,24 +6547,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           if (name === "shell") {
             const command = String(args.command ?? args.cmd ?? "");
-            const refusal = protectedComputerLifecycleRefusal(command);
-            if (graphical && refusal) {
+            const projectComputer = computerKind === "docker";
+            const refusal =
+              graphical && !projectComputer
+                ? protectedComputerLifecycleRefusal(command)
+                : undefined;
+            if (refusal) {
               return finish({ error: desktopProtectionGuardMessage(refusal) });
             }
-            const cwd = resolveBotWorkspaceCwd(
-              computerMode,
-              bot.id,
-              args.cwd ? String(args.cwd) : undefined,
-            );
+            const requestedCwd = args.cwd ? String(args.cwd) : undefined;
+            const cwd = projectComputer
+              ? requestedCwd
+              : resolveBotWorkspaceCwd(computerMode, bot.id, requestedCwd);
             // Loaded per command so a command variable added, replaced, or removed mid-run
             // applies to the next command. Registered for redaction before anything runs.
-            const commandEnvironment = await shellCommandEnvironment({
-              prisma: deps.prisma,
-              secretStore: deps.secretStore,
-              scope: run,
-              spaceEnvironment: agentEnvironment,
-              registerRedactions: registerRunSecrets,
-            });
+            const commandEnvironment = projectComputer
+              ? undefined
+              : await shellCommandEnvironment({
+                  prisma: deps.prisma,
+                  secretStore: deps.secretStore,
+                  scope: run,
+                  spaceEnvironment: agentEnvironment,
+                  registerRedactions: registerRunSecrets,
+                });
             await startToolActivity();
             workspaceCheckpoint.markDirty();
             const commandEvent = {
@@ -6584,43 +6624,51 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 }
                 if (!publishTimer) publishTimer = setTimeout(send, 400);
               };
-              const observed = await observeShellCommand(
-                deps.sandbox.execute(
-                  await runComputer.get(),
-                  {
-                    argv: [
-                      "bash",
-                      "-c",
-                      BACKGROUND_WORK_LAUNCH,
-                      "rakazo-background-launch",
-                      // Marker id must match sleepComputerIfIdle's probe (DB id), not ComputerRef.id
-                      // (providerRef via toComputerRef). Scope launches to this run for cancel teardown.
-                      storedComputer.id,
-                      runId,
-                      commandId,
-                      command,
-                    ],
-                    cwd,
-                    env:
-                      Object.keys(commandEnvironment.env).length > 0
-                        ? commandEnvironment.env
-                        : undefined,
-                    unsetEnv: commandEnvironment.unsetEnv,
-                    timeoutMs: sandboxCommandTimeoutMs(),
-                  },
-                  context,
-                ),
-                {
-                  secrets: runSecrets,
-                  onVerifiedExit: (code) => {
-                    verifiedExit = { code, happenedAt: new Date() };
-                  },
-                  onOutput: (snapshot) => {
-                    const output = commandOutput(snapshot, runSecrets, true);
-                    if (output) publishRunning(output);
-                  },
+              const computer = await runComputer.get();
+              if (projectComputer && (!deps.sandbox.executeProject || computer.kind !== "docker")) {
+                throw new Error("Isolated project execution is unavailable on this computer");
+              }
+              const events = projectComputer
+                ? deps.sandbox.executeProject!(
+                    computer,
+                    { command, cwd, timeoutMs: sandboxCommandTimeoutMs() },
+                    context,
+                  )
+                : deps.sandbox.execute(
+                    computer,
+                    {
+                      argv: [
+                        "bash",
+                        "-c",
+                        BACKGROUND_WORK_LAUNCH,
+                        "rakazo-background-launch",
+                        // Marker id must match sleepComputerIfIdle's probe (DB id), not ComputerRef.id
+                        // (providerRef via toComputerRef). Scope launches to this run for cancel teardown.
+                        storedComputer.id,
+                        runId,
+                        commandId,
+                        command,
+                      ],
+                      cwd,
+                      env:
+                        commandEnvironment && Object.keys(commandEnvironment.env).length > 0
+                          ? commandEnvironment.env
+                          : undefined,
+                      unsetEnv: commandEnvironment?.unsetEnv,
+                      timeoutMs: sandboxCommandTimeoutMs(),
+                    },
+                    context,
+                  );
+              const observed = await observeShellCommand(events, {
+                secrets: runSecrets,
+                onVerifiedExit: (code) => {
+                  verifiedExit = { code, happenedAt: new Date() };
                 },
-              );
+                onOutput: (snapshot) => {
+                  const output = commandOutput(snapshot, runSecrets, true);
+                  if (output) publishRunning(output);
+                },
+              });
               if (observed.completion) {
                 // The command may finish after its originating Run stops waiting for it.
                 backgroundExit = true;
@@ -6701,6 +6749,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
               return returned;
             } catch (error) {
               const terminalExitCode = verifiedExit?.code;
+              if (
+                run.trigger === "routine" &&
+                applied &&
+                !applied.duplicate &&
+                runComputer.failedWith(error)
+              ) {
+                unstartedComputerEffectId = applied.effect.id;
+              }
               const message = redactSecrets(
                 error instanceof Error ? error.message : "command failed",
                 runSecrets,
@@ -8560,7 +8616,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   }
                 : { ok: true };
               if (replay) return finish(result);
-              if (!canPublishProgress()) {
+              const initialHandoff =
+                args.purpose === "human_action" &&
+                (run.trigger === "user" || run.trigger === "follow_up") &&
+                progressSinceBudgetStart() === 0;
+              if (!initialHandoff && !canPublishProgress()) {
                 return finish({
                   ok: true,
                   sent: false,
@@ -8915,6 +8975,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
         ) => {
           try {
             return await dispatchTool(name, args, executionId, route, observer);
+          } catch (error) {
+            if (
+              run.trigger === "routine" &&
+              (name === "shell" || name === "list_files" || name === "read_file") &&
+              runComputer.failedWith(error)
+            ) {
+              unstartedComputerToolId = redactSecrets(executionId, runSecrets);
+            }
+            throw error;
           } finally {
             if (scripted) await activity.end(`tool:${executionId}`);
             if (pendingConnectionNarration.has(executionId)) {
@@ -9172,6 +9241,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         );
 
         try {
+          openedModelStream = true;
           const runtimeEvents = deps.runtime.run(
             {
               botId: bot.id,
@@ -9940,6 +10010,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               leaseOwner: workerId,
               leaseFence: fence,
               outcome: "completed",
+              ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
               blocks: isBackgroundRunTrigger(run.trigger)
                 ? []
                 : [{ kind: "text", text: toolLoopStopText }],
@@ -10146,6 +10217,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             leaseOwner: workerId,
             leaseFence: fence,
             outcome: "completed",
+            ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
             blocks,
             markUnread: completionMarksUnread(run.trigger, text),
             ...(historyEvidence !== undefined && !historyRevoked
@@ -10278,23 +10350,30 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (text && !containsSecret(text, runSecrets)) partialText = text;
           }
           const routineError =
-            failurePauseSource && error instanceof ModelProviderRunError && error.ownCredential
+            run.trigger === "routine" &&
+            error instanceof ModelProviderRunError &&
+            error.ownCredential
               ? normalizeRunError(message)
               : undefined;
-          await settleRunFailure(
-            message,
-            bot,
+          const modelUnavailable =
+            error instanceof TransientModelError || routineError?.kind === "model";
+          await settleRunFailure(message, bot, {
             partialText,
-            run.trigger === "routine" &&
-              error instanceof TransientModelError &&
+            retryRoutine:
+              run.trigger === "routine" &&
+              modelUnavailable &&
               // Stream cleanup aborts its tool signal even when the provider failed.
               // Finalization separately fences out a Stop or expired lease.
               leaseValid &&
               !handedOff &&
               !assembled,
+            failureNotice:
+              run.trigger === "routine" && modelUnavailable
+                ? ROUTINE_MODEL_UNAVAILABLE_NOTICE
+                : undefined,
             // An unclassified outage or a timeout does not establish a user-fixable cause.
-            routineError?.kind === "timeout" ? undefined : routineError?.kind,
-          );
+            failureCause: routineError?.kind === "timeout" ? undefined : routineError?.kind,
+          });
         }
       } catch (setupError) {
         if (deps.shutdownSignal?.aborted || setupError instanceof RunHistoryWriteError) return;
@@ -10324,6 +10403,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const computerBusy = setupError instanceof ComputerBusyError;
         const retryForever = computerBusy || isDatabaseUnavailable(setupError);
         const providerOutage =
+          setupError instanceof ComputerRecoveryRequiredError ||
           setupError instanceof SandboxUnavailableError ||
           setupError instanceof SandboxUnresponsiveError;
         const setupFailureMessage =
@@ -10338,6 +10418,26 @@ export function createRunExecutor(deps: ExecutorDeps) {
           setupError instanceof Error ? `${setupError.message}${causeMessage}` : setupError,
           runSecrets,
         );
+        if (providerOutage && run.trigger === "routine" && !heldForTakeover) {
+          await settleRunFailure(`${COMPUTER_UNAVAILABLE_ERROR}\n${setupMessage}`, undefined, {
+            retryRoutine: true,
+            failureNotice: "I couldn't run this routine because the computer is unavailable.",
+            unstartedComputerToolId,
+            unstartedComputerEffectId,
+          });
+          return;
+        }
+        if (
+          providerOutage &&
+          openedModelStream &&
+          !heldForTakeover &&
+          (run.trigger === "user" || run.trigger === "follow_up")
+        ) {
+          await settleRunFailure(`${COMPUTER_UNAVAILABLE_ERROR}\n${setupMessage}`, undefined, {
+            partialText: "I couldn't start the computer. Please try again when it's available.",
+          });
+          return;
+        }
         if (providerOutage || !leaseValid)
           getLogger().warn("run setup failed", { "run.id": runId, error: setupMessage });
         else if (!computerBusy)

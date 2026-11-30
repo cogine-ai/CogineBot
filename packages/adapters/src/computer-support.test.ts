@@ -8,6 +8,13 @@ import {
 } from "./computer-support.js";
 
 describe("Team Computer bot folders", () => {
+  it("round-trips a listed project URI into the same file on a Team Computer", () => {
+    const file = "project://attachments/chart.csv";
+    const listed = displayBotWorkspacePath("team", "bot-1", "project://attachments", file);
+    expect(listed).toBe(file);
+    expect(resolveBotWorkspacePath("team", "bot-1", listed)).toBe(file);
+  });
+
   it("uses the bot folder for relative paths and cwd", () => {
     expect(teamBotWorkspaceDirectory("bot-1")).toBe("bots/bot-1");
     expect(resolveBotWorkspacePath("team", "bot-1", "notes/result.txt")).toBe(

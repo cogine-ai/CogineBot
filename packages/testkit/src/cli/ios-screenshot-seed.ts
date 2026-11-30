@@ -131,6 +131,39 @@ export async function seedIosScreenshotFixture(input: {
   return { botId: researcher.id, groupId: group.id, routineId: routine.id };
 }
 
+export async function seedIosModelSettings(apiUrl: string, password: string) {
+  const email = "ios-model-settings@example.test";
+  const { headers } = await ensureUser(apiUrl, email, password, "Model settings fixture");
+  const baseUrl = "http://127.0.0.1:11435/v1";
+  const provider = "openai-compatible";
+  const modelId = "fixture-primary";
+  type Connection = { id: string; baseUrl?: string; connectionRevision: number };
+  const existing = (await rpc<Connection[]>(apiUrl, headers, "models/credentials")).find(
+    (entry) => entry.baseUrl === baseUrl,
+  );
+  const connection = await rpc<Connection>(apiUrl, headers, "models/connect", {
+    provider,
+    modelId,
+    baseUrl,
+    apiProtocol: "chat-completions",
+    label: "Fixture server",
+    enabledModelIds: [modelId, "fixture-backup"],
+    headers: {},
+    contextWindow: 32000,
+    maxTokens: 2048,
+    ...(existing && { credentialId: existing.id, expectedRevision: existing.connectionRevision }),
+  });
+  const choice = {
+    provider,
+    modelId,
+    modelCredentialId: connection.id,
+    expectedRevision: connection.connectionRevision,
+  };
+  await rpc(apiUrl, headers, "models/setDefault", choice);
+  await rpc(apiUrl, headers, "models/setBackups", [choice]);
+  return email;
+}
+
 async function ensureBot(
   apiUrl: string,
   headers: Record<string, string>,

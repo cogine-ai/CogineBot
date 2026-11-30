@@ -14,13 +14,14 @@ import {
 
 describe("stuck work age", () => {
   it.each([false, true])(
-    "cancels an unattended takeover at thirty minutes (notified=%s)",
+    "reminds once at thirty minutes and keeps a takeover available (notified=%s)",
     (alreadyNotified) => {
       const action = (ageMs: number) =>
         stuckWorkAction({ status: "waiting_takeover", ageMs, alreadyNotified });
       expect(stuckWorkDueAfterMs("waiting_takeover")).toBe(30 * 60 * 1000);
       expect(action(30 * 60 * 1000 - 1)).toBe("none");
-      expect(action(30 * 60 * 1000)).toBe("expire");
+      expect(action(30 * 60 * 1000)).toBe(alreadyNotified ? "none" : "notify");
+      expect(action(48 * 60 * 60 * 1000)).toBe(alreadyNotified ? "none" : "notify");
     },
   );
 

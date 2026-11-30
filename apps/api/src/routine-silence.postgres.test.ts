@@ -277,14 +277,19 @@ describePostgres("scheduled routine completion acceptance", () => {
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({ status: "failed", messageId: null });
     const [routine] = await rpc<Routine[]>(owner.cookie, "routines/list", { botId: owner.bot.id });
-    expect(routine).toMatchObject({ id: owner.routine.id, active: false, nextRunAt: null });
+    expect(routine).toMatchObject({
+      id: owner.routine.id,
+      active: true,
+      nextRunAt: null,
+      lastRunAt: null,
+    });
     const retryAt = new Date(scheduledAt.getTime() + 12 * MINUTE);
     const source = await database.prisma.run.findUniqueOrThrow({ where: { id: runs[0]!.id } });
     expect(source.routineRetryAt).toEqual(retryAt);
     return { owner, source, retryAt };
   }
 
-  it("retries an automatically deactivated one-shot exactly once, at twelve minutes", async () => {
+  it("retries a failed one-shot exactly once, at twelve minutes", async () => {
     const { owner, source, retryAt } = await failOneShot();
     const deliver = () =>
       handles.jobs.enqueue({ ...routineRetryJob(source.id, new Date()), replaceKey: undefined });
@@ -349,6 +354,12 @@ describePostgres("scheduled routine completion acceptance", () => {
     await handles.awaitIdle!();
     expect(await history(owner)).toHaveLength(2);
     expect(await database.prisma.run.count({ where: { retryOfRunId: source.id } })).toBe(1);
+    const [routine] = await rpc<Routine[]>(owner.cookie, "routines/list", { botId: owner.bot.id });
+    expect(routine).toMatchObject({
+      active: false,
+      nextRunAt: null,
+      lastRunAt: retryAt.toISOString(),
+    });
     expect(handles.backgroundFailures?.()).toEqual([]);
   });
 
