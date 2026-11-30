@@ -25,6 +25,7 @@
   --color-bot-ink: var(--bot-ink);
   --color-bot-ring: var(--bot-ring);
   --color-bot-bubble: var(--bot-bubble);
+  --color-bot-switch-thumb-on: var(--bot-switch-thumb-on);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);

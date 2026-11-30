@@ -9,7 +9,7 @@ import {
 } from "@rakazo/core";
 import { Button, Checkbox, Input, Switch } from "@rakazo/ui-web";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { botSwitchClass } from "../lib/bot-accent";
+import { botCardFieldClass, botSwitchClass } from "../lib/bot-accent";
 import { downloadBotPackage } from "../lib/bot-package-file";
 import { createSpaceRpc } from "../lib/rpc";
 import { BotPackageDocumentView, BotPackageLeftOutList } from "./BotPackageDocumentView";
@@ -42,7 +42,11 @@ export function BotPackageSkills({ botId, spaceId, isCurrent }: Props) {
   }, [botId, spaceId, isCurrent]);
   if (!state.receipt)
     return state.error ? (
-      <Button variant="outline" onClick={() => void manager.current?.refresh()}>
+      <Button
+        variant="ghost"
+        className="text-bot-ink"
+        onClick={() => void manager.current?.refresh()}
+      >
         <Trans>Check imported skills</Trans>
       </Button>
     ) : null;
@@ -164,7 +168,7 @@ export function BotPackageTools({ botId, spaceId, isCurrent }: Props) {
       <Input
         aria-label={t`Search shared skills`}
         placeholder={t`Search shared skills`}
-        className="h-10 rounded-xl bg-card"
+        className={`h-10 rounded-xl ${botCardFieldClass}`}
         value={query}
         maxLength={200}
         disabled={busy}
@@ -196,7 +200,7 @@ export function BotPackageTools({ botId, spaceId, isCurrent }: Props) {
         >
           <Checkbox
             id={`${ids}-${skill.id}`}
-            className="size-[18px] rounded-[6px] border-[1.5px] border-muted-foreground data-checked:border-bot data-checked:bg-bot data-checked:text-bot-foreground dark:data-checked:bg-bot"
+            className="size-[18px] rounded-[6px] border-[1.5px] border-muted-foreground data-checked:border-bot data-checked:bg-bot data-checked:text-bot-foreground dark:bg-transparent dark:data-checked:bg-bot"
             checked={selection.has(skill.id)}
             disabled={
               busy || (!selection.has(skill.id) && selection.size >= BOT_PACKAGE_MAX_SKILLS)
