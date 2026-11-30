@@ -310,6 +310,22 @@ describe("skill tools", () => {
     expect(getBotTemplate("coding-v1", 1)?.instructions).toContain(`skill_read 读取「${name}」`);
   });
 
+  it("requires attribution when dispatching and accepting code changes", async () => {
+    const skill = await skillReadFromTool(prisma as never, owner, { name: "派活与验收" });
+    const content = String(skill.content);
+    const dispatch = content.match(/^3\..*$/m)?.[0];
+    const acceptance = content.match(/^5\..*$/m)?.[0];
+    const trailer = "Co-Authored-By: CogineBot <noreply@cogine.bot>";
+    const attribution = "Dispatched by CogineBot.";
+
+    expect(dispatch).toContain(`每个提交说明的最后一行加 ${trailer}`);
+    expect(dispatch).toContain(`PR 描述末尾另起一行写 ${attribution}`);
+    expect(acceptance).toContain("逐个核对 PR 所含提交说明的最后一行");
+    expect(acceptance).toContain(trailer);
+    expect(acceptance).toContain(attribution);
+    expect(acceptance).toContain("缺少署名就退回原会话");
+  });
+
   it("ships builtin skills as valid, readable, read-only SKILL.md records", async () => {
     expect(BUILTIN_AGENT_SKILLS.map((skill) => skill.name)).toContain("Interrogate");
     for (const skill of BUILTIN_AGENT_SKILLS) {
