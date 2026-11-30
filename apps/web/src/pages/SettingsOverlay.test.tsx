@@ -58,7 +58,7 @@ vi.mock("@rakazo/ui-web", async (importOriginal) => {
     }: ComponentProps<"div"> & { showCloseButton?: boolean; initialFocus?: unknown }) => (
       <div {...props}>{children}</div>
     ),
-    DialogTitle: ({ children }: { children?: ReactNode }) => <h2>{children}</h2>,
+    DialogTitle: (props: ComponentProps<"h2">) => <h2 {...props} />,
   };
 });
 vi.mock("./AccountSettingsOverlay", () => ({
@@ -443,10 +443,17 @@ it("renders the current model subpage in the settings title and returns to Model
     );
   try {
     await act(async () => button("Models pane")!.click());
-    expect(h.container.textContent).toContain("Fixture Provider");
+    const heading = [...h.container.querySelectorAll("h2")].find(
+      (title) => title.textContent === "Fixture Provider",
+    );
+    expect(heading?.className).toContain("text-lg");
     await act(async () => button("Back to models")!.click());
     expect(h.container.textContent).not.toContain("Fixture Provider");
     expect(button("Models pane")).toBeDefined();
+    const mainHeading = [...h.container.querySelectorAll("h2")].find(
+      (title) => title.textContent === "Models",
+    );
+    expect(mainHeading?.className).toContain("text-2xl");
   } finally {
     await h.close();
   }

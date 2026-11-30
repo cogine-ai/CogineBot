@@ -43,16 +43,19 @@ test("personal model defaults use each Space's connection and keep explicit over
   await connect(personal.spaceId, nextChoice, 8091);
   await page.reload();
   const settings = await openUserSettings(page, "models");
-  const defaults = settings.getByRole("region", { name: "Default model" });
-  const account = defaults.getByRole("combobox", { name: "Default model" });
+  const defaults = settings.getByRole("region", { name: "Default settings" });
+  const provider = settings.getByTestId("model-provider-openai-compatible");
   const override = defaults.getByRole("switch", { name: "Only this space", exact: true });
   const confirm = page.getByRole("alertdialog", { name: "Change my default model?" });
   const choose = async (modelId: string) => {
-    await account.click();
-    await defaults.getByRole("option", { name: modelId, exact: true }).click();
+    if (await provider.isVisible()) await provider.click();
+    await settings
+      .getByRole("combobox", { name: "Connection", exact: true })
+      .selectOption(first.id);
+    await settings.getByRole("button", { name: modelId, exact: true }).click();
   };
 
-  await expect(account).toContainText(nextChoice.modelId);
+  await expect(provider).toContainText(`Using ${nextChoice.modelId}`);
   await choose(choice.modelId);
   await expect(confirm).toContainText("Model Lab");
   await captureScreenshot(page, testInfo, "space-model-default-confirm");
@@ -63,7 +66,12 @@ test("personal model defaults use each Space's connection and keep explicit over
 
   await choose(choice.modelId);
   await confirm.getByRole("button", { name: "Change", exact: true }).click();
-  await expect(account).toContainText(choice.modelId);
+  await expect(settings.getByRole("button", { name: choice.modelId, exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await settings.getByRole("button", { name: "Back to models" }).click();
+  await expect(provider).toContainText(`Using ${choice.modelId}`);
   await expect(override).not.toBeChecked();
   await expect
     .poll(() => inSpace<Me>(page, personal.spaceId, "me"))
@@ -124,7 +132,7 @@ test("personal model defaults use each Space's connection and keep explicit over
   await openUserSettings(page, "models");
   await override.click();
   await expect(override).not.toBeChecked();
-  await expect(account).toContainText(nextChoice.modelId);
+  await expect(provider).toContainText(`Using ${nextChoice.modelId}`);
   expect(await inSpace<Me>(page, personal.spaceId, "me")).toMatchObject({
     defaultModel: nextChoice.modelId,
     defaultModelUnavailable: null,
@@ -155,7 +163,7 @@ test("personal thinking applies only to the matching model and preserves Space o
   await connect(lab.id, 8091, false);
   await page.reload();
   const settings = await openUserSettings(page, "models");
-  const defaults = settings.getByRole("region", { name: "Default model" });
+  const defaults = settings.getByRole("region", { name: "Default settings" });
   const thinking = defaults.getByRole("combobox", { name: "Thinking", exact: true });
   const override = defaults.getByRole("switch", { name: "Only this space", exact: true });
   const dialog = page.getByRole("alertdialog", { name: "Change my default thinking level?" });
@@ -408,7 +416,7 @@ test("editing another Space saves its models and confirmations without moving th
   );
   await settings.getByRole("button", { name: "Save", exact: true }).click();
   expect((await saved).request().headers()["x-rakazo-space-id"]).toBe(personal.id);
-  await expect(settings.getByRole("status")).toContainText(/Saved|Connected and using/);
+  await expect(settings.getByRole("status")).toContainText(/Saved|Connected\. Pick a model/);
   const personalModels = await inSpace<ModelCredential[]>(page, personal.id, "models/credentials");
   expect(personalModels).toEqual(
     expect.arrayContaining([

@@ -72,7 +72,7 @@ vi.mock("@lingui/react/macro", () => {
   };
 });
 vi.mock("@rakazo/ui-web", async () => {
-  const { ModelSettingsFields } = await vi.importActual<typeof UiWeb>("@rakazo/ui-web");
+  const { ModelSettingsFields, Spinner } = await vi.importActual<typeof UiWeb>("@rakazo/ui-web");
   const Pass = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   return {
     AlertDialog: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
@@ -138,7 +138,7 @@ vi.mock("@rakazo/ui-web", async () => {
     Input: (props: ComponentProps<"input">) => <input {...props} />,
     ModelThinkingOptions: Pass,
     ModelSettingsFields,
-    Skeleton: Pass,
+    Spinner,
     Switch: ({
       checked,
       onCheckedChange,
@@ -1215,14 +1215,9 @@ it.each([false, true])(
     models.setAccountDefault.mockResolvedValue({ status: "updated", settings: snapshot });
     const view = await renderSettings(false, "main");
     try {
-      await act(async () =>
-        view.container
-          .querySelector<HTMLButtonElement>('button[aria-label="Default model"]')
-          ?.click(),
-      );
-      const modelB = [
-        ...view.container.querySelectorAll<HTMLButtonElement>('[role="option"]'),
-      ].find((entry) => entry.textContent === "model-b")!;
+      expect(view.container.querySelector('button[aria-label="Default model"]')).toBeNull();
+      await view.openProvider("openai-compatible");
+      const modelB = view.container.querySelector<HTMLButtonElement>('[data-model-id="model-b"]')!;
       await act(async () => modelB.click());
       if (!spaceOnly) {
         expect(models.setAccountDefault).not.toHaveBeenCalled();
