@@ -727,6 +727,13 @@ describe("LocalStackController", () => {
       { env: { DOCKER_CONFIG: "../docker", DOCKER_CONTEXT: "colima" } },
       (args, options) => {
         if (args[0] === "compose" && args[1] === "version") return { stdout: version };
+        if (args[0] === "context") return { stdout: "colima\n" };
+        if (args[0] === "info" && args[2]?.includes(".ClientInfo.Plugins")) {
+          return { stdout: path.join(root, "plugin", "docker-compose") };
+        }
+        if (args[7] === "config" && args[8] === "--images") {
+          return { stdout: "ghcr.io/cogine-ai/coginebot/app:v1.2.3\nbusybox:1\n" };
+        }
         if (args[7] !== "pull") return ok(args);
         if (options.env.DOCKER_CONFIG === "../docker") {
           return {
@@ -738,15 +745,12 @@ describe("LocalStackController", () => {
         retryConfig = options.env.DOCKER_CONFIG!;
         expect(options.env.DOCKER_CONTEXT).toBe("colima");
         expect(options.env.DOCKER_CERT_PATH).toBe(dockerConfig);
-        const { credsStore: _, ...retained } = config;
         expect(JSON.parse(readFileSync(path.join(retryConfig, "config.json"), "utf8"))).toEqual({
-          ...retained,
-          credHelpers: { "registry.example": "osxkeychain" },
+          currentContext: "colima",
+          cliPluginsExtraDirs: [path.join(root, "plugin")],
+          auths: { "https://index.docker.io/v1/": {} },
         });
         expect(readFileSync(path.join(retryConfig, "contexts", "marker"), "utf8")).toBe("context");
-        expect(readFileSync(path.join(retryConfig, "cli-plugins", "marker"), "utf8")).toBe(
-          "plugin",
-        );
         return ok(args);
       },
     );
