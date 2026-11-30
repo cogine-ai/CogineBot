@@ -25,10 +25,12 @@ const LOCAL_MODEL_REPLY = "OpenAI-compatible endpoint verified end to end.";
 
 async function searchProviderCatalog(target: Page | Locator, query: string) {
   const search = target.getByPlaceholder("Search providers or models");
+  const back = target.getByRole("button", { name: "Back to models", exact: true });
+  const add = target.getByRole("button", { name: "Add provider", exact: true });
+  await expect(search.or(back).or(add).filter({ visible: true }).first()).toBeVisible();
   if (!(await search.isVisible())) {
-    const back = target.getByRole("button", { name: "Back to models", exact: true });
     if (await back.isVisible()) await back.click();
-    await target.getByRole("button", { name: "Add provider", exact: true }).click();
+    await add.click();
   }
   await search.fill(query);
 }
