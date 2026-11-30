@@ -37,7 +37,8 @@ function createUpdaterApp(...[config, dependencies]: Parameters<typeof createAct
                         service: "migrate",
                         oneoff: "False",
                       })
-                    : options.configurationRead && args.includes("json")
+                    : options.configurationRead &&
+                        args.slice(-3).join(" ") === "config --format json"
                       ? JSON.stringify({
                           services: Object.fromEntries(
                             [...config.updateServices, "migrate"].map((name) => [
@@ -218,8 +219,25 @@ describe("updater orchestration", () => {
       if (command === "git" && args.includes("ls-remote")) {
         return ok(`${targetCommit}\trefs/tags/v1.1.0\n`);
       }
-      if (args.includes("--images")) {
-        return ok("ghcr.io/cogine-ai/coginebot/app:v1.1.0\nbusybox:1\n");
+      if (options.configurationRead && args.includes("config")) {
+        const [format, output, ...services] = args.slice(args.indexOf("config") + 1);
+        expect([format, output]).toEqual(["--format", "json"]);
+        expect(services).toEqual([...fixture.config.updateServices, "migrate"]);
+        return ok(
+          JSON.stringify({
+            services: {
+              ...Object.fromEntries(
+                services.map((name) => [
+                  name,
+                  {
+                    image: "ghcr.io/cogine-ai/coginebot/app:v1.1.0",
+                  },
+                ]),
+              ),
+              postgres: { image: "private.example.invalid/team/postgres:16" },
+            },
+          }),
+        );
       }
       if (args[0] === "context") return ok("default");
       if (args[0] === "info") return ok(path.join(fixture.deployDir, "docker-compose"));
