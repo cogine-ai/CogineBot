@@ -623,7 +623,7 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
   });
 
   it.each([false, true])(
-    "scans the exact takeover deadline while preserving actual user control=%s",
+    "reminds once at the handoff deadline without cancelling or interrupting an active screen=%s",
     async (hasScreen) => {
       const f = await fixture();
       const now = new Date();
@@ -662,12 +662,20 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
       );
       await reconcileStuckWork({ ...deps, now });
       expect((await db.prisma.run.findUniqueOrThrow({ where: { id: f.run.id } })).status).toBe(
-        hasScreen ? "waiting_takeover" : "cancelled",
+        "waiting_takeover",
       );
       await reconcileStuckWork({ ...deps, now });
       expect(
         await db.prisma.event.count({ where: { runId: f.run.id, type: "run.cancelled" } }),
-      ).toBe(hasScreen ? 0 : 1);
+      ).toBe(0);
+      const reminders = await db.prisma.message.findMany({
+        where: { runId: f.run.id, clientNonce: { startsWith: "takeover-reminder:" } },
+      });
+      expect(reminders).toHaveLength(hasScreen ? 0 : 1);
+      if (!hasScreen)
+        expect(reminders[0]?.blocks).toEqual([
+          { kind: "meta", text: expect.stringContaining("takeover card") },
+        ]);
     },
   );
 });

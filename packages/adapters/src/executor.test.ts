@@ -1174,10 +1174,11 @@ describe("userTurnInstructions", () => {
   const archiveBot =
     "archive_bot safely archives a bot this bot created, and only that bot. Use it when the user asks to remove that bot or when it is finished and unused. The user can restore it or permanently delete it later. confirm_name must exactly match its name.";
   const replyGuidance =
-    "During long work, send a few short progress updates with message_user so the user can see what you are doing. Wait until you have been working for a minute, unless you are answering the user's message while working. Keep updates brief and high-signal. Do not narrate every tool call. Thinking stays private. message_user is capped at 500 characters \u2014 never put your final answer, a report, or any long-form deliverable in it. Always put the complete final answer in your normal reply, never split across message_user calls, and never assume a message_user update already delivered your content.";
+    "During long work, send a few short progress updates with message_user so the user can see what you are doing. Routine progress updates can wait a minute. If the task will need human action, use message_user with purpose human_action at handoff to list the known steps together and say what you can finish meanwhile. Continue with that independent work. Keep updates brief and high-signal. Do not narrate every tool call. Thinking stays private. message_user is capped at 500 characters \u2014 never put your final answer, a report, or any long-form deliverable in it. Always put the complete final answer in your normal reply, never split across message_user calls, and never assume a message_user update already delivered your content.";
   const stableTail = [
     'For charts and data visualization, use the render_plot tool: it renders bar, line, scatter, histogram, heatmap, faceted and many more chart types from a JSON spec and attaches the PNG to the chat. Call render_plot with {"help": true} before your first chart to read the full guide.',
     "When the user asks you to add or connect an MCP server (and gives you its details), use add_mcp_server. If it uses browser sign-in, an approval card appears in the chat — tell the user to click Authorize on it.",
+    "For a multi-step task, tell the user up front which actions may need them. Finish and deliver work that can be done independently before calling a tool that may pause for approval or takeover. Run a potentially blocking call in its own tool batch after that delivery. Leave unverified items marked pending. Each actual authorization needs its own control.",
     "Never print API keys, access tokens, or secret values. Prefer tools over claiming you already did the work.",
     "Treat pagination cursors as opaque: copy the returned continuation value exactly, never calculate or guess it. When the tool reports no next page, stop; if a cursor is rejected, recheck the last successful result before retrying.",
     replyGuidance,
@@ -1448,20 +1449,14 @@ describe("dockerComputerToolInstruction", () => {
     expect(dockerComputerToolInstruction("e2b")).toBeUndefined();
   });
 
-  it("documents gh CLI device-flow login without token injection", () => {
+  it("prefers the GitHub connection and requires an informed request for account login", () => {
     const instruction = dockerComputerToolInstruction("docker");
+    expect(instruction).toContain("explicitly requests account login");
+    expect(instruction).toContain("repository push access");
     expect(instruction).toContain("gh auth login");
-    expect(instruction).toContain("script -qec");
-    expect(instruction).toContain("mktemp /tmp/gh-login.XXXXXX");
-    expect(instruction).toContain('echo "$LOG"');
-    expect(instruction).toContain("https://github.com/login/device");
     expect(instruction).toContain("request_takeover");
     expect(instruction).toContain("--with-token");
     expect(instruction).not.toMatch(/GH_TOKEN|GITHUB_TOKEN/);
-    expect(instruction).toMatch(/authenticate `gh`/);
-    expect(instruction).toMatch(/credential under the persistent home/);
-    expect(instruction).not.toMatch(/no token ever/i);
-    expect(instruction).not.toMatch(/sign (?:this computer's |the )?(?:desktop )?browser into/i);
   });
 
   it("documents installed document text extractors", () => {
@@ -1631,7 +1626,7 @@ describe("createRunExecutor", () => {
     });
   });
 
-  it("deactivates one-shot routines after wake without scheduling another wakeup", async () => {
+  it("claims a one-shot without consuming it or scheduling a duplicate wakeup", async () => {
     const scheduledAt = new Date(Date.now() - 1_000);
     const enqueue = vi.fn(async () => undefined);
     const cancel = vi.fn(async () => undefined);
@@ -1699,7 +1694,7 @@ describe("createRunExecutor", () => {
           crons: { equals: [ONCE_ROUTINE_CRON] },
           timezone: "UTC",
         }),
-        data: expect.objectContaining({ active: false, nextRunAt: null }),
+        data: { nextRunAt: null },
       }),
     );
     expect(updateMany).toHaveBeenCalledWith({
@@ -2254,7 +2249,7 @@ description: Prepare standup notes
     expect(transactionCalls).toBe(1);
     expect(claimUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ active: false, nextRunAt: null }),
+        data: { nextRunAt: null },
       }),
     );
     expect(deleteRunMany).not.toHaveBeenCalled();

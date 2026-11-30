@@ -10,6 +10,7 @@ import {
   messageBlocksForQuestionCards,
   plainTextFromMarkdown,
   replyAttachment,
+  TAKEOVER_REMINDER_TEXT,
   withoutLegacyPageCardFallbacks,
   withPageReplyContext,
 } from "@rakazo/core";
@@ -500,7 +501,15 @@ export const MessageView = memo(function MessageView({
                 className="flex items-center justify-center gap-2 py-1 text-[13.5px] text-muted-foreground"
               >
                 <span className="text-warning">◷</span>
-                <span>{block.text}</span>
+                <span>
+                  {message.role === "system" && block.text === TAKEOVER_REMINDER_TEXT
+                    ? t({
+                        id: "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task.",
+                        message:
+                          "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task.",
+                      })
+                    : block.text}
+                </span>
               </div>
             );
           }

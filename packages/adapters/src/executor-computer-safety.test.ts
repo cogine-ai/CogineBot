@@ -37,6 +37,37 @@ describe("computer lifecycle command guard", () => {
     }
   });
 
+  it("allows reporting the exit status of a project test", () => {
+    expect(protectedComputerLifecycleRefusal('python3 -m unittest; echo "$?"')).toBeUndefined();
+    expect(protectedComputerLifecycleRefusal(`python3 -m unittest; echo "\${?}"`)).toBeUndefined();
+  });
+
+  it("can report a saved test exit status and return it to the caller", () => {
+    const report = [
+      "python3 -m unittest -v",
+      "rc=$?",
+      "printf '\\nUNITTEST_EXIT_CODE=%s\\n' \"$rc\"",
+      'exit "$rc"',
+    ];
+    expect(protectedComputerLifecycleRefusal(report.join("\n"))).toBeUndefined();
+    expect(protectedComputerLifecycleRefusal('rc=$?\nls "$rc"')).toBeDefined();
+    expect(protectedComputerLifecycleRefusal('rc=$?\nread rc\nexit "$rc"')).toBeDefined();
+  });
+
+  it("recognizes a read-only lookup of a finite list of executable names", () => {
+    expect(
+      protectedComputerLifecycleRefusal(
+        'for tool in python3 python3.11 uv; do command -v "$tool" || true; done',
+      ),
+    ).toBeUndefined();
+    expect(
+      protectedComputerLifecycleRefusal('for tool in python3 uv; do "$tool"; done'),
+    ).toBeDefined();
+    expect(
+      protectedComputerLifecycleRefusal('for tool in *.sh; do command -v "$tool"; done'),
+    ).toBeDefined();
+  });
+
   it("keeps ordinary shell work available", () => {
     expect(isProtectedComputerLifecycleCommand("pwd && ls -la")).toBe(false);
     expect(isProtectedComputerLifecycleCommand("node scripts/check.js")).toBe(false);

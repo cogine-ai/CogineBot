@@ -9,6 +9,12 @@ import {
   VERBATIM_TOOL_RESULT_TOO_LARGE_ERROR,
 } from "./run-error.js";
 
+it("shows a computer startup failure with its diagnostic available in details", () => {
+  const details =
+    "The computer is unavailable.\nCould not reach the sandbox supervisor: fetch failed";
+  expect(normalizeRunError(details)).toEqual({ summary: "The computer is unavailable.", details });
+});
+
 describe("context capacity failures", () => {
   it.each([
     [MODEL_CONTEXT_TOO_SMALL_ERROR, MODEL_CONTEXT_TOO_SMALL_ERROR],

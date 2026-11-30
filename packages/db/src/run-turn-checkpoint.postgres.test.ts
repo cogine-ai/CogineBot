@@ -815,6 +815,111 @@ describe.skipIf(!enabled).sequential("run turn checkpoint fencing (PostgreSQL)",
     });
   });
 
+  it("puts a routine failure notice in the originating thread without consuming retry eligibility", async () => {
+    const f = await seedRetry();
+    const failureNotice = "I couldn't run this routine because the selected model is unavailable.";
+    const terminal = await finalizeRun(prisma, { ...f.failure, failureNotice });
+    const due = terminal === false ? undefined : terminal.routineRetryAt;
+    if (!due) throw new Error("Missing routine retry intent");
+    expect(
+      await prisma.message.findFirst({
+        where: { threadId: f.thread.id, role: "bot" },
+        select: { blocks: true },
+      }),
+    ).toMatchObject({ blocks: [{ kind: "text", text: failureNotice }] });
+    await expect(claimRoutineRetry(prisma, f.run.id, due)).resolves.toMatchObject({
+      runId: expect.any(String),
+    });
+  });
+
+  it.each([false, true])(
+    "consumes only the still-current one-shot schedule after completion (rescheduled: %s)",
+    async (rescheduled) => {
+      const f = await seedRetry();
+      const nextRunAt = rescheduled ? new Date(Date.now() + 24 * 60 * 60_000) : null;
+      await prisma.routine.update({
+        where: { id: f.routine.id },
+        data: {
+          crons: ["@once"],
+          active: true,
+          nextRunAt,
+          autoCompletedRunId: rescheduled ? null : f.run.id,
+        },
+      });
+      const completed = await finalizeRun(prisma, {
+        ...finishInput(f),
+        outcome: "completed",
+        routineId: f.routine.id,
+        blocks: [],
+      });
+      expect(completed).not.toBe(false);
+      expect(await prisma.routine.findUniqueOrThrow({ where: { id: f.routine.id } })).toMatchObject(
+        {
+          active: rescheduled,
+          nextRunAt,
+          lastRunAt: rescheduled ? null : expect.any(Date),
+        },
+      );
+    },
+  );
+
+  it.each(["unstarted", "other tool", "other effect", "already executing", "unmatched effect"])(
+    "only retries the exact unstarted shell command (%s)",
+    async (scenario) => {
+      const f = await seedRetry();
+      const recordTool = (executionId: string) =>
+        prisma.$transaction((tx) =>
+          appendEventInTransaction(tx, {
+            spaceId,
+            threadId: f.thread.id,
+            botId,
+            runId: f.run.id,
+            type: "agent.tool.called",
+            payload: { name: "shell", executionId },
+          }),
+        );
+      if (scenario === "other tool") await recordTool("earlier-tool");
+      await recordTool("computer-tool");
+      const intended = await prisma.externalEffect.create({
+        data: {
+          runId: f.run.id,
+          spaceId,
+          kind: "shell",
+          idempotencyKey: f.run.id,
+          status: scenario === "already executing" ? "executing" : "intended",
+          request: { command: "pwd" },
+        },
+      });
+      if (scenario === "other effect")
+        await prisma.externalEffect.create({
+          data: {
+            runId: f.run.id,
+            spaceId,
+            kind: "shell",
+            idempotencyKey: `${f.run.id}:other`,
+            status: "intended",
+            request: {},
+          },
+        });
+      const result = await finalizeRun(prisma, {
+        ...f.failure,
+        unstartedComputerToolId: "computer-tool",
+        unstartedComputerEffectId: scenario === "unmatched effect" ? undefined : intended.id,
+      });
+      if (!result) throw new Error("Failed to finalize fixture run");
+      if (scenario !== "unstarted") {
+        expect(result.routineRetryAt).toBeUndefined();
+      } else {
+        expect(result.routineRetryAt).toBeInstanceOf(Date);
+        await expect(
+          claimRoutineRetry(prisma, f.run.id, result.routineRetryAt),
+        ).resolves.toMatchObject({
+          runId: expect.any(String),
+        });
+      }
+    },
+  );
+
   it("discards an already scheduled retry when the Bot has left the Group", async () => {
     const f = await seedRetry();
     const terminal = await finalizeRun(prisma, f.failure);
