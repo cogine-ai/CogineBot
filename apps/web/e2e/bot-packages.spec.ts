@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -188,6 +188,67 @@ test("package review preserves text, keeps execution off, and explicitly enables
 
   expect(imports).toBe(1);
   expect(downloads).toBe(2);
+});
+
+test("settings JSON omits data that a Bot package can include", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 1100 });
+  await signup(page, `settings-export-${Date.now()}@example.test`, "password12", "Settings export");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const bot = await rpc<Bot>(page, "bots/update", {
+    botId,
+    title: "Settings export fixture",
+    description: "Synthetic Bot configuration.",
+  });
+  const memories = await rpc<MemoryDocument[]>(page, "memory/list", { botId, scope: "bot" });
+  const memory = memories.find(({ path }) => path === "MEMORY.md");
+  expect(memory).toBeDefined();
+  const content = "Synthetic Bot memory for settings export acceptance.";
+  await rpc(page, "memory/update", {
+    documentId: memory!.id,
+    expectedRevision: memory!.revision,
+    content,
+  });
+
+  await page.getByTestId("bot-settings-trigger").click();
+  const settings = page.getByTestId("bot-settings");
+  await settings.getByRole("button", { name: "Export", exact: true }).click();
+  const exporting = settings.getByTestId("bot-package-export");
+  const includeMemory = exporting.getByRole("switch", { name: "Include memory", exact: true });
+  await expect(includeMemory).not.toBeChecked();
+  await includeMemory.click();
+  await exporting.getByRole("button", { name: "Preview package", exact: true }).click();
+  await expect(exporting.getByTestId("bot-package-document")).toBeVisible();
+
+  const packageDownload = page.waitForEvent("download");
+  await exporting.getByRole("button", { name: "Download package", exact: true }).click();
+  const packageFile = await packageDownload;
+  const botPackage = JSON.parse(
+    await readFile(await packageFile.path(), "utf8"),
+  ) as BotPackageDocument;
+  expect(botPackage.memory).toContainEqual({ path: "MEMORY.md", content });
+
+  const settingsOnly = settings.getByRole("button", {
+    name: "Export settings only (JSON)",
+    exact: true,
+  });
+  await settingsOnly.scrollIntoViewIfNeeded();
+  await captureScreenshot(page, testInfo, "d021-package-settings-json");
+  const settingsDownload = page.waitForEvent("download");
+  await settingsOnly.click();
+  const download = await settingsDownload;
+  expect(download.suggestedFilename()).toBe("chief-export.json");
+  const manifest = JSON.parse(await readFile(await download.path(), "utf8"));
+  expect(manifest).toEqual({
+    version: 1,
+    exportedAt: expect.any(String),
+    bot: {
+      name: bot.name,
+      title: bot.title,
+      description: bot.description,
+      instructions: bot.instructions,
+    },
+  });
 });
 
 test("reviews text reference files before importing a Bot package", async ({ page }, testInfo) => {

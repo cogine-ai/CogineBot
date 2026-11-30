@@ -1846,10 +1846,14 @@ export const AppBootstrapSchema = z.object({
 });
 export type AppBootstrap = z.infer<typeof AppBootstrapSchema>;
 
-export const ExportManifestSchema = z.object({
+export const BotSettingsExportSchema = z.object({
   version: z.literal(1),
   exportedAt: z.string(),
   bot: BotSchema.pick({ name: true, title: true, description: true, instructions: true }),
+});
+export type BotSettingsExport = z.infer<typeof BotSettingsExportSchema>;
+
+export const ExportManifestSchema = BotSettingsExportSchema.extend({
   memory: z.array(z.object({ path: z.string(), content: z.string() })),
   routines: z.array(RoutineSchema.pick({ name: true, prompt: true, crons: true, timezone: true })),
   files: z.array(
