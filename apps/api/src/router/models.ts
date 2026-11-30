@@ -42,7 +42,12 @@ import {
   withCatalogModelAliases,
   withModelSettings,
 } from "@rakazo/adapters";
-import type { Actor, ModelCatalogProbeInput, ModelInferenceProbeStatus } from "@rakazo/contracts";
+import type {
+  Actor,
+  ModelCatalogProbeInput,
+  ModelInferenceProbeStatus,
+  SetAccountDefaultModelInput,
+} from "@rakazo/contracts";
 import {
   isModelInferenceRefusal,
   MAX_MODEL_SETTINGS_PER_CONNECTION,
@@ -63,6 +68,7 @@ import {
   findEffectiveModelDefault,
   findNewestUserModelCredential,
   listSpaceBackupModels,
+  lockAccountModelSelection,
   lockSpaceModelSelection,
   newestModelCredentialOrder,
   Prisma,
@@ -74,6 +80,7 @@ import {
   replaceSpaceBackupModels,
   runAsSystemInTransaction,
   selectSpaceModelPreference,
+  setAccountDefaultModel,
   updateModelDefaults,
   updateThinkingDefaults,
 } from "@rakazo/db";
@@ -316,6 +323,113 @@ export function createModelRoutes({
   saveSubscription,
   procedures: { authed },
 }: RouterBindings) {
+  async function writeDefault<T>(
+    context: ModelProbeContext,
+    input: Pick<
+      SetAccountDefaultModelInput,
+      "provider" | "modelId" | "modelCredentialId" | "expectedRevision"
+    > & {
+      updateThinkingLevelOnly?: true;
+    },
+    account: boolean,
+    apply: (
+      tx: Prisma.TransactionClient,
+      checked: NonNullable<Awaited<ReturnType<typeof validateModelBinding>>>,
+      catalogThinkingLevels: readonly string[] | undefined,
+    ) => Promise<T>,
+    proofMayBeSaved: (result: T) => boolean = () => true,
+  ) {
+    const auth = await prepareBoundModelAuth(
+      deps,
+      context.actor,
+      {
+        modelProvider: input.provider,
+        modelId: input.modelId,
+        modelCredentialId: input.modelCredentialId,
+        expectedRevision: input.expectedRevision,
+      },
+      codexCatalog,
+      (secretId, provider) => refreshExpiredCredential(context.actor, secretId, provider),
+    );
+    try {
+      const confirmNewModel =
+        auth &&
+        !input.updateThinkingLevelOnly &&
+        !auth.legacyOpenRouterModel &&
+        dynamicProviderCatalogModel(input.provider, input.modelId) &&
+        auth.catalogModelId !== input.modelId &&
+        (await confirmProviderCatalogChoice(
+          deps,
+          apiKeyCatalog,
+          {
+            id: auth.modelCredentialId,
+            userId: context.actor.userId,
+            provider: input.provider,
+            secretId: auth.secretId,
+            connectionRevision: auth.connectionRevision,
+            ciphertext: auth.ciphertext,
+          },
+          context,
+          input.modelId,
+          auth.plaintext,
+          auth.plaintext,
+        )) === true;
+      const prepared = confirmNewModel && auth ? { ...auth, catalogModelId: input.modelId } : auth;
+      return await withSerializableRetry(() =>
+        deps.prisma.$transaction(
+          async (tx) => {
+            if (account) await lockAccountModelSelection(tx, context.actor.userId, "write");
+            else await lockSpaceModelSelection(tx, context.actor, "write");
+            const checked = await validateModelBinding(
+              tx,
+              deps.secrets,
+              context.actor,
+              {
+                modelProvider: input.provider,
+                modelId: input.modelId,
+                modelCredentialId: input.modelCredentialId,
+                expectedRevision: input.expectedRevision,
+              },
+              prepared,
+              account ? { lockConnection: true } : undefined,
+            );
+            if (
+              !checked ||
+              checked.credential.secretId !== prepared?.secretId ||
+              checked.ciphertext !== prepared?.ciphertext
+            )
+              throw new ORPCError("CONFLICT", {
+                message: "Model connection changed. Reload and try again.",
+              });
+            const result = await apply(tx, checked, prepared?.catalogThinkingLevels);
+            if (confirmNewModel && proofMayBeSaved(result)) {
+              // Choosing a model must never rewrite key material. In-place
+              // rotation leaves the proof unusable with a different key.
+              await tx.userModelCredential.update({
+                where: { id: checked.credential.id },
+                data: {
+                  providerCatalogSelection: signProviderCatalogChoice(
+                    deps,
+                    checked.credential,
+                    checked.secret,
+                    input.modelId,
+                  ),
+                  updatedAt: checked.credential.updatedAt,
+                },
+              });
+            }
+            return result;
+          },
+          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+        ),
+      );
+    } catch (error) {
+      if (error instanceof SecretStoreUnavailableError)
+        throw new ORPCError("SERVICE_UNAVAILABLE", { cause: error });
+      throw error;
+    }
+  }
+
   return {
     thinkingDefaults: authed.models.thinkingDefaults.handler(async ({ context }) => {
       const model = await prepareThinkingModel(
@@ -1202,155 +1316,86 @@ export function createModelRoutes({
       return { ok: true as const };
     }),
     setDefault: authed.models.setDefault.handler(async ({ context, input }) => {
-      const auth = await prepareBoundModelAuth(
-        deps,
-        context.actor,
-        {
-          modelProvider: input.provider,
-          modelId: input.modelId,
-          modelCredentialId: input.modelCredentialId,
-          expectedRevision: input.expectedRevision,
-        },
-        codexCatalog,
-        (secretId, provider) => refreshExpiredCredential(context.actor, secretId, provider),
-      );
-      try {
-        const confirmNewModel =
-          auth &&
-          !input.updateThinkingLevelOnly &&
-          !auth.legacyOpenRouterModel &&
-          dynamicProviderCatalogModel(input.provider, input.modelId) &&
-          auth.catalogModelId !== input.modelId &&
-          (await confirmProviderCatalogChoice(
-            deps,
-            apiKeyCatalog,
-            {
-              id: auth.modelCredentialId,
-              userId: context.actor.userId,
-              provider: input.provider,
-              secretId: auth.secretId,
-              connectionRevision: auth.connectionRevision,
-              ciphertext: auth.ciphertext,
+      await writeDefault(context, input, false, async (tx, checked, catalogThinkingLevels) => {
+        let thinkingLevel =
+          input.thinkingLevel === undefined
+            ? checked.credential.defaultModel === input.modelId
+              ? checked.credential.thinkingLevel
+              : null
+            : input.thinkingLevel;
+        if (thinkingLevel) {
+          const allowed =
+            input.provider === OPENAI_COMPATIBLE_PROVIDER_ID
+              ? compatibleThinkingLevels(checked.credential, checked.plaintext, input.modelId)
+                  .allowed
+              : (catalogThinkingLevels ??
+                listPiCatalog().find(
+                  (entry) => entry.provider === input.provider && entry.id === input.modelId,
+                )?.thinkingLevels);
+          const dormant =
+            input.thinkingLevel === undefined &&
+            checked.credential.defaultModel === input.modelId &&
+            input.provider === OPENAI_COMPATIBLE_PROVIDER_ID &&
+            allowed?.every((level) => level === "off") === true;
+          if (!dormant) thinkingLevel = clampCatalogThinkingLevel(thinkingLevel, allowed);
+        }
+        if (input.updateThinkingLevelOnly) {
+          const current = await findEffectiveModelDefault(tx, context.actor);
+          if (
+            input.thinkingLevel === undefined ||
+            current.credential?.id !== checked.credential.id ||
+            current.credential.defaultModel !== input.modelId
+          )
+            throw new ORPCError("CONFLICT", {
+              message: "Model selection changed. Reload and try again.",
+            });
+          await tx.spaceModelPreference.update({
+            where: {
+              spaceId_userId_credentialId: {
+                spaceId: context.actor.spaceId,
+                userId: context.actor.userId,
+                credentialId: checked.credential.id,
+              },
             },
-            context,
-            input.modelId,
-            auth.plaintext,
-            auth.plaintext,
-          )) === true;
-        const prepared =
-          confirmNewModel && auth ? { ...auth, catalogModelId: input.modelId } : auth;
-        await withSerializableRetry(() =>
-          deps.prisma.$transaction(
-            async (tx) => {
-              await lockSpaceModelSelection(tx, context.actor, "write");
-              const checked = await validateModelBinding(
-                tx,
-                deps.secrets,
-                context.actor,
-                {
-                  modelProvider: input.provider,
-                  modelId: input.modelId,
-                  modelCredentialId: input.modelCredentialId,
-                  expectedRevision: input.expectedRevision,
-                },
-                prepared,
-              );
-              if (
-                !checked ||
-                checked.credential.secretId !== prepared?.secretId ||
-                checked.ciphertext !== prepared?.ciphertext
-              )
-                throw new ORPCError("CONFLICT", {
-                  message: "Model connection changed. Reload and try again.",
-                });
-              let thinkingLevel =
-                input.thinkingLevel === undefined
-                  ? checked.credential.defaultModel === input.modelId
-                    ? checked.credential.thinkingLevel
-                    : null
-                  : input.thinkingLevel;
-              if (thinkingLevel) {
-                const allowed =
-                  input.provider === OPENAI_COMPATIBLE_PROVIDER_ID
-                    ? compatibleThinkingLevels(checked.credential, checked.plaintext, input.modelId)
-                        .allowed
-                    : (prepared?.catalogThinkingLevels ??
-                      listPiCatalog().find(
-                        (entry) => entry.provider === input.provider && entry.id === input.modelId,
-                      )?.thinkingLevels);
-                const dormant =
-                  input.thinkingLevel === undefined &&
-                  checked.credential.defaultModel === input.modelId &&
-                  input.provider === OPENAI_COMPATIBLE_PROVIDER_ID &&
-                  allowed?.every((level) => level === "off") === true;
-                if (!dormant) thinkingLevel = clampCatalogThinkingLevel(thinkingLevel, allowed);
-              }
-              if (input.updateThinkingLevelOnly) {
-                const current = await findEffectiveModelDefault(tx, context.actor);
-                if (
-                  input.thinkingLevel === undefined ||
-                  current.credential?.id !== checked.credential.id ||
-                  current.credential.defaultModel !== input.modelId
-                )
-                  throw new ORPCError("CONFLICT", {
-                    message: "Model selection changed. Reload and try again.",
-                  });
-                await tx.spaceModelPreference.update({
-                  where: {
-                    spaceId_userId_credentialId: {
-                      spaceId: context.actor.spaceId,
-                      userId: context.actor.userId,
-                      credentialId: checked.credential.id,
-                    },
-                  },
-                  data: { thinkingLevel },
-                });
-                await recordSpaceThinkingEdit(
-                  tx,
-                  context.actor,
-                  { provider: input.provider, modelId: input.modelId },
-                  ThinkingLevelSchema.nullable().parse(thinkingLevel),
-                );
-                return;
-              }
-              if (confirmNewModel) {
-                // Choosing a model must never rewrite key material. In-place
-                // rotation leaves the proof unusable with a different key.
-                await tx.userModelCredential.update({
-                  where: { id: checked.credential.id },
-                  data: {
-                    providerCatalogSelection: signProviderCatalogChoice(
-                      deps,
-                      checked.credential,
-                      checked.secret,
-                      input.modelId,
-                    ),
-                    updatedAt: checked.credential.updatedAt,
-                  },
-                });
-              }
-              await selectSpaceModelPreference(
-                tx,
-                context.actor,
-                checked.credential.id,
-                input.modelId,
-                thinkingLevel,
-              );
-              await recordSpaceModelChoice(tx, context.actor, {
-                provider: input.provider,
-                modelId: input.modelId.trim(),
-              });
-            },
-            { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-          ),
+            data: { thinkingLevel },
+          });
+          await recordSpaceThinkingEdit(
+            tx,
+            context.actor,
+            { provider: input.provider, modelId: input.modelId },
+            ThinkingLevelSchema.nullable().parse(thinkingLevel),
+          );
+          return;
+        }
+        await selectSpaceModelPreference(
+          tx,
+          context.actor,
+          checked.credential.id,
+          input.modelId,
+          thinkingLevel,
         );
-      } catch (error) {
-        if (error instanceof SecretStoreUnavailableError)
-          throw new ORPCError("SERVICE_UNAVAILABLE", { cause: error });
-        throw error;
-      }
+        await recordSpaceModelChoice(tx, context.actor, {
+          provider: input.provider,
+          modelId: input.modelId.trim(),
+        });
+      });
       return { ok: true as const };
     }),
+    setAccountDefault: authed.models.setAccountDefault.handler(({ context, input }) =>
+      writeDefault(
+        context,
+        input,
+        true,
+        (tx, { credential }) =>
+          setAccountDefaultModel(
+            tx,
+            context.actor,
+            input,
+            credential.defaultModel === input.modelId ? credential.thinkingLevel : null,
+          ),
+        (result) => result.status === "updated",
+      ),
+    ),
     disconnect: authed.models.disconnect.handler(async ({ context, input }) => {
       if (input.provider === OPENAI_COMPATIBLE_PROVIDER_ID && !input.credentialId)
         throw new ORPCError("BAD_REQUEST", { message: "Choose a model connection." });

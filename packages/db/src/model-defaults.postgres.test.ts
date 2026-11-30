@@ -8,11 +8,13 @@ import type {
 import { ModelDefaultsSchema } from "@rakazo/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDb } from "./client.js";
+import { lockAccountModelSelection } from "./model-credentials.js";
 import {
   findAuthorizedSpaceModelCredential,
   findEffectiveModelDefault,
   readModelDefaults,
   recordSpaceModelChoice,
+  setAccountDefaultModel,
   updateModelDefaults,
 } from "./model-defaults.js";
 import { runAsTenant } from "./row-security.js";
@@ -170,6 +172,56 @@ postgres("personal model defaults", () => {
     expect(
       await db.prisma.userModelCredential.findUnique({ where: { id: local.id } }),
     ).toBeTruthy();
+  });
+
+  it("binds the chosen account model locally without changing the Space override history", async () => {
+    const connection = await connect(actor, model, true);
+    const localFollower = await connect(follower, alternate);
+    const history = [{ revision: 3, value: false, choice: model }];
+    await db.prisma.spaceMember.update({
+      where: { spaceId_userId: actor },
+      data: { modelOverrideHistory: history },
+    });
+    const request = {
+      ...alternate,
+      modelCredentialId: connection.id,
+      expectedRevision: connection.connectionRevision,
+      expectedAccountRevision: 0,
+      expectedSpaceRevision: 3,
+      followingSpaceIds: [actor.spaceId, follower.spaceId],
+      clientNonce: randomUUID(),
+    };
+    const set = (input: typeof request) =>
+      runAsTenant(actor, () =>
+        db.prisma.$transaction(async (tx) => {
+          await lockAccountModelSelection(tx, actor.userId, "write");
+          return setAccountDefaultModel(tx, actor, input, null);
+        }),
+      );
+    expect(await set({ ...request, expectedSpaceRevision: 2 })).toMatchObject({
+      status: "conflict",
+    });
+    expect(await set({ ...request, followingSpaceIds: [] })).toMatchObject({ status: "conflict" });
+    expect(await resolve()).toMatchObject({ choice: model });
+    expect(await set(request)).toMatchObject({
+      status: "updated",
+      settings: {
+        account: { value: alternate, revision: 1 },
+        space: { value: false, revision: 3 },
+      },
+    });
+    expect(await set(request)).toMatchObject({ status: "updated" });
+    expect(await set({ ...request, clientNonce: randomUUID() })).toMatchObject({
+      status: "conflict",
+    });
+    expect(await resolve()).toMatchObject({ source: "account", credential: { id: connection.id } });
+    expect(await resolve(follower)).toMatchObject({
+      source: "account",
+      credential: { id: localFollower.id },
+    });
+    expect(
+      await db.prisma.spaceMember.findUniqueOrThrow({ where: { spaceId_userId: actor } }),
+    ).toMatchObject({ modelOverrideHistory: history });
   });
 
   it("ignores a local connection with no owner-scoped model secret", async () => {
