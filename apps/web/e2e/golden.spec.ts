@@ -377,11 +377,12 @@ test("takeover, routine, plugins, and export are reachable", async ({ page }, te
     await page.getByTitle("Agent computer").click();
   }
   await gear.click();
+  const settings = page.getByTestId("bot-settings");
+  await settings.getByRole("button", { name: "Export", exact: true }).click();
   const downloadPromise = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await settings.getByRole("button", { name: "Export settings only (JSON)", exact: true }).click();
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toMatch(/chief-export\.json/i);
-  const settings = page.getByTestId("bot-settings");
   await expect(settings.getByRole("button", { name: "Archive bot" })).toHaveCount(0);
   await expect(settings.getByRole("button", { name: "Delete bot" })).toHaveCount(0);
   await page.getByRole("button", { name: "Close panel" }).click();
