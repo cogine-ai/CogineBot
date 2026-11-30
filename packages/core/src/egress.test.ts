@@ -99,6 +99,14 @@ describe("sitesInText", () => {
     },
   );
 
+  it.each(["、", "，", "；", "！", "）"])(
+    "uses the URL parser's destination for %s inside a hostname",
+    (punctuation) => {
+      const url = `https://example.com${punctuation}example.org/report`;
+      expect([...sitesInText(url)]).toEqual([urlSite(url)]);
+    },
+  );
+
   it("preserves ideographic full stops inside explicit URL hostnames", () => {
     expect([
       ...sitesInText(

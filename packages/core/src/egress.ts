@@ -30,9 +30,10 @@ export function normalizedHttpUrl(input: string): string | undefined {
 
 // Mask whole URL-shaped tokens before searching for bare domains in prose.
 const URL_TOKEN_IN_TEXT = /\bhttps?:\/\/[^\s<>"'`]+/gi;
-// Keep ideographic dots in hosts unless they separate two URLs. Paths and queries stay opaque.
+// Keep Unicode host characters. In prose, punctuation can introduce another URL or Han text.
+// A path or query stays part of its URL token.
 const URL_IN_TEXT =
-  /\bhttps?:\/\/(?:[^\s<>"'`、，。；：！？（）【】「」『』《》/?#\\]|。(?!https?:\/\/))+(?:[/?#\\][^\s<>"'`]*)?/gi;
+  /\bhttps?:\/\/(?:[^\s<>"'`、，。；：！？（）【】「」『』《》/?#\\]|。(?!https?:\/\/)|[、，；：！？（）【】「」『』《》](?!https?:\/\/|\p{Script=Han}+(?=\s|$)))+(?:[/?#\\][^\s<>"'`]*)?/giu;
 // Delimit email-shaped text instead of requiring ASCII-only addresses or a public suffix.
 const EMAIL_IN_TEXT =
   /(?:"(?:[^"\\\r\n]|\\.)*"|(?<![^\s<>()[\]\\,;:"@，；、！？])[^\s<>()[\]\\,;:"@，；、！？]+)@(?:\[[^\]\r\n]+\]|[^\s<>()[\]\\,;:"@，；、！？]+)/g;
