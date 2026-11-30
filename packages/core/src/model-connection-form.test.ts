@@ -78,6 +78,34 @@ it("only adds subscription choices for the form's current connection revision", 
   ).toEqual([builtin]);
 });
 
+it("uses the selected subscription's image evidence without changing shared choices", () => {
+  const provider = "openai-codex";
+  const modelId = "gpt-6.1-sol";
+  const gated = "gpt-6.2-sol";
+  const choice = { provider, id: modelId, images: true, label: "Fixture", billing: "" };
+  const choices = [choice, { ...choice, id: gated }, { ...choice, provider: "fixture-provider" }];
+  const first = credential({
+    provider,
+    connectionCatalogImages: { [modelId]: false, [gated]: true },
+  });
+  const second = credential({
+    provider,
+    connectionCatalogImages: { [modelId]: true, [gated]: null },
+  });
+  expect(withConnectionCatalogModels(choices, first).map(({ images }) => images)).toEqual([
+    false,
+    true,
+    true,
+  ]);
+  expect(withConnectionCatalogModels(choices, second).map(({ images }) => images)).toEqual([
+    true,
+    undefined,
+    true,
+  ]);
+  expect(withConnectionCatalogModels(choices, second, 6)).toBe(choices);
+  expect(choices.map(({ images }) => images)).toEqual([true, true, true]);
+});
+
 it("keeps subscription billing copy off API-key-only directory choices", () => {
   const modelId = "grok-fixture-directory-choice";
   const base = {

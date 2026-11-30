@@ -213,6 +213,75 @@ test("onboarding keeps the model returned by Codex sign-in when a pre-sign-in ef
   expect(writes).toEqual([]);
 });
 
+test("settings show image limits for the selected subscription connection", async ({
+  page,
+}, testInfo) => {
+  await signup(
+    page,
+    `subscription-images-${Date.now()}@example.test`,
+    "password12",
+    "Model fixture",
+  );
+  await completeOnboarding(page);
+  const provider = "openai-codex";
+  const modelId = "gpt-6.1-sol";
+  const credentials = {
+    provider,
+    modelId,
+    authKind: "oauth",
+    hasKey: false,
+    isDefault: false,
+    connectionRevision: 3,
+  };
+  let selectedImages = false;
+  await page.route("**/rpc/models/credentials", async (route) => {
+    const response = await route.fetch();
+    const { json } = (await response.json()) as { json: ModelCredential[] };
+    await route.fulfill({
+      response,
+      json: {
+        json: [
+          ...json,
+          {
+            ...credentials,
+            id: "fixture-selected-subscription",
+            label: "Selected subscription",
+            connectionCatalogImages: { [modelId]: selectedImages },
+          },
+          {
+            ...credentials,
+            id: "fixture-other-subscription",
+            label: "Other subscription",
+            connectionCatalogImages: { [modelId]: !selectedImages },
+          },
+        ],
+      },
+    });
+  });
+  const showSettings = async () => {
+    const settings = await openUserSettings(page, "models");
+    await settings.getByPlaceholder("Search providers").fill(provider);
+    await settings
+      .getByRole("button", { name: /ChatGPT Plus\/Pro/ })
+      .first()
+      .click();
+    await expect(settings.getByText("Connected · Selected subscription")).toBeVisible();
+    const panel = settings.getByTestId("model-settings-panel");
+    await panel.getByText(/Advanced/).click();
+    return panel;
+  };
+
+  const textOnly = await showSettings();
+  await expect(textOnly.getByLabel("Context limit")).toBeVisible();
+  await expect(textOnly.getByLabel("Maximum images per request")).toBeHidden();
+
+  selectedImages = true;
+  await page.reload();
+  const withImages = await showSettings();
+  await expect(withImages.getByLabel("Maximum images per request")).toBeVisible();
+  await captureScreenshot(page, testInfo, "a1-selected-subscription-image-limit");
+});
+
 test("settings checks and saves a subscription directory model and retains it if the account stops listing it", async ({
   page,
 }, testInfo) => {

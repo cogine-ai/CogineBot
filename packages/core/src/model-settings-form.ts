@@ -184,7 +184,11 @@ export function modelSettingsRequest(input: {
     settings.images = fields.images;
     settings.reasoning = fields.reasoning;
   }
-  if (fields.images && fields.maxImagesPerPrompt.trim()) {
+  // A subscription's reported capability can change without editing its saved image limit.
+  if (
+    (fields.images || canonicalPiProviderId(provider) === "openai-codex") &&
+    fields.maxImagesPerPrompt.trim()
+  ) {
     const maxImagesPerPrompt = parseModelMaxImagesPerPrompt(fields.maxImagesPerPrompt.trim());
     if (maxImagesPerPrompt === undefined) return { status: "invalid", field: "maxImagesPerPrompt" };
     settings.maxImagesPerPrompt = maxImagesPerPrompt;

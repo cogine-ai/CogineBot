@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type * as CurrentModels from "./pi-current-models.js";
 
 vi.mock("@earendil-works/pi-agent-core", () => ({
   Agent: class {
@@ -18,7 +19,8 @@ vi.mock("@earendil-works/pi-ai/providers/all", () => ({
   }),
 }));
 
-vi.mock("./pi-current-models.js", () => ({
+vi.mock("./pi-current-models.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof CurrentModels>()),
   supplementPiModels: (models: unknown) => models,
 }));
 

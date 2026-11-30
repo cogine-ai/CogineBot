@@ -1316,6 +1316,8 @@ export const ModelCredentialSchema = z.object({
   providerListedModelIds: z.array(z.string()).optional(),
   /** Additional model entries scoped to the current revision of this connection. */
   connectionCatalogModels: z.array(z.lazy(() => ModelCatalogEntrySchema)).optional(),
+  /** Image declarations for bundled models, scoped to this connection revision. */
+  connectionCatalogImages: z.record(z.string(), z.boolean().nullable()).optional(),
   savedProviderCatalogModelIds: z.array(z.string()).optional(),
   /** A signed saved key can be tested, and a live directory can also confirm a replacement. */
   providerCatalogInferenceProbe: z.enum(["saved", "replacement"]).optional(),
