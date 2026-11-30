@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createRouterClient } from "@orpc/server";
+import { createRouterClient, isProcedure, traverseContractProcedures } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/fetch";
 import type { ManagedConnectorProvider } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
@@ -24,7 +24,7 @@ import {
   serializeModelSecret,
 } from "@rakazo/adapters";
 import type { Actor, Bot, ProductEvent } from "@rakazo/contracts";
-import { REPLY_QUOTE_MAX_LENGTH } from "@rakazo/contracts";
+import { appContract, REPLY_QUOTE_MAX_LENGTH } from "@rakazo/contracts";
 import { parsePlatformModelAllowlist } from "@rakazo/core";
 import { openScreenCapability } from "@rakazo/core/node/screen-capability";
 import type { PrismaClient } from "@rakazo/db";
@@ -89,6 +89,49 @@ describe("account preferences", () => {
     } satisfies Actor;
     return { update, deps, actor, handler: new RPCHandler(createRouter(deps)) };
   }
+
+  it("implements every procedure in the client contract at its published path", () => {
+    const { deps } = preferencesDeps("robot");
+    const router = createRouter(deps);
+    const expected: string[] = [];
+    traverseContractProcedures({ router: appContract, path: [] }, ({ path }) => {
+      expected.push(path.join("."));
+    });
+
+    function implementedPaths(branch: object, prefix: string[]): string[] {
+      return Object.entries(branch).flatMap(([name, child]) => {
+        const path = [...prefix, name];
+        return isProcedure(child) ? [path.join(".")] : implementedPaths(child, path);
+      });
+    }
+
+    expect(implementedPaths(router, []).sort()).toEqual(expected.sort());
+  });
+
+  it.each([
+    [false, "UNAUTHORIZED"],
+    [true, "FORBIDDEN"],
+  ] as const)(
+    "checks Space access across router groups (session authenticated: %s)",
+    async (sessionAuthenticated, code) => {
+      const { deps } = preferencesDeps("robot");
+      deps.env.ticketBoardEnabled = true;
+      const client = createRouterClient(createRouter(deps), {
+        context: { actor: null, sessionAuthenticated } as never,
+      });
+      const calls = [
+        () => client.models.credentials(),
+        () => client.bots.list(),
+        () => client.computer.status({ botId: "bot-1" }),
+        () => client.boards.list(),
+        () => client.mcp.servers.list(),
+        () => client.autoReview.getModel(),
+      ];
+      for (const call of calls) {
+        await expect(call()).rejects.toMatchObject({ code });
+      }
+    },
+  );
 
   it.each(["always_allow", "require_approval"] as const)(
     "persists and returns a canonical site rule with the actor's scope (%s)",

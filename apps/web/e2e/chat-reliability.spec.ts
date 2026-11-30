@@ -1223,6 +1223,43 @@ test("returning from Files preserves scoped text, Bot mentions and attachments t
   expect(errors).toEqual([]);
 });
 
+test("expanding and collapsing tool activity preserves the composer draft", async ({ page }) => {
+  const { state, errors } = await mockChat(page);
+  await controlledStream(page);
+  await page.addInitScript((key) => localStorage.setItem(key, "on"), TOOL_ACTIVITY_STORAGE_KEY);
+  const withToolMessage = (thread: ThreadSnapshot): ThreadSnapshot => ({
+    ...thread,
+    messages: [
+      {
+        id: "tool-result",
+        threadId: "thread-chief",
+        botId: "chief",
+        role: "bot",
+        seq: 0,
+        createdAt: stamp,
+        blocks: [{ kind: "steps", steps: [{ label: "Read calendar", count: 1 }] }],
+      },
+    ],
+  });
+  state.bootstrap = (route, data) =>
+    json(route, { ...data, thread: withToolMessage(data.thread!) });
+  state.thread = (route, data) => json(route, withToolMessage(data));
+  await ready(page);
+  const composer = page.getByRole("combobox", { name: "Message Chief", exact: true });
+  await composer.fill("Keep this draft");
+  const card = page.getByTestId("transcript").getByTestId("tool-activity");
+  const step = card.getByText("Read calendar", { exact: true });
+  await expect(card).toHaveJSProperty("open", false);
+  await card.locator("summary").click();
+  await expect(step).toBeVisible();
+  await card.locator("summary").click();
+  await expect(card).toHaveJSProperty("open", false);
+  await expect(step).toBeHidden();
+  await expect(composer).toHaveValue("Keep this draft");
+  expect(state.sends).toHaveLength(0);
+  expect(errors).toEqual([]);
+});
+
 test("a lost send receipt is never replayed automatically, and manual retry retains newer edits", async ({
   page,
 }, testInfo) => {
