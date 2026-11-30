@@ -25,6 +25,52 @@ describe("Docker sandbox", () => {
     vi.unstubAllGlobals();
   });
 
+  it("requires the isolated route and preserves project command arguments", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const provider = new DockerSandboxProvider("http://supervisor.test", "test-token");
+    const command = "python3 -m unittest -v\n";
+    const events = provider
+      .executeProject(
+        { id: "computer", providerRef: "computer", botId: "home", kind: "docker" },
+        { command, cwd: "ledger-lite", timeoutMs: 10_000 },
+        context,
+      )
+      [Symbol.asyncIterator]();
+    await expect(events.next()).rejects.toThrow("Isolated project execution unavailable");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://supervisor.test/computers/computer/project-exec",
+      expect.objectContaining({
+        body: JSON.stringify({ command, cwd: "ledger-lite", timeoutMs: 10000 }),
+      }),
+    );
+  });
+
+  it("lists isolated project files with paths accepted by the read tool", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([{ path: "src/main.py", kind: "file", size: 3 }]))
+      .mockResolvedValueOnce(Response.json({ content: "YWJj" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const provider = new DockerSandboxProvider("http://supervisor.test", "test-token");
+    const computer = {
+      id: "computer",
+      providerRef: "computer",
+      botId: "home",
+      kind: "docker",
+    } as const;
+    const entries = await provider.listFiles(computer, "project://src", context);
+    expect(entries[0]?.path).toBe("project://src/main.py");
+    expect(
+      new TextDecoder().decode(await provider.readFile(computer, entries[0]!.path, context)),
+    ).toBe("abc");
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "http://supervisor.test/computers/computer/project-files?path=src&mode=list",
+      "http://supervisor.test/computers/computer/project-files?path=src%2Fmain.py&mode=read",
+    ]);
+  });
+
   it("sends the bounded timeout to the supervisor and preserves its honest result", async () => {
     const fetchMock = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) =>
       Response.json({

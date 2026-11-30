@@ -240,6 +240,40 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   async prepare(_computer: ComputerRef, _context: AdapterContext): Promise<void> {}
 
+  async *executeProject(
+    computer: ComputerRef,
+    request: { command: string; cwd?: string; timeoutMs: number },
+    context: AdapterContext,
+  ): AsyncIterable<ProcessEvent> {
+    if (computer.kind !== "docker") throw new Error("A Docker project computer is required");
+    const timeoutMs = boundedSandboxCommandTimeoutMs(request.timeoutMs);
+    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs + 15_000)]);
+    const res = await fetch(this.url(`/computers/${computer.id}/project-exec`), {
+      method: "POST",
+      headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
+      body: JSON.stringify({ command: request.command, cwd: request.cwd, timeoutMs }),
+      redirect: "error",
+      signal,
+    });
+    if (!res.ok)
+      throw new Error(
+        `Isolated project execution unavailable (${res.status}): ${await safeBody(res, signal)}`,
+      );
+    const body = await readSandboxJson<{
+      stdout: string;
+      stderr: string;
+      code: number;
+      terminalStateVerified?: boolean;
+    }>(res, signal);
+    if (body.stdout) yield { type: "stdout", data: body.stdout };
+    if (body.stderr) yield { type: "stderr", data: body.stderr };
+    yield {
+      type: "exit",
+      code: body.code,
+      ...(body.terminalStateVerified ? { terminalStateVerified: true } : {}),
+    };
+  }
+
   async *execute(
     computer: ComputerRef,
     request: CommandRequest,
@@ -466,13 +500,16 @@ export class DockerSandboxProvider implements SandboxProvider {
     directory: string,
     context: AdapterContext,
   ): Promise<ComputerFileEntry[]> {
-    const path = normalizeWorkspacePath(directory);
+    const { route, path } = dockerFileLocation(directory);
     const res = await fetch(
-      this.url(`/computers/${computer.id}/files?path=${encodeURIComponent(path)}&mode=list`),
+      this.url(`/computers/${computer.id}/${route}?path=${encodeURIComponent(path)}&mode=list`),
       { headers: this.headers(context, computer.botId), signal: context.signal },
     );
     if (!res.ok) throw new Error(`sandbox file listing failed: ${res.status}`);
-    return readSandboxJson<ComputerFileEntry[]>(res, context.signal);
+    const entries = await readSandboxJson<ComputerFileEntry[]>(res, context.signal);
+    return route === "project-files"
+      ? entries.map((entry) => ({ ...entry, path: `project://${entry.path}` }))
+      : entries;
   }
 
   async getDiskUsage(
@@ -507,11 +544,11 @@ export class DockerSandboxProvider implements SandboxProvider {
     context: AdapterContext,
     options?: { maxBytes?: number },
   ) {
-    const path = normalizeWorkspacePath(filePath);
+    const { route, path } = dockerFileLocation(filePath);
     const maxBytes = options?.maxBytes;
     const res = await fetch(
       this.url(
-        `/computers/${computer.id}/files?path=${encodeURIComponent(path)}&mode=read${maxBytes === undefined ? "" : `&maxBytes=${maxBytes}`}`,
+        `/computers/${computer.id}/${route}?path=${encodeURIComponent(path)}&mode=read${maxBytes === undefined ? "" : `&maxBytes=${maxBytes}`}`,
       ),
       { headers: this.headers(context, computer.botId), signal: context.signal },
     );
@@ -528,11 +565,12 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   async writeFile(computer: ComputerRef, file: PortableFile, context: AdapterContext) {
-    const res = await fetch(this.url(`/computers/${computer.id}/files`), {
+    const { route, path } = dockerFileLocation(file.path);
+    const res = await fetch(this.url(`/computers/${computer.id}/${route}`), {
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
       body: JSON.stringify({
-        path: normalizeWorkspacePath(file.path),
+        path,
         content: Buffer.from(file.content).toString("base64"),
         executable: file.executable === true,
       }),
@@ -771,6 +809,16 @@ function requestDeadline(timeoutMs: number, message: string) {
       clearTimeout(timer);
     },
   };
+}
+
+function dockerFileLocation(value: string) {
+  if (value.startsWith("project://")) {
+    return {
+      route: "project-files",
+      path: normalizeWorkspacePath(value.slice("project://".length)),
+    };
+  }
+  return { route: "files", path: normalizeWorkspacePath(value) };
 }
 
 function dockerCwd(cwd: string | undefined) {

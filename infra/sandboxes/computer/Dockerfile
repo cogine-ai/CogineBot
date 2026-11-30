@@ -147,3 +147,6 @@ ENV LD_PRELOAD=/usr/local/lib/libnss_wrapper.so \
     NSS_WRAPPER_GROUP=/tmp/rakazo-nss/group
 USER 1000:1000
 CMD ["/usr/local/bin/rakazo-computer"]
+
+COPY --chmod=644 project-tools/project_patch.py project-tools/LICENSE /opt/rakazo-project/lib/
+COPY --chmod=555 project-tools/apply_patch /opt/rakazo-project/bin/apply_patch

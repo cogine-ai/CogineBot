@@ -1,0 +1,14 @@
+#!/usr/bin/python3 -I
+"""Shell entry point for the OpenAI project patch tool."""
+import sys
+
+# Upstream openai/gpt-oss, gpt_oss/tools/apply_patch.py at
+# 243a1b02767da73bd2e3975be250afa801635866 (see the accompanying license).
+sys.path.insert(0, "/opt/rakazo-project/lib")
+from project_patch import DiffError, apply_patch
+
+# The upstream CLI prints a context mismatch but exits successfully.
+try:
+    print(apply_patch(sys.stdin.read()))
+except (DiffError, OSError, ValueError) as error:
+    sys.exit(str(error))

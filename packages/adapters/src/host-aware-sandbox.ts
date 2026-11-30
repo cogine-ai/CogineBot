@@ -180,6 +180,17 @@ export class HostAwareSandbox implements SandboxProvider {
     return this.route(computer).connectScreen(computer, request, context);
   }
 
+  async *executeProject(
+    computer: ComputerRef,
+    request: { command: string; cwd?: string; timeoutMs: number },
+    context: AdapterContext,
+  ): AsyncIterable<ProcessEvent> {
+    const provider = this.route(computer);
+    if (!provider.executeProject)
+      throw new Error("Isolated project execution is unavailable on this computer");
+    yield* provider.executeProject(computer, request, context);
+  }
+
   connectTerminal(computer: ComputerRef, request: TerminalRequest, context: AdapterContext) {
     const provider = this.route(computer);
     if (!provider.connectTerminal) {

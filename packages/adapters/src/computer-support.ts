@@ -87,7 +87,7 @@ export function resolveBotWorkspacePath(
   botId: string,
   requestedPath: string,
 ): string {
-  if (scope !== "team") return requestedPath;
+  if (scope !== "team" || requestedPath.startsWith("project://")) return requestedPath;
   const explicitRootPath = stripVirtualWorkspaceRoot(requestedPath);
   const normalized = normalizeWorkspacePath(explicitRootPath ?? requestedPath);
   if (explicitRootPath !== null || isTeamRootPath(normalized)) return normalized;

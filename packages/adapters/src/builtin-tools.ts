@@ -338,7 +338,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "shell",
     description:
-      "Run a command inside this bot's computer. For file contents use write_file directly, then run the relevant checks together. Desktop protection restricts shell scripts that could affect browser or desktop processes. cwd defaults to the bot's folder on a Team Computer and the workspace root on a Private Computer. Output can arrive while the command is still running; tell the user any one-time code or sign-in URL in that output.",
+      "Run a command in the bot's shell workspace. Use write_file for file contents and run the relevant checks together. On Docker the shell uses the isolated project directory, and file tools address those files with project:// paths. Other computers use their configured workspace and desktop protections.",
     inputSchema: {
       type: "object",
       properties: {

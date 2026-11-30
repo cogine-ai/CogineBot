@@ -5844,9 +5844,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ? `${baseComputerInstruction} ${dockerToolInstruction}`
           : baseComputerInstruction;
         const workspaceInstruction =
-          computerMode === "team"
-            ? `Your Team Computer home is ${teamBotWorkspaceDirectory(bot.id)}. Relative file paths and shell working directories start there. Put intentionally shared work under shared/. Other bots' folders are visible under bots/; treat them as their working areas.`
-            : "This entire computer workspace is your private home. Relative file paths and shell working directories start at its root.";
+          computerKind === "docker"
+            ? "Shell commands run offline in an isolated project at /workspace. Only project files persist between commands. For tools such as write_file, read_file, list_files and attach_file, use project:// followed by the same relative path (for example project://src/main.py). Shell cwd is relative to /workspace. Ordinary file paths still refer to the desktop home. Use the connected tools or browser for authorized online work."
+            : computerMode === "team"
+              ? `Your Team Computer home is ${teamBotWorkspaceDirectory(bot.id)}. Relative file paths and shell working directories start there. Put intentionally shared work under shared/. Other bots' folders are visible under bots/; treat them as their working areas.`
+              : "This entire computer workspace is your private home. Relative file paths and shell working directories start at its root.";
 
         const restoredOutput = scriptedResume.stored
           ? redactScriptedOutput(scriptedResume.stored.output, runSecrets)
@@ -9211,24 +9213,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           if (name === "shell") {
             const command = String(args.command ?? args.cmd ?? "");
-            const refusal = graphical ? protectedComputerLifecycleRefusal(command) : undefined;
+            const projectComputer = computerKind === "docker";
+            const refusal =
+              graphical && !projectComputer
+                ? protectedComputerLifecycleRefusal(command)
+                : undefined;
             if (refusal) {
               return finish({ error: desktopProtectionGuardMessage(refusal) });
             }
-            const cwd = resolveBotWorkspaceCwd(
-              computerMode,
-              bot.id,
-              args.cwd ? String(args.cwd) : undefined,
-            );
+            const requestedCwd = args.cwd ? String(args.cwd) : undefined;
+            const cwd = projectComputer
+              ? requestedCwd
+              : resolveBotWorkspaceCwd(computerMode, bot.id, requestedCwd);
             // Loaded per command so a command variable added, replaced, or removed mid-run
             // applies to the next command. Registered for redaction before anything runs.
-            const commandEnvironment = await shellCommandEnvironment({
-              prisma: deps.prisma,
-              secretStore: deps.secretStore,
-              scope: run,
-              spaceEnvironment: agentEnvironment,
-              registerRedactions: registerRunSecrets,
-            });
+            const commandEnvironment = projectComputer
+              ? undefined
+              : await shellCommandEnvironment({
+                  prisma: deps.prisma,
+                  secretStore: deps.secretStore,
+                  scope: run,
+                  spaceEnvironment: agentEnvironment,
+                  registerRedactions: registerRunSecrets,
+                });
             workspaceCheckpoint.markDirty();
             const commandEvent = {
               executionId,
@@ -9289,43 +9296,51 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 const safe = redactShellStreams(snapshot, runSecrets, { withholdPartial });
                 return `${safe.stdout}${safe.stderr}`;
               };
-              const observed = await observeShellCommand(
-                deps.sandbox.execute(
-                  await runComputer.get(),
-                  {
-                    argv: [
-                      "bash",
-                      "-c",
-                      BACKGROUND_WORK_LAUNCH,
-                      "rakazo-background-launch",
-                      // Marker id must match sleepComputerIfIdle's probe (DB id), not ComputerRef.id
-                      // (providerRef via toComputerRef). Scope launches to this run for cancel teardown.
-                      storedComputer.id,
-                      runId,
-                      commandId,
-                      command,
-                    ],
-                    cwd,
-                    env:
-                      Object.keys(commandEnvironment.env).length > 0
-                        ? commandEnvironment.env
-                        : undefined,
-                    unsetEnv: commandEnvironment.unsetEnv,
-                    timeoutMs: sandboxCommandTimeoutMs(),
-                  },
-                  context,
-                ),
-                {
-                  secrets: runSecrets,
-                  onVerifiedExit: (code) => {
-                    verifiedExit = { code, happenedAt: new Date() };
-                  },
-                  onOutput: (snapshot) => {
-                    const output = commandOutput(snapshot, true);
-                    if (output) publishRunning(output);
-                  },
+              const computer = await runComputer.get();
+              if (projectComputer && (!deps.sandbox.executeProject || computer.kind !== "docker")) {
+                throw new Error("Isolated project execution is unavailable on this computer");
+              }
+              const events = projectComputer
+                ? deps.sandbox.executeProject!(
+                    computer,
+                    { command, cwd, timeoutMs: sandboxCommandTimeoutMs() },
+                    context,
+                  )
+                : deps.sandbox.execute(
+                    computer,
+                    {
+                      argv: [
+                        "bash",
+                        "-c",
+                        BACKGROUND_WORK_LAUNCH,
+                        "rakazo-background-launch",
+                        // Marker id must match sleepComputerIfIdle's probe (DB id), not ComputerRef.id
+                        // (providerRef via toComputerRef). Scope launches to this run for cancel teardown.
+                        storedComputer.id,
+                        runId,
+                        commandId,
+                        command,
+                      ],
+                      cwd,
+                      env:
+                        commandEnvironment && Object.keys(commandEnvironment.env).length > 0
+                          ? commandEnvironment.env
+                          : undefined,
+                      unsetEnv: commandEnvironment?.unsetEnv,
+                      timeoutMs: sandboxCommandTimeoutMs(),
+                    },
+                    context,
+                  );
+              const observed = await observeShellCommand(events, {
+                secrets: runSecrets,
+                onVerifiedExit: (code) => {
+                  verifiedExit = { code, happenedAt: new Date() };
                 },
-              );
+                onOutput: (snapshot) => {
+                  const output = commandOutput(snapshot, true);
+                  if (output) publishRunning(output);
+                },
+              });
               if (observed.completion) {
                 // The command may finish after its originating Run stops waiting for it.
                 backgroundExit = true;
@@ -13552,14 +13567,14 @@ export function dockerComputerToolInstruction(
   const act = builtinOffered(disabled, "browser_act");
   const takeover = builtinOffered(disabled, "request_takeover");
   const parts = [
-    "For Python CLI tools, use `uv tool install <package>`; it installs without sudo and keeps tools under this computer's persistent home. GitHub's `gh` CLI is installed. `pdftotext`, `pandoc`, and `openpyxl` are available to extract text from PDFs, documents, and spreadsheets.",
+    "Project shells have the installed Python and Git tools and run offline. For a local Python distribution, install into a virtual environment under /workspace. In the interactive desktop terminal, `uv tool install <package>` installs tools without sudo in the desktop home. `pdftotext`, `pandoc`, and `openpyxl` are available to extract text from PDFs, documents, and spreadsheets.",
   ];
   parts.push(
     "For private repositories and CI, offer the GitHub application connection as soon as access is needed. It does not grant repository push access. Prepare the local commit, workflow and tests before waiting. Do not suggest account-wide sign-in or ask permission to use it. When repository-scoped push access is unavailable, report the prepared commit and the outstanding repository permission. A separate fallback exists only when the user explicitly requests account login on their own initiative: explain the scope and persistence of its credential before proceeding.",
   );
   if (navigate && act && takeover) {
     parts.push(
-      "For that explicitly authorized fallback, gh auth login supports device flow. Use request_takeover for the user to complete sign-in directly on GitHub.",
+      "For that explicitly authorized fallback, gh auth login in the interactive desktop terminal supports device flow. Use request_takeover for the user to complete sign-in directly on GitHub.",
     );
   }
   parts.push("Never use `--with-token` or inject a token through the environment.");
