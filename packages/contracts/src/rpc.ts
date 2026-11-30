@@ -329,6 +329,7 @@ const spaceName = z.string().trim().min(1).max(60);
 
 import {
   ModelDefaultsSchema,
+  SetAccountDefaultModelInput,
   UpdateModelDefaultsInput,
   UpdateModelDefaultsResult,
 } from "./model-defaults.js";
@@ -524,6 +525,7 @@ export const appContract = {
         }),
       )
       .output(z.object({ ok: z.literal(true) })),
+    setAccountDefault: oc.input(SetAccountDefaultModelInput).output(UpdateModelDefaultsResult),
     disconnect: oc
       .input(
         z.object({
