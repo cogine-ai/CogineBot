@@ -264,6 +264,7 @@ grep -q 'VERB=up' "$tmp/default/docker.log" || fail "default install should run 
 
 setup_work "$tmp/public-retry"
 setup_work "$tmp/private-no-retry"
+setup_work "$tmp/legacy-retry"
 export STUB_CREDENTIAL_FAILURE=1
 export STUB_SOURCE_CONFIG="$tmp/source-config"
 export DOCKER_CONFIG="$STUB_SOURCE_CONFIG"
@@ -271,14 +272,21 @@ export DOCKER_AUTH_CONFIG='{"auths":{"example.invalid":{"auth":"fixture"}}}'
 mkdir -p "$DOCKER_CONFIG/contexts"
 config='{"credsStore":"desktop","auths":{"example.invalid":{"auth":"fixture"}}}'
 printf '%s\n' "$config" > "$DOCKER_CONFIG/config.json"
-touch "$tmp/public-retry/bin/docker-compose" "$tmp/private-no-retry/bin/docker-compose"
+touch "$tmp/public-retry/bin/docker-compose" "$tmp/private-no-retry/bin/docker-compose" "$tmp/legacy-retry/bin/docker-compose"
 retry_out="$(run_install "$tmp/public-retry" --local 2>&1)" || fail "$retry_out"
 [[ "$retry_out" == *"Retrying public image downloads anonymously"* ]] || fail "public install did not retry"
 [[ "$(grep -c 'VERB=pull' "$tmp/public-retry/docker.log")" == 2 ]] || fail "expected one retry"
 has_up_pull_never "$tmp/public-retry" || fail "recovered install should not pull again during up"
 [[ ! -e "$(cat "$tmp/public-retry/docker.log.retry-dir")" ]] || fail "temporary config still exists"
 [[ "$(cat "$DOCKER_CONFIG/config.json")" == "$config" ]] || fail "source config changed"
-export STUB_IMAGES='private.example.invalid/team/app:stable'
+if legacy_out="$(STUB_COMPOSE_UP_HELP='Usage: docker compose up' run_install "$tmp/legacy-retry" --local 2>&1)"; then
+  fail "legacy retry should stop before replacing running services"
+fi
+[[ "$legacy_out" == *"upgrade Docker Compose"* ]] || fail "legacy retry did not explain the blocker"
+if grep -qE '^docker .* (stop --timeout|up -d)( |$)' "$tmp/legacy-retry/docker.log"; then
+  fail "legacy retry touched running services"
+fi
+export STUB_IMAGES='busybox:5000/team/private:latest'
 if run_install "$tmp/private-no-retry" --local >/dev/null 2>&1; then
   fail "private image should retain the original Docker error"
 fi

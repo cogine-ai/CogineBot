@@ -4,6 +4,7 @@ export function retryPublicImagePull<T>(
     cwd: string;
     env: NodeJS.ProcessEnv;
     imageArgs: string[];
+    imagesFromOutput?: (output: string) => string[];
     signal?: AbortSignal;
   },
   run: (args: string[]) => Promise<{ ok: boolean; output: string }>,

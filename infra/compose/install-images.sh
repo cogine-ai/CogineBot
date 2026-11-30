@@ -340,7 +340,7 @@ prepare_proxy_env
 pull_recovered=false
 pull_images() {
   local context plugin source images image
-  local public_image='^(ghcr\.io/cogine-ai/coginebot/(app|computer|updater)|((docker\.io|index\.docker\.io)/)?(library/)?(busybox|postgres))([:@]|$)'
+  local public_image='^(ghcr\.io/cogine-ai/coginebot/(app|computer|updater)|((docker\.io|index\.docker\.io)/)?(library/)?(busybox|postgres))(:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$'
   pull_directory="$(mktemp -d "${TMPDIR:-/tmp}/coginebot-pull.XXXXXX")" || return 1
   if docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" pull 2>&1 | awk -v marker="$pull_directory/missing-helper" '
     {
@@ -399,7 +399,10 @@ if [[ "$pull_never" == true ]]; then
   else
     echo "cannot enforce pull-never on this Compose version; startup fails if an image is missing locally" >&2
   fi
-elif [[ "$pull_recovered" == true ]] && grep -q -- '--pull' <<<"$compose_up_help"; then
+elif [[ "$pull_recovered" == true ]]; then
+  if ! grep -q -- '--pull' <<<"$compose_up_help"; then
+    fail "upgrade Docker Compose so startup can reuse the downloaded images without pulling again."
+  fi
   up_pull_args=(--pull never)
 fi
 # Stop old database writers before Compose starts its administrator one-shot.
