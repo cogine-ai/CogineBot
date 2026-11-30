@@ -304,6 +304,7 @@ describe("skill tools", () => {
   it.each([
     ["coding-v1", "派活与验收"],
     ["testing-v1", "独立验收"],
+    ["coordinator-v1", "任务协调"],
   ])("lets a new %s bot discover and read %s", async (templateId, name) => {
     const records = await listAgentSkillRecords(prisma as never, owner);
     expect(formatSkillsCatalogInstruction(records)).toContain(`- ${name}:`);
