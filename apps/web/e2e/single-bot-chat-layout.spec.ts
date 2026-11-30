@@ -106,6 +106,10 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   const bubble = (index: number) => row(index).getByTestId("message-user-bubble");
   const background = (element: Locator) =>
     element.evaluate((node) => getComputedStyle(node).backgroundColor);
+  const captureLayout = async (name: string) => {
+    await page.mouse.move(0, 0);
+    await captureScreenshot(page, testInfo, name);
+  };
   await expect(row(6)).toBeVisible();
   await expect(column).toHaveAttribute("data-single-bot-thread", "");
   await expect(row(2).getByTestId("message-speaker")).toHaveText(/Coding-1/);
@@ -147,7 +151,19 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   );
   await expect(markdown.locator("pre > code")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(markdown.locator("pre")).toHaveCSS("border-top-width", "0px");
-  await captureScreenshot(page, testInfo, "d268-single-chat-layout");
+  await captureLayout("d268-single-chat-layout");
+
+  await page.setViewportSize({ width: 1170, height: 1050 });
+  const transcript = page.getByTestId("transcript");
+  const rail = row(3).getByTestId("message-hover-rail");
+  await row(3)
+    .getByRole("button", { name: /ledger-lite\.zip/ })
+    .hover();
+  await expect(rail).toHaveCSS("position", "absolute");
+  await expect(rail).toHaveCSS("opacity", "1");
+  await expect(rail.getByRole("button", { name: "More" })).toBeInViewport({ ratio: 1 });
+  expect(await transcript.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
+  await page.setViewportSize({ width: 1300, height: 1050 });
 
   const blue = await background(bubble(0));
   await page.getByTestId("bot-settings-trigger").click();
@@ -156,7 +172,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("bot-settings").getByRole("status")).toHaveText("Saved");
   await expect.poll(() => background(bubble(0))).not.toBe(blue);
-  await captureScreenshot(page, testInfo, "d268-single-chat-avatar-accent");
+  await captureLayout("d268-single-chat-avatar-accent");
   const orange = await background(bubble(0));
 
   await rpc(page, "bots/update", { botId, color: "#FFFFFF::shape_0" });
@@ -168,7 +184,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   });
   expect(whiteAccent[0]).toBe(whiteAccent[1]);
   expect(await background(bubble(0))).not.toBe(orange);
-  await captureScreenshot(page, testInfo, "d268-single-chat-white-accent");
+  await captureLayout("d268-single-chat-white-accent");
 
   await page.goto(`/app/g/${group.id}`);
   await expect(page.getByTestId("message-user-bubble")).toHaveCount(2);
@@ -177,5 +193,5 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   await expect(groupBubble).toHaveCSS("border-bottom-right-radius", "18px");
   await expect(column).not.toHaveAttribute("data-single-bot-thread");
   expect(await background(groupBubble)).not.toBe(blue);
-  await captureScreenshot(page, testInfo, "d268-group-chat");
+  await captureLayout("d268-group-chat");
 });

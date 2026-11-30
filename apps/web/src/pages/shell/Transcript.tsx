@@ -522,7 +522,7 @@ export const Transcript = memo(function Transcript({
                           : cn(
                               "relative min-w-0",
                               alignedBot
-                                ? "w-full max-w-full"
+                                ? "w-full max-w-full @min-[800px]/chat:@max-[960px]/chat:[@media(hover:hover)_and_(pointer:fine)]:max-w-[88%]"
                                 : message.role === "user"
                                   ? "w-fit max-w-[85%]"
                                   : message.blocks.some((block) => block.kind === "page")
