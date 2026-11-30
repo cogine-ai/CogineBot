@@ -20,3 +20,6 @@ export function botAccentStyle(identity: string, avatar: string): CSSProperties 
     "--bot-light": white ? "var(--foreground)" : color.light,
   } as CSSProperties;
 }
+
+export const botSwitchClass =
+  "data-[size=default]:h-[26px] data-[size=default]:w-11 data-checked:bg-bot [&_[data-slot=switch-thumb]]:size-5 [&_[data-slot=switch-thumb]]:bg-card [&_[data-slot=switch-thumb]]:shadow-sm [&_[data-slot=switch-thumb]]:data-checked:translate-x-5 [&_[data-slot=switch-thumb]]:data-unchecked:translate-x-0.5";

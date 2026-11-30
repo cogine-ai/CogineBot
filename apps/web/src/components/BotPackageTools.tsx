@@ -9,6 +9,7 @@ import {
 } from "@rakazo/core";
 import { Button, Checkbox, Input, Switch } from "@rakazo/ui-web";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { botSwitchClass } from "../lib/bot-accent";
 import { downloadBotPackage } from "../lib/bot-package-file";
 import { createSpaceRpc } from "../lib/rpc";
 import { BotPackageDocumentView, BotPackageLeftOutList } from "./BotPackageDocumentView";
@@ -134,11 +135,15 @@ export function BotPackageTools({ botId, spaceId, isCurrent }: Props) {
   }
   return (
     <section className="space-y-3" data-testid="bot-package-export">
-      <label htmlFor={`${ids}-memory`} className="flex items-center justify-between gap-3 text-sm">
+      <label
+        htmlFor={`${ids}-memory`}
+        className="flex min-h-[50px] items-center justify-between gap-3 text-[15px]"
+      >
         <Trans>Include memory</Trans>
         <Switch
           id={`${ids}-memory`}
           checked={includeMemory}
+          className={botSwitchClass}
           disabled={busy}
           onCheckedChange={(checked) => {
             invalidate();
@@ -191,7 +196,7 @@ export function BotPackageTools({ botId, spaceId, isCurrent }: Props) {
         >
           <Checkbox
             id={`${ids}-${skill.id}`}
-            className="size-[18px] rounded-md data-checked:border-bot data-checked:bg-bot data-checked:text-bot-foreground dark:data-checked:bg-bot"
+            className="size-[18px] rounded-[6px] border-[1.5px] border-muted-foreground data-checked:border-bot data-checked:bg-bot data-checked:text-bot-foreground dark:data-checked:bg-bot"
             checked={selection.has(skill.id)}
             disabled={
               busy || (!selection.has(skill.id) && selection.size >= BOT_PACKAGE_MAX_SKILLS)

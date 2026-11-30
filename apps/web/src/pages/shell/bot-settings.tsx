@@ -48,7 +48,7 @@ import {
   useState,
 } from "react";
 import { ErrorBoundary, SectionLoadFailed } from "../../components/ErrorBoundary";
-import { botAccentStyle } from "../../lib/bot-accent";
+import { botAccentStyle, botSwitchClass } from "../../lib/bot-accent";
 import { thinkingLevelLabel } from "../../lib/model-catalog";
 import { currentSpaceSelectionGeneration, rpc } from "../../lib/rpc";
 import { errorCode, errorText } from "../../lib/user-error";
@@ -89,8 +89,6 @@ type Save = {
 
 const accentFocus = "focus-visible:border-bot focus-visible:ring-3 focus-visible:ring-bot-ring";
 const sectionClass = "border-t border-sidebar-border py-2.5";
-const switchClass =
-  "data-[size=default]:h-[26px] data-[size=default]:w-11 data-checked:bg-bot [&_[data-slot=switch-thumb]]:size-5 [&_[data-slot=switch-thumb]]:bg-card [&_[data-slot=switch-thumb]]:shadow-sm [&_[data-slot=switch-thumb]]:data-checked:translate-x-5 [&_[data-slot=switch-thumb]]:data-unchecked:translate-x-0.5";
 const selectClass =
   "min-w-0 max-w-[62%] [&_select]:h-9 [&_select]:truncate [&_select]:rounded-xl [&_select]:bg-card [&_select]:focus-visible:border-bot [&_select]:focus-visible:ring-bot-ring";
 const textAreaClass = `w-full rounded-[14px] bg-card px-3.5 py-2.5 text-[14.5px] leading-relaxed md:text-[14.5px] ${accentFocus}`;
@@ -1012,7 +1010,7 @@ function SettingsContent({
               <Switch
                 id={`${ids}-notify-finish`}
                 checked={notifications.value}
-                className={switchClass}
+                className={botSwitchClass}
                 disabled={pending.has("notifications")}
                 aria-describedby={`${ids}-notify-finish-desc${issues.notifications ? ` ${ids}-notifications-error` : ""}`}
                 onCheckedChange={(value) => {
@@ -1062,7 +1060,7 @@ function SettingsContent({
             >
               <Switch
                 id={`${ids}-auto-speak`}
-                className={switchClass}
+                className={botSwitchClass}
                 {...invalid("readAloud")}
                 checked={readAloud.value ?? effectiveReadAloud?.enabled ?? false}
                 disabled={pending.has("readAloud") || (wantsSpaceDefault && !effectiveReadAloud)}
