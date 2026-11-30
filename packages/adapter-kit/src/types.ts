@@ -7,6 +7,7 @@ import type {
   NativeSlackLifecycleJobPayload,
   NativeSlackSignalJobPayload,
   NativeSourceJobPayload,
+  RunActivityStart,
   RunQuotaTarget,
   SandboxKind,
   UsagePricingSnapshot,
@@ -213,6 +214,8 @@ export interface AgentToolExecutionResult {
 
 /** Trusted runtime execution capabilities and notifications for one tool call. */
 export interface AgentToolExecutionObserver {
+  /** Report an admitted foreground tool invocation into the runtime's ordered stream. */
+  onActivity?: (activity: Pick<RunActivityStart, "kind" | "object">) => void;
   /** Wait for earlier runtime output before committing an input pause. */
   beforeInputPause?: () => Promise<void>;
   /** Only run_subagent consumes this capability, after gating, with canonical approved args. */
@@ -602,6 +605,8 @@ export type AgentContextStrategy = "current" | "retrieval" | "snapshots" | "cach
 export const DEFAULT_CONTEXT_STRATEGY: AgentContextStrategy = "retrieval";
 
 export interface AgentRunRequest {
+  /** Product thread activity is opt-in for runtimes consumed by the executor. */
+  reportActivity?: true;
   /** Awaited producer-side accounting, independent of event-consumer cancellation. */
   onUsage?: (event: Extract<AgentRuntimeEvent, { type: "usage" }>) => void | Promise<void>;
   /** Consume one Run-wide model output recovery before dispatching it. */
@@ -782,6 +787,12 @@ export interface ModelCallObserver {
 
 export type AgentRuntimeEvent =
   | { type: "text"; text: string }
+  | { type: "model_activity"; kind: "model" | "thinking"; phase: "start" | "end" }
+  | {
+      type: "tool_activity";
+      executionId: string;
+      activity?: Pick<RunActivityStart, "kind" | "object">;
+    }
   /** A live turn boundary, after the initial or restored context has been sent. */
   | { type: "steered"; progressResetAt?: Date }
   | {

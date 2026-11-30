@@ -609,7 +609,7 @@ export function createGroupRepos(prisma: PrismaClient) {
         if (runIds.length) {
           await cancelRunsInTransaction(tx, activeRuns, now);
           await tx.event.deleteMany({
-            where: { type: "thread.progress", runId: { in: runIds } },
+            where: { type: { in: ["thread.progress", "run.activity"] }, runId: { in: runIds } },
           });
         }
 

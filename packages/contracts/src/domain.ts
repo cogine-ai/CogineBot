@@ -19,6 +19,7 @@ import {
 } from "./mcp.js";
 import { ModelHeadersSchema } from "./model-headers.js";
 import { NativeRoutineTriggerSchema, NativeRoutineTriggersInputSchema } from "./native-events.js";
+import { RunActivitySchema } from "./run-activity.js";
 import { RunTriggerSchema } from "./runs.js";
 
 export const ComputerModeSchema = z.enum(["team", "dedicated"]);
@@ -1171,6 +1172,7 @@ export const ThreadSnapshotSchema = z.object({
   members: z.array(GroupMemberSchema).optional(),
   run: RunSchema.nullable(),
   activeRuns: z.array(RunSchema).optional(),
+  runActivities: z.array(RunActivitySchema).optional(),
   attentionMessageId: Id.nullable().optional(),
   answerableApprovalMessageIds: z.array(Id).optional(),
   computer: ComputerStatusSchema.optional(),

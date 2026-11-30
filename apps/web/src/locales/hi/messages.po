@@ -7631,3 +7631,78 @@ msgstr "यह जाँच आपके सब्सक्रिप्शन �
 #: src/lib/model-connection-preflight.ts
 msgid "Your subscription usage limit was reached."
 msgstr "आपके सब्सक्रिप्शन की उपयोग सीमा पूरी हो गई है।"
+
+#: src/lib/run-status-label.ts
+msgid "Browsing the web"
+msgstr "वेब ब्राउज़ कर रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Delegating to a subagent"
+msgstr "सहायक एजेंट को काम सौंप रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Listing files"
+msgstr "फ़ाइलों की सूची बना रहा है"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Queued"
+msgstr "कतार में है"
+
+#: src/lib/run-status-label.ts
+msgid "Reading {object}"
+msgstr "{object} पढ़ रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a file"
+msgstr "फ़ाइल पढ़ रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Running {object}"
+msgstr "{object} चला रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Running a command"
+msgstr "कमांड चला रहा है"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Searching chat history"
+msgstr "चैट इतिहास में खोज रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Searching the web"
+msgstr "वेब पर खोज रहा है"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Thinking"
+msgstr "सोच रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Using a tool"
+msgstr "टूल का इस्तेमाल कर रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Using the computer"
+msgstr "कंप्यूटर का इस्तेमाल कर रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Waiting for the model"
+msgstr "मॉडल का इंतज़ार कर रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Working"
+msgstr "काम कर रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Working with a file"
+msgstr "फ़ाइल पर काम कर रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Writing {object}"
+msgstr "{object} लिख रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Writing a file"
+msgstr "फ़ाइल लिख रहा है"

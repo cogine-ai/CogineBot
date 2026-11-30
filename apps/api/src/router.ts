@@ -487,7 +487,7 @@ export function createRouter(deps: RouterDeps) {
       const [thread, routines] = active
         ? await Promise.all([
             resolveThreadTarget(deps.prisma, actor, { botId: active.id }).then((target) =>
-              threadSnapshot(deps, target),
+              threadSnapshot(deps, target, input.includeRunActivity),
             ),
             listRoutinesDto(deps, actor, active.id),
           ])

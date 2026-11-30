@@ -12,6 +12,7 @@ import type {
   PageReplyContext,
   PageTextContext,
   ReplyPreview,
+  RunActivity,
   RunStatus,
   ThreadSnapshot,
 } from "@rakazo/contracts";
@@ -32,6 +33,7 @@ import {
   messageBypassesTakeoverWait,
   pageReplyTaskPrompt,
   projectMessages,
+  reduceRunActivities,
   resolveGroupTargetBotIds,
   runFailureError,
   runReadsThreadHistory,
@@ -383,7 +385,15 @@ export async function threadHead(prisma: PrismaClient, target: ThreadTarget) {
 export async function threadSnapshot(
   deps: { prisma: PrismaClient; sandbox?: SandboxProvider },
   target: ThreadTarget,
+  includeRunActivity = false,
 ): Promise<ThreadSnapshot> {
+  const eventTypes = [
+    "thread.progress",
+    "thread.subagent",
+    "agent.tool.called",
+    "agent.tool.completed",
+    ...(includeRunActivity ? ["run.started", "run.activity", "thread.message.created"] : []),
+  ];
   // Lock the thread row so messages, the event cursor, active runs, and live
   // progress are read from one consistent commit. A torn Promise.all can
   // otherwise advance the client cursor past thread.message.created while the
@@ -477,14 +487,7 @@ export async function threadSnapshot(
                   where: {
                     threadId: target.threadId,
                     runId: currentRun.id,
-                    type: {
-                      in: [
-                        "thread.progress",
-                        "thread.subagent",
-                        "agent.tool.called",
-                        "agent.tool.completed",
-                      ],
-                    },
+                    type: { in: eventTypes },
                   },
                   orderBy: { seq: "asc" },
                 })
@@ -522,6 +525,11 @@ export async function threadSnapshot(
       messages: messagesWithLiveEvents(core.messagePage.messages, core.liveEvents),
       olderCursor: core.messagePage.olderCursor,
       run,
+      ...(includeRunActivity
+        ? {
+            runActivities: projectRunActivities(core.liveEvents, core.run ? [core.run] : []),
+          }
+        : {}),
       ...(supplementalWaits.length ? { activeRuns } : {}),
       attentionMessageId: core.attention.get(target.threadId)?.attentionMessageId ?? null,
       answerableApprovalMessageIds:
@@ -583,14 +591,7 @@ export async function threadSnapshot(
               where: {
                 threadId: target.threadId,
                 runId: { in: liveRunIds },
-                type: {
-                  in: [
-                    "thread.progress",
-                    "thread.subagent",
-                    "agent.tool.called",
-                    "agent.tool.completed",
-                  ],
-                },
+                type: { in: eventTypes },
               },
               orderBy: { seq: "asc" },
             })
@@ -631,6 +632,11 @@ export async function threadSnapshot(
           ? mapRun(primaryActiveRun)
           : null,
     activeRuns: core.activeRuns.map(mapRun),
+    ...(includeRunActivity
+      ? {
+          runActivities: projectRunActivities(core.liveEvents, core.activeRuns),
+        }
+      : {}),
     attentionMessageId: core.attention.get(target.threadId)?.attentionMessageId ?? null,
     answerableApprovalMessageIds:
       core.attention.get(target.threadId)?.answerableApprovalMessageIds ?? [],
@@ -672,7 +678,9 @@ function messagesWithLiveEvents(
   persisted: ThreadSnapshot["messages"],
   liveEvents: Parameters<typeof projectMessages>[0],
 ) {
-  const live = projectMessages(liveEvents).filter((message) => {
+  const live = projectMessages(
+    liveEvents.filter((event) => event.type !== "thread.message.created"),
+  ).filter((message) => {
     if (message.blocks.some((block) => block.kind === "progress" || block.kind === "steps")) {
       return true;
     }
@@ -684,6 +692,22 @@ function messagesWithLiveEvents(
     );
   });
   return [...persisted, ...live];
+}
+
+function projectRunActivities(
+  events: Parameters<typeof projectMessages>[0],
+  runs: { id: string; status: string; leaseFence: number }[],
+): RunActivity[] {
+  const attempts = new Map(
+    runs.filter((run) => run.status === "running").map((run) => [run.id, run.leaseFence]),
+  );
+  let activities: RunActivity[] = [];
+  for (const event of events) {
+    if (event.runId && attempts.has(event.runId)) {
+      activities = reduceRunActivities(activities, event, attempts.get(event.runId));
+    }
+  }
+  return activities;
 }
 
 function mapRun(run: {
@@ -1640,7 +1664,7 @@ export async function stopThreadRuns(
     if (ids.length) {
       await tx.event.deleteMany({
         where: {
-          type: "thread.progress",
+          type: { in: ["thread.progress", "run.activity"] },
           runId: { in: ids },
         },
       });

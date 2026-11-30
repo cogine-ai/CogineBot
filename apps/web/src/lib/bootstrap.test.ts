@@ -71,7 +71,7 @@ it("keeps Board capability unknown until the primed request returns", async () =
   const unsubscribe = bootstrap.subscribeTicketBoardEnabled(listener);
   expect(bootstrap.getTicketBoardEnabled()).toBeUndefined();
   expect(bootstrapRequest).toHaveBeenCalledOnce();
-  expect(bootstrapRequest.mock.calls[0]?.[0]).toEqual({});
+  expect(bootstrapRequest.mock.calls[0]?.[0]).toEqual({ includeRunActivity: true });
 
   resolve(bootstrapWithCapability(true));
   await bootstrap.peekInitialBootstrap();

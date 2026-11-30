@@ -45,18 +45,20 @@ export function ActiveBotGlyph({
   bots,
   label,
   narrationStatus,
+  testId,
   wrapNarration = false,
 }: {
   bots: GroupAvatarMember[];
   label: string;
   narrationStatus?: string;
+  testId?: string;
   wrapNarration?: boolean;
 }) {
   const avatar = <GroupAvatar members={bots} size={28} />;
   return (
     <div className="flex min-h-10 items-center px-1">
       {narrationStatus ? (
-        <div role="status" className="flex min-w-0 items-center gap-2.5">
+        <div role="status" data-testid={testId} className="flex min-w-0 items-center gap-2.5">
           {avatar}
           <span
             dir="auto"

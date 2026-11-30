@@ -387,7 +387,9 @@ async function finalizeRunOnce(
       input.outcome === "failed" && input.retryRoutine
         ? await planRoutineRetryInTransaction(tx, input.runId, now)
         : undefined;
-    await tx.event.deleteMany({ where: { runId: input.runId, type: "thread.progress" } });
+    await tx.event.deleteMany({
+      where: { runId: input.runId, type: { in: ["thread.progress", "run.activity"] } },
+    });
     if (input.outcome === "completed") {
       await tx.steeringMessage.deleteMany({
         where: { runId: input.runId, claimedAt: { not: null } },

@@ -32,7 +32,6 @@ import {
   computerStateRequiresRecovery,
   currentComputerStatus,
   DelegatedApprovalAction,
-  HISTORY_LOOKUP_STATUS,
   isReadAloudConflict,
 } from "@rakazo/contracts";
 import type {
@@ -57,7 +56,6 @@ import {
   isRunTerminalEvent,
   isServerUnreachable,
   latestAnswerableAskMessageId,
-  liveNarrationStatusLine,
   nestRosterByParent,
   observeMemoryCleanup,
   parseModelOptionKey,
@@ -222,6 +220,8 @@ import {
   selectSpace,
 } from "../lib/rpc";
 import { readSeenRunErrorIds, rememberSeenRunErrorId } from "../lib/run-error-storage";
+import { selectRunStatus } from "../lib/run-status";
+import { useRunStatusLabel } from "../lib/run-status-label";
 import { sharedInflight } from "../lib/shared-inflight";
 import {
   activeThreadRuns,
@@ -1848,7 +1848,10 @@ export function ShellPage() {
     const epoch = historyEpoch.current;
     const spaceId = selectedSpaceId() ?? groupSettingsActor.current.spaceId;
     const request = ++groupRefreshEpoch.current;
-    const snap = await rpc.threads.get({ groupId: id }, signal ? { signal } : undefined);
+    const snap = await rpc.threads.get(
+      { groupId: id, includeRunActivity: true },
+      signal ? { signal } : undefined,
+    );
     markOnce("rk:renderer:thread-response");
     if (
       signal?.aborted ||
@@ -1894,7 +1897,10 @@ export function ShellPage() {
     // Apply threads.get as soon as it returns so stop/takeover status is not held behind
     // routines/skills/screen fetches (progress can advance the cursor meanwhile).
     const client = isCurrent ? createSpaceRpc(spaceId ?? null, isCurrent) : rpc;
-    const snap = await client.threads.get({ botId: id }, signal ? { signal } : undefined);
+    const snap = await client.threads.get(
+      { botId: id, includeRunActivity: true },
+      signal ? { signal } : undefined,
+    );
     markOnce("rk:renderer:thread-response");
     if (
       isCurrent?.() === false ||
@@ -2035,7 +2041,7 @@ export function ShellPage() {
       const target = targetGroupId ? { groupId: targetGroupId } : { botId: targetBotId! };
       const [page, snap] = await Promise.all([
         rpc.threads.messages({ ...target, before }),
-        rpc.threads.get(target),
+        rpc.threads.get({ ...target, includeRunActivity: true }),
       ]);
       if (
         epoch !== historyEpoch.current ||
@@ -2384,7 +2390,7 @@ export function ShellPage() {
             ? Promise.resolve(primed)
             : pendingJump
               ? readThreadSnapshot(abort.signal, (signal) =>
-                  rpc.threads.get({ botId: active.id }, { signal }),
+                  rpc.threads.get({ botId: active.id, includeRunActivity: true }, { signal }),
                 )
               : readThreadSnapshot(abort.signal, (signal) => refreshThread(active.id, signal)),
         );
@@ -2397,7 +2403,10 @@ export function ShellPage() {
         reader.read(readThreadSnapshot(abort.signal, (signal) => refreshThread(active.id, signal))),
       currentSnapshot: () => snapshotRef.current,
       subscribe: (cursor) =>
-        rpc.threads.subscribe({ botId: active.id, cursor }, { signal: abort.signal }),
+        rpc.threads.subscribe(
+          { botId: active.id, cursor, includeRunActivity: true },
+          { signal: abort.signal },
+        ),
       onHeartbeat: () => {
         if (reader.ownsReader()) refreshDelegatedApprovals.current();
       },
@@ -2516,7 +2525,9 @@ export function ShellPage() {
       loadInitial: () =>
         reader.read(
           pendingJump
-            ? readThreadSnapshot(abort.signal, (signal) => rpc.threads.get({ groupId }, { signal }))
+            ? readThreadSnapshot(abort.signal, (signal) =>
+                rpc.threads.get({ groupId, includeRunActivity: true }, { signal }),
+              )
             : readThreadSnapshot(abort.signal, (signal) => refreshGroupThread(groupId, signal)),
         ),
       loadHead: () =>
@@ -2526,7 +2537,11 @@ export function ShellPage() {
           readThreadSnapshot(abort.signal, (signal) => refreshGroupThread(groupId, signal)),
         ),
       currentSnapshot: () => snapshotRef.current,
-      subscribe: (cursor) => rpc.threads.subscribe({ groupId, cursor }, { signal: abort.signal }),
+      subscribe: (cursor) =>
+        rpc.threads.subscribe(
+          { groupId, cursor, includeRunActivity: true },
+          { signal: abort.signal },
+        ),
       beforeEvent: reader.beforeEvent,
       applyEvent: reader.applyEvent,
       onEvent: (event, initial) => {
@@ -3110,7 +3125,7 @@ export function ShellPage() {
     const spaceId = selectedSpaceId() ?? groupSettingsActor.current.spaceId;
     jumpGeneration.current += 1;
     const jumpId = jumpGeneration.current;
-    const snap = await rpc.threads.get(threadTarget);
+    const snap = await rpc.threads.get({ ...threadTarget, includeRunActivity: true });
     // The epoch check drops a jump that raced a conversation clear (or a bot switch): applying
     // the fetched page would pin deleted messages that every later refresh keeps restoring.
     // jumpId drops an older jump that finished after a newer click.
@@ -3393,10 +3408,6 @@ export function ShellPage() {
     () => new Set(activeSnapshot?.answerableApprovalMessageIds),
     [activeSnapshot?.answerableApprovalMessageIds],
   );
-  const workingRuns = currentRuns.filter((run) =>
-    ["running", "queued", "leased"].includes(run.status),
-  );
-  const transcriptRunning = workingRuns.length > 0;
   const composerRunning = currentRuns.some((run) => isActive(run.status));
   const exampleTarget = useMemo(
     () => ({
@@ -3583,12 +3594,6 @@ export function ShellPage() {
       refreshDelegatedApprovals.current();
     }
   }, []);
-  const narrationStatus = liveNarrationStatusLine(
-    transcriptMessages,
-    workingRuns.filter((run) => run.status === "running").map((run) => run.id),
-  );
-  const workingNarrationStatus =
-    narrationStatus === HISTORY_LOOKUP_STATUS ? t`Searching chat history` : narrationStatus;
   const pageProjection = useMemo(() => projectPageCards(transcriptMessages), [transcriptMessages]);
   const transcriptArtifactTarget = useMemo<ArtifactTarget>(
     () => (inGroup ? { groupId: groupId ?? "" } : { botId: active?.id ?? "" }),
@@ -3611,15 +3616,30 @@ export function ShellPage() {
     },
     [bots, transcriptMembers],
   );
-  const workingBots: GroupAvatarMember[] = workingRuns.map((run) => {
-    const bot = resolveTranscriptBot(run.botId);
-    return {
-      botId: run.botId,
-      color: bot?.color ?? FALLBACK_BOT_COLOR,
-      name: bot?.name,
-      status: run.status,
-    };
-  });
+  const currentThreadConnection =
+    threadConnection?.target === (inGroup ? `group:${groupId}` : `bot:${active?.id}`)
+      ? threadConnection
+      : null;
+  const status = selectRunStatus(
+    activeSnapshot,
+    currentRuns,
+    currentThreadConnection?.status === "recovering" ||
+      currentThreadConnection?.status === "failed",
+  );
+  const statusLabel = useRunStatusLabel(status);
+  const statusBot = status && resolveTranscriptBot(status.run.botId);
+  const workingStatus =
+    status && statusLabel
+      ? {
+          label: statusLabel,
+          bot: {
+            botId: status.run.botId,
+            color: statusBot?.color ?? FALLBACK_BOT_COLOR,
+            name: statusBot?.name,
+            status: status.run.status,
+          } satisfies GroupAvatarMember,
+        }
+      : undefined;
   const quotaWaits = currentRuns.flatMap((run) => {
     if (run.status !== "waiting_limit" || !run.quotaWaitUntil) return [];
     const bot = resolveTranscriptBot(run.botId);
@@ -5121,10 +5141,6 @@ export function ShellPage() {
   const compactSidebar = isDesktop && layout.sidebarCollapsed;
   const currentSpace = spaces.find((space) => space.id === bootstrapMe?.spaceId);
   const currentSpaceName = currentSpace?.name ?? t`My space`;
-  const currentThreadConnection =
-    threadConnection?.target === (inGroup ? `group:${groupId}` : `bot:${active?.id}`)
-      ? threadConnection
-      : null;
   const expandSidebar = () => {
     if (
       compactSidebar &&
@@ -6475,9 +6491,7 @@ export function ShellPage() {
               loadingOlder={loadingOlder}
               answerableAskMessageId={answerableAskMessageId}
               answerableApprovalMessageIds={answerableApprovalMessageIds}
-              running={transcriptRunning}
-              workingBots={workingBots}
-              workingNarrationStatus={workingNarrationStatus}
+              workingStatus={workingStatus}
               quotaWaits={quotaWaits}
               onLoadOlder={loadOlder}
               onOpenBot={openBot}

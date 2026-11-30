@@ -27,6 +27,7 @@ import {
   progressMessageId,
   protectObservedThreadPage,
   reduceLiveMessageBlocks,
+  reduceRunActivities,
   replyMetadata,
   runFailureError,
   sanitizeRunErrorDetails,
@@ -185,6 +186,7 @@ export function clearActiveThreadRuns(snapshot: ThreadSnapshot): ThreadSnapshot 
     ...snapshot,
     run: null,
     activeRuns: [],
+    ...(snapshot.runActivities ? { runActivities: [] } : {}),
     messages: snapshot.messages.filter(
       (message) =>
         !message.runId || !runIds.has(message.runId) || !message.id.startsWith("progress:"),
@@ -337,6 +339,7 @@ export function isThreadSnapshotEvent(event: ProductEvent): boolean {
     event.type === "thread.message.delivery" ||
     event.type === "thread.message.reaction" ||
     event.type === "run.started" ||
+    event.type === "run.activity" ||
     event.type === "run.waiting_input" ||
     event.type === "run.waiting_limit" ||
     event.type === "computer.takeover.requested" ||
@@ -425,6 +428,17 @@ export function reduceThreadSnapshot(
   )
     return prev;
   const cursor = Math.max(prev.cursor, event.seq);
+  if (prev.runActivities || event.type === "run.activity") {
+    const previous = prev.runActivities ?? [];
+    const run = activeThreadRuns(prev).find((candidate) => candidate.id === event.runId);
+    const activities =
+      (event.type === "run.activity" || event.type === "thread.message.created") &&
+      run?.status !== "running"
+        ? previous
+        : reduceRunActivities(previous, event);
+    if (event.type === "run.activity") return { ...prev, cursor, runActivities: activities };
+    if (activities !== previous) prev = { ...prev, runActivities: activities };
+  }
   prev = observeThreadActivity(
     observeThreadClear(
       { ...prev, memoryCleanupCursor: prev.memoryCleanupCursor ?? prev.cursor },

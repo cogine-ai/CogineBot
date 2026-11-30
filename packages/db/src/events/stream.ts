@@ -1,10 +1,15 @@
 import type { RealtimeFanout } from "@rakazo/adapter-kit";
 import type { ProductEvent } from "@rakazo/contracts";
+import { RunActivityEventSchema } from "@rakazo/contracts";
 import { sanitizeJsonValue } from "@rakazo/core";
 import { getLogger } from "@rakazo/logging";
 import type { Prisma, PrismaClient } from "../client.js";
 import type { RunLease } from "../messages.js";
-import { assertRunCanWriteHistory, assertRunIsCancelled } from "../messages.js";
+import {
+  assertRunCanWriteHistory,
+  assertRunIsCancelled,
+  RunHistoryWriteError,
+} from "../messages.js";
 import { isRunResponse, readRunTimingFields } from "../run-timing.js";
 import { withTransactionRetry } from "../transaction-retry.js";
 
@@ -52,6 +57,8 @@ export async function appendEventInTransaction(
   input: AppendEventInput,
   eventId?: string,
 ) {
+  const activity =
+    input.type === "run.activity" ? RunActivityEventSchema.parse(input.payload) : undefined;
   const thread = await tx.thread.update({
     where: { id: input.threadId },
     data: { nextEventSeq: { increment: 1 } },
@@ -67,10 +74,17 @@ export async function appendEventInTransaction(
       allowCancelled: input.allowCancelledRun,
       lease: input.lease,
     });
+    if (
+      activity &&
+      (activity.attempt !== input.lease?.fence ||
+        run?.status !== "running" ||
+        run.leaseOwner !== input.lease.owner)
+    )
+      throw new RunHistoryWriteError();
     firstResponseAt = run?.firstResponseAt;
   }
   // Unpaired UTF-16 surrogates (e.g. a split emoji high half) are invalid JSON for Postgres.
-  const payload = sanitizeJsonValue(input.payload);
+  const payload = activity ?? sanitizeJsonValue(input.payload);
   const event = await tx.event.create({
     data: {
       ...(eventId ? { id: eventId } : {}),

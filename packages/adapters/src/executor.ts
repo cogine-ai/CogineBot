@@ -549,6 +549,7 @@ import {
   ROUTINE_MODEL_MISSING,
 } from "./routine-failure-pause.js";
 import { publishRoutineTiming } from "./routine-timing.js";
+import { createRunActivityWriter, toolRunActivity } from "./run-activity.js";
 import { lazyRunComputer } from "./run-computer.js";
 import {
   loadDeniedActionTargets,
@@ -2393,7 +2394,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
           botId: bot.id,
           type: "run.started",
           runId,
+          lease: { owner: workerId, fence },
           payload: { trigger: run.trigger, routineId: run.routineId },
+        });
+        const activity = createRunActivityWriter(deps.events, {
+          spaceId: run.spaceId,
+          threadId: thread.id,
+          botId: bot.id,
+          runId,
+          lease: { owner: workerId, fence },
         });
 
         const discoveredPromise = deps.connector
@@ -6224,6 +6233,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (name === "web_fetch" && outboundSite && siteGate === "new") {
             (await trust.loadTrustedSites()).add(outboundSite);
           }
+          const startToolActivity = async () => {
+            if (!scripted && !observer?.onActivity) return;
+            const step = toolRunActivity(name, args, !viaConnector, runSecrets);
+            if (scripted) await activity.start(`tool:${executionId}`, step);
+            else observer?.onActivity?.(step);
+          };
+          // The shell resolves the current environment before the display object is derived.
+          if (name !== "shell") await startToolActivity();
           const registerRunSecrets = (values: string[]) => {
             const additions = values.filter((value) => !runSecrets.includes(value));
             if (additions.length === 0) return;
@@ -6553,6 +6570,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   spaceEnvironment: agentEnvironment,
                   registerRedactions: registerRunSecrets,
                 });
+            await startToolActivity();
             workspaceCheckpoint.markDirty();
             const commandEvent = {
               executionId,
@@ -8967,6 +8985,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
             throw error;
           } finally {
+            if (scripted) await activity.end(`tool:${executionId}`);
             if (pendingConnectionNarration.has(executionId)) {
               await flushConnectionNarration(executionId);
             }
@@ -9482,6 +9501,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 : {}),
               allowSilentEmpty: allowSilentEmptyRun,
               emptyResponseText,
+              reportActivity: true,
               executeTool: scripted ? undefined : applyTool,
               resolveModel: scripted
                 ? undefined
@@ -9629,7 +9649,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
               }
             }
 
-            if (event.type === "text") {
+            if (event.type === "model_activity") {
+              const key = `model:${event.kind}`;
+              if (event.phase === "start") await activity.start(key, { kind: event.kind });
+              else await activity.end(key);
+            } else if (event.type === "tool_activity") {
+              const key = `tool:${event.executionId}`;
+              if (event.activity) await activity.start(key, event.activity);
+              else await activity.end(key);
+            } else if (event.type === "text") {
               const separator =
                 assistantTurnBreakPending &&
                 assembled &&

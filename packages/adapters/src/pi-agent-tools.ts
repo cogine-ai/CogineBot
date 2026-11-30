@@ -511,6 +511,14 @@ function toAgentTool(
       let failure: unknown;
       let resolvedRoute = tool.route?.resourceId ? { ...tool.route } : undefined;
       const beforeInputPause = () => host.queue.waitForConsumer(host.signal);
+      const reportActivity = host.depth === 0 && host.request.reportActivity;
+      const onActivity = reportActivity
+        ? (
+            activity: NonNullable<
+              Extract<AgentRuntimeEvent, { type: "tool_activity" }>["activity"]
+            >,
+          ) => host.queue.push({ type: "tool_activity", executionId, activity })
+        : undefined;
       try {
         result = await (async () => {
           if (
@@ -645,6 +653,7 @@ function toAgentTool(
             };
           }
           if (tool.name === FIND_TOOL && tool.route?.connectorId === "builtin") {
+            onActivity?.({ kind: "tool" });
             const names = host.request.availableToolNames
               ? new Set(await host.request.availableToolNames())
               : undefined;
@@ -657,6 +666,7 @@ function toAgentTool(
           if (tool.name === "run_subagent") {
             const result = host.request.executeTool
               ? await host.request.executeTool(tool.name, args, executionId, tool.route, {
+                  ...(onActivity && { onActivity }),
                   runSubagent: async (canonicalArgs) => ({
                     result: await executeSubagent(host, executionId, canonicalArgs),
                   }),
@@ -690,6 +700,7 @@ function toAgentTool(
               tool.route,
               {
                 beforeInputPause,
+                ...(onActivity && { onActivity }),
                 ...(tool.route?.connectorId === "mcp"
                   ? {
                       onConnectorRouteResolved: (route: ConnectorRoute) => {
@@ -788,6 +799,7 @@ function toAgentTool(
         failure = error;
         throw error;
       } finally {
+        if (reportActivity) host.queue.push({ type: "tool_activity", executionId });
         // A single pause must stop a parallel batch before another model request.
         if (host.pausePending) host.abortTurn();
         endToolCall(host);
