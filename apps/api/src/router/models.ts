@@ -457,20 +457,45 @@ export function createModelRoutes({
     ),
     updateDefaults: authed.models.updateDefaults.handler(async ({ context, input }) => {
       const { actor } = context;
-      if (input.scope !== "space" || !input.syncThinking)
-        return updateModelDefaults(deps.prisma, actor, input);
-      const prepared = input.enabled
-        ? await prepareThinkingModel(deps.prisma, deps.secrets, actor, codexCatalog)
-        : null;
-      return updateModelDefaults(deps.prisma, actor, input, (tx, settings) =>
-        syncSpaceThinkingDefault(
-          tx,
-          actor,
-          input.enabled
-            ? { mode: "fixed", prepared }
-            : { mode: "inherit", model: settings.account.value ?? settings.effective.choice },
-        ),
-      );
+      if (input.scope !== "space") return updateModelDefaults(deps.prisma, actor, input);
+      const prepared =
+        input.enabled && input.syncThinking
+          ? await prepareThinkingModel(deps.prisma, deps.secrets, actor, codexCatalog)
+          : null;
+      return updateModelDefaults(deps.prisma, actor, input, {
+        syncThinking: input.syncThinking
+          ? (tx, settings) =>
+              syncSpaceThinkingDefault(
+                tx,
+                actor,
+                input.enabled
+                  ? { mode: "fixed", prepared }
+                  : { mode: "inherit", model: settings.account.value ?? settings.effective.choice },
+              )
+          : undefined,
+        async canRestoreBinding(tx, choice, credential) {
+          try {
+            await validateModelBinding(
+              tx,
+              deps.secrets,
+              actor,
+              {
+                modelProvider: choice.provider,
+                modelId: choice.modelId,
+                modelCredentialId: credential.id,
+                expectedRevision: credential.connectionRevision,
+              },
+              undefined,
+              { lockConnection: true },
+            );
+            return true;
+          } catch (error) {
+            if (error instanceof ORPCError && ["BAD_REQUEST", "NOT_FOUND"].includes(error.code))
+              return false;
+            throw error;
+          }
+        },
+      });
     }),
     list: authed.models.list.handler(async ({ context }) => {
       const auth = await modelCredentialAuthKindsForSpace(deps.prisma, deps.secrets, context.actor);

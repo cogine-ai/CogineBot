@@ -352,11 +352,7 @@ export function SettingsOverlay({
                   <ListboxSelect
                     options={spaces.map((entry) => ({ value: entry.id, label: entry.name }))}
                     value={space.id}
-                    label={
-                      section === "models"
-                        ? t({ id: "modelSettings.space", message: "Space" })
-                        : t`Space`
-                    }
+                    label={t`Space`}
                     testId="settings-space"
                     disabled={panelBusy}
                     className="w-28 sm:w-40"
