@@ -174,7 +174,7 @@ export async function endTakeoverWaits(
 }
 
 /** A lease remains user control until release, even during expiry or handback. */
-async function userHasTakeoverScreen(
+export async function userHasTakeoverScreen(
   tx: Prisma.TransactionClient,
   runId: string,
 ): Promise<boolean> {

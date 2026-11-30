@@ -228,6 +228,14 @@ const link = new RPCLink<RpcClientContext>({
       sessionGeneration: options.context.ownerGeneration ?? rpcSessionGeneration,
     };
     const headers = withSpaceHeaders(request.headers, spaceId);
+    if (
+      path[0] === "bots" &&
+      path[1] === "create" &&
+      typeof document !== "undefined" &&
+      document.documentElement.lang
+    ) {
+      headers.set("Accept-Language", document.documentElement.lang);
+    }
     headers.set(WEBSITE_LOGIN_CARD_HEADER, "1");
     if (path[0] === "computer" && path[1] === "diskUsage")
       headers.set(COMPUTER_STORAGE_SELECTION_HEADER, "1");

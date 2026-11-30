@@ -145,6 +145,12 @@ export interface SandboxProvider {
     request: CommandRequest,
     context: AdapterContext,
   ): AsyncIterable<ProcessEvent>;
+  /** Execute with only project files mounted, independently of desktop sessions and credentials. */
+  executeProject?(
+    computer: ComputerRef,
+    request: { command: string; cwd?: string; timeoutMs: number },
+    context: AdapterContext,
+  ): AsyncIterable<ProcessEvent>;
   inspectBackgroundWork?(
     computer: ComputerRef,
     markerId: string,

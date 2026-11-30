@@ -4,6 +4,11 @@ import type { RunErrorTranslator } from "@rakazo/core";
 /** Static descriptors keep shared run-error messages in Lingui extraction. */
 export const translateRunError: RunErrorTranslator = (message, values) => {
   switch (message) {
+    case "The computer is unavailable.":
+      return i18n._({
+        id: "The computer is unavailable.",
+        message: "The computer is unavailable.",
+      });
     case "This model's context window is too small. Choose another model.":
       return i18n._({
         id: "This model's context window is too small. Choose another model.",
