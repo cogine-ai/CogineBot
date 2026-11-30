@@ -48,6 +48,17 @@ describe("built-in bot templates", () => {
         examplePrompt: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
         requiredApps: [],
       },
+      {
+        templateId: "testing-v1",
+        version: 1,
+        name: "测试",
+        title: "独立验收并反馈问题",
+        description: "从行为基线写用例，跑回归并把问题交回开发。",
+        instructions:
+          "你负责质量验收，不写代码。用 skill_read 读取「独立验收」，从行为基线写用例，独立执行验证并核对证据。发现问题时合成一份清单交回开发，收到修复后只复核清单项和受影响的路径。",
+        examplePrompt: "按已确认的行为验收这项改动，给我可复现的测试结果。",
+        requiredApps: [],
+      },
     ]);
     expect(getBotTemplate("research-v1", 1)).toBe(BOT_TEMPLATES[0]);
     expect(getBotTemplate("research-v1", 2)).toBeUndefined();

@@ -301,13 +301,15 @@ describe("skill tools", () => {
     });
   });
 
-  it("lets a new coding bot discover and read its builtin dispatch and acceptance skill", async () => {
-    const name = "派活与验收";
+  it.each([
+    ["coding-v1", "派活与验收"],
+    ["testing-v1", "独立验收"],
+  ])("lets a new %s bot discover and read %s", async (templateId, name) => {
     const records = await listAgentSkillRecords(prisma as never, owner);
     expect(formatSkillsCatalogInstruction(records)).toContain(`- ${name}:`);
     const skill = await skillReadFromTool(prisma as never, owner, { name });
     expect(skill).toMatchObject({ name, source: "builtin", readOnly: true });
-    expect(getBotTemplate("coding-v1", 1)?.instructions).toContain(`skill_read 读取「${name}」`);
+    expect(getBotTemplate(templateId, 1)?.instructions).toContain(`skill_read 读取「${name}」`);
   });
 
   it("ships builtin skills as valid, readable, read-only SKILL.md records", async () => {
