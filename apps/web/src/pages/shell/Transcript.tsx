@@ -48,6 +48,8 @@ export const Transcript = memo(function Transcript({
   scrollRef,
   scrollRequest,
   onScrollRequestHandled,
+  sentMessageSeq,
+  onSentMessageScrolled,
   artifactTarget,
   messages,
   pageProjection,
@@ -85,6 +87,8 @@ export const Transcript = memo(function Transcript({
   scrollRef: RefObject<HTMLDivElement | null>;
   scrollRequest: { messageId: string; nonce: number } | null;
   onScrollRequestHandled: () => void;
+  sentMessageSeq: number | null;
+  onSentMessageScrolled: () => void;
   artifactTarget: ArtifactTarget;
   messages: ThreadMessage[];
   pageProjection: ReturnType<typeof projectPageCards<ThreadMessage>>;
@@ -312,8 +316,26 @@ export const Transcript = memo(function Transcript({
       following.current = false;
       return;
     }
-    if (following.current) snapToEnd();
-  }, [messages, workingStatus?.label, snapToEnd, paused]);
+    // The receipt and the visible message can arrive in either order.
+    if (
+      sentMessageSeq !== null &&
+      messages.some((message) => message.role === "user" && message.seq === sentMessageSeq)
+    ) {
+      endJumpScroll();
+      snapToEnd();
+      onSentMessageScrolled();
+    } else if (following.current) {
+      snapToEnd();
+    }
+  }, [
+    messages,
+    workingStatus?.label,
+    snapToEnd,
+    paused,
+    sentMessageSeq,
+    onSentMessageScrolled,
+    endJumpScroll,
+  ]);
 
   useLayoutEffect(() => {
     const button = jumpButtonRef.current;
