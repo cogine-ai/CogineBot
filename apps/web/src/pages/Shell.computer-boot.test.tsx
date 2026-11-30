@@ -1699,26 +1699,25 @@ it("invalidates a screen recovery boot only when the confirmed reset dispatches"
 it("invalidates a screen recovery boot before changing the computer mode", async () => {
   currentComputer = status("chief", "running");
   boundary.bootstrap.mockResolvedValue({ ...bootstrap(), thread: snapshot(currentComputer) });
-  const changeMode = deferred<void>();
+  const changeMode = deferred<Bot>();
   const otherwise = boundary.call.getMockImplementation()!;
   boundary.call.mockImplementation((path: string, ...args: unknown[]) => {
     if (path === "computer.screenUrl") return Promise.resolve({ url: null });
     if (path === "bots.setComputer") return changeMode.promise;
-    if (path === "bots.update") return Promise.resolve({ ...chief, computerMode: "dedicated" });
     return otherwise(path, ...args);
   });
   await render();
   await openPanelAndStartComputer();
   await click(button("Show settings"));
   await click(button("Private"));
-  await click(button("Save"));
+  expect(boundary.call.mock.calls.some(([path]) => path === "bots.update")).toBe(false);
   expect(boundary.call.mock.calls.filter(([path]) => path === "bots.setComputer")).toHaveLength(1);
   await act(async () =>
     firstBoot.resolve({ ...currentComputer, controlHolder: "user", controlBotId: "chief" }),
   );
   expect(document.body.textContent).not.toContain("You have control");
   const getsBeforeOpen = boundary.call.mock.calls.filter(([path]) => path === "threads.get").length;
-  await act(async () => changeMode.resolve());
+  await act(async () => changeMode.resolve({ ...chief, computerMode: "dedicated" }));
   expect(boundary.call.mock.calls.filter(([path]) => path === "threads.get")).toHaveLength(
     getsBeforeOpen,
   );
