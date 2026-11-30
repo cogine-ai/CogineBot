@@ -612,7 +612,7 @@ describe("native profile fields", () => {
         title: template.title,
         description: template.description,
         instructions: raw,
-        computerMode: "team",
+        computerMode: template.templateId === "testing-v1" ? "dedicated" : "team",
         notifyOnFinish: true,
         spawnKey: expect.stringMatching(/^bot-create:/),
       });
