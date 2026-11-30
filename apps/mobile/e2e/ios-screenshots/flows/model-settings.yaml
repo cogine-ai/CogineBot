@@ -7,6 +7,19 @@ name: Offline model settings
       RAKAZO_ACTIVE_EMAIL: ${RAKAZO_SCREENSHOT_EMAIL}
 - openLink: "coginebot:///models"
 - scrollUntilVisible:
+    element: "OpenAI-compatible server URL"
+- copyTextFrom: "OpenAI-compatible server URL"
+- assertTrue: ${maestro.copiedText === "http://127.0.0.1:11435/v1"}
+- tapOn: "OpenAI-compatible server URL"
+- eraseText: 80
+- inputText: "http://127.0.0.1:11436/v1"
+- hideKeyboard
+- scrollUntilVisible:
+    element: "OpenAI-compatible server URL"
+- copyTextFrom: "OpenAI-compatible server URL"
+- assertTrue: ${maestro.copiedText === "http://127.0.0.1:11436/v1"}
+- takeScreenshot: 01a-url-draft
+- scrollUntilVisible:
     element: "Custom headers"
 - tapOn: "Custom headers"
 - tapOn: "Add header"
@@ -17,6 +30,11 @@ name: Offline model settings
 # Leave without saving, then re-open the same connection.
 - tapOn: "Back"
 - openLink: "coginebot:///models"
+- scrollUntilVisible:
+    element: "OpenAI-compatible server URL"
+- copyTextFrom: "OpenAI-compatible server URL"
+- assertTrue: ${maestro.copiedText === "http://127.0.0.1:11435/v1"}
+- takeScreenshot: 02a-url-reopened
 - scrollUntilVisible:
     element: "Custom headers"
 - tapOn: "Custom headers"

@@ -33,7 +33,7 @@ import {
 } from "@rakazo/adapters";
 import { MessageBlock as MessageBlockSchema } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
-import { claimRoutineRetry, createDb, createThreadEvents } from "@rakazo/db";
+import { claimRoutineRetry, createDb, createThreadEvents, createThreadMessage } from "@rakazo/db";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { AppHandles } from "../../../apps/api/src/app.ts";
 import { ComputerBusyError } from "../../adapters/src/computer-lifecycle.js";
@@ -1160,7 +1160,7 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
     }
   }
 
-  it("preserves a real computer-outage retry deadline across late initial dispatch hints", async () => {
+  it("preserves a pre-model computer-outage retry deadline across late initial dispatch hints", async () => {
     const filePath = "notes/queued-backoff.txt";
     const fileText = "The real retry deadline must pass before this write.";
     const finalText = "The computer recovered after its retry deadline.";
@@ -1216,6 +1216,23 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
       const seeded = await seed(handles, "queued backoff", "dedicated");
       targetRunId = seeded.run.id;
       const prisma = handles.prisma;
+      // Materializing a current upload starts the computer before any model call.
+      const name = "input.txt";
+      const mimeType = "text/plain";
+      const bytes = Buffer.from("test input");
+      const artifact = await rpc<{ id: string }>(handles, seeded.cookie, "artifacts/create", {
+        botId: seeded.botId,
+        name,
+        mimeType,
+        contentBase64: bytes.toString("base64"),
+      });
+      const source = await createThreadMessage(prisma, {
+        threadId: seeded.threadId,
+        role: "user",
+        authorUserId: seeded.userId,
+        blocks: [{ kind: "file", artifactId: artifact.id, name, mimeType, size: bytes.length }],
+      });
+      await prisma.run.update({ where: { id: targetRunId }, data: { sourceMessageId: source.id } });
       const fanout = new InMemoryRealtimeFanout();
       const dispatch = new RunStarter(fanout);
       starter = dispatch;
@@ -1258,9 +1275,8 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
       expect(retryAt.getTime()).toBeGreaterThanOrEqual(preparations[0]! + 15_000);
       expect(retries).toHaveLength(1);
       expect(retries[0]!.availableAt).toEqual(retryAt);
-      expect(runtimeCalls).toBe(1);
-      expect(tools).toHaveLength(1);
-      expect(tools[0]?.name).toBe("write_file");
+      expect(runtimeCalls).toBe(0);
+      expect(tools).toHaveLength(0);
       const targetWrites = () =>
         write.mock.calls.filter(([, , context]) => context.runId === targetRunId);
       expect(targetWrites()).toHaveLength(0);
@@ -1325,11 +1341,16 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
       await handles.awaitIdle?.();
       expect(preparations).toHaveLength(2);
       expect(preparations[1]).toBeGreaterThanOrEqual(retryAt.getTime());
-      expect(runtimeCalls).toBe(2);
-      expect(tools.map(({ name }) => name)).toEqual(["write_file", "write_file"]);
-      expect(targetWrites()).toHaveLength(1);
-      expect(targetWrites()[0]?.[1]).toMatchObject({ path: filePath });
-      expect(new TextDecoder().decode(targetWrites()[0]?.[1].content)).toBe(fileText);
+      expect(runtimeCalls).toBe(1);
+      expect(tools.map(({ name }) => name)).toEqual(["write_file"]);
+      const files = targetWrites().map(([, file]) => [
+        file.path,
+        new TextDecoder().decode(file.content),
+      ]);
+      expect(files).toEqual([
+        [`attachments/${artifact.id}.txt`, bytes.toString("utf8")],
+        [filePath, fileText],
+      ]);
       expect(
         await prisma.attempt.findMany({ where: { runId: targetRunId }, orderBy: { fence: "asc" } }),
       ).toEqual([

@@ -12,9 +12,15 @@ import {
   stuckWorkStoppedNotification,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
-import { appendEventInTransaction, expireStuckRun, withTransactionRetry } from "@rakazo/db";
+import {
+  appendEventInTransaction,
+  expireStuckRun,
+  userHasTakeoverScreen,
+  withTransactionRetry,
+} from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { ExpoPushProvider } from "./expo-push.js";
+import { persistMessageInTransaction } from "./run-messages.js";
 
 type StuckCursor = { at: Date; id: string };
 
@@ -39,13 +45,11 @@ type StuckCandidate = {
 export const STUCK_NOTICE_CLAIM_TTL_MS = 2 * 60 * 1000;
 
 /**
- * Remind, then cancel, queued runs and human waits that have been sitting still.
- * Lives on the job reconciler so a second scheduler is not required. The notice
- * stamp is a thread.meta event keyed to this episode's updatedAt, so answering
- * or reclaiming the run (which bumps updatedAt) can remind again later. A pending
- * claim reserves the send and is not a delivery. It becomes delivered only after
- * the push is accepted, and it is removed when the push fails or no token can
- * receive it, so a crash or a dropped token can still remind.
+ * Reconcile idle runs on the job scheduler. A takeover wait gets one chat
+ * reminder and stays open until the user acts. Other waits follow their own
+ * notification and expiry thresholds. A thread.meta stamp identifies the
+ * episode by updatedAt. Chat delivery commits the stamp with the message.
+ * Push-only reminders commit delivery after the provider accepts the push.
  */
 export async function reconcileStuckWork(deps: {
   prisma: PrismaClient;
@@ -199,11 +203,45 @@ function deliveredNotice(run: StuckCandidate): Prisma.InputJsonValue {
 async function remindStuckRun(
   deps: {
     prisma: PrismaClient;
+    events?: ThreadEvents;
     notifications?: NotificationProvider;
     now: Date;
   },
   run: StuckCandidate,
 ) {
+  const reminder = stuckWorkReminder(run.status, run.bot.name);
+  if (run.status === "waiting_takeover") {
+    // Desktop users may have no push device. Commit the thread reminder and its
+    // delivery stamp together under the same episode lock before notifying clients.
+    const committed = await withTransactionRetry(() =>
+      deps.prisma.$transaction(async (tx) => {
+        const claimId = await claimStuckReminder(tx, run, deps.now);
+        if (!claimId) return null;
+        const message = await persistMessageInTransaction(
+          tx,
+          run,
+          "system",
+          [{ kind: "meta", text: reminder.body }],
+          true,
+          `takeover-reminder:${run.id}:${run.updatedAt.toISOString()}`,
+        );
+        await tx.event.update({ where: { id: claimId }, data: { payload: deliveredNotice(run) } });
+        return message;
+      }),
+    );
+    if (!committed) return;
+    await deps.events?.notify(run.threadId, committed.eventSeq).catch((error) => {
+      getLogger().error("takeover reminder realtime notification", error);
+    });
+    if (deps.notifications && noticesEnabled(run)) {
+      await sendStuckNotice(deps.notifications, run, {
+        ...reminder,
+        botId: run.botId,
+        threadId: run.threadId,
+      });
+    }
+    return;
+  }
   // A skipped push (notices off, no provider, or no push token yet) stays unmarked
   // so a later sweep can still remind during this same wait.
   if (!deps.notifications || !noticesEnabled(run)) return;
@@ -212,7 +250,6 @@ async function remindStuckRun(
     deps.prisma.$transaction((tx) => claimStuckReminder(tx, run, deps.now)),
   );
   if (!claimId) return;
-  const reminder = stuckWorkReminder(run.status, run.bot.name);
   const delivery = await sendStuckNotice(deps.notifications, run, {
     kind: reminder.kind,
     title: reminder.title,
@@ -254,6 +291,7 @@ async function claimStuckReminder(
   ) {
     return null;
   }
+  if (run.status === "waiting_takeover" && (await userHasTakeoverScreen(tx, run.id))) return null;
   const existing = await tx.event.findMany({
     where: {
       runId: run.id,

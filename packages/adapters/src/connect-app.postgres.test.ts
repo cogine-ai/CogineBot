@@ -223,6 +223,24 @@ describePostgres("chat app connection cards (PostgreSQL)", () => {
     expect((await messages()).filter((message) => message.role === "bot")).toHaveLength(2);
   });
 
+  it.each([true, false])(
+    "guides GitHub connection according to deployment readiness (%s)",
+    async (connectable) => {
+      const github = { ...entry("native"), slug: "github", name: "GitHub", connectable };
+      const { effect, execute, messages } = await fixture([provider("native", [github])]);
+      const result = await execute((await effect()).id, "GitHub");
+      if (!connectable) {
+        expect(result).toMatchObject({ status: "setup_required" });
+        expect(await messages()).toHaveLength(0);
+        return;
+      }
+      expect(result).toMatchObject({ status: "pending" });
+      expect((await messages())[0]?.blocks).toEqual([
+        expect.objectContaining({ kind: "app_connect", connectorId: "native", provider: "github" }),
+      ]);
+    },
+  );
+
   it("rejects invalid names and mismatched connector entries before creating a card", async () => {
     const source = provider("managed", [entry("wrong")]);
     const { effect, execute, messages } = await fixture([source]);

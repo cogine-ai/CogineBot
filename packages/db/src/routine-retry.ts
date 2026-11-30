@@ -193,7 +193,7 @@ async function retryAuthorizationIsCurrent(
   if (
     !original.routineId ||
     !(await retryThreadIsCurrent(tx, target)) ||
-    (await hasPriorRunWork(tx, original))
+    (await hasPriorRunWork(tx, original, true))
   )
     return false;
   if (original.clientNonce?.startsWith("native-event:")) {
@@ -253,7 +253,7 @@ export async function planRoutineRetryInTransaction(
   // Do not lock Routine after the terminal transaction has locked Thread and Run.
   // The delayed consumer takes the Routine lock and repeats every eligibility check.
   if (!canRetryRoutine(await readRetryRoutine(tx, source), source.id, at)) return;
-  if (await hasPriorRunWork(tx, source)) return;
+  if (await hasPriorRunWork(tx, source, true)) return;
   await tx.run.update({ where: { id: source.id }, data: { routineRetryAt: at } });
   return at;
 }
