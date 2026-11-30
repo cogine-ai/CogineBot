@@ -71,6 +71,20 @@ describe("Docker sandbox", () => {
     ]);
   });
 
+  it("rejects project file path traversal before reaching the supervisor", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const provider = new DockerSandboxProvider("http://supervisor.test", "test-token");
+    await expect(
+      provider.readFile(
+        { id: "computer", providerRef: "computer", botId: "home", kind: "docker" },
+        "project://reports/../outside.txt",
+        context,
+      ),
+    ).rejects.toThrow("Path escapes the computer workspace");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("sends the bounded timeout to the supervisor and preserves its honest result", async () => {
     const fetchMock = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) =>
       Response.json({
