@@ -99,6 +99,14 @@ describe("sitesInText", () => {
     },
   );
 
+  it("preserves ideographic full stops inside explicit URL hostnames", () => {
+    expect([
+      ...sitesInText(
+        "Read https://docs。example.org/report and https://example.com。example.net/report.",
+      ),
+    ]).toEqual(["example.org", "example.net"]);
+  });
+
   it("preserves explicit URLs with ambiguous suffixes and supported bare sites", () => {
     expect([
       ...sitesInText("Visit https://handoff.md/ and http://check.sh/, then example.org/docs."),

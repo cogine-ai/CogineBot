@@ -30,9 +30,9 @@ export function normalizedHttpUrl(input: string): string | undefined {
 
 // Mask whole URL-shaped tokens before searching for bare domains in prose.
 const URL_TOKEN_IN_TEXT = /\bhttps?:\/\/[^\s<>"'`]+/gi;
-// CJK punctuation delimits hosts in prose. Keep paths and queries opaque.
+// Keep ideographic dots in hosts unless they separate two URLs. Paths and queries stay opaque.
 const URL_IN_TEXT =
-  /\bhttps?:\/\/[^\s<>"'`、，。；：！？（）【】「」『』《》/?#\\]+(?:[/?#\\][^\s<>"'`]*)?/gi;
+  /\bhttps?:\/\/(?:[^\s<>"'`、，。；：！？（）【】「」『』《》/?#\\]|。(?!https?:\/\/))+(?:[/?#\\][^\s<>"'`]*)?/gi;
 // Delimit email-shaped text instead of requiring ASCII-only addresses or a public suffix.
 const EMAIL_IN_TEXT =
   /(?:"(?:[^"\\\r\n]|\\.)*"|(?<![^\s<>()[\]\\,;:"@，；、！？])[^\s<>()[\]\\,;:"@，；、！？]+)@(?:\[[^\]\r\n]+\]|[^\s<>()[\]\\,;:"@，；、！？]+)/g;
