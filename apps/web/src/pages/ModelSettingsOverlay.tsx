@@ -369,6 +369,7 @@ export function ModelSettingsOverlay({
       return;
     if (boundSpaceId && nextMe.spaceId !== boundSpaceId) return;
     setMe(nextMe);
+    setThinkingRevision((revision) => revision + 1);
     if (keepConnectionState) return nextMe;
     const checked = checkedConnectionRef.current;
     if (
@@ -714,11 +715,10 @@ export function ModelSettingsOverlay({
 
   async function refreshDefaults(readConnection = false) {
     try {
-      const effective = await refresh(undefined, {
+      await refresh(undefined, {
         keepConnectionState: !readConnection,
         keepForm: true,
       });
-      if (effective) setThinkingRevision((value) => value + 1);
     } catch (err) {
       if (contextCurrent()) setError(errorText(err, t`Could not load model defaults`));
     }

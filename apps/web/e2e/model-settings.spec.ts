@@ -3170,6 +3170,7 @@ test("redesigned model settings save account and Space choices and provider limi
   await captureScreenshot(page, testInfo, "a1-model-settings-connected");
   await back.click();
   await expect(main.getByTestId("model-provider-scripted")).toContainText("Using Scripted runtime");
+  await expect(main.getByRole("combobox", { name: "Thinking", exact: true })).toBeVisible();
   await expect(onlyHere).toBeChecked();
   await expect.poll(() => followRpc<Me>("me")).toMatchObject({ defaultModel: "fixture-model-b" });
   await page.evaluate(() => localStorage.setItem("rakazo.uiLocale", "zh-CN"));
@@ -3202,13 +3203,15 @@ test("redesigned model settings save account and Space choices and provider limi
   await spaceOnly.click();
   await expect(spaceOnly).not.toBeChecked();
   await expect(provider).toContainText("正在使用 fixture-model-b");
+  const thinking = main.getByRole("combobox", { name: "思考", exact: true });
+  await expect(thinking.locator("option[value=high]")).toHaveText("高");
+  await page.mouse.move(1200, 155);
   await captureScreenshot(page, testInfo, "a1-model-settings-defaults-zh");
   await provider.click();
   await expect(modelB).toHaveAttribute("aria-pressed", "true");
+  await page.mouse.move(1200, 155);
   await captureScreenshot(page, testInfo, "a1-model-settings-provider-detail-zh");
   await settings.getByRole("button", { name: "返回模型", exact: true }).click();
-  const thinking = main.getByRole("combobox", { name: "思考", exact: true });
-  await expect(thinking.locator("option[value=high]")).toHaveText("高");
   await expect(thinking.locator("option[value=low]")).toHaveText("低");
   await thinking.selectOption("high");
   const confirmation = page.getByRole("alertdialog", { name: "更改我的默认思考级别？" });
@@ -3226,7 +3229,7 @@ test("redesigned model settings save account and Space choices and provider limi
   await expect(header).toHaveCSS("border-bottom-color", "rgba(0, 0, 0, 0)");
   await expect(searchBar).toHaveCSS("border-bottom-width", "1px");
   await search.blur();
-  await page.mouse.move(1120, 85);
+  await page.mouse.move(1200, 155);
   const before = { title: await title.boundingBox(), search: await search.boundingBox() };
   await scroll.evaluate((element) => {
     element.scrollTop = 400;
