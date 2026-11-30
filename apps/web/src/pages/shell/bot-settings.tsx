@@ -307,7 +307,7 @@ function SettingsContent({
   const voice = useSettingValue(bot.voiceId);
   const readAloud = useSettingValue(bot.autoSpeakInherited ? null : bot.autoSpeak);
   const rulesBaseline = useRef<string | undefined>(undefined);
-  const rulesDraft = useRef<string | undefined>(undefined);
+  const rulesDraft = useRef<{ value: string } | undefined>(undefined);
   const [instructionsConflict, setInstructionsConflict] = useState(false);
   const [loadingInstructions, setLoadingInstructions] = useState(false);
   const [effectiveReadAloud, setEffectiveReadAloud] = useState<ReadAloudEffective | null>(null);
@@ -460,7 +460,8 @@ function SettingsContent({
     const setting = profile[field];
     const value = field === "instructions" ? raw : raw.trim();
     if (field === "instructions" && instructionsConflict) return;
-    if (field === "instructions") rulesDraft.current = value;
+    const draft = { value };
+    if (field === "instructions") rulesDraft.current = draft;
     if ((field === "name" && !value) || (value === setting.baseline.current && !isPending(field))) {
       if (field === "instructions") {
         rulesBaseline.current = undefined;
@@ -470,7 +471,7 @@ function SettingsContent({
       setIssue(field);
       return;
     }
-    setting.setDraft({ value });
+    setting.setDraft(draft);
     if (field === "instructions" && value.length > BOT_INSTRUCTIONS_MAX_LENGTH) {
       const count = BOT_INSTRUCTIONS_MAX_LENGTH;
       setIssue(field, { message: t`Instructions must be at most ${count} characters` });
@@ -488,13 +489,13 @@ function SettingsContent({
         );
         setting.baseline.current = value;
         if (field === "instructions") {
-          const stillEditing = rulesDraft.current !== value;
+          const stillEditing = rulesDraft.current !== draft;
           rulesBaseline.current = stillEditing ? value : undefined;
           if (!stillEditing) rulesDraft.current = undefined;
         }
         if (!current()) return;
         setting.accept(value);
-        setting.setDraft((draft) => (draft?.value === value ? null : draft));
+        setting.setDraft((active) => (active === draft ? null : active));
       },
       failure(error) {
         if (field === "instructions" && isBotInstructionsConflict(error)) {
@@ -929,10 +930,12 @@ function SettingsContent({
               id={`${ids}-instructions`}
               {...invalid("instructions")}
               value={instructions.value}
+              readOnly={loadingInstructions}
               onChange={(event) => {
                 rulesBaseline.current ??= instructions.baseline.current;
-                rulesDraft.current = event.target.value;
-                instructions.setDraft({ value: event.target.value });
+                const draft = { value: event.target.value };
+                rulesDraft.current = draft;
+                instructions.setDraft(draft);
               }}
               onBlur={(event) => saveProfile("instructions", event.currentTarget.value)}
               className={`min-h-[170px] @min-[440px]:min-h-[130px] ${textAreaClass}`}

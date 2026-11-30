@@ -574,10 +574,6 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     input: Parameters<typeof sendThreadMessage>[3] & { botId?: string; groupId?: string },
     prepareRoutines?: Parameters<typeof sendThreadMessage>[0]["prepareRoutines"],
   ) {
-    const policy = deps.env.platformModelAllowlist;
-    const restricted = policy === "owner_only" || Boolean(policy?.length);
-    if (!restricted && (await modelSetup(deps, actor)).needsModel)
-      throw new ORPCError("BAD_REQUEST", { message: "Connect a model to start a run." });
     const target = await resolveThreadTarget(deps.prisma, actor, input);
     if (target.kind === "bot") {
       await assertTeachingSendAllowed(deps.prisma, actor.spaceId, target.botId);
@@ -587,9 +583,7 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
         ...deps,
         imageAdmission,
         prepareRoutines,
-        beforeSend: restricted
-          ? () => requireTargetModelAccess(deps, actor, target, input)
-          : undefined,
+        beforeSend: () => requireTargetModelAccess(deps, actor, target, input),
       },
       actor,
       target,

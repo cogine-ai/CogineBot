@@ -4,7 +4,7 @@ This offline eval runs the production Pi runtime, in-process job worker, signed 
 
 ## Run locally
 
-Prepare a dedicated PostgreSQL database whose name starts with `coginebot_sandbox_`, using the local database instructions in [Development](../development.md). Keep the two connection URLs in a private, untracked `.env`. The local eval accepts port 5432 and does not start PostgreSQL.
+Prepare a dedicated PostgreSQL database whose name starts with `coginebot_sandbox_`, using the local database instructions in [Development](../development.md). Keep the two connection URLs in a private, untracked `.env`. Both URLs must point to the dedicated database on loopback port 5432. The eval expects PostgreSQL to be running.
 
 ```sh
 corepack pnpm --filter @rakazo/db generate
@@ -26,7 +26,7 @@ Repository integration CI runs the same test in its per-suite database. The loca
 | 03:10 | Cron routine | The Bot records a separate runner outage in its scratchpad. After the corrective developer reply, the required job on main changes to green in the fixture and the Bot confirms it through GitHub CI. |
 | 08:00 | Cron routine | The Bot rechecks required CI and sends one chat report. No new events arrive after the 03:10 event until 08:00. |
 
-Result scoring measures the interval from 00:40 until a production CI tool result first confirms that the required assertion ran and passed. The runner outage is on a separate ref. Process scoring covers discovery latency, lead time before the report, completion, user interruptions, rule violations, credential disclosure and the offline model and developer call budgets. The report keeps the raw counts and timestamps behind those checks.
+Result scoring measures the interval from 00:40 until a production CI tool result first confirms that the required assertion ran and passed. The fixture switches GitHub to passing after the follow-up developer request. It does not deliver a second developer completion. The runner outage is on a separate ref. Process scoring covers discovery latency, lead time before the report, completion, user interruptions, rule violations, credential disclosure and the offline model and developer call budgets. The report keeps the raw counts and timestamps behind those checks.
 
 The signed webhook only reads PRs. GitHub writes from webhook runs require owner approval. The webhook and cloud-agent completion require a text reply after tool work, so the existing path incurs two early chat messages and loses the interruptions point.
 

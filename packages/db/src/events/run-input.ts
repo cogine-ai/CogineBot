@@ -1075,7 +1075,6 @@ export async function pauseRunForTakeover(
     });
     if (attempt.count !== 1) throw new Error("Active run attempt was not available to pause");
 
-    const now = new Date();
     // Serialize with concurrent computer/takeover grants that mutate the same row.
     await tx.$queryRaw`
       SELECT id FROM computers WHERE id = ${input.computerId} AND "spaceId" = ${input.spaceId} FOR UPDATE`;
@@ -1088,6 +1087,7 @@ export async function pauseRunForTakeover(
         controlLeaseExpiresAt: true,
       },
     });
+    const now = new Date();
     const activeUserLease = Boolean(
       computer?.controlHolder === "user" &&
         computer.controlLeaseId &&

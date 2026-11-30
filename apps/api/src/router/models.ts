@@ -486,7 +486,7 @@ export function createModelRoutes({
                 expectedRevision: credential.connectionRevision,
               },
               undefined,
-              { lockConnection: true },
+              { lockConnection: true, catalogSelections: deps.providerCatalogSelections },
             );
             return true;
           } catch (error) {

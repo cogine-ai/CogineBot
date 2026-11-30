@@ -28,14 +28,10 @@ export function ModelPicker({
   const searchRef = useRef<HTMLInputElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const listboxId = useId();
-  const selectedIndex = Math.max(
-    0,
-    options.findIndex((option) => option.id === value),
-  );
-  const selected = options[selectedIndex]?.id === value ? options[selectedIndex] : undefined;
+  const selected = options.find((option) => option.id === value);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [highlightedIndex, setHighlightedIndex] = useState(selectedIndex);
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
   const filteredOptions = useMemo(() => filterModelCatalog(options, query), [options, query]);
   const groups = useMemo(() => {
     const grouped = new Map<string, ModelCatalogEntry[]>();
@@ -56,10 +52,17 @@ export function ModelPicker({
     });
   }, [groups]);
 
+  const displayed = useMemo(() => groups.flatMap((group) => group.entries), [groups]);
+  const selectedIndex = Math.max(
+    0,
+    displayed.findIndex((option) => option.id === value),
+  );
   useEffect(() => {
     setHighlightedIndex(selectedIndex);
+  }, [selectedIndex]);
+  useEffect(() => {
     setOpen(false);
-  }, [selectedIndex, value]);
+  }, [value]);
 
   useEffect(() => {
     if (!open) {
@@ -83,7 +86,7 @@ export function ModelPicker({
   }, [open]);
 
   function choose(index: number) {
-    const option = filteredOptions[index];
+    const option = displayed[index];
     if (!option) return;
     onChange(option.id);
     setOpen(false);
@@ -126,14 +129,6 @@ export function ModelPicker({
       event.preventDefault();
       if (filteredOptions.length === 0) return;
       moveHighlight(activeOptionIndex() - 1);
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      if (filteredOptions.length === 0) return;
-      moveHighlight(0);
-    } else if (event.key === "End") {
-      event.preventDefault();
-      if (filteredOptions.length === 0) return;
-      moveHighlight(filteredOptions.length - 1);
     } else if (event.key === "Enter") {
       event.preventDefault();
       if (filteredOptions.length === 0) return;

@@ -341,24 +341,24 @@ export function updateModelDefaults(
           if (
             !input.enabled &&
             priorScope?.value &&
+            priorScope.inheritedCredentialId &&
             inherited &&
             sameModel(priorScope.choice ?? null, inherited) &&
             options?.canRestoreBinding
           ) {
             // A Space can store only one model per connection. Switching models
             // on the same connection can overwrite the inherited model's row.
-            const [binding, other] = await tx.spaceModelPreference.findMany({
+            const binding = await tx.spaceModelPreference.findFirst({
               where: {
                 spaceId: actor.spaceId,
                 userId: actor.userId,
+                credentialId: priorScope.inheritedCredentialId,
                 credential: { userId: actor.userId, provider: inherited.provider },
               },
               include: { credential: true },
-              take: 2,
             });
             if (
               binding &&
-              !other &&
               binding.modelId !== inherited.modelId &&
               (await options.canRestoreBinding(tx, inherited, withModelPreference(binding)))
             ) {
@@ -373,7 +373,13 @@ export function updateModelDefaults(
             where: memberKey(actor),
             data: {
               modelOverrideHistory: [
-                { value: input.enabled, revision, receipt, ...(choice && { choice }) },
+                {
+                  value: input.enabled,
+                  revision,
+                  receipt,
+                  ...(choice && { choice }),
+                  ...(input.enabled && credential && { inheritedCredentialId: credential.id }),
+                },
                 ...spaceHistory,
               ].slice(0, 20),
             },

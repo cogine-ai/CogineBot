@@ -855,7 +855,7 @@ export function createComputerRoutes({
             controlLeaseId: null,
             controlLeaseExpiresAt: null,
             controlBotId: null,
-            controlRunId: null,
+            controlRunId: dedicatedTakeoverRun?.id ?? null,
           },
         });
         throw error;

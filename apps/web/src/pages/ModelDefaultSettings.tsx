@@ -90,7 +90,7 @@ export function DefaultThinkingSetting({
 }) {
   const { t } = useLingui();
   const id = useId();
-  const choices = levels.filter((value) => value !== "off");
+  const choices = levels;
   if (choices.length === 0) return null;
   const retained = level && !choices.some((value) => value === level);
   return (

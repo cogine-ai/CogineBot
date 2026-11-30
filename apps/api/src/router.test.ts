@@ -517,7 +517,11 @@ describe("model setup gate", () => {
   );
 
   it("refuses to start a run when no model is configured", async () => {
-    const { actor, handler } = modelGateDeps({ agentRuntime: "pi" });
+    const { actor, deps, handler } = modelGateDeps({ agentRuntime: "pi" });
+    Object.assign(deps.prisma, {
+      bot: { findFirst: vi.fn(async () => ({ id: "bot-1", thread: { id: "thread-1" } })) },
+      taughtSkill: { findFirst: vi.fn(async () => null) },
+    });
 
     const response = await call(handler, actor, "threads/send", {
       botId: "bot-1",
@@ -1001,6 +1005,19 @@ describe("platform model target send authorization", () => {
       handler: new RPCHandler(createRouter(deps)),
     };
   }
+
+  it("accepts the target's owned connection without a platform restriction or deployment model", async () => {
+    const f = targetSendFixture("owned");
+    const deps = {
+      ...f.deps,
+      env: { ...f.deps.env, platformModelAllowlist: [], deploymentModelConfigured: false },
+    };
+    const client = createRouterClient(createRouter(deps), { context: { actor: f.actor } });
+    await expect(client.threads.send({ botId: "bot", text: "hello" })).resolves.toMatchObject({
+      runId: "active-run",
+    });
+    expect(f.createMessage).toHaveBeenCalledOnce();
+  });
 
   it.each(["owned", "foreign", "missing-secret"] as const)(
     "checks the target's %s BYOK binding independently of a missing Space default",

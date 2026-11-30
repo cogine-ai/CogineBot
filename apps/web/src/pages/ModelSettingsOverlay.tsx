@@ -241,6 +241,8 @@ export function ModelSettingsOverlay({
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState<"connect" | "default" | "disconnect" | null>(null);
   const connectionSaving = useRef(false);
+  const writingModelSettings = useRef(false);
+  const [modelSettingsBusy, setModelSettingsBusy] = useState(false);
   const pendingOwnerRef = useRef(0);
   function beginPending(next: "connect" | "default" | "disconnect") {
     const owner = ++pendingOwnerRef.current;
@@ -283,6 +285,7 @@ export function ModelSettingsOverlay({
   const detailScrollRef = useRef<HTMLDivElement>(null);
   const refreshRevisionRef = useRef(0);
   const selectionRevisionRef = useRef(0);
+  const lastBackRevision = useRef(0);
   const explicitModelChoice = useRef(false);
   const mountedRef = useRef(true);
   const meRef = useRef(me);
@@ -347,10 +350,15 @@ export function ModelSettingsOverlay({
       keepForm = false,
       keepConnectionState = false,
       preferredModelId,
-    }: { keepForm?: boolean; keepConnectionState?: boolean; preferredModelId?: string } = {},
+      selectionRevision = selectionRevisionRef.current,
+    }: {
+      keepForm?: boolean;
+      keepConnectionState?: boolean;
+      preferredModelId?: string;
+      selectionRevision?: number;
+    } = {},
   ) {
     const refreshRevision = ++refreshRevisionRef.current;
-    const selectionRevision = selectionRevisionRef.current;
     const spaceGeneration = currentSpaceSelectionGeneration();
     const [nextCatalog, nextCredentials, nextMe] = await Promise.all([
       rpc.models.list(),
@@ -674,7 +682,10 @@ export function ModelSettingsOverlay({
   cancelOAuthRef.current = cancelOAuthAttempt;
   const back = useCallback(() => {
     cancelOAuthRef.current();
-    selectionRevisionRef.current += 1;
+    resetOpenAiCompatibleProbe();
+    invalidatePreflight();
+    setApiKey("");
+    lastBackRevision.current = ++selectionRevisionRef.current;
     setError(null);
     setNotice(null);
     setView("main");
@@ -1045,13 +1056,18 @@ export function ModelSettingsOverlay({
   }
 
   function operationCurrent(revision: number, scope: Me | null, spaceGeneration: number): boolean {
+    return (
+      revision === selectionRevisionRef.current && operationScopeCurrent(scope, spaceGeneration)
+    );
+  }
+
+  function operationScopeCurrent(scope: Me | null, spaceGeneration: number) {
     const current = meRef.current;
     const selectedSpace = selectedSpaceId();
     return (
       mountedRef.current &&
       contextCurrent() &&
       spaceGeneration === currentSpaceSelectionGeneration() &&
-      revision === selectionRevisionRef.current &&
       current?.userId === scope?.userId &&
       current?.spaceId === scope?.spaceId &&
       ((boundSpaceId ?? selectedSpace) === null ||
@@ -1085,6 +1101,7 @@ export function ModelSettingsOverlay({
     const choice = choices.find((entry) => entry.id === key);
     if (!choice || busy || !contextCurrent()) return;
     const owner = beginPending("default");
+    const selectionRevision = selectionRevisionRef.current;
     try {
       await rpc.models.setDefault({
         provider: choice.provider,
@@ -1096,7 +1113,7 @@ export function ModelSettingsOverlay({
           updateThinkingLevelOnly: true as const,
         }),
       });
-      await refresh();
+      await refresh(undefined, { keepForm: true, selectionRevision });
     } catch (error) {
       if (contextCurrent()) setError(errorText(error, t`Could not change the default model`));
     } finally {
@@ -1161,8 +1178,13 @@ export function ModelSettingsOverlay({
       const savedConnection = await rpc.models.connect(connection, {
         context: { spaceId: scope?.spaceId },
       });
-      if (!operationCurrent(revision, scope, spaceGeneration)) return;
+      if (!operationScopeCurrent(scope, spaceGeneration)) return;
       committed = true;
+      if (revision !== selectionRevisionRef.current) {
+        if (lastBackRevision.current > revision)
+          await refresh(undefined, { selectionRevision: revision });
+        return;
+      }
       if (scope)
         setConnectionSave({
           userId: scope.userId,
@@ -1221,7 +1243,12 @@ export function ModelSettingsOverlay({
         },
         { context: { spaceId: scope?.spaceId } },
       );
-      if (!operationCurrent(revision, scope, spaceGeneration)) return;
+      if (!operationScopeCurrent(scope, spaceGeneration)) return;
+      if (revision !== selectionRevisionRef.current) {
+        if (lastBackRevision.current > revision)
+          await refresh(undefined, { selectionRevision: revision });
+        return;
+      }
       setApiKey("");
       await refresh();
       if (!operationCurrent(revision, scope, spaceGeneration)) return;
@@ -1680,7 +1707,14 @@ export function ModelSettingsOverlay({
                 variant="ghost"
                 disabled={busy}
                 aria-expanded={replaceKey}
-                onClick={() => setReplaceKey((value) => !value)}
+                onClick={() => {
+                  if (replaceKey) {
+                    setApiKey("");
+                    invalidatePreflight();
+                    resetOpenAiCompatibleProbe();
+                  }
+                  setReplaceKey(!replaceKey);
+                }}
               >
                 {replaceKey ? t`Cancel` : t`Replace`}
               </Button>
@@ -2139,38 +2173,45 @@ export function ModelSettingsOverlay({
                   <Trans>Connection</Trans>
                 </h2>
               ) : null}
-              {isOpenAiCompatible ? (
-                <div className="block text-[13.5px] text-muted-foreground">
-                  <label className="mb-4 block" htmlFor="model-connection">
-                    <Trans>Connection</Trans>
-                    <NativeSelect
-                      id="model-connection"
-                      aria-label={t`Connection`}
-                      className="mt-2 w-full text-foreground"
-                      value={connectionId ?? ""}
-                      disabled={busy}
-                      onChange={(event) => {
-                        const connection = event.target.value || null;
-                        chooseProvider(provider, connection);
-                        setView(connection ? "provider" : "connect");
-                      }}
-                    >
-                      {connectionId &&
-                      !providerConnections.some((entry) => entry.id === connectionId) ? (
-                        <NativeSelectOption value={connectionId}>
-                          <Trans>Unavailable connection</Trans>
-                        </NativeSelectOption>
-                      ) : null}
-                      {providerConnections.map((entry) => (
-                        <NativeSelectOption key={entry.id} value={entry.id}>
-                          {connectionLabels.get(entry.id)}
-                        </NativeSelectOption>
-                      ))}
+              {isOpenAiCompatible || providerConnections.length > 1 ? (
+                <label
+                  className="mb-4 block text-[13.5px] text-muted-foreground"
+                  htmlFor="model-connection"
+                >
+                  <Trans>Connection</Trans>
+                  <NativeSelect
+                    id="model-connection"
+                    aria-label={t`Connection`}
+                    className="mt-2 w-full text-foreground"
+                    value={connectionId ?? ""}
+                    disabled={busy}
+                    onChange={(event) => {
+                      const connection = event.target.value || null;
+                      chooseProvider(provider, connection);
+                      setView(connection ? "provider" : "connect");
+                    }}
+                  >
+                    {connectionId &&
+                    !providerConnections.some((entry) => entry.id === connectionId) ? (
+                      <NativeSelectOption value={connectionId}>
+                        <Trans>Unavailable connection</Trans>
+                      </NativeSelectOption>
+                    ) : null}
+                    {providerConnections.map((entry) => (
+                      <NativeSelectOption key={entry.id} value={entry.id}>
+                        {connectionLabels.get(entry.id)}
+                      </NativeSelectOption>
+                    ))}
+                    {isOpenAiCompatible ? (
                       <NativeSelectOption value="">
                         <Trans>New connection</Trans>
                       </NativeSelectOption>
-                    </NativeSelect>
-                  </label>
+                    ) : null}
+                  </NativeSelect>
+                </label>
+              ) : null}
+              {isOpenAiCompatible ? (
+                <div className="block text-[13.5px] text-muted-foreground">
                   <label className="block" htmlFor="model-base-url">
                     <Trans>Server URL</Trans>
                     <Input
@@ -2432,13 +2473,44 @@ export function ModelSettingsOverlay({
                   entry={selected}
                   models={isOpenAiCompatible ? [] : testModelOptions}
                   onModelChange={selectTestModel}
-                  onSaved={async () => {
-                    const current = () =>
-                      settingsSelectionRevision === selectionRevisionRef.current &&
-                      contextCurrent();
-                    if (!current()) throw new Error(t`Could not load model settings`);
-                    const applied = await refresh(credential.id, { keepForm: true });
-                    if (!applied || !current()) throw new Error(t`Could not load model settings`);
+                  pending={modelSettingsBusy}
+                  onSave={async (settings) => {
+                    if (writingModelSettings.current || !contextCurrent()) return false;
+                    writingModelSettings.current = true;
+                    setModelSettingsBusy(true);
+                    try {
+                      await rpc.models.saveModelSettings({
+                        credentialId: credential.id,
+                        modelId: settingsModelId,
+                        settings,
+                      });
+                      if (!contextCurrent() || !mountedRef.current) return false;
+                      setCredentials((rows) =>
+                        rows.map((row) =>
+                          row.id === credential.id
+                            ? {
+                                ...row,
+                                modelSettings: {
+                                  ...row.modelSettings,
+                                  [settingsModelId]: settings,
+                                },
+                              }
+                            : row,
+                        ),
+                      );
+                      if (settingsSelectionRevision !== selectionRevisionRef.current) return false;
+                      const applied = await refresh(credential.id, { keepForm: true });
+                      if (
+                        !applied ||
+                        settingsSelectionRevision !== selectionRevisionRef.current ||
+                        !contextCurrent()
+                      )
+                        throw new Error(t`Could not load model settings`);
+                      return true;
+                    } finally {
+                      writingModelSettings.current = false;
+                      if (mountedRef.current) setModelSettingsBusy(false);
+                    }
                   }}
                 />
               ) : null}

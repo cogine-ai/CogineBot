@@ -210,7 +210,7 @@ export async function syncSpaceThinkingDefault(
   if (change.mode === "inherit" && !change.model) return true;
   const prepared = change.mode === "fixed" ? change.prepared : null;
   const { settings, spaceHistory, context } = await readSettings(tx, actor, prepared, true);
-  if (prepared && !context) return false;
+  if (change.mode === "fixed" && !context && (settings.binding || prepared)) return false;
   const model = change.mode === "inherit" ? change.model : settings.binding?.model;
   if (!model) return true;
   await writeSpaceThinkingChoice(
