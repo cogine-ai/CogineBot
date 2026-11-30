@@ -38,8 +38,7 @@ function createUpdaterApp(...[config, dependencies]: Parameters<typeof createAct
                         oneoff: "False",
                       })
                     : options.configurationRead &&
-                        args.includes("json") &&
-                        !args.includes("--no-env-resolution")
+                        args.slice(-3).join(" ") === "config --format json"
                       ? JSON.stringify({
                           services: Object.fromEntries(
                             [...config.updateServices, "migrate"].map((name) => [
@@ -220,10 +219,10 @@ describe("updater orchestration", () => {
       if (command === "git" && args.includes("ls-remote")) {
         return ok(`${targetCommit}\trefs/tags/v1.1.0\n`);
       }
-      if (args.includes("--no-env-resolution")) {
-        const services = args.slice(args.indexOf("--no-env-resolution") + 1);
-        expect(services).toContain("migrate");
-        expect(services).not.toContain("postgres");
+      if (options.configurationRead && args.includes("config")) {
+        const [format, output, ...services] = args.slice(args.indexOf("config") + 1);
+        expect([format, output]).toEqual(["--format", "json"]);
+        expect(services).toEqual([...fixture.config.updateServices, "migrate"]);
         return ok(
           JSON.stringify({
             services: {

@@ -1101,7 +1101,7 @@ export function createUpdaterApp(
     if (step.id === "pull" && !result.ok) {
       const base = composePullArgv(composeTarget, []).args.slice(0, -1);
       const services = step.args.slice(base.length + 1);
-      const imageArgs = [...base, "config", "--format", "json", "--no-env-resolution", ...services];
+      const imageArgs = [...base, "config", "--format", "json", ...services];
       result =
         (await retryPublicImagePull(
           result.output,
