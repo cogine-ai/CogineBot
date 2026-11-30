@@ -59,11 +59,11 @@ export function connectedBackupOptions(
   return options;
 }
 
-export function moveBackupChoice(
-  choices: ModelBackupChoice[],
+export function moveBackupChoice<T extends ModelBackupChoice>(
+  choices: T[],
   index: number,
   direction: -1 | 1,
-): ModelBackupChoice[] {
+): T[] {
   const target = index + direction;
   if (index < 0 || index >= choices.length || target < 0 || target >= choices.length) {
     return choices;

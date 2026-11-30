@@ -675,6 +675,7 @@ export function createModelRoutes({
               return {
                 ...credential,
                 ...(directory.models.length ? { connectionCatalogModels: directory.models } : {}),
+                connectionCatalogImages: directory.images,
                 savedModelDirectory: directory.savedModelDirectory,
               };
             }

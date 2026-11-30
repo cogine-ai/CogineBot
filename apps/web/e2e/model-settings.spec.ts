@@ -3,6 +3,8 @@ import type { AddressInfo } from "node:net";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import type {
+  ApprovalModelDefaults,
+  ApprovalModelSettings,
   Me,
   ModelCatalogEntry,
   ModelCredential,
@@ -257,6 +259,69 @@ test("onboarding keeps the model returned by Codex sign-in when a pre-sign-in ef
   finishSignIn();
   await expect(page.getByRole("heading", { name: "Connect a model" })).toBeHidden();
   expect(writes).toEqual([]);
+});
+
+test("settings show image limits for the selected subscription connection", async ({
+  page,
+}, testInfo) => {
+  await signup(
+    page,
+    `subscription-images-${Date.now()}@example.test`,
+    "password12",
+    "Model fixture",
+  );
+  await completeOnboarding(page);
+  const provider = "openai-codex";
+  const modelId = "gpt-6.1-sol";
+  const credentials = {
+    provider,
+    modelId,
+    authKind: "oauth",
+    hasKey: false,
+    isDefault: false,
+    connectionRevision: 3,
+  };
+  let selectedImages = false;
+  await page.route("**/rpc/models/credentials", async (route) => {
+    const response = await route.fetch();
+    const { json } = (await response.json()) as { json: ModelCredential[] };
+    await route.fulfill({
+      response,
+      json: {
+        json: [
+          ...json,
+          {
+            ...credentials,
+            id: "fixture-selected-subscription",
+            label: "Selected subscription",
+            connectionCatalogImages: { [modelId]: selectedImages },
+          },
+          {
+            ...credentials,
+            id: "fixture-other-subscription",
+            label: "Other subscription",
+            connectionCatalogImages: { [modelId]: !selectedImages },
+          },
+        ],
+      },
+    });
+  });
+  const showSettings = async () => {
+    const settings = await openUserSettings(page, "models");
+    await settings.getByTestId("model-provider-openai-codex").click();
+    await expect(settings.getByText("Subscription · Signed in", { exact: true })).toBeVisible();
+    return settings.getByTestId("model-settings-panel");
+  };
+
+  const textOnly = await showSettings();
+  await expect(textOnly.getByLabel("Context limit")).toBeVisible();
+  await expect(textOnly.getByLabel("Maximum images per request")).toBeHidden();
+
+  selectedImages = true;
+  await page.reload();
+  const withImages = await showSettings();
+  await expect(withImages.getByLabel("Maximum images per request")).toBeVisible();
+  await captureScreenshot(page, testInfo, "a1-selected-subscription-image-limit");
 });
 
 test("settings checks and saves a subscription directory model and retains it if the account stops listing it", async ({
@@ -1071,6 +1136,554 @@ test("catalog models keep a space default thinking level per saved model", async
     .toMatchObject({
       effective: { level: "low", source: "account" },
     });
+});
+
+test("keeps the exact approval model connection and safely clears it after a concurrent edit", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `approval-model-${Date.now()}@example.test`, "password12", "Approval Models");
+  await completeOnboarding(page);
+  const provider = "openai-compatible";
+  const modelId = "fixture-review";
+  const connections: { id: string; connectionRevision: number }[] = [];
+  for (const key of ["synthetic-first-key", "synthetic-second-key"]) {
+    connections.push(
+      await rpc<{ id: string; connectionRevision: number }>(page, "models/connect", {
+        provider,
+        apiKey: key,
+        label: "Review server",
+        baseUrl: "http://127.0.0.1:8090/v1",
+        modelId,
+        enabledModelIds: [modelId],
+      }),
+    );
+  }
+  const model = (index: number) => ({
+    provider,
+    modelId,
+    modelCredentialId: connections[index]!.id,
+  });
+  const key = (index: number) => JSON.stringify([provider, modelId, connections[index]!.id]);
+  const firstRead = page.waitForRequest((request) =>
+    request.url().endsWith("/autoReview/modelDefaults"),
+  );
+  const panel = (await openUserSettings(page, "models")).getByTestId("approval-model-settings");
+  const spaceId = (await firstRead).headers()["x-rakazo-space-id"];
+  expect(spaceId).toBeTruthy();
+  const scopedReview = async (action: "getModel" | "setModel", input: unknown = {}) => {
+    const response = await page.request.post(`/rpc/autoReview/${action}`, {
+      headers: { "x-rakazo-space-id": spaceId! },
+      data: { json: input },
+    });
+    expect(response.ok()).toBe(true);
+    return (await response.json()).json;
+  };
+  const savedApproval = () =>
+    page.waitForResponse(
+      (response) => response.url().endsWith("/autoReview/setModel") && response.ok(),
+    );
+  const picker = panel.getByLabel("Approval model", { exact: true });
+  await expect(picker).toBeEnabled();
+  const labeledConnections = connections
+    .map(({ id }) => id)
+    .sort()
+    .map((id, index) => ({
+      id,
+      label: `Review server · http://127.0.0.1:8090/v1 · #${index + 1}`,
+    }));
+  for (const { id, label } of labeledConnections) {
+    await expect(
+      picker.getByRole("option", { name: `${modelId} · ${label}`, exact: true }),
+    ).toHaveAttribute("value", JSON.stringify([provider, modelId, id]));
+  }
+  await page.getByTestId("model-provider-openai-compatible").click();
+  for (const { id, label } of labeledConnections) {
+    await expect(
+      page
+        .getByLabel("Connection", { exact: true })
+        .getByRole("option", { name: label, exact: true }),
+    ).toHaveAttribute("value", id);
+  }
+  await page.getByRole("button", { name: "Back to models", exact: true }).click();
+  await picker.selectOption(key(1));
+  const firstSave = savedApproval();
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await (await firstSave).json()).json).toEqual({ model: model(1), revision: 1 });
+  await expect(panel.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
+  expect(await scopedReview("getModel")).toEqual({ model: model(1), revision: 1 });
+
+  await page.reload();
+  const reloaded = (await openUserSettings(page, "models")).getByTestId("approval-model-settings");
+  const reloadedPicker = reloaded.getByLabel("Approval model", { exact: true });
+  await expect(reloadedPicker).toHaveValue(key(1));
+  await reloaded.scrollIntoViewIfNeeded();
+  await expect(reloadedPicker).toBeInViewport({ ratio: 1 });
+  await captureScreenshot(page, testInfo, "a1-approval-model-saved");
+
+  await scopedReview("setModel", {
+    model: { ...model(0), expectedConnectionRevision: connections[0]!.connectionRevision },
+    expectedRevision: 1,
+  });
+  await reloadedPicker.selectOption("");
+  await reloaded.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(reloaded.getByRole("alert")).toContainText("Settings changed elsewhere.");
+  await expect(reloadedPicker).toHaveValue("");
+  expect(await scopedReview("getModel")).toEqual({ model: model(0), revision: 2 });
+  await reloaded.getByRole("button", { name: "Reload", exact: true }).click();
+  const clear = savedApproval();
+  await reloaded.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await (await clear).json()).json).toEqual({ model: null, revision: 3 });
+  await expect(reloaded.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
+  expect(await scopedReview("getModel")).toEqual({ model: null, revision: 3 });
+
+  const backups = reloaded.getByLabel("Approval model backups", { exact: true });
+  await backups.selectOption(key(0));
+  await backups.selectOption(key(1));
+  await reloaded
+    .getByRole("button", { name: /^Move .* up$/ })
+    .last()
+    .click();
+  const savedBackups = savedApproval();
+  await reloaded.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await (await savedBackups).json()).json).toEqual({
+    model: null,
+    backups: [model(1), model(0)],
+    revision: 4,
+  });
+
+  await page.reload();
+  const savedPanel = (await openUserSettings(page, "models")).getByTestId(
+    "approval-model-settings",
+  );
+  const rows = savedPanel.getByRole("listitem");
+  await expect(rows).toHaveCount(2);
+  const savedFirst =
+    [connections[0]!.id, connections[1]!.id].sort()[0] === connections[1]!.id ? 1 : 2;
+  await expect(rows.first()).toContainText(`· #${savedFirst}`);
+  await savedPanel.scrollIntoViewIfNeeded();
+  await expect(rows.first()).toBeInViewport({ ratio: 1 });
+  await captureScreenshot(page, testInfo, "a1-approval-model-backups-saved");
+  const staleBackupSave = await page.request.post("/rpc/autoReview/setModel", {
+    headers: { "x-rakazo-space-id": spaceId! },
+    data: { json: { backups: [], expectedRevision: 3 } },
+  });
+  expect(staleBackupSave.status()).toBe(409);
+  const unknownConnection = await page.request.post("/rpc/autoReview/setModel", {
+    headers: { "x-rakazo-space-id": spaceId! },
+    data: {
+      json: {
+        backups: [
+          {
+            ...model(0),
+            modelCredentialId: "unknown-test-connection",
+            expectedConnectionRevision: 1,
+          },
+        ],
+        expectedRevision: 4,
+      },
+    },
+  });
+  expect(unknownConnection.status()).toBe(404);
+  const duplicatePrimary = await page.request.post("/rpc/autoReview/setModel", {
+    headers: { "x-rakazo-space-id": spaceId! },
+    data: {
+      json: { model: { ...model(1), expectedConnectionRevision: 1 }, expectedRevision: 4 },
+    },
+  });
+  expect(duplicatePrimary.status()).toBe(400);
+  const references = await rpc<{
+    references: Array<{ name: string; modelId: string; modelCredentialId: string }>;
+  }>(page, "models/references", {
+    credentialId: connections[0]!.id,
+  });
+  expect(
+    references.references.filter((item) => item.name === "Approval model backups"),
+  ).toMatchObject([{ modelId, modelCredentialId: connections[0]!.id }]);
+  const removeReferencedModel = await page.request.post("/rpc/models/connect", {
+    headers: { "x-rakazo-space-id": spaceId! },
+    data: {
+      json: {
+        provider,
+        credentialId: connections[0]!.id,
+        expectedRevision: connections[0]!.connectionRevision,
+        apiKey: "synthetic-first-key",
+        baseUrl: "http://127.0.0.1:8090/v1",
+        modelId: "fixture-other-model",
+        enabledModelIds: ["fixture-other-model"],
+      },
+    },
+  });
+  expect(removeReferencedModel.status()).toBe(400);
+  expect((await removeReferencedModel.json()).json.message).toContain("Approval model backups");
+  expect(await scopedReview("getModel")).toEqual({
+    model: null,
+    backups: [model(1), model(0)],
+    revision: 4,
+  });
+  await savedPanel
+    .getByRole("button", { name: /^Remove / })
+    .first()
+    .click();
+  await scopedReview("setModel", {
+    backups: [{ ...model(1), expectedConnectionRevision: connections[1]!.connectionRevision }],
+    expectedRevision: 4,
+  });
+  await savedPanel.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(savedPanel.getByRole("alert")).toContainText("Settings changed elsewhere.");
+  await expect(rows.first()).toContainText(`· #${3 - savedFirst}`);
+  await savedPanel.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(rows.first()).toContainText(`· #${savedFirst}`);
+  await expect(savedPanel.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
+  await savedPanel
+    .getByRole("button", { name: /^Remove / })
+    .first()
+    .click();
+  const clearedBackups = savedApproval();
+  const refreshedReferences = page.waitForResponse(
+    (response) => response.url().endsWith("/rpc/models/references") && response.ok(),
+  );
+  await savedPanel.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await (await clearedBackups).json()).json).toEqual({ model: null, revision: 6 });
+  const refreshed = (await (await refreshedReferences).json()).json as typeof references;
+  expect(refreshed.references.every((item) => item.name !== "Approval model backups")).toBe(true);
+});
+
+test("sets account approval models and recovers an ambiguous Space override", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `approval-scopes-${Date.now()}@example.test`, "password12", "Review settings");
+  await completeOnboarding(page);
+  const { spaceId } = await rpc<Me>(page, "me", {});
+  const other = await rpc<{ id: string }>(page, "spaces/create", { name: "Other Space" });
+  const provider = "openai-compatible";
+  const modelId = "fixture-scope-review";
+  const backupId = "fixture-scope-backup";
+  async function connect(target: string, modelId: string, label: string) {
+    const response = await page.request.post("/rpc/models/connect", {
+      headers: { "x-rakazo-space-id": target },
+      data: {
+        json: {
+          provider,
+          modelId,
+          label,
+          apiKey: "fixture-approval-key",
+          baseUrl: "http://127.0.0.1:8090/v1",
+          enabledModelIds: [modelId],
+          reasoning: true,
+        },
+      },
+    });
+    expect(response.ok(), await response.text()).toBe(true);
+    return (await response.json()).json as { id: string };
+  }
+  const first = await connect(spaceId, modelId, "First reviewer");
+  const backup = await connect(spaceId, backupId, "Backup reviewer");
+  const otherConnection = await connect(other.id, modelId, "Other Space reviewer");
+  await connect(other.id, backupId, "Other Space backup");
+  const open = async () =>
+    (await openUserSettings(page, "models")).getByTestId("approval-model-settings");
+  const panel = await open();
+  const source = panel.getByTestId("approval-model-source");
+  const target = panel.getByRole("combobox", { name: "Approval model scope" });
+  const primary = panel.getByLabel("Approval model", { exact: true });
+  const backups = panel.getByLabel("Approval model backups", { exact: true });
+  const scopedKey = (model: string, connection: string) =>
+    JSON.stringify([provider, model, connection]);
+  const scope = () => rpc<ApprovalModelDefaults>(page, "autoReview/modelDefaults", {});
+  await expect(source).toContainText("System default");
+  await expect(primary.locator("option", { hasText: "Other Space reviewer" })).toHaveCount(1);
+  await target.selectOption("account");
+  await primary.selectOption(JSON.stringify([provider, modelId]));
+  await backups.selectOption(JSON.stringify([provider, backupId]));
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Change my default approval models?" });
+  await expect(dialog).toContainText("Other Space");
+  await expect(dialog).toContainText(backupId);
+  await captureScreenshot(page, testInfo, "a1-approval-model-scope-account");
+  const saved = page.waitForResponse("**/rpc/autoReview/updateModelDefaults");
+  await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
+  expect((await saved).request().postDataJSON().json.value).toEqual({
+    model: { provider, modelId },
+    backups: [{ provider, modelId: backupId }],
+  });
+  await target.selectOption("space");
+  await expect(source).toContainText("My default");
+  await expect(primary).toHaveValue(scopedKey(modelId, first.id));
+  const otherRead = await page.request.post("/rpc/autoReview/modelDefaults", {
+    headers: { "x-rakazo-space-id": other.id },
+    data: { json: {} },
+  });
+  expect(otherRead.ok(), await otherRead.text()).toBe(true);
+  expect((await otherRead.json()).json.effective).toMatchObject({
+    source: "account",
+    model: { modelCredentialId: otherConnection.id },
+  });
+
+  const second = await connect(spaceId, modelId, "Second reviewer");
+  await page.reload();
+  await open();
+  await expect(panel.getByText(/Several connections match/)).toBeVisible();
+  await panel.getByRole("button", { name: "Override in this Space" }).click();
+  await expect(panel.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await expect(primary.locator("option", { hasText: "Other Space reviewer" })).toHaveCount(0);
+  await primary.selectOption(scopedKey(modelId, second.id));
+  const replaceEndpoint = "**/rpc/autoReview/replaceInheritedModels";
+  let legacyWrites = 0;
+  await page.route("**/rpc/autoReview/setModel", (route) => {
+    legacyWrites++;
+    return route.continue();
+  });
+  await page.route(replaceEndpoint, (route) => route.fulfill({ status: 404, body: "Not found" }));
+  const rolledBack = page.waitForResponse(replaceEndpoint);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await rolledBack).status()).toBe(404);
+  await expect(panel.getByRole("alert")).toHaveText("Could not save model");
+  await expect(primary).toHaveValue(scopedKey(modelId, second.id));
+  expect(legacyWrites).toBe(0);
+  expect((await scope()).space.overridesAccount).toBe(false);
+  await panel.getByRole("alert").scrollIntoViewIfNeeded();
+  await captureScreenshot(page, testInfo, "approval-model-replacement-unavailable");
+  await page.unroute(replaceEndpoint);
+  await page.unroute("**/rpc/autoReview/setModel");
+  await panel.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(panel.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+  const old = await scope();
+  const incomplete = await page.request.post("/rpc/autoReview/replaceInheritedModels", {
+    data: { json: { model: null, backups: [], expectedRevision: old.space.revision } },
+  });
+  expect(incomplete.status()).toBe(400);
+  expect((await scope()).space.overridesAccount).toBe(false);
+  const concurrent = await page.request.post("/rpc/autoReview/updateModelDefaults", {
+    headers: { "x-rakazo-space-id": other.id },
+    data: {
+      json: {
+        scope: "account",
+        expectedRevision: old.account.revision,
+        followingSpaceIds: old.followingSpaces.map(({ id }) => id),
+        clientNonce: "concurrent-backup-effort",
+        value: {
+          model: { provider, modelId },
+          backups: [{ provider, modelId: backupId, thinkingLevel: "low" }],
+        },
+      },
+    },
+  });
+  expect((await concurrent.json()).json.status).toBe("updated");
+  const rejected = page.waitForResponse(replaceEndpoint);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await rejected).status()).toBe(409);
+  await expect(panel.getByRole("alert")).toContainText("Settings changed elsewhere.");
+  await expect(panel.getByText(/Saved value.*fixture-scope-backup.*Low/)).toBeVisible();
+  expect((await scope()).space.overridesAccount).toBe(false);
+  await panel.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(primary).toHaveValue(scopedKey(modelId, second.id));
+  const replacement = page.waitForResponse(replaceEndpoint);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  const response = await replacement;
+  expect(response.ok(), await response.text()).toBe(true);
+  expect(response.request().postDataJSON().json).toMatchObject({
+    overrideBaseline: expect.objectContaining({ accountRevision: old.account.revision + 1 }),
+    model: { modelCredentialId: second.id },
+    backups: [{ modelCredentialId: backup.id, thinkingLevel: "low" }],
+  });
+  await expect(source).toContainText("This Space");
+  await expect(primary).toHaveValue(scopedKey(modelId, second.id));
+  await panel.scrollIntoViewIfNeeded();
+  await captureScreenshot(page, testInfo, "a1-approval-model-scope-override");
+
+  const snapshot = await scope();
+  await rpc(page, "autoReview/updateModelDefaults", {
+    scope: "account",
+    expectedRevision: snapshot.account.revision,
+    followingSpaceIds: snapshot.followingSpaces.map(({ id }) => id),
+    clientNonce: "concurrent-update",
+    value: { model: { provider, modelId: backupId }, backups: [] },
+  });
+  const follow = panel.getByRole("button", { name: "Follow my default" });
+  await follow.click();
+  await expect(panel.getByRole("alert")).toContainText("Settings changed elsewhere.");
+  await expect(primary).toHaveValue(scopedKey(modelId, second.id));
+  await panel.getByRole("button", { name: "Reload", exact: true }).click();
+  await follow.click();
+  await expect(source).toContainText("My default");
+  await expect(primary).toHaveValue(scopedKey(backupId, backup.id));
+  expect((await scope()).space.model?.modelCredentialId).toBe(second.id);
+  await panel.getByRole("button", { name: "Override in this Space" }).click();
+  await expect(source).toContainText("This Space");
+  await expect(primary).toHaveValue(scopedKey(backupId, backup.id));
+
+  const elsewhere = "fixture-unavailable-backup";
+  await connect(other.id, elsewhere, "Unavailable backup");
+  const before = await scope();
+  const newBackup = await page.request.post("/rpc/autoReview/updateModelDefaults", {
+    headers: { "x-rakazo-space-id": other.id },
+    data: {
+      json: {
+        scope: "account",
+        expectedRevision: before.account.revision,
+        followingSpaceIds: before.followingSpaces.map(({ id }) => id),
+        clientNonce: "elsewhere-backup",
+        value: {
+          model: { provider, modelId: backupId },
+          backups: [{ provider, modelId: elsewhere }],
+        },
+      },
+    },
+  });
+  expect((await newBackup.json()).json.status).toBe("updated");
+  await page.reload();
+  await open();
+  await follow.click();
+  await expect(panel.getByText(`${elsewhere} · Connect a model in this Space.`)).toBeVisible();
+  await panel.getByRole("button", { name: "Override in this Space" }).click();
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  const omit = page.getByRole("alertdialog", { name: "Save without unavailable backups?" });
+  await expect(omit).toContainText(elsewhere);
+  await omit.getByRole("button", { name: "Cancel" }).click();
+  expect((await scope()).space.overridesAccount).toBe(false);
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  await omit.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(source).toContainText("This Space");
+  expect((await scope()).space.backups ?? []).toEqual([]);
+
+  const empty = await scope();
+  const cleared = await rpc<{ status: string }>(page, "autoReview/updateModelDefaults", {
+    scope: "account",
+    expectedRevision: empty.account.revision,
+    followingSpaceIds: empty.followingSpaces.map(({ id }) => id),
+    clientNonce: "clear-approval-account",
+    value: { model: null, backups: [] },
+  });
+  expect(cleared.status).toBe("updated");
+  await page.reload();
+  await open();
+  await follow.click();
+  await expect(source).toContainText("System default");
+  await expect(primary).toBeDisabled();
+  await panel.getByRole("button", { name: "Override in this Space" }).click();
+  await expect(source).toContainText("This Space");
+  await expect(primary).toHaveValue("");
+});
+
+test("saves thinking for the exact approval connections and preserves a concurrent selection", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `review-thinking-${Date.now()}@example.test`, "password12", "Review settings");
+  await completeOnboarding(page);
+  const provider = "openai-compatible";
+  const modelId = "fixture-review";
+  const connections: Array<{ id: string; connectionRevision: number }> = [];
+  for (const [label, reasoning] of [
+    ["Reviewer A", true],
+    ["Reviewer B", true],
+    ["Plain reviewer", false],
+  ] as const) {
+    connections.push(
+      await rpc(page, "models/connect", {
+        provider,
+        modelId,
+        label,
+        reasoning,
+        apiKey: `fixture-key-${connections.length}`,
+        baseUrl: "http://127.0.0.1:8090/v1",
+        enabledModelIds: [modelId],
+      }),
+    );
+  }
+  const firstRead = page.waitForRequest("**/rpc/autoReview/modelDefaults");
+  const panel = (await openUserSettings(page, "models")).getByTestId("approval-model-settings");
+  const space = (await firstRead).headers()["x-rakazo-space-id"];
+  expect(space).toBeTruthy();
+  const review = async (action: "getModel" | "setModel", input: unknown = {}) =>
+    page.request.post(`/rpc/autoReview/${action}`, {
+      headers: { "x-rakazo-space-id": space! },
+      data: { json: input },
+    });
+  const choice = (index: number) => ({
+    provider,
+    modelId,
+    modelCredentialId: connections[index]!.id,
+  });
+  const key = (index: number) => JSON.stringify([provider, modelId, connections[index]!.id]);
+  const primary = panel.getByLabel("Approval model", { exact: true });
+  const addBackup = panel.getByLabel("Approval model backups", { exact: true });
+  const thinking = (label: string) =>
+    panel.getByRole("combobox", { name: new RegExp(`^Thinking .* ${label}`) });
+  const save = panel.getByRole("button", { name: "Save", exact: true });
+  const saveSettings = async () => {
+    const write = page.waitForResponse("**/rpc/autoReview/setModel");
+    await save.click();
+    const response = await write;
+    expect(response.ok(), await response.text()).toBe(true);
+    await expect(save).toHaveCount(0);
+  };
+  await primary.selectOption(key(0));
+  await thinking("Reviewer A").selectOption("low");
+  await addBackup.selectOption(key(1));
+  await thinking("Reviewer B").selectOption("high");
+  await addBackup.selectOption(key(2));
+  await expect(thinking("Plain reviewer")).toHaveCount(0);
+  await saveSettings();
+  const stored: ApprovalModelSettings = (await (await review("getModel")).json()).json;
+  expect(stored).toEqual({
+    model: { ...choice(0), thinkingLevel: "low" },
+    backups: [{ ...choice(1), thinkingLevel: "high" }, choice(2)],
+    revision: 1,
+  });
+  const plain = await review("setModel", {
+    backups: [
+      {
+        ...choice(2),
+        expectedConnectionRevision: connections[2]!.connectionRevision,
+        thinkingLevel: "high",
+      },
+    ],
+    expectedRevision: 1,
+  });
+  expect(plain.status()).toBe(400);
+
+  await panel.getByRole("button", { name: /^Move .*Plain reviewer.* up$/ }).click();
+  await saveSettings();
+  await expect(thinking("Reviewer A")).toHaveValue("low");
+  await expect(thinking("Reviewer B")).toHaveValue("high");
+  await panel.scrollIntoViewIfNeeded();
+  await captureScreenshot(page, testInfo, "a1-approval-model-thinking");
+
+  await thinking("Reviewer A").selectOption("medium");
+  expect((await review("setModel", { model: null, expectedRevision: 2 })).ok()).toBe(true);
+  await save.click();
+  await expect(panel.getByRole("alert")).toContainText("Settings changed elsewhere.");
+  await expect(thinking("Reviewer A")).toHaveValue("medium");
+  await panel.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(primary).toHaveValue("");
+  await expect(save).toHaveCount(0);
+  await expect(thinking("Reviewer B")).toHaveValue("high");
+  await thinking("Reviewer B").selectOption("");
+  await saveSettings();
+  expect((await (await review("getModel")).json()).json).toEqual({
+    model: null,
+    backups: [choice(2), choice(1)],
+    revision: 4,
+  });
+  await primary.selectOption(key(0));
+  await expect(thinking("Reviewer A")).toHaveValue("");
+  expect(
+    (
+      await review("setModel", {
+        model: {
+          ...choice(0),
+          expectedConnectionRevision: connections[0]!.connectionRevision,
+          thinkingLevel: "high",
+        },
+        expectedRevision: 4,
+      })
+    ).ok(),
+  ).toBe(true);
+  await save.click();
+  await expect(panel.getByRole("alert")).toContainText("Settings changed elsewhere.");
+  await panel.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(thinking("Reviewer A")).toHaveValue("high");
+  await expect(save).toHaveCount(0);
 });
 
 test("saves and reloads an ordered backup model list for connected models", async ({
@@ -2934,6 +3547,15 @@ for (const { provider, providerName, modelId, rejection, rejectionText, variant 
       }),
     );
 
+    // Exercise the detail pane shrinking after an inference result has arrived.
+    const thinkingRead = variant === "GPT-5" ? Promise.withResolvers<void>() : null;
+    if (thinkingRead) {
+      await page.route("**/rpc/models/thinkingDefaults", async (route) => {
+        const response = await route.fetch();
+        await thinkingRead.promise;
+        await route.fulfill({ response });
+      });
+    }
     const settings = await openUserSettings(page, "models");
     await searchProviderCatalog(settings, providerName);
     await settings
@@ -2953,9 +3575,16 @@ for (const { provider, providerName, modelId, rejection, rejectionText, variant 
       credentialId: saved.id,
       expectedRevision: saved.connectionRevision,
     });
-    await expect(
-      settings.getByRole("status").filter({ hasText: "accepted the test request" }),
-    ).toBeInViewport({ ratio: 0.98 });
+    const accepted = settings.getByRole("status").filter({ hasText: "accepted the test request" });
+    try {
+      await expect(accepted).toBeInViewport({ ratio: 0.98 });
+    } finally {
+      thinkingRead?.resolve();
+    }
+    if (thinkingRead) {
+      await expect(settings.getByRole("region", { name: "Thinking defaults" })).toBeVisible();
+      await expect(accepted).toBeInViewport({ ratio: 0.98 });
+    }
     await captureScreenshot(page, testInfo, `a1-${screenshotPrefix}-model-test-accepted`);
 
     const draft = await showReplacementKey(settings);

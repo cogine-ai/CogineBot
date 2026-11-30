@@ -440,9 +440,16 @@ describe("model setup gate", () => {
     { expiryOffset: -1, refreshOffset: -1, checkerAvailable: true },
     { expiryOffset: 60_000, refreshOffset: 30_000, checkerAvailable: true },
     { expiryOffset: 60_000, refreshOffset: 30_000, checkerAvailable: false, listsModel: false },
+    { expiryOffset: 60_000, refreshOffset: 30_000, checkerAvailable: true, backup: true },
   ])(
     "reports approval model readiness without renewing a subscription (expires=$expiryOffset, renew=$refreshOffset, available=$checkerAvailable)",
-    async ({ expiryOffset, refreshOffset, checkerAvailable, listsModel = true }) => {
+    async ({
+      expiryOffset,
+      refreshOffset,
+      checkerAvailable,
+      listsModel = true,
+      backup = false,
+    }) => {
       const { actor, deps } = modelGateDeps({ agentRuntime: "pi" });
       const provider = CHATGPT_PLAN_PROVIDER_ID;
       const modelId = "fixture-review-model";
@@ -458,7 +465,10 @@ describe("model setup gate", () => {
           findUnique: vi.fn().mockResolvedValue({
             approvalModelProvider: provider,
             approvalModelId: modelId,
-            approvalModelCredentialId: connection.id,
+            approvalModelCredentialId: backup ? "missing-primary" : connection.id,
+            approvalModelBackups: backup
+              ? [{ provider, modelId, modelCredentialId: connection.id }]
+              : [],
             approvalModelRevision: 1,
           }),
         },
@@ -4843,10 +4853,10 @@ describe("codex live catalog", () => {
       actor.userId,
       expect.objectContaining({
         accountId: "acct-live-test",
+        bearerDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
         connection: {
           secretId: "secret-oauth",
           connectionRevision: 1,
-          bearerDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
         },
       }),
     );
@@ -4912,6 +4922,129 @@ describe("codex live catalog", () => {
     expect(refreshExpiredModelCredential).not.toHaveBeenCalled();
     expect(probe).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      provider: "openai-codex",
+      modelId: sol,
+      listed: ["minimal"],
+      accepted: "minimal",
+      rejected: "low",
+    },
+    {
+      provider: "openai-codex",
+      modelId: sol,
+      listed: undefined,
+      accepted: "low",
+      rejected: "minimal",
+    },
+    {
+      provider: CHATGPT_PLAN_PROVIDER_ID,
+      modelId: "fixture-plan-review",
+      listed: undefined,
+      accepted: "high",
+      rejected: "max",
+    },
+  ] as const)(
+    "validates the listed approval effort for the bound $provider connection ($accepted)",
+    async ({ provider, modelId, listed, accepted, rejected }) => {
+      const connection = {
+        id: "fixture-review-connection",
+        userId: actor.userId,
+        provider,
+        label: "Fixture reviewer",
+        secretId: "fixture-review-secret",
+        connectionRevision: 1,
+        preferences: [],
+      };
+      const row = {
+        approvalModelProvider: null,
+        approvalModelId: null,
+        approvalModelCredentialId: null,
+        approvalModelThinkingLevel: null,
+        approvalModelRevision: 0,
+      };
+      const updateMany = vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        Object.assign(row, { ...data, approvalModelRevision: 1 });
+        return { count: 1 };
+      });
+      const secret = { id: connection.secretId, ciphertext: "fixture-ciphertext" };
+      const prisma = {
+        $queryRaw: vi.fn(async () => [{ id: connection.id }]),
+        $transaction: async (operation: (tx: unknown) => Promise<unknown>) => operation(prisma),
+        spaceMember: { findUnique: async () => row, updateMany },
+        userModelCredential: explicitCredentialFixture([connection]),
+        secret: { findFirst: async () => secret, findMany: async () => [secret] },
+      };
+      const read = vi.fn<NonNullable<RouterDeps["codexCatalog"]>["read"]>(
+        async (_userId, _account, options) =>
+          listed && options?.waitMs !== 0
+            ? [{ ...liveModel(modelId), reasoningEfforts: [...listed] }]
+            : undefined,
+      );
+      const plaintext =
+        provider === CHATGPT_PLAN_PROVIDER_ID
+          ? serializeModelSecret({
+              kind: "oauth",
+              credential: {
+                type: "oauth",
+                access: "fixture-access",
+                refresh: "fixture-refresh",
+                expires: Date.now() + 60_000,
+                earliestRefreshAt: Date.now() + 30_000,
+                issuer: CHATGPT_PLAN_ISSUER,
+                clientId: "oaiapp_fixture",
+                hostId: "urn:uuid:11111111-1111-4111-8111-111111111111",
+                subject: "fixture-subject",
+                idToken: "fixture-id-token",
+                scopes: [CHATGPT_PLAN_SCOPE],
+                chatgptPlanModels: [{ id: modelId, name: "Fixture reviewer", reasoning: true }],
+              },
+            })
+          : oauth("fixture-review-account");
+      const deps = {
+        prisma,
+        secrets: { load: async () => plaintext },
+        codexCatalog: { read },
+        env: { sandboxProvider: "fake" },
+      } as unknown as RouterDeps;
+      const client = createRouterClient(createRouter(deps), { context: { actor } });
+      const option = (await client.autoReview.modelOptions()).find(
+        (entry) => entry.modelCredentialId === connection.id && entry.modelId === modelId,
+      );
+      expect(option?.thinkingLevels).toContain(accepted);
+      expect(option?.thinkingLevels).not.toContain(rejected);
+      const model = { provider, modelId, modelCredentialId: connection.id };
+      await expect(
+        client.autoReview.setModel({
+          model: { ...model, expectedConnectionRevision: 1, thinkingLevel: rejected },
+          expectedRevision: 0,
+        }),
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: "Thinking level is unavailable for this model.",
+      });
+      expect(updateMany).not.toHaveBeenCalled();
+      await expect(
+        client.autoReview.setModel({
+          model: { ...model, expectedConnectionRevision: 1, thinkingLevel: accepted },
+          expectedRevision: 0,
+        }),
+      ).resolves.toEqual({ model: { ...model, thinkingLevel: accepted }, revision: 1 });
+      if (provider === "openai-codex")
+        expect(read).toHaveBeenLastCalledWith(
+          actor.userId,
+          expect.objectContaining({
+            connection: expect.objectContaining({
+              secretId: connection.secretId,
+              connectionRevision: 1,
+            }),
+          }),
+          expect.objectContaining({ freshOnly: true }),
+        );
+      else expect(read).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps the static oauth catalog when the live read fails", async () => {
     const read = vi.fn().mockResolvedValue(undefined);
@@ -7055,10 +7188,10 @@ describe("saved model catalog checks", () => {
       {
         accountId: codexAuth.accountId,
         accessToken: expect.any(Function),
+        bearerDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
         connection: {
           secretId: state.secretId,
           connectionRevision: state.revision,
-          bearerDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
         },
       },
       {

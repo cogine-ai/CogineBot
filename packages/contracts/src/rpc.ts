@@ -2,6 +2,11 @@ import { eventIterator, oc } from "@orpc/contract";
 import * as z from "zod";
 import { AiConsentQuerySchema, AiConsentStatusSchema } from "./ai-consent.js";
 import {
+  ApprovalModelDefaultsSchema,
+  UpdateApprovalModelDefaultsInputSchema,
+  UpdateApprovalModelDefaultsResultSchema,
+} from "./approval-model-defaults.js";
+import {
   ARTIFACT_DESCRIPTION_MAX_LENGTH,
   ARTIFACT_NAME_MAX_LENGTH,
   ATTACHMENT_MAX_BASE64_LENGTH,
@@ -77,7 +82,8 @@ import {
   AgentSkillCatalogEntrySchema,
   AgentSkillSchema,
   AppBootstrapSchema,
-  ApprovalModelChoiceSchema,
+  ApprovalModelOptionSchema,
+  ApprovalModelSaveInputSchema,
   ApprovalModelSettingsSchema,
   ArtifactSchema,
   ArtifactVersionSchema,
@@ -136,6 +142,7 @@ import {
   REPLY_QUOTE_MAX_LENGTH,
   RemovedBotSectionSchema,
   ReorderBotsInput,
+  ReplaceInheritedApprovalModelsInputSchema,
   RestoreBotSectionInput,
   RestoreBotSectionNameInput,
   RoutineSchema,
@@ -1345,16 +1352,15 @@ export const appContract = {
     get: oc.output(ActionAutoReviewSettingsSchema),
     set: oc.input(z.object({ enabled: z.boolean() })).output(ActionAutoReviewSettingsSchema),
     getModel: oc.output(ApprovalModelSettingsSchema),
-    setModel: oc
-      .input(
-        z.object({
-          model: ApprovalModelChoiceSchema.extend({
-            expectedConnectionRevision: z.number().int().positive(),
-          }).nullable(),
-          expectedRevision: z.number().int().nonnegative(),
-        }),
-      )
+    modelOptions: oc.output(z.array(ApprovalModelOptionSchema)),
+    setModel: oc.input(ApprovalModelSaveInputSchema).output(ApprovalModelSettingsSchema),
+    replaceInheritedModels: oc
+      .input(ReplaceInheritedApprovalModelsInputSchema)
       .output(ApprovalModelSettingsSchema),
+    modelDefaults: oc.output(ApprovalModelDefaultsSchema),
+    updateModelDefaults: oc
+      .input(UpdateApprovalModelDefaultsInputSchema)
+      .output(UpdateApprovalModelDefaultsResultSchema),
   },
   artifacts: {
     list: oc.input(botId).output(z.array(ArtifactSchema)),

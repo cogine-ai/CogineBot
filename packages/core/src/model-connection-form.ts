@@ -174,6 +174,7 @@ export function withConnectionCatalogModels(
         | "provider"
         | "providerListedModelIds"
         | "connectionCatalogModels"
+        | "connectionCatalogImages"
         | "savedProviderCatalogModelIds"
         | "providerCatalogInferenceProbe"
         | "savedModelDirectory"
@@ -186,9 +187,22 @@ export function withConnectionCatalogModels(
 ): ConnectionCatalogEntry[] {
   if (!credential || revision === undefined || revision !== credential.connectionRevision)
     return models;
-  if (!draftKey.trim() && credential.connectionCatalogModels?.length)
-    return [...models, ...credential.connectionCatalogModels];
   const provider = canonicalPiProviderId(credential.provider);
+  const hasDraft = Boolean(draftKey.trim());
+  if (
+    !hasDraft &&
+    (credential.connectionCatalogModels?.length || credential.connectionCatalogImages)
+  ) {
+    const images = credential.connectionCatalogImages;
+    const scoped = images
+      ? models.map((model) =>
+          canonicalPiProviderId(model.provider) === provider && Object.hasOwn(images, model.id)
+            ? { ...model, images: images[model.id] ?? undefined }
+            : model,
+        )
+      : models;
+    return [...scoped, ...(credential.connectionCatalogModels ?? [])];
+  }
   const anchor = models.find((entry) => canonicalPiProviderId(entry.provider) === provider);
   if (!anchor) return models;
   const known = new Set(
@@ -198,7 +212,6 @@ export function withConnectionCatalogModels(
   );
   const confirmed = new Set(credential.savedProviderCatalogModelIds);
   const listed = new Set(credential.providerListedModelIds);
-  const hasDraft = Boolean(draftKey.trim());
   const probeMode = credential.providerCatalogInferenceProbe;
   const saved = [...confirmed];
   if (credential.savedModelDirectory?.confirmationRequired && credential.modelId)

@@ -1605,4 +1605,19 @@ export const RU_MESSAGES: Record<string, string> = {
   "Partial results": "Частичные результаты",
   "{free} available of {total}": "Доступно {free} из {total}",
   "No free inodes.": "Нет свободных inode.",
+  "Approval model": "Модель проверки",
+  "Approval model backups": "Резервные модели проверки",
+  "Approval model scope": "Область модели проверки",
+  "Approval model source": "Источник модели проверки",
+  "Saved value": "Сохранённое значение",
+  "Save without unavailable backups?": "Сохранить без недоступных резервных моделей?",
+  "Several connections match. Choose one for this Space.":
+    "Подходят несколько подключений. Выберите одно для этого пространства.",
+  "Connect a model in this Space.": "Подключите модель в этом пространстве.",
+  "Temporarily unavailable": "Временно недоступно",
+  "This connection uses its default thinking level.":
+    "Это подключение использует уровень рассуждения по умолчанию.",
+  "Change my default approval models?": "Изменить мои модели проверки по умолчанию?",
+  "Use default": "Использовать модель по умолчанию",
+  "Loading models…": "Загрузка моделей…",
 };

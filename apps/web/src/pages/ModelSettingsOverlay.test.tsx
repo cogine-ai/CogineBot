@@ -2,6 +2,7 @@
 
 import { i18n } from "@lingui/core";
 import type {
+  ApprovalModelDefaults,
   ModelApiProtocol,
   ModelBackupChoice,
   ModelCredential,
@@ -41,10 +42,31 @@ const models = vi.hoisted(() => ({
   submitOAuthCode: vi.fn(),
 }));
 
+const autoReview = vi.hoisted(() => ({
+  modelDefaults: vi.fn(
+    async (): Promise<ApprovalModelDefaults> => ({
+      account: { value: { model: null, backups: [] }, revision: 0 },
+      space: { model: null, revision: 0, overridesAccount: false },
+      effective: {
+        model: null,
+        revision: 0,
+        source: "system",
+        missing: [],
+        unsupportedThinking: [],
+        version: "a".repeat(64),
+      },
+      choices: [],
+      followingSpaces: [],
+    }),
+  ),
+  modelOptions: vi.fn(async () => []),
+  setModel: vi.fn(),
+}));
+
 const scope = vi.hoisted(() => ({ generation: 0, spaceId: "space-1" }));
 
 vi.mock("../lib/rpc", () => {
-  const client = { models, me: vi.fn() };
+  const client = { models, autoReview, me: vi.fn() };
   return {
     currentSpaceSelectionGeneration: () => scope.generation,
     rpcRecoveryScopeKey: () => JSON.stringify([scope.generation, scope.spaceId]),

@@ -17,7 +17,7 @@ import {
   MAX_MODEL_MAX_TOKENS,
   ModelApiProtocolSchema,
   ModelHeaderRowsSchema,
-  modelConnectionLabel,
+  modelConnectionChoiceLabels,
   modelHeadersInput,
   OPENAI_COMPATIBLE_PROVIDER_ID,
   openAiCompatibleProbeSuccessMessage,
@@ -90,6 +90,7 @@ import { currentSpaceSelectionGeneration, rpcRecoveryScopeKey, selectedSpaceId }
 import { useBoundSpaceId, useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
 import { useModelOAuthSignIn } from "../lib/use-model-oauth-signin";
 import { errorCode, errorText } from "../lib/user-error";
+import { ApprovalModelSettings } from "./ApprovalModelSettings";
 import type { ModelConnectionSave } from "./ModelBackupsSettings";
 import { ModelBackupsSettings } from "./ModelBackupsSettings";
 import {
@@ -178,6 +179,7 @@ export function ModelSettingsOverlay({
   const contextCurrent = useSpaceRpcCurrent();
   const [catalog, setCatalog] = useState<ModelCatalogEntry[]>([]);
   const [credentials, setCredentials] = useState<ModelCredential[]>([]);
+  const connectionLabels = useMemo(() => modelConnectionChoiceLabels(credentials), [credentials]);
   const [connectionSave, setConnectionSave] = useState<ModelConnectionSave | null>(null);
   const [backupCount, setBackupCount] = useState(0);
   const [chatgptProfiles, setChatgptProfiles] = useState<
@@ -196,6 +198,8 @@ export function ModelSettingsOverlay({
   const [connectionId, setConnectionId] = useState<string | null>(null);
   const [connectionRevision, setConnectionRevision] = useState<number | undefined>();
   const [savedBaseUrl, setSavedBaseUrl] = useState<string | undefined>();
+  const [referenceRevision, setReferenceRevision] = useState(0);
+  const refreshReferences = useCallback(() => setReferenceRevision((revision) => revision + 1), []);
   const [references, setReferences] = useState<ModelCredentialReference[]>([]);
   const [providerQuery, setProviderQuery] = useState("");
   const [modelQuery, setModelQuery] = useState("");
@@ -270,7 +274,7 @@ export function ModelSettingsOverlay({
   const inferenceFeedbackRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (preflightTarget === "inference" && (preflightSuccess || preflightFailure))
-      inferenceFeedbackRef.current?.scrollIntoView?.({ block: "nearest" });
+      inferenceFeedbackRef.current?.scrollIntoView?.({ block: "center" });
   }, [preflightTarget, preflightSuccess, preflightFailure]);
   const preflightRevisionRef = useRef(0);
   const checkedConnectionRef = useRef<{ credentialId: string; expectedRevision: number } | null>(
@@ -1075,7 +1079,7 @@ export function ModelSettingsOverlay({
     return () => {
       current = false;
     };
-  }, [credentials, me?.userId, me?.spaceId]);
+  }, [credentials, me?.userId, me?.spaceId, referenceRevision]);
 
   async function setLocalOwnerDefault(key: string, thinkingLevel?: ThinkingLevel | null) {
     const choice = choices.find((entry) => entry.id === key);
@@ -2159,7 +2163,7 @@ export function ModelSettingsOverlay({
                       ) : null}
                       {providerConnections.map((entry) => (
                         <NativeSelectOption key={entry.id} value={entry.id}>
-                          {modelConnectionLabel(entry)}
+                          {connectionLabels.get(entry.id)}
                         </NativeSelectOption>
                       ))}
                       <NativeSelectOption value="">
@@ -2465,6 +2469,13 @@ export function ModelSettingsOverlay({
                 ))}
               </ul>
             </details>
+          ) : null}
+          {view === "main" && !localOwner && me ? (
+            <ApprovalModelSettings
+              key={JSON.stringify([me.userId, me.spaceId])}
+              connections={credentials}
+              onSaved={refreshReferences}
+            />
           ) : null}
           {me ? (
             <div hidden={view !== "backups"} className="pt-2">

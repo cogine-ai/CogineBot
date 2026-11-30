@@ -261,6 +261,7 @@ describe("model reference ownership and visibility", () => {
         steeringMessage: { findMany: vi.fn().mockResolvedValue([]) },
         spaceModelPreference,
         spaceBackupModel: { findMany: vi.fn().mockResolvedValue([]) },
+        spaceMember: { findMany: vi.fn().mockResolvedValue([]) },
         userModelCredential: { findMany: vi.fn().mockResolvedValue([]) },
       } as unknown as PrismaClient,
       "owner",
@@ -309,6 +310,7 @@ describe("model reference ownership and visibility", () => {
       routine: empty(),
       run: empty(),
       spaceBackupModel: empty(),
+      spaceMember: empty(),
       spaceModelPreference: empty(),
       userModelCredential: {
         findMany: vi.fn().mockResolvedValue([{ id: "connection", provider: "openai-compatible" }]),

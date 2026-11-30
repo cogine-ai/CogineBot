@@ -3,9 +3,22 @@ import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { describe, expect, it } from "vitest";
 import { supplementPiModels } from "./pi-current-models.js";
 import { listPiCatalog } from "./pi-models.js";
-import { modelsForRequest } from "./pi-runtime.js";
+import { modelsForRequest, resolveRuntimeModel } from "./pi-runtime.js";
 
 describe("current model compatibility", () => {
+  it.each([
+    ["gpt-6.1-sol", undefined, ["text", "image"]],
+    ["gpt-6.1-sol", false, ["text"]],
+    ["gpt-6.1-terra", undefined, ["text"]],
+    ["gpt-6.2-astra", undefined, ["text"]],
+    ["gpt-6.2-sol", undefined, ["text"]],
+    ["gpt-6.2-sol", true, ["text", "image"]],
+    ["gpt-6.2-sol", false, ["text"]],
+  ] as const)("applies the Codex image evidence for %s (%s)", (id, acceptsImages, input) => {
+    const { model } = resolveRuntimeModel({ provider: "openai-codex", id, acceptsImages });
+    expect(model).toMatchObject({ id, api: "openai-codex-responses", input });
+  });
+
   it.each([
     ["openai", "gpt-6.1-terra", "openai-responses", 272_000],
     ["openai-codex", "gpt-6.1-terra", "openai-codex-responses", 500_000],
