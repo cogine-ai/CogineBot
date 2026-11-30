@@ -778,7 +778,7 @@ export const MessageView = memo(function MessageView({
                   className={cn(
                     "max-w-full whitespace-pre-wrap wrap-anywhere rounded-[18px] px-[15px] py-2.5 text-[14px] leading-[1.7]",
                     singleChat
-                      ? "bg-bot-bubble text-foreground"
+                      ? "bg-bot text-bot-foreground"
                       : "bg-chat-user text-chat-user-foreground",
                     userContinues && "rounded-ee-[5px]",
                   )}
