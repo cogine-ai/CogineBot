@@ -174,6 +174,7 @@ export function withConnectionCatalogModels(
         | "provider"
         | "providerListedModelIds"
         | "connectionCatalogModels"
+        | "connectionCatalogBundledModels"
         | "connectionCatalogImages"
         | "savedProviderCatalogModelIds"
         | "providerCatalogInferenceProbe"
@@ -189,18 +190,22 @@ export function withConnectionCatalogModels(
     return models;
   const provider = canonicalPiProviderId(credential.provider);
   const hasDraft = Boolean(draftKey.trim());
+  const bundled = credential.connectionCatalogBundledModels;
   if (
     !hasDraft &&
-    (credential.connectionCatalogModels?.length || credential.connectionCatalogImages)
+    (bundled || credential.connectionCatalogModels?.length || credential.connectionCatalogImages)
   ) {
     const images = credential.connectionCatalogImages;
+    const sameProvider = (model: ModelCatalogEntry) =>
+      canonicalPiProviderId(model.provider) === provider;
+    const base = bundled ? [...models.filter((model) => !sameProvider(model)), ...bundled] : models;
     const scoped = images
-      ? models.map((model) =>
-          canonicalPiProviderId(model.provider) === provider && Object.hasOwn(images, model.id)
+      ? base.map((model) =>
+          sameProvider(model) && Object.hasOwn(images, model.id)
             ? { ...model, images: images[model.id] ?? undefined }
             : model,
         )
-      : models;
+      : base;
     return [...scoped, ...(credential.connectionCatalogModels ?? [])];
   }
   const anchor = models.find((entry) => canonicalPiProviderId(entry.provider) === provider);

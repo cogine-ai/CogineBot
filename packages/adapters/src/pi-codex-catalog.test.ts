@@ -1255,6 +1255,31 @@ describe("applyCodexLiveCatalog", () => {
     expect(images["gpt-6.2-sol"]).toBeNull();
   });
 
+  it("keeps a saved bundled option when its account stops listing it", () => {
+    const saved = "gpt-6.2-sol";
+    const others = listPiCatalog()
+      .filter(({ provider, id }) => provider === CHATGPT_OAUTH_PROVIDER && id !== saved)
+      .map(({ id }) => liveModel(id));
+    const missing = codexConnectionDirectory(others, saved, true);
+    const retained = missing.bundledModels.find(({ id }) => id === saved);
+    expect(retained).toMatchObject({
+      id: saved,
+      provider: CHATGPT_OAUTH_PROVIDER,
+    });
+    expect(retained?.inferenceProbe).toBeUndefined();
+    expect(missing.savedModelDirectory).toEqual({ confirmationRequired: true, notListed: true });
+    expect(codexConnectionDirectory([], saved).savedModelDirectory).toEqual({
+      confirmationRequired: true,
+      confirmationUnavailable: true,
+    });
+    const restored = codexConnectionDirectory([liveModel(saved)], saved, true);
+    expect(restored.bundledModels).toContainEqual(
+      expect.objectContaining({ id: saved, inferenceProbe: true }),
+    );
+    expect(restored.savedModelDirectory).toBeUndefined();
+    expect(codexConnectionDirectory(undefined, "gpt-6.1-sol").savedModelDirectory).toBeUndefined();
+  });
+
   it.each([
     [undefined, true, undefined],
     [["text"], false, false],

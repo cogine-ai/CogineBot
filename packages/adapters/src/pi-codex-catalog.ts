@@ -5,6 +5,7 @@ import { ThinkingLevelSchema } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { credentialDigest } from "./credential-digest.js";
 import type { ModelCredentialAuthKind } from "./pi-catalog-availability.js";
+import { catalogModelAvailableForAuth } from "./pi-catalog-availability.js";
 import { codexAccountCatalogModelIds } from "./pi-current-models.js";
 import { LiveCatalogCache } from "./pi-live-cache.js";
 import { codexDirectoryModel } from "./pi-live-model.js";
@@ -420,7 +421,7 @@ function firstCodexModelBySlug(models: readonly CodexCatalogModel[]) {
   return bySlug;
 }
 
-/** Directory-only choices for the account whose credential the caller loaded. */
+/** Directory choices and saved selection for the account whose credential the caller loaded. */
 export function codexConnectionDirectory(
   models: readonly CodexCatalogModel[] | undefined,
   savedId: string | undefined,
@@ -459,8 +460,27 @@ export function codexConnectionDirectory(
     if (entry && !discovered.has(entry.id)) discovered.set(entry.id, entry);
   }
   const retained = savedId && !discovered.has(savedId) ? entryFor(savedId) : undefined;
+  let bundledNeedsConfirmation = false;
+  const bundledModels = bundled.flatMap((entry) => {
+    const listed = accountModels.get(entry.id);
+    const unavailable =
+      !listed &&
+      (observed !== undefined ||
+        !catalogModelAvailableForAuth(CHATGPT_OAUTH_PROVIDER, entry.id, "oauth"));
+    if (unavailable) {
+      if (entry.id !== savedId) return [];
+      bundledNeedsConfirmation = true;
+    }
+    return [
+      {
+        ...(listed ? withLiveFields(entry, listed) : entry),
+        inferenceProbe: !unavailable && inferenceProbesEnabled ? entry.inferenceProbe : undefined,
+      },
+    ];
+  });
   return {
     models: [...discovered.values(), ...(retained ? [retained] : [])],
+    bundledModels,
     images: Object.fromEntries(
       bundled
         .filter(({ id }) => codexAccountCatalogModelIds.has(id) || accountModels.has(id))
@@ -470,12 +490,15 @@ export function codexConnectionDirectory(
             (codexAccountCatalogModelIds.has(id) ? null : (images ?? null)),
         ]),
     ),
-    savedModelDirectory: retained
-      ? {
-          confirmationRequired: true as const,
-          ...(observed ? { notListed: true as const } : { confirmationUnavailable: true as const }),
-        }
-      : undefined,
+    savedModelDirectory:
+      retained || bundledNeedsConfirmation
+        ? {
+            confirmationRequired: true as const,
+            ...(observed
+              ? { notListed: true as const }
+              : { confirmationUnavailable: true as const }),
+          }
+        : undefined,
   };
 }
 

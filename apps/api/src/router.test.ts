@@ -7115,6 +7115,24 @@ describe("saved model catalog checks", () => {
     .map(({ id }) => catalogRow(id));
   const codexDirectory = [...codexBundled, catalogRow(directoryProbe.modelId)];
 
+  it("returns the saved bundled option and retirement status for the same Codex grant", async () => {
+    const { credentials, readDirectory } = codexFixture(undefined, true);
+    readDirectory.mockResolvedValue(codexBundled.filter(({ slug }) => slug !== codexProbe.modelId));
+    expect((await credentials())[0]).toMatchObject({
+      modelId: codexProbe.modelId,
+      connectionCatalogBundledModels: expect.arrayContaining([
+        expect.objectContaining({ id: codexProbe.modelId, provider: codexProbe.provider }),
+      ]),
+      savedModelDirectory: { confirmationRequired: true, notListed: true },
+    });
+    readDirectory.mockResolvedValue([catalogRow(codexProbe.modelId)]);
+    const recovered = (await credentials())[0];
+    expect(recovered.connectionCatalogBundledModels).toContainEqual(
+      expect.objectContaining({ id: codexProbe.modelId, inferenceProbe: true }),
+    );
+    expect(recovered.savedModelDirectory).toBeUndefined();
+  });
+
   it("offers and checks a new model only on the selected subscription's trusted directory", async () => {
     const { credentials, infer, inference, readDirectory, state } = codexFixture(undefined, true);
     readDirectory.mockResolvedValue(codexDirectory);

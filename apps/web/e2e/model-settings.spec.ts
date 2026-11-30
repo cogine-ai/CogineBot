@@ -282,6 +282,156 @@ test("settings show image limits for the selected subscription connection", asyn
   await captureScreenshot(page, testInfo, "a1-selected-subscription-image-limit");
 });
 
+test("settings retain a saved bundled subscription model missing from the provider list", async ({
+  page,
+}, testInfo) => {
+  await signup(
+    page,
+    `subscription-saved-model-${Date.now()}@example.test`,
+    "password12",
+    "Model fixture",
+  );
+  await completeOnboarding(page);
+  const provider = "openai-codex";
+  const unavailable: ModelCatalogEntry = {
+    provider,
+    id: "gpt-6.2-sol",
+    label: "GPT-6.2 Sol",
+    billing: "",
+    auth: "oauth",
+    subscription: true,
+    signIn: "device-code",
+  };
+  const alternative = { ...unavailable, id: "gpt-6.2-astra", label: "GPT-6.2 Astra" };
+  const otherOption = { ...unavailable, id: "gpt-6.1-sol", label: "GPT-6.1 Sol" };
+  const saved: ModelCredential = {
+    id: "fixture-retained-subscription",
+    provider,
+    label: "Selected subscription",
+    modelId: unavailable.id,
+    authKind: "oauth",
+    hasKey: false,
+    isDefault: false,
+    connectionRevision: 3,
+    connectionCatalogBundledModels: [unavailable, alternative],
+    savedModelDirectory: { confirmationRequired: true, notListed: true },
+  };
+  const other: ModelCredential = {
+    ...saved,
+    id: "fixture-other-subscription",
+    label: "Other subscription",
+    modelId: otherOption.id,
+    connectionCatalogBundledModels: [otherOption],
+    savedModelDirectory: undefined,
+  };
+  let accountCatalogAvailable = true;
+  await page.route("**/rpc/models/credentials", async (route) => {
+    const response = await route.fetch();
+    const { json } = (await response.json()) as { json: ModelCredential[] };
+    const current = accountCatalogAvailable
+      ? saved
+      : {
+          ...saved,
+          modelId: alternative.id,
+          connectionCatalogBundledModels: undefined,
+          savedModelDirectory: undefined,
+        };
+    await route.fulfill({ response, json: { json: [...json, current, other] } });
+  });
+  const settings = await openUserSettings(page, "models");
+  await settings.getByPlaceholder("Search providers").fill(provider);
+  await settings
+    .getByRole("button", { name: /ChatGPT Plus\/Pro/ })
+    .first()
+    .click();
+  const picker = settings.getByRole("combobox", { name: "Model", exact: true });
+  await expect(settings.getByText("Connected · Selected subscription")).toBeVisible();
+  await expect(picker).toHaveText("GPT-6.2 Sol");
+  await expect(
+    settings.getByText(
+      "This model is missing from the provider’s list. You can choose another model.",
+    ),
+  ).toBeVisible();
+  const useModel = settings.getByRole("button", { name: "Use this model", exact: true });
+  await expect(useModel).toBeDisabled();
+  await expect(settings.getByRole("button", { name: "Save limits", exact: true })).toHaveCount(0);
+  await expect(settings.getByRole("button", { name: "Test model", exact: true })).toHaveCount(0);
+  await captureScreenshot(page, testInfo, "a1-retained-subscription-model");
+
+  await picker.click();
+  await expect(settings.getByRole("option", { name: otherOption.label, exact: true })).toHaveCount(
+    0,
+  );
+  await settings.getByRole("option", { name: alternative.label, exact: true }).click();
+  await expect(picker).toHaveText(alternative.label);
+  await expect(useModel).toBeEnabled();
+  await expect(settings.getByRole("button", { name: "Save limits", exact: true })).toHaveCount(0);
+  const selectionWrites: string[] = [];
+  page.on("request", (request) => {
+    if (/\/rpc\/models\/(?:connect|setDefault)$/.test(request.url())) {
+      selectionWrites.push(request.url());
+    }
+  });
+  await page.route("**/rpc/models/saveModelSettings", (route) =>
+    route.fulfill({ json: { json: { ok: true } } }),
+  );
+  const panel = settings.getByTestId("model-settings-panel");
+  await panel.locator("summary").click();
+  await panel.getByLabel("Maximum output tokens", { exact: true }).fill("512");
+  const limits = page.waitForRequest("**/rpc/models/saveModelSettings");
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await limits).postDataJSON().json).toMatchObject({
+    credentialId: saved.id,
+    expectedRevision: saved.connectionRevision,
+    modelId: alternative.id,
+    settings: { maxTokens: 512 },
+  });
+  await expect(panel.getByRole("status")).toHaveText("Saved.");
+  expect(selectionWrites).toHaveLength(0);
+  await expect(picker).toHaveText(alternative.label);
+  await expect(useModel).toBeEnabled();
+  await captureScreenshot(page, testInfo, "a1-subscription-limits-without-switching");
+  await page.route("**/rpc/models/setDefault", (route) =>
+    route.fulfill({ json: { json: { ok: true } } }),
+  );
+  const applied = page.waitForRequest("**/rpc/models/setDefault");
+  await useModel.click();
+  expect((await applied).postDataJSON().json).toMatchObject({
+    provider,
+    modelId: alternative.id,
+    modelCredentialId: saved.id,
+    expectedRevision: saved.connectionRevision,
+  });
+
+  accountCatalogAvailable = false;
+  await page.route("**/rpc/models/list", async (route) => {
+    const response = await route.fetch();
+    const { json } = (await response.json()) as { json: ModelCatalogEntry[] };
+    await route.fulfill({
+      response,
+      json: {
+        json: [
+          ...json.filter((entry) => entry.provider !== provider),
+          { ...alternative, providerName: "ChatGPT Plus/Pro" },
+        ],
+      },
+    });
+  });
+  await page.reload();
+  const fallback = await openUserSettings(page, "models");
+  await fallback.getByPlaceholder("Search providers").fill(provider);
+  await fallback
+    .getByRole("button", { name: /ChatGPT Plus\/Pro/ })
+    .first()
+    .click();
+  await expect(fallback.getByText("Connected · Selected subscription")).toBeVisible();
+  await expect(fallback.getByRole("combobox", { name: "Model", exact: true })).toHaveText(
+    alternative.label,
+  );
+  await expect(fallback.getByRole("button", { name: "Save limits", exact: true })).toHaveCount(0);
+  await expect(fallback.getByTestId("model-settings-panel")).toBeVisible();
+});
+
 test("settings checks and saves a subscription directory model and retains it if the account stops listing it", async ({
   page,
 }, testInfo) => {

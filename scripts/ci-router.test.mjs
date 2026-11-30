@@ -167,10 +167,10 @@ test("full matrix preserves all partitions and execution limits", () => {
   for (const entry of entries) {
     assert.equal(typeof entry.check, "string");
     assert.equal(typeof entry.shard, "string");
-    const expected = ["web", "desktop"].includes(entry.lane)
-      ? 25
-      : entry.lane === "unit"
-        ? 30
+    const expected = ["web", "unit"].includes(entry.lane)
+      ? 30
+      : entry.lane === "desktop"
+        ? 25
         : ["integration", "shell-deploy"].includes(entry.lane)
           ? 20
           : 15;

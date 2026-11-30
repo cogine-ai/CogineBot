@@ -633,10 +633,12 @@ export function ModelSettingsOverlay({
     probeModels,
   );
   const defaultModelOptions = [...new Set([...enabledModelIds, modelId])].filter(Boolean);
+  // Account-scoped limits use the per-model editor so saving cannot select a model.
   const builtinLimitSave =
     !isOpenAiCompatible &&
     provider !== "chatgpt-plan" &&
-    Boolean(credential) &&
+    credential !== undefined &&
+    (provider !== "openai-codex" || credential.authKind === "api_key") &&
     selected !== undefined &&
     catalog.includes(selected) &&
     apiKey.trim().length === 0;
@@ -2315,6 +2317,7 @@ export function ModelSettingsOverlay({
                   modelId={settingsModelId}
                   entry={selected}
                   spaceId={me?.spaceId}
+                  connectionPending={pending === "connect" || oauthPending}
                   onSaved={async () => {
                     const current = () =>
                       settingsSelectionRevision === selectionRevisionRef.current &&

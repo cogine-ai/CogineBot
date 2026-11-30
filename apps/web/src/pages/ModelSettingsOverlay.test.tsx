@@ -1576,7 +1576,11 @@ it.each(["before readback", "during readback"] as const)(
       await act(async () =>
         readback.resolve([{ ...saved, connectionRevision: 8, modelSettings: {} }]),
       );
-      if (timing === "before readback") expect(panel.textContent).toContain("Saved.");
+      if (timing === "before readback") {
+        expect(panel.isConnected).toBe(true);
+        expect(panel.textContent).toContain("Advanced · Default");
+        expect(panel.textContent).not.toContain("Saved.");
+      }
       await act(async () => pending.resolve({ models: [] }));
       expect(view.container.textContent).not.toContain("No models listed.");
       if (timing === "during readback") await reselectProvider();
@@ -1702,6 +1706,7 @@ it("keeps a failed model settings draft, reloads the saved model and resets with
     expect(models.saveModelSettings).toHaveBeenCalledWith(
       {
         credentialId: "connection-a",
+        expectedRevision: connection.connectionRevision,
         modelId: "model-a",
         settings: { maxTokens: 2048, images: false, reasoning: false },
       },
@@ -1717,6 +1722,7 @@ it("keeps a failed model settings draft, reloads the saved model and resets with
     await act(async () => buttons(panel(), "Reset to defaults")[0]?.click());
     expect(models.saveModelSettings.mock.calls.at(-1)?.[0]).toEqual({
       credentialId: "connection-a",
+      expectedRevision: connection.connectionRevision,
       modelId: "model-a",
       settings: {},
     });
@@ -1796,6 +1802,65 @@ it("retains the settings draft when another refresh supersedes its readback", as
     await view.unmount();
   }
 });
+
+it.each(["draft", "saving"] as const)(
+  "loads the new connection's limits over a %s edit",
+  async (phase) => {
+    const connection = {
+      ...compatibleConnection(),
+      modelSettings: { "model-a": { maxTokens: 1024 } },
+    };
+    useCompatibleConnections([connection]);
+    const saving = deferred<{ ok: true }>();
+    if (phase === "saving") models.saveModelSettings.mockReturnValueOnce(saving.promise);
+    const view = await renderSettings();
+    try {
+      const panel = () =>
+        view.container.querySelector<HTMLDetailsElement>('[data-testid="model-settings-panel"]')!;
+      const limit = () => {
+        const label = [...panel().querySelectorAll("label")].find(
+          (item) => item.textContent === "Maximum output tokens",
+        )!;
+        return document.getElementById(label.htmlFor) as HTMLInputElement;
+      };
+      const opened = panel();
+      await act(async () => opened.querySelector("summary")?.click());
+      await typeInto(limit(), "2048");
+      if (phase === "saving") {
+        await act(async () => buttons(opened, "Save")[0]?.click());
+        expect(models.saveModelSettings.mock.calls[0]?.[0]).toMatchObject({
+          expectedRevision: connection.connectionRevision,
+          settings: { maxTokens: 2048 },
+        });
+      }
+      const replacement = {
+        ...connection,
+        connectionRevision: connection.connectionRevision! + 1,
+        modelSettings: { "model-a": { maxTokens: 4096 } },
+      };
+      models.connect.mockResolvedValue(replacement);
+      models.credentials.mockResolvedValue([replacement]);
+      await act(async () =>
+        buttons(view.container, "Save")
+          .find((button) => !button.closest('[data-testid="model-settings-panel"]'))
+          ?.click(),
+      );
+      expect(models.connect).toHaveBeenCalledTimes(1);
+      expect(panel()).toBe(opened);
+      expect(opened.open).toBe(true);
+      expect(limit().value).toBe("4096");
+      if (phase === "saving") {
+        const reads = models.credentials.mock.calls.length;
+        await act(async () => saving.resolve({ ok: true }));
+        expect(models.credentials).toHaveBeenCalledTimes(reads);
+        expect(opened.textContent).not.toContain("Saved.");
+        expect(limit().value).toBe("4096");
+      } else expect(models.saveModelSettings).not.toHaveBeenCalled();
+    } finally {
+      await view.unmount();
+    }
+  },
+);
 
 it.each([false, true])(
   "saves model-enabled effort without changing another model (protocol change %s)",
@@ -1945,17 +2010,17 @@ it("keeps the committed connection revision when a settings readback supersedes 
   useCompatibleConnections([connection]);
   const view = await renderSettings();
   const reading = deferred<ModelCredential[]>();
+  const saving = deferred<{ ok: true }>();
   models.credentials
     .mockReturnValueOnce(reading.promise)
     .mockResolvedValue([{ ...connection, connectionRevision: 8 }]);
   models.connect.mockResolvedValue({ ...connection, connectionRevision: 8 });
+  models.saveModelSettings.mockReturnValueOnce(saving.promise);
   try {
     const save = () =>
       buttons(view.container, "Save").find(
         (item) => !item.closest('[data-testid="model-settings-panel"]'),
       )!;
-    await act(async () => save().click());
-    expect(models.credentials).toHaveBeenCalledTimes(2);
     const panel = view.container.querySelector<HTMLElement>(
       '[data-testid="model-settings-panel"]',
     )!;
@@ -1964,6 +2029,10 @@ it("keeps the committed connection revision when a settings readback supersedes 
     )!;
     await typeInto(document.getElementById(label.htmlFor) as HTMLInputElement, "2048");
     await act(async () => buttons(panel, "Save")[0]?.click());
+    await act(async () => save().click());
+    expect(models.credentials).toHaveBeenCalledTimes(2);
+    await act(async () => saving.resolve({ ok: true }));
+    expect(models.credentials).toHaveBeenCalledTimes(3);
     await act(async () => reading.resolve([{ ...connection, connectionRevision: 8 }]));
     await act(async () => save().click());
     expect(models.connect.mock.calls.at(-1)?.[0].expectedRevision).toBe(8);

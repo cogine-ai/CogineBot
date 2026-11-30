@@ -854,10 +854,12 @@ function ModelsForm({
     apiProtocol,
     headerRows,
   });
+  // Account-scoped limits use the per-model editor so saving cannot select a model.
   const builtinLimitSave =
     !isOpenAiCompatible &&
     provider !== "chatgpt-plan" &&
-    Boolean(credential) &&
+    credential !== undefined &&
+    (provider !== "openai-codex" || credential.authKind === "api_key") &&
     selected !== undefined &&
     catalog.includes(selected) &&
     apiKey.trim().length === 0;
@@ -2095,13 +2097,19 @@ function ModelsForm({
         credential={credential}
         modelId={settingsModelId}
         entry={selected}
+        connectionPending={pending === "connect" || oauthPending}
         saveSettings={async (values) => {
           const requestContext = await captureApiRequestContext();
           if (!settingsCurrent())
             throw new Error(t("Model connection changed. Reload and try again."));
           await rpc(
             "models/saveModelSettings",
-            { credentialId: credential.id, modelId: settingsModelId, settings: values },
+            {
+              credentialId: credential.id,
+              expectedRevision: credential.connectionRevision,
+              modelId: settingsModelId,
+              settings: values,
+            },
             { requestContext },
           );
         }}
@@ -2116,6 +2124,7 @@ function ModelsForm({
             keepForm: true,
           });
           if (!applied || !current()) throw new Error(t("Could not load model settings"));
+          return applied.connectionRevision === credential.connectionRevision;
         }}
       />
     ) : null;

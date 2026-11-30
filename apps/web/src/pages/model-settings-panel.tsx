@@ -11,25 +11,48 @@ import {
   modelSettingsRequest,
 } from "@rakazo/core";
 import { Button, ModelSettingsFields } from "@rakazo/ui-web";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ModelCatalogEntry } from "../lib/model-auth";
 import { useSpaceRpc } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
 
-/** One model's own settings on the connection that runs it. */
-export function ModelSettingsPanel({
-  credential,
-  modelId,
-  entry,
-  spaceId,
-  onSaved,
-}: {
+type ModelSettingsPanelProps = {
   credential: ModelCredential;
   modelId: string;
   entry: ModelCatalogEntry | undefined;
   spaceId?: string;
+  connectionPending: boolean;
   onSaved: () => Promise<unknown>;
-}) {
+};
+
+/** Keep the disclosure open while replacing the editor for a newer connection revision. */
+export function ModelSettingsPanel(props: ModelSettingsPanelProps) {
+  const { credential, modelId } = props;
+  const customized = modelHasOwnSettings(credential, modelId);
+  return (
+    <details
+      data-testid="model-settings-panel"
+      className="mt-4 text-[13.5px] text-muted-foreground"
+    >
+      <summary className="cursor-pointer">
+        <Trans>Advanced</Trans>
+        {" · "}
+        {customized ? <Trans>Adjusted</Trans> : <Trans>Default</Trans>}
+      </summary>
+      <ModelSettingsEditor key={credential.connectionRevision} {...props} customized={customized} />
+    </details>
+  );
+}
+
+function ModelSettingsEditor({
+  credential,
+  modelId,
+  entry,
+  spaceId,
+  connectionPending,
+  onSaved,
+  customized,
+}: ModelSettingsPanelProps & { customized: boolean }) {
   const { t } = useLingui();
   const rpc = useSpaceRpc();
   const provider = credential.provider;
@@ -38,13 +61,20 @@ export function ModelSettingsPanel({
   const [edited, setEdited] = useState<Fields | null>(null);
   const fields = edited ?? saved;
   const [pending, setPending] = useState(false);
+  const disabled = connectionPending || pending;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const defaults = modelSettingsDefaults(provider, entry);
   const capabilities = modelCapabilitiesConfigurable(provider, entry);
   const dirty = (Object.keys(fields) as (keyof Fields)[]).some((key) => fields[key] !== saved[key]);
 
-  const customized = modelHasOwnSettings(credential, modelId);
   const resettable =
     customized || Object.keys(credentialModelSettings(credential, modelId)).length > 0;
 
@@ -60,7 +90,12 @@ export function ModelSettingsPanel({
     setPending(true);
     try {
       await rpc.models.saveModelSettings(
-        { credentialId: credential.id, modelId, settings },
+        {
+          credentialId: credential.id,
+          expectedRevision: credential.connectionRevision,
+          modelId,
+          settings,
+        },
         { context: { spaceId } },
       );
     } catch (err) {
@@ -68,6 +103,7 @@ export function ModelSettingsPanel({
       setPending(false);
       return;
     }
+    if (!mounted.current) return;
     try {
       await onSaved();
       setEdited(null);
@@ -97,75 +133,65 @@ export function ModelSettingsPanel({
   }
 
   return (
-    <details
-      data-testid="model-settings-panel"
-      className="mt-4 text-[13.5px] text-muted-foreground"
-    >
-      <summary className="cursor-pointer">
-        <Trans>Advanced</Trans>
-        {" · "}
-        {customized ? <Trans>Adjusted</Trans> : <Trans>Default</Trans>}
-      </summary>
-      <div className="mt-4">
-        {error ? (
-          <p className="mb-4 text-body text-destructive" role="alert">
-            {error}
-          </p>
-        ) : null}
-        {notice ? (
-          <p className="mb-4 text-body text-success" role="status">
-            {notice}
-          </p>
-        ) : null}
-        <ModelSettingsFields
-          disabled={pending}
-          contextWindow={fields.contextWindow}
-          onContextWindowChange={(contextWindow) => update({ contextWindow })}
-          contextWindowLabel={t`Context limit`}
-          contextWindowPlaceholder={defaults.contextWindow?.toString()}
-          maxTokens={fields.maxTokens}
-          onMaxTokensChange={(maxTokens) => update({ maxTokens })}
-          maxTokensLabel={t`Maximum output tokens`}
-          maxTokensPlaceholder={defaults.maxTokens?.toString()}
-          capabilities={capabilities}
-          images={fields.images}
-          onImagesChange={(images) => update({ images })}
-          imagesLabel={t`Supports images`}
-          maxImagesPerPrompt={fields.maxImagesPerPrompt}
-          onMaxImagesPerPromptChange={(maxImagesPerPrompt) => update({ maxImagesPerPrompt })}
-          maxImagesLabel={t`Maximum images per request`}
-          reasoning={fields.reasoning}
-          onReasoningChange={(reasoning) => update({ reasoning })}
-          reasoningLabel={t`Supports thinking`}
-        />
-        {dirty || resettable ? (
-          <div className="mt-4 flex items-center gap-2">
-            {dirty ? (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={pending}
-                onClick={() => void save()}
-              >
-                {pending ? <Trans>Saving…</Trans> : <Trans>Save</Trans>}
-              </Button>
-            ) : null}
-            {resettable ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="text-muted-foreground"
-                disabled={pending}
-                onClick={() => void persist({})}
-              >
-                <Trans>Reset to defaults</Trans>
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
-    </details>
+    <div className="mt-4">
+      {error ? (
+        <p className="mb-4 text-body text-destructive" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {notice ? (
+        <p className="mb-4 text-body text-success" role="status">
+          {notice}
+        </p>
+      ) : null}
+      <ModelSettingsFields
+        disabled={disabled}
+        contextWindow={fields.contextWindow}
+        onContextWindowChange={(contextWindow) => update({ contextWindow })}
+        contextWindowLabel={t`Context limit`}
+        contextWindowPlaceholder={defaults.contextWindow?.toString()}
+        maxTokens={fields.maxTokens}
+        onMaxTokensChange={(maxTokens) => update({ maxTokens })}
+        maxTokensLabel={t`Maximum output tokens`}
+        maxTokensPlaceholder={defaults.maxTokens?.toString()}
+        capabilities={capabilities}
+        images={fields.images}
+        onImagesChange={(images) => update({ images })}
+        imagesLabel={t`Supports images`}
+        maxImagesPerPrompt={fields.maxImagesPerPrompt}
+        onMaxImagesPerPromptChange={(maxImagesPerPrompt) => update({ maxImagesPerPrompt })}
+        maxImagesLabel={t`Maximum images per request`}
+        reasoning={fields.reasoning}
+        onReasoningChange={(reasoning) => update({ reasoning })}
+        reasoningLabel={t`Supports thinking`}
+      />
+      {dirty || resettable ? (
+        <div className="mt-4 flex items-center gap-2">
+          {dirty ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={disabled}
+              onClick={() => void save()}
+            >
+              {pending ? <Trans>Saving…</Trans> : <Trans>Save</Trans>}
+            </Button>
+          ) : null}
+          {resettable ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground"
+              disabled={disabled}
+              onClick={() => void persist({})}
+            >
+              <Trans>Reset to defaults</Trans>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }

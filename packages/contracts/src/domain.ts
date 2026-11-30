@@ -1278,6 +1278,7 @@ export const MAX_MODEL_SETTINGS_PER_CONNECTION = 200;
 
 export const ModelSettingsSaveSchema = z.object({
   credentialId: Id,
+  expectedRevision: z.number().int().positive().optional(),
   modelId: z.string().trim().min(1).max(512),
   settings: ModelSettingsSchema,
 });
@@ -1316,6 +1317,8 @@ export const ModelCredentialSchema = z.object({
   providerListedModelIds: z.array(z.string()).optional(),
   /** Additional model entries scoped to the current revision of this connection. */
   connectionCatalogModels: z.array(z.lazy(() => ModelCatalogEntrySchema)).optional(),
+  /** Bundled choices for this connection, including its saved option when unavailable. */
+  connectionCatalogBundledModels: z.array(z.lazy(() => ModelCatalogEntrySchema)).optional(),
   /** Image declarations for bundled models, scoped to this connection revision. */
   connectionCatalogImages: z.record(z.string(), z.boolean().nullable()).optional(),
   savedProviderCatalogModelIds: z.array(z.string()).optional(),
