@@ -6,6 +6,7 @@ import {
   resolveGazeAvatar,
   resolvePersonaColorDef,
 } from "@rakazo/core";
+import { botDisplayColor } from "@rakazo/ui-tokens";
 import {
   BotAvatar,
   defaultBotAvatarValue,
@@ -258,7 +259,10 @@ export function AvatarStudioPopover({
                       selected ? "border-muted-foreground" : "border-transparent"
                     }`}
                   >
-                    <span className="size-6 rounded-full" style={{ backgroundColor: color }} />
+                    <span
+                      className="size-6 rounded-full"
+                      style={{ backgroundColor: botDisplayColor(color) }}
+                    />
                   </button>
                 );
               })}

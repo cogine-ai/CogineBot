@@ -1,10 +1,10 @@
 import { parseBotAvatarValue } from "@rakazo/contracts";
 import { DEFAULT_GROK_BOT_COLOR, resolvePersonaColorDef } from "@rakazo/core";
+import { botDisplayColor, isWhiteBotColor } from "@rakazo/ui-tokens";
 import type { CSSProperties } from "react";
 
-export function botAccentStyle(identity: string, avatar: string): CSSProperties {
-  const parsed = parseBotAvatarValue(avatar);
-  const color = resolvePersonaColorDef(
+function avatarColorDef(identity: string, parsed: ReturnType<typeof parseBotAvatarValue>) {
+  return resolvePersonaColorDef(
     identity,
     parsed.kind === "image"
       ? DEFAULT_GROK_BOT_COLOR
@@ -12,12 +12,27 @@ export function botAccentStyle(identity: string, avatar: string): CSSProperties 
         ? parsed.raw || DEFAULT_GROK_BOT_COLOR
         : parsed.color,
   );
-  const white = color.id === "white" || color.hex.toLowerCase() === "#fff";
+}
+
+export function botAccentStyle(identity: string, avatar: string): CSSProperties {
+  const color = avatarColorDef(identity, parseBotAvatarValue(avatar));
+  const white = isWhiteBotColor(color.hex);
   return {
     "--bot": white ? "var(--primary)" : color.hex,
     "--bot-foreground": white ? "var(--primary-foreground)" : color.eyeColor,
     "--bot-dark": white ? "var(--foreground)" : color.dark,
     "--bot-light": white ? "var(--foreground)" : color.light,
+  } as CSSProperties;
+}
+
+export function botThreadAccentStyle(identity: string, avatar: string): CSSProperties | undefined {
+  const parsed = parseBotAvatarValue(avatar);
+  if (parsed.kind === "image") return undefined;
+  const { hex } = avatarColorDef(identity, parsed);
+  if (isWhiteBotColor(hex)) return undefined;
+  return {
+    "--bot": botDisplayColor(hex),
+    "--bot-thread-name-dark": botDisplayColor(hex, "dark-name"),
   } as CSSProperties;
 }
 

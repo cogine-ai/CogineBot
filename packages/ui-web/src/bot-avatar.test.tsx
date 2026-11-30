@@ -44,7 +44,7 @@ describe("companion avatars", () => {
         expect(html).toContain(`data-eyes="${expected.eyesKey}"`);
         expect(html).toContain('viewBox="10 10 80 80"');
         expect(html).toContain(`min-width:${size}px;min-height:${size}px;flex:none;aspect-ratio:1`);
-        expect(html).toContain('fill="#F5A15D"');
+        expect(html).toContain('fill="#C87426"');
       }
     }
   });

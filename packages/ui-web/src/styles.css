@@ -20,6 +20,7 @@
   --color-chat-user: var(--chat-user);
   --color-chat-user-foreground: var(--chat-user-foreground);
   --color-bot: var(--bot);
+  --color-bot-thread-name-dark: var(--bot-thread-name-dark);
   --color-bot-foreground: var(--bot-foreground);
   --color-bot-soft: var(--bot-soft);
   --color-bot-ink: var(--bot-ink);

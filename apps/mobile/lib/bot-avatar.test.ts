@@ -8,7 +8,7 @@ describe("mobile bot avatar presentation", () => {
       const presented = mobileBotAvatarPresentation(`#8B5CF6::shape_${shapeIndex}`, "bot-1");
       expect(presented).toEqual({
         kind: "shape",
-        color: "#8B5CF6",
+        color: "#9664FF",
         eyeColor: GAZE_INK_COLOR,
         ...resolveGazeAvatar("bot-1", shapeIndex),
       });
@@ -20,6 +20,13 @@ describe("mobile bot avatar presentation", () => {
     const recolored = mobileBotAvatarPresentation("#EAB308", "bot-1");
     expect(initial).toMatchObject({ kind: "color", ...resolveGazeAvatar("bot-1") });
     expect(recolored).toMatchObject({ kind: "color", ...resolveGazeAvatar("bot-1") });
+  });
+
+  it("uses the shared fill and existing eyes for a preset", () => {
+    expect(mobileBotAvatarPresentation("#56C4B7::shape_0", "bot-1")).toMatchObject({
+      color: "#1CA194",
+      eyeColor: GAZE_INK_COLOR,
+    });
   });
 
   it("preserves uploaded images and does not render remote URLs", () => {

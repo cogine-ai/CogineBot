@@ -36,7 +36,7 @@ import { ActiveBotGlyph } from "../../components/ai/CollaborationMarker";
 import { VoiceChatCard } from "../../components/call/VoiceChatCard";
 import { DelegatedApprovalCard } from "../../components/DelegatedApprovalCard";
 import type { ArtifactTarget } from "../../lib/artifact-open";
-import { botAccentStyle } from "../../lib/bot-accent";
+import { botAccentStyle, botThreadAccentStyle } from "../../lib/bot-accent";
 import type { projectPageCards } from "../../lib/page-cards";
 import { quoteDraftForSelection } from "../../lib/quote-selection";
 import { messageHasVisibleBlocks } from "../../lib/tool-activity-view";
@@ -169,6 +169,10 @@ export const Transcript = memo(function Transcript({
       .filter((message) => messageHasVisibleBlocks(message.blocks, showToolActivity)),
   );
   const singleChat = Boolean(singleBot);
+  const threadAccent = useMemo(
+    () => (singleBot ? botThreadAccentStyle(singleBot.id, singleBot.color) : undefined),
+    [singleBot],
+  );
   const [quoteDraft, setQuoteDraft] = useState<{
     message: ThreadMessage;
     text: string;
@@ -438,7 +442,9 @@ export const Transcript = memo(function Transcript({
           data-testid="conversation-column"
           data-single-bot-thread={singleBot ? "" : undefined}
           data-bot-accent={singleBot ? "" : undefined}
-          style={singleBot ? botAccentStyle(singleBot.id, singleBot.color) : undefined}
+          style={
+            threadAccent ?? (singleBot ? botAccentStyle(singleBot.id, singleBot.color) : undefined)
+          }
           className={cn("mx-auto flex w-full max-w-[764px] flex-col", !singleChat && "gap-5")}
         >
           {olderCursor != null ? (
@@ -537,6 +543,7 @@ export const Transcript = memo(function Transcript({
                         artifactTarget={artifactTarget}
                         message={message}
                         singleBot={peerReceipt ? undefined : singleBot}
+                        hasBotThreadAccent={Boolean(threadAccent)}
                         userContinues={userContinues}
                         canAnswer={
                           message.blocks.some(isApprovalAskBlock)

@@ -2,6 +2,7 @@ import type { ParsedBotAvatar } from "@rakazo/contracts";
 import { parseBotAvatarValue } from "@rakazo/contracts";
 import type { ResolvedGazeAvatar } from "@rakazo/core";
 import { GAZE_INK_COLOR, resolveGazeAvatar } from "@rakazo/core";
+import { botDisplayColor } from "@rakazo/ui-tokens";
 
 export type MobileBotAvatarPresentation =
   | Exclude<ParsedBotAvatar, { kind: "shape" } | { kind: "color" }>
@@ -16,7 +17,7 @@ export function mobileBotAvatarPresentation(
   if (parsed.kind !== "shape" && parsed.kind !== "color") return parsed;
   return {
     kind: parsed.kind,
-    color: parsed.color,
+    color: botDisplayColor(parsed.color),
     eyeColor: GAZE_INK_COLOR,
     ...resolveGazeAvatar(identity, parsed.kind === "shape" ? parsed.shapeIndex : undefined),
   };

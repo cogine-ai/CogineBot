@@ -105,7 +105,7 @@ test("a retained mention draft reflects current companion appearance without cha
     companion.id,
   );
   await expect(chip.locator(".rakazo-gaze-avatar")).toHaveAttribute("data-shape", "arch");
-  await expect(chip.locator(".rakazo-gaze-avatar > path")).toHaveAttribute("fill", "#62A8EC");
+  await expect(chip.locator(".rakazo-gaze-avatar > path")).toHaveAttribute("fill", "#4691D7");
   await captureScreenshot(page, testInfo, "retained-draft-current-companion-appearance");
 
   const sent = page.waitForRequest((request) => request.url().endsWith("/rpc/threads/send"));
