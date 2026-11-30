@@ -70,6 +70,7 @@ export const UpdateThinkingDefaultsInput = z.discriminatedUnion("scope", [
     scope: z.literal("account"),
     level: ThinkingLevelSchema.nullable(),
     followingSpaceIds: Id.array(),
+    followInCurrentSpace: revision.optional(),
   }),
   z.strictObject({
     ...write,

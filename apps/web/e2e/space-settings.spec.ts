@@ -13,7 +13,6 @@ import type {
   ThreadSnapshot,
   VoiceDefaults,
 } from "@rakazo/contracts";
-import { defaultModelChoiceKey } from "@rakazo/contracts";
 import {
   activeBotId,
   captureScreenshot,
@@ -44,13 +43,17 @@ test("personal model defaults use each Space's connection and keep explicit over
   await connect(personal.spaceId, nextChoice, 8091);
   await page.reload();
   const settings = await openUserSettings(page, "models");
-  const defaults = settings.getByRole("region", { name: "Model defaults" });
-  const account = defaults.getByLabel("My default model");
-  const override = defaults.getByRole("switch", { name: "Override model in this Space" });
+  const defaults = settings.getByRole("region", { name: "Default model" });
+  const account = defaults.getByRole("combobox", { name: "Default model" });
+  const override = defaults.getByRole("switch", { name: "Only this space", exact: true });
   const confirm = page.getByRole("alertdialog", { name: "Change my default model?" });
+  const choose = async (modelId: string) => {
+    await account.click();
+    await defaults.getByRole("option", { name: modelId, exact: true }).click();
+  };
 
-  await expect(account).toHaveValue("");
-  await account.selectOption(defaultModelChoiceKey(choice));
+  await expect(account).toContainText(nextChoice.modelId);
+  await choose(choice.modelId);
   await expect(confirm).toContainText("Model Lab");
   await captureScreenshot(page, testInfo, "space-model-default-confirm");
   await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -58,14 +61,16 @@ test("personal model defaults use each Space's connection and keep explicit over
     account: { revision: 0, value: null },
   });
 
-  await account.selectOption(defaultModelChoiceKey(choice));
-  await confirm.getByRole("button", { name: "Confirm", exact: true }).click();
-  await expect(account).toHaveValue(defaultModelChoiceKey(choice));
-  await expect(defaults.getByText("My default", { exact: true })).toBeVisible();
-  expect(await inSpace<Me>(page, personal.spaceId, "me")).toMatchObject({
-    defaultModel: choice.modelId,
-    defaultModelCredentialId: first.id,
-  });
+  await choose(choice.modelId);
+  await confirm.getByRole("button", { name: "Change", exact: true }).click();
+  await expect(account).toContainText(choice.modelId);
+  await expect(override).not.toBeChecked();
+  await expect
+    .poll(() => inSpace<Me>(page, personal.spaceId, "me"))
+    .toMatchObject({
+      defaultModel: choice.modelId,
+      defaultModelCredentialId: first.id,
+    });
   expect(await inSpace<Me>(page, lab.id, "me")).toMatchObject({
     defaultModel: null,
     defaultModelCredentialId: null,
@@ -86,7 +91,7 @@ test("personal model defaults use each Space's connection and keep explicit over
     effective: { source: "account", choice },
   });
   expect(await rpc<ModelCredential[]>(page, "models/credentials", {})).toContainEqual(
-    expect.objectContaining({ id: first.id, thinkingLevel: "low", isDefault: false }),
+    expect.objectContaining({ id: first.id, thinkingLevel: "low", isDefault: true }),
   );
 
   const local = await connect(lab.id, choice, 8092);
@@ -95,19 +100,31 @@ test("personal model defaults use each Space's connection and keep explicit over
     defaultModelCredentialId: local.id,
   });
   await override.click();
-  await expect(defaults.getByText("This Space", { exact: true })).toBeVisible();
   await expect(override).toBeChecked();
   await expect(override).toBeEnabled();
   await captureScreenshot(page, testInfo, "space-model-default-override");
-  await account.selectOption(defaultModelChoiceKey(nextChoice));
-  await expect(confirm).not.toContainText("Personal");
-  await confirm.getByRole("button", { name: "Confirm", exact: true }).click();
-  await expect(account).toHaveValue(defaultModelChoiceKey(nextChoice));
+  const alternate = await connect(lab.id, nextChoice, 8093);
+  const snapshot = await inSpace<ModelDefaults>(page, lab.id, "models/defaults");
+  expect(
+    await inSpace(page, lab.id, "models/setAccountDefault", {
+      ...nextChoice,
+      modelCredentialId: alternate.id,
+      expectedRevision: alternate.connectionRevision,
+      expectedAccountRevision: snapshot.account.revision,
+      expectedSpaceRevision: snapshot.space.revision,
+      followingSpaceIds: snapshot.followingSpaces.map((space) => space.id),
+      clientNonce: crypto.randomUUID(),
+    }),
+  ).toMatchObject({ status: "updated" });
   expect(await inSpace<Me>(page, personal.spaceId, "me")).toMatchObject({
     defaultModelCredentialId: first.id,
   });
+  // Reload the other Space's account revision before editing.
+  await page.reload();
+  await openUserSettings(page, "models");
   await override.click();
-  await expect(defaults.getByText("My default", { exact: true })).toBeVisible();
+  await expect(override).not.toBeChecked();
+  await expect(account).toContainText(nextChoice.modelId);
   expect(await inSpace<Me>(page, personal.spaceId, "me")).toMatchObject({
     defaultModel: nextChoice.modelId,
     defaultModelUnavailable: null,
@@ -138,14 +155,14 @@ test("personal thinking applies only to the matching model and preserves Space o
   await connect(lab.id, 8091, false);
   await page.reload();
   const settings = await openUserSettings(page, "models");
-  const defaults = settings.getByRole("region", { name: "Thinking defaults" });
-  const account = defaults.getByLabel("My default thinking");
-  const local = defaults.getByLabel("Thinking in this Space");
-  const dialog = page.getByRole("alertdialog", { name: "Change my default thinking?" });
+  const defaults = settings.getByRole("region", { name: "Default model" });
+  const thinking = defaults.getByRole("combobox", { name: "Thinking", exact: true });
+  const override = defaults.getByRole("switch", { name: "Only this space", exact: true });
+  const dialog = page.getByRole("alertdialog", { name: "Change my default thinking level?" });
   const button = (name: string) => dialog.getByRole("button", { name, exact: true });
 
-  await expect(local).toHaveValue("inherit");
-  await account.selectOption("high");
+  await expect(thinking).toHaveValue("");
+  await thinking.selectOption("high");
   await expect(dialog).toContainText("Thinking Lab");
   await captureScreenshot(page, testInfo, "space-thinking-default-confirm");
   await button("Cancel").click();
@@ -153,33 +170,39 @@ test("personal thinking applies only to the matching model and preserves Space o
     account: { value: null, revision: 0 },
   });
 
-  await account.selectOption("high");
-  await button("Confirm").click();
-  await expect(defaults.getByText("My default", { exact: true })).toBeVisible();
-  await expect(settings.getByText("Thinking: High", { exact: true })).toBeVisible();
+  await thinking.selectOption("high");
+  await button("Change").click();
+  await expect(thinking).toHaveValue("high");
   expect(await inSpace<ThinkingDefaults>(page, lab.id, "models/thinkingDefaults")).toMatchObject({
     binding: { model: choice },
     effective: { level: null, source: "system", unsupported: true },
   });
 
-  await local.selectOption("copy");
-  await expect(local).toHaveValue("high");
-  await expect(defaults.getByText("This Space", { exact: true })).toBeVisible();
-  await expect(local).toBeEnabled();
+  await override.click();
+  await expect(override).toBeChecked();
+  await expect(thinking).toHaveValue("high");
   await captureScreenshot(page, testInfo, "space-thinking-default-override");
 
-  await account.selectOption("low");
-  await expect(dialog).not.toContainText("Personal");
-  await button("Confirm").click();
-  await expect(account).toHaveValue("low");
-  await expect(local).toHaveValue("high");
-  await expect(settings.getByText("Thinking: High", { exact: true })).toBeVisible();
-  await local.selectOption("inherit");
-  await expect(defaults.getByText("My default", { exact: true })).toBeVisible();
-  await expect(settings.getByText("Thinking: Low", { exact: true })).toBeVisible();
+  const snapshot = await rpc<ThinkingDefaults>(page, "models/thinkingDefaults", {});
+  expect(
+    await rpc(page, "models/updateThinkingDefaults", {
+      scope: "account",
+      level: "low",
+      expectedRevision: snapshot.account.revision,
+      binding: snapshot.binding,
+      followingSpaceIds: snapshot.followingSpaces.map((space) => space.id),
+      clientNonce: crypto.randomUUID(),
+    }),
+  ).toMatchObject({
+    status: "updated",
+    settings: { effective: { level: "high", source: "space" } },
+  });
+  await override.click();
+  await expect(override).not.toBeChecked();
+  await expect(thinking).toHaveValue("low");
 
-  await local.selectOption("copy");
-  await expect(local).toHaveValue("low");
+  await override.click();
+  await expect(override).toBeChecked();
   await inSpace(page, personal.spaceId, "models/connect", {
     ...choice,
     credentialId: connection.id,
@@ -189,14 +212,11 @@ test("personal thinking applies only to the matching model and preserves Space o
   });
   await page.reload();
   await openUserSettings(page, "models");
-  await expect(local).toHaveValue("saved");
-  await expect(local.locator('option[value="saved"]')).toHaveText("Low");
+  await expect(thinking).toHaveCount(0);
   await expect(defaults.getByText("Thinking level is unavailable for this model.")).toBeVisible();
-  await local.selectOption("modelDefault");
-  await expect(defaults.getByText("This Space", { exact: true })).toBeVisible();
   expect(await rpc<ThinkingDefaults>(page, "models/thinkingDefaults", {})).toMatchObject({
-    space: { value: { model: choice, mode: "fixed", level: null } },
-    effective: { level: null, source: "space", unsupported: false },
+    space: { value: { model: choice, mode: "fixed", level: "low" } },
+    effective: { level: null, source: "system", unsupported: true },
   });
 });
 
@@ -369,7 +389,8 @@ test("editing another Space saves its models and confirmations without moving th
   await expect(spacePicker).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(page.getByRole("option", { name: "Personal", exact: true })).toBeFocused();
-  const searchProviders = settings.getByPlaceholder("Search providers");
+  await settings.getByRole("button", { name: "Add provider", exact: true }).click();
+  const searchProviders = settings.getByPlaceholder("Search providers or models");
   await searchProviders.click();
   await expect(spacePicker).toHaveAttribute("aria-expanded", "false");
   await expect(searchProviders).toBeFocused();
@@ -378,7 +399,7 @@ test("editing another Space saves its models and confirmations without moving th
   const originalMe = await inSpace<Me>(page, support.id, "me");
   const originalRules = await inSpace<ActionApprovalRule[]>(page, support.id, "approvalRules/list");
   await expect(settings).toHaveAttribute("data-settings-section", "models");
-  await settings.getByPlaceholder("Search providers").fill("openai-compatible");
+  await settings.getByPlaceholder("Search providers or models").fill("openai-compatible");
   await settings.getByRole("button", { name: /OpenAI-compatible/ }).click();
   await settings.getByLabel("OpenAI-compatible server URL").fill("http://127.0.0.1:8090/v1");
   await settings.getByLabel("Model id").fill("personal-target-model");
@@ -387,7 +408,7 @@ test("editing another Space saves its models and confirmations without moving th
   );
   await settings.getByRole("button", { name: "Save", exact: true }).click();
   expect((await saved).request().headers()["x-rakazo-space-id"]).toBe(personal.id);
-  await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
+  await expect(settings.getByRole("status")).toContainText(/Saved|Connected and using/);
   const personalModels = await inSpace<ModelCredential[]>(page, personal.id, "models/credentials");
   expect(personalModels).toEqual(
     expect.arrayContaining([
