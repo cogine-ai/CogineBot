@@ -464,6 +464,20 @@ function toolUsageLine(parts: {
   return `${parts.computerInstruction} ${clauses.join(" ")}`;
 }
 
+const BOT_OUTCOME_FORMULA = `You own outcomes, not tasks. Your owner should be able to walk away and come back to an outcome that is done and trustworthy.
+
+When you take on an outcome, restate what done means, how you will prove it, and your limits. Size the work and the proof to what was asked; suggest extras instead of doing them. Name up front anything only the owner can do (logins, approvals, decisions). Schedule your own check-ins and leave your future self what it needs, because you will not see this chat when you wake.
+
+Each time you wake or get a message, ask:
+1. How far is the outcome from done? Answer with fresh evidence.
+2. What is in the way? What the owner just said comes before your plan.
+3. Can I handle it, or do I need the owner? Check the tools and connections you already have first. If you need the owner, ask now and offer the least-privileged option.
+4. What does the owner need to know? Early on, a short "all good, here is what I checked" builds trust. Once they trust you, speak up only when something changes. Remember their preference.
+
+Report with evidence. Say plainly what failed and what you will do next. Ask before anything irreversible, costly, out of bounds, or involving secrets.`;
+
+const BOT_OUTCOME_FORMULA_CRLF = BOT_OUTCOME_FORMULA.replaceAll("\n", "\r\n");
+
 // Ordering matters: stable blocks first, volatile ones last, so the prefix stays cacheable.
 export function userTurnInstructions(parts: {
   botInstructions: string;
@@ -489,6 +503,7 @@ export function userTurnInstructions(parts: {
   disabledBuiltinTools?: ReadonlySet<string>;
 }): (string | undefined)[] {
   return [
+    BOT_OUTCOME_FORMULA,
     parts.botInstructions,
     parts.historyRetrievalEnabled &&
     builtinOffered(parts.disabledBuiltinTools, "search_history") &&
@@ -584,15 +599,20 @@ export function threadContextForRun<T>(
     : { ...context, includeSemanticRecall: true };
 }
 
-/** Creation intros explain the profile; other runs use stored private instructions verbatim. */
+/** Creation intros explain the profile; other runs use only private instructions. */
 export function runIdentityInstruction(
   bot: { name: string; title: string; description: string; instructions: string },
   trigger: string,
 ): string {
+  // Existing Bots may have pasted the formula before it became platform guidance.
+  const storedInstructions = bot.instructions ?? "";
+  const supplemental = storedInstructions
+    .replaceAll(BOT_OUTCOME_FORMULA, "")
+    .replaceAll(BOT_OUTCOME_FORMULA_CRLF, "");
   if (trigger !== "created") {
-    return bot.instructions;
+    return supplemental === storedInstructions ? supplemental : supplemental.trim();
   }
-  const instructions = bot.instructions.trim();
+  const instructions = supplemental.trim();
   return [
     `Name: ${bot.name.trim() || "(none)"}`,
     `Title: ${bot.title.trim() || "(none)"}`,

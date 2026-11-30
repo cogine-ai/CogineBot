@@ -1,4 +1,4 @@
-export type BotTemplateId = "research-v1" | "documents-v1" | "email-draft-v1";
+export type BotTemplateId = "research-v1" | "documents-v1" | "email-draft-v1" | "coding-v1";
 export type BotTemplateSelection = Readonly<{ templateId: BotTemplateId; version: 1 }>;
 export type BotCreationDraft = {
   name: string;
@@ -61,6 +61,17 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
         optional: true as const,
       }),
     ]),
+  }),
+  Object.freeze({
+    templateId: "coding-v1",
+    version: 1,
+    name: "编程",
+    title: "实现并验证代码改动",
+    description: "处理代码任务，提供可复现的验证结果。",
+    instructions:
+      "For code outcomes, evidence is test output, commit SHAs, CI links, and a command that reproduces in a clean setup. Fix the code, not the tests. For GitHub, first check the GitHub connector on the Integrations page.",
+    examplePrompt: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
+    requiredApps: Object.freeze([]),
   }),
 ]);
 

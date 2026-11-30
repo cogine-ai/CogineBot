@@ -16,6 +16,7 @@ import {
   missingTurnImagesInstruction,
   parseUpdateBotPatch,
   persistentComputerInstruction,
+  runIdentityInstruction,
   runNotificationsEnabled,
   selectBuiltinToolsForRun,
   settleSteeringAttachmentLoads,
@@ -1191,6 +1192,61 @@ describe("userTurnInstructions", () => {
     workspaceInstruction: "This entire computer workspace is your private home.",
     replyGuidance,
   };
+  const outcomeFormula = expect.stringMatching(/^You own outcomes, not tasks\./);
+
+  it("includes the platform outcome formula even when the Bot has no instructions", () => {
+    const instructions = userTurnInstructions({
+      ...base,
+      botInstructions: "",
+      groupContext: undefined,
+      messagingContext: undefined,
+      redactedMemoryContext: undefined,
+      redactedScratchpadContext: undefined,
+      hasHistoricalContext: false,
+      agentEnvironmentInstruction: undefined,
+      botDirectory: undefined,
+      pluginLine: undefined,
+      agentSkillsLine: undefined,
+      taughtSkillsLine: undefined,
+    }).filter(Boolean);
+
+    expect(instructions[0]).toEqual(outcomeFormula);
+    expect(instructions[0]).toContain("Schedule your own check-ins");
+  });
+
+  it.each(["created", "user", "routine", "follow_up"])(
+    "includes the formula once in %s runs and keeps the Bot's supplementary instructions",
+    (trigger) => {
+      const context = {
+        ...base,
+        groupContext: undefined,
+        messagingContext: undefined,
+        redactedMemoryContext: undefined,
+        redactedScratchpadContext: undefined,
+        hasHistoricalContext: false,
+        agentEnvironmentInstruction: undefined,
+        botDirectory: undefined,
+        pluginLine: undefined,
+        agentSkillsLine: undefined,
+        taughtSkillsLine: undefined,
+      };
+      const formula = userTurnInstructions(context)[0]!;
+      const bot = {
+        name: "Ada",
+        title: "Developer",
+        description: "Maintains this project.",
+        instructions: `${formula.replaceAll("\n", "\r\n")}\r\n\r\nKeep project-specific rules.`,
+      };
+      const instructions = userTurnInstructions({
+        ...context,
+        botInstructions: runIdentityInstruction(bot, trigger),
+      }).join("\n\n");
+
+      expect(instructions.match(/^You own outcomes, not tasks\./gm)).toHaveLength(1);
+      expect(instructions).toContain("Keep project-specific rules.");
+      expect(instructions.includes(bot.description)).toBe(trigger === "created");
+    },
+  );
 
   it("places stable guidance before volatile context when every optional context is present", () => {
     const instructions = userTurnInstructions({
@@ -1208,6 +1264,7 @@ describe("userTurnInstructions", () => {
     }).filter(Boolean);
 
     expect(instructions).toEqual([
+      outcomeFormula,
       "Bot instructions",
       computerLine,
       "This entire computer workspace is your private home.",
@@ -1243,6 +1300,7 @@ describe("userTurnInstructions", () => {
     }).filter(Boolean);
 
     expect(instructions).toEqual([
+      outcomeFormula,
       "Bot instructions",
       computerLine,
       "This entire computer workspace is your private home.",
@@ -1271,6 +1329,7 @@ describe("userTurnInstructions", () => {
     }).filter(Boolean);
 
     expect(instructions).toEqual([
+      outcomeFormula,
       "Bot instructions",
       computerLine,
       "Catalog guidance",

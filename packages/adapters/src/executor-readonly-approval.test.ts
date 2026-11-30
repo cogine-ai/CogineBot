@@ -3306,8 +3306,11 @@ describe("bot instructions in actual model requests", () => {
             : message.content.map((part) => part.text).join("\n"),
         )
         .join("\n");
+      const request = f.runtimeRun.mock.calls[0]![0];
+      expect(request.instructions).toMatch(/^You own outcomes, not tasks\./);
+      expect(system).toMatch(/^You own outcomes, not tasks\./);
       expect(system).toContain("A bot and a subagent are different.");
-      return { payload, system, request: f.runtimeRun.mock.calls[0]![0] };
+      return { payload, system, request };
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
@@ -3330,8 +3333,8 @@ describe("bot instructions in actual model requests", () => {
     "preserves the stored instruction bytes in the actual request: %j",
     async (instructions) => {
       const { system, request } = await modelRequest(instructions);
-      expect(request.instructions.startsWith(`${instructions}\n\n`)).toBe(true);
-      expect(system.startsWith(`${instructions}\n\n`)).toBe(true);
+      expect(request.instructions).toContain(`involving secrets.\n\n${instructions}\n\n`);
+      expect(system).toContain(`involving secrets.\n\n${instructions}\n\n`);
       expect(system).not.toContain("PUBLIC_DESCRIPTION_CANARY");
       expect(system).not.toContain("PUBLIC_NAME_CANARY");
       expect(system).not.toContain("PUBLIC_TITLE_CANARY");
@@ -3343,8 +3346,8 @@ describe("bot instructions in actual model requests", () => {
     async (template) => {
       const instructions = ` \n${template.instructions}\n追加：仅处理本次提供的材料。\n\t `;
       const { system, request, payload } = await modelRequest(instructions);
-      expect(request.instructions.startsWith(`${instructions}\n\n`)).toBe(true);
-      expect(system.startsWith(`${instructions}\n\n`)).toBe(true);
+      expect(request.instructions).toContain(`involving secrets.\n\n${instructions}\n\n`);
+      expect(system).toContain(`involving secrets.\n\n${instructions}\n\n`);
       expect(system).not.toContain("PUBLIC_DESCRIPTION_CANARY");
       expect(JSON.stringify(payload.messages)).not.toContain(template.examplePrompt);
     },
