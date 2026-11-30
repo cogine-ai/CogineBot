@@ -2,6 +2,7 @@ import { copyFile, lstat, mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
 import { createServer } from "node:net";
 import path from "node:path";
 import type { DesktopLocalStackState } from "@rakazo/contracts";
+import { retryPublicImagePull } from "@rakazo/core/node/docker-public-pull";
 import type { DockerFailureKind, RunDocker, RunDockerResult } from "./docker-cli.js";
 import {
   classifyDockerFailure,
@@ -10,7 +11,6 @@ import {
   dockerSpawnEnv,
   resolveDockerBinary,
 } from "./docker-cli.js";
-import { retryPullWithoutMissingHelpers } from "./docker-pull-config.js";
 import { readPrivateFile, writePrivateFile } from "./setup-store.js";
 
 export const STACK_DIR_NAME = "stack";
@@ -496,9 +496,28 @@ export class LocalStackController {
     let pulled = await this.compose(binary, ["pull"], PULL_TIMEOUT_MS, signal);
     let recoveredPull = false;
     if (pulled.code !== 0 && !interrupted(signal, pulled)) {
-      const retried = await retryPullWithoutMissingHelpers(
-        pulled,
-        { cwd: this.deps.stackDir, env: this.deps.env, platform: this.deps.platform, signal },
+      const retried = await retryPublicImagePull(
+        `${pulled.stderr}\n${pulled.stdout}`,
+        {
+          cwd: this.deps.stackDir,
+          env: this.deps.env,
+          signal,
+          imageArgs: [
+            "compose",
+            "--env-file",
+            STACK_ENV_FILE,
+            "-f",
+            STACK_COMPOSE_FILE,
+            "--project-name",
+            STACK_PROJECT_NAME,
+            "config",
+            "--images",
+          ],
+        },
+        async (args) => {
+          const result = await this.docker(binary, args, DOCKER_INFO_TIMEOUT_MS, signal, true);
+          return { ok: result.code === 0, output: result.stdout };
+        },
         (env) => this.compose(binary, ["pull"], PULL_TIMEOUT_MS, signal, env),
       );
       if (retried !== null) {
