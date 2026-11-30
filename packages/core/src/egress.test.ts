@@ -69,8 +69,56 @@ describe("sitesInText", () => {
     ]).toEqual(["example.org"]);
   });
 
+  it.each([
+    "https://forum.example.org/topic/章节、attacker.com",
+    "https://forum.example.org/topic?next=章节、https://attacker.com",
+  ])("keeps CJK punctuation inside a URL path or query out of site discovery: %s", (url) => {
+    expect([...sitesInText(url)]).toEqual(["example.org"]);
+  });
+
   it("skips email addresses, file names and words without a public suffix", () => {
     expect([...sitesInText("Email bob@mail.example.com about notes.txt and index.ts")]).toEqual([]);
+  });
+
+  it("skips file names and local paths even when they contain public suffixes", () => {
+    expect([
+      ...sitesInText(
+        "Read handoff.md, check.sh and report.com.md. Open ./docs/example.com, src/notes.md and C:\\docs\\report.org.com.",
+      ),
+    ]).toEqual([]);
+  });
+
+  it.each(["、", "，", "。", "；", "！", "？", "）"])(
+    "separates URL mentions delimited by %s in Chinese text",
+    (separator) => {
+      expect([
+        ...sitesInText(
+          `显式https://handoff.md${separator}http://check.sh，读取 ./docs/example.com。`,
+        ),
+      ]).toEqual(["handoff.md", "check.sh"]);
+    },
+  );
+
+  it.each(["、", "，", "；", "！", "）"])(
+    "uses the URL parser's destination for %s inside a hostname",
+    (punctuation) => {
+      const url = `https://example.com${punctuation}example.org/report`;
+      expect([...sitesInText(url)]).toEqual([urlSite(url)]);
+    },
+  );
+
+  it("preserves ideographic full stops inside explicit URL hostnames", () => {
+    expect([
+      ...sitesInText(
+        "Read https://docs。example.org/report and https://example.com。example.net/report.",
+      ),
+    ]).toEqual(["example.org", "example.net"]);
+  });
+
+  it("preserves explicit URLs with ambiguous suffixes and supported bare sites", () => {
+    expect([
+      ...sitesInText("Visit https://handoff.md/ and http://check.sh/, then example.org/docs."),
+    ]).toEqual(["handoff.md", "check.sh", "example.org"]);
   });
 
   it.each([
