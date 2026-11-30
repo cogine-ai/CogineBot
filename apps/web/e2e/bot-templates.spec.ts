@@ -140,6 +140,12 @@ for (const scenario of scenarios) {
     const before = await rpc<Bot[]>(page, "bots/list", {});
     await openNewBot(page);
     let form = await choose(page, scenario);
+    const computerMode = scenario.id === "testing-v1" ? "dedicated" : "team";
+    const computerOption = computerMode === "dedicated" ? "private" : "team";
+    await expect(form.getByTestId(`create-bot-${computerOption}`)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     expect(creates).toEqual([]);
     if (scenario.id === "research-v1") {
       await captureScreenshot(page, testInfo, "a6-template-preview");
@@ -201,7 +207,7 @@ for (const scenario of scenarios) {
       description: "Public team role",
       instructions: rules,
       notifyOnFinish: true,
-      computerMode: "team",
+      computerMode,
       spawnKey: expect.stringMatching(/^bot-create:.+/),
     });
     const botId = activeBotId(page);
@@ -209,6 +215,7 @@ for (const scenario of scenarios) {
       name,
       description: "Public team role",
       instructions: rules,
+      computerMode,
     });
     const example = page.getByRole("button", { name: "Try example", exact: true });
     await expect(example).toBeEnabled();

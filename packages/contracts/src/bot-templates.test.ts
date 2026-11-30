@@ -78,6 +78,11 @@ describe("built-in bot templates", () => {
 });
 
 describe("template creation drafts", () => {
+  it("starts the testing role on a dedicated computer", () => {
+    const template = getBotTemplate("testing-v1", 1)!;
+    expect(botTemplateDraft(template).computerMode).toBe("dedicated");
+  });
+
   it("keeps edits independent from immutable templates and blank defaults", () => {
     const template = getBotTemplate("research-v1", 1)!;
     const draft = botTemplateDraft(template);

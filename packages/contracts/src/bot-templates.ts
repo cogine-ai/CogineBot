@@ -116,7 +116,7 @@ export function botTemplateDraft(template: BotTemplate | null): BotCreationDraft
     description: template?.description ?? "",
     instructions: template?.instructions ?? "",
     notifyOnFinish: true,
-    computerMode: "team",
+    computerMode: template?.templateId === "testing-v1" ? "dedicated" : "team",
   };
 }
 
