@@ -81,6 +81,17 @@ describe("sitesInText", () => {
     ]).toEqual([]);
   });
 
+  it.each(["、", "，", "。", "；", "！", "？", "）"])(
+    "separates URL mentions delimited by %s in Chinese text",
+    (separator) => {
+      expect([
+        ...sitesInText(
+          `显式https://handoff.md${separator}http://check.sh，读取 ./docs/example.com。`,
+        ),
+      ]).toEqual(["handoff.md", "check.sh"]);
+    },
+  );
+
   it("preserves explicit URLs with ambiguous suffixes and supported bare sites", () => {
     expect([
       ...sitesInText("Visit https://handoff.md/ and http://check.sh/, then example.org/docs."),

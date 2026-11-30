@@ -28,7 +28,8 @@ export function normalizedHttpUrl(input: string): string | undefined {
   return httpUrl(input)?.href;
 }
 
-const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"'`]+/gi;
+// CJK sentence punctuation delimits URLs in prose without intervening whitespace.
+const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"'`、，。；：！？（）【】「」『』《》]+/gi;
 // Delimit email-shaped text instead of requiring ASCII-only addresses or a public suffix.
 const EMAIL_IN_TEXT =
   /(?:"(?:[^"\\\r\n]|\\.)*"|(?<![^\s<>()[\]\\,;:"@，；、！？])[^\s<>()[\]\\,;:"@，；、！？]+)@(?:\[[^\]\r\n]+\]|[^\s<>()[\]\\,;:"@，；、！？]+)/g;

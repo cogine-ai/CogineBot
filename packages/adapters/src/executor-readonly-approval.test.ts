@@ -5763,6 +5763,39 @@ describe("connector read-only metadata and approval enforcement", () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it("shows separate sites in the Routine approval card for adjacent URLs in Chinese", async () => {
+    const f = fixture({
+      name: "schedule_create",
+      builtin: true,
+      rules: [{ effect: "always_allow", matchKind: "tool", matchValue: "schedule_create" }],
+    });
+    const args = {
+      name: "Daily inspection",
+      prompt: "显式https://handoff.md、http://check.sh",
+      every: 1,
+      unit: "days",
+    };
+    f.setCalls([{ args, executionId: "schedule-cjk-sites" }]);
+    await f.run();
+
+    const effect = f.effects.find((row) => row.kind === "schedule_create");
+    expect(effect).toMatchObject({
+      status: "intended",
+      request: ["routine-site-approval-v1", args, ["handoff.md", "check.sh"]],
+    });
+    expect(f.pauseRunForInput).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        blocks: [
+          expect.objectContaining({
+            kind: "ask",
+            approvalEffectId: effect?.id,
+            detail: "handoff.md\ncheck.sh",
+          }),
+        ],
+      }),
+    );
+  });
+
   it("creates a Routine with file references without requesting site approval", async () => {
     const f = fixture({
       name: "schedule_create",
