@@ -91,14 +91,17 @@ function setup(rows: ReturnType<typeof savedSkill>[] = []) {
 }
 
 describe("built-in skill precedence in the API", () => {
+  const matchesInterrogate = (skill: { name: string }) =>
+    skill.name.trim().toLowerCase() === "interrogate";
+
   it.each(["interrogate", " Interrogate "])(
     "keeps %j listed, readable and mutable",
     async (name) => {
       const { service } = setup([savedSkill(name)]);
-      await expect(service.list(actor)).resolves.toEqual([
+      expect((await service.list(actor)).filter(matchesInterrogate)).toEqual([
         expect.objectContaining({ id: "saved-1", name, readOnly: false }),
       ]);
-      await expect(service.listWithContent(actor)).resolves.toEqual([
+      expect((await service.listWithContent(actor)).filter(matchesInterrogate)).toEqual([
         expect.objectContaining({ id: "saved-1", content: expect.stringContaining("Saved steps") }),
       ]);
       await expect(service.get(actor, { name: " INTERROGATE " })).resolves.toMatchObject({
@@ -140,7 +143,7 @@ describe("built-in skill precedence in the API", () => {
         id: "builtin:Interrogate",
         readOnly: true,
       });
-      await expect(service.list(actor)).resolves.toEqual([
+      expect((await service.list(actor)).filter(matchesInterrogate)).toEqual([
         expect.objectContaining({ id: "builtin:Interrogate" }),
       ]);
       await expect(service.get(actor, { skillId: "saved-1" })).rejects.toThrow();

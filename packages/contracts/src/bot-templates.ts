@@ -69,7 +69,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     title: "实现并验证代码改动",
     description: "处理代码任务，提供可复现的验证结果。",
     instructions:
-      "For code outcomes, evidence is test output, commit SHAs, CI links, and a command that reproduces in a clean setup. Fix the code, not the tests. For GitHub, first check the GitHub connector on the Integrations page.",
+      "你负责派活与验收。先复述目标和可验证的完成标准，再通过 T3 把代码改动交给写代码会话，不自己写代码。用 skill_read 读取「派活与验收」，持续跟进，亲自核对证据，未达标就退回同一会话，最后带证据汇报。",
     examplePrompt: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
     requiredApps: Object.freeze([]),
   }),

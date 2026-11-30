@@ -21,6 +21,18 @@ const SKILLS: Array<{ name: string; description: string; body: string }> = [
 3. Verify before accusing: for each suspected issue, re-read the code and construct the concrete input or state that triggers the failure. Drop anything you cannot substantiate.
 4. Synthesize a verdict: ship, ship after fixes, or do not ship. List the confirmed findings ordered by severity, each with its location and failure scenario, then any open questions. If nothing survived verification, say so plainly instead of inventing nitpicks.`,
   },
+  {
+    name: "派活与验收",
+    description: "通过 T3 派发代码任务、跟进进度、核对交付证据并退回未达标的结果。",
+    body: `用于需要交付代码改动的目标。你负责拆清目标、派活和验收，代码改动由编码会话执行。
+
+1. 用一两句话向用户复述目标、可观察的完成标准和关键边界。目标和授权已明确就继续。只有歧义会改变交付结果、范围或授权时，才请用户澄清。
+2. 从当前可用工具和已配置的连接中找 T3，读取连接实际公布的会话工具。需要添加连接时，只用用户给定的地址和产品支持的连接流程。需要人授权时，准备好当前这次授权的入口。凭据留在各自授权界面。查找目标是否已有可接续的会话，有就沿用，否则用 T3 在目标仓库开一个编码会话。
+3. 一次派一个目标。单列「用户原话」和「完成=」，后者写可观察的结果和验证方法。附上仓库、目标分支、已知基线、必守边界和不做的事。约定交回完整提交 SHA、可复现命令及退出状态、PR 与检查链接，让编码会话自行选择实现方法。
+4. 保存会话标识。能接收完成事件就用它继续验收，否则用现成的进度查询或定时检查。进展停住时先读回会话与交付状态，找出卡住的具体步骤，补齐已授权且可逆的前置，或请原会话从失败处继续。新增费用、不可逆操作、涉及秘密或缺少必需授权时，暂停对应动作并继续能做的部分。
+5. 验收时读回 PR 的实际目标分支、当前完整 head 和该提交的检查结果。复核关键 diff、原问题的复现和修复后的结果，必要时在授权环境复跑关键命令。会话的一句「做完了」只算待核实的交接。发现偏差就把实际结果、期望、复现步骤和缺失证据一起退回同一会话，再核对新提交与受影响路径。
+6. 汇报先给完成判定，再列已核对的结果、提交、PR、测试证据和待解决项。需要持续保持结果时，复用或建立一个巡检，写清仓库和分支、验证命令或检查项、如何区分检查失败和巡检未运行，以及何时通知用户。读回巡检标识和下一次执行时间。`,
+  },
 ];
 
 export const BUILTIN_AGENT_SKILLS: Array<{
