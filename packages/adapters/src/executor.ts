@@ -898,7 +898,9 @@ type ShellSeparator = "pipe" | "and" | "or" | "seq" | "background";
 type PreparedDesktopCommand =
   | { command: string; literals: Readonly<Record<string, string>> }
   | { reason: string };
-type AssignmentEntry = { name: string; value: string | null };
+const EXIT_STATUS = Symbol("shell exit status");
+type ShellAssignmentValue = string | typeof EXIT_STATUS;
+type AssignmentEntry = { name: string; value: ShellAssignmentValue | null };
 type PendingHeredoc = {
   delimiter: string;
   quoted: boolean;
@@ -1040,7 +1042,8 @@ function parseAssignment(raw: string): AssignmentEntry | undefined {
   if (append?.[1]) return { name: append[1], value: null };
   const match = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(raw);
   if (!match?.[1]) return undefined;
-  const value = literalAssignmentValue(raw.slice(match[0].length));
+  const rhs = raw.slice(match[0].length);
+  const value = rhs === "$?" || rhs === `\${?}` ? EXIT_STATUS : literalAssignmentValue(rhs);
   return { name: match[1], value: value ?? null };
 }
 
@@ -1141,7 +1144,7 @@ function identifierFromToken(token: string | undefined): string | undefined {
 function activateOperand(
   raw: string,
   words: readonly string[],
-  env: ReadonlyMap<string, string>,
+  env: ReadonlyMap<string, ShellAssignmentValue>,
 ): string | undefined {
   const literal = literalCommandToken(raw);
   if (literal !== undefined) return literal;
@@ -1153,16 +1156,19 @@ function activateOperand(
   for (const word of words) {
     const parsed = parseAssignment(word);
     if (!parsed) break;
-    if (parsed.name === name && parsed.value !== null) return parsed.value;
+    if (parsed.name === name && parsed.value !== null) {
+      return typeof parsed.value === "string" ? parsed.value : undefined;
+    }
   }
-  return env.get(name);
+  const value = env.get(name);
+  return typeof value === "string" ? value : undefined;
 }
 
 function isActivateWriteTarget(
   op: string,
   raw: string,
   words: readonly string[],
-  env: ReadonlyMap<string, string>,
+  env: ReadonlyMap<string, ShellAssignmentValue>,
 ): boolean {
   if (op !== ">" && op !== ">>" && op !== "&>" && op !== ">&") return false;
   const text = activateOperand(raw, words, env);
@@ -1173,7 +1179,7 @@ function isActivateWriteTarget(
 
 function commandWritesActivateScript(
   words: readonly string[],
-  env: ReadonlyMap<string, string>,
+  env: ReadonlyMap<string, ShellAssignmentValue>,
 ): boolean {
   const index = primaryCommandIndex(words);
   if (index === undefined) return false;
@@ -1219,7 +1225,7 @@ function copyCommandWritesActivate(
   base: string,
   args: readonly string[],
   words: readonly string[],
-  env: ReadonlyMap<string, string>,
+  env: ReadonlyMap<string, ShellAssignmentValue>,
 ): boolean {
   const letters = COPY_ARGUMENT_LETTERS[base] ?? "t";
   let targetDir: string | undefined;
@@ -2424,6 +2430,17 @@ function isHeredocDataSinkPipeline(names: readonly string[]): boolean {
   return names.length > 0 && names.every((name) => HEREDOC_DATA_SINKS.has(name));
 }
 
+function isStatusReportOperand(words: readonly string[]): boolean {
+  if (words.length === 1 && words[0] === "exit") return true;
+  if (words.length !== 2 || words[0] !== "printf") return false;
+  const format = literalCommandToken(words[1] ?? "");
+  return (
+    format !== undefined &&
+    !format.startsWith("-") &&
+    /^(?:[A-Za-z0-9 _.:=\\/-]|%[dis%])+$/.test(format)
+  );
+}
+
 /** Shell, source, or a wrapper that can hide them. Used after a heredoc was consumed. */
 function isShellOrSourceCommand(words: readonly string[]): boolean {
   const base = commandBasename(words);
@@ -2447,7 +2464,8 @@ function isShellOrSourceCommand(words: readonly string[]): boolean {
  * literal activate path, or a write that can plant that activate script).
  */
 function prepareDesktopGuardCommand(source: string): PreparedDesktopCommand {
-  const env = new Map<string, string>();
+  const env = new Map<string, ShellAssignmentValue>();
+  let lookupLoopVariable: string | undefined;
   const literals: Record<string, string> = {};
   const usedKeys = new Set<string>();
   const pending: PendingHeredoc[] = [];
@@ -2511,6 +2529,17 @@ function prepareDesktopGuardCommand(source: string): PreparedDesktopCommand {
     finishWord();
     const words = commandWords;
     commandWords = [];
+    // Only the immediately following "do command -v" can inspect this list.
+    // The original program names remain visible to the protected-word checks.
+    lookupLoopVariable =
+      kind === "seq" &&
+      !inPipeline &&
+      words[0] === "for" &&
+      words[2] === "in" &&
+      words.length > 3 &&
+      words.slice(3).every((word) => /^[A-Za-z0-9][A-Za-z0-9_.+-]*$/.test(word))
+        ? identifierFromToken(words[1])
+        : undefined;
     // Only sinks in this pipeline survive, so their redirects are the heredoc's output.
     // Resolve them in the directory this command runs in, before a later cd moves.
     if (pipelineHasHeredoc) {
@@ -2611,6 +2640,39 @@ function prepareDesktopGuardCommand(source: string): PreparedDesktopCommand {
       atWordStart = false;
       return undefined;
     }
+    const following = source[expansion.end];
+    const boundary = (character: string | undefined) =>
+      character === undefined || /[ \t\n;&|]/.test(character);
+    // Keep the numeric type through assignment. A status is never treated as a
+    // known literal path, program, or redirect target.
+    if (
+      expansion.name === "?" &&
+      !redirectNext &&
+      !quote &&
+      !commandWords.length &&
+      /^[a-z][a-z0-9_]*=$/.test(rawWord) &&
+      boundary(following)
+    ) {
+      rawWord += expansion.raw;
+      out += "0";
+      index = expansion.end;
+      atWordStart = false;
+      return undefined;
+    }
+    const quotedOperand =
+      !redirectNext &&
+      quote === '"' &&
+      rawWord === '"' &&
+      following === '"' &&
+      boundary(source[expansion.end + 1]);
+    const lookupOperand =
+      expansion.simple &&
+      quotedOperand &&
+      expansion.name === lookupLoopVariable &&
+      commandWords.length === 3 &&
+      commandWords[0] === "do" &&
+      commandWords[1] === "command" &&
+      commandWords[2] === "-v";
     rawWord += expansion.raw;
     if (!expansion.simple) {
       const hazard = braceExpansionHazard(expansion.raw);
@@ -2618,7 +2680,15 @@ function prepareDesktopGuardCommand(source: string): PreparedDesktopCommand {
       out += expansion.raw;
     } else {
       const value = env.get(expansion.name);
-      if (value === undefined || !substituteLiterals) out += expansion.raw;
+      if (lookupOperand) out += "program";
+      else if (
+        value === EXIT_STATUS &&
+        substituteLiterals &&
+        quotedOperand &&
+        isStatusReportOperand(commandWords)
+      )
+        out += "0";
+      else if (typeof value !== "string" || !substituteLiterals) out += expansion.raw;
       else {
         const key = freshLiteralKey(source, usedKeys);
         literals[key] = value;
