@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { BOT_TEMPLATES, botTemplateDraft, getBotTemplate, isBotCreationSpawnKey } from "./index.js";
 
 describe("built-in bot templates", () => {
-  it("offers the three exact editable Chinese v1 scenarios", () => {
+  it("offers the exact editable Chinese v1 scenarios", () => {
     expect(BOT_TEMPLATES).toEqual([
       {
         templateId: "research-v1",
@@ -36,6 +36,17 @@ describe("built-in bot templates", () => {
           "核对收件人、上下文和附件，给出简短、可编辑的邮件草稿。没有连接邮箱时请用户提供内容；不要声称已读取。发送、删除和批量修改仍走产品现有授权流程。",
         examplePrompt: "根据这封邮件起草回复，先给我审阅，不要发送。",
         requiredApps: [{ anyOf: ["gmail", "outlook-mail"], optional: true }],
+      },
+      {
+        templateId: "coding-v1",
+        version: 1,
+        name: "编程",
+        title: "实现并验证代码改动",
+        description: "处理代码任务，提供可复现的验证结果。",
+        instructions:
+          "For code outcomes, evidence is test output, commit SHAs, CI links, and a command that reproduces in a clean setup. Fix the code, not the tests. For GitHub, first check the GitHub connector on the Integrations page.",
+        examplePrompt: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
+        requiredApps: [],
       },
     ]);
     expect(getBotTemplate("research-v1", 1)).toBe(BOT_TEMPLATES[0]);

@@ -53,6 +53,15 @@ const scenarios = [
       "核对收件人、上下文和附件，给出简短、可编辑的邮件草稿。没有连接邮箱时请用户提供内容；不要声称已读取。发送、删除和批量修改仍走产品现有授权流程。",
     example: "根据这封邮件起草回复，先给我审阅，不要发送。",
   },
+  {
+    id: "coding-v1",
+    name: "编程",
+    title: "实现并验证代码改动",
+    description: "处理代码任务，提供可复现的验证结果。",
+    instructions:
+      "For code outcomes, evidence is test output, commit SHAs, CI links, and a command that reproduces in a clean setup. Fix the code, not the tests. For GitHub, first check the GitHub connector on the Integrations page.",
+    example: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
+  },
 ] as const;
 
 async function account(page: Page, label: string) {
@@ -130,10 +139,15 @@ for (const scenario of scenarios) {
       ).toBeVisible();
     }
     const name = `Edited ${scenario.name}`;
-    const rules = `  # ${scenario.id} private rules\n\nKeep these exact blank lines.\n\n`;
+    const rules =
+      scenario.id === "coding-v1"
+        ? scenario.instructions
+        : `  # ${scenario.id} private rules\n\nKeep these exact blank lines.\n\n`;
     await form.getByLabel("Name", { exact: true }).fill(name);
     await form.getByRole("textbox", { name: "Description", exact: true }).fill("Public team role");
-    await form.getByRole("textbox", { name: "Instructions", exact: true }).fill(rules);
+    if (scenario.id !== "coding-v1") {
+      await form.getByRole("textbox", { name: "Instructions", exact: true }).fill(rules);
+    }
     const create = form.getByRole("button", { name: "Create", exact: true });
     await expect(create).toBeEnabled();
     if (scenario.id === "email-draft-v1") {
@@ -154,6 +168,9 @@ for (const scenario of scenarios) {
       await create.scrollIntoViewIfNeeded();
       await expect(create).toBeInViewport({ ratio: 1 });
       await captureScreenshot(page, testInfo, "a6-optional-email-preview");
+    }
+    if (scenario.id === "coding-v1") {
+      await captureScreenshot(page, testInfo, "a6-coding-template-preview");
     }
     await create.click();
     await expect(
@@ -188,6 +205,9 @@ for (const scenario of scenarios) {
     await expect(composer(page)).toHaveValue(scenario.example);
     await expect(example).toHaveCount(0);
     expect(sends).toEqual([]);
+    if (scenario.id === "coding-v1") {
+      await captureScreenshot(page, testInfo, "a6-coding-template-example");
+    }
   });
 }
 
