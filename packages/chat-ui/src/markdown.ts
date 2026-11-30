@@ -10,6 +10,30 @@ export type ChatMarkdownProps = {
   onOpenPage?: (pageId: string) => void;
 };
 
+// Trim only ASCII spaces at the edge touching parsed inline code. A line break,
+// a space next to Latin prose, and the contents of code are meaningful.
+const cjkCodeBoundary = String.raw`[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f，。！？；：、“”‘’（）【】《》〈〉…—]`;
+const spaceBeforeCode = new RegExp(`(${cjkCodeBoundary}) +$`, "u");
+const spaceAfterCode = new RegExp(`^ +(${cjkCodeBoundary})`, "u");
+
+export function compactInlineCodeSpacing<T extends { type?: string }, K extends keyof T>(
+  nodes: readonly T[],
+  isInlineCode: (node: T) => boolean,
+  textKey: K,
+): void {
+  for (const [index, node] of nodes.entries()) {
+    if (!isInlineCode(node)) continue;
+    const before = nodes[index - 1];
+    const after = nodes[index + 1];
+    if (before?.type === "text" && typeof before[textKey] === "string") {
+      before[textKey] = before[textKey].replace(spaceBeforeCode, "$1") as T[K];
+    }
+    if (after?.type === "text" && typeof after[textKey] === "string") {
+      after[textKey] = after[textKey].replace(spaceAfterCode, "$1") as T[K];
+    }
+  }
+}
+
 const PAGE_REFERENCE_PATTERN = "page:([A-Za-z0-9_-]{1,64})";
 const PAGE_URL_PATTERN = new RegExp(`^${PAGE_REFERENCE_PATTERN}$`);
 

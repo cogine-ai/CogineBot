@@ -35,6 +35,7 @@ import {
 } from "react-native";
 import type { ChatMarkdownProps } from "./markdown";
 import {
+  compactInlineCodeSpacing,
   inlineMarkdownImageSrc,
   LinkFaviconsContext,
   LinkFaviconsPausedContext,
@@ -71,10 +72,31 @@ const POP_ISOLATE = "\u2069";
 
 const libraryRules = libraryRenderRules(Text);
 
+type InlineSpacingToken = {
+  type: string;
+  content: string;
+  children: InlineSpacingToken[] | null;
+};
+
 // One shared parser: the Markdown components memoize on its identity.
 const markdownParser = createMarkdownIt();
 markdownParser.validateLink = keepMarkdownLinkToken;
 linkifyExplicitUrls(markdownParser);
+markdownParser.core.ruler.after(
+  "text_join",
+  "rakazo_inline_code_spacing",
+  ({ tokens }: { tokens: InlineSpacingToken[] }) => {
+    for (const token of tokens) {
+      if (token.type === "inline" && token.children) {
+        compactInlineCodeSpacing(
+          token.children,
+          (child) => child.type === "code_inline",
+          "content",
+        );
+      }
+    }
+  },
+);
 
 /** Read the renderer's native Markdown AST without rendering or fetching images. */
 export function visibleNativeTextFromMarkdown(source: string): string {

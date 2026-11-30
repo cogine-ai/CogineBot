@@ -6481,6 +6481,7 @@ export function ShellPage() {
               scrollRef={messageScroll}
               paused={Boolean(peerConversation)}
               botName={active?.name}
+              singleBot={inGroup ? undefined : active}
               scrollRequest={scrollRequest}
               onScrollRequestHandled={clearScrollRequest}
               artifactTarget={transcriptArtifactTarget}

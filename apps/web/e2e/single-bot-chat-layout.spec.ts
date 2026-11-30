@@ -1,0 +1,181 @@
+import type { Locator } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import type { MessageBlock, ThreadSnapshot } from "@rakazo/contracts";
+import {
+  activeBotId,
+  captureScreenshot,
+  completeOnboarding,
+  createNamedBot,
+  rpc,
+  signup,
+} from "./helpers";
+
+const fixtureText = "从附件 `ledger-lite.zip` 解压， `export_csv()` 会按日期导出。";
+const transcriptText = "从附件ledger-lite.zip解压，export_csv()会按日期导出。";
+
+test("single Bot chat aligns grouped messages and follows the avatar accent", async ({
+  page,
+}, testInfo) => {
+  const databaseUrl = process.env.DATABASE_URL;
+  const isolatedDatabase = process.env.VERIFY_ISOLATED_DATABASE;
+  test.skip(
+    !databaseUrl || !isolatedDatabase || process.env.SANDBOX_PROVIDER !== "fake",
+    "Requires the isolated verification database",
+  );
+  const connection = new URL(databaseUrl!);
+  expect(["127.0.0.1", "localhost", "[::1]"]).toContain(connection.hostname);
+  expect(connection.pathname).toBe(`/${isolatedDatabase}`);
+
+  await page.setViewportSize({ width: 1300, height: 1050 });
+  await signup(page, `thread-layout-${Date.now()}@example.test`, "password12", "Chat Layout");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const peerId = await createNamedBot(page, "Design Bot");
+  await rpc(page, "bots/update", { botId, name: "Coding-1", color: "#3B82F6::shape_0" });
+  const group = await rpc<{ id: string }>(page, "groups/create", {
+    name: "Layout group",
+    botIds: [botId, peerId],
+  });
+  const single = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
+  const team = await rpc<ThreadSnapshot>(page, "threads/get", { groupId: group.id });
+
+  const { createDb, createThreadMessageInTransaction } = await import(
+    "../../../packages/db/src/index"
+  );
+  const db = createDb(connection.toString(), {
+    poolMax: 1,
+    applicationName: "chat-layout-fixture",
+  });
+  type Fixture = { role: "user" | "bot"; at: number; blocks: MessageBlock[] };
+  const text = (value: string): MessageBlock => ({ kind: "text", text: value });
+  const messages: Fixture[] = [
+    { role: "user", at: 0, blocks: [text("请把账目导出成 CSV。")] },
+    { role: "user", at: 15, blocks: [text("好了吗？")] },
+    { role: "bot", at: 40, blocks: [text("功能写好了，六项测试都已通过。")] },
+    {
+      role: "bot",
+      at: 65,
+      blocks: [
+        {
+          kind: "file",
+          artifactId: "layout-fixture-zip",
+          name: "ledger-lite.zip",
+          mimeType: "application/zip",
+          size: 3072,
+        },
+      ],
+    },
+    { role: "bot", at: 92, blocks: [text(`${fixtureText}\n\n\`\`\`ts\nexport_csv()\n\`\`\``)] },
+    { role: "bot", at: 110, blocks: [{ kind: "card", lines: [{ k: "Tests", v: "6 passed" }] }] },
+    { role: "bot", at: 411, blocks: [text("可以进入下一步。")] },
+  ];
+  let ids: string[] = [];
+  try {
+    const [identity] = await db.prisma.$queryRaw<
+      Array<{ name: string }>
+    >`SELECT current_database() AS name`;
+    expect(identity?.name).toBe(isolatedDatabase);
+    const base = Date.UTC(2026, 0, 15, 10, 41);
+    ids = await db.prisma.$transaction(async (tx) => {
+      const saved: string[] = [];
+      for (const threadId of [single.threadId, team.threadId]) {
+        for (const fixture of threadId === single.threadId ? messages : messages.slice(0, 3)) {
+          const message = await createThreadMessageInTransaction(tx, {
+            threadId,
+            botId: fixture.role === "bot" ? botId : undefined,
+            role: fixture.role,
+            blocks: fixture.blocks,
+          });
+          await tx.message.update({
+            where: { id: message.id },
+            data: { createdAt: new Date(base + fixture.at * 1000) },
+          });
+          if (threadId === single.threadId) saved.push(message.id);
+        }
+      }
+      return saved;
+    });
+  } finally {
+    await db.prisma.$disconnect();
+    await db.pool.end();
+  }
+
+  await page.goto(`/app/${botId}`);
+  const column = page.getByTestId("conversation-column");
+  const row = (index: number) => column.locator(`[data-message-id="${ids[index]}"]`);
+  const bubble = (index: number) => row(index).getByTestId("message-user-bubble");
+  const background = (element: Locator) =>
+    element.evaluate((node) => getComputedStyle(node).backgroundColor);
+  await expect(row(6)).toBeVisible();
+  await expect(column).toHaveAttribute("data-single-bot-thread", "");
+  await expect(row(2).getByTestId("message-speaker")).toHaveText(/Coding-1/);
+  await expect(row(3).getByTestId("message-speaker")).toHaveCount(0);
+  await expect(row(4).getByTestId("message-speaker")).toHaveCount(0);
+  await expect(row(5).getByTestId("message-speaker")).toHaveCount(0);
+  await expect(row(6).getByTestId("message-speaker")).toHaveCount(1);
+  const content = [
+    row(2).getByTestId("message-bot-bubble"),
+    row(3).getByRole("button", { name: /ledger-lite\.zip/ }),
+    row(4).getByTestId("message-bot-bubble"),
+    row(5).getByText("Tests", { exact: true }),
+  ];
+  const widthOrigin = (await column.boundingBox())!.x;
+  for (const block of content.slice(0, 3)) {
+    expect((await block.boundingBox())!.x - widthOrigin).toBeCloseTo(32, 0);
+  }
+  expect((await content[3]!.locator("../..").boundingBox())!.x - widthOrigin).toBeCloseTo(32, 0);
+  const gap = async (before: number, after: number) => {
+    const previous = (await row(before).boundingBox())!;
+    return (await row(after).boundingBox())!.y - previous.y - previous.height;
+  };
+  expect(await gap(0, 1)).toBeCloseTo(10, 0);
+  expect(await gap(1, 2)).toBeCloseTo(22, 0);
+  expect(await gap(2, 3)).toBeCloseTo(10, 0);
+  expect(await gap(5, 6)).toBeCloseTo(22, 0);
+
+  await expect(bubble(0)).toHaveCSS("border-bottom-right-radius", "5px");
+  await expect(bubble(1)).toHaveCSS("border-bottom-right-radius", "18px");
+  await expect(row(2).getByTestId("message-bot-bubble")).toHaveCSS(
+    "background-color",
+    "rgba(0, 0, 0, 0)",
+  );
+  const markdown = row(4).locator(".rk-chat-markdown");
+  await expect(markdown.locator("p")).toHaveText(transcriptText);
+  await expect(markdown.locator("p > code").first()).not.toHaveCSS(
+    "background-color",
+    "rgba(0, 0, 0, 0)",
+  );
+  await expect(markdown.locator("pre > code")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(markdown.locator("pre")).toHaveCSS("border-top-width", "0px");
+  await captureScreenshot(page, testInfo, "d268-single-chat-layout");
+
+  const blue = await background(bubble(0));
+  await page.getByTestId("bot-settings-trigger").click();
+  await page.getByTestId("avatar-studio-trigger").click();
+  await page.getByRole("button", { name: "Color #F5A15D", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("bot-settings").getByRole("status")).toHaveText("Saved");
+  await expect.poll(() => background(bubble(0))).not.toBe(blue);
+  await captureScreenshot(page, testInfo, "d268-single-chat-avatar-accent");
+  const orange = await background(bubble(0));
+
+  await rpc(page, "bots/update", { botId, color: "#FFFFFF::shape_0" });
+  await page.reload();
+  await expect(row(6)).toBeVisible();
+  const whiteAccent = await column.evaluate((node) => {
+    const styles = getComputedStyle(node);
+    return ["--bot", "--primary"].map((token) => styles.getPropertyValue(token).trim());
+  });
+  expect(whiteAccent[0]).toBe(whiteAccent[1]);
+  expect(await background(bubble(0))).not.toBe(orange);
+  await captureScreenshot(page, testInfo, "d268-single-chat-white-accent");
+
+  await page.goto(`/app/g/${group.id}`);
+  await expect(page.getByTestId("message-user-bubble")).toHaveCount(2);
+  const groupBubble = page.getByTestId("message-user-bubble").first();
+  await expect(groupBubble).toHaveClass(/bg-chat-user/);
+  await expect(groupBubble).toHaveCSS("border-bottom-right-radius", "18px");
+  await expect(column).not.toHaveAttribute("data-single-bot-thread");
+  expect(await background(groupBubble)).not.toBe(blue);
+  await captureScreenshot(page, testInfo, "d268-group-chat");
+});
