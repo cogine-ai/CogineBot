@@ -6814,6 +6814,27 @@ describe("export.bot", () => {
     ]);
   });
 
+  it.each(["team", "dedicated"] as const)(
+    "exports the bot's isolated project on a %s Computer",
+    async (scope) => {
+      const desktopFile = scope === "team" ? "bots/bot-1/result.bin" : "result.bin";
+      const home = await homeWith({ [desktopFile]: "desktop" });
+      const projects = path.join(roots[roots.length - 1]!, "project-workspaces", "home-1");
+      for (const owner of ["bot-1", "bot-2"]) {
+        await home.ensureHomeDirectory("home-1", owner);
+        await writeFile(
+          path.join(projects, owner, "result.bin"),
+          owner === "bot-1" ? Buffer.from([0xff]) : "peer",
+        );
+      }
+      await writeFile(path.join(projects, "bot-1/.state"), "hidden");
+      expect(await exportFiles(scope, home)).toEqual([
+        { path: "project://result.bin", content: "/w==", encoding: "base64" },
+        { path: "result.bin", content: "desktop" },
+      ]);
+    },
+  );
+
   it("keeps the bot's files that another bot links to", async () => {
     const home = await homeWith({
       "bots/bot-1/attachments/photo.bin": Uint8Array.from([0, 255]),
