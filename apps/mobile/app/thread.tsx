@@ -1,6 +1,5 @@
 import type { MenuAction } from "@expo/ui/community/menu";
 import { useDelegatedApprovals } from "@rakazo/chat-ui/delegated-approvals";
-import { ChatMarkdown } from "@rakazo/chat-ui/native";
 import type {
   AgentSkillCatalogEntry,
   Connection,
@@ -8,19 +7,16 @@ import type {
   DelegatedApproval,
   ImageHandling,
   ImageInputStatus,
-  MessageBlock,
   MessageReaction,
   ReadAloudEffective,
   Routine,
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
 import {
-  canReactToThreadMessage,
   DelegatedApprovalAction,
   HISTORY_LOOKUP_STATUS,
   IMAGE_INPUT_PREVIEW_DELAY_MS,
   imageInputRouteKey,
-  MESSAGE_REACTIONS,
 } from "@rakazo/contracts";
 import type { AnnouncementEvent, ComposerMention, SlashActionId, ThreadItem } from "@rakazo/core";
 import {
@@ -30,16 +26,11 @@ import {
   attachmentLabels,
   attachmentsForThread,
   buildComposerMentionOptions,
-  cloudAgentHttpsUrl,
-  formatFileSize,
   formatMessageTime,
   forwardProbeAfterPage,
   groupVoiceChats,
   hasNewThreadWork,
-  isApprovalAskBlock,
-  isPeerReceiptBlocks,
   isRunTerminalEvent,
-  isSecretAskBlock,
   latestAnswerableAskMessageId,
   leaveThreadWindow,
   liveNarrationStatusLine,
@@ -55,17 +46,14 @@ import {
   replyAttachment,
   resolveComposerSendPlan,
   resolvePersonaColorDef,
-  selectedAskActionLabel,
   shouldResetHistoryAfterClear,
   threadClearCancelledRunIds,
   threadWindowMessages,
   timeSeparatorIds,
   userVisibleMessages,
-  type WebsiteLoginAnswerUnconfirmed,
   withLiveStreamingProgress,
   withoutLegacyPageCardFallbacks,
 } from "@rakazo/core";
-import * as Clipboard from "expo-clipboard";
 import {
   useFocusEffect,
   useIsFocused,
@@ -74,9 +62,7 @@ import {
   useRouter,
 } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
-import type { ReactNode } from "react";
 import {
-  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -85,14 +71,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type {
-  GestureResponderEvent,
-  LayoutChangeEvent,
-  ListRenderItemInfo,
-  NativeScrollEvent,
-  NativeSyntheticEvent,
-  TextProps,
-} from "react-native";
+import type { ListRenderItemInfo, NativeScrollEvent, NativeSyntheticEvent } from "react-native";
 import {
   ActionSheetIOS,
   ActivityIndicator,
@@ -101,61 +80,42 @@ import {
   FlatList,
   Image,
   Keyboard,
-  Linking,
   Modal,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   useWindowDimensions,
   View,
 } from "react-native";
 import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AppConnectCard } from "../components/AppConnectCard";
-import { AskActions } from "../components/AskActions";
-import { ApprovalDetails } from "../components/approval-details";
 import { AttachmentLabel } from "../components/attachment-label";
 import { BotAvatar } from "../components/bot-avatar";
-import { BotSettingsCard } from "../components/bot-settings-card";
-import { ChoiceCard } from "../components/ChoiceCard";
-import { ComputerCard } from "../components/ComputerCard";
 import { ComposerReplyPreview } from "../components/composer-reply-preview";
 import { FailedSendBubble } from "../components/failed-send-bubble";
 import { GlassSurface } from "../components/glass-surface";
-import { HistorySourcesCard } from "../components/history-sources-card";
-import type { ImageArtifactPreviewTarget } from "../components/image-artifact-viewer";
 import { ImageInputChoice } from "../components/image-input-choice";
-import { InlineImageAttachment } from "../components/inline-image-attachment";
-import { McpApprovalCard } from "../components/McpApprovalCard";
 import type { MarkdownArtifactPreviewTarget } from "../components/markdown-artifact-preview";
 import { MarkdownArtifactPreview } from "../components/markdown-artifact-preview";
-import { presentMessageMenu } from "../components/message-action-menu";
-import { MessageCaption } from "../components/message-caption";
-import { MessageContextMenu } from "../components/message-context-menu";
 import { NativeActionButton } from "../components/native-action-button";
 import { NativeSymbol } from "../components/native-symbol";
-import {
-  NewestPageCards,
-  PageCard,
-  PagePreviewRowBounds,
-  PagePreviewViewport,
-  usePagePreviewViewport,
-} from "../components/pages/page-card";
+import { PagePreviewViewport, usePagePreviewViewport } from "../components/pages/page-card";
 import { ReplyDismissButton } from "../components/reply-dismiss-button";
-import { ReplyLine } from "../components/reply-line";
 import { ThreadErrorNotices } from "../components/run-error-notice";
 import { SelectTextSheet } from "../components/select-text-sheet";
 import { trailingHeaderOptions } from "../components/sheet-header";
+import type { MessageRowActions } from "../components/thread/MessageRow";
+import { MessageRow } from "../components/thread/MessageRow";
+import { memberName, speakerColorFor } from "../components/thread/message-speaker";
+import { QuoteSheet } from "../components/thread/QuoteSheet";
 import type { ThreadComposerHandle } from "../components/thread-composer";
 import { ThreadComposer } from "../components/thread-composer";
 import { TimeSeparator } from "../components/time-separator";
 import { VoiceChatCard } from "../components/VoiceChatCard";
 import { WorkingIndicator } from "../components/WorkingIndicator";
-import { WebsiteLoginSheet } from "../components/website-login-sheet";
 import type {
   MobileBot,
   MobileGroup,
@@ -167,7 +127,6 @@ import type {
 import {
   applyMobileThreadEvent,
   blockText,
-  copyableMobileMessageText,
   currentApiBase,
   currentApiBaseGeneration,
   currentSpaceSelectionGeneration,
@@ -179,7 +138,6 @@ import {
   prependMobileMessagePage,
   protectMobileMessagePage,
   rpc,
-  selectableMobileMessageText,
   selectedSpaceId,
   selectSpace,
   subscribeSpaceSelectionPending,
@@ -187,7 +145,6 @@ import {
 } from "../lib/api";
 import { mobileTokens } from "../lib/appearance";
 import type { MobileArtifactTarget } from "../lib/artifact-open";
-import { openMobileArtifact } from "../lib/artifact-open";
 import { nextAutoSpeakAction } from "../lib/auto-speak";
 import { confirmDeleteBot, restoreArchivedBot } from "../lib/bot-lifecycle";
 import { retainUnchangedBotRoster } from "../lib/bot-roster";
@@ -204,7 +161,6 @@ import { loadDeviceVoiceEnabled } from "../lib/device-voice";
 import { available as dictationAvailable } from "../lib/dictation";
 import { cancelFocusPrompt, focusPromptThreadActive } from "../lib/focus-prompt";
 import { dateLocaleForUi, t, useI18n } from "../lib/i18n";
-import { isInlineImageMimeType } from "../lib/inline-image";
 import { integrationsCacheScope, isIntegrationsScopeCurrent } from "../lib/integrations-cache";
 import { KeyboardScrollBack } from "../lib/keyboard-scroll-back";
 import { saveLastBotId } from "../lib/last-bot";
@@ -213,15 +169,9 @@ import {
   resumeLiveNotifications,
   setOpenNotificationThread,
 } from "../lib/live-notifications";
-import { presentMessageActionSheet } from "../lib/message-action-sheet";
-import { buildMessageContextMenu, messageMenuReaction } from "../lib/message-context-menu";
 import {
   applyLocalChoiceDismissals,
   hasVisibleMessagePresentation,
-  isCenteredAgentEvent,
-  messagePresentationSegments,
-  quotableMessageSegments,
-  truncateQuoteExcerpt,
 } from "../lib/message-presentation";
 import type { MobileScope } from "../lib/mobile-scope";
 import {
@@ -262,8 +212,6 @@ import {
   savedChatTarget,
   writeSavedThread,
 } from "../lib/saved-chats";
-import { secretDestinationLabel } from "../lib/secret-destination";
-import { selectableTextFromMarkdown } from "../lib/selectable-text";
 import {
   currentReadySessionGeneration,
   currentSessionGeneration,
@@ -274,7 +222,6 @@ import { spaceRequestContext } from "../lib/space-request-context";
 import type { SendAttempt } from "../lib/thread-feedback";
 import { confirmEchoes, subscribeDelivered, useThreadFeedback } from "../lib/thread-feedback";
 import { ThreadJumpAnchor } from "../lib/thread-jump";
-import { ThreadReadOnlyContext } from "../lib/thread-read-only";
 import type { ThreadScrollAction, ThreadScrollState } from "../lib/thread-scroll";
 import { ThreadScrollBehavior } from "../lib/thread-scroll";
 import { reconcileVisibleThreadSnapshot } from "../lib/thread-snapshot";
@@ -290,7 +237,6 @@ import {
 } from "../lib/voice-call-entry";
 
 type PendingAttachment = PickedAttachment & { threadKey: string };
-type AskAction = NonNullable<Extract<MessageBlock, { kind: "ask" }>["actions"]>[number];
 
 function newClientNonce(): string {
   const webCrypto = globalThis.crypto;
@@ -298,22 +244,6 @@ function newClientNonce(): string {
     return webCrypto.randomUUID();
   }
   return `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function formatApprovalAnswer(
-  answer: string | undefined,
-  actions: AskAction[] | undefined,
-  approval: boolean,
-): string {
-  if (!answer) return t("Answered");
-  const selectedAction = actions?.find((action) => action.id === answer);
-  const outcome = selectedAction?.outcome;
-  if (approval && outcome === "created") return t("Created");
-  if (approval && outcome === "cancelled") return t("Cancelled");
-  if (approval && answer === "allow") return t("Allowed once");
-  if (approval && answer === "always") return t("Always allowed");
-  if (approval && answer === "deny") return t("Denied");
-  return t("Answered: {answer}", { answer: selectedAskActionLabel(answer, actions) });
 }
 
 function formatAttachmentSkip(item: { name: string; reason: string }): string {
@@ -337,15 +267,6 @@ function isWorkingStatus(status: string | undefined): boolean {
     status === "waiting_takeover" ||
     status === "waiting_limit"
   );
-}
-
-function collaborationDeliveryLabel(
-  status: Extract<MessageBlock, { kind: "bot_message_sent" }>["deliveryStatus"],
-): string | undefined {
-  if (status === "policy_disabled") return t("Automatic collaboration stopped");
-  if (status === "waiting_peer") return t("Waiting…");
-  if (status === "completed") return t("Done");
-  return undefined;
 }
 
 const ATTACHMENT_PLACEHOLDER_LINE = /^\[(?:image|file|chart): .*\]$/;
@@ -3982,95 +3903,6 @@ function Thread({
   );
 }
 
-function QuoteSheet({
-  message,
-  onCancel,
-  onQuote,
-}: {
-  message: MobileMessage;
-  onCancel: () => void;
-  onQuote: (excerpt: string) => void;
-}) {
-  const tokens = useMobileTokens();
-  const insets = useSafeAreaInsets();
-  const segments = useMemo(() => quotableMessageSegments(message.role, message.blocks), [message]);
-  const [selection, setSelection] = useState<{
-    segment: number;
-    start: number;
-    end: number;
-  } | null>(null);
-  const [revision, setRevision] = useState(0);
-  const selectedText = selection === null ? undefined : segments[selection.segment];
-  const start = selection ? Math.min(selection.start, selection.end) : 0;
-  const end = selection ? Math.max(selection.start, selection.end) : 0;
-  const excerpt =
-    selectedText === undefined ? "" : truncateQuoteExcerpt(selectedText.slice(start, end).trim());
-
-  return (
-    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onCancel}>
-      <View
-        accessibilityViewIsModal
-        style={{
-          flex: 1,
-          backgroundColor: tokens.background,
-          // Page sheets clear the notch on iOS; Android modals are full-screen.
-          paddingTop: Platform.OS === "ios" ? 12 : insets.top + 12,
-          paddingBottom: insets.bottom,
-        }}
-      >
-        <View
-          style={{
-            flexDirection: "row",
-            justifyContent: "space-between",
-            alignItems: "center",
-            paddingHorizontal: 20,
-            paddingBottom: 12,
-          }}
-        >
-          <NativeActionButton label={t("Cancel")} onPress={onCancel} prominence="plain" />
-          <NativeActionButton
-            disabled={!excerpt}
-            fill={false}
-            label={t("Quote")}
-            onPress={() => onQuote(excerpt)}
-            prominence={excerpt ? "primary" : "plain"}
-          />
-        </View>
-        <ScrollView style={{ flex: 1, paddingHorizontal: 20 }}>
-          {segments.map((text, index) => (
-            <TextInput
-              key={`${index}:${revision}`}
-              multiline
-              scrollEnabled={false}
-              showSoftInputOnFocus={false}
-              value={text}
-              // Any edit (paste, hardware keyboard, dictation) remounts the
-              // field with the source text — the excerpt slices the original,
-              // so the displayed text must never diverge from it.
-              onChangeText={() => setRevision((value) => value + 1)}
-              style={{
-                color: tokens.foreground,
-                fontSize: 15.5,
-                lineHeight: 23,
-                padding: 0,
-                marginTop: index === 0 ? 0 : 12,
-                textAlignVertical: "top",
-              }}
-              onSelectionChange={(event) => {
-                const range = event.nativeEvent.selection;
-                // A collapsed caret (tap, focus change, the Quote press
-                // itself) keeps the last real span armed.
-                if (range.start === range.end) return;
-                setSelection({ segment: index, ...range });
-              }}
-            />
-          ))}
-        </ScrollView>
-      </View>
-    </Modal>
-  );
-}
-
 function previewMessageText(message: MobileMessage): string {
   const blocks = withoutLegacyPageCardFallbacks(message.blocks);
   const text = blocks
@@ -4097,1611 +3929,13 @@ function previewMessageText(message: MobileMessage): string {
   return t("Message");
 }
 
-function memberName(
-  members: MobileSnapshot["members"] | undefined,
-  botId: string | undefined,
-): string | undefined {
-  if (!botId || !members) return undefined;
-  return members.find((member) => member.botId === botId)?.name;
-}
-
-/** Each bot keeps one identity color across web and mobile — same lookup as the avatar. */
-function speakerColorFor(
-  bots: MobileBot[],
-  members: MobileSnapshot["members"] | undefined,
-  botId: string | undefined,
-): string | undefined {
-  if (!botId) return undefined;
-  const raw =
-    bots.find((bot) => bot.id === botId)?.color ??
-    members?.find((member) => member.botId === botId)?.color;
-  return resolvePersonaColorDef(botId, raw).light;
-}
-
-type MessageActionProps = Pick<
-  TextProps,
-  "onLongPress" | "accessibilityActions" | "onAccessibilityAction"
->;
-
 const messageListStyles = StyleSheet.create({
   list: { flex: 1 },
   row: { marginTop: 12, width: "100%" },
 });
+
 const messageListPosition = { minIndexForVisible: 0 };
+
 function threadItemKey(item: ThreadItem<MobileMessage>) {
   return item.kind === "voiceChat" ? item.key : item.message.id;
 }
-
-type MessageRowActions = {
-  reply: (message: MobileMessage) => void;
-  quote: (message: MobileMessage) => void;
-  select: (text: string) => void;
-  speak: (message: MobileMessage) => void;
-  react: (message: MobileMessage, reaction: MessageReaction) => void;
-  answer: (
-    message: MobileMessage,
-    answer: string,
-    username?: string,
-    login?: WebsiteLoginAnswer,
-  ) => Promise<void>;
-  openBot: (id: string, name: string) => void;
-  openComputer: (id: string, name: string) => void;
-  previewMarkdown: (target: MarkdownArtifactPreviewTarget) => void;
-  previewImage: (target: ImageArtifactPreviewTarget) => void;
-  jump: (messageId: string) => void;
-  dismissChoice: (messageId: string, question: string) => void;
-  layout: (messageId: string, y: number, index: number) => void;
-};
-
-type MessageRowProps = {
-  pageCards: ReadonlyMap<string, string>;
-  artifactDescriptions: ReadonlyMap<string, string>;
-  message: MobileMessage;
-  actions: MessageRowActions;
-  botId?: string;
-  bubbleBotId: string;
-  groupId?: string;
-  botName?: string;
-  bots: MobileBot[];
-  members?: MobileSnapshot["members"];
-  readOnly: boolean;
-  onCall: boolean;
-  canSpeak: boolean;
-  canAnswer: boolean;
-  delegatedApprovals?: DelegatedApproval[];
-  onAnswerDelegated: (approval: DelegatedApproval, action: string) => Promise<void>;
-  highlighted: boolean;
-  separator: boolean;
-  replyAuthor: string;
-  replyFallbackText?: string;
-  messageReactions?: ReadonlyMap<MessageReaction, number>;
-  activityBotId?: string;
-  activityColor?: string;
-  activityStatus?: MobileBot["status"];
-  inGroup: boolean;
-  windowWidth: number;
-  enableJump: boolean;
-  index: number;
-};
-
-const MessageRow = memo(function MessageRow({
-  pageCards,
-  artifactDescriptions,
-  message,
-  actions,
-  botId,
-  bubbleBotId,
-  groupId,
-  botName,
-  bots,
-  members,
-  readOnly,
-  onCall,
-  canSpeak,
-  canAnswer,
-  delegatedApprovals,
-  onAnswerDelegated,
-  highlighted,
-  separator,
-  replyAuthor,
-  replyFallbackText,
-  messageReactions,
-  activityBotId,
-  activityColor,
-  activityStatus,
-  inGroup,
-  windowWidth,
-  enableJump,
-  index,
-}: MessageRowProps) {
-  const tokens = useMobileTokens();
-  const colorScheme = useResolvedAppearance();
-  const { t, locale } = useI18n();
-  const menuVersion = useMemo(() => ({}), [message, readOnly, onCall, canAnswer, canSpeak]);
-  const currentMenuVersion = useRef<typeof menuVersion | null>(null);
-  useLayoutEffect(() => {
-    currentMenuVersion.current = menuVersion;
-    return () => {
-      currentMenuVersion.current = null;
-    };
-  }, [menuVersion]);
-  const menuActive = useRef(true);
-  const closeMenu = useRef<(() => void) | null>(null);
-  useEffect(() => {
-    closeMenu.current?.();
-  }, [menuVersion]);
-  useFocusEffect(
-    useCallback(() => {
-      menuActive.current = true;
-      return () => {
-        menuActive.current = false;
-        closeMenu.current?.();
-      };
-    }, []),
-  );
-  const artifactTarget = useMemo<MobileArtifactTarget | undefined>(
-    () => (groupId ? { groupId } : botId ? { botId } : undefined),
-    [botId, groupId],
-  );
-  const onChoiceDismissed = useCallback(
-    (question: string) => actions.dismissChoice(message.id, question),
-    [actions, message.id],
-  );
-  const [previewBounds, setPreviewBounds] = useState<{ top: number; height: number } | null>(null);
-  const onLayout = useMemo(
-    () =>
-      enableJump
-        ? (event: LayoutChangeEvent) => {
-            const { y, height } = event.nativeEvent.layout;
-            actions.layout(message.id, y, index);
-            setPreviewBounds((previous) =>
-              previous?.top === y && previous.height === height ? previous : { top: y, height },
-            );
-          }
-        : undefined,
-    [actions, message.id, enableJump, index],
-  );
-  const { actionProps, menu, onMenuAction } = useMemo<{
-    actionProps: MessageActionProps;
-    menu: ReturnType<typeof buildMessageContextMenu>;
-    onMenuAction: (id: string) => void;
-  }>(() => {
-    const menuOwner = captureMobileScope();
-    const menuIsCurrent = () =>
-      menuActive.current &&
-      currentMenuVersion.current === menuVersion &&
-      AppState.currentState === "active" &&
-      isMobileScopeCurrent(menuOwner);
-    const messageText = selectableMobileMessageText(message);
-    const includeQuote =
-      !readOnly &&
-      !message.id.startsWith("progress:") &&
-      quotableMessageSegments(message.role, message.blocks).length > 0;
-    const includeReact = !readOnly && canReactToThreadMessage(message);
-    // The call already reads replies aloud; a second voice would talk over it.
-    const includeSpeak =
-      canSpeak && message.role === "bot" && !onCall && Boolean(blockText(message));
-    const includeSelect = messageText.trim().length > 0;
-    const guardAction = (action: () => void) => () => {
-      if (menuIsCurrent()) action();
-    };
-    const reply = guardAction(() => actions.reply(message));
-    const quote = guardAction(() => actions.quote(message));
-    const speakMessage = guardAction(() => actions.speak(message));
-    const select = guardAction(() =>
-      actions.select(
-        message.role === "user" ? messageText : selectableTextFromMarkdown(messageText),
-      ),
-    );
-    const copy = guardAction(() => {
-      const text = copyableMobileMessageText(message);
-      if (text) void Clipboard.setStringAsync(text).catch(() => undefined);
-    });
-    const react = (reaction: MessageReaction) => {
-      if (menuIsCurrent()) actions.react(message, reaction);
-    };
-    const menuActions = [
-      ...(!readOnly ? [{ name: "reply", text: t("Reply"), onPress: reply }] : []),
-      ...(includeQuote ? [{ name: "quote", text: t("Quote"), onPress: quote }] : []),
-      ...(includeReact
-        ? [
-            {
-              name: "react",
-              text: t("React"),
-              onPress: guardAction(() =>
-                presentMessageActionSheet({
-                  isCurrent: menuIsCurrent,
-                  cancel: t("Cancel"),
-                  more: t("More"),
-                  colorScheme,
-                  actions: MESSAGE_REACTIONS.map((emoji) => ({
-                    text: emoji,
-                    onPress: () => react(emoji),
-                  })),
-                }),
-              ),
-            },
-          ]
-        : []),
-      ...(includeSpeak ? [{ name: "speak", text: t("Speak message"), onPress: speakMessage }] : []),
-      ...(includeSelect ? [{ name: "select", text: t("Select text"), onPress: select }] : []),
-      { name: "copy", text: t("Copy"), onPress: copy },
-    ];
-    const menu = buildMessageContextMenu({
-      labels: {
-        reply: t("Reply"),
-        copy: t("Copy"),
-        react: t("React"),
-        quote: t("Quote"),
-        speak: t("Speak message"),
-        select: t("Select text"),
-      },
-      reactions: MESSAGE_REACTIONS,
-      include: {
-        reply: !readOnly,
-        quote: includeQuote,
-        react: includeReact,
-        speak: includeSpeak,
-        select: includeSelect,
-      },
-    });
-    const openSheet = (event: GestureResponderEvent) => {
-      if (!menuIsCurrent()) return;
-      const owner = captureMobileScope();
-      const version = menuVersion;
-      closeMenu.current?.();
-      closeMenu.current = presentMessageMenu({
-        isCurrent: () =>
-          menuActive.current &&
-          currentMenuVersion.current === version &&
-          AppState.currentState === "active" &&
-          isMobileScopeCurrent(owner),
-        anchor: { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY },
-        reactions: includeReact
-          ? MESSAGE_REACTIONS.map((emoji) => ({ emoji, onPress: () => react(emoji) }))
-          : [],
-        groups: [
-          [
-            ...(!readOnly
-              ? [
-                  {
-                    name: "reply",
-                    text: t("Reply"),
-                    icon: "arrow-undo-outline" as const,
-                    onPress: reply,
-                  },
-                ]
-              : []),
-            ...(includeQuote
-              ? [
-                  {
-                    name: "quote",
-                    text: t("Quote"),
-                    icon: "chatbox-ellipses-outline" as const,
-                    onPress: quote,
-                  },
-                ]
-              : []),
-          ],
-          [
-            { name: "copy", text: t("Copy"), icon: "copy-outline" as const, onPress: copy },
-            ...(includeSelect
-              ? [
-                  {
-                    name: "select",
-                    text: t("Select text"),
-                    icon: "text-outline" as const,
-                    onPress: select,
-                  },
-                ]
-              : []),
-            ...(includeSpeak
-              ? [
-                  {
-                    name: "speak",
-                    text: t("Speak message"),
-                    icon: "volume-high-outline" as const,
-                    onPress: speakMessage,
-                  },
-                ]
-              : []),
-          ],
-        ],
-      });
-    };
-    return {
-      menu,
-      onMenuAction: (id) => {
-        if (!menuIsCurrent()) return;
-        const reaction = messageMenuReaction(id);
-        if (
-          includeReact &&
-          reaction &&
-          (MESSAGE_REACTIONS as readonly string[]).includes(reaction)
-        ) {
-          react(reaction as MessageReaction);
-          return;
-        }
-        menuActions.find((action) => action.name === id)?.onPress();
-      },
-      actionProps: {
-        onLongPress: Platform.OS === "ios" ? undefined : openSheet,
-        accessibilityActions: menuActions.map((action) => ({
-          name: action.name,
-          label: action.text,
-        })),
-        onAccessibilityAction: (event) => {
-          if (!menuIsCurrent()) return;
-          menuActions.find((action) => action.name === event.nativeEvent.actionName)?.onPress();
-        },
-      },
-    };
-  }, [message, actions, readOnly, onCall, canSpeak, colorScheme, t, locale, menuVersion]);
-  const delivery = message.messagingDelivery;
-  const deliveryLabel =
-    delivery &&
-    t(
-      {
-        sending: "Sending to channel",
-        accepted: "Accepted by channel",
-        delivered: "Delivered to channel",
-        partial_failure: "Partially sent to channel",
-        failed: "Could not send to channel",
-        unknown: "Channel delivery unconfirmed",
-      }[delivery.state],
-    );
-  const deliveryDetail =
-    delivery?.reason === "reply_window_closed"
-      ? t("Ask the recipient to send a new WhatsApp message before replying.")
-      : delivery?.reason === "attachment_unavailable"
-        ? t("An attachment could not be sent.")
-        : undefined;
-  return (
-    <View
-      key={message.id}
-      onLayout={onLayout}
-      style={{
-        backgroundColor: highlighted ? tokens.muted : undefined,
-        marginTop: 12,
-        width: "100%",
-      }}
-    >
-      {separator ? <TimeSeparator createdAt={message.createdAt} /> : null}
-      <View
-        style={{
-          width: "100%",
-          flexDirection: "row",
-          alignItems: "flex-start",
-          gap: 8,
-          justifyContent: message.role === "user" ? "flex-end" : "flex-start",
-        }}
-      >
-        {activityBotId ? (
-          <View style={{ paddingTop: 22 }}>
-            <BotAvatar
-              color={activityColor ?? tokens.mutedForeground}
-              identity={activityBotId}
-              size={inGroup ? 20 : 28}
-              status={activityStatus}
-            />
-          </View>
-        ) : null}
-        <View
-          style={{
-            width: isCenteredAgentEvent(message.blocks) ? "100%" : undefined,
-            maxWidth: isCenteredAgentEvent(message.blocks)
-              ? "100%"
-              : activityBotId
-                ? undefined
-                : "90%",
-            flex: activityBotId ? 1 : undefined,
-            flexShrink: 1,
-          }}
-        >
-          {isPeerReceiptBlocks(message.blocks) ? null : (
-            <ReplyLine
-              threadTarget={artifactTarget}
-              targetId={message.replyToMessageId}
-              quote={message.replyQuote}
-              preview={message.replyPreview}
-              author={replyAuthor}
-              fallbackText={replyFallbackText}
-              onJump={actions.jump}
-            />
-          )}
-          <MessageContextMenu
-            actions={menu}
-            maxWidth={
-              isCenteredAgentEvent(message.blocks)
-                ? windowWidth - 40
-                : activityBotId
-                  ? windowWidth - 40 - (inGroup ? 28 : 36)
-                  : (windowWidth - 40) * 0.9
-            }
-            colorScheme={colorScheme}
-            onAction={onMenuAction}
-            onLongPress={actionProps.onLongPress}
-          >
-            <ThreadReadOnlyContext.Provider value={readOnly}>
-              <NewestPageCards.Provider value={pageCards}>
-                <PagePreviewRowBounds.Provider value={previewBounds}>
-                  <MessageBubble
-                    artifactDescriptions={artifactDescriptions}
-                    botId={bubbleBotId}
-                    groupId={groupId}
-                    message={message}
-                    botName={botName}
-                    bots={bots}
-                    members={members}
-                    canAnswer={canAnswer}
-                    onAnswer={actions.answer}
-                    onOpenBot={actions.openBot}
-                    onOpenComputer={actions.openComputer}
-                    onChoiceDismissed={onChoiceDismissed}
-                    onPreviewMarkdown={actions.previewMarkdown}
-                    onPreviewImage={actions.previewImage}
-                    actionProps={actionProps}
-                  />
-                </PagePreviewRowBounds.Provider>
-              </NewestPageCards.Provider>
-            </ThreadReadOnlyContext.Provider>
-          </MessageContextMenu>
-          {deliveryLabel ? (
-            <Text
-              testID="message-channel-delivery"
-              accessibilityRole={deliveryDetail ? "button" : undefined}
-              onPress={
-                deliveryDetail ? () => Alert.alert(deliveryLabel, deliveryDetail) : undefined
-              }
-              style={{ color: tokens.mutedForeground, fontSize: 12, marginTop: 4 }}
-            >
-              {deliveryLabel}
-            </Text>
-          ) : null}
-          {delegatedApprovals?.map((approval) => (
-            <View
-              key={approval.effectId}
-              testID="delegated-approval"
-              style={{ gap: 6, marginTop: 8 }}
-            >
-              <Text style={{ color: tokens.mutedForeground, fontSize: 13 }}>
-                {approval.botName}
-              </Text>
-              <ChoiceAskCard
-                ask={approval.block}
-                canAnswer={!readOnly && approval.state === "pending"}
-                onAnswer={(action) => onAnswerDelegated(approval, action)}
-              />
-              {approval.state === "inactive" && approval.block.status === "answered" ? (
-                <Text style={{ color: tokens.mutedForeground, fontSize: 13 }}>
-                  {t("No longer active")}
-                </Text>
-              ) : null}
-              {approval.state === "failed" ||
-              approval.state === "unknown" ||
-              (approval.state === "succeeded" && !approval.receiptUrl) ? (
-                <Text style={{ color: tokens.mutedForeground, fontSize: 13 }}>
-                  {approval.state === "failed"
-                    ? t("Action failed")
-                    : approval.state === "unknown"
-                      ? t("Result unconfirmed")
-                      : t("Action completed")}
-                </Text>
-              ) : null}
-              {approval.receiptUrl ? (
-                <Text
-                  accessibilityRole="link"
-                  style={{ color: tokens.foreground, fontSize: 13 }}
-                  onPress={() => void Linking.openURL(approval.receiptUrl!).catch(() => undefined)}
-                >
-                  {t("View result")}
-                </Text>
-              ) : null}
-              <Text
-                accessibilityRole="link"
-                style={{ color: tokens.mutedForeground, fontSize: 13 }}
-                onPress={() => actions.openBot(approval.botId, approval.botName)}
-              >
-                {t("View execution chat")}
-              </Text>
-            </View>
-          ))}
-          {messageReactions ? (
-            <View
-              style={{
-                flexDirection: "row",
-                flexWrap: "wrap",
-                gap: 4,
-                marginTop: 4,
-                justifyContent: message.role === "user" ? "flex-end" : "flex-start",
-              }}
-            >
-              {[...messageReactions].map(([emoji, count]) => (
-                <Text
-                  key={emoji}
-                  style={{
-                    color: tokens.foreground,
-                    backgroundColor: tokens.muted,
-                    borderColor: tokens.border,
-                    borderWidth: 1,
-                    borderRadius: 16,
-                    paddingHorizontal: 8,
-                    paddingVertical: 2,
-                    fontSize: 13,
-                  }}
-                >
-                  {emoji}
-                  {count > 1 ? ` ${count}` : ""}
-                </Text>
-              ))}
-            </View>
-          ) : null}
-        </View>
-      </View>
-    </View>
-  );
-});
-
-const MessageBubble = memo(function MessageBubble({
-  artifactDescriptions,
-  botId,
-  botName,
-  bots,
-  groupId,
-  message,
-  members,
-  canAnswer,
-  onAnswer,
-  onOpenBot,
-  onOpenComputer,
-  onChoiceDismissed,
-  onPreviewMarkdown,
-  onPreviewImage,
-  actionProps,
-}: {
-  artifactDescriptions: ReadonlyMap<string, string>;
-  botId: string;
-  botName?: string;
-  bots: MobileBot[];
-  groupId?: string;
-  message: MobileMessage;
-  members?: MobileSnapshot["members"];
-  canAnswer: boolean;
-  onAnswer: (
-    message: MobileMessage,
-    answer: string,
-    username?: string,
-    login?: WebsiteLoginAnswer,
-  ) => Promise<void>;
-  onOpenBot: (botId: string, name: string) => void;
-  onOpenComputer: (botId: string, name: string) => void;
-  onChoiceDismissed?: (question: string) => void;
-  onPreviewMarkdown: (target: MarkdownArtifactPreviewTarget) => void;
-  onPreviewImage: (target: ImageArtifactPreviewTarget) => void;
-  actionProps: MessageActionProps;
-}) {
-  const colorScheme = useResolvedAppearance();
-  const tokens = mobileTokens();
-  const { t } = useI18n();
-  const [peerExpanded, setPeerExpanded] = useState(false);
-  const artifactTarget: MobileArtifactTarget = groupId ? { groupId } : { botId };
-  const cardBotId = message.botId ?? botId;
-
-  const computerBotId = message.botId ?? (groupId ? undefined : botId);
-  const appConnectBlocks = message.blocks.filter(
-    (block): block is Extract<MessageBlock, { kind: "app_connect" }> =>
-      block.kind === "app_connect",
-  );
-  const mcpApprovalBlocks = message.blocks.filter(
-    (block): block is Extract<MessageBlock, { kind: "mcp_approval" }> =>
-      block.kind === "mcp_approval",
-  );
-  const botSettingsAsk = message.blocks.find(
-    (block): block is Extract<MessageBlock, { kind: "ask" }> =>
-      block.kind === "ask" && block.botSettings !== undefined,
-  );
-  if (botSettingsAsk)
-    return (
-      <BotSettingsCard
-        block={botSettingsAsk}
-        canAnswer={canAnswer}
-        onAnswer={(answer) => onAnswer(message, answer)}
-      />
-    );
-  const ask = message.blocks.find(
-    (block): block is Extract<MessageBlock, { kind: "ask" }> =>
-      block.kind === "ask" && !isApprovalAskBlock(block) && !block.actions?.length,
-  );
-  if (ask) {
-    return (
-      <View style={{ gap: 8, width: "100%" }}>
-        <AskBlock
-          ask={ask}
-          actionProps={actionProps}
-          canAnswer={canAnswer}
-          onAnswer={(answer, username, login) => onAnswer(message, answer, username, login)}
-        />
-        {appConnectBlocks.map((block, index) => (
-          <AppConnectCard
-            key={`${block.provider}-${index}`}
-            botId={cardBotId}
-            messageId={message.id}
-            block={block}
-            accessibilityActions={actionProps.accessibilityActions}
-            onAccessibilityAction={actionProps.onAccessibilityAction}
-          />
-        ))}
-        {mcpApprovalBlocks.map((block) => (
-          <McpApprovalCard
-            key={block.serverId}
-            botId={cardBotId}
-            threadId={message.threadId}
-            block={block}
-            accessibilityActions={actionProps.accessibilityActions}
-            onAccessibilityAction={actionProps.onAccessibilityAction}
-          />
-        ))}
-      </View>
-    );
-  }
-  const hasAttachments = message.blocks.some(
-    (block) => block.kind === "file" || block.kind === "image",
-  );
-  let collaborationReceipt: ReactNode = null;
-  const handoff = message.blocks.find((block) => block.kind === "handoff");
-  if (handoff) {
-    const from = memberName(members, handoff.fromBotId) ?? t("bot");
-    const to = memberName(members, handoff.toBotId) ?? t("bot");
-    const origin = t("{from} messaged {to}", { from, to });
-    const status = collaborationDeliveryLabel(handoff.deliveryStatus);
-    collaborationReceipt = (
-      <AgentEventLabel
-        actionProps={actionProps}
-        label={status ? `${origin} · ${status}` : origin}
-        detail={handoff.text}
-        expanded={peerExpanded}
-        onToggle={() => setPeerExpanded((expanded) => !expanded)}
-      />
-    );
-    if (!hasAttachments) return collaborationReceipt;
-  }
-  const peerMessage = message.blocks.find(
-    (
-      block,
-    ): block is Extract<MessageBlock, { kind: "bot_message_sent" | "bot_message_received" }> =>
-      block.kind === "bot_message_sent" || block.kind === "bot_message_received",
-  );
-  if (peerMessage && !handoff) {
-    const sent = peerMessage.kind === "bot_message_sent";
-    const peer = sent ? peerMessage.toBotName : peerMessage.fromBotName;
-    const peerBotId = sent ? peerMessage.toBotId : peerMessage.fromBotId;
-    const origin = sent
-      ? t("Messaged {peer}", { peer: peer ?? t("Bot") })
-      : t("Message from {peer}", { peer: peer ?? t("Bot") });
-    const status = sent ? collaborationDeliveryLabel(peerMessage.deliveryStatus) : undefined;
-    const label = status ? `${origin} · ${status}` : origin;
-    const peerColor =
-      bots.find((bot) => bot.id === peerBotId)?.color ??
-      members?.find((member) => member.botId === peerBotId)?.color ??
-      tokens.mutedForeground;
-    // Compact receipt only: peer bodies stay out of the human thread.
-    // Full view-only peer chat is web-first; mobile keeps the chip without expand.
-    collaborationReceipt = (
-      <Pressable
-        {...actionProps}
-        accessible
-        accessibilityLabel={label}
-        style={{
-          width: "100%",
-          paddingVertical: 4,
-          alignItems: "center",
-          justifyContent: "flex-start",
-          flexDirection: "row",
-          gap: 6,
-        }}
-      >
-        <BotAvatar color={peerColor} identity={peerBotId} size={16} />
-        <Text
-          numberOfLines={1}
-          style={{ color: tokens.mutedForeground, fontSize: 13.5, flexShrink: 1 }}
-        >
-          {label}
-        </Text>
-      </Pressable>
-    );
-    if (!hasAttachments) return collaborationReceipt;
-  }
-  const channelMessage = message.blocks.find(
-    (block): block is Extract<MessageBlock, { kind: "channel_message" }> =>
-      block.kind === "channel_message",
-  );
-  if (channelMessage) {
-    return (
-      <Pressable
-        {...actionProps}
-        style={{ width: "100%", paddingVertical: 4, alignItems: "center" }}
-      >
-        <Text style={{ color: tokens.mutedForeground, fontSize: 13.5, textAlign: "center" }}>
-          {messagingProviderLabel(channelMessage.provider, channelMessage.transport)} ·{" "}
-          {channelMessage.fromLabel}: {channelMessage.text}
-        </Text>
-      </Pressable>
-    );
-  }
-  const special = message.blocks.find(
-    (block) =>
-      block.kind === "subagent" || block.kind === "child_bot" || block.kind === "cloud_agent",
-  );
-  if (special?.kind === "subagent") {
-    const running = special.status === "running";
-    const failed = special.status === "failed";
-    return (
-      <Pressable
-        {...actionProps}
-        style={{
-          width: "90%",
-          borderRadius: 18,
-          borderWidth: 1,
-          borderColor: tokens.border,
-          backgroundColor: tokens.card,
-          paddingHorizontal: 16,
-          paddingVertical: 14,
-        }}
-      >
-        <View
-          style={{
-            flexDirection: "row",
-            justifyContent: "space-between",
-            gap: 8,
-          }}
-        >
-          <Text style={{ color: tokens.foreground, fontSize: 15, fontWeight: "600" }}>
-            {special.name || t("subagent")}
-          </Text>
-          <Text
-            style={{
-              color: failed ? tokens.destructive : running ? tokens.warning : tokens.success,
-              fontSize: 13,
-            }}
-          >
-            {running
-              ? t("Running")
-              : special.status === "failed"
-                ? t("Failed")
-                : special.status === "completed"
-                  ? t("Completed")
-                  : special.status}
-          </Text>
-        </View>
-        {special.task ? (
-          <Text style={{ color: tokens.mutedForeground, marginTop: 8, fontSize: 13.5 }}>
-            {special.task}
-          </Text>
-        ) : null}
-        {special.result || special.progress ? (
-          <View style={{ marginTop: 8 }}>
-            <ChatMarkdown palette={tokens} colorScheme={colorScheme} streaming={running}>
-              {special.result || special.progress || ""}
-            </ChatMarkdown>
-          </View>
-        ) : null}
-      </Pressable>
-    );
-  }
-  if (special?.kind === "cloud_agent") {
-    const title = special.title || t("Cloud agent");
-    const statusLabel =
-      special.status === "running"
-        ? t("running")
-        : special.status === "finished"
-          ? t("finished")
-          : special.status === "cancelled"
-            ? t("cancelled")
-            : t("failed");
-    const running = special.status === "running";
-    const failed = special.status === "failed" || special.status === "cancelled";
-    const prHref = cloudAgentHttpsUrl(special.prUrl);
-    const href = prHref ?? cloudAgentHttpsUrl(special.url);
-    return (
-      <Pressable
-        onPress={() => {
-          if (href) Linking.openURL(href).catch(() => undefined);
-        }}
-        testID="cloud-agent-card"
-        accessibilityRole={href ? "link" : "text"}
-        accessibilityLabel={`${title}: ${statusLabel}`}
-        disabled={!href}
-        style={{
-          width: "90%",
-          borderRadius: 18,
-          borderWidth: 1,
-          borderColor: tokens.border,
-          backgroundColor: tokens.card,
-          paddingHorizontal: 16,
-          paddingVertical: 14,
-        }}
-      >
-        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
-          <Text style={{ color: tokens.cardForeground, fontSize: 15, fontWeight: "600" }}>
-            {title}
-          </Text>
-          <Text
-            style={{
-              color: failed ? tokens.destructive : running ? tokens.warning : tokens.success,
-              fontSize: 13,
-            }}
-          >
-            {statusLabel}
-          </Text>
-        </View>
-        {prHref ? (
-          <Text style={{ color: tokens.mutedForeground, marginTop: 8, fontSize: 14.5 }}>
-            {t("Pull request")}
-          </Text>
-        ) : special.branch ? (
-          <Text style={{ color: tokens.mutedForeground, marginTop: 8, fontSize: 13.5 }}>
-            {special.branch}
-          </Text>
-        ) : null}
-      </Pressable>
-    );
-  }
-  if (special?.kind === "child_bot") {
-    const removed = special.status === "deleted" || special.status === "archived";
-    const status = collaborationDeliveryLabel(special.deliveryStatus);
-    return (
-      <Pressable
-        {...actionProps}
-        onPress={
-          removed ? undefined : () => onOpenBot(special.botId ?? "", special.name ?? t("Bot"))
-        }
-        style={{
-          width: "90%",
-          borderRadius: 18,
-          borderWidth: 1,
-          borderColor: tokens.border,
-          backgroundColor: tokens.card,
-          paddingHorizontal: 16,
-          paddingVertical: 14,
-          opacity: removed ? 0.6 : 1,
-        }}
-      >
-        <View
-          style={{
-            flexDirection: "row",
-            justifyContent: "space-between",
-            gap: 8,
-          }}
-        >
-          <Text style={{ color: tokens.foreground, fontSize: 15, fontWeight: "600" }}>
-            {special.name || t("Bot")}
-            {status ? ` · ${status}` : null}
-          </Text>
-          <Text style={{ color: removed ? tokens.destructive : tokens.success, fontSize: 13 }}>
-            {special.status === "archived"
-              ? t("archived")
-              : special.status === "deleted"
-                ? t("deleted")
-                : t("bot")}
-          </Text>
-        </View>
-        <Text
-          style={{
-            color: tokens.mutedForeground,
-            marginTop: 8,
-            fontSize: 14.5,
-            lineHeight: 21,
-          }}
-        >
-          {removed
-            ? special.status === "archived"
-              ? t("Archived. Chat, memory, and files kept.")
-              : t("Removed with chat, computer, and memory.")
-            : special.title || t("Opened its thread.")}
-        </Text>
-      </Pressable>
-    );
-  }
-  const inlineCardCount = appConnectBlocks.length + mcpApprovalBlocks.length;
-  if (inlineCardCount > 0 && inlineCardCount === message.blocks.length) {
-    return (
-      <View style={{ gap: 8, width: "100%" }}>
-        {appConnectBlocks.map((block, index) => (
-          <AppConnectCard
-            key={`${block.provider}-${index}`}
-            botId={cardBotId}
-            messageId={message.id}
-            block={block}
-            accessibilityActions={actionProps.accessibilityActions}
-            onAccessibilityAction={actionProps.onAccessibilityAction}
-          />
-        ))}
-        {mcpApprovalBlocks.map((block) => (
-          <McpApprovalCard
-            key={block.serverId}
-            botId={cardBotId}
-            threadId={message.threadId}
-            block={block}
-            accessibilityActions={actionProps.accessibilityActions}
-            onAccessibilityAction={actionProps.onAccessibilityAction}
-          />
-        ))}
-      </View>
-    );
-  }
-  const askBlock = message.blocks.find(
-    (block) => block.kind === "ask" && Boolean(block.actions?.length),
-  );
-  if (askBlock?.kind === "ask" && askBlock.actions?.length) {
-    return (
-      <View style={{ gap: 8, width: "100%" }}>
-        <ChoiceAskCard
-          ask={askBlock}
-          canAnswer={canAnswer}
-          onAnswer={(answer) => onAnswer(message, answer)}
-          actionProps={actionProps}
-        />
-        {appConnectBlocks.map((block, index) => (
-          <AppConnectCard
-            key={`${block.provider}-${index}`}
-            botId={cardBotId}
-            messageId={message.id}
-            block={block}
-            accessibilityActions={actionProps.accessibilityActions}
-            onAccessibilityAction={actionProps.onAccessibilityAction}
-          />
-        ))}
-        {mcpApprovalBlocks.map((block) => (
-          <McpApprovalCard
-            key={block.serverId}
-            botId={cardBotId}
-            threadId={message.threadId}
-            block={block}
-            accessibilityActions={actionProps.accessibilityActions}
-            onAccessibilityAction={actionProps.onAccessibilityAction}
-          />
-        ))}
-      </View>
-    );
-  }
-  const pageBlocks = message.blocks.filter(
-    (block): block is Extract<MessageBlock, { kind: "page" }> => block.kind === "page",
-  );
-  const historyCards = message.blocks.flatMap((block, index) =>
-    block.kind === "history_sources" ? [<HistorySourcesCard key={index} block={block} />] : [],
-  );
-  const attachments = message.blocks.filter(
-    (block) => block.kind === "image" || block.kind === "file",
-  );
-  const caption = message.blocks
-    .flatMap((block) => {
-      if (block.kind === "channel_message" && block.text) {
-        return [
-          `${messagingProviderLabel(block.provider, block.transport)} · ${block.fromLabel}: ${block.text}`,
-        ];
-      }
-      return block.kind === "text" && block.text ? [block.text] : [];
-    })
-    .join("\n");
-  if (attachments.length > 0) {
-    const speaker =
-      !collaborationReceipt && message.role === "bot"
-        ? (memberName(members, message.botId) ?? botName)
-        : undefined;
-    const speakerColor =
-      message.role === "bot" ? speakerColorFor(bots, members, message.botId) : undefined;
-    return (
-      <View
-        style={{
-          maxWidth: "100%",
-          borderRadius: 20,
-          borderWidth: 1,
-          borderColor: tokens.border,
-          backgroundColor: message.role === "user" ? tokens.secondary : tokens.muted,
-          paddingHorizontal: 14,
-          paddingVertical: 12,
-          gap: 8,
-        }}
-      >
-        {collaborationReceipt}
-        {speaker ? (
-          <Text
-            style={{
-              color: speakerColor ?? tokens.mutedForeground,
-              fontSize: 12.5,
-              fontWeight: "600",
-            }}
-          >
-            {speaker}
-          </Text>
-        ) : null}
-        {caption ? (
-          <MessageCaption
-            role={message.role}
-            text={caption}
-            pageContext={
-              message.blocks.flatMap((block) =>
-                block.kind === "text" && block.pageContext ? [block.pageContext] : [],
-              )[0]
-            }
-            tokens={tokens}
-            colorScheme={colorScheme}
-            streaming={message.id.startsWith("progress:")}
-          />
-        ) : null}
-        {pageBlocks.map((block) => (
-          <PageCard key={`${block.pageId}:${block.version}`} block={block} messageId={message.id} />
-        ))}
-        {historyCards}
-        {attachments.map((attachment, index) =>
-          attachment.kind === "image" ? (
-            attachment.artifactId && isInlineImageMimeType(attachment.mimeType) ? (
-              <InlineImageAttachment
-                key={attachment.artifactId}
-                threadTarget={artifactTarget}
-                artifactId={attachment.artifactId}
-                name={attachment.name ?? t("Image")}
-                description={artifactDescriptions.get(attachment.artifactId)}
-                mimeType={attachment.mimeType ?? "image/png"}
-                labelColor={
-                  message.role === "user" ? tokens.secondaryForeground : tokens.foreground
-                }
-                pressableProps={actionProps}
-                onOpen={() =>
-                  onPreviewImage({
-                    artifactId: attachment.artifactId!,
-                    name: attachment.name ?? t("Image"),
-                    mimeType: attachment.mimeType ?? "image/png",
-                  })
-                }
-              />
-            ) : (
-              <Pressable
-                {...actionProps}
-                key={attachment.artifactId ?? `image-${index}`}
-                onPress={() =>
-                  attachment.artifactId
-                    ? void openMobileArtifact(
-                        artifactTarget,
-                        attachment.artifactId,
-                        attachment.name ?? t("Image"),
-                        attachment.mimeType ?? "image/png",
-                      ).catch((err) =>
-                        Alert.alert(t("Could not open image"), errorText(err, t("Try again."))),
-                      )
-                    : undefined
-                }
-              >
-                <Text
-                  style={{
-                    color: message.role === "user" ? tokens.secondaryForeground : tokens.foreground,
-                    fontSize: 15,
-                  }}
-                >
-                  🖼 {attachment.name ?? t("Image")}
-                  {attachment.artifactId && artifactDescriptions.has(attachment.artifactId)
-                    ? ` · ${artifactDescriptions.get(attachment.artifactId)}`
-                    : ""}
-                </Text>
-              </Pressable>
-            )
-          ) : (
-            <Pressable
-              {...actionProps}
-              key={attachment.artifactId ?? `file-${index}`}
-              onPress={() =>
-                attachment.artifactId
-                  ? attachment.mimeType === "text/markdown"
-                    ? onPreviewMarkdown({
-                        artifactId: attachment.artifactId,
-                        name: attachment.name ?? t("Markdown file"),
-                        mimeType: attachment.mimeType,
-                      })
-                    : void openMobileArtifact(
-                        artifactTarget,
-                        attachment.artifactId,
-                        attachment.name ?? t("File"),
-                        attachment.mimeType ?? "text/plain",
-                      ).catch((err) =>
-                        Alert.alert(t("Could not open file"), errorText(err, t("Try again."))),
-                      )
-                  : undefined
-              }
-            >
-              <Text
-                style={{
-                  color: message.role === "user" ? tokens.secondaryForeground : tokens.foreground,
-                  fontSize: 15,
-                }}
-              >
-                📎 {attachment.name ?? t("File")}
-                {attachment.artifactId && artifactDescriptions.has(attachment.artifactId)
-                  ? ` · ${artifactDescriptions.get(attachment.artifactId)}`
-                  : ""}
-              </Text>
-              {formatFileSize(attachment.size) ? (
-                <Text
-                  style={{
-                    color: tokens.mutedForeground,
-                    marginTop: 4,
-                    fontSize: 13,
-                  }}
-                >
-                  {formatFileSize(attachment.size)}
-                </Text>
-              ) : null}
-            </Pressable>
-          ),
-        )}
-        {appConnectBlocks.map((block, index) => (
-          <AppConnectCard
-            key={`${block.provider}-${index}`}
-            botId={cardBotId}
-            messageId={message.id}
-            block={block}
-            accessibilityActions={actionProps.accessibilityActions}
-            onAccessibilityAction={actionProps.onAccessibilityAction}
-          />
-        ))}
-        {mcpApprovalBlocks.map((block) => (
-          <McpApprovalCard
-            key={block.serverId}
-            botId={cardBotId}
-            threadId={message.threadId}
-            block={block}
-            accessibilityActions={actionProps.accessibilityActions}
-            onAccessibilityAction={actionProps.onAccessibilityAction}
-          />
-        ))}
-      </View>
-    );
-  }
-  const segments = messagePresentationSegments(message.blocks, Boolean(cardBotId));
-  const speaker =
-    message.role === "bot" ? (memberName(members, message.botId) ?? botName) : undefined;
-  const speakerColor =
-    message.role === "bot" ? speakerColorFor(bots, members, message.botId) : undefined;
-  const firstContent = segments.findIndex((segment) => segment.kind === "content");
-  const choiceBlocks = message.blocks.filter(
-    (block): block is Extract<MessageBlock, { kind: "choice" }> => block.kind === "choice",
-  );
-  const computerBlocks = message.blocks.filter(
-    (block): block is Extract<MessageBlock, { kind: "computer" }> => block.kind === "computer",
-  );
-  return (
-    <View style={{ gap: 8, width: "100%" }}>
-      {segments.map((segment, index) => (
-        <MessageTextCard
-          key={`${message.id}-content-${index}`}
-          message={{ ...message, blocks: segment.blocks }}
-          speaker={index === firstContent ? speaker : undefined}
-          speakerColor={index === firstContent ? speakerColor : undefined}
-          actionProps={actionProps}
-        />
-      ))}
-      {pageBlocks.map((block) => (
-        <PageCard key={`${block.pageId}:${block.version}`} block={block} messageId={message.id} />
-      ))}
-      {historyCards}
-      {choiceBlocks.map((block, index) => (
-        <ChoiceCard
-          key={`choice-${index}`}
-          botId={cardBotId}
-          block={block}
-          onDismissed={onChoiceDismissed ? () => onChoiceDismissed(block.question) : undefined}
-          accessibilityActions={actionProps.accessibilityActions}
-          onAccessibilityAction={actionProps.onAccessibilityAction}
-        />
-      ))}
-      {computerBlocks.map((block, index) => (
-        <ComputerCard
-          key={`computer-${index}`}
-          block={block}
-          onOpen={
-            computerBotId ? () => onOpenComputer(computerBotId, speaker ?? t("Bot")) : undefined
-          }
-          accessibilityActions={actionProps.accessibilityActions}
-          onAccessibilityAction={actionProps.onAccessibilityAction}
-        />
-      ))}
-      {appConnectBlocks.map((block, index) => (
-        <AppConnectCard
-          key={`${block.provider}-${index}`}
-          botId={cardBotId}
-          messageId={message.id}
-          block={block}
-          accessibilityActions={actionProps.accessibilityActions}
-          onAccessibilityAction={actionProps.onAccessibilityAction}
-        />
-      ))}
-    </View>
-  );
-});
-
-function MessageTextCard({
-  message,
-  speaker,
-  speakerColor,
-  actionProps,
-}: {
-  message: MobileMessage;
-  speaker?: string;
-  speakerColor?: string;
-  actionProps: MessageActionProps;
-}) {
-  const colorScheme = useResolvedAppearance();
-  const tokens = mobileTokens();
-  const contentText = blockText(message);
-  if (!contentText) return null;
-  return (
-    <Pressable
-      {...actionProps}
-      style={{
-        flexShrink: 1,
-        minWidth: 0,
-        maxWidth: "100%",
-        backgroundColor: message.role === "user" ? tokens.secondary : tokens.muted,
-        padding: 12,
-        borderRadius: 20,
-      }}
-    >
-      {speaker ? (
-        <Text
-          style={{
-            color: speakerColor ?? tokens.mutedForeground,
-            fontSize: 12.5,
-            fontWeight: "600",
-            marginBottom: 4,
-          }}
-        >
-          {speaker}
-        </Text>
-      ) : null}
-      <MessageCaption
-        role={message.role}
-        text={contentText}
-        pageContext={
-          message.blocks.flatMap((block) =>
-            block.kind === "text" && block.pageContext ? [block.pageContext] : [],
-          )[0]
-        }
-        tokens={tokens}
-        colorScheme={colorScheme}
-        streaming={message.id.startsWith("progress:")}
-      />
-    </Pressable>
-  );
-}
-
-function AgentEventLabel({
-  label,
-  detail,
-  expanded,
-  onToggle,
-  actionProps,
-}: {
-  label: string;
-  detail?: string;
-  expanded: boolean;
-  onToggle: () => void;
-  actionProps: MessageActionProps;
-}) {
-  const colorScheme = useResolvedAppearance();
-  const tokens = mobileTokens();
-  const { t } = useI18n();
-  return (
-    <Pressable
-      {...actionProps}
-      onPress={onToggle}
-      accessibilityRole="button"
-      accessibilityLabel={expanded ? t("Hide {label}", { label }) : t("Show {label}", { label })}
-      style={{ width: "100%", paddingVertical: 4, alignItems: "center" }}
-    >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <NativeSymbol
-          ios="arrow.left.arrow.right"
-          android="swap-horizontal"
-          size={12}
-          color={tokens.mutedForeground}
-        />
-        <Text style={{ color: tokens.mutedForeground, fontSize: 13.5, textAlign: "center" }}>
-          {label}
-        </Text>
-      </View>
-      {expanded && detail ? (
-        <View
-          style={{
-            width: "100%",
-            marginTop: 6,
-            borderRadius: 14,
-            borderWidth: 1,
-            borderColor: tokens.border,
-            backgroundColor: tokens.card,
-            paddingHorizontal: 14,
-            paddingVertical: 10,
-          }}
-        >
-          <ChatMarkdown palette={tokens} colorScheme={colorScheme}>
-            {detail}
-          </ChatMarkdown>
-        </View>
-      ) : null}
-    </Pressable>
-  );
-}
-
-function ChoiceAskCard({
-  ask,
-  canAnswer,
-  onAnswer,
-  actionProps,
-}: {
-  ask: Extract<MessageBlock, { kind: "ask" }>;
-  canAnswer: boolean;
-  onAnswer: (answer: string) => Promise<void>;
-  actionProps?: MessageActionProps;
-}) {
-  const tokens = useMobileTokens();
-  const { t } = useI18n();
-  const actions = ask.actions ?? [];
-  const approval = isApprovalAskBlock(ask);
-  return (
-    <View
-      style={{
-        width: "90%",
-        borderRadius: 18,
-        borderWidth: 1,
-        borderColor: tokens.border,
-        backgroundColor: tokens.card,
-        paddingHorizontal: 16,
-        paddingVertical: 14,
-      }}
-    >
-      {ask.text ? (
-        <Text {...actionProps} style={{ color: tokens.foreground, fontSize: 15.5, lineHeight: 23 }}>
-          {ask.text}
-        </Text>
-      ) : null}
-      {ask.detail ? (
-        <Text
-          {...(ask.text ? {} : actionProps)}
-          style={{
-            color: tokens.mutedForeground,
-            marginTop: ask.text ? 8 : 0,
-            fontSize: 12.5,
-            fontFamily: "Menlo",
-            lineHeight: 20,
-          }}
-        >
-          {ask.detail}
-        </Text>
-      ) : null}
-      {approval && ask.approvalDetails ? <ApprovalDetails detail={ask.approvalDetails} /> : null}
-      {ask.status === "answered" ? (
-        <Text
-          {...actionProps}
-          style={{
-            color: tokens.success,
-            marginTop: 12,
-            fontSize: 13.5,
-            fontWeight: "600",
-          }}
-        >
-          {formatApprovalAnswer(ask.answer, ask.actions, approval)}
-        </Text>
-      ) : canAnswer ? (
-        <AskActions
-          site={ask.site}
-          approvalScope={ask.approvalScope}
-          actions={actions}
-          accessibilityActions={actionProps?.accessibilityActions}
-          onAccessibilityAction={actionProps?.onAccessibilityAction}
-          onAnswer={onAnswer}
-        />
-      ) : (
-        <Text
-          {...actionProps}
-          style={{ color: tokens.mutedForeground, marginTop: 12, fontSize: 13.5 }}
-        >
-          {t("No longer active")}
-        </Text>
-      )}
-    </View>
-  );
-}
-
-function AskBlock({
-  ask,
-  canAnswer,
-  onAnswer,
-  actionProps,
-}: {
-  ask: Extract<MobileMessage["blocks"][number], { kind: "ask" }>;
-  canAnswer: boolean;
-  onAnswer: (answer: string, username?: string, login?: WebsiteLoginAnswer) => Promise<void>;
-  actionProps: MessageActionProps;
-}) {
-  const tokens = useMobileTokens();
-  const { t } = useI18n();
-  const [answer, setAnswer] = useState("");
-  const [username, setUsername] = useState("");
-  const [loginSheetOpen, setLoginSheetOpen] = useState(false);
-  const [loginProvided, setLoginProvided] = useState(false);
-  const [loginUnconfirmed, setLoginUnconfirmed] = useState<WebsiteLoginAnswerUnconfirmed | null>(
-    null,
-  );
-  const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const answered = ask.status === "answered" || loginProvided;
-  const secretInput = isSecretAskBlock(ask);
-  const loginInput = secretInput && ask.credential?.auth.type === "login";
-  const namedFields = loginInput ? ask.loginFields : undefined;
-  const incomplete =
-    (secretInput ? answer.length === 0 : !answer.trim()) || (loginInput && !username.trim());
-  const secretLabel =
-    loginInput || ask.purpose === "password"
-      ? t("Password")
-      : ask.purpose === "api_key"
-        ? t("API key")
-        : t("Code");
-  const submitLabel = secretInput ? t("Save") : t("Send answer");
-
-  async function submit() {
-    if (submitting) return;
-    if (incomplete) return;
-    const submitValue = secretInput ? answer : answer.trim();
-    const submitUsername = loginInput ? username.trim() : undefined;
-    setSubmitting(true);
-    setError(null);
-    if (secretInput) setAnswer("");
-    try {
-      await onAnswer(submitValue, submitUsername);
-    } catch (cause) {
-      setError(
-        secretInput ? t("Could not send answer") : errorText(cause, t("Could not send answer")),
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  return (
-    <View
-      style={{
-        width: "90%",
-        borderRadius: 18,
-        borderWidth: 1,
-        borderColor: tokens.border,
-        backgroundColor: tokens.card,
-        paddingHorizontal: 16,
-        paddingVertical: 14,
-        gap: 10,
-      }}
-    >
-      <Text
-        {...actionProps}
-        style={{ color: tokens.foreground, fontSize: 15.5, fontWeight: "600" }}
-      >
-        {ask.loginBotName ? `${ask.loginBotName}\n${ask.text}` : ask.text}
-      </Text>
-      {secretInput && ask.credential ? (
-        <Text style={{ color: tokens.mutedForeground, fontSize: 13.5 }}>
-          {secretDestinationLabel(ask.credential)}
-        </Text>
-      ) : null}
-      {ask.detail && !secretInput ? (
-        <Text style={{ color: tokens.mutedForeground, fontSize: 13.5 }}>{ask.detail}</Text>
-      ) : null}
-      {answered ? (
-        <Text style={{ color: tokens.success, fontSize: 14 }}>
-          {namedFields
-            ? t("Information provided")
-            : secretInput
-              ? t("Saved")
-              : t("Answered: {answer}", { answer: ask.answer ?? t("Done") })}
-        </Text>
-      ) : canAnswer && namedFields && loginUnconfirmed ? (
-        <>
-          <Text style={{ color: tokens.mutedForeground }}>
-            {t("Could not confirm receipt. Check before entering the information again.")}
-          </Text>
-          <NativeActionButton
-            label={t("Check again")}
-            busy={submitting}
-            onPress={() => {
-              setSubmitting(true);
-              void loginUnconfirmed
-                .check()
-                .then((confirmed) => {
-                  setLoginProvided(confirmed);
-                  setLoginUnconfirmed(null);
-                })
-                .catch(() => undefined)
-                .finally(() => setSubmitting(false));
-            }}
-          />
-        </>
-      ) : canAnswer && namedFields ? (
-        <>
-          <NativeActionButton
-            label={t("Provide information")}
-            fill={false}
-            onPress={() => setLoginSheetOpen(true)}
-          />
-          {loginSheetOpen ? (
-            <WebsiteLoginSheet
-              key={ask.loginRequestEffectId}
-              botName={ask.loginBotName}
-              purpose={ask.text}
-              origin={ask.credential!.origin}
-              labels={namedFields}
-              onClose={() => setLoginSheetOpen(false)}
-              onUnconfirmed={setLoginUnconfirmed}
-              onProvide={async (login) => {
-                await onAnswer("", undefined, login);
-                setLoginProvided(true);
-              }}
-            />
-          ) : null}
-        </>
-      ) : canAnswer ? (
-        <>
-          {loginInput ? (
-            <TextInput
-              accessibilityLabel={t("Username")}
-              value={username}
-              onChangeText={setUsername}
-              placeholder={t("Username")}
-              placeholderTextColor={tokens.mutedForeground}
-              autoComplete="off"
-              autoCorrect={false}
-              autoCapitalize="none"
-              editable={!submitting}
-              style={[
-                askInputStyles.field,
-                { borderColor: tokens.border, color: tokens.foreground },
-              ]}
-            />
-          ) : null}
-          <TextInput
-            accessibilityLabel={secretInput ? secretLabel : t("Answer")}
-            value={answer}
-            onChangeText={setAnswer}
-            placeholder={secretInput ? secretLabel : t("Type your answer")}
-            placeholderTextColor={tokens.mutedForeground}
-            secureTextEntry={secretInput}
-            autoComplete="off"
-            autoCorrect={secretInput ? false : undefined}
-            autoCapitalize={secretInput ? "none" : "sentences"}
-            editable={!submitting}
-            onSubmitEditing={() => void submit()}
-            style={[askInputStyles.field, { borderColor: tokens.border, color: tokens.foreground }]}
-          />
-          <NativeActionButton
-            label={submitLabel}
-            disabled={incomplete}
-            busy={submitting}
-            fill={false}
-            onPress={() => void submit()}
-            style={{ alignSelf: "flex-end" }}
-          />
-        </>
-      ) : (
-        <Text style={{ color: tokens.mutedForeground, fontSize: 13.5 }}>
-          {t("Waiting for this bot’s response.")}
-        </Text>
-      )}
-      {error ? <Text style={{ color: tokens.destructive, fontSize: 13 }}>{error}</Text> : null}
-    </View>
-  );
-}
-
-const askInputStyles = StyleSheet.create({
-  field: {
-    minHeight: 42,
-    borderRadius: 12,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-  },
-});

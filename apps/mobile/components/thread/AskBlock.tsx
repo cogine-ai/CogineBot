@@ -1,0 +1,309 @@
+import type { MessageBlock, WebsiteLoginAnswer } from "@rakazo/contracts";
+import type { WebsiteLoginAnswerUnconfirmed } from "@rakazo/core";
+import { isApprovalAskBlock, isSecretAskBlock, selectedAskActionLabel } from "@rakazo/core";
+import { useState } from "react";
+import { StyleSheet, Text, TextInput, View } from "react-native";
+import type { MobileMessage } from "../../lib/api";
+import { t, useI18n } from "../../lib/i18n";
+import { useMobileTokens } from "../../lib/native";
+import { secretDestinationLabel } from "../../lib/secret-destination";
+import { errorText } from "../../lib/user-error";
+import { AskActions } from "../AskActions";
+import { ApprovalDetails } from "../approval-details";
+import { NativeActionButton } from "../native-action-button";
+import { WebsiteLoginSheet } from "../website-login-sheet";
+import type { MessageActionProps } from "./MessageRow";
+
+type AskAction = NonNullable<Extract<MessageBlock, { kind: "ask" }>["actions"]>[number];
+
+function formatApprovalAnswer(
+  answer: string | undefined,
+  actions: AskAction[] | undefined,
+  approval: boolean,
+): string {
+  if (!answer) return t("Answered");
+  const selectedAction = actions?.find((action) => action.id === answer);
+  const outcome = selectedAction?.outcome;
+  if (approval && outcome === "created") return t("Created");
+  if (approval && outcome === "cancelled") return t("Cancelled");
+  if (approval && answer === "allow") return t("Allowed once");
+  if (approval && answer === "always") return t("Always allowed");
+  if (approval && answer === "deny") return t("Denied");
+  return t("Answered: {answer}", { answer: selectedAskActionLabel(answer, actions) });
+}
+
+export function ChoiceAskCard({
+  ask,
+  canAnswer,
+  onAnswer,
+  actionProps,
+}: {
+  ask: Extract<MessageBlock, { kind: "ask" }>;
+  canAnswer: boolean;
+  onAnswer: (answer: string) => Promise<void>;
+  actionProps?: MessageActionProps;
+}) {
+  const tokens = useMobileTokens();
+  const { t } = useI18n();
+  const actions = ask.actions ?? [];
+  const approval = isApprovalAskBlock(ask);
+  return (
+    <View
+      style={{
+        width: "90%",
+        borderRadius: 18,
+        borderWidth: 1,
+        borderColor: tokens.border,
+        backgroundColor: tokens.card,
+        paddingHorizontal: 16,
+        paddingVertical: 14,
+      }}
+    >
+      {ask.text ? (
+        <Text {...actionProps} style={{ color: tokens.foreground, fontSize: 15.5, lineHeight: 23 }}>
+          {ask.text}
+        </Text>
+      ) : null}
+      {ask.detail ? (
+        <Text
+          {...(ask.text ? {} : actionProps)}
+          style={{
+            color: tokens.mutedForeground,
+            marginTop: ask.text ? 8 : 0,
+            fontSize: 12.5,
+            fontFamily: "Menlo",
+            lineHeight: 20,
+          }}
+        >
+          {ask.detail}
+        </Text>
+      ) : null}
+      {approval && ask.approvalDetails ? <ApprovalDetails detail={ask.approvalDetails} /> : null}
+      {ask.status === "answered" ? (
+        <Text
+          {...actionProps}
+          style={{
+            color: tokens.success,
+            marginTop: 12,
+            fontSize: 13.5,
+            fontWeight: "600",
+          }}
+        >
+          {formatApprovalAnswer(ask.answer, ask.actions, approval)}
+        </Text>
+      ) : canAnswer ? (
+        <AskActions
+          site={ask.site}
+          approvalScope={ask.approvalScope}
+          actions={actions}
+          accessibilityActions={actionProps?.accessibilityActions}
+          onAccessibilityAction={actionProps?.onAccessibilityAction}
+          onAnswer={onAnswer}
+        />
+      ) : (
+        <Text
+          {...actionProps}
+          style={{ color: tokens.mutedForeground, marginTop: 12, fontSize: 13.5 }}
+        >
+          {t("No longer active")}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+export function AskBlock({
+  ask,
+  canAnswer,
+  onAnswer,
+  actionProps,
+}: {
+  ask: Extract<MobileMessage["blocks"][number], { kind: "ask" }>;
+  canAnswer: boolean;
+  onAnswer: (answer: string, username?: string, login?: WebsiteLoginAnswer) => Promise<void>;
+  actionProps: MessageActionProps;
+}) {
+  const tokens = useMobileTokens();
+  const { t } = useI18n();
+  const [answer, setAnswer] = useState("");
+  const [username, setUsername] = useState("");
+  const [loginSheetOpen, setLoginSheetOpen] = useState(false);
+  const [loginProvided, setLoginProvided] = useState(false);
+  const [loginUnconfirmed, setLoginUnconfirmed] = useState<WebsiteLoginAnswerUnconfirmed | null>(
+    null,
+  );
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const answered = ask.status === "answered" || loginProvided;
+  const secretInput = isSecretAskBlock(ask);
+  const loginInput = secretInput && ask.credential?.auth.type === "login";
+  const namedFields = loginInput ? ask.loginFields : undefined;
+  const incomplete =
+    (secretInput ? answer.length === 0 : !answer.trim()) || (loginInput && !username.trim());
+  const secretLabel =
+    loginInput || ask.purpose === "password"
+      ? t("Password")
+      : ask.purpose === "api_key"
+        ? t("API key")
+        : t("Code");
+  const submitLabel = secretInput ? t("Save") : t("Send answer");
+
+  async function submit() {
+    if (submitting) return;
+    if (incomplete) return;
+    const submitValue = secretInput ? answer : answer.trim();
+    const submitUsername = loginInput ? username.trim() : undefined;
+    setSubmitting(true);
+    setError(null);
+    if (secretInput) setAnswer("");
+    try {
+      await onAnswer(submitValue, submitUsername);
+    } catch (cause) {
+      setError(
+        secretInput ? t("Could not send answer") : errorText(cause, t("Could not send answer")),
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <View
+      style={{
+        width: "90%",
+        borderRadius: 18,
+        borderWidth: 1,
+        borderColor: tokens.border,
+        backgroundColor: tokens.card,
+        paddingHorizontal: 16,
+        paddingVertical: 14,
+        gap: 10,
+      }}
+    >
+      <Text
+        {...actionProps}
+        style={{ color: tokens.foreground, fontSize: 15.5, fontWeight: "600" }}
+      >
+        {ask.loginBotName ? `${ask.loginBotName}\n${ask.text}` : ask.text}
+      </Text>
+      {secretInput && ask.credential ? (
+        <Text style={{ color: tokens.mutedForeground, fontSize: 13.5 }}>
+          {secretDestinationLabel(ask.credential)}
+        </Text>
+      ) : null}
+      {ask.detail && !secretInput ? (
+        <Text style={{ color: tokens.mutedForeground, fontSize: 13.5 }}>{ask.detail}</Text>
+      ) : null}
+      {answered ? (
+        <Text style={{ color: tokens.success, fontSize: 14 }}>
+          {namedFields
+            ? t("Information provided")
+            : secretInput
+              ? t("Saved")
+              : t("Answered: {answer}", { answer: ask.answer ?? t("Done") })}
+        </Text>
+      ) : canAnswer && namedFields && loginUnconfirmed ? (
+        <>
+          <Text style={{ color: tokens.mutedForeground }}>
+            {t("Could not confirm receipt. Check before entering the information again.")}
+          </Text>
+          <NativeActionButton
+            label={t("Check again")}
+            busy={submitting}
+            onPress={() => {
+              setSubmitting(true);
+              void loginUnconfirmed
+                .check()
+                .then((confirmed) => {
+                  setLoginProvided(confirmed);
+                  setLoginUnconfirmed(null);
+                })
+                .catch(() => undefined)
+                .finally(() => setSubmitting(false));
+            }}
+          />
+        </>
+      ) : canAnswer && namedFields ? (
+        <>
+          <NativeActionButton
+            label={t("Provide information")}
+            fill={false}
+            onPress={() => setLoginSheetOpen(true)}
+          />
+          {loginSheetOpen ? (
+            <WebsiteLoginSheet
+              key={ask.loginRequestEffectId}
+              botName={ask.loginBotName}
+              purpose={ask.text}
+              origin={ask.credential!.origin}
+              labels={namedFields}
+              onClose={() => setLoginSheetOpen(false)}
+              onUnconfirmed={setLoginUnconfirmed}
+              onProvide={async (login) => {
+                await onAnswer("", undefined, login);
+                setLoginProvided(true);
+              }}
+            />
+          ) : null}
+        </>
+      ) : canAnswer ? (
+        <>
+          {loginInput ? (
+            <TextInput
+              accessibilityLabel={t("Username")}
+              value={username}
+              onChangeText={setUsername}
+              placeholder={t("Username")}
+              placeholderTextColor={tokens.mutedForeground}
+              autoComplete="off"
+              autoCorrect={false}
+              autoCapitalize="none"
+              editable={!submitting}
+              style={[
+                askInputStyles.field,
+                { borderColor: tokens.border, color: tokens.foreground },
+              ]}
+            />
+          ) : null}
+          <TextInput
+            accessibilityLabel={secretInput ? secretLabel : t("Answer")}
+            value={answer}
+            onChangeText={setAnswer}
+            placeholder={secretInput ? secretLabel : t("Type your answer")}
+            placeholderTextColor={tokens.mutedForeground}
+            secureTextEntry={secretInput}
+            autoComplete="off"
+            autoCorrect={secretInput ? false : undefined}
+            autoCapitalize={secretInput ? "none" : "sentences"}
+            editable={!submitting}
+            onSubmitEditing={() => void submit()}
+            style={[askInputStyles.field, { borderColor: tokens.border, color: tokens.foreground }]}
+          />
+          <NativeActionButton
+            label={submitLabel}
+            disabled={incomplete}
+            busy={submitting}
+            fill={false}
+            onPress={() => void submit()}
+            style={{ alignSelf: "flex-end" }}
+          />
+        </>
+      ) : (
+        <Text style={{ color: tokens.mutedForeground, fontSize: 13.5 }}>
+          {t("Waiting for this bot’s response.")}
+        </Text>
+      )}
+      {error ? <Text style={{ color: tokens.destructive, fontSize: 13 }}>{error}</Text> : null}
+    </View>
+  );
+}
+
+const askInputStyles = StyleSheet.create({
+  field: {
+    minHeight: 42,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+});

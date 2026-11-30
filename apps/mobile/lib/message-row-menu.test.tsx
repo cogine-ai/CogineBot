@@ -55,7 +55,10 @@ type Menu = {
   };
 };
 const testFileUrl = import.meta.url;
-const source = readFileSync(new URL("../app/thread.tsx", testFileUrl), "utf8");
+const route = readFileSync(new URL("../app/thread.tsx", testFileUrl), "utf8");
+const source = route.includes("const MessageRow = memo(")
+  ? route
+  : readFileSync(new URL("../components/thread/MessageRow.tsx", testFileUrl), "utf8");
 const start = source.indexOf("    const menuOwner = captureMobileScope();");
 const end = source.indexOf("\n  }, [", start);
 if (start < 0 || end < 0) throw new Error("MessageRow menu callback factory not found");
