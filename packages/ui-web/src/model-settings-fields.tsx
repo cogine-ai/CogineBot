@@ -1,130 +1,135 @@
 import { MAX_MODEL_CONTEXT_WINDOW, MAX_MODEL_MAX_TOKENS } from "@rakazo/contracts";
+import type { ModelSettingsFields as Fields } from "@rakazo/core";
 import { useId } from "react";
-import { Checkbox } from "./components/ui/checkbox.js";
-import { Field, FieldLabel } from "./components/ui/field.js";
 import { Input } from "./components/ui/input.js";
+import { Switch } from "./components/ui/switch.js";
 
-/** One model's limits and, where the catalog cannot tell, what it reads and whether it thinks. */
-export function ModelSettingsFields({
+type Limit = "contextWindow" | "maxTokens" | "maxImagesPerPrompt";
+
+const row = "flex min-h-[54px] items-center justify-between gap-3.5 py-1.5";
+
+function NumberRow({
+  label,
+  max,
+  value,
+  placeholder,
+  error,
+  saved,
   disabled,
-  contextWindow,
-  onContextWindowChange,
-  contextWindowLabel,
-  contextWindowPlaceholder,
-  maxTokens,
-  onMaxTokensChange,
-  maxTokensLabel,
-  maxTokensPlaceholder,
-  capabilities,
-  images = false,
-  onImagesChange,
-  imagesLabel,
-  maxImagesPerPrompt,
-  onMaxImagesPerPromptChange,
-  maxImagesLabel,
-  reasoning = false,
-  onReasoningChange,
-  reasoningLabel,
+  onChange,
+  onCommit,
 }: {
-  disabled?: boolean;
-  contextWindow: string;
-  onContextWindowChange: (contextWindow: string) => void;
-  contextWindowLabel: string;
-  contextWindowPlaceholder?: string;
-  maxTokens: string;
-  onMaxTokensChange: (maxTokens: string) => void;
-  maxTokensLabel: string;
-  maxTokensPlaceholder?: string;
-  /** Show the image and thinking settings. */
-  capabilities?: boolean;
-  images?: boolean;
-  onImagesChange?: (images: boolean) => void;
-  imagesLabel?: string;
-  maxImagesPerPrompt?: string;
-  onMaxImagesPerPromptChange?: (maxImagesPerPrompt: string) => void;
-  maxImagesLabel?: string;
-  reasoning?: boolean;
-  onReasoningChange?: (reasoning: boolean) => void;
-  reasoningLabel?: string;
+  label: string;
+  max: number;
+  value: string;
+  placeholder?: number | null;
+  error?: string;
+  saved?: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+  onCommit: (value: string) => void;
 }) {
-  const contextWindowId = useId();
-  const maxTokensId = useId();
-  const imagesId = useId();
-  const maxImagesId = useId();
-  const reasoningId = useId();
+  const id = useId();
   return (
-    <div className="text-body text-muted-foreground">
-      <Field orientation="horizontal">
-        <FieldLabel htmlFor={contextWindowId}>{contextWindowLabel}</FieldLabel>
-        <Input
-          id={contextWindowId}
-          type="number"
-          inputMode="numeric"
-          min={1}
-          max={MAX_MODEL_CONTEXT_WINDOW}
-          step={1}
-          value={contextWindow}
-          placeholder={contextWindowPlaceholder}
-          onChange={(event) => onContextWindowChange(event.target.value)}
-          disabled={disabled}
-          className="w-28 text-center text-foreground"
-        />
-      </Field>
-      <Field orientation="horizontal" className="mt-3">
-        <FieldLabel htmlFor={maxTokensId}>{maxTokensLabel}</FieldLabel>
-        <Input
-          id={maxTokensId}
-          type="number"
-          inputMode="numeric"
-          min={1}
-          max={MAX_MODEL_MAX_TOKENS}
-          step={1}
-          value={maxTokens}
-          placeholder={maxTokensPlaceholder}
-          onChange={(event) => onMaxTokensChange(event.target.value)}
-          disabled={disabled}
-          className="w-28 text-center text-foreground"
-        />
-      </Field>
-      {capabilities && onImagesChange ? (
-        <label htmlFor={imagesId} className="mt-4 flex items-center gap-2">
-          <Checkbox
-            id={imagesId}
-            checked={images}
-            onCheckedChange={(checked) => onImagesChange(checked === true)}
-            disabled={disabled}
-          />
-          {imagesLabel}
+    <div className={row}>
+      <div>
+        <label htmlFor={id} className="text-[15px]">
+          {label}
         </label>
-      ) : null}
-      {images && onMaxImagesPerPromptChange ? (
-        <Field orientation="horizontal" className="mt-3">
-          <FieldLabel htmlFor={maxImagesId}>{maxImagesLabel}</FieldLabel>
-          <Input
-            id={maxImagesId}
-            type="number"
-            inputMode="numeric"
-            min={1}
-            max={1000}
-            step={1}
-            value={maxImagesPerPrompt ?? ""}
-            onChange={(event) => onMaxImagesPerPromptChange(event.target.value)}
-            disabled={disabled}
-            className="w-28 text-center text-foreground"
-          />
-        </Field>
-      ) : null}
-      {capabilities && onReasoningChange ? (
-        <label htmlFor={reasoningId} className="mt-3 flex items-center gap-2">
-          <Checkbox
-            id={reasoningId}
-            checked={reasoning}
-            onCheckedChange={(checked) => onReasoningChange(checked === true)}
-            disabled={disabled}
-          />
-          {reasoningLabel}
-        </label>
-      ) : null}
+        {error ? (
+          <p id={`${id}-error`} role="alert" className="text-[12.5px] text-destructive">
+            {error}
+          </p>
+        ) : null}
+        {saved ? (
+          <p role="status" className="text-[12.5px] text-success">
+            {saved}
+          </p>
+        ) : null}
+      </div>
+      <Input
+        id={id}
+        type="number"
+        inputMode="numeric"
+        min={1}
+        max={max}
+        step={1}
+        value={value}
+        placeholder={placeholder?.toString()}
+        aria-invalid={Boolean(error)}
+        aria-describedby={error ? `${id}-error` : undefined}
+        onChange={(event) => onChange(event.target.value)}
+        onBlur={(event) =>
+          onCommit(event.currentTarget.validity.badInput ? "invalid" : event.currentTarget.value)
+        }
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          event.currentTarget.blur();
+        }}
+        disabled={disabled}
+        className="h-10 w-[140px] shrink-0 rounded-xl px-3 text-end tabular-nums"
+      />
     </div>
+  );
+}
+
+/** One model's token limits and capabilities that the connection can configure. */
+export function ModelSettingsFields({
+  fields,
+  labels,
+  defaults,
+  capabilities,
+  disabled,
+  feedback,
+  onChange,
+  onCommit,
+  onCapabilityChange,
+}: {
+  fields: Fields;
+  labels: Record<keyof Fields, string>;
+  defaults: Partial<Record<Limit, number | null>>;
+  capabilities: boolean;
+  disabled: boolean;
+  feedback: { field: Limit; error?: string; saved?: string } | null;
+  onChange: (field: Limit, value: string) => void;
+  onCommit: (field: Limit, value: string) => void;
+  onCapabilityChange: (field: "images" | "reasoning", checked: boolean) => void;
+}) {
+  const limits = [
+    { name: "contextWindow", max: MAX_MODEL_CONTEXT_WINDOW },
+    { name: "maxTokens", max: MAX_MODEL_MAX_TOKENS },
+    ...(fields.images ? [{ name: "maxImagesPerPrompt", max: 1000 } as const] : []),
+  ] as const;
+  return (
+    <>
+      {limits.map(({ name, max }) => (
+        <NumberRow
+          key={name}
+          label={labels[name]}
+          max={max}
+          value={fields[name]}
+          placeholder={defaults[name]}
+          error={feedback?.field === name ? feedback.error : undefined}
+          saved={feedback?.field === name ? feedback.saved : undefined}
+          disabled={disabled}
+          onChange={(value) => onChange(name, value)}
+          onCommit={(value) => onCommit(name, value)}
+        />
+      ))}
+      {capabilities
+        ? (["images", "reasoning"] as const).map((field) => (
+            <div className={row} key={field}>
+              <span className="text-[15px]">{labels[field]}</span>
+              <Switch
+                aria-label={labels[field]}
+                checked={fields[field]}
+                onCheckedChange={(value) => onCapabilityChange(field, value)}
+                disabled={disabled}
+              />
+            </div>
+          ))
+        : null}
+    </>
   );
 }
