@@ -38,8 +38,8 @@ export function nextBotMessageHop(sourceHop: number | undefined): number {
   return Number.isInteger(sourceHop) && (sourceHop as number) > 0 ? (sourceHop as number) + 1 : 1;
 }
 
-export function botMessageHopExhausted(hop: number): boolean {
-  return hop > BOT_MESSAGE_MAX_HOPS;
+export function botMessageHopExhausted(hop: number, limit = BOT_MESSAGE_MAX_HOPS): boolean {
+  return hop > limit;
 }
 
 export type BotMessageContext = Extract<MessageBlock, { kind: "bot_message_received" }>;

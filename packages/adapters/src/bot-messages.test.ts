@@ -346,10 +346,39 @@ describe("messaging another bot", () => {
     expect(harness.enqueue).not.toHaveBeenCalled();
   });
 
+  it("returns the final result to the coordinator after two repairs", async () => {
+    const harness = deps({
+      hopBlocks: [
+        {
+          kind: "bot_message_received",
+          fromBotId: "bot-tester",
+          fromBotName: "Tester",
+          text: "The repaired candidate passed",
+          hop: 7,
+          intent: "result",
+        },
+      ],
+    });
+    const sent = await messageBot(
+      harness.deps,
+      { ...run, sourceMessageId: "message-source" },
+      sender,
+      { bot_id: "bot-target", message: "Independent verification passed", intent: "result" },
+    );
+    expect(sent.ok).toBe(true);
+    expect(harness.tx.message.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          blocks: expect.arrayContaining([expect.objectContaining({ hop: 8, intent: "result" })]),
+        }),
+      }),
+    );
+  });
+
   it("stops a chain that has volleyed too many times", async () => {
     const harness = deps({
       hopBlocks: [
-        { kind: "bot_message_received", fromBotId: "b", fromBotName: "B", text: "hi", hop: 6 },
+        { kind: "bot_message_received", fromBotId: "b", fromBotName: "B", text: "hi", hop: 8 },
       ],
     });
     const sent = await messageBot(
@@ -370,7 +399,7 @@ describe("messaging another bot", () => {
           fromBotId: "bot-target",
           fromBotName: "Analyst",
           text: "please finish",
-          hop: 6,
+          hop: 8,
           intent: "request",
           returnToMessageId: "message-request",
         },
@@ -462,7 +491,7 @@ describe("messaging another bot", () => {
           fromBotId: "bot-target",
           fromBotName: "Analyst",
           text: "finished",
-          hop: 6,
+          hop: 8,
           intent: "result",
         },
       ],
@@ -490,7 +519,7 @@ describe("messaging another bot", () => {
           fromBotId: "bot-target",
           fromBotName: "Coordinator",
           text: "please finish",
-          hop: 6,
+          hop: 8,
           intent: "request",
         },
       ],
@@ -515,7 +544,7 @@ describe("messaging another bot", () => {
             fromBotId: "bot-target",
             fromBotName: "Coordinator",
             text: "please finish",
-            hop: 6,
+            hop: 8,
             intent: "request",
           },
         ],

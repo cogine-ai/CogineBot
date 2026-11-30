@@ -24,6 +24,9 @@ import { getLogger } from "@rakazo/logging";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
 import { settlePeerDelivery } from "./collaboration-policy.js";
 
+// Direct messages within one owner's Space can finish after two repair rounds.
+const DIRECT_BOT_MESSAGE_MAX_HOPS = 8;
+
 /**
  * The hop the current run sits at, read back from the message that woke this
  * bot. A run a person started carries no bot message, so it starts at 0.
@@ -122,7 +125,7 @@ export async function messageBot(
     sourceContext?.fromBotId === target.id;
   const returnsToPeer =
     (intent === "result" || intent === "status") && sourceContext?.fromBotId === target.id;
-  if (botMessageHopExhausted(hop) && !returnsToSender) {
+  if (botMessageHopExhausted(hop, DIRECT_BOT_MESSAGE_MAX_HOPS) && !returnsToSender) {
     return {
       ok: false as const,
       error:

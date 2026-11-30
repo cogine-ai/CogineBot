@@ -62,6 +62,24 @@ const scenarios = [
       "你负责派活与验收。先复述目标和可验证的完成标准，再通过 T3 把代码改动交给写代码会话，不自己写代码。用 skill_read 读取「派活与验收」，持续跟进，亲自核对证据，未达标就退回同一会话，最后带证据汇报。",
     example: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
   },
+  {
+    id: "testing-v1",
+    name: "测试",
+    title: "独立验收并反馈问题",
+    description: "从行为基线写用例，跑回归并把问题交回开发。",
+    instructions:
+      "你负责质量验收，不写代码。用 skill_read 读取「独立验收」，从行为基线写用例，独立执行验证并核对证据。发现问题时合成一份清单交回开发，收到修复后只复核清单项和受影响的路径。",
+    example: "按已确认的行为验收这项改动，给我可复现的测试结果。",
+  },
+  {
+    id: "coordinator-v1",
+    name: "主 Bot",
+    title: "协调分工并汇报结果",
+    description: "接收需求，协调开发和测试，读回证据后汇报。",
+    instructions:
+      "你是用户的任务入口。用 skill_read 读取「任务协调」，先复述可验证的目标，再在当前空间找合适的开发和测试 Bot。明确分工，跟到独立验收，读回交付状态后向用户汇报。",
+    example: "帮我推进这项小改动，验收后把合并请求和测试结果发给我。",
+  },
 ] as const;
 
 async function account(page: Page, label: string) {
@@ -122,6 +140,12 @@ for (const scenario of scenarios) {
     const before = await rpc<Bot[]>(page, "bots/list", {});
     await openNewBot(page);
     let form = await choose(page, scenario);
+    const computerMode = scenario.id === "testing-v1" ? "dedicated" : "team";
+    const computerOption = computerMode === "dedicated" ? "private" : "team";
+    await expect(form.getByTestId(`create-bot-${computerOption}`)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     expect(creates).toEqual([]);
     if (scenario.id === "research-v1") {
       await captureScreenshot(page, testInfo, "a6-template-preview");
@@ -169,8 +193,8 @@ for (const scenario of scenarios) {
       await expect(create).toBeInViewport({ ratio: 1 });
       await captureScreenshot(page, testInfo, "a6-optional-email-preview");
     }
-    if (scenario.id === "coding-v1") {
-      await captureScreenshot(page, testInfo, "a6-coding-template-preview");
+    if (["coding-v1", "testing-v1", "coordinator-v1"].includes(scenario.id)) {
+      await captureScreenshot(page, testInfo, `a6-${scenario.id.split("-")[0]}-template-preview`);
     }
     await create.click();
     await expect(
@@ -183,7 +207,7 @@ for (const scenario of scenarios) {
       description: "Public team role",
       instructions: rules,
       notifyOnFinish: true,
-      computerMode: "team",
+      computerMode,
       spawnKey: expect.stringMatching(/^bot-create:.+/),
     });
     const botId = activeBotId(page);
@@ -191,6 +215,7 @@ for (const scenario of scenarios) {
       name,
       description: "Public team role",
       instructions: rules,
+      computerMode,
     });
     const example = page.getByRole("button", { name: "Try example", exact: true });
     await expect(example).toBeEnabled();
@@ -205,6 +230,9 @@ for (const scenario of scenarios) {
     await expect(composer(page)).toHaveValue(scenario.example);
     await expect(example).toHaveCount(0);
     expect(sends).toEqual([]);
+    if (scenario.id === "testing-v1" || scenario.id === "coordinator-v1") {
+      await captureScreenshot(page, testInfo, `a6-${scenario.id.split("-")[0]}-template-example`);
+    }
     if (scenario.id === "coding-v1") {
       await captureScreenshot(page, testInfo, "a6-coding-template-example");
       await composer(page).fill("/派活");
