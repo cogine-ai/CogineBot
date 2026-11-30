@@ -150,3 +150,7 @@ CMD ["/usr/local/bin/rakazo-computer"]
 
 COPY --chmod=644 project-tools/project_patch.py project-tools/LICENSE /opt/rakazo-project/lib/
 COPY --chmod=555 project-tools/apply_patch /opt/rakazo-project/bin/apply_patch
+USER root
+RUN chmod 0755 /opt/rakazo-project /opt/rakazo-project/lib /opt/rakazo-project/bin
+USER 1000:1000
+RUN printf '%s\n' '*** Begin Patch' '*** End Patch' | /opt/rakazo-project/bin/apply_patch
