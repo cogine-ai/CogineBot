@@ -93,52 +93,31 @@ describe("reconcileStuckWork", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it.each(["none", "delivered", "pending"] as const)(
-    "cancels a thirty-minute takeover without a reminder first (old notice=%s)",
-    async (noticeState) => {
-      const run = candidate("waiting_takeover", 0.5);
-      const client = expireClient(run);
-      client.event.findMany.mockResolvedValue(
-        (noticeState === "none"
-          ? []
-          : [
-              {
-                runId: run.id,
-                payload: {
-                  notice: STUCK_WORK_NOTICE,
-                  updatedAt: run.updatedAt.toISOString(),
-                  state: noticeState,
-                  claimedAt: now.toISOString(),
-                },
-              },
-            ]) as never,
-      );
-      const { jobs } = publisher();
-      const { provider, send } = notifications();
-
-      await reconcileStuckWork({
-        prisma: client as unknown as PrismaClient,
-        jobs,
-        notifications: provider,
-        now,
-        batchSize: 100,
-      });
-
-      expect(client.run.updateMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: run.id, status: "waiting_takeover", updatedAt: run.updatedAt },
-          data: expect.objectContaining({ status: "cancelled", completedAt: now }),
-        }),
-      );
-      expect(send).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          kind: "failure",
-          body: stuckWorkStatusMessage("waiting_takeover"),
-        }),
-        expect.anything(),
-      );
-    },
-  );
+  it("leaves an already reminded takeover open even after a day", async () => {
+    const run = candidate("waiting_takeover", 25);
+    const client = expireClient(run);
+    client.event.findMany.mockResolvedValue([
+      {
+        runId: run.id,
+        payload: {
+          notice: STUCK_WORK_NOTICE,
+          updatedAt: run.updatedAt.toISOString(),
+          state: "delivered",
+        },
+      },
+    ] as never);
+    const { jobs } = publisher();
+    const { provider, send } = notifications();
+    await reconcileStuckWork({
+      prisma: client as unknown as PrismaClient,
+      jobs,
+      notifications: provider,
+      now,
+      batchSize: 100,
+    });
+    expect(client.run.updateMany).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
 
   it("scans takeovers at thirty minutes and other work at four hours", async () => {
     const findMany = vi.fn(async () => []);
@@ -489,7 +468,7 @@ describe("reconcileStuckWork", () => {
   });
 
   it("does not write a status line when the cancel loses the race", async () => {
-    const run = candidate("waiting_takeover", 25);
+    const run = candidate("waiting_input", 25);
     const client = expireClient(run, { cancelled: 0 });
     const { jobs } = publisher();
     const { provider, send } = notifications();

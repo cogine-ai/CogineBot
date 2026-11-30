@@ -1,7 +1,7 @@
 import type { RealtimeFanout } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import { HISTORY_SOURCE_UNAVAILABLE } from "@rakazo/contracts";
-import { sanitizeJsonValue } from "@rakazo/core";
+import { isOneShotRoutineCrons, sanitizeJsonValue } from "@rakazo/core";
 import { getLogger } from "@rakazo/logging";
 import type { Prisma, PrismaClient } from "../client.js";
 import { lockRunHistoryGrant } from "../history-retrieval.js";
@@ -52,6 +52,7 @@ export type FinalizeRunInput = FinalizeRunBase &
     | {
         outcome: "completed";
         blocks: MessageBlock[];
+        routineId?: string;
         markUnread?: boolean;
         /** Cross-chat evidence requires the same live human source under the thread lock. */
         historyGrantSourceId?: string | null;
@@ -60,7 +61,10 @@ export type FinalizeRunInput = FinalizeRunBase &
         outcome: "failed";
         error: string;
         partialText?: string;
+        failureNotice?: string;
         retryRoutine?: boolean;
+        unstartedComputerToolId?: string;
+        unstartedComputerEffectId?: string;
         routineFailureCause?: string;
       }
   );
@@ -195,6 +199,24 @@ async function finalizeRunOnce(
   historyRevoked: boolean;
 } | null> {
   return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    const candidate =
+      input.outcome === "completed" && input.routineId
+        ? await tx.routine.findFirst({
+            where: {
+              id: input.routineId,
+              spaceId: input.spaceId,
+              botId: input.botId,
+              latestRunId: input.runId,
+              active: true,
+              nextRunAt: null,
+              autoCompletedRunId: { not: null },
+            },
+            select: { id: true, crons: true, autoCompletedRunId: true },
+          })
+        : null;
+    const oneShot = candidate && isOneShotRoutineCrons(candidate.crons) ? candidate : null;
+    // Timer producers take the Routine row before writing Run or Thread.
+    if (oneShot) await tx.$queryRaw`SELECT id FROM routines WHERE id = ${oneShot.id} FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM threads WHERE id = ${input.threadId} FOR UPDATE`;
     let writableRun: Awaited<ReturnType<typeof assertRunCanWriteHistory>>;
     try {
@@ -271,16 +293,21 @@ async function finalizeRunOnce(
 
     let completedMessageId: string | undefined;
     let firstResponse = false;
+    const partialText =
+      input.outcome === "failed" && input.partialText?.trim() ? input.partialText : undefined;
+    const failureNotice =
+      input.outcome === "failed" && !partialText ? input.failureNotice?.trim() : undefined;
+    const failureText = partialText || failureNotice;
     const blocks: MessageBlock[] =
       input.outcome === "completed"
         ? historyRevoked
           ? [{ kind: "text", text: HISTORY_SOURCE_UNAVAILABLE }]
           : completedRunBlocks(input.blocks, writableRun.startedAt, now)
-        : input.partialText?.trim()
+        : failureText
           ? [
               {
                 kind: "text",
-                text: sanitizeJsonValue(input.partialText.replaceAll("\0", "\uFFFD")),
+                text: sanitizeJsonValue(failureText.replaceAll("\0", "\uFFFD")),
               },
             ]
           : [];
@@ -290,8 +317,11 @@ async function finalizeRunOnce(
         role: "bot",
         blocks,
         botId: input.botId,
-        runId: input.runId,
-        markUnread: input.outcome === "completed" && (historyRevoked || input.markUnread),
+        // A service notice is not work the model performed. It must not preclude a retry.
+        runId: failureNotice ? undefined : input.runId,
+        markUnread:
+          Boolean(failureNotice) ||
+          (input.outcome === "completed" && (historyRevoked || input.markUnread)),
       });
       if (input.outcome === "completed") completedMessageId = message.id;
       const response = await appendEventInTransaction(tx, {
@@ -299,10 +329,36 @@ async function finalizeRunOnce(
         threadId: input.threadId,
         botId: input.botId,
         type: "thread.message.created",
-        runId: input.runId,
+        runId: failureNotice ? undefined : input.runId,
         payload: { messageId: message.id, messageSeq: message.seq, role: "bot", blocks },
       });
       firstResponse = response.firstResponse;
+    }
+    if (oneShot && !historyRevoked) {
+      const consumed = await tx.routine.updateMany({
+        where: {
+          id: oneShot.id,
+          spaceId: input.spaceId,
+          userId: writableRun.userId,
+          botId: input.botId,
+          latestRunId: input.runId,
+          active: true,
+          nextRunAt: null,
+          crons: { equals: oneShot.crons },
+          autoCompletedRunId: oneShot.autoCompletedRunId,
+        },
+        data: { active: false, lastRunAt: now },
+      });
+      if (consumed.count === 1) {
+        await appendEventInTransaction(tx, {
+          spaceId: input.spaceId,
+          threadId: input.threadId,
+          botId: input.botId,
+          runId: input.runId,
+          type: "routine.updated",
+          payload: { routineId: oneShot.id, active: false },
+        });
+      }
     }
     const lastEvent = await appendEventInTransaction(tx, {
       spaceId: input.spaceId,
@@ -315,7 +371,17 @@ async function finalizeRunOnce(
           ? completedMessageId
             ? { messageId: completedMessageId }
             : {}
-          : { error: input.error },
+          : {
+              error: input.error,
+              ...(input.retryRoutine && input.unstartedComputerToolId
+                ? {
+                    unstartedComputerToolId: input.unstartedComputerToolId,
+                    ...(input.unstartedComputerEffectId && {
+                      unstartedComputerEffectId: input.unstartedComputerEffectId,
+                    }),
+                  }
+                : {}),
+            },
     });
     let routineRetryAt =
       input.outcome === "failed" && input.retryRoutine

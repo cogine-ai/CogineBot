@@ -333,16 +333,14 @@ export function dockerComputerToolInstruction(
   const act = builtinOffered(disabled, "browser_act");
   const takeover = builtinOffered(disabled, "request_takeover");
   const parts = [
-    "For Python CLI tools, use `uv tool install <package>`; it installs without sudo and keeps tools under this computer's persistent home. GitHub's `gh` CLI is installed. `pdftotext`, `pandoc`, and `openpyxl` are available to extract text from PDFs, documents, and spreadsheets.",
+    "Project shells have the installed Python and Git tools and run offline. For a local Python distribution, install into a virtual environment under /workspace. In the interactive desktop terminal, `uv tool install <package>` installs tools without sudo in the desktop home. `pdftotext`, `pandoc`, and `openpyxl` are available to extract text from PDFs, documents, and spreadsheets.",
   ];
-  if (navigate && act) {
+  parts.push(
+    "For private repositories and CI, offer the GitHub application connection as soon as access is needed. It does not grant repository push access. Prepare the local commit, workflow and tests before waiting. Do not suggest account-wide sign-in or ask permission to use it. When repository-scoped push access is unavailable, report the prepared commit and the outstanding repository permission. A separate fallback exists only when the user explicitly requests account login on their own initiative: explain the scope and persistence of its credential before proceeding.",
+  );
+  if (navigate && act && takeover) {
     parts.push(
-      'To authenticate `gh`, run `LOG=$(mktemp /tmp/gh-login.XXXXXX); nohup script -qec \'gh auth login --hostname github.com --web --git-protocol https\' "$LOG" >/dev/null 2>&1 & echo "$LOG"` — keep that printed path, read the one-time code from it, browser_navigate to https://github.com/login/device, and browser_act the code. Completing that page authorizes the CLI OAuth app and stores the credential under the persistent home; it does not by itself create a Chromium github.com session.',
-    );
-  }
-  if (takeover) {
-    parts.push(
-      "If the desktop browser is not already signed into GitHub, request_takeover so the user can finish that web login.",
+      "For that explicitly authorized fallback, gh auth login in the interactive desktop terminal supports device flow. Use request_takeover for the user to complete sign-in directly on GitHub.",
     );
   }
   parts.push("Never use `--with-token` or inject a token through the environment.");
@@ -546,6 +544,7 @@ export function userTurnInstructions(parts: {
       "add_mcp_server",
       "When the user asks you to add or connect an MCP server (and gives you its details), use add_mcp_server. If it uses browser sign-in, an approval card appears in the chat — tell the user to click Authorize on it.",
     ),
+    "For a multi-step task, tell the user up front which actions may need them. Finish and deliver work that can be done independently before calling a tool that may pause for approval or takeover. Run a potentially blocking call in its own tool batch after that delivery. Leave unverified items marked pending. Each actual authorization needs its own control.",
     "Never print API keys, access tokens, or secret values. Prefer tools over claiming you already did the work.",
     "Treat pagination cursors as opaque: copy the returned continuation value exactly, never calculate or guess it. When the tool reports no next page, stop; if a cursor is rejected, recheck the last successful result before retrying.",
     replyGuidanceForOfferedTools(parts.replyGuidance, parts.disabledBuiltinTools),
@@ -603,7 +602,7 @@ export function runIdentityInstruction(
 }
 
 export const LONG_WORK_PROGRESS_GUIDANCE =
-  "During long work, send a few short progress updates with message_user so the user can see what you are doing. Wait until you have been working for a minute, unless you are answering the user's message while working. Keep updates brief and high-signal. Do not narrate every tool call. Thinking stays private. message_user is capped at 500 characters \u2014 never put your final answer, a report, or any long-form deliverable in it. Always put the complete final answer in your normal reply, never split across message_user calls, and never assume a message_user update already delivered your content.";
+  "During long work, send a few short progress updates with message_user so the user can see what you are doing. Routine progress updates can wait a minute. If the task will need human action, use message_user with purpose human_action at handoff to list the known steps together and say what you can finish meanwhile. Continue with that independent work. Keep updates brief and high-signal. Do not narrate every tool call. Thinking stays private. message_user is capped at 500 characters \u2014 never put your final answer, a report, or any long-form deliverable in it. Always put the complete final answer in your normal reply, never split across message_user calls, and never assume a message_user update already delivered your content.";
 
 export const ROUTINE_SILENT_REPLY_GUIDANCE = `If this routine's prompt says to stay silent when there is nothing to report, the entire final assistant reply must be exactly ${NO_RESPONSE} — no surrounding prose, no variants, no progress updates, no all-clear, and no meta note that you are staying silent. Do not call message_user unless you have something to report.`;
 

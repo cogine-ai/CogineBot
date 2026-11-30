@@ -978,6 +978,7 @@ async function buildApp(
         sessionUserId: session?.sessionUserId,
         auditRequestIp: actor ? bindAuditRequestIp(c) : undefined,
         supportsWebsiteLoginCard: c.req.header(WEBSITE_LOGIN_CARD_HEADER) === "1",
+        acceptLanguage: c.req.header("Accept-Language"),
         signal: c.req.raw.signal,
         diskUsageDeadline,
         supportsStorageSelection: c.req.header(COMPUTER_STORAGE_SELECTION_HEADER) === "1",

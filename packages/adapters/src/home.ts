@@ -100,10 +100,18 @@ export class LocalAgentHomeStore implements AgentHomeStore {
     return path.resolve(this.botDir(botId));
   }
 
-  async ensureHomeDirectory(botId: string) {
+  async ensureHomeDirectory(botId: string, projectOwner?: string) {
     await this.withBotWrite(botId, async () => {
       await this.recoverInterruptedCommit(botId);
       await mkdir(this.botDir(botId), { recursive: true });
+      if (projectOwner) {
+        // The parent stays outside every desktop home and writable project mount.
+        this.botDir(projectOwner);
+        await mkdir(path.join(this.root, "project-workspaces", botId, projectOwner), {
+          recursive: true,
+          mode: 0o700,
+        });
+      }
     });
   }
 
@@ -112,6 +120,7 @@ export class LocalAgentHomeStore implements AgentHomeStore {
       const directory = this.botDir(botId);
       await this.retireDirectory(botId, directory);
       await this.retireDirectory(botId, `${directory}.previous`);
+      await this.retireDirectory(botId, path.join(this.root, "project-workspaces", botId));
       await rm(this.pendingPath(botId), { force: true });
       await rm(this.markerPath(botId), { force: true });
     });

@@ -300,7 +300,7 @@ export function AppConnectCard({
     <BuiCard
       role="group"
       aria-label={t`${block.name} connection`}
-      className={cn("px-4 py-3.5", readyToOpen ? "w-56 max-w-full" : "w-[min(420px,80%)]")}
+      className={cn("max-w-full px-4 py-3.5", readyToOpen ? "w-56" : "w-[420px]")}
     >
       <div
         className={

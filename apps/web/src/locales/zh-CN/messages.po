@@ -6323,6 +6323,11 @@ msgstr "请在 10 分钟内从聊天应用向该线路发送 <0>{0}</0>。关联
 msgid "Showing saved chats."
 msgstr "正在显示已保存的聊天。"
 
+#. js-lingui-explicit-id
+#: src/lib/run-error.ts
+msgid "The computer is unavailable."
+msgstr "电脑暂时不可用。"
+
 msgid "The model provider returned an error."
 msgstr "模型提供商返回了错误。"
 
@@ -8022,3 +8027,8 @@ msgstr "完成或需要输入时提醒你"
 
 msgid "This connection changed elsewhere."
 msgstr "此连接已在别处更改。"
+
+#. js-lingui-explicit-id
+#: src/pages/Shell.tsx
+msgid "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task."
+msgstr "还在等你接管电脑。准备好后，点上面的接管卡即可继续。也可以停止这项任务。"

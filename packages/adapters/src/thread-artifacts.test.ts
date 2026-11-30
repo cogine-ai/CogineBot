@@ -862,6 +862,80 @@ describe("attachments that start a computer only when needed", () => {
     },
   );
 
+  it.each(["team", "dedicated"] as const)(
+    "stages a Docker upload for shell and file tools on %s computers",
+    async (computerMode) => {
+      const get = vi.fn().mockResolvedValue(Uint8Array.of(1, 2, 3));
+      const writeFile = vi.fn().mockResolvedValue(undefined);
+      const deps = {
+        prisma: {
+          artifact: { findMany: vi.fn().mockResolvedValue([row]) },
+        } as unknown as PrismaClient,
+        artifacts: { get } as unknown as ArtifactStore,
+        sandbox: { writeFile } as unknown as SandboxProvider,
+      };
+      const input = {
+        context: context(new AbortController().signal),
+        computer: async () => ({ ...computer, kind: "docker" as const }),
+        computerMode,
+      };
+      const files = await materializeCurrentTurnFiles(deps, [block], input);
+      const relative = "attachments/notes.txt";
+      expect(writeFile.mock.calls.map(([, file]) => file.path)).toEqual([
+        computerMode === "team" ? `bots/bot/${relative}` : relative,
+        `project://${relative}`,
+      ]);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(currentTurnFilesInstruction(files)).toContain(`project://${relative}`);
+      const recent = await listRecentThreadFiles(
+        deps,
+        [{ id: "earlier", role: "user" }],
+        [{ id: "earlier", blocks: [block] }],
+        { ...input, projectWorkspace: true, maxTurns: 3 },
+      );
+      expect(recent).toEqual(files);
+    },
+  );
+
+  it.each(["bots/bot/attachments/notes.txt", "project://attachments/notes.txt"])(
+    "preserves the edited Docker attachment at %s when restoring the other copy",
+    async (existing) => {
+      const get = vi.fn().mockResolvedValue(Uint8Array.of(1, 2, 3));
+      const writeFile = vi.fn().mockResolvedValue(undefined);
+      const readFile = vi.fn(async (_computer, path: string) => {
+        if (path === existing) throw new Error("computer file exceeds 1 bytes");
+        throw new Error("file not found");
+      });
+      await materializeRecentThreadFiles(
+        {
+          prisma: {
+            artifact: { findMany: vi.fn().mockResolvedValue([row]) },
+          } as unknown as PrismaClient,
+          artifacts: { get } as unknown as ArtifactStore,
+          sandbox: { readFile, writeFile } as unknown as SandboxProvider,
+        },
+        [{ id: "earlier", role: "user" }],
+        [{ id: "earlier", blocks: [block] }],
+        {
+          context: context(new AbortController().signal),
+          computer: async () => ({ ...computer, kind: "docker" }),
+          computerMode: "team",
+          maxTurns: 3,
+        },
+      );
+      expect(readFile.mock.calls.map(([, path]) => path)).toEqual([
+        "bots/bot/attachments/notes.txt",
+        "project://attachments/notes.txt",
+      ]);
+      expect(writeFile.mock.calls.map(([, file]) => file.path)).toEqual(
+        ["bots/bot/attachments/notes.txt", "project://attachments/notes.txt"].filter(
+          (path) => path !== existing,
+        ),
+      );
+      expect(get).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each(["missing", "unreadable", "oversized"])(
     "does not start a computer for a %s current attachment",
     async (reason) => {

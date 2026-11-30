@@ -1095,7 +1095,7 @@ model Routine {
   groupScoped    Boolean   @default(false)
   /// Written under the Routine row lock by each Run producer.
   latestRunId    String?
-  /// Exact timer Run that automatically switched this one-shot off.
+  /// Exact timer Run whose completion consumes this one-shot, including through its retry.
   autoCompletedRunId String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
