@@ -1146,16 +1146,14 @@ test("applies personal read-aloud settings only to new replies and respects a Sp
   await page.getByRole("button", { name: "Close voice settings" }).click();
   await page.locator("main").getByRole("button", { name: "Chief", exact: true }).click();
   const botSettings = page.getByTestId("bot-settings");
-  await botSettings.getByText("Advanced", { exact: true }).click();
   const readAloud = botSettings.getByRole("switch", { name: "Read replies aloud", exact: true });
   await expect(readAloud).not.toBeChecked();
   await botSettings.getByRole("button", { name: "Use Space default", exact: true }).click();
   await expect(readAloud).toBeChecked();
   await expect(botSettings.getByText("My default", { exact: true })).toBeVisible();
-  await botSettings.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(readAloud).not.toBeChecked();
-  await botSettings.getByRole("button", { name: "Use Space default", exact: true }).click();
-  await expect(readAloud).toBeChecked();
+  await expect
+    .poll(async () => (await rpc<Bot>(page, "bots/get", { botId })).autoSpeakInherited)
+    .toBe(true);
   const endedAutoSave = page.waitForResponse(
     (response) => response.url().endsWith("/rpc/bots/update") && response.ok(),
     { timeout: 15_000 },
@@ -1167,7 +1165,6 @@ test("applies personal read-aloud settings only to new replies and respects a Sp
   expect(savedInstructions).toMatchObject({ instructions: "Give short answers." });
   expect(savedInstructions).not.toHaveProperty("autoSpeakInherited");
   await expect(readAloud).toBeChecked();
-  await botSettings.getByRole("button", { name: "Save", exact: true }).click();
   await expect
     .poll(() => rpc(page, "preferences/readAloudForBot", { botId }))
     .toEqual({

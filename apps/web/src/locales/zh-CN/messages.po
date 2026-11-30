@@ -2262,7 +2262,7 @@ msgstr "凭据已保存"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Credentials"
-msgstr ""
+msgstr "凭据"
 
 #: src/pages/PluginsOverlay.tsx
 msgid "Credentials are encrypted and never sent to the model."
@@ -2447,7 +2447,7 @@ msgstr "停用后无法使用此连接方式，已连接的账号会保留。"
 
 #: src/pages/shell/bot-panel.tsx
 msgid "Disabled tools"
-msgstr ""
+msgstr "禁用的工具"
 
 #: src/pages/McpServersOverlay.tsx
 #: src/pages/MemorySettingsOverlay.tsx
@@ -8006,6 +8006,27 @@ msgstr "测试可能占用订阅额度。"
 #: src/lib/model-connection-preflight.ts
 msgid "Your subscription usage limit was reached."
 msgstr "已达到订阅使用额度。"
+
+msgid "Enable"
+msgstr "启用"
+
+msgid "Memory and skills"
+msgstr "记忆和技能"
+
+msgid "Export settings only (JSON)"
+msgstr "只导出设置（JSON）"
+
+msgid "Instructions changed elsewhere. Your edit wasn’t saved."
+msgstr "指令已在别处更改，这次修改没有保存。"
+
+msgid "Load latest version"
+msgstr "载入最新版本"
+
+msgid "Notify you when finished or when input is needed"
+msgstr "完成或需要输入时提醒你"
+
+msgid "This connection changed elsewhere."
+msgstr "此连接已在别处更改。"
 
 #. js-lingui-explicit-id
 #: src/pages/Shell.tsx

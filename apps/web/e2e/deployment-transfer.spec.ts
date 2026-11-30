@@ -72,8 +72,12 @@ test("protected transfer review binds both approvals and restores uncertain rece
     const procedure = new URL(route.request().url()).pathname.split("/").at(-1)!;
     const input = (route.request().postDataJSON() as { json: Record<string, unknown> }).json;
     sent.push({ procedure, input });
-    let value: DeploymentTransferStatus | null;
-    if (procedure === "status")
+    let value: DeploymentTransferStatus | [] | null;
+    if (procedure === "recent") value = [];
+    else if (procedure === "start") {
+      expect(input).toMatchObject({ targetBotId: bot.id, sourceOrigin: sourceIdentity.origin });
+      value = targetState;
+    } else if (procedure === "status")
       value = page.url().includes("/transfers/source/") ? sourceState : targetState;
     else if (procedure === "preview") {
       const decisions = input.decisions as { itemKey: string; action: string }[];
@@ -142,7 +146,17 @@ test("protected transfer review binds both approvals and restores uncertain rece
     } else throw new Error(`Unexpected transfer UI request: ${procedure}`);
     await route.fulfill({ contentType: "application/json", body: JSON.stringify({ json: value }) });
   });
-  await page.goto(`/transfers/receive/${targetState.transferId}`);
+  await page.getByTestId("bot-settings-trigger").click();
+  const settings = page.getByTestId("bot-settings");
+  await settings
+    .getByRole("button", { name: "Receive passwords and API keys", exact: true })
+    .click();
+  await settings
+    .getByRole("textbox", { name: "Source deployment", exact: true })
+    .fill(sourceIdentity.origin);
+  await captureScreenshot(page, testInfo, "d022-transfer-receiver-settings");
+  await settings.getByRole("button", { name: "Create receiver", exact: true }).click();
+  await page.waitForURL(`**/transfers/receive/${targetState.transferId}`);
   const panel = page.getByTestId("deployment-transfer-page");
   await panel.getByRole("button", { name: "Review selection", exact: true }).click();
   const replace = panel.getByRole("switch", { name: /Replace research-login$/ });

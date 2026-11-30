@@ -68,15 +68,19 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
 
   await page.locator("main").getByRole("button", { name: "New Bot", exact: true }).click();
   await expect(page.getByText("Settings", { exact: true })).toBeVisible();
-  const nameInput = page.locator("label:has-text('Name') input");
-  const titleInput = page.locator("label:has-text('Title') input");
-  const descriptionInput = page.locator("label:has-text('Description') textarea");
+  const settings = page.getByTestId("bot-settings");
+  const nameInput = settings.getByLabel("Name", { exact: true });
+  const titleInput = settings.getByLabel("Title", { exact: true });
+  const descriptionInput = settings.getByLabel("Description", { exact: true });
   const longTitle = `Market researcher ${"and source verifier ".repeat(9)}`;
   const normalizedLongTitle = longTitle.trim();
   expect(longTitle.length).toBeGreaterThan(160);
   await nameInput.fill("Researcher");
+  await nameInput.blur();
   await titleInput.fill(longTitle);
+  await titleInput.blur();
   await descriptionInput.fill("Finds reliable sources and turns them into concise briefs.");
+  await descriptionInput.blur();
   await page.getByTestId("avatar-studio-trigger").click();
   const studio = page.getByTestId("avatar-studio");
   await expect(studio).toBeVisible();
@@ -85,17 +89,16 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
   await studio.getByRole("button", { name: "Color #E4C05D" }).click();
   await studio.press("Escape");
   await expect(studio).toBeHidden();
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(settings.getByRole("status")).toHaveText("Saved");
   await expect(botList.getByRole("button", { name: /^Researcher/ })).toBeVisible();
   await expect(page.getByPlaceholder("Message Researcher")).toBeVisible();
 
-  await page.locator("main").getByRole("button", { name: "Researcher", exact: true }).click();
+  await expect(settings).toBeVisible();
   await expect(nameInput).toHaveValue("Researcher");
   await expect(titleInput).toHaveValue(normalizedLongTitle);
   await expect(descriptionInput).toHaveValue(
     "Finds reliable sources and turns them into concise briefs.",
   );
-  const settings = page.getByTestId("bot-settings");
   await settings.getByTestId("avatar-studio-trigger").click();
   await expect(studio).toBeVisible();
   await expect(studio.getByRole("button", { name: "triangle", exact: true })).toHaveAttribute(
@@ -107,18 +110,18 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
     "true",
   );
   await studio.press("Escape");
-  const modelSelect = settings.locator("label:has-text('Model') select");
+  const modelSelect = settings.getByRole("combobox", { name: "Model", exact: true });
   const teamComputer = settings.getByRole("button", { name: "Team" });
   const openWork = settings.getByTestId("bot-scratchpad");
-  await expect(teamComputer).toBeHidden();
-  await expect(modelSelect).toBeHidden();
+  await expect(teamComputer).toBeVisible();
+  await expect(modelSelect).toBeVisible();
   await expect(openWork).toBeHidden();
-  await expect(settings.getByRole("button", { name: "Save", exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
   await expect(settings.getByRole("button", { name: "Recover computer" })).toHaveCount(0);
   await expect(settings.getByRole("button", { name: "Reset computer" })).toHaveCount(0);
   await expect(settings.getByRole("button", { name: "Update computer" })).toHaveCount(0);
   await captureScreenshot(page, testInfo, "27a-settings-panel");
-  await settings.getByText("Advanced", { exact: true }).click();
+  await settings.getByRole("button", { name: "Disabled tools" }).click();
   const disabledTools = settings.getByLabel("Disabled tools");
   await expect(disabledTools).toBeVisible();
   await disabledTools.fill("not_a_tool");
@@ -126,12 +129,17 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
   await expect(settings.getByText("Unknown tool")).toBeVisible();
   await disabledTools.fill("web_search");
   await disabledTools.press("Enter");
-  await expect(settings.getByRole("switch", { name: "web_search" })).toBeChecked();
+  await expect(settings.getByText("web_search", { exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Enable", exact: true })).toBeVisible();
   await captureScreenshot(page, testInfo, "27c-disabled-builtin-tools");
-  await expect(teamComputer).toBeVisible();
+  await settings.getByRole("button", { name: "Back", exact: true }).click();
+  await settings.getByRole("button", { name: "Open work" }).click();
   await expect(openWork).toBeVisible();
+  await settings.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(teamComputer).toBeVisible();
   await expect(modelSelect).toBeVisible();
   await expect(modelSelect).toContainText("Space default");
+  await modelSelect.scrollIntoViewIfNeeded();
   await captureScreenshot(page, testInfo, "27a-bot-settings-model");
   await page.getByRole("button", { name: "Show computer" }).click();
   const sidePanel = page.getByTestId("side-panel");
@@ -153,9 +161,12 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
   await page.getByRole("button", { name: "Show settings" }).click();
 
   await nameInput.fill("Atlas");
+  await nameInput.blur();
   await titleInput.fill("Research lead");
+  await titleInput.blur();
   await descriptionInput.fill("Builds durable, source-backed research briefs.");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await descriptionInput.blur();
+  await expect(settings.getByRole("status")).toHaveText("Saved");
   await expect(botList.getByRole("button", { name: /^Atlas/ })).toBeVisible();
   await expect(page.getByPlaceholder("Message Atlas")).toBeVisible();
   await captureScreenshot(page, testInfo, "28-edited-bot-profile");
@@ -173,7 +184,8 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
   const longUnbrokenName = "A".repeat(48);
   expect(longUnbrokenName.length).toBe(48);
   await nameInput.fill(longUnbrokenName);
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await nameInput.blur();
+  await expect(settings.getByRole("status")).toHaveText("Saved");
   const longNameBot = botList.getByRole("button", {
     name: new RegExp(`^${longUnbrokenName}`),
   });
@@ -230,13 +242,11 @@ test("keeps the shared Bot notification setting across live updates and other sa
   expect(replayed).toMatchObject({ botId, type: "bot.updated" });
   expect(replayed.seq).toBeGreaterThan(head.cursor);
 
-  await settings.getByText("Advanced", { exact: true }).click();
   const aloud = settings.getByRole("switch", { name: "Read replies aloud", exact: true });
-  await aloud.click();
   const manualSaved = page.waitForResponse(
     (response) => response.ok() && new URL(response.url()).pathname === "/rpc/bots/update",
   );
-  await settings.getByRole("button", { name: "Save", exact: true }).click();
+  await aloud.click();
   const manualPatch = (await manualSaved).request().postDataJSON() as {
     json: Record<string, unknown>;
   };
@@ -339,3 +349,68 @@ async function replayNotificationUpdate(page: Page, botId: string, cursor: numbe
     { botId, cursor },
   );
 }
+
+test("retries an individual bot setting and applies avatar colors to the panel", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1080 });
+  await signup(page, `bot-setting-retry-${Date.now()}@example.test`, "password12", "Settings Test");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  await rpc(page, "bots/update", {
+    botId,
+    color: "#3B82F6::shape_0",
+    description: "Diagnose and repair failing builds.",
+  });
+  await page.reload();
+  await page.getByTestId("bot-settings-trigger").click();
+  const settings = page.getByTestId("bot-settings");
+  const name = settings.getByLabel("Name", { exact: true });
+  const patches: Array<Record<string, unknown>> = [];
+  await page.route("**/rpc/bots/update", async (route) => {
+    patches.push(route.request().postDataJSON().json);
+    if (patches.length === 1) await route.abort("failed");
+    else await route.continue();
+  });
+  await name.fill("Builder");
+  await name.blur();
+  await expect(name).toHaveValue("Builder");
+  await expect(name).toHaveAttribute("aria-invalid", "true");
+  await expect(settings.getByRole("alert")).toBeVisible();
+  await captureScreenshot(page, testInfo, "bot-settings-field-error");
+  await settings.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(settings.getByRole("status")).toHaveText("Saved");
+  expect(patches).toEqual([
+    { botId, name: "Builder" },
+    { botId, name: "Builder" },
+  ]);
+  await captureScreenshot(page, testInfo, "bot-settings-saved");
+  await page.unroute("**/rpc/bots/update");
+
+  const avatar = settings.getByTestId("avatar-studio-trigger");
+  const studio = page.getByTestId("avatar-studio");
+  const accent = () =>
+    settings.evaluate((panel) => getComputedStyle(panel).getPropertyValue("--bot").trim());
+  const original = await accent();
+  await avatar.click();
+  await studio.getByRole("button", { name: "Color #F5A15D", exact: true }).click();
+  await expect.poll(accent).not.toBe(original);
+  await captureScreenshot(page, testInfo, "bot-settings-avatar-accent");
+  await studio.press("Escape");
+  await expect(settings.getByRole("status")).toHaveText("Saved");
+  await rpc(page, "bots/update", { botId, color: "#FFFFFF::shape_0" });
+  await page.reload();
+  await expect(settings).toBeVisible();
+  await expect
+    .poll(accent)
+    .toBe(
+      await settings.evaluate((panel) =>
+        getComputedStyle(panel).getPropertyValue("--primary").trim(),
+      ),
+    );
+  await captureScreenshot(page, testInfo, "bot-settings-white-accent");
+  await expect(settings.getByLabel("Name", { exact: true })).toHaveValue("Builder");
+  await expect
+    .poll(async () => (await rpc<Bot>(page, "bots/get", { botId })).color)
+    .toMatch(/^#FFFFFF/i);
+});
