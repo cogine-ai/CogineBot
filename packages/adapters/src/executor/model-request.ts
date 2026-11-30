@@ -605,11 +605,12 @@ export function runIdentityInstruction(
   trigger: string,
 ): string {
   // Existing Bots may have pasted the formula before it became platform guidance.
-  const supplemental = bot.instructions
+  const storedInstructions = bot.instructions ?? "";
+  const supplemental = storedInstructions
     .replaceAll(BOT_OUTCOME_FORMULA, "")
     .replaceAll(BOT_OUTCOME_FORMULA_CRLF, "");
   if (trigger !== "created") {
-    return supplemental === bot.instructions ? supplemental : supplemental.trim();
+    return supplemental === storedInstructions ? supplemental : supplemental.trim();
   }
   const instructions = supplemental.trim();
   return [
