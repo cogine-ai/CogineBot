@@ -2487,6 +2487,7 @@ it("keeps reordered backup drafts current after saving model settings", async ()
         { provider: "openai-compatible", modelId: "model-a", modelCredentialId: "connection-b" },
       ];
     if (procedure === "models/saveModelSettings") {
+      // The settings readback also observes a newer connection version.
       revision = 9;
       return { ok: true };
     }
@@ -2499,8 +2500,17 @@ it("keeps reordered backup drafts current after saving model settings", async ()
   );
   await act(async () => modelSettingsButton("Advanced").click());
   await edit(modelSettingsOutput(), "2048");
+  const oldPanel = modelSettingsPanel();
   await act(async () => modelSettingsButton("Save").click());
-  expect(modelSettingsPanel().textContent).toContain("Saved.");
+  expect(
+    state.rpc.mock.calls.find(([name]) => name === "models/saveModelSettings")?.[1],
+  ).toMatchObject({
+    credentialId: "connection-a",
+    expectedRevision: 7,
+    modelId: "model-a",
+    settings: { maxTokens: 2048 },
+  });
+  expect(modelSettingsPanel()).not.toBe(oldPanel);
   await act(async () => button("Save backups").click());
   expect(state.rpc.mock.calls.find(([name]) => name === "models/setBackups")?.[1]).toEqual([
     {
@@ -2911,6 +2921,7 @@ it.each([false, true])(
 it("keeps the native committed revision when a settings readback supersedes the connection readback", async () => {
   const normal = state.rpc.getMockImplementation()!;
   const reading = deferred<(typeof credential)[]>();
+  const saving = deferred<{ ok: true }>();
   let reads = 0;
   state.rpc.mockImplementation(async (procedure, input) => {
     if (procedure === "models/credentials") {
@@ -2919,7 +2930,7 @@ it("keeps the native committed revision when a settings readback supersedes the 
       return [{ ...credential, connectionRevision: reads === 1 ? 7 : 8 }];
     }
     if (procedure === "models/connect") return { ...credential, connectionRevision: 8 };
-    if (procedure === "models/saveModelSettings") return { ok: true };
+    if (procedure === "models/saveModelSettings") return saving.promise;
     return normal(procedure, input);
   });
   await act(async () => root.render(<Models />));
@@ -2928,16 +2939,28 @@ it("keeps the native committed revision when a settings readback supersedes the 
       (item) =>
         item.textContent === "Save" && !item.closest('[data-testid="model-settings-panel"]'),
     )!;
+  await act(async () => modelSettingsButton("Advanced").click());
+  await edit(modelSettingsOutput(), "2048");
+  const oldPanel = modelSettingsPanel();
+  await act(async () => modelSettingsButton("Save").click());
+  expect(
+    state.rpc.mock.calls.find(([name]) => name === "models/saveModelSettings")?.[1],
+  ).toMatchObject({
+    credentialId: "connection-a",
+    expectedRevision: 7,
+    modelId: "model-a",
+    settings: { maxTokens: 2048 },
+  });
   await act(async () => save().click());
   expect(reads).toBe(2);
   expect(
     state.rpc.mock.calls.filter(([name]) => name === "models/connect").at(-1)?.[1],
   ).toMatchObject({ expectedRevision: 7 });
-  await act(async () => modelSettingsButton("Advanced").click());
-  await edit(modelSettingsOutput(), "2048");
-  await act(async () => modelSettingsButton("Save").click());
+  await act(async () => saving.resolve({ ok: true }));
   expect(reads).toBe(3);
-  expect(modelSettingsPanel().textContent).toContain("Saved.");
+  expect(modelSettingsPanel()).not.toBe(oldPanel);
+  await act(async () => modelSettingsButton("Advanced").click());
+  expect(modelSettingsOutput().value).toBe("");
   await act(async () => reading.resolve([{ ...credential, connectionRevision: 8 }]));
   await act(async () => save().click());
   expect(state.rpc.mock.calls.filter(([name]) => name === "models/connect")).toHaveLength(2);
