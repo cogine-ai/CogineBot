@@ -550,6 +550,90 @@ it("ignores an earlier Space's thinking confirmation and writes only the current
   expect(container.textContent).toContain("My default");
 });
 
+it("ignores a late directory result after choosing another saved connection", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  const probe = deferred<{ models: string[] }>();
+  const other = {
+    ...credential,
+    id: "connection-b",
+    label: "Other",
+    isDefault: false,
+    baseUrl: "https://other.example.test/v1",
+    modelId: "other-model",
+    enabledModelIds: ["other-model"],
+  };
+  state.rpc.mockImplementation(async (name, input) => {
+    if (name === "models/credentials") return [credential, other];
+    if (name === "models/probeOpenAiCompatible") return probe.promise;
+    return normal(name, input);
+  });
+  await act(async () => root.render(<Models />));
+  await act(async () => button("Find models").click());
+  expect(
+    state.rpc.mock.calls.filter(([name]) => name === "models/probeOpenAiCompatible"),
+  ).toHaveLength(1);
+  const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Connection"]')!;
+  await act(async () => {
+    picker.value = other.id;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => probe.resolve({ models: ["obsolete-model"] }));
+  expect(picker.value).toBe(other.id);
+  expect(baseUrl().value).toBe(other.baseUrl);
+  expect(container.textContent).not.toContain("obsolete-model");
+  expect(button("other-model").getAttribute("aria-pressed")).toBe("true");
+});
+
+it("reopens saved connection fields after a failed save and reads back only committed backup choices", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  const first = {
+    provider: credential.provider,
+    modelCredentialId: credential.id,
+    modelId: "model-a",
+    expectedRevision: 7,
+  };
+  let saved = [first];
+  state.rpc.mockImplementation(async (name, input) => {
+    if (name === "models/backups") return saved.map((entry) => ({ ...entry }));
+    if (name === "models/setBackups") {
+      saved = input.map((entry: typeof first) => ({ ...entry }));
+      return saved;
+    }
+    return normal(name, input);
+  });
+  async function reopen() {
+    await act(async () => root.render(null));
+    await act(async () => root.render(<Models />));
+  }
+  async function addBackup() {
+    await act(async () => button("Add connected model").click());
+    const choice = vi
+      .mocked(presentMessageActionSheet)
+      .mock.lastCall?.[0].actions.find((action) => action.text.endsWith(" · model-b"));
+    if (!choice) throw new Error("Missing model-b choice");
+    await act(async () => choice.onPress());
+  }
+  await act(async () => root.render(<Models />));
+  await edit(baseUrl(), "https://draft.example.test/v1");
+  await act(async () => button("Save").click());
+  expect(container.textContent).toContain("Connection changed");
+  expect(baseUrl().value).toBe("https://draft.example.test/v1");
+  await addBackup();
+  await reopen();
+  expect(baseUrl().value).toBe(credential.baseUrl);
+  expect(container.textContent).not.toContain("Connection changed");
+  expect(container.textContent).not.toContain("2. Server");
+  expect(button("Save backups").disabled).toBe(true);
+  expect(state.rpc.mock.calls.some(([name]) => name === "models/setBackups")).toBe(false);
+  await addBackup();
+  await act(async () => button("Save backups").click());
+  expect(container.textContent).toContain("Backup models saved.");
+  expect(saved).toEqual([first, { ...first, modelId: "model-b" }]);
+  await reopen();
+  expect(container.textContent).toContain("2. Server · https://models.example.test/v1 · model-b");
+  expect(button("Save backups").disabled).toBe(true);
+});
+
 it("finishes backup loading after refocus metadata arrives behind an endpoint draft edit", async () => {
   await act(async () => {
     root.render(<Models />);

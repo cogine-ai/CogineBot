@@ -20,6 +20,7 @@ describe("iOS screenshot catalog", () => {
       "search",
       "compose",
       "settings",
+      "model-settings",
     ]);
     for (const section of sections) {
       await access(path.join(catalogDir, section.flow));

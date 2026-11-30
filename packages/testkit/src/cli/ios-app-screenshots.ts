@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { loadIosScreenshotCatalog } from "../ios-screenshot-catalog.js";
 import type { IosGallerySection } from "../ios-screenshot-gallery.js";
 import { renderIosScreenshotGallery } from "../ios-screenshot-gallery.js";
-import { seedIosScreenshotFixture } from "./ios-screenshot-seed.js";
+import { seedIosModelSettings, seedIosScreenshotFixture } from "./ios-screenshot-seed.js";
 import { runProcess } from "./process.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
@@ -64,6 +64,8 @@ async function main() {
     await rm(work, { recursive: true, force: true });
     await mkdir(work, { recursive: true });
     try {
+      const sectionEmail =
+        section.id === "model-settings" ? await seedIosModelSettings(apiUrl, password) : email;
       await runProcess(
         "maestro",
         [
@@ -77,7 +79,7 @@ async function main() {
           "--test-output-dir",
           path.join(work, "out"),
           "-e",
-          `RAKAZO_SCREENSHOT_EMAIL=${email}`,
+          `RAKAZO_SCREENSHOT_EMAIL=${sectionEmail}`,
           "-e",
           `RAKAZO_SCREENSHOT_EMPTY_EMAIL=${emptyEmail}`,
           "-e",
