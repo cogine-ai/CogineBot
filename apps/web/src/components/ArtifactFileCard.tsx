@@ -3,6 +3,7 @@ import { t } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import { Button, Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
+import { cn } from "@rakazo/ui-web/lib/utils";
 import { Code2, Download, FileText, X } from "lucide-react";
 import type { RefObject } from "react";
 import { useEffect, useId, useRef, useState } from "react";
@@ -14,6 +15,7 @@ import { SandboxedHtmlViewer } from "./SandboxedHtmlViewer";
 
 type ArtifactFileCardProps = {
   target: ArtifactTarget;
+  className?: string;
   artifactId: string;
   name: string;
   description?: string;
@@ -48,7 +50,10 @@ export function ArtifactFileCard(props: ArtifactFileCardProps) {
         <button
           type="button"
           onClick={() => void startDownload()}
-          className="block max-w-full rounded-2xl border border-border bg-card px-4 py-3 text-left text-[14px] text-foreground hover:bg-accent"
+          className={cn(
+            "block max-w-full rounded-2xl border border-border bg-card px-4 py-3 text-left text-[14px] text-foreground hover:bg-accent",
+            props.className,
+          )}
         >
           <div className="truncate font-medium" title={props.name}>
             {props.name}
@@ -68,7 +73,12 @@ export function ArtifactFileCard(props: ArtifactFileCardProps) {
   return (
     <>
       <div className="min-w-0 max-w-full">
-        <div className="flex w-80 min-w-0 max-w-full overflow-hidden rounded-2xl border border-border bg-card text-left text-foreground">
+        <div
+          className={cn(
+            "flex w-80 min-w-0 max-w-full overflow-hidden rounded-2xl border border-border bg-card text-left text-foreground",
+            props.className,
+          )}
+        >
           <button
             ref={previewButton}
             type="button"

@@ -15,6 +15,7 @@ import {
   WebsiteLoginAnswerUnconfirmed,
 } from "@rakazo/core";
 import { Button, Input, Switch } from "@rakazo/ui-web";
+import { cn } from "@rakazo/ui-web/lib/utils";
 import { useId, useState } from "react";
 import { errorText } from "../lib/user-error";
 import { BotSettingsCardDetails } from "./BotSettingsCardDetails";
@@ -196,8 +197,10 @@ export function AskCard({
   block,
   canAnswer,
   onAnswer,
+  className,
 }: {
   block: AskBlock;
+  className?: string;
   canAnswer: boolean;
   onAnswer: (text: string, username?: string, login?: WebsiteLoginAnswer) => Promise<void>;
 }) {
@@ -252,7 +255,16 @@ export function AskCard({
       data-testid={
         block.botSettings ? "bot-settings-card" : secretInput ? "secret-ask-card" : undefined
       }
-      className={`rounded-2xl border border-border bg-card px-5 py-4 ${block.botSettings ? "w-[420px] max-w-[94%]" : namedFields ? "w-80 max-w-full" : "max-w-[74%]"}`}
+      className={cn(
+        "rounded-2xl border border-border bg-card px-5 py-4",
+        block.botSettings
+          ? "w-[420px] max-w-[94%]"
+          : namedFields
+            ? "w-80 max-w-full"
+            : "max-w-[74%]",
+        className && "max-w-full",
+        className,
+      )}
     >
       <div className="text-[15.5px] leading-[1.5] text-foreground">
         {namedFields && block.loginBotName ? (

@@ -3,16 +3,19 @@ import type { MessageBlock } from "@rakazo/contracts";
 import { cloudAgentHttpsUrl } from "@rakazo/core";
 import { Badge } from "@rakazo/ui-web/components/ui/badge";
 import { Card, CardContent } from "@rakazo/ui-web/components/ui/card";
+import { cn } from "@rakazo/ui-web/lib/utils";
 
 export function CloudAgentCard({
   block,
+  className,
 }: {
+  className?: string;
   block: Extract<MessageBlock, { kind: "cloud_agent" }>;
 }) {
   const prHref = cloudAgentHttpsUrl(block.prUrl);
   const href = prHref ?? cloudAgentHttpsUrl(block.url);
   const content = (
-    <Card size="sm" className="w-80 max-w-full" data-testid="cloud-agent-card">
+    <Card size="sm" className={cn("w-80 max-w-full", className)} data-testid="cloud-agent-card">
       <CardContent className="flex flex-col gap-2">
         <div className="flex items-start justify-between gap-3">
           <span className="font-medium" dir="auto">

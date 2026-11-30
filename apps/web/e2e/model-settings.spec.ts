@@ -1269,6 +1269,10 @@ test("keeps enabled models and exact connection bindings across two model server
     );
     await completeOnboarding(page);
     await openUserSettings(page, "models");
+    const connectionSaved = page
+      .getByRole("dialog", { name: "Models" })
+      .getByRole("status")
+      .filter({ hasText: /^(Saved\.|Connected and using shared-model\.)$/ });
     await searchProviderCatalog(page, "openai-compatible");
     await page.getByRole("button", { name: /OpenAI-compatible/ }).click();
     await page.getByLabel("OpenAI-compatible server URL").fill(alpha);
@@ -1293,7 +1297,7 @@ test("keeps enabled models and exact connection bindings across two model server
     ).not.toBeChecked();
     await captureScreenshot(page, testInfo, "a1-enabled-models");
     await page.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+    await expect(connectionSaved).toBeVisible();
     type Credential = {
       id: string;
       connectionRevision: number;
@@ -1314,7 +1318,7 @@ test("keeps enabled models and exact connection bindings across two model server
     await page.getByRole("button", { name: "Find models", exact: true }).click();
     await page.getByRole("checkbox", { name: "second-model", exact: true }).check();
     await page.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+    await expect(connectionSaved).toBeVisible();
     const credentials = await rpc<Credential[]>(page, "models/credentials", {});
     const second = credentials.find((entry) => entry.baseUrl === beta);
     expect(second?.id).toBeTruthy();

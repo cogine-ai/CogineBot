@@ -1264,7 +1264,8 @@ for (const scenario of ["short", "long", "from-history"] as const) {
   test(`sending stays at the latest message (${scenario})`, async ({ page }, testInfo) => {
     const { state } = await mockChat(page);
     const stream = await controlledStream(page);
-    const history: ThreadMessage[] = Array.from({ length: 20 }, (_, seq) => ({
+    const historyLength = 30;
+    const history: ThreadMessage[] = Array.from({ length: historyLength }, (_, seq) => ({
       id: `scroll-history-${seq}`,
       threadId: "thread-chief",
       botId: "chief",
@@ -1273,7 +1274,11 @@ for (const scenario of ["short", "long", "from-history"] as const) {
       blocks: [{ kind: "text", text: `Earlier reply ${seq + 1}. The sample report is ready.` }],
       createdAt: stamp,
     }));
-    const withHistory = (data: ThreadSnapshot) => ({ ...data, cursor: 19, messages: history });
+    const withHistory = (data: ThreadSnapshot) => ({
+      ...data,
+      cursor: historyLength - 1,
+      messages: history,
+    });
     state.bootstrap = (route, data) => json(route, { ...data, thread: withHistory(data.thread!) });
     const releaseRefresh = deferred();
     state.thread = async (route, data) => {
@@ -1284,7 +1289,12 @@ for (const scenario of ["short", "long", "from-history"] as const) {
     const acknowledge = deferred();
     state.send = async (route) => {
       if (scenario === "short") await acknowledge.promise;
-      return json(route, { runId: "scroll-run", taskId: "scroll-task", seq: 20, eventSeq: 20 });
+      return json(route, {
+        runId: "scroll-run",
+        taskId: "scroll-task",
+        seq: historyLength,
+        eventSeq: historyLength,
+      });
     };
     const text =
       scenario === "long"
@@ -1308,7 +1318,9 @@ for (const scenario of ["short", "long", "from-history"] as const) {
         await page.mouse.wheel(0, -400);
         await expect.poll(scrollGap).toBeGreaterThan(300);
       } else {
-        await transcript.getByText("Earlier reply 20. The sample report is ready.").click();
+        await transcript
+          .getByText(`Earlier reply ${historyLength}. The sample report is ready.`)
+          .click();
       }
       await composer.fill(text);
       await composer.press("Enter");
@@ -1320,11 +1332,11 @@ for (const scenario of ["short", "long", "from-history"] as const) {
         threadId: "thread-chief",
         botId: "chief",
         runId: "scroll-run",
-        seq: 20,
+        seq: historyLength,
         type: "thread.message.created",
         payload: {
           messageId: "scroll-sent",
-          messageSeq: 20,
+          messageSeq: historyLength,
           role: "user",
           blocks: [{ kind: "text", text }],
         },

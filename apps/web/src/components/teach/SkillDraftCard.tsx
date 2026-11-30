@@ -2,6 +2,7 @@ import { Trans } from "@lingui/react/macro";
 import type { SkillPlaybook } from "@rakazo/contracts";
 import { formatSkillRunPrompt } from "@rakazo/core";
 import { Button, Input, Label, Textarea } from "@rakazo/ui-web";
+import { cn } from "@rakazo/ui-web/lib/utils";
 import { useEffect, useState } from "react";
 import { rpc } from "../../lib/rpc";
 
@@ -24,10 +25,12 @@ function fieldLabel(id: string, title: React.ReactNode) {
 
 export function SkillDraftCard({
   block,
+  className,
   onRefresh,
   onAddRoutine,
 }: {
   block: SkillDraftBlock;
+  className?: string;
   onRefresh: () => Promise<void>;
   onAddRoutine: (name: string, prompt: string) => void;
 }) {
@@ -70,7 +73,11 @@ export function SkillDraftCard({
   return (
     <div
       data-testid="skill-draft-card"
-      className="w-[min(520px,92%)] rounded-2xl border border-border bg-card px-5 py-4"
+      className={cn(
+        "w-[min(520px,92%)] rounded-2xl border border-border bg-card px-5 py-4",
+        className && "w-[min(520px,100%)]",
+        className,
+      )}
     >
       <div className="text-[15px] font-medium text-foreground">
         <Trans>Draft skill</Trans>

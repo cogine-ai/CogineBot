@@ -44,7 +44,9 @@ const historySourceClient = {
 
 export function HistorySourcesCard({
   block,
+  className,
 }: {
+  className?: string;
   block: Extract<MessageBlock, { kind: "history_sources" }>;
 }) {
   const navigate = useNavigate();
@@ -66,7 +68,7 @@ export function HistorySourcesCard({
   if (!sources.length && !unavailable && !requestFailed) return null;
   const formatDate = new Intl.DateTimeFormat(i18n.locale, { dateStyle: "medium" });
   return (
-    <BuiCard className="mt-2 w-[420px] max-w-full px-4 py-3">
+    <BuiCard className={cn("w-[420px] max-w-full px-4 py-3", !className && "mt-2", className)}>
       {sources.map((source) => (
         <div key={source.messageId} className="py-2">
           <div className="truncate text-sm font-medium" dir="auto">
@@ -122,7 +124,9 @@ export function ChoiceCard({
   botId,
   block,
   onBotChanged,
+  className,
 }: {
+  className?: string;
   botId: string;
   block: Extract<MessageBlock, { kind: "choice" }>;
   onBotChanged: () => Promise<void>;
@@ -162,7 +166,12 @@ export function ChoiceCard({
 
   return (
     <div className="flex justify-start">
-      <div className="relative w-[420px] max-w-full rounded-[20px] border border-border bg-card px-[18px] py-[14px]">
+      <div
+        className={cn(
+          "relative w-[420px] max-w-full rounded-[20px] border border-border bg-card px-[18px] py-[14px]",
+          className,
+        )}
+      >
         {!block.answerId ? (
           <Button
             variant="ghost"
@@ -265,7 +274,9 @@ export function AppConnectCard({
   messageId,
   block,
   onConnectionsChanged,
+  className,
 }: {
+  className?: string;
   botId: string;
   messageId: string;
   block: Extract<MessageBlock, { kind: "app_connect" }>;
@@ -300,7 +311,7 @@ export function AppConnectCard({
     <BuiCard
       role="group"
       aria-label={t`${block.name} connection`}
-      className={cn("max-w-full px-4 py-3.5", readyToOpen ? "w-56" : "w-[420px]")}
+      className={cn("max-w-full px-4 py-3.5", readyToOpen ? "w-56" : "w-[420px]", className)}
     >
       <div
         className={
@@ -489,7 +500,9 @@ export function McpApprovalCard({
   botId,
   threadId,
   block,
+  className,
 }: {
+  className?: string;
   botId: string | undefined;
   threadId: string | undefined;
   block: Extract<MessageBlock, { kind: "mcp_approval" }>;
@@ -570,7 +583,10 @@ export function McpApprovalCard({
 
   const summary = endpoint ?? `stdio · ${transport}`;
   return (
-    <BuiCard data-testid="mcp-approval-card" className="max-w-[74%] p-4">
+    <BuiCard
+      data-testid="mcp-approval-card"
+      className={cn("max-w-[74%] p-4", className && "max-w-full", className)}
+    >
       <div className="flex items-center gap-2">
         <span className="grid h-7 w-7 place-items-center rounded-lg bg-muted text-xs text-foreground">
           M
@@ -644,7 +660,9 @@ export function ChartBlockView({
   name,
   spec,
   data,
+  className,
 }: {
+  className?: string;
   name: string;
   spec: Record<string, unknown>;
   data: unknown[];
@@ -665,7 +683,13 @@ export function ChartBlockView({
   const expandedViewport = chartViewport(viewport.width, viewport.height);
   return (
     <>
-      <div className="group relative max-w-[74%] rounded-[20px] bg-muted p-4">
+      <div
+        className={cn(
+          "group relative max-w-[74%] rounded-[20px] bg-muted p-4",
+          className && "max-w-full",
+          className,
+        )}
+      >
         <ChartCanvas spec={spec} data={data} width={520} />
         <Button
           variant="outline"
