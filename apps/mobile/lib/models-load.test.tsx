@@ -2500,7 +2500,7 @@ it("keeps reordered backup drafts current after saving model settings", async ()
   );
   await act(async () => modelSettingsButton("Advanced").click());
   await edit(modelSettingsOutput(), "2048");
-  const oldPanel = modelSettingsPanel();
+  const oldOutput = modelSettingsOutput();
   await act(async () => modelSettingsButton("Save").click());
   expect(
     state.rpc.mock.calls.find(([name]) => name === "models/saveModelSettings")?.[1],
@@ -2510,7 +2510,7 @@ it("keeps reordered backup drafts current after saving model settings", async ()
     modelId: "model-a",
     settings: { maxTokens: 2048 },
   });
-  expect(modelSettingsPanel()).not.toBe(oldPanel);
+  expect(modelSettingsOutput()).not.toBe(oldOutput);
   await act(async () => button("Save backups").click());
   expect(state.rpc.mock.calls.find(([name]) => name === "models/setBackups")?.[1]).toEqual([
     {
@@ -2941,7 +2941,7 @@ it("keeps the native committed revision when a settings readback supersedes the 
     )!;
   await act(async () => modelSettingsButton("Advanced").click());
   await edit(modelSettingsOutput(), "2048");
-  const oldPanel = modelSettingsPanel();
+  const oldOutput = modelSettingsOutput();
   await act(async () => modelSettingsButton("Save").click());
   expect(
     state.rpc.mock.calls.find(([name]) => name === "models/saveModelSettings")?.[1],
@@ -2956,11 +2956,12 @@ it("keeps the native committed revision when a settings readback supersedes the 
   expect(
     state.rpc.mock.calls.filter(([name]) => name === "models/connect").at(-1)?.[1],
   ).toMatchObject({ expectedRevision: 7 });
+  vi.mocked(AccessibilityInfo.announceForAccessibility).mockClear();
   await act(async () => saving.resolve({ ok: true }));
   expect(reads).toBe(3);
-  expect(modelSettingsPanel()).not.toBe(oldPanel);
-  await act(async () => modelSettingsButton("Advanced").click());
+  expect(modelSettingsOutput()).not.toBe(oldOutput);
   expect(modelSettingsOutput().value).toBe("");
+  expect(AccessibilityInfo.announceForAccessibility).not.toHaveBeenCalledWith("Saved.");
   await act(async () => reading.resolve([{ ...credential, connectionRevision: 8 }]));
   await act(async () => save().click());
   expect(state.rpc.mock.calls.filter(([name]) => name === "models/connect")).toHaveLength(2);

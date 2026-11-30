@@ -2093,10 +2093,11 @@ function ModelsForm({
       credential.enabledModelIds?.includes(settingsModelId) ||
       credential.modelId === settingsModelId) ? (
       <ModelSettingsPanel
-        key={`${credential.id}:${credential.connectionRevision}:${settingsModelId}`}
+        key={`${credential.id}:${settingsModelId}`}
         credential={credential}
         modelId={settingsModelId}
         entry={selected}
+        connectionPending={pending === "connect" || oauthPending}
         saveSettings={async (values) => {
           const requestContext = await captureApiRequestContext();
           if (!settingsCurrent())
@@ -2123,6 +2124,7 @@ function ModelsForm({
             keepForm: true,
           });
           if (!applied || !current()) throw new Error(t("Could not load model settings"));
+          return applied.connectionRevision === credential.connectionRevision;
         }}
       />
     ) : null;

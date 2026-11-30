@@ -2312,11 +2312,12 @@ export function ModelSettingsOverlay({
                 credential.enabledModelIds?.includes(settingsModelId) ||
                 credential.modelId === settingsModelId) ? (
                 <ModelSettingsPanel
-                  key={`${credential.id}:${credential.connectionRevision}:${settingsModelId}`}
+                  key={`${credential.id}:${settingsModelId}`}
                   credential={credential}
                   modelId={settingsModelId}
                   entry={selected}
                   spaceId={me?.spaceId}
+                  connectionPending={pending === "connect" || oauthPending}
                   onSaved={async () => {
                     const current = () =>
                       settingsSelectionRevision === selectionRevisionRef.current &&

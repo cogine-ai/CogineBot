@@ -9,7 +9,7 @@ import {
   modelSettingsFields,
   modelSettingsRequest,
 } from "@rakazo/core";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   Keyboard,
@@ -26,30 +26,70 @@ import { errorText } from "../lib/user-error";
 import { NativeActionButton } from "./native-action-button";
 import { NativeSwitch } from "./native-switch";
 
-/** One selected model on the current connection, using the shared form contract. */
-export function ModelSettingsPanel({
-  credential,
-  modelId,
-  entry,
-  saveSettings,
-  onSaved,
-}: {
+type ModelSettingsPanelProps = {
   credential: ModelCredential;
   modelId: string;
   entry?: ModelCatalogEntry;
+  connectionPending: boolean;
   saveSettings: (settings: ModelSettings) => Promise<void>;
-  onSaved: () => Promise<unknown>;
-}) {
+  onSaved: () => Promise<boolean>;
+};
+
+/** One selected model on the current connection, using the shared form contract. */
+export function ModelSettingsPanel(props: ModelSettingsPanelProps) {
+  const { credential, modelId } = props;
   const { t } = useI18n();
   const styles = useThemedStyles(createStyles);
   const [expanded, setExpanded] = useState(false);
+  const customized = modelHasOwnSettings(credential, modelId);
+  return (
+    <View testID="model-settings-panel" style={styles.panel}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("Advanced")}
+        accessibilityState={{ expanded }}
+        onPress={() => setExpanded(!expanded)}
+        style={styles.row}
+      >
+        <Text style={styles.label}>{t("Advanced")}</Text>
+        <Text style={styles.secondary}>{customized ? t("Adjusted") : t("Default")}</Text>
+      </Pressable>
+      <ModelSettingsEditor
+        key={credential.connectionRevision}
+        {...props}
+        customized={customized}
+        expanded={expanded}
+      />
+    </View>
+  );
+}
+
+function ModelSettingsEditor({
+  credential,
+  modelId,
+  entry,
+  connectionPending,
+  saveSettings,
+  onSaved,
+  customized,
+  expanded,
+}: ModelSettingsPanelProps & { customized: boolean; expanded: boolean }) {
+  const { t } = useI18n();
+  const styles = useThemedStyles(createStyles);
   const [edited, setEdited] = useState<ModelSettingsFields | null>(null);
   const [pending, setPending] = useState(false);
+  const disabled = connectionPending || pending;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const saved = modelSettingsFields(credentialModelSettings(credential, modelId), entry);
   const fields = edited ?? saved;
-  const customized = modelHasOwnSettings(credential, modelId);
   const resettable =
     customized || Object.keys(credentialModelSettings(credential, modelId)).length > 0;
   const dirty = (Object.keys(fields) as (keyof ModelSettingsFields)[]).some(
@@ -63,6 +103,7 @@ export function ModelSettingsPanel({
     setNotice(null);
   }
   function announce(message: string, failed = false) {
+    if (!mounted.current) return;
     setError(failed ? message : null);
     setNotice(failed ? null : message);
     AccessibilityInfo.announceForAccessibility(message);
@@ -79,8 +120,9 @@ export function ModelSettingsPanel({
       setPending(false);
       return;
     }
+    if (!mounted.current) return;
     try {
-      await onSaved();
+      if (!(await onSaved())) return;
       setEdited(null);
       announce(t("Saved."));
     } catch (err) {
@@ -124,7 +166,7 @@ export function ModelSettingsPanel({
           keyboardType="number-pad"
           value={value}
           onChangeText={change}
-          editable={!pending}
+          editable={!disabled}
           placeholder={placeholder?.toString()}
           placeholderTextColor={native.tertiaryLabel}
           style={styles.input}
@@ -140,78 +182,62 @@ export function ModelSettingsPanel({
           accessibilityLabel={label}
           value={value}
           onValueChange={change}
-          disabled={pending}
+          disabled={disabled}
         />
       </View>
     );
   }
-  return (
-    <View testID="model-settings-panel" style={styles.panel}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("Advanced")}
-        accessibilityState={{ expanded }}
-        onPress={() => setExpanded(!expanded)}
-        style={styles.row}
-      >
-        <Text style={styles.label}>{t("Advanced")}</Text>
-        <Text style={styles.secondary}>{customized ? t("Adjusted") : t("Default")}</Text>
-      </Pressable>
-      {expanded ? (
-        <>
-          {limit(
-            t("Context limit"),
-            fields.contextWindow,
-            (contextWindow) => update({ contextWindow }),
-            defaults.contextWindow,
-          )}
-          {limit(
-            t("Maximum output tokens"),
-            fields.maxTokens,
-            (maxTokens) => update({ maxTokens }),
-            defaults.maxTokens,
-          )}
-          {capabilities
-            ? toggle(t("Supports images"), fields.images, (images) => update({ images }))
-            : null}
-          {fields.images
-            ? limit(
-                t("Maximum images per request"),
-                fields.maxImagesPerPrompt,
-                (maxImagesPerPrompt) => update({ maxImagesPerPrompt }),
-              )
-            : null}
-          {capabilities
-            ? toggle(t("Supports thinking"), fields.reasoning, (reasoning) => update({ reasoning }))
-            : null}
-          {dirty ? (
-            <NativeActionButton
-              disabled={pending}
-              label={pending ? t("Saving…") : t("Save")}
-              onPress={() => void save()}
-            />
-          ) : null}
-          {resettable ? (
-            <NativeActionButton
-              disabled={pending}
-              fill={false}
-              label={t("Reset to defaults")}
-              onPress={() => void persist({})}
-            />
-          ) : null}
-          {error ? (
-            <Text accessibilityRole="alert" style={styles.error}>
-              {error}
-            </Text>
-          ) : notice ? (
-            <Text accessibilityRole="alert" style={styles.secondary}>
-              {notice}
-            </Text>
-          ) : null}
-        </>
+  return expanded ? (
+    <>
+      {limit(
+        t("Context limit"),
+        fields.contextWindow,
+        (contextWindow) => update({ contextWindow }),
+        defaults.contextWindow,
+      )}
+      {limit(
+        t("Maximum output tokens"),
+        fields.maxTokens,
+        (maxTokens) => update({ maxTokens }),
+        defaults.maxTokens,
+      )}
+      {capabilities
+        ? toggle(t("Supports images"), fields.images, (images) => update({ images }))
+        : null}
+      {fields.images
+        ? limit(t("Maximum images per request"), fields.maxImagesPerPrompt, (maxImagesPerPrompt) =>
+            update({ maxImagesPerPrompt }),
+          )
+        : null}
+      {capabilities
+        ? toggle(t("Supports thinking"), fields.reasoning, (reasoning) => update({ reasoning }))
+        : null}
+      {dirty ? (
+        <NativeActionButton
+          disabled={disabled}
+          label={pending ? t("Saving…") : t("Save")}
+          onPress={() => void save()}
+        />
       ) : null}
-    </View>
-  );
+      {resettable ? (
+        <NativeActionButton
+          disabled={disabled}
+          fill={false}
+          label={t("Reset to defaults")}
+          onPress={() => void persist({})}
+        />
+      ) : null}
+      {error ? (
+        <Text accessibilityRole="alert" style={styles.error}>
+          {error}
+        </Text>
+      ) : notice ? (
+        <Text accessibilityRole="alert" style={styles.secondary}>
+          {notice}
+        </Text>
+      ) : null}
+    </>
+  ) : null;
 }
 function createStyles() {
   return StyleSheet.create({
