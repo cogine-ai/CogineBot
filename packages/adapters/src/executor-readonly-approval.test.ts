@@ -5763,6 +5763,35 @@ describe("connector read-only metadata and approval enforcement", () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it("creates a Routine with file references without requesting site approval", async () => {
+    const f = fixture({
+      name: "schedule_create",
+      builtin: true,
+      rules: [{ effect: "always_allow", matchKind: "tool", matchValue: "schedule_create" }],
+    });
+    const createRoutine = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...data,
+      id: "routine-fixture",
+    }));
+    Object.assign(f.prisma, {
+      routine: { create: createRoutine, findMany: vi.fn(async () => []) },
+    });
+    const args = {
+      name: "Check files",
+      prompt: "Read handoff.md and run check.sh from ./scripts/check.sh.",
+      every: 10,
+      unit: "minutes",
+    };
+    f.setCalls([{ args, executionId: "schedule-files" }]);
+    await f.run();
+
+    expect(f.pauseRunForInput).not.toHaveBeenCalled();
+    expect(createRoutine).toHaveBeenCalledExactlyOnceWith({
+      data: expect.objectContaining({ prompt: args.prompt }),
+    });
+    expect(createRoutine.mock.calls[0]?.[0].data).not.toHaveProperty("authorizedSites");
+  });
+
   it.each([
     { scenario: "a clean Run" },
     { scenario: "outside steering", outsideSteering: true },
@@ -5806,7 +5835,7 @@ describe("connector read-only metadata and approval enforcement", () => {
     const args = {
       name: "Read the report",
       prompt:
-        "Read https://fresh.example.net/report?token=fixture-value and https://docs.example.org, then compare https://example.net.",
+        "Read handoff.md and run ./scripts/check.sh, then compare https://fresh.example.net/report?token=fixture-value, https://docs.example.org and example.net.",
       every: 10,
       unit: "minutes",
     };

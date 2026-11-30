@@ -73,6 +73,20 @@ describe("sitesInText", () => {
     expect([...sitesInText("Email bob@mail.example.com about notes.txt and index.ts")]).toEqual([]);
   });
 
+  it("skips file names and local paths even when they contain public suffixes", () => {
+    expect([
+      ...sitesInText(
+        "Read handoff.md, check.sh and report.com.md. Open ./docs/example.com, src/notes.md and C:\\docs\\report.org.com.",
+      ),
+    ]).toEqual([]);
+  });
+
+  it("preserves explicit URLs with ambiguous suffixes and supported bare sites", () => {
+    expect([
+      ...sitesInText("Visit https://handoff.md/ and http://check.sh/, then example.org/docs."),
+    ]).toEqual(["handoff.md", "check.sh", "example.org"]);
+  });
+
   it.each([
     "ada.li@example.org",
     "ada.li@例子.测试",
