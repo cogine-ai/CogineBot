@@ -443,6 +443,14 @@ export class InMemoryJobQueue implements JobPublisher, JobWorkerHost {
   private acceptingClosingJobs = false;
   private closeRequested = false;
 
+  constructor(private readonly routineClock?: () => Date) {}
+
+  private nowFor(job: QueuedJob): number {
+    return job.name === "routine.wakeup" && this.routineClock
+      ? this.routineClock().getTime()
+      : Date.now();
+  }
+
   async enqueue(job: BackgroundJob): Promise<void> {
     const stored = toQueuedJob(job);
     if (this.closed) throw new Error("Background job publisher is closed");
@@ -466,17 +474,30 @@ export class InMemoryJobQueue implements JobPublisher, JobWorkerHost {
         return;
       }
     }
-    const delay = stored.availableAt ? Math.max(0, stored.availableAt.getTime() - Date.now()) : 0;
-    const timer = setTimeout(() => {
-      this.timers.delete(timer);
-      this.scheduled.delete(timer);
-      if (stored.replaceKey && this.keyed.get(stored.replaceKey) === timer) {
-        this.keyed.delete(stored.replaceKey);
-      }
-      const handlers = this.handlers;
-      if (!handlers) return;
-      void this.dispatch(handlers, stored);
-    }, delay);
+    this.schedule(stored);
+  }
+
+  private schedule(stored: QueuedJob) {
+    const delay = stored.availableAt
+      ? Math.max(0, stored.availableAt.getTime() - this.nowFor(stored))
+      : 0;
+    const timer = setTimeout(
+      () => {
+        this.timers.delete(timer);
+        this.scheduled.delete(timer);
+        if (stored.replaceKey && this.keyed.get(stored.replaceKey) === timer) {
+          this.keyed.delete(stored.replaceKey);
+        }
+        const handlers = this.handlers;
+        if (!handlers) return;
+        if (stored.availableAt && stored.availableAt.getTime() > this.nowFor(stored)) {
+          this.schedule(stored);
+          return;
+        }
+        void this.dispatch(handlers, stored);
+      },
+      Math.min(delay, 2_147_483_647),
+    );
     this.timers.add(timer);
     this.scheduled.set(timer, stored);
     if (stored.replaceKey) this.keyed.set(stored.replaceKey, timer);
@@ -536,7 +557,7 @@ export class InMemoryJobQueue implements JobPublisher, JobWorkerHost {
       const handlers = this.handlers;
       if (!handlers) return;
       for (const [timer, job] of this.scheduled) {
-        if (job.availableAt && job.availableAt.getTime() > Date.now()) continue;
+        if (job.availableAt && job.availableAt.getTime() > this.nowFor(job)) continue;
         clearTimeout(timer);
         this.timers.delete(timer);
         this.scheduled.delete(timer);
@@ -581,7 +602,7 @@ export class InMemoryJobQueue implements JobPublisher, JobWorkerHost {
       const existing = this.closingJobs.findIndex((queued) => queued.replaceKey === job.replaceKey);
       if (existing >= 0) this.closingJobs.splice(existing, 1);
     }
-    if (job.availableAt && job.availableAt.getTime() > Date.now()) {
+    if (job.availableAt && job.availableAt.getTime() > this.nowFor(job)) {
       // Delayed in-memory jobs are intentionally discarded on shutdown; durable
       // schedulers reconcile them after restart. Never run them early.
       return;

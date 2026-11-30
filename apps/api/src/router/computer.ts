@@ -1,0 +1,1312 @@
+import { randomUUID } from "node:crypto";
+import { ORPCError } from "@orpc/server";
+import type { AdapterContext, SandboxProvider } from "@rakazo/adapter-kit";
+import { ComputerStorageFullError, computerControlExpireJobKey } from "@rakazo/adapter-kit";
+import type { ComputerExecutionLease } from "@rakazo/adapters";
+import {
+  acquireComputerExecutionLease,
+  applyTeachingDesktopInput,
+  ComputerBusyError,
+  ComputerCheckpointChangedError,
+  ComputerRecoveryRequiredError,
+  canTrustComputerGoneError,
+  clearInactiveUserComputerControl,
+  computerActiveDeadline,
+  computerActiveEpoch,
+  computerSupportsTerminal,
+  computerSupportsUpdate,
+  computerUpdateView,
+  displayBotWorkspacePath,
+  enqueueTakeoverContinuation,
+  ensureComputerWorkspaceLayout,
+  expireComputerControl,
+  hasActiveComputerControl,
+  isComputerScreenUnavailable,
+  isSandboxGoneError,
+  isSandboxUnsafeStop,
+  LocalAgentHomeStore,
+  matchesComputerProvisionRoute,
+  needsProviderIdentityProof,
+  powerProvider,
+  provisionComputer,
+  publishComputerPowerStatus,
+  queueComputerUpdate,
+  releaseComputerExecutionLease,
+  replaceComputer,
+  requestClaimedComputerStop,
+  requireComputerRecoveryProvider,
+  resolveBotUploadPath,
+  resolveBotWorkspaceCwd,
+  resolveBotWorkspacePath,
+  revokeScreenControl,
+  saveComputerBeforeStop,
+  scheduleComputerControlExpiry,
+  scheduleComputerSleep,
+  screenLeaseIdForRun,
+  stoppedComputerControl,
+  takeoverLeaseMs,
+  toComputerRef,
+  touchInteractiveComputer,
+  touchRunningComputer,
+} from "@rakazo/adapters";
+import type { Actor, ComputerReleaseReason, ComputerStatus } from "@rakazo/contracts";
+import {
+  ATTACHMENT_MAX_BYTES,
+  ComputerCommandSchema,
+  foldComputerCommands,
+} from "@rakazo/contracts";
+import { COMPUTER_ACTIVE_RUN_STATUSES } from "@rakazo/core";
+import type { PrismaClient } from "@rakazo/db";
+import {
+  bindWaitingTakeoverControl,
+  createRepos,
+  IsolationError,
+  parseComputerMode,
+} from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
+import {
+  cancelComputerCleanup,
+  confirmComputerCleanup,
+  planComputerCleanup,
+} from "../computer-cleanup.js";
+import {
+  executionBlocksUserTakeover,
+  resolveBusyBotName,
+  toComputerStatus,
+} from "../computer-status.js";
+import { readComputerDiskUsage, workspaceFullRecovery } from "../computer-storage.js";
+import { addScreenProxyCapability } from "../screen-proxy.js";
+import type { RouterBindings } from "./context.js";
+import type { RouterDeps } from "./shared.js";
+import { computerContext, computerSuspensionClaim, mapComputerCheckpointError } from "./shared.js";
+
+const MAX_COMPUTER_TEXT_FILE_BYTES = 2 * 1024 * 1024;
+
+/** Each command writes a running and a done event, so this keeps about 100 commands. */
+const COMPUTER_COMMAND_HISTORY_EVENTS = 200;
+
+async function computerStatus(
+  deps: RouterDeps,
+  actor: Actor,
+  botId: string,
+): Promise<ComputerStatus> {
+  const repos = createRepos(deps.prisma);
+  let bot = await repos.getBot(actor, botId);
+  if (await expireStaleComputerControl(deps, bot.computer)) {
+    bot = await repos.getBot(actor, botId);
+  }
+  const busyBotName = await resolveBusyBotName(deps.prisma, {
+    computerId: bot.computer?.id,
+    botId,
+    botName: bot.name,
+  });
+  return toComputerStatus(botId, bot.computer, busyBotName, deps.sandbox);
+}
+
+/** Hand the user's screen control for this bot back, continuing any run waiting on it. */
+async function releaseComputerControl(
+  deps: RouterDeps,
+  actor: Actor,
+  botId: string,
+  reason?: ComputerReleaseReason,
+): Promise<void> {
+  const bot = await createRepos(deps.prisma).getBot(actor, botId);
+  if (!bot.computer) throw new IsolationError();
+  const controlBotId = bot.computer.controlBotId;
+  const controlLeaseId = bot.computer.controlLeaseId;
+  if (bot.computer.controlHolder !== "user" || !controlBotId || controlBotId !== bot.id) return;
+  if (!hasActiveComputerControl(bot.computer) || !controlLeaseId) {
+    // Stale controlHolder=user. Prefer expiry (revokes provider control). If a lease id
+    // remains after a failed revoke, keep it so reconciliation can retry.
+    if (controlLeaseId) {
+      await expireComputerControl(deps, bot.computer.id, controlLeaseId).catch(() => undefined);
+    } else {
+      await clearInactiveUserComputerControl(deps.prisma, bot.computer.id);
+    }
+    return;
+  }
+  await revokeScreenControl(
+    deps,
+    bot.computer,
+    computerContext(actor, controlBotId, "screen.release"),
+    controlLeaseId,
+  );
+
+  const released = await deps.events.finalizeComputerControlRelease({
+    spaceId: actor.spaceId,
+    computerId: bot.computer.id,
+    botId: controlBotId,
+    runId: bot.computer.controlRunId,
+    leaseId: controlLeaseId,
+    holder: "bot",
+    reason: reason ?? "released",
+  });
+  if (!released) return;
+  // The lease-specific key makes this cancellation safe after a replacement takeover.
+  await deps.jobs
+    .cancel(computerControlExpireJobKey(bot.computer.id, controlLeaseId))
+    .catch((error) => {
+      // The expired job is harmless after the lease is cleared, so do not report a
+      // failed release after the transaction has committed.
+      getLogger().error("computer control expiry cancellation", error);
+    });
+
+  await enqueueTakeoverContinuation(deps.jobs, released.runId);
+  scheduleComputerSleep(deps.jobs, bot.computer.id);
+}
+
+async function runComputerReplace(
+  deps: RouterDeps,
+  context: { actor: Actor },
+  botId: string,
+  mode: "recover" | "reset" | "update",
+  operationId: string,
+): Promise<ComputerStatus> {
+  const repos = createRepos(deps.prisma);
+  const bot = await repos.getBot(context.actor, botId);
+  if (!bot.computer) throw new IsolationError();
+  if (mode === "update" && !computerSupportsUpdate(bot.computer.kind)) {
+    throw new ORPCError("BAD_REQUEST", {
+      message: "Computer update is not available on this device",
+    });
+  }
+  const manualRunId = `${mode}:${randomUUID()}`;
+  let lease: ComputerExecutionLease | null;
+  try {
+    requireComputerRecoveryProvider(deps.sandbox, bot.computer);
+    lease = await acquireComputerExecutionLease(deps.prisma, {
+      computerId: bot.computer.id,
+      runId: manualRunId,
+      botId: bot.id,
+    });
+  } catch (error) {
+    if (error instanceof ComputerBusyError) {
+      throw new ORPCError("CONFLICT", { message: "Computer is busy" });
+    }
+    throw mapComputerCheckpointError(error);
+  }
+  try {
+    await replaceComputer(
+      deps,
+      bot.computer.id,
+      mode,
+      {
+        ...computerContext(context.actor, bot.id, operationId),
+        screenLeaseId: screenLeaseIdForRun(lease, manualRunId),
+      },
+      "none",
+      undefined,
+      { handBackIdleTakeover: true },
+    );
+    scheduleComputerSleep(deps.jobs, bot.computer.id);
+  } catch (error) {
+    if (error instanceof ComputerBusyError) {
+      throw new ORPCError("CONFLICT", { message: "Computer is busy" });
+    }
+    throw mapComputerCheckpointError(error);
+  } finally {
+    await releaseComputerExecutionLease(deps.prisma, lease);
+  }
+  return computerStatus(deps, context.actor, botId);
+}
+
+async function expireStaleComputerControl(
+  deps: RouterDeps,
+  computer:
+    | (NonNullable<Parameters<typeof hasActiveComputerControl>[0]> & {
+        id: string;
+        controlHolder?: string;
+        state?: string;
+        stopRequestedAt?: Date | null;
+      })
+    | null
+    | undefined,
+): Promise<boolean> {
+  if (
+    !computer ||
+    computer.stopRequestedAt ||
+    computer.state === "suspending" ||
+    computer.state === "restoring" ||
+    computer.state === "quarantined" ||
+    computer.state === "needs_recovery" ||
+    hasActiveComputerControl(computer)
+  )
+    return false;
+  if (computer.controlHolder !== "user") {
+    // Holder "none" with a surviving lease id is a revoke that failed mid-expiry;
+    // retry it so the row does not sit busy forever.
+    if (computer.controlLeaseId) {
+      await expireComputerControl(deps, computer.id, computer.controlLeaseId).catch(
+        () => undefined,
+      );
+      return true;
+    }
+    return false;
+  }
+  const leaseId = computer.controlLeaseId;
+  // Keep a failed revoke's lease id so reconciliation can retry provider shutdown.
+  if (leaseId) {
+    await expireComputerControl(deps, computer.id, leaseId).catch(() => undefined);
+    return true;
+  }
+  return clearInactiveUserComputerControl(deps.prisma, computer.id).catch(() => false);
+}
+
+/** When the user already holds control during waiting_takeover, bind controlRunId so
+ * takeoverRequested becomes true and release can resume the waiting run. */
+async function bindWaitingTakeoverToControl(
+  deps: RouterDeps,
+  input: {
+    spaceId: string;
+    threadId: string | null | undefined;
+    botId: string;
+    computerId: string;
+    controlLeaseId: string;
+    controlRunId: string | null;
+  },
+): Promise<void> {
+  await bindWaitingTakeoverControl(deps.prisma, input, (threadId, seq) =>
+    deps.events.notify(threadId, seq),
+  );
+}
+
+async function computerScreenContext(
+  prisma: PrismaClient,
+  actor: Actor,
+  computerId: string,
+  botId: string,
+  operationId: string,
+): Promise<AdapterContext> {
+  const context = computerContext(actor, botId, operationId);
+  const lease = await prisma.computerExecutionLease.findUnique({
+    where: { computerId_botId: { computerId, botId } },
+    select: { runId: true, fence: true, expiresAt: true },
+  });
+  if (!lease || lease.expiresAt.getTime() <= Date.now()) return context;
+  return { ...context, screenLeaseId: screenLeaseIdForRun(lease, lease.runId) };
+}
+
+/**
+ * The provider killed this sandbox (idle timeout) while the row still says running. Clear the
+ * dead ref so the UI offers a boot instead of 500ing, and rethrow anything else. Leave any
+ * active control lease alone: expireComputerControl owns that release (provider screen-control,
+ * events, takeover continuation).
+ */
+async function clearGoneSandbox(
+  deps: RouterDeps,
+  computer: {
+    id: string;
+    spaceId: string;
+    userId: string;
+    homeKey: string;
+    kind: string;
+    state: string;
+    screenGeneration: number;
+    providerRef: string | null;
+    providerAuthority?: string | null;
+  },
+  error: unknown,
+): Promise<null> {
+  if (
+    !computer.providerRef ||
+    computer.kind !== "e2b" ||
+    !canTrustComputerGoneError(deps.sandbox, toComputerRef(computer)) ||
+    !isSandboxGoneError(error) ||
+    !(await matchesComputerProvisionRoute(deps.sandbox, toComputerRef(computer)))
+  )
+    throw error;
+  getLogger().error(`computer ${computer.id} sandbox ${computer.providerRef} is gone`, error);
+  await deps.prisma.computer.updateMany({
+    where: {
+      id: computer.id,
+      spaceId: computer.spaceId,
+      userId: computer.userId,
+      homeKey: computer.homeKey,
+      kind: computer.kind,
+      state: computer.state,
+      screenGeneration: computer.screenGeneration,
+      providerRef: computer.providerRef,
+      maintenanceId: null,
+      stopRequestedAt: null,
+    },
+    data: {
+      state: "stopped",
+      providerRef: null,
+      runningSince: null,
+      runningObservedAt: null,
+      suspensionReason: null,
+    },
+  });
+  return null;
+}
+
+async function keepComputerAwake(deps: RouterDeps, computerId: string) {
+  await deps.prisma.computer.updateMany({
+    where: { id: computerId, state: "running" },
+    data: { updatedAt: new Date() },
+  });
+  scheduleComputerSleep(deps.jobs, computerId);
+}
+
+function withViewOnly(url: string, viewOnly: boolean) {
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.set("view_only", viewOnly ? "true" : "false");
+    return parsed.toString();
+  } catch {
+    const join = url.includes("?") ? "&" : "?";
+    return `${url}${join}view_only=${viewOnly ? "true" : "false"}`;
+  }
+}
+
+export function createComputerRoutes({
+  computerStorageDeps,
+  deps,
+  repos,
+  taughtSkills,
+  procedures: { authed, newWork },
+}: RouterBindings) {
+  return {
+    diskUsage: authed.computer.diskUsage.handler(async ({ context, input }) => {
+      const result = await readComputerDiskUsage(input, context, computerStorageDeps);
+      if (context.supportsStorageSelection || result.outcome.status !== "available") return result;
+      const { data } = result.outcome;
+      const candidates = data.candidates.map(({ path, logicalBytes }) => ({
+        path,
+        logicalBytes,
+      }));
+      return {
+        ...result,
+        outcome: { status: "available" as const, data: { ...data, candidates } },
+      };
+    }),
+    planCleanup: authed.computer.planCleanup.handler(({ context, input }) =>
+      planComputerCleanup(input, context, computerStorageDeps),
+    ),
+    confirmCleanup: authed.computer.confirmCleanup.handler(({ context, input }) =>
+      confirmComputerCleanup(input, context, computerStorageDeps),
+    ),
+    cancelCleanup: authed.computer.cancelCleanup.handler(({ context, input }) =>
+      cancelComputerCleanup(input, context, computerStorageDeps),
+    ),
+    status: authed.computer.status.handler(async ({ context, input }) =>
+      computerStatus(deps, context.actor, input.botId),
+    ),
+    boot: newWork.computer.boot.handler(async ({ context, input }) => {
+      const bot = await repos.getBot(context.actor, input.botId);
+      if (!bot.computer) throw new IsolationError();
+      const ref = bot.computer.providerRef ? toComputerRef(bot.computer) : undefined;
+      const billable = ref && powerProvider(deps.sandbox, ref)?.billsWhileRunning?.(ref) === true;
+      if (input.onlyIfRunning && (billable || bot.computer.state !== "running" || !ref)) {
+        return computerStatus(deps, context.actor, input.botId);
+      }
+      if (
+        bot.computer.state === "running" &&
+        !bot.computer.restorePending &&
+        !bot.computer.stopRequestedAt &&
+        bot.computer.kind !== "desktop" &&
+        ref &&
+        !billable &&
+        !needsProviderIdentityProof(deps.sandbox, ref) &&
+        (await matchesComputerProvisionRoute(deps.sandbox, ref))
+      ) {
+        try {
+          await ensureComputerWorkspaceLayout(
+            deps.sandbox,
+            ref,
+            parseComputerMode(bot.computer.scope),
+            bot.id,
+            computerContext(context.actor, bot.id, "boot"),
+          );
+          scheduleComputerSleep(deps.jobs, bot.computer.id);
+          return computerStatus(deps, context.actor, input.botId);
+        } catch (error) {
+          await clearGoneSandbox(deps, bot.computer, error);
+        }
+      }
+      if (input.onlyIfRunning) return computerStatus(deps, context.actor, input.botId);
+      const ctx = computerContext(context.actor, bot.id, "boot");
+      const manualRunId = `boot:${randomUUID()}`;
+      let lease: ComputerExecutionLease | null;
+      try {
+        lease = await acquireComputerExecutionLease(deps.prisma, {
+          computerId: bot.computer.id,
+          runId: manualRunId,
+          botId: bot.id,
+        });
+      } catch (error) {
+        if (error instanceof ComputerBusyError) {
+          throw new ORPCError("CONFLICT", { message: "Computer is busy" });
+        }
+        throw error;
+      }
+      try {
+        await provisionComputer(deps, bot.computer.id, {
+          ...ctx,
+          screenLeaseId: screenLeaseIdForRun(lease, manualRunId),
+        });
+        scheduleComputerSleep(deps.jobs, bot.computer.id);
+      } catch (error) {
+        if (error instanceof ComputerBusyError) {
+          throw new ORPCError("CONFLICT", { message: "Computer is busy" });
+        }
+        throw mapComputerCheckpointError(error);
+      } finally {
+        await releaseComputerExecutionLease(deps.prisma, lease);
+      }
+      return computerStatus(deps, context.actor, input.botId);
+    }),
+    stop: authed.computer.stop.handler(async ({ context, input }) => {
+      const bot = await repos.getBot(context.actor, input.botId);
+      if (!bot.computer) throw new IsolationError();
+      if (
+        bot.computer.stopRequestedAt ||
+        bot.computer.state === "quarantined" ||
+        bot.computer.state === "needs_recovery"
+      ) {
+        throw mapComputerCheckpointError(new ComputerRecoveryRequiredError());
+      }
+      const controlLeaseId = bot.computer.controlLeaseId;
+      const { now, previous, suspension: suspensionClaim } = computerSuspensionClaim(bot.computer);
+      const claimed = await deps.prisma.computer.updateMany({
+        where: {
+          ...previous,
+          state: {
+            equals: previous.state,
+            notIn: ["booting", "suspending", "restoring", "quarantined"],
+          },
+          executionLeases: {
+            none: { botId: { not: bot.id }, expiresAt: { gt: now } },
+          },
+        },
+        data: { state: suspensionClaim.state, updatedAt: suspensionClaim.updatedAt },
+      });
+      if (claimed.count !== 1) {
+        const foreignLease = await deps.prisma.computerExecutionLease.findFirst({
+          where: {
+            computerId: bot.computer.id,
+            botId: { not: bot.id },
+            expiresAt: { gt: new Date() },
+          },
+          select: { id: true },
+        });
+        if (foreignLease) {
+          throw new ORPCError("CONFLICT", {
+            message: "Other Team bots are still using this computer",
+          });
+        }
+        throw mapComputerCheckpointError(new ComputerCheckpointChangedError());
+      }
+      let stopRequested = false;
+      let state: "stopped" | "needs_recovery" = "stopped";
+      try {
+        const otherRun = await deps.prisma.run.findFirst({
+          where: {
+            botId: { not: bot.id },
+            status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] },
+            bot: { computerId: bot.computer.id },
+          },
+          select: { id: true },
+        });
+        if (otherRun) {
+          throw new ORPCError("CONFLICT", {
+            message: "Other Team bots are still using this computer",
+          });
+        }
+        await deps.prisma.computerExecutionLease.deleteMany({
+          where: { computerId: bot.computer.id, botId: bot.id },
+        });
+        let stopped: "stopped" | "gone" = "stopped";
+        if (bot.computer.providerRef) {
+          const ctx = computerContext(context.actor, bot.id, "stop");
+          const ref = toComputerRef(bot.computer);
+          const evidence = await saveComputerBeforeStop(
+            deps,
+            bot.computer,
+            ref,
+            ctx,
+            suspensionClaim,
+          );
+          if (evidence === "stopped" || evidence === "gone") stopped = evidence;
+          else {
+            stopped = await requestClaimedComputerStop(
+              deps,
+              {
+                ...suspensionClaim,
+                executionLeases: { none: { expiresAt: { gt: new Date() } } },
+              },
+              ref,
+              ctx,
+            );
+            stopRequested = true;
+          }
+          if (evidence === "damaged" && stopped !== "gone") state = "needs_recovery";
+        }
+        await deps.prisma.computer.update({
+          where: { ...suspensionClaim, stopRequestedAt: stopRequested ? { not: null } : null },
+          data: {
+            state,
+            ...(bot.computer.runningSince ? { runningSince: null } : {}),
+            ...(bot.computer.runningObservedAt ? { runningObservedAt: null } : {}),
+            ...(bot.computer.suspensionReason ? { suspensionReason: null } : {}),
+            stopRequestedAt: null,
+            ...(state === "needs_recovery" || stopped === "gone" ? { restorePending: true } : {}),
+            ...(stopped === "gone" ? { providerRef: null } : {}),
+            ...stoppedComputerControl,
+          },
+        });
+      } catch (error) {
+        const uncertain = stopRequested || isSandboxUnsafeStop(error);
+        const settled = await deps.prisma.computer
+          .updateMany({
+            where: { ...suspensionClaim, stopRequestedAt: uncertain ? { not: null } : null },
+            data: uncertain
+              ? { state: "quarantined", stopRequestedAt: null, ...stoppedComputerControl }
+              : { state: bot.computer.state },
+          })
+          .catch(() => undefined);
+        if (uncertain && settled?.count === 1) {
+          await publishComputerPowerStatus(deps, bot.computer, "quarantined").catch(
+            (eventError) => {
+              getLogger().error("publish computer stop status", eventError);
+            },
+          );
+        }
+        throw mapComputerCheckpointError(error);
+      }
+      await publishComputerPowerStatus(deps, bot.computer, state).catch((error) => {
+        getLogger().error("publish computer stop status", error);
+      });
+      await deps.jobs.cancel(
+        computerControlExpireJobKey(bot.computer.id, controlLeaseId ?? undefined),
+      );
+      return computerStatus(deps, context.actor, input.botId);
+    }),
+    recover: newWork.computer.recover.handler(async ({ context, input }) => {
+      const bot = await repos.getBot(context.actor, input.botId);
+      if (!bot.computer) throw new IsolationError();
+      try {
+        return await queueComputerUpdate(deps, bot.computer.id, bot.id, "recover");
+      } catch (error) {
+        if (error instanceof ComputerBusyError)
+          throw new ORPCError("CONFLICT", { message: "Computer is busy" });
+        throw mapComputerCheckpointError(error);
+      }
+    }),
+    reset: newWork.computer.reset.handler(async ({ context, input }) =>
+      runComputerReplace(deps, context, input.botId, "reset", "reset"),
+    ),
+    update: newWork.computer.update.handler(async ({ context, input }) => {
+      const bot = await repos.getBot(context.actor, input.botId);
+      if (!bot.computer) throw new IsolationError();
+      if (!computerSupportsUpdate(bot.computer.kind))
+        throw new ORPCError("BAD_REQUEST", {
+          message: "Computer update is not available on this device",
+        });
+      try {
+        return await queueComputerUpdate(deps, bot.computer.id, bot.id);
+      } catch (error) {
+        if (error instanceof ComputerBusyError)
+          throw new ORPCError("CONFLICT", { message: "Computer is busy" });
+        throw mapComputerCheckpointError(error);
+      }
+    }),
+    updates: authed.computer.updates.handler(async ({ context }) => {
+      const rows = await deps.prisma.computerUpdate.findMany({
+        where: {
+          status: { in: ["queued", "running", "interrupted", "failed"] },
+          computer: {
+            spaceId: context.actor.spaceId,
+            bots: { some: { userId: context.actor.userId, archivedAt: null } },
+          },
+        },
+        include: {
+          computer: {
+            include: {
+              bots: {
+                where: { userId: context.actor.userId, archivedAt: null },
+                select: { id: true, name: true },
+              },
+            },
+          },
+        },
+        orderBy: { createdAt: "desc" },
+      });
+      return rows.map((row) => computerUpdateView(row, context.actor.isDeploymentOwner));
+    }),
+    releaseInterrupted: authed.computer.releaseInterrupted.handler(async ({ context, input }) => {
+      if (!context.actor.isDeploymentOwner) throw new ORPCError("FORBIDDEN");
+      // This is an attended lock release, never a heartbeat-based takeover.
+      // The contract requires the operator's explicit workersStopped assertion.
+      await deps.prisma.$transaction(async (tx) => {
+        const update = await tx.computerUpdate.findFirst({
+          where: {
+            id: input.id,
+            status: "interrupted",
+            computer: {
+              spaceId: context.actor.spaceId,
+              bots: { some: { userId: context.actor.userId, archivedAt: null } },
+            },
+          },
+          include: { computer: { select: { state: true, stopRequestedAt: true } } },
+        });
+        if (!update) throw new ORPCError("CONFLICT");
+        const failed = await tx.computerUpdate.updateMany({
+          where: { id: update.id, status: "interrupted" },
+          data: { status: "failed" },
+        });
+        if (failed.count !== 1) throw new ORPCError("CONFLICT");
+        const { state, stopRequestedAt } = update.computer;
+        const quarantine = stopRequestedAt || state === "restoring" || state === "quarantined";
+        const released = await tx.computer.updateMany({
+          where: { id: update.computerId, maintenanceId: update.id, state, stopRequestedAt },
+          data: {
+            maintenanceId: null,
+            state: quarantine ? "quarantined" : state === "needs_recovery" ? state : "error",
+            ...(state === "restoring" ? { restorePending: true } : {}),
+            ...(quarantine ? { stopRequestedAt: null, ...stoppedComputerControl } : {}),
+          },
+        });
+        if (released.count !== 1) throw new ORPCError("CONFLICT");
+      });
+      return { ok: true as const };
+    }),
+    dismissUpdate: authed.computer.dismissUpdate.handler(async ({ context, input }) => {
+      await deps.prisma.computerUpdate.updateMany({
+        where: {
+          id: input.id,
+          status: "failed",
+          computer: {
+            spaceId: context.actor.spaceId,
+            bots: { some: { userId: context.actor.userId, archivedAt: null } },
+          },
+        },
+        data: { status: "dismissed" },
+      });
+      return { ok: true as const };
+    }),
+    takeover: newWork.computer.takeover.handler(async ({ context, input }) => {
+      let bot = await repos.getBot(context.actor, input.botId);
+      if (
+        !bot.computer?.providerRef ||
+        bot.computer.state !== "running" ||
+        bot.computer.restorePending
+      ) {
+        throw new ORPCError("BAD_REQUEST", { message: "computer must be running" });
+      }
+      if (hasActiveComputerControl(bot.computer) && bot.computer.controlBotId === bot.id) {
+        await bindWaitingTakeoverToControl(deps, {
+          spaceId: context.actor.spaceId,
+          threadId: bot.thread?.id,
+          botId: bot.id,
+          computerId: bot.computer.id,
+          controlLeaseId: bot.computer.controlLeaseId!,
+          controlRunId: bot.computer.controlRunId,
+        });
+        await scheduleComputerControlExpiry(
+          deps.jobs,
+          bot.computer.id,
+          bot.computer.controlLeaseId!,
+          bot.computer.controlLeaseExpiresAt!,
+        );
+        return {
+          leaseId: bot.computer.controlLeaseId!,
+          expiresAt: bot.computer.controlLeaseExpiresAt!.toISOString(),
+        };
+      }
+      if (hasActiveComputerControl(bot.computer) && bot.computer.controlBotId !== bot.id) {
+        const previousBotId = bot.computer.controlBotId!;
+        await revokeScreenControl(
+          deps,
+          bot.computer,
+          computerContext(context.actor, previousBotId, "screen.release"),
+          bot.computer.controlLeaseId ?? undefined,
+        );
+        await deps.prisma.computer.updateMany({
+          where: { id: bot.computer.id, controlLeaseId: bot.computer.controlLeaseId },
+          data: {
+            controlHolder: "none",
+            controlLeaseId: null,
+            controlLeaseExpiresAt: null,
+            controlBotId: null,
+            controlRunId: null,
+          },
+        });
+        bot = await repos.getBot(context.actor, input.botId);
+        if (!bot.computer) throw new IsolationError();
+      }
+      if (bot.computer.controlLeaseId) {
+        await expireComputerControl(deps, bot.computer.id, bot.computer.controlLeaseId);
+        bot = await repos.getBot(context.actor, input.botId);
+      }
+      if (!bot.computer) throw new IsolationError();
+      // Gone-sandbox revoke may have marked the row stopped; do not fall through to the
+      // running-state grant and return a confusing "control changed" conflict.
+      if (
+        !bot.computer.providerRef ||
+        bot.computer.state !== "running" ||
+        bot.computer.restorePending
+      ) {
+        throw new ORPCError("BAD_REQUEST", { message: "computer must be running" });
+      }
+
+      const executionLease = await deps.prisma.computerExecutionLease.findUnique({
+        where: { computerId_botId: { computerId: bot.computer.id, botId: bot.id } },
+      });
+      const executionRun = executionLease
+        ? await deps.prisma.run.findUnique({
+            where: { id: executionLease.runId },
+            select: { botId: true, status: true },
+          })
+        : null;
+      // Dedicated computers do not hold Team execution leases. Preserve the pending
+      // request recorded by pauseRunForTakeover instead of clearing its run binding.
+      const dedicatedTakeoverRun =
+        bot.computer.scope !== "team" && bot.computer.controlRunId
+          ? await deps.prisma.run.findFirst({
+              where: {
+                id: bot.computer.controlRunId,
+                spaceId: context.actor.spaceId,
+                botId: bot.id,
+                status: "waiting_takeover",
+              },
+              select: { id: true },
+            })
+          : null;
+      const waitingForTakeover =
+        Boolean(dedicatedTakeoverRun) ||
+        (executionRun?.botId === bot.id &&
+          (executionRun.status === "waiting_takeover" ||
+            bot.computer.controlRunId === executionLease?.runId));
+      if (
+        executionBlocksUserTakeover({
+          hasLease: Boolean(executionLease),
+          leaseExpiresAt: executionLease?.expiresAt,
+          runStatus: executionRun?.status,
+          takeoverRequested: waitingForTakeover,
+        })
+      ) {
+        throw new ORPCError("CONFLICT", { message: "Stop the bot first" });
+      }
+      // Keep an inactive lease as a fencing tombstone. The next run reclaims it
+      // with a higher fence, even if this user's screen remains connected.
+
+      const leaseId = randomUUID();
+      const expiresAt = new Date(Date.now() + takeoverLeaseMs());
+      const granted = await deps.prisma.computer.updateMany({
+        where: {
+          id: bot.computer.id,
+          state: "running",
+          restorePending: false,
+          maintenanceId: null,
+          controlHolder: { not: "user" },
+          controlLeaseId: null,
+          // A Dedicated run may request takeover after the snapshot above.
+          // Retry rather than overwrite that newly recorded pending binding.
+          ...(bot.computer.scope !== "team" ? { controlRunId: bot.computer.controlRunId } : {}),
+        },
+        data: {
+          controlHolder: "user",
+          controlLeaseId: leaseId,
+          controlLeaseExpiresAt: expiresAt,
+          controlBotId: bot.id,
+          controlRunId:
+            dedicatedTakeoverRun?.id ?? (waitingForTakeover ? executionLease?.runId : null),
+          state: "running",
+        },
+      });
+      if (granted.count !== 1) {
+        const current = await deps.prisma.computer.findUniqueOrThrow({
+          where: { id: bot.computer.id },
+        });
+        if (
+          current.restorePending ||
+          !hasActiveComputerControl(current) ||
+          current.controlBotId !== bot.id
+        ) {
+          throw new ORPCError("CONFLICT", { message: "Computer control changed; try again" });
+        }
+        await bindWaitingTakeoverToControl(deps, {
+          spaceId: context.actor.spaceId,
+          threadId: bot.thread?.id,
+          botId: bot.id,
+          computerId: current.id,
+          controlLeaseId: current.controlLeaseId!,
+          controlRunId: current.controlRunId,
+        });
+        await scheduleComputerControlExpiry(
+          deps.jobs,
+          current.id,
+          current.controlLeaseId!,
+          current.controlLeaseExpiresAt!,
+        );
+        return {
+          leaseId: current.controlLeaseId!,
+          expiresAt: current.controlLeaseExpiresAt!.toISOString(),
+        };
+      }
+      try {
+        await scheduleComputerControlExpiry(deps.jobs, bot.computer.id, leaseId, expiresAt);
+      } catch (error) {
+        await deps.prisma.computer.updateMany({
+          where: { id: bot.computer.id, controlLeaseId: leaseId },
+          data: {
+            controlHolder: "none",
+            controlLeaseId: null,
+            controlLeaseExpiresAt: null,
+            controlBotId: null,
+            controlRunId: dedicatedTakeoverRun?.id ?? null,
+          },
+        });
+        throw error;
+      }
+      if (bot.thread) {
+        await deps.events.append({
+          spaceId: context.actor.spaceId,
+          threadId: bot.thread.id,
+          botId: bot.id,
+          type: "computer.takeover.granted",
+          payload: { leaseId, takeoverRequested: waitingForTakeover },
+        });
+      }
+      scheduleComputerSleep(deps.jobs, bot.computer.id);
+      return { leaseId, expiresAt: expiresAt.toISOString() };
+    }),
+    release: authed.computer.release.handler(async ({ context, input }) => {
+      await releaseComputerControl(deps, context.actor, input.botId, input.reason);
+      return { ok: true as const };
+    }),
+    input: newWork.computer.input.handler(async ({ context, input }) => {
+      const bot = await repos.getBot(context.actor, input.botId);
+      const computer = bot.computer;
+      if (
+        computer?.state !== "running" ||
+        computer.restorePending ||
+        !hasActiveComputerControl(computer) ||
+        computer.controlBotId !== bot.id
+      ) {
+        await expireStaleComputerControl(deps, computer);
+        throw new ORPCError("FORBIDDEN");
+      }
+      if (!computer.providerRef) return { ok: true as const };
+      const sensitive = input.payload.sensitive === true;
+      const skillId =
+        sensitive && typeof input.payload.skillId === "string" && input.payload.skillId
+          ? input.payload.skillId
+          : undefined;
+      const mapped = {
+        ...(input.kind === "key"
+          ? { kind: "key" as const, key: String(input.payload.key ?? ""), sensitive }
+          : input.kind === "clipboard"
+            ? {
+                kind: "clipboard" as const,
+                text: String(input.payload.text ?? ""),
+                sensitive,
+              }
+            : input.kind === "scroll"
+              ? {
+                  kind: "scroll" as const,
+                  direction: input.payload.direction === "up" ? ("up" as const) : ("down" as const),
+                  amount: Number(input.payload.amount ?? 3),
+                  sensitive,
+                }
+              : {
+                  kind: "pointer" as const,
+                  x: Number(input.payload.x ?? 0),
+                  y: Number(input.payload.y ?? 0),
+                  button: (input.payload.button as "left" | "right" | undefined) ?? "left",
+                  type:
+                    (input.payload.type as "move" | "down" | "up" | "click" | undefined) ?? "click",
+                  sensitive,
+                }),
+        ...(skillId ? { skillId } : {}),
+      };
+      const outcome = await taughtSkills.recordInput(context.actor, bot.id, mapped, computer);
+      if (outcome === "stale") return { ok: true as const };
+      if (outcome !== "recorded") {
+        if (!(await touchInteractiveComputer(deps.prisma, bot.id, computer))) {
+          throw new ORPCError("CONFLICT", { message: "Computer control changed; try again" });
+        }
+        await applyTeachingDesktopInput(
+          deps.sandbox,
+          computer,
+          mapped,
+          computerContext(context.actor, bot.id, "input"),
+        );
+      }
+      scheduleComputerSleep(deps.jobs, computer.id);
+      return { ok: true as const };
+    }),
+    files: authed.computer.files.handler(async ({ context, input }) => {
+      const bot = await repos.getBot(context.actor, input.botId);
+      if (!bot.computer) throw new IsolationError();
+      const computer = bot.computer;
+      const computerMode = parseComputerMode(computer.scope);
+      const ctx = computerContext(context.actor, bot.id, "files");
+      const storedPath = resolveBotWorkspacePath(computerMode, bot.id, input.path);
+      let entries: Awaited<ReturnType<SandboxProvider["listFiles"]>>;
+      if (
+        input.source !== "saved" &&
+        computer.state === "running" &&
+        !computer.restorePending &&
+        !computer.stopRequestedAt &&
+        computer.providerRef
+      ) {
+        await deps.prisma.computer.updateMany({
+          where: { id: computer.id, state: "running" },
+          data: { updatedAt: new Date() },
+        });
+        scheduleComputerSleep(deps.jobs, computer.id);
+        const ref = toComputerRef(computer);
+        await ensureComputerWorkspaceLayout(deps.sandbox, ref, computerMode, bot.id, ctx);
+        entries = await deps.sandbox.listFiles(ref, storedPath, ctx);
+      } else {
+        entries = await deps.home.list(computer.homeKey, storedPath, ctx);
+      }
+      return entries.map((entry) => ({
+        ...entry,
+        path: displayBotWorkspacePath(computerMode, bot.id, input.path, entry.path),
+      }));
+    }),
+    readFile: authed.computer.readFile.handler(async ({ context, input }) => {
+      const bot = await repos.getBot(context.actor, input.botId);
+      if (!bot.computer) throw new IsolationError();
+      const computerMode = parseComputerMode(bot.computer.scope);
+      const ctx = computerContext(context.actor, bot.id, "read");
+      const storedPath = resolveBotWorkspacePath(computerMode, bot.id, input.path);
+      let content: string;
+      if (
+        input.source !== "saved" &&
+        bot.computer.state === "running" &&
+        !bot.computer.stopRequestedAt &&
+        !bot.computer.restorePending &&
+        bot.computer.providerRef
+      ) {
+        await deps.prisma.computer.updateMany({
+          where: { id: bot.computer.id, state: "running" },
+          data: { updatedAt: new Date() },
+        });
+        scheduleComputerSleep(deps.jobs, bot.computer.id);
+        const bytes = await deps.sandbox.readFile(toComputerRef(bot.computer), storedPath, ctx, {
+          maxBytes: MAX_COMPUTER_TEXT_FILE_BYTES,
+        });
+        content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } else {
+        try {
+          content = await deps.home.readFile(bot.computer.homeKey, storedPath, ctx, {
+            maxBytes: MAX_COMPUTER_TEXT_FILE_BYTES,
+          });
+        } catch (error) {
+          if (error instanceof Error && error.message.startsWith("agent home file exceeds ")) {
+            throw new ORPCError("BAD_REQUEST", { message: "file is too large to preview" });
+          }
+          throw error;
+        }
+      }
+      return { path: input.path, content };
+    }),
+    downloadFile: authed.computer.downloadFile.handler(async ({ context, input }) => {
+      const bot = await repos.getBot(context.actor, input.botId);
+      const computer = bot.computer;
+      if (!computer) throw new IsolationError();
+      const storedPath = resolveBotWorkspacePath(
+        parseComputerMode(computer.scope),
+        bot.id,
+        input.path,
+      );
+      const ctx = computerContext(context.actor, bot.id, "download");
+      const live =
+        input.source !== "saved" &&
+        computer.state === "running" &&
+        !computer.restorePending &&
+        !computer.stopRequestedAt &&
+        computer.providerRef;
+      let bytes: Uint8Array;
+      try {
+        if (live) {
+          await keepComputerAwake(deps, computer.id);
+          bytes = await deps.sandbox.readFile(toComputerRef(computer), storedPath, ctx, {
+            maxBytes: ATTACHMENT_MAX_BYTES,
+          });
+        } else if (deps.home instanceof LocalAgentHomeStore) {
+          bytes = await deps.home.readFileBytes(computer.homeKey, storedPath, ATTACHMENT_MAX_BYTES);
+        } else {
+          throw new ORPCError("CONFLICT", { message: "Start the computer first." });
+        }
+      } catch (error) {
+        if (error instanceof Error && /exceeds|too large/i.test(error.message)) {
+          throw new ORPCError("BAD_REQUEST", { message: "File is too large to download." });
+        }
+        throw error;
+      }
+      return { path: input.path, contentBase64: Buffer.from(bytes).toString("base64") };
+    }),
+    uploadFile: newWork.computer.uploadFile.handler(async ({ context, input }) => {
+      let bot = await repos.getBot(context.actor, input.botId);
+      if (await expireStaleComputerControl(deps, bot.computer)) {
+        bot = await repos.getBot(context.actor, input.botId);
+      }
+      const computer = bot.computer;
+      if (!computer) throw new IsolationError();
+      if (computer.state !== "running" || computer.restorePending || !computer.providerRef) {
+        throw new ORPCError("CONFLICT", { message: "Start the computer first." });
+      }
+      if (!hasActiveComputerControl(computer) || computer.controlBotId !== bot.id) {
+        throw new ORPCError("FORBIDDEN", { message: "Take control first." });
+      }
+      const content = Buffer.from(input.contentBase64, "base64");
+      if (content.byteLength > ATTACHMENT_MAX_BYTES) {
+        throw new ORPCError("BAD_REQUEST", { message: "File is too large to upload." });
+      }
+      let storedPath: string;
+      try {
+        storedPath = resolveBotUploadPath(parseComputerMode(computer.scope), bot.id, input.path);
+      } catch (error) {
+        if (error instanceof Error && /escapes/i.test(error.message)) {
+          throw new ORPCError("BAD_REQUEST", { message: error.message });
+        }
+        throw error;
+      }
+      if (!(await touchInteractiveComputer(deps.prisma, bot.id, computer))) {
+        throw new ORPCError("CONFLICT", { message: "Computer control changed; try again" });
+      }
+      scheduleComputerSleep(deps.jobs, computer.id);
+      const ref = toComputerRef(computer);
+      try {
+        await deps.sandbox.writeFile(
+          ref,
+          { path: storedPath, content },
+          computerContext(context.actor, bot.id, "upload"),
+        );
+      } catch (error) {
+        if (error instanceof ComputerStorageFullError && error.computer === ref) {
+          const recovery = workspaceFullRecovery(context.actor, bot);
+          if (recovery)
+            throw new ORPCError("COMPUTER_STORAGE_FULL", {
+              status: 507,
+              message: "Not enough storage to upload this file.",
+              data: recovery,
+            });
+        }
+        throw error;
+      }
+      return { ok: true as const };
+    }),
+    commands: authed.computer.commands.handler(async ({ context, input }) => {
+      const bot = await repos.getBot(context.actor, input.botId);
+      const events = await deps.prisma.event.findMany({
+        where: { spaceId: context.actor.spaceId, botId: bot.id, type: "computer.command" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: COMPUTER_COMMAND_HISTORY_EVENTS,
+        select: { payload: true, createdAt: true },
+      });
+      return foldComputerCommands(
+        events.reverse().flatMap((event) => {
+          const parsed = ComputerCommandSchema.safeParse(event.payload);
+          return parsed.success
+            ? [{ ...parsed.data, createdAt: event.createdAt.toISOString() }]
+            : [];
+        }),
+      );
+    }),
+    terminalUrl: newWork.computer.terminalUrl.handler(async ({ context, input }) => {
+      let bot = await repos.getBot(context.actor, input.botId);
+      if (await expireStaleComputerControl(deps, bot.computer)) {
+        bot = await repos.getBot(context.actor, input.botId);
+      }
+      const computer = bot.computer;
+      if (
+        !computer?.providerRef ||
+        computer.state !== "running" ||
+        computer.restorePending ||
+        !deps.sandbox.connectTerminal ||
+        !computerSupportsTerminal(computer.kind)
+      ) {
+        return { url: null };
+      }
+      // Same rule as the interactive screen: only the user holding this bot's control lease.
+      if (
+        !hasActiveComputerControl(computer) ||
+        computer.controlBotId !== bot.id ||
+        !computer.controlLeaseId
+      ) {
+        throw new ORPCError("FORBIDDEN", { message: "Take control first." });
+      }
+      if (!(await touchInteractiveComputer(deps.prisma, bot.id, computer))) {
+        return { url: null };
+      }
+      const session = await deps.sandbox
+        .connectTerminal(
+          toComputerRef(computer),
+          {
+            controlToken: computer.controlLeaseId,
+            cwd: resolveBotWorkspaceCwd(parseComputerMode(computer.scope), bot.id, undefined),
+          },
+          await computerScreenContext(deps.prisma, context.actor, computer.id, bot.id, "terminal"),
+        )
+        .catch((error: unknown) => clearGoneSandbox(deps, computer, error));
+      if (!session) return { url: null };
+      scheduleComputerSleep(deps.jobs, computer.id);
+      return {
+        url: addScreenProxyCapability(
+          withViewOnly(session.url, false),
+          deps.env.screenProxySecret,
+          deps.env.webOrigin,
+          {
+            botId: bot.id,
+            computerId: computer.id,
+            botGeneration: bot.screenGeneration,
+            computerGeneration: computer.screenGeneration,
+            controlLeaseId: computer.controlLeaseId,
+          },
+        ),
+      };
+    }),
+    screenUrl: authed.computer.screenUrl.handler(async ({ context, input }) => {
+      let bot = await repos.getBot(context.actor, input.botId);
+      if (await expireStaleComputerControl(deps, bot.computer)) {
+        bot = await repos.getBot(context.actor, input.botId);
+      }
+      if (
+        !bot.computer?.providerRef ||
+        bot.computer.stopRequestedAt ||
+        (bot.computer.state !== "running" && bot.computer.state !== "booting")
+      ) {
+        return { url: null };
+      }
+      const computer = bot.computer;
+      const ref = toComputerRef(computer);
+      const provider = powerProvider(deps.sandbox, ref);
+      if (!provider) return { url: null };
+      const interactive =
+        computer.state === "running" &&
+        !computer.restorePending &&
+        hasActiveComputerControl(computer) &&
+        computer.controlBotId === bot.id;
+      if (interactive) await deps.billing?.assertAccess(context.actor);
+      const screenContext = await computerScreenContext(
+        deps.prisma,
+        context.actor,
+        computer.id,
+        bot.id,
+        "screen",
+      );
+      const session = await provider
+        .connectScreen(
+          ref,
+          {
+            view: "stream",
+            interactive,
+            ...(provider.billsWhileRunning?.(ref) === true ? { onlyIfRunning: true } : {}),
+            controlToken:
+              computer.state === "running" &&
+              !computer.restorePending &&
+              computer.controlBotId === bot.id
+                ? (computer.controlLeaseId ?? undefined)
+                : undefined,
+          },
+          screenContext,
+        )
+        .catch(async (error: unknown) => {
+          if (isComputerScreenUnavailable(error)) {
+            throw new ORPCError("CONFLICT", { message: error.message });
+          }
+          return clearGoneSandbox(deps, computer, error);
+        });
+      if (!session?.url) return { url: null };
+      const current = await repos.getBot(context.actor, input.botId);
+      const sameComputer =
+        current.computer?.id === computer.id &&
+        current.computer.providerRef === computer.providerRef &&
+        current.computer.kind === computer.kind &&
+        current.computer.homeKey === computer.homeKey &&
+        !current.computer.stopRequestedAt &&
+        ["running", "booting"].includes(current.computer.state);
+      const sameHumanControl =
+        sameComputer &&
+        current.computer?.state === "running" &&
+        !current.computer?.restorePending &&
+        hasActiveComputerControl(current.computer) &&
+        current.computer?.controlBotId === bot.id &&
+        current.computer.controlLeaseId === computer.controlLeaseId;
+      if (
+        !sameComputer ||
+        current.screenGeneration !== bot.screenGeneration ||
+        current.computer?.screenGeneration !== computer.screenGeneration ||
+        (interactive && !sameHumanControl)
+      ) {
+        if (interactive && !sameHumanControl)
+          await revokeScreenControl(
+            deps,
+            computer,
+            screenContext,
+            computer.controlLeaseId ?? undefined,
+            { clearGoneRef: false },
+          );
+        throw new ORPCError("CONFLICT", { message: "Computer control changed; try again" });
+      }
+      scheduleComputerSleep(deps.jobs, bot.computer.id);
+      const viewUrl = withViewOnly(session.url, !interactive);
+      return {
+        url: addScreenProxyCapability(viewUrl, deps.env.screenProxySecret, deps.env.webOrigin, {
+          botId: bot.id,
+          computerId: computer.id,
+          botGeneration: bot.screenGeneration,
+          computerGeneration: computer.screenGeneration,
+          controlLeaseId: computer.controlLeaseId,
+        }),
+      };
+    }),
+    heartbeat: authed.computer.heartbeat.handler(async ({ context, input }) => {
+      const bot = await repos.getBot(context.actor, input.botId);
+      if (bot.computer?.state === "running" && bot.computer.providerRef) {
+        const ref = toComputerRef(bot.computer);
+        const deadline = computerActiveDeadline(
+          deps.sandbox,
+          ref,
+          computerActiveEpoch(bot.computer),
+        );
+        if (
+          deadline &&
+          deadline.getTime() <= Date.now() &&
+          !hasActiveComputerControl(bot.computer)
+        ) {
+          return { ok: true as const };
+        }
+        const touched = await deps.prisma.computer.updateMany({
+          where: {
+            id: bot.computer.id,
+            spaceId: bot.computer.spaceId,
+            userId: bot.computer.userId,
+            homeKey: bot.computer.homeKey,
+            providerRef: bot.computer.providerRef,
+            kind: bot.computer.kind,
+            state: "running",
+            maintenanceId: null,
+            screenGeneration: bot.computer.screenGeneration,
+            bots: {
+              some: {
+                id: bot.id,
+                spaceId: context.actor.spaceId,
+                userId: context.actor.userId,
+                archivedAt: null,
+                computerSwitching: false,
+                screenGeneration: bot.screenGeneration,
+              },
+            },
+          },
+          data: { updatedAt: new Date() },
+        });
+        if (touched.count !== 1) return { ok: true as const };
+        await touchRunningComputer(
+          { sandbox: deps.sandbox, jobs: deps.jobs },
+          {
+            ...bot.computer,
+            providerRef: bot.computer.providerRef,
+          },
+        ).catch(() => undefined);
+      }
+      return { ok: true as const };
+    }),
+  };
+}

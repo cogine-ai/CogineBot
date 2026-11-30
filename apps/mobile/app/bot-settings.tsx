@@ -18,6 +18,7 @@ import {
   parseModelOptionKey,
   resolveSelectableModelId,
 } from "@rakazo/core";
+import { botDisplayColor } from "@rakazo/ui-tokens";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import type { Voice } from "expo-speech";
 import {
@@ -650,7 +651,7 @@ export default function BotSettingsScreen() {
                 width: 36,
                 height: 36,
                 borderRadius: 18,
-                backgroundColor: option,
+                backgroundColor: botDisplayColor(option),
                 borderWidth: 3,
                 borderColor:
                   (parsedColor.kind === "color" || parsedColor.kind === "shape") &&

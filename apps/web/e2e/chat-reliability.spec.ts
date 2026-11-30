@@ -1223,6 +1223,138 @@ test("returning from Files preserves scoped text, Bot mentions and attachments t
   expect(errors).toEqual([]);
 });
 
+test("expanding and collapsing tool activity preserves the composer draft", async ({ page }) => {
+  const { state, errors } = await mockChat(page);
+  await controlledStream(page);
+  await page.addInitScript((key) => localStorage.setItem(key, "on"), TOOL_ACTIVITY_STORAGE_KEY);
+  const withToolMessage = (thread: ThreadSnapshot): ThreadSnapshot => ({
+    ...thread,
+    messages: [
+      {
+        id: "tool-result",
+        threadId: "thread-chief",
+        botId: "chief",
+        role: "bot",
+        seq: 0,
+        createdAt: stamp,
+        blocks: [{ kind: "steps", steps: [{ label: "Read calendar", count: 1 }] }],
+      },
+    ],
+  });
+  state.bootstrap = (route, data) =>
+    json(route, { ...data, thread: withToolMessage(data.thread!) });
+  state.thread = (route, data) => json(route, withToolMessage(data));
+  await ready(page);
+  const composer = page.getByRole("combobox", { name: "Message Chief", exact: true });
+  await composer.fill("Keep this draft");
+  const card = page.getByTestId("transcript").getByTestId("tool-activity");
+  const step = card.getByText("Read calendar", { exact: true });
+  await expect(card).toHaveJSProperty("open", false);
+  await card.locator("summary").click();
+  await expect(step).toBeVisible();
+  await card.locator("summary").click();
+  await expect(card).toHaveJSProperty("open", false);
+  await expect(step).toBeHidden();
+  await expect(composer).toHaveValue("Keep this draft");
+  expect(state.sends).toHaveLength(0);
+  expect(errors).toEqual([]);
+});
+
+for (const scenario of ["short", "long", "from-history"] as const) {
+  test(`sending stays at the latest message (${scenario})`, async ({ page }, testInfo) => {
+    const { state } = await mockChat(page);
+    const stream = await controlledStream(page);
+    const historyLength = 30;
+    const history: ThreadMessage[] = Array.from({ length: historyLength }, (_, seq) => ({
+      id: `scroll-history-${seq}`,
+      threadId: "thread-chief",
+      botId: "chief",
+      seq,
+      role: "bot",
+      blocks: [{ kind: "text", text: `Earlier reply ${seq + 1}. The sample report is ready.` }],
+      createdAt: stamp,
+    }));
+    const withHistory = (data: ThreadSnapshot) => ({
+      ...data,
+      cursor: historyLength - 1,
+      messages: history,
+    });
+    state.bootstrap = (route, data) => json(route, { ...data, thread: withHistory(data.thread!) });
+    const releaseRefresh = deferred();
+    state.thread = async (route, data) => {
+      // Observe the live message before a follow-up snapshot can adjust the viewport.
+      if (state.sends.length > 0) await releaseRefresh.promise;
+      return json(route, withHistory(data));
+    };
+    const acknowledge = deferred();
+    state.send = async (route) => {
+      if (scenario === "short") await acknowledge.promise;
+      return json(route, {
+        runId: "scroll-run",
+        taskId: "scroll-task",
+        seq: historyLength,
+        eventSeq: historyLength,
+      });
+    };
+    const text =
+      scenario === "long"
+        ? Array.from({ length: 8 }, (_, index) => `Include sample section ${index + 1}.`).join("\n")
+        : "Please review the sample report.";
+    const transcript = page.getByTestId("transcript");
+    const composer = page.getByRole("combobox", { name: "Message Chief", exact: true });
+    const sent = transcript.locator('[data-message-id="scroll-sent"]');
+    const scrollGap = () =>
+      transcript.evaluate(
+        (element) => element.scrollHeight - element.clientHeight - element.scrollTop,
+      );
+
+    try {
+      await ready(page);
+      await expect.poll(() => stream.activeTargets()).toContain("bot:chief");
+      await expect.poll(scrollGap).toBeLessThanOrEqual(1);
+      if (scenario === "from-history") {
+        const box = (await transcript.boundingBox())!;
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.wheel(0, -400);
+        await expect.poll(scrollGap).toBeGreaterThan(300);
+      } else {
+        await transcript
+          .getByText(`Earlier reply ${historyLength}. The sample report is ready.`)
+          .click();
+      }
+      await composer.fill(text);
+      await composer.press("Enter");
+      await expect.poll(() => state.sends.length).toBe(1);
+      if (scenario !== "short") await expect(composer).toHaveValue("");
+      await stream.emit({
+        id: "scroll-event",
+        spaceId: "space-primary",
+        threadId: "thread-chief",
+        botId: "chief",
+        runId: "scroll-run",
+        seq: historyLength,
+        type: "thread.message.created",
+        payload: {
+          messageId: "scroll-sent",
+          messageSeq: historyLength,
+          role: "user",
+          blocks: [{ kind: "text", text }],
+        },
+        createdAt: stamp,
+      });
+      await expect(sent).toBeAttached();
+      acknowledge.resolve();
+      await expect(composer).toHaveValue("");
+      await expect(sent).toBeInViewport({ ratio: 1, timeout: 3_000 });
+      await expect.poll(scrollGap).toBeLessThanOrEqual(1);
+      await captureScreenshot(page, testInfo, `send-scroll-${scenario}`);
+    } finally {
+      acknowledge.resolve();
+      releaseRefresh.resolve();
+    }
+  });
+}
+
 test("a lost send receipt is never replayed automatically, and manual retry retains newer edits", async ({
   page,
 }, testInfo) => {

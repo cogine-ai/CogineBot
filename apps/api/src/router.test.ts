@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createRouterClient } from "@orpc/server";
+import { createRouterClient, isProcedure, traverseContractProcedures } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/fetch";
 import type { ManagedConnectorProvider } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
@@ -24,7 +24,7 @@ import {
   serializeModelSecret,
 } from "@rakazo/adapters";
 import type { Actor, Bot, ProductEvent } from "@rakazo/contracts";
-import { REPLY_QUOTE_MAX_LENGTH } from "@rakazo/contracts";
+import { appContract, REPLY_QUOTE_MAX_LENGTH } from "@rakazo/contracts";
 import { parsePlatformModelAllowlist } from "@rakazo/core";
 import { openScreenCapability } from "@rakazo/core/node/screen-capability";
 import type { PrismaClient } from "@rakazo/db";
@@ -89,6 +89,49 @@ describe("account preferences", () => {
     } satisfies Actor;
     return { update, deps, actor, handler: new RPCHandler(createRouter(deps)) };
   }
+
+  it("implements every procedure in the client contract at its published path", () => {
+    const { deps } = preferencesDeps("robot");
+    const router = createRouter(deps);
+    const expected: string[] = [];
+    traverseContractProcedures({ router: appContract, path: [] }, ({ path }) => {
+      expected.push(path.join("."));
+    });
+
+    function implementedPaths(branch: object, prefix: string[]): string[] {
+      return Object.entries(branch).flatMap(([name, child]) => {
+        const path = [...prefix, name];
+        return isProcedure(child) ? [path.join(".")] : implementedPaths(child, path);
+      });
+    }
+
+    expect(implementedPaths(router, []).sort()).toEqual(expected.sort());
+  });
+
+  it.each([
+    [false, "UNAUTHORIZED"],
+    [true, "FORBIDDEN"],
+  ] as const)(
+    "checks Space access across router groups (session authenticated: %s)",
+    async (sessionAuthenticated, code) => {
+      const { deps } = preferencesDeps("robot");
+      deps.env.ticketBoardEnabled = true;
+      const client = createRouterClient(createRouter(deps), {
+        context: { actor: null, sessionAuthenticated } as never,
+      });
+      const calls = [
+        () => client.models.credentials(),
+        () => client.bots.list(),
+        () => client.computer.status({ botId: "bot-1" }),
+        () => client.boards.list(),
+        () => client.mcp.servers.list(),
+        () => client.autoReview.getModel(),
+      ];
+      for (const call of calls) {
+        await expect(call()).rejects.toMatchObject({ code });
+      }
+    },
+  );
 
   it.each(["always_allow", "require_approval"] as const)(
     "persists and returns a canonical site rule with the actor's scope (%s)",
@@ -474,7 +517,11 @@ describe("model setup gate", () => {
   );
 
   it("refuses to start a run when no model is configured", async () => {
-    const { actor, handler } = modelGateDeps({ agentRuntime: "pi" });
+    const { actor, deps, handler } = modelGateDeps({ agentRuntime: "pi" });
+    Object.assign(deps.prisma, {
+      bot: { findFirst: vi.fn(async () => ({ id: "bot-1", thread: { id: "thread-1" } })) },
+      taughtSkill: { findFirst: vi.fn(async () => null) },
+    });
 
     const response = await call(handler, actor, "threads/send", {
       botId: "bot-1",
@@ -958,6 +1005,19 @@ describe("platform model target send authorization", () => {
       handler: new RPCHandler(createRouter(deps)),
     };
   }
+
+  it("accepts the target's owned connection without a platform restriction or deployment model", async () => {
+    const f = targetSendFixture("owned");
+    const deps = {
+      ...f.deps,
+      env: { ...f.deps.env, platformModelAllowlist: [], deploymentModelConfigured: false },
+    };
+    const client = createRouterClient(createRouter(deps), { context: { actor: f.actor } });
+    await expect(client.threads.send({ botId: "bot", text: "hello" })).resolves.toMatchObject({
+      runId: "active-run",
+    });
+    expect(f.createMessage).toHaveBeenCalledOnce();
+  });
 
   it.each(["owned", "foreign", "missing-secret"] as const)(
     "checks the target's %s BYOK binding independently of a missing Space default",
@@ -4458,6 +4518,16 @@ describe("bot intro run", () => {
     );
   });
 
+  it("includes the user's preferred language in the creation prompt", async () => {
+    const { create, deps } = introDeps();
+    await enqueueBotIntroRun(deps, actor, bot, "zh-CN, en;q=0.7");
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ prompt: expect.stringContaining("zh-CN") }),
+      }),
+    );
+  });
+
   it("does nothing when the bot has no thread", async () => {
     const { create, enqueue, deps } = introDeps();
 
@@ -6760,6 +6830,27 @@ describe("export.bot", () => {
       { path: "project/.gitignore", content: "dist" },
     ]);
   });
+
+  it.each(["team", "dedicated"] as const)(
+    "exports the bot's isolated project on a %s Computer",
+    async (scope) => {
+      const desktopFile = scope === "team" ? "bots/bot-1/result.bin" : "result.bin";
+      const home = await homeWith({ [desktopFile]: "desktop" });
+      const projects = path.join(roots[roots.length - 1]!, "project-workspaces", "home-1");
+      for (const owner of ["bot-1", "bot-2"]) {
+        await home.ensureHomeDirectory("home-1", owner);
+        await writeFile(
+          path.join(projects, owner, "result.bin"),
+          owner === "bot-1" ? Buffer.from([0xff]) : "peer",
+        );
+      }
+      await writeFile(path.join(projects, "bot-1/.state"), "hidden");
+      expect(await exportFiles(scope, home)).toEqual([
+        { path: "project://result.bin", content: "/w==", encoding: "base64" },
+        { path: "result.bin", content: "desktop" },
+      ]);
+    },
+  );
 
   it("keeps the bot's files that another bot links to", async () => {
     const home = await homeWith({

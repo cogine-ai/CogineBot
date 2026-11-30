@@ -17,6 +17,9 @@ export const COMPUTER_IMAGE_CONTEXT_FILES = [
   "rakazo-page-browser",
   "page_secrets.py",
   "install-agent-browser.sh",
+  "project-tools/project_patch.py",
+  "project-tools/LICENSE",
+  "project-tools/apply_patch",
   "agent-browser.LICENSE",
   "rakazo-browser.desktop",
   "embed.html",
@@ -365,11 +368,33 @@ export interface ComputerCreateInput {
   spaceId: string;
   homePath: string;
   homeVolume?: { name: string; subpath: string };
+  projectStorage?: ReturnType<typeof computerHomeStorage>;
   user?: string;
   controlToken?: string;
   networkMode?: string;
   publishControlPort?: boolean;
   dns?: string[];
+}
+
+export function projectStorageMount(
+  storage: ReturnType<typeof computerHomeStorage>,
+  readOnly = false,
+): Docker.MountSettings {
+  const { homePath, homeVolume } = storage;
+  return {
+    ...(homeVolume
+      ? {
+          Type: "volume" as const,
+          Source: homeVolume.name,
+          VolumeOptions: {
+            NoCopy: true,
+            Subpath: homeVolume.subpath,
+          } as Docker.MountSettings["VolumeOptions"],
+        }
+      : { Type: "bind" as const, Source: homePath }),
+    Target: "/workspace",
+    ...(readOnly ? { ReadOnly: true } : {}),
+  };
 }
 
 interface PointerInput {
@@ -388,6 +413,9 @@ export type SandboxInput =
 /** Keep the saved home mounted while applying deployment-selected isolation and resolver settings. */
 export function containerCreateOptions(input: ComputerCreateInput) {
   const ports = computerPortBindings(input.publishControlPort);
+  const projectMounts = input.projectStorage
+    ? [projectStorageMount(input.projectStorage, true)]
+    : [];
   return {
     Image: input.image,
     name: input.name,
@@ -422,9 +450,13 @@ export function containerCreateOptions(input: ComputerCreateInput) {
                   Subpath: input.homeVolume.subpath,
                 } as Docker.MountSettings["VolumeOptions"],
               },
+              ...projectMounts,
             ],
           }
-        : { Binds: [`${input.homePath}:/home/rakazo`], Mounts: undefined }),
+        : {
+            Binds: [`${input.homePath}:/home/rakazo`],
+            Mounts: projectMounts.length ? projectMounts : undefined,
+          }),
       PortBindings: ports.PortBindings,
       ShmSize: 256 * 1024 * 1024,
       CapDrop: ["ALL"],

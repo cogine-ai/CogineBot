@@ -135,15 +135,17 @@ export function StandaloneToolActivity({
   steps,
   stepCount,
   durationMs,
+  aligned = false,
 }: {
   live: boolean;
   steps: readonly ToolStep[];
   stepCount: number;
   durationMs?: number;
+  aligned?: boolean;
 }) {
   return (
     <div className="flex justify-start" dir="ltr" data-testid="tool-activity-line">
-      <div className="max-w-[74%] min-w-0 ps-1">
+      <div className={aligned ? "max-w-full min-w-0" : "max-w-[74%] min-w-0 ps-1"}>
         <ToolActivityDisclosure live={live} stepCount={stepCount} durationMs={durationMs}>
           <ToolSteps
             steps={steps}
@@ -160,9 +162,11 @@ export function StandaloneToolActivity({
 export function ToolOnlyNarration({
   blocks,
   live,
+  aligned = false,
 }: {
   blocks: readonly ThreadMessage["blocks"][number][];
   live: boolean;
+  aligned?: boolean;
 }) {
   return (
     <>
@@ -171,6 +175,7 @@ export function ToolOnlyNarration({
           <StandaloneToolActivity
             key={i}
             live={live}
+            aligned={aligned}
             steps={block.steps}
             stepCount={toolStepCount(block.steps)}
             durationMs={block.durationMs}

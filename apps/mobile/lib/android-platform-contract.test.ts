@@ -213,7 +213,13 @@ describe("Android mobile platform contract", () => {
   });
 
   it("renders the per-message transport in every native channel-message path", () => {
-    const thread = readFileSync(resolve(mobileRoot, "app/thread.tsx"), "utf8");
+    const route = readFileSync(resolve(mobileRoot, "app/thread.tsx"), "utf8");
+    const thread = route.includes("const MessageBubble = memo(")
+      ? route
+      : [
+          route,
+          readFileSync(resolve(mobileRoot, "components/thread/MessageBubble.tsx"), "utf8"),
+        ].join("\n");
     expect(
       thread.match(/messagingProviderLabel\(block\.provider, block\.transport\)/g),
     ).toHaveLength(2);

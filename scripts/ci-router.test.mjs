@@ -164,17 +164,21 @@ test("full matrix preserves all partitions and execution limits", () => {
     entries.filter(({ lane }) => lane.startsWith("shell-")).map(({ lane }) => lane),
     ["shell-deploy", "shell-other"],
   );
+  const executionLimits = {
+    static: 15,
+    build: 15,
+    marketing: 15,
+    desktop: 25,
+    unit: 30,
+    "shell-deploy": 20,
+    "shell-other": 15,
+    integration: 20,
+    web: 35,
+  };
   for (const entry of entries) {
     assert.equal(typeof entry.check, "string");
     assert.equal(typeof entry.shard, "string");
-    const expected = ["web", "desktop"].includes(entry.lane)
-      ? 25
-      : entry.lane === "unit"
-        ? 30
-        : ["integration", "shell-deploy"].includes(entry.lane)
-          ? 20
-          : 15;
-    assert.equal(entry.timeout, expected);
+    assert.equal(entry.timeout, executionLimits[entry.lane]);
   }
 });
 

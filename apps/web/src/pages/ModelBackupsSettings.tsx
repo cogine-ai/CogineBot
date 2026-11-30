@@ -67,10 +67,12 @@ export function ModelBackupsSettings({
   catalog,
   credentials,
   connectionSave,
+  onCountChange,
 }: Scope & {
   catalog: ModelCatalogEntry[];
   credentials: ModelCredential[];
   connectionSave?: ModelConnectionSave | null;
+  onCountChange?: (count: number) => void;
 }) {
   const { t } = useLingui();
   const rpc = useSpaceRpc();
@@ -121,6 +123,8 @@ export function ModelBackupsSettings({
     [options],
   );
   const currentState = state.scopeKey === activeScopeKey ? state : null;
+  const savedCount = currentState?.saved.length ?? 0;
+  useEffect(() => onCountChange?.(savedCount), [onCountChange, savedCount]);
   const selectedSpaceMatches = contextCurrent() && isSelectedSpace(spaceId, boundSpaceId);
   const dirty = currentState ? !sameBackupChoices(currentState.saved, currentState.draft) : false;
   const draftKeys = new Set(currentState?.draft.map(backupChoiceKey) ?? []);

@@ -19,10 +19,7 @@ test("bot credentials list, add, replace and remove without leaking values", asy
   await page.locator("main").getByRole("button", { name: botName, exact: true }).click();
   const settings = page.getByTestId("bot-settings");
   await expect(settings).toBeVisible();
-  // The Advanced <details> mounts the Credentials section on first open, not on render.
-  await settings.getByTestId("bot-settings-advanced").evaluate((element) => {
-    (element as HTMLDetailsElement).open = true;
-  });
+  await settings.getByRole("button", { name: "Credentials", exact: true }).click();
   const credentials = settings.getByTestId("bot-credentials");
   await expect(credentials).toBeVisible();
   await expect(credentials.getByTestId("bot-credentials-empty")).toBeVisible();
@@ -113,9 +110,7 @@ test("a named login can be removed but cannot be edited by the legacy form", asy
   });
   await page.locator("main").getByRole("button", { name: botName, exact: true }).click();
   const settings = page.getByTestId("bot-settings");
-  await settings.getByTestId("bot-settings-advanced").evaluate((element) => {
-    (element as HTMLDetailsElement).open = true;
-  });
+  await settings.getByRole("button", { name: "Credentials", exact: true }).click();
   const credentials = settings.getByTestId("bot-credentials");
   await expect(credentials).toContainText("This form can't edit named fields.");
   await expect(credentials.getByTestId(`credential-replace-${name}`)).toHaveCount(0);

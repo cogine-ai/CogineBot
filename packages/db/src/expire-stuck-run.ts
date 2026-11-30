@@ -112,7 +112,9 @@ export async function expireStuckRun(
     runId: input.runId,
     payload: {},
   });
-  await tx.event.deleteMany({ where: { runId: input.runId, type: "thread.progress" } });
+  await tx.event.deleteMany({
+    where: { runId: input.runId, type: { in: ["thread.progress", "run.activity"] } },
+  });
   await expireComputerExecutionLeases(tx, { runId: input.runId });
   // A user lease still on this row is on the screen until release or revocation.
   // Dropping controlRunId first makes maintenance treat the takeover as idle.
@@ -174,7 +176,7 @@ export async function endTakeoverWaits(
 }
 
 /** A lease remains user control until release, even during expiry or handback. */
-async function userHasTakeoverScreen(
+export async function userHasTakeoverScreen(
   tx: Prisma.TransactionClient,
   runId: string,
 ): Promise<boolean> {

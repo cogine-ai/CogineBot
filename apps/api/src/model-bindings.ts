@@ -1,7 +1,7 @@
 import { ORPCError } from "@orpc/server";
 import type { SecretStore } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
-import type { StoredModelSecret } from "@rakazo/adapters";
+import type { ProviderCatalogSelections, StoredModelSecret } from "@rakazo/adapters";
 import {
   CHATGPT_PLAN_PROVIDER_ID,
   enabledOpenAiCompatibleModelIds,
@@ -115,7 +115,7 @@ export async function validateModelBinding(
   actor: Pick<Actor, "userId" | "spaceId">,
   binding: ModelBindingInput,
   prepared?: PreparedModelBindingSecret,
-  options?: { lockConnection: true },
+  options?: { lockConnection: true; catalogSelections?: ProviderCatalogSelections },
 ) {
   if (!binding.modelProvider && !binding.modelId && !binding.modelCredentialId) return null;
   if (!binding.modelProvider || !binding.modelId || !binding.modelCredentialId) {
@@ -164,7 +164,10 @@ export async function validateModelBinding(
   } catch {
     throw new ORPCError("BAD_REQUEST", { message: "Model connection is unavailable." });
   }
-  assertBoundModelChoice(credential, binding.modelId, secret, prepared?.catalogModelId);
+  const confirmed =
+    prepared?.catalogModelId ??
+    options?.catalogSelections?.read(credential, secret).find((id) => id === binding.modelId);
+  assertBoundModelChoice(credential, binding.modelId, secret, confirmed);
   return {
     credential,
     secret,

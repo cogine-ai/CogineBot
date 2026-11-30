@@ -12,7 +12,7 @@ import {
   parseModelSecret,
   persistPreparedSecret,
 } from "@rakazo/adapters";
-import type { ModelCredential } from "@rakazo/contracts";
+import type { ModelCredential, ModelDefaults } from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
   claimSteering,
@@ -233,6 +233,104 @@ describePostgres("model connection HTTP acceptance", () => {
       },
     };
   }
+
+  it("makes a different connected model the account default for new runs without enabling the Space override", async () => {
+    const { cookie, actor } = await account();
+    const connection = await rpc<ModelCredential>(cookie, "models/connect", input());
+    const defaults = await rpc<ModelDefaults>(cookie, "models/defaults");
+    const request = {
+      provider,
+      modelId: "second-model",
+      modelCredentialId: connection.id,
+      expectedRevision: connection.connectionRevision,
+      expectedAccountRevision: defaults.account.revision,
+      expectedSpaceRevision: defaults.space.revision,
+      followingSpaceIds: defaults.followingSpaces.map(({ id }) => id),
+      clientNonce: randomUUID(),
+    };
+    expect(await rpc(cookie, "models/setAccountDefault", request)).toMatchObject({
+      status: "updated",
+      settings: {
+        space: defaults.space,
+        effective: {
+          choice: { provider, modelId: "second-model" },
+          source: "account",
+          unavailable: null,
+        },
+      },
+    });
+    expect(
+      await rpc(cookie, "models/setAccountDefault", { ...request, clientNonce: randomUUID() }),
+    ).toMatchObject({ status: "conflict" });
+    expect(
+      (
+        await raw(cookie, "models/setAccountDefault", {
+          ...request,
+          expectedRevision: request.expectedRevision! + 1,
+        })
+      ).status,
+    ).toBe(409);
+    expect(await rpc(cookie, "me")).toMatchObject({
+      defaultProvider: provider,
+      defaultModel: "second-model",
+      defaultModelCredentialId: connection.id,
+    });
+    expect(
+      await database.prisma.spaceModelPreference.findFirstOrThrow({
+        where: { ...actor, credentialId: connection.id },
+      }),
+    ).toMatchObject({ modelId: "second-model", isDefault: true });
+
+    async function setSpaceOverride(enabled: boolean) {
+      const current = await rpc<ModelDefaults>(cookie, "models/defaults");
+      return rpc(cookie, "models/updateDefaults", {
+        scope: "space",
+        enabled,
+        expectedRevision: current.space.revision,
+        expectedAccountRevision: current.account.revision,
+        expectedChoice: current.effective.choice,
+        clientNonce: randomUUID(),
+      });
+    }
+    await setSpaceOverride(true);
+    await rpc(cookie, "models/setDefault", {
+      provider,
+      modelId: "same-model",
+      modelCredentialId: connection.id,
+      expectedRevision: connection.connectionRevision,
+    });
+    expect(await rpc(cookie, "me")).toMatchObject({ defaultModel: "same-model" });
+    expect(await setSpaceOverride(false)).toMatchObject({
+      status: "updated",
+      settings: {
+        account: { revision: request.expectedAccountRevision + 1 },
+        space: { value: false },
+        effective: {
+          source: "account",
+          unavailable: null,
+          choice: { provider, modelId: "second-model" },
+        },
+      },
+    });
+    expect(await rpc(cookie, "me")).toMatchObject({
+      defaultModel: "second-model",
+      defaultModelCredentialId: connection.id,
+    });
+
+    await setSpaceOverride(true);
+    await rpc(
+      cookie,
+      "models/connect",
+      edit(connection, { modelId: "same-model", enabledModelIds: ["same-model"] }),
+    );
+    expect(await setSpaceOverride(false)).toMatchObject({
+      status: "updated",
+      settings: {
+        space: { value: false },
+        effective: { source: "account", unavailable: "missing" },
+      },
+    });
+  });
 
   it("audits committed model credential generations and removal in the initiating Space", async () => {
     const { cookie, actor } = await account();

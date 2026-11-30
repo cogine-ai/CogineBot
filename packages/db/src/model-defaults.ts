@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import type {
   DefaultModelChoice,
   ModelDefaults,
+  SetAccountDefaultModelInput,
   UpdateModelDefaultsInput,
+  UpdateModelDefaultsResult,
 } from "@rakazo/contracts";
 import {
   AccountModelDefaultHistory,
@@ -192,10 +194,83 @@ function sameModel(left: DefaultModelChoice | null, right: DefaultModelChoice | 
   return left === right || (left?.provider === right?.provider && left?.modelId === right?.modelId);
 }
 
+function matchesFollowers(settings: ModelDefaults, ids: string[]) {
+  const following = new Set(ids);
+  return (
+    following.size === settings.followingSpaces.length &&
+    settings.followingSpaces.every(({ id }) => following.has(id))
+  );
+}
+
+function writeAccountDefault(
+  tx: Prisma.TransactionClient,
+  actor: Scope,
+  history: ReturnType<typeof AccountModelDefaultHistory.parse>,
+  value: DefaultModelChoice | null,
+  receipt: (typeof history)[number]["receipt"],
+) {
+  const revision = (history[0]?.revision ?? 0) + 1;
+  return tx.user.update({
+    where: { id: actor.userId },
+    data: { modelDefaultHistory: [{ value, revision, receipt }, ...history].slice(0, 20) },
+  });
+}
+
+/** Bind a validated connection in this Space and write the inheritable account choice. */
+export async function setAccountDefaultModel(
+  tx: Prisma.TransactionClient,
+  actor: Scope,
+  input: SetAccountDefaultModelInput,
+  thinkingLevel: string | null,
+): Promise<UpdateModelDefaultsResult> {
+  await lockPersonalSettings(tx, actor);
+  const { settings, accountHistory } = await readSettings(tx, actor);
+  const conflict = { status: "conflict" as const, settings };
+  const requestHash = createHash("sha256")
+    .update(JSON.stringify({ ...input, followingSpaceIds: [...input.followingSpaceIds].sort() }))
+    .digest("hex");
+  const previous = accountHistory.find(({ receipt }) => receipt.clientNonce === input.clientNonce);
+  if (previous)
+    return previous.receipt.requestHash === requestHash
+      ? { status: "updated", settings }
+      : conflict;
+  if (
+    settings.space.value ||
+    settings.space.revision !== input.expectedSpaceRevision ||
+    settings.account.revision !== input.expectedAccountRevision ||
+    !matchesFollowers(settings, input.followingSpaceIds)
+  )
+    return conflict;
+  const choice = { provider: input.provider, modelId: input.modelId };
+  const matching = await localModels(tx, actor, choice);
+  if (matching.some(({ credentialId }) => credentialId !== input.modelCredentialId))
+    return { status: "unavailable", settings };
+  await selectSpaceModelPreference(
+    tx,
+    actor,
+    input.modelCredentialId,
+    choice.modelId,
+    thinkingLevel,
+  );
+  await writeAccountDefault(tx, actor, accountHistory, choice, {
+    clientNonce: input.clientNonce,
+    requestHash,
+  });
+  return { status: "updated", settings: (await readSettings(tx, actor)).settings };
+}
+
 export function updateModelDefaults(
   prisma: PrismaClient,
   actor: Scope,
   input: UpdateModelDefaultsInput,
+  options?: {
+    syncThinking?: (tx: Prisma.TransactionClient, settings: ModelDefaults) => Promise<boolean>;
+    canRestoreBinding?: (
+      tx: Prisma.TransactionClient,
+      choice: DefaultModelChoice,
+      credential: NonNullable<Resolution["credential"]>,
+    ) => Promise<boolean>;
+  },
 ) {
   const hash = createHash("sha256")
     .update(
@@ -208,6 +283,7 @@ export function updateModelDefaults(
               input.enabled,
               input.expectedAccountRevision,
               input.expectedChoice,
+              ...(input.syncThinking ? [true] : []),
             ],
       ),
     )
@@ -236,23 +312,10 @@ export function updateModelDefaults(
         const receipt = { clientNonce: input.clientNonce, requestHash: hash };
         const revision = current.revision + 1;
         if (input.scope === "account") {
-          const following = new Set(input.followingSpaceIds);
-          if (
-            following.size !== settings.followingSpaces.length ||
-            settings.followingSpaces.some(({ id }) => !following.has(id))
-          )
-            return conflict;
+          if (!matchesFollowers(settings, input.followingSpaceIds)) return conflict;
           if (input.value && !settings.choices.some((choice) => sameModel(choice, input.value)))
             return unavailable;
-          await tx.user.update({
-            where: { id: actor.userId },
-            data: {
-              modelDefaultHistory: [
-                { value: input.value, revision, receipt },
-                ...accountHistory,
-              ].slice(0, 20),
-            },
-          });
+          await writeAccountDefault(tx, actor, accountHistory, input.value, receipt);
         } else {
           if (
             settings.account.revision !== input.expectedAccountRevision ||
@@ -262,6 +325,9 @@ export function updateModelDefaults(
             return conflict;
           if (input.enabled) {
             if (!credential || settings.effective.unavailable) return unavailable;
+          }
+          if (options?.syncThinking && !(await options.syncThinking(tx, settings))) return conflict;
+          if (input.enabled && credential) {
             await selectSpaceModelPreference(
               tx,
               actor,
@@ -270,12 +336,50 @@ export function updateModelDefaults(
               credential.thinkingLevel,
             );
           }
+          const inherited = settings.account.value;
+          const priorScope = spaceHistory.find(({ value, receipt }) => !value || receipt);
+          if (
+            !input.enabled &&
+            priorScope?.value &&
+            priorScope.inheritedCredentialId &&
+            inherited &&
+            sameModel(priorScope.choice ?? null, inherited) &&
+            options?.canRestoreBinding
+          ) {
+            // A Space can store only one model per connection. Switching models
+            // on the same connection can overwrite the inherited model's row.
+            const binding = await tx.spaceModelPreference.findFirst({
+              where: {
+                spaceId: actor.spaceId,
+                userId: actor.userId,
+                credentialId: priorScope.inheritedCredentialId,
+                credential: { userId: actor.userId, provider: inherited.provider },
+              },
+              include: { credential: true },
+            });
+            if (
+              binding &&
+              binding.modelId !== inherited.modelId &&
+              (await options.canRestoreBinding(tx, inherited, withModelPreference(binding)))
+            ) {
+              await tx.spaceModelPreference.update({
+                where: { id: binding.id },
+                data: { modelId: inherited.modelId, thinkingLevel: null },
+              });
+            }
+          }
           const choice = settings.effective.choice;
           await tx.spaceMember.update({
             where: memberKey(actor),
             data: {
               modelOverrideHistory: [
-                { value: input.enabled, revision, receipt, ...(choice && { choice }) },
+                {
+                  value: input.enabled,
+                  revision,
+                  receipt,
+                  ...(choice && { choice }),
+                  ...(input.enabled && credential && { inheritedCredentialId: credential.id }),
+                },
                 ...spaceHistory,
               ].slice(0, 20),
             },

@@ -91,6 +91,7 @@ async function main() {
     "packages/testkit/src/computer-approval.postgres.test.ts",
     "packages/testkit/src/eval-history.postgres.test.ts",
     "packages/testkit/src/eval-customer-support.postgres.test.ts",
+    "packages/testkit/src/eval-ci-sandbox.postgres.test.ts",
     "packages/testkit/src/journeys.test.ts",
     "packages/testkit/src/authorization.test.ts",
     "packages/testkit/src/attachments.test.ts",
@@ -337,7 +338,12 @@ async function main() {
       { fetch: thirdParties.fetch, resolveHostname: thirdParties.resolveHostname },
     );
     const email = new EmailEmulator();
+    const scriptedFixture =
+      sandboxProvider === "fake" && agentRuntime === "scripted"
+        ? (await import("../run-status-fixture.js")).runStatusFixture()
+        : undefined;
     const handles = await createApp({
+      ...scriptedFixture,
       databaseUrl,
       prisma: undefined,
       pageSharingEnabled: true,

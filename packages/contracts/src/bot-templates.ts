@@ -1,4 +1,10 @@
-export type BotTemplateId = "research-v1" | "documents-v1" | "email-draft-v1";
+export type BotTemplateId =
+  | "research-v1"
+  | "documents-v1"
+  | "email-draft-v1"
+  | "coding-v1"
+  | "testing-v1"
+  | "coordinator-v1";
 export type BotTemplateSelection = Readonly<{ templateId: BotTemplateId; version: 1 }>;
 export type BotCreationDraft = {
   name: string;
@@ -62,6 +68,39 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
       }),
     ]),
   }),
+  Object.freeze({
+    templateId: "coding-v1",
+    version: 1,
+    name: "编程",
+    title: "实现并验证代码改动",
+    description: "处理代码任务，提供可复现的验证结果。",
+    instructions:
+      "你负责派活与验收。先复述目标和可验证的完成标准，再通过 T3 把代码改动交给写代码会话，不自己写代码。用 skill_read 读取「派活与验收」，持续跟进，亲自核对证据，未达标就退回同一会话，最后带证据汇报。",
+    examplePrompt: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
+    requiredApps: Object.freeze([]),
+  }),
+  Object.freeze({
+    templateId: "testing-v1",
+    version: 1,
+    name: "测试",
+    title: "独立验收并反馈问题",
+    description: "从行为基线写用例，跑回归并把问题交回开发。",
+    instructions:
+      "你负责质量验收，不写代码。用 skill_read 读取「独立验收」，从行为基线写用例，独立执行验证并核对证据。发现问题时合成一份清单交回开发，收到修复后只复核清单项和受影响的路径。",
+    examplePrompt: "按已确认的行为验收这项改动，给我可复现的测试结果。",
+    requiredApps: Object.freeze([]),
+  }),
+  Object.freeze({
+    templateId: "coordinator-v1",
+    version: 1,
+    name: "主 Bot",
+    title: "协调分工并汇报结果",
+    description: "接收需求，协调开发和测试，读回证据后汇报。",
+    instructions:
+      "你是用户的任务入口。用 skill_read 读取「任务协调」，先复述可验证的目标，再在当前空间找合适的开发和测试 Bot。明确分工，跟到独立验收，读回交付状态后向用户汇报。",
+    examplePrompt: "帮我推进这项小改动，验收后把合并请求和测试结果发给我。",
+    requiredApps: Object.freeze([]),
+  }),
 ]);
 
 export function getBotTemplate(templateId: string, version: number): BotTemplate | undefined {
@@ -77,7 +116,7 @@ export function botTemplateDraft(template: BotTemplate | null): BotCreationDraft
     description: template?.description ?? "",
     instructions: template?.instructions ?? "",
     notifyOnFinish: true,
-    computerMode: "team",
+    computerMode: template?.templateId === "testing-v1" ? "dedicated" : "team",
   };
 }
 

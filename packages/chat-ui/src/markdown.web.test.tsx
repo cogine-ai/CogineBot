@@ -664,3 +664,14 @@ describe("web reply content projection", () => {
     vi.unstubAllGlobals();
   });
 });
+
+it("compacts Chinese spacing around inline code and preserves code and Latin prose", () => {
+  const source =
+    "从附件 `ledger-lite.zip` 解压， `export_csv()` 返回结果。 English `x` stays.\n\n```txt\n中文  code\n```";
+  const container = document.createElement("div");
+  container.innerHTML = renderToStaticMarkup(<ChatMarkdown>{source}</ChatMarkdown>);
+  expect(container.querySelector("p")?.textContent).toBe(
+    "从附件ledger-lite.zip解压，export_csv()返回结果。 English x stays.",
+  );
+  expect(container.querySelector("pre code")?.textContent).toBe("中文  code\n");
+});

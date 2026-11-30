@@ -416,11 +416,12 @@ describe("Pi outgoing provider prefixes", () => {
           function: expect.objectContaining({ name: "fixture_read" }),
         }),
       ]);
-      for (const request of requests)
-        expect(request.messages[0]).toMatchObject({
-          role: "system",
-          content: expect.stringMatching(/^Stable guidance\.\nStable constraints\./),
-        });
+      for (const request of requests) {
+        const system = request.messages[0];
+        expect(system?.role).toBe("system");
+        expect(system?.content).toMatch(/^You own outcomes, not tasks\./);
+        expect(system?.content).toContain("\n\nStable guidance.\nStable constraints.\n\n");
+      }
       const first = requests[0]!.messages[0]!.content;
       const second = requests[1]!.messages[0]!.content;
       const cursorRule =

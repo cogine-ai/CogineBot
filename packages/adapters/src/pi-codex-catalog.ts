@@ -33,7 +33,7 @@ const CATALOG_TTL_MS = 15 * 60_000;
 const CATALOG_FAILURE_TTL_MS = 60_000;
 const CATALOG_READ_WAIT_MS = 1_500;
 // Verifying a specific directory model can wait longer than browsing the list.
-export const CODEX_MODEL_CHECK_WAIT_MS = 8_000;
+export const CODEX_MODEL_CHECK_WAIT_MS = CODEX_CATALOG_TIMEOUT_MS;
 /**
  * How long a last-good catalog may keep answering after its TTL while refreshes
  * keep failing. Beyond this window the account's list is distrusted entirely —
@@ -79,6 +79,7 @@ type CodexCacheReadOptions = {
   waitMs?: number;
   cacheOnly?: boolean;
   freshOnly?: boolean;
+  waitIfMissing?: boolean;
   onFailure?: (failure: ModelDirectoryFailure) => void;
 };
 
@@ -113,9 +114,8 @@ export async function fetchCodexCatalog(
   const url = `${CODEX_MODELS_ENDPOINT}?client_version=${CODEX_CLIENT_VERSION}`;
   const timeout = AbortSignal.timeout(CODEX_CATALOG_TIMEOUT_MS);
   const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  let response: Response;
-  try {
-    response = await fetchImpl(url, {
+  const request = () =>
+    fetchImpl(url, {
       headers: {
         authorization: `Bearer ${accessToken}`,
         "chatgpt-account-id": accountId,
@@ -124,6 +124,18 @@ export async function fetchCodexCatalog(
       },
       redirect: "error",
       signal: requestSignal,
+    });
+  let response: Response;
+  try {
+    response = await request().catch((error: unknown) => {
+      if (
+        !requestSignal.aborted &&
+        error instanceof Error &&
+        (error.cause as NodeJS.ErrnoException | undefined)?.code === "ECONNRESET"
+      ) {
+        return request();
+      }
+      throw error;
     });
   } catch (error) {
     const name = error instanceof Error ? error.name : "";
@@ -395,7 +407,10 @@ export async function codexLiveModel(
   const known = knownCodexSlugs();
   const directoryOnly = !known.has(modelId);
   if (directoryOnly && (!opts?.connection || !codexDirectoryModel(modelId))) return undefined;
-  const models = await readCodexLiveModels(catalog, userId, secret, opts);
+  // A model availability check should wait for the bounded refresh when the
+  // previous attempt produced no catalog and its negative cache has expired.
+  const readOptions = opts?.waitMs && opts.waitMs > 0 ? { ...opts, waitIfMissing: true } : opts;
+  const models = await readCodexLiveModels(catalog, userId, secret, readOptions);
   if (directoryOnly && !trustedCodexDirectory(models, known)) return undefined;
   return models?.find((model) => model.slug === modelId);
 }

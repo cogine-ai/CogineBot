@@ -1,0 +1,30 @@
+import type { ThreadMessage } from "@rakazo/contracts";
+import { isPeerReceiptBlocks } from "@rakazo/core";
+
+const MAX_GROUP_GAP_MS = 5 * 60_000;
+
+export function continuesSingleBotGroup(
+  previous: ThreadMessage | undefined,
+  message: ThreadMessage | undefined,
+  botId: string,
+  separators: ReadonlySet<string>,
+): boolean {
+  if (
+    !previous ||
+    !message ||
+    (message.role !== "user" && message.role !== "bot") ||
+    previous.role !== message.role ||
+    separators.has(message.id) ||
+    isPeerReceiptBlocks(previous.blocks) ||
+    isPeerReceiptBlocks(message.blocks)
+  ) {
+    return false;
+  }
+  if (message.role === "bot" && (previous.botId ?? botId) !== (message.botId ?? botId)) {
+    return false;
+  }
+  const gap = Date.parse(message.createdAt) - Date.parse(previous.createdAt);
+  return gap >= 0 && gap <= MAX_GROUP_GAP_MS;
+}
+
+export const singleBotCardClass = "rounded-[18px] border border-sidebar-border bg-card";

@@ -6,6 +6,7 @@ import {
   resolveGazeAvatar,
   resolvePersonaColorDef,
 } from "@rakazo/core";
+import { botDisplayColor } from "@rakazo/ui-tokens";
 import {
   BotAvatar,
   defaultBotAvatarValue,
@@ -29,6 +30,7 @@ export interface AvatarStudioPopoverProps {
   size?: number;
   onChange: (value: string) => void;
   disabled?: boolean;
+  badge?: boolean;
 }
 
 export function AvatarStudioPopover({
@@ -38,6 +40,7 @@ export function AvatarStudioPopover({
   size = 72,
   onChange,
   disabled = false,
+  badge = false,
 }: AvatarStudioPopoverProps) {
   const [open, setOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"bot" | "upload">("bot");
@@ -179,9 +182,15 @@ export function AvatarStudioPopover({
             status={open ? undefined : status}
           />
         </span>
-        <span className="pointer-events-none absolute inset-0 grid place-items-center text-primary-foreground opacity-0 dark:text-foreground transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 group-disabled:opacity-0">
-          <Pencil size={22} strokeWidth={1.8} aria-hidden />
-        </span>
+        {badge ? (
+          <span className="pointer-events-none absolute -end-0.5 bottom-0 grid size-6 place-items-center rounded-full bg-bot text-bot-foreground ring-2 ring-background transition-colors duration-200">
+            <Pencil size={12} strokeWidth={1.8} aria-hidden />
+          </span>
+        ) : (
+          <span className="pointer-events-none absolute inset-0 grid place-items-center text-primary-foreground opacity-0 dark:text-foreground transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 group-disabled:opacity-0">
+            <Pencil size={22} strokeWidth={1.8} aria-hidden />
+          </span>
+        )}
       </PopoverTrigger>
       <PopoverContent
         sideOffset={12}
@@ -250,7 +259,10 @@ export function AvatarStudioPopover({
                       selected ? "border-muted-foreground" : "border-transparent"
                     }`}
                   >
-                    <span className="size-6 rounded-full" style={{ backgroundColor: color }} />
+                    <span
+                      className="size-6 rounded-full"
+                      style={{ backgroundColor: botDisplayColor(color) }}
+                    />
                   </button>
                 );
               })}

@@ -3,8 +3,10 @@ import type { DeploymentTransferReason, DeploymentTransferStatus } from "@rakazo
 import type { DeploymentTransfer, DeploymentTransferState } from "@rakazo/core";
 import { initialDeploymentTransferState } from "@rakazo/core";
 import { Button, Input, Switch } from "@rakazo/ui-web";
+import { ChevronRight } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { botCardFieldClass } from "../lib/bot-accent";
 import {
   createWebDeploymentTransfer,
   rememberTransferAddress,
@@ -420,14 +422,12 @@ export function DeploymentTransferTools({
 }) {
   const { t } = useLingui();
   const navigate = useNavigate();
-  const [open, setOpen] = useState(false);
   const [sourceOrigin, setSourceOrigin] = useState("");
   const [state, setState] = useState(initialDeploymentTransferState);
   const manager = useRef<DeploymentTransfer | null>(null);
   const liveNavigate = useRef(navigate);
   liveNavigate.current = navigate;
   useEffect(() => {
-    if (!open) return;
     let active = true;
     const connection = createWebDeploymentTransfer({
       spaceId,
@@ -442,59 +442,54 @@ export function DeploymentTransferTools({
     });
     manager.current = connection.manager;
     setState({ ...initialDeploymentTransferState });
+    void connection.manager.loadRecent(botId);
     return () => {
       active = false;
       connection.manager.dispose();
       manager.current = null;
     };
-  }, [open, spaceId, isCurrent]);
+  }, [botId, spaceId, isCurrent]);
   return (
-    <section className="mt-4 space-y-3" data-testid="deployment-transfer-tools">
+    <section className="space-y-3" data-testid="deployment-transfer-tools">
+      <Input
+        aria-label={t`Source deployment`}
+        placeholder="https://source.example.test"
+        value={sourceOrigin}
+        onChange={(event) => setSourceOrigin(event.target.value)}
+        disabled={state.request !== "idle"}
+        className={`h-10 rounded-xl ${botCardFieldClass}`}
+      />
       <Button
-        variant="outline"
-        disabled={open && state.request === "saving"}
-        onClick={() => setOpen(!open)}
+        className="h-[42px] w-full rounded-xl bg-bot text-[15px] text-bot-foreground hover:bg-bot/90"
+        disabled={!sourceOrigin.trim() || state.request !== "idle" || !manager.current}
+        onClick={() => void manager.current?.startReceive(botId, sourceOrigin)}
       >
-        <Trans>Receive passwords and API keys</Trans>
+        <Trans>Create receiver</Trans>
       </Button>
-      {open ? (
-        <div className="space-y-3">
-          <Input
-            aria-label={t`Source deployment`}
-            placeholder="https://source.example.test"
-            value={sourceOrigin}
-            onChange={(event) => setSourceOrigin(event.target.value)}
-            disabled={state.request !== "idle"}
-          />
-          <Button
-            disabled={!sourceOrigin.trim() || state.request !== "idle" || !manager.current}
-            onClick={() => void manager.current?.startReceive(botId, sourceOrigin)}
-          >
-            <Trans>Create receiver</Trans>
-          </Button>
-          <DeploymentTransferReview state={state} manager={manager.current} />
-          <details
-            onToggle={(event) => {
-              if (event.currentTarget.open) void manager.current?.loadRecent(botId);
-            }}
-          >
-            <summary className="cursor-pointer text-sm">
-              <Trans>Recent transfers</Trans>
-            </summary>
-            {state.recent.map((entry) => (
-              <Button
-                key={entry.transferId}
-                variant="ghost"
-                onClick={() =>
-                  navigate(transferStatusPath(entry.side, { transferId: entry.transferId }))
-                }
-              >
-                {entry.side === "source"
-                  ? entry.target.origin
-                  : (entry.source?.origin ?? entry.target.origin)}
-              </Button>
-            ))}
-          </details>
+      <DeploymentTransferReview state={state} manager={manager.current} />
+      {state.recent.length ? (
+        <div className="border-t border-sidebar-border pt-3">
+          <h3 className="text-sm text-muted-foreground">
+            <Trans>Recent transfers</Trans>
+          </h3>
+          {state.recent.map((entry) => (
+            <Button
+              key={entry.transferId}
+              variant="ghost"
+              className="h-auto min-h-12 w-full justify-between whitespace-normal text-start text-[15px] font-normal"
+              onClick={() =>
+                navigate(transferStatusPath(entry.side, { transferId: entry.transferId }))
+              }
+            >
+              {entry.side === "source"
+                ? entry.target.origin
+                : (entry.source?.origin ?? entry.target.origin)}
+              <ChevronRight
+                aria-hidden
+                className="size-4 shrink-0 text-muted-foreground rtl:rotate-180"
+              />
+            </Button>
+          ))}
         </div>
       ) : null}
     </section>

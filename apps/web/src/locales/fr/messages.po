@@ -7632,6 +7632,81 @@ msgstr "Le test peut être décompté de votre quota d’abonnement."
 msgid "Your subscription usage limit was reached."
 msgstr "Vous avez atteint la limite d’utilisation de votre abonnement."
 
+#: src/lib/run-status-label.ts
+msgid "Browsing the web"
+msgstr "Navigation sur le Web"
+
+#: src/lib/run-status-label.ts
+msgid "Delegating to a subagent"
+msgstr "Délégation à un sous-agent"
+
+#: src/lib/run-status-label.ts
+msgid "Listing files"
+msgstr "Affichage de la liste des fichiers"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Queued"
+msgstr "En file d’attente"
+
+#: src/lib/run-status-label.ts
+msgid "Reading {object}"
+msgstr "Lecture de {object}"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a file"
+msgstr "Lecture d’un fichier"
+
+#: src/lib/run-status-label.ts
+msgid "Running {object}"
+msgstr "Exécution de {object}"
+
+#: src/lib/run-status-label.ts
+msgid "Running a command"
+msgstr "Exécution d’une commande"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Searching chat history"
+msgstr "Recherche dans l’historique de la conversation"
+
+#: src/lib/run-status-label.ts
+msgid "Searching the web"
+msgstr "Recherche sur le Web"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Thinking"
+msgstr "Réflexion en cours"
+
+#: src/lib/run-status-label.ts
+msgid "Using a tool"
+msgstr "Utilisation d’un outil"
+
+#: src/lib/run-status-label.ts
+msgid "Using the computer"
+msgstr "Utilisation de l’ordinateur"
+
+#: src/lib/run-status-label.ts
+msgid "Waiting for the model"
+msgstr "En attente du modèle"
+
+#: src/lib/run-status-label.ts
+msgid "Working"
+msgstr "Traitement en cours"
+
+#: src/lib/run-status-label.ts
+msgid "Working with a file"
+msgstr "Traitement d’un fichier"
+
+#: src/lib/run-status-label.ts
+msgid "Writing {object}"
+msgstr "Écriture de {object}"
+
+#: src/lib/run-status-label.ts
+msgid "Writing a file"
+msgstr "Écriture d’un fichier"
+
 msgid "Approval model"
 msgstr "Modèle d’approbation"
 

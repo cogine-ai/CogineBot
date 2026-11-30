@@ -1,16 +1,8 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ORPCError } from "@orpc/client";
 import type { AgentSkill, AgentSkillCatalogEntry, MemoryDocument } from "@rakazo/contracts";
-import {
-  Badge,
-  Button,
-  Skeleton,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-  Textarea,
-} from "@rakazo/ui-web";
+import { Badge, Button, Skeleton, Textarea } from "@rakazo/ui-web";
+import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { downloadArtifactBytes } from "../lib/artifact-open";
 import { useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
@@ -28,36 +20,34 @@ function rowClass(open: boolean): string {
 export function KnowledgeSection({
   botId,
   onSkillsChange,
+  packageSkills,
 }: {
   botId: string;
   onSkillsChange: (skills: AgentSkillCatalogEntry[]) => void;
+  packageSkills?: ReactNode;
 }) {
-  const { t } = useLingui();
   const rpc = useSpaceRpc();
   return (
-    <section className="mt-6" data-testid="bot-knowledge">
-      <Tabs defaultValue="memory">
-        <TabsList aria-label={t`Knowledge`}>
-          <TabsTrigger value="memory">
-            <Trans>Memory</Trans>
-          </TabsTrigger>
-          <TabsTrigger value="skills">
-            <Trans>Shared skills</Trans>
-          </TabsTrigger>
-        </TabsList>
-        <TabsContent value="memory">
-          <MemoryDocumentList
-            key={botId}
-            load={() => rpc.memory.list({ botId, scope: "bot" })}
-            exportFilename="memory.md"
-            testId="bot-knowledge-memory"
-            checkRevision
-          />
-        </TabsContent>
-        <TabsContent value="skills">
-          <AgentSkills onSkillsChange={onSkillsChange} />
-        </TabsContent>
-      </Tabs>
+    <section data-testid="bot-knowledge" className="space-y-3">
+      <div>
+        <h3 className="mb-2 text-[15px]">
+          <Trans>Memory</Trans>
+        </h3>
+        <MemoryDocumentList
+          key={botId}
+          load={() => rpc.memory.list({ botId, scope: "bot" })}
+          exportFilename="memory.md"
+          testId="bot-knowledge-memory"
+          checkRevision
+        />
+      </div>
+      <div className="space-y-2 border-t border-sidebar-border pt-3">
+        <h3 className="text-[15px]">
+          <Trans>Shared skills</Trans>
+        </h3>
+        <AgentSkills onSkillsChange={onSkillsChange} />
+        {packageSkills}
+      </div>
     </section>
   );
 }
@@ -231,7 +221,7 @@ function MemoryDocumentList({
             className={rowClass(openId === doc.id)}
           >
             <span className="flex w-full items-baseline justify-between gap-3">
-              <span className="min-w-0 truncate text-[14px] text-foreground" dir="auto">
+              <span className="min-w-0 truncate font-mono text-[14px] text-foreground" dir="auto">
                 {doc.path}
               </span>
               <span className="shrink-0 text-[12px] text-muted-foreground">

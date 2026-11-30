@@ -7,8 +7,13 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
 vi.mock("@lingui/react/macro", () => {
-  const t = (parts: TemplateStringsArray, ...values: unknown[]) =>
-    parts.reduce((text, part, index) => text + (index ? String(values[index - 1]) : "") + part, "");
+  const t = (parts: TemplateStringsArray | { message: string }, ...values: unknown[]) =>
+    "message" in parts
+      ? parts.message
+      : parts.reduce(
+          (text, part, index) => text + (index ? String(values[index - 1]) : "") + part,
+          "",
+        );
   return {
     useLingui: () => ({ t }),
     Trans: ({ children }: { children?: ReactNode }) => children,
@@ -128,6 +133,7 @@ vi.mock("@rakazo/ui-web", async (importOriginal) => {
     FieldLabel: Pass,
     ModelThinkingOptions: () => null,
     ModelSettingsFields: actual.ModelSettingsFields,
+    Skeleton: actual.Skeleton,
     NativeSelect: (props: ComponentProps<"select">) => <select {...props} />,
     NativeSelectOption: (props: ComponentProps<"option">) => <option {...props} />,
   };
@@ -198,6 +204,15 @@ async function setup() {
           defaultProvider: "deepseek",
           defaultModel: "deepseek-chat",
         };
+      else if (path === "models/defaults")
+        value = {
+          account: { value: null, revision: 0 },
+          space: { value: false, revision: 0 },
+          effective: { choice: null, source: "system", unavailable: null },
+          choices: [],
+          followingSpaces: [],
+        };
+      else if (path === "models/thinkingDefaults") value = { binding: null, levels: [] };
       else if (path === "models/list") value = [entry];
       else if (path === "models/credentials") value = [{ ...credential, label: `Key ${space}` }];
       else if (path === "models/references") value = { references: [] };
@@ -254,6 +269,12 @@ it("saves a stored key in the edited Space without switching the conversation", 
   const h = await setup();
   try {
     await h.render(<ModelSettingsOverlay embedded onClose={() => undefined} />);
+    await act(async () =>
+      h.container
+        .querySelector<HTMLButtonElement>('[data-testid="model-provider-deepseek"]')!
+        .click(),
+    );
+    await h.click("Replace");
     const input = h.container.querySelector<HTMLInputElement>("#model-api-key")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
@@ -286,7 +307,7 @@ it("discards a late model response after target and account lifetimes change", a
       "account-b/session-2",
     );
     await act(async () => pending.resolve([{ ...credential, label: "Old private key" }]));
-    expect(h.container.textContent).toContain("Key space-c");
+    expect(h.container.querySelector('[data-testid="model-provider-deepseek"]')).toBeTruthy();
     expect(h.container.textContent).not.toContain("Old private key");
   } finally {
     await h.close();

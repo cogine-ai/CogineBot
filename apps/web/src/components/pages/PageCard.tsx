@@ -1,4 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
+import { cn } from "@rakazo/ui-web/lib/utils";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatRelativeTime } from "../../lib/relative-time";
 import { PageFrame } from "./PageFrame";
@@ -137,6 +138,7 @@ function PagePreview({
 /** A page in the chat: its live top and a footer naming it. The whole card opens the page. */
 export function PageCard({
   title,
+  className,
   document,
   documentKey,
   onOpen,
@@ -146,6 +148,7 @@ export function PageCard({
   failed = false,
 }: {
   title: string;
+  className?: string;
   /** When the page last changed, said under its title. */
   updatedAt?: string;
   sharedByLink?: boolean;
@@ -164,7 +167,11 @@ export function PageCard({
     <div
       data-testid="page-card"
       data-deleted={onOpen === undefined || undefined}
-      className="relative w-full max-w-[561px] overflow-hidden pointer-coarse:min-[900px]:max-w-[639px] rounded-[24px] bg-card ring-[0.5px] ring-border has-focus-visible:ring-2 has-focus-visible:ring-ring data-deleted:bg-transparent data-deleted:opacity-70"
+      className={cn(
+        "relative w-full max-w-[561px] overflow-hidden pointer-coarse:min-[900px]:max-w-[639px] rounded-[24px] bg-card ring-[0.5px] ring-border has-focus-visible:ring-2 has-focus-visible:ring-ring data-deleted:bg-transparent data-deleted:opacity-70",
+        className && "ring-0",
+        className,
+      )}
     >
       {onOpen ? (
         <PagePreview document={document} documentKey={documentKey} title={title} failed={failed} />

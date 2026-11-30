@@ -1342,3 +1342,10 @@ describe("native stable image and ordered reply content", () => {
     },
   );
 });
+
+it("compacts Chinese spacing around inline code in the native parser", () => {
+  const text = "从附件 `ledger-lite.zip` 解压， `export_csv()` 返回结果。 English `x` stays.";
+  expect(visibleNativeTextFromMarkdown(text)).toBe(
+    "从附件ledger-lite.zip解压，export_csv()返回结果。 English x stays.",
+  );
+});

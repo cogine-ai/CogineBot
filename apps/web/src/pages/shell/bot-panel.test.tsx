@@ -172,6 +172,7 @@ async function render(
   description = "Billing",
   memoryProviderConfigured = false,
   refreshed: Partial<Bot> = {},
+  onReloadInstructions?: () => Promise<string>,
 ) {
   await act(async () => {
     root.render(
@@ -180,6 +181,7 @@ async function render(
         memoryProviderConfigured={memoryProviderConfigured}
         onSkillsChange={() => undefined}
         onSave={onSave}
+        onReloadInstructions={onReloadInstructions}
         onExport={async () => undefined}
         onClear={() => undefined}
       />,
@@ -199,12 +201,15 @@ function descriptionField(): HTMLTextAreaElement {
   return textarea;
 }
 
-function saveButton(): HTMLButtonElement {
+function button(label: string) {
   const found = [...container.querySelectorAll("button")].find(
-    (button) => button.textContent === "Save" || button.textContent === "Save other settings",
+    (entry) => entry.textContent === label,
   );
-  if (!(found instanceof HTMLButtonElement)) throw new Error("Missing Save button");
+  if (!found) throw new Error(`Missing button ${label}`);
   return found;
+}
+async function blur(field: HTMLElement) {
+  await act(async () => field.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
 }
 
 async function setDescription(value: string) {
@@ -226,18 +231,6 @@ async function setTextarea(textarea: HTMLTextAreaElement, value: string) {
     );
     textarea.dispatchEvent(new Event("input", { bubbles: true }));
   });
-}
-
-async function clickSave() {
-  const before = onSave.mock.calls.length;
-  await act(async () => {
-    saveButton().click();
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-  if (onSave.mock.calls.length === before) throw new Error("save did not run");
 }
 
 beforeEach(() => {
@@ -267,21 +260,18 @@ it("receives the shared notification preference while its settings panel stays m
 });
 
 describe("BotSettings shared notifications", () => {
-  it("sends only the explicit preference and leaves it out of a later manual save", async () => {
+  it("sends only the notification preference and keeps an unrelated field draft", async () => {
     await render();
-    await setDescription("Unsaved instructions");
+    await setDescription("Unsaved description");
     await act(async () => notificationSwitch().click());
-    expect(onSave).toHaveBeenNthCalledWith(1, { notifyOnFinish: false });
-    expect(descriptionField().value).toBe("Unsaved instructions");
-    await clickSave();
-    expect(onSave.mock.calls[1]?.[0]).toMatchObject({
-      description: "Unsaved instructions",
-    });
-    expect(onSave.mock.calls[1]?.[0]).not.toHaveProperty("notifyOnFinish");
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ notifyOnFinish: false });
+    expect(descriptionField().value).toBe("Unsaved description");
+    await blur(descriptionField());
+    expect(onSave).toHaveBeenNthCalledWith(2, { description: "Unsaved description" });
   });
 
   it("retains one optimistic choice during changing server props and ignores duplicate clicks", async () => {
-    const pending = deferred<void>();
+    const pending = deferred<undefined>();
     onSave.mockImplementationOnce(() => pending.promise);
     await render();
     await act(async () => {
@@ -295,7 +285,7 @@ describe("BotSettings shared notifications", () => {
     await render("Billing", false, { notifyOnFinish: true });
     expect(notificationSwitch().getAttribute("aria-checked")).toBe("false");
     expect(notificationSwitch().disabled).toBe(true);
-    await act(async () => pending.resolve());
+    await act(async () => pending.resolve(undefined));
     expect(notificationSwitch().getAttribute("aria-checked")).toBe("false");
     expect(notificationSwitch().disabled).toBe(false);
     await render("Billing", false, { notifyOnFinish: true });
@@ -305,7 +295,7 @@ describe("BotSettings shared notifications", () => {
   it.each([true, false])(
     "rolls a rejected choice back to the latest confirmed preference (%s) and permits retry",
     async (confirmed) => {
-      const pending = deferred<void>();
+      const pending = deferred<undefined>();
       onSave.mockImplementationOnce(() => pending.promise);
       await render();
       await act(async () => notificationSwitch().click());
@@ -321,10 +311,11 @@ describe("BotSettings shared notifications", () => {
   );
 
   it("drops a queued notification write after Space A-B-A without sending it to the new owner", async () => {
-    const pending = deferred<void>();
+    const pending = deferred<undefined>();
     onSave.mockImplementationOnce(() => pending.promise);
     await render();
-    await clickSave();
+    await setDescription("In flight");
+    await blur(descriptionField());
     await act(async () => notificationSwitch().click());
     expect(onSave).toHaveBeenCalledTimes(1);
     modelScope.generation = 1;
@@ -333,7 +324,7 @@ describe("BotSettings shared notifications", () => {
     await render();
     expect(notificationSwitch().getAttribute("aria-checked")).toBe("true");
     expect(notificationSwitch().disabled).toBe(false);
-    await act(async () => pending.resolve());
+    await act(async () => pending.resolve(undefined));
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(notificationSwitch().getAttribute("aria-checked")).toBe("true");
     await act(async () => notificationSwitch().click());
@@ -341,7 +332,7 @@ describe("BotSettings shared notifications", () => {
   });
 
   it("settles the committed owner's save after a different-owner transition is discarded", async () => {
-    const pending = deferred<void>();
+    const pending = deferred<undefined>();
     const suspended = deferred<void>();
     onSave.mockImplementationOnce(() => pending.promise);
     let suspendedRenders = 0;
@@ -385,8 +376,8 @@ describe("BotSettings shared notifications", () => {
   });
 
   it("does not let an old completion unlock the next owner's pending choice", async () => {
-    const previous = deferred<void>();
-    const current = deferred<void>();
+    const previous = deferred<undefined>();
+    const current = deferred<undefined>();
     onSave
       .mockImplementationOnce(() => previous.promise)
       .mockImplementationOnce(() => current.promise);
@@ -401,12 +392,12 @@ describe("BotSettings shared notifications", () => {
     expect(notificationSwitch().disabled).toBe(true);
     expect(notificationSwitch().getAttribute("aria-checked")).toBe("false");
     expect(container.textContent).not.toContain("Old request failed");
-    await act(async () => current.resolve());
+    await act(async () => current.resolve(undefined));
     expect(notificationSwitch().disabled).toBe(false);
   });
 
   it("ignores an old owner's failed in-flight notification after Space A-B-A", async () => {
-    const pending = deferred<void>();
+    const pending = deferred<undefined>();
     onSave.mockImplementationOnce(() => pending.promise);
     await render();
     await act(async () => notificationSwitch().click());
@@ -466,50 +457,35 @@ describe("BotSettings model choices", () => {
 });
 
 describe("BotSettings independent profile saves", () => {
-  it("leaves instructions off a save that does not edit the description", async () => {
+  it("saves only the edited field and shows a status on success", async () => {
     await render();
-    await clickSave();
-    expect(onSave.mock.calls[0]?.[0]).not.toHaveProperty("description");
-    expect(onSave.mock.calls[0]?.[0]).not.toHaveProperty("instructions");
-  });
-
-  it("does not resend instructions when the bot prop stays on the old description", async () => {
-    await render();
+    await blur(descriptionField());
+    expect(onSave).not.toHaveBeenCalled();
     await setDescription("Invoices");
-    await clickSave();
-    expect(onSave.mock.calls[0]?.[0]).toMatchObject({
-      description: "Invoices",
-    });
-
-    // The parent still passes the description from when the panel opened.
+    await blur(descriptionField());
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ description: "Invoices" });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("Saved");
     await render();
-    await clickSave();
-    expect(onSave).toHaveBeenCalledTimes(2);
-    expect(onSave.mock.calls[1]?.[0]).not.toHaveProperty("description");
-    expect(onSave.mock.calls[1]?.[0]).not.toHaveProperty("instructions");
-  });
-
-  it("still saves a description edited back to the stale prop value", async () => {
-    await render();
-    await setDescription("Invoices");
-    await clickSave();
-    await render();
+    await blur(descriptionField());
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(descriptionField().value).toBe("Invoices");
     await setDescription("Billing");
-    await clickSave();
-    expect(onSave.mock.calls[1]?.[0]).toMatchObject({
-      description: "Billing",
-    });
+    await blur(descriptionField());
+    expect(onSave).toHaveBeenNthCalledWith(2, { description: "Billing" });
   });
 
-  it("keeps the previous description as the baseline when a save fails", async () => {
+  it("retains the draft and retries only the failed field", async () => {
     onSave.mockRejectedValueOnce(new Error("offline"));
     await render();
     await setDescription("Invoices");
-    await clickSave();
-    await clickSave();
-    expect(onSave.mock.calls[1]?.[0]).toMatchObject({
-      description: "Invoices",
-    });
+    await blur(descriptionField());
+    expect(descriptionField().value).toBe("Invoices");
+    expect(descriptionField().parentElement?.querySelector('[role="alert"]')?.textContent).toBe(
+      "offline",
+    );
+    await act(async () => button("Retry").click());
+    expect(onSave).toHaveBeenNthCalledWith(2, { description: "Invoices" });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 });
 
@@ -545,21 +521,17 @@ describe("BotSettings connection identity", () => {
     if (!model) throw new Error("Missing model picker");
     const key = modelOptionKey("openai-compatible", "second-model", "connection-b");
     expect([...model.options].map((option) => option.value)).toContain(key);
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(model, key);
-      model.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await clickSave();
+    onSave.mockRejectedValueOnce(new Error("Connection unavailable"));
+    await chooseModel(key);
     expect(onSave.mock.calls[0]?.[0]).toMatchObject({
       modelProvider: "openai-compatible",
       modelId: "second-model",
       modelCredentialId: "connection-b",
       expectedRevision: 8,
     });
-    onSave.mockRejectedValueOnce(new Error("Connection changed. Select it again."));
-    await clickSave();
-    expect(model.value).toBe(key);
-    expect(container.textContent).toContain("Connection changed. Select it again.");
+    expect(model.value).toBe("");
+    expect(container.textContent).toContain("Connection unavailable");
+    await act(async () => button("Retry").click());
     expect(onSave.mock.calls[1]?.[0]).toMatchObject({
       modelCredentialId: "connection-b",
       expectedRevision: 8,
@@ -611,21 +583,16 @@ it("refreshes a conflicted connection and requires explicit acceptance before re
   const key = modelOptionKey("openai-compatible", "shared-model", "connection-a");
   await chooseModel(key);
   await setDescription("Preserve these instructions");
-  await clickSave();
   expect(rpc.models.credentials).toHaveBeenCalledTimes(2);
   expect(container.querySelector("select")?.value).toBe(key);
   expect(descriptionField().value).toBe("Preserve these instructions");
   expect(onSave).toHaveBeenCalledTimes(1);
-  expect(saveButton().disabled).toBe(false);
-  expect(saveButton().textContent).toBe("Save other settings");
   const accept = [...container.querySelectorAll("button")].find(
     (entry) => entry.textContent === "Use updated connection",
   );
   expect(accept).toBeDefined();
   await act(async () => accept?.click());
-  await clickSave();
   expect(onSave.mock.calls[1]?.[0]).toMatchObject({
-    description: "Preserve these instructions",
     modelCredentialId: "connection-a",
     expectedRevision: 9,
   });
@@ -645,7 +612,6 @@ it.each([false, true])(
     await render();
     const key = modelOptionKey("openai-compatible", "shared-model", "connection-a");
     await chooseModel(key);
-    await clickSave();
 
     const name = container.querySelector<HTMLInputElement>('input[id$="-name"]');
     if (!name) throw new Error("Missing name field");
@@ -660,6 +626,9 @@ it.each([false, true])(
     expect(onSave).toHaveBeenCalledTimes(2);
     expect(onSave.mock.calls[1]?.[0]).toMatchObject({ name: "Renamed during conflict" });
 
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-page="tools"]')!.click(),
+    );
     const tool = container.querySelector<HTMLInputElement>('input[id$="-disabled-tools"]');
     if (!tool) throw new Error("Missing disabled tools field");
     await act(async () => {
@@ -685,8 +654,6 @@ it.each([false, true])(
         expect(patch).not.toHaveProperty(field);
     }
     expect(container.querySelector("select")?.value).toBe(key);
-    expect(saveButton().disabled).toBe(false);
-    expect(saveButton().textContent).toBe("Save other settings");
 
     if (refreshFails) {
       credentials.mockResolvedValueOnce([pinnedCredential("connection-a", 9)]);
@@ -701,120 +668,53 @@ it.each([false, true])(
     );
     expect(accept).toBeDefined();
     await act(async () => accept?.click());
-    await clickSave();
     expect(onSave.mock.calls[3]?.[0]).toMatchObject({
       modelCredentialId: "connection-a",
       expectedRevision: 9,
-      name: "Renamed during conflict",
     });
   },
 );
 
-it.each(["failed", "ready", "refreshing"] as const)(
-  "manually saves other settings while a model conflict is %s without adopting its draft",
-  async (refreshState) => {
-    const refreshed = deferred<Array<ReturnType<typeof pinnedCredential>>>();
-    const credentials = vi
-      .mocked(rpc.models.credentials)
-      .mockResolvedValueOnce([pinnedCredential("connection-a", 7)]);
-    if (refreshState === "ready") {
-      credentials.mockResolvedValueOnce([pinnedCredential("connection-a", 9)]);
-    } else {
-      credentials.mockRejectedValueOnce(new Error("Offline"));
-      credentials.mockImplementationOnce(() => refreshed.promise);
-    }
-    vi.mocked(rpc.voice.voices).mockResolvedValueOnce([{ id: "voice-b", label: "Second voice" }]);
-    onSave.mockRejectedValueOnce(
-      Object.assign(new Error("Connection changed"), { code: "CONFLICT" }),
+it("saves each control independently while a model connection refreshes", async () => {
+  const refresh = deferred<Array<ReturnType<typeof pinnedCredential>>>();
+  vi.mocked(rpc.models.credentials)
+    .mockResolvedValueOnce([pinnedCredential("connection-a", 7)])
+    .mockImplementationOnce(() => refresh.promise);
+  vi.mocked(rpc.voice.voices).mockResolvedValueOnce([{ id: "voice-b", label: "Second voice" }]);
+  onSave.mockRejectedValueOnce(
+    Object.assign(new Error("Connection changed"), { code: "CONFLICT" }),
+  );
+  await render("Billing", true);
+  await chooseModel(modelOptionKey("openai-compatible", "shared-model", "connection-a"));
+  await act(async () => button("Private").click());
+  await act(async () => button("Isolated").click());
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('button[id$="-auto-speak"]')!.click(),
+  );
+  const voice = container.querySelector<HTMLSelectElement>('select[id$="-voice"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(
+      voice,
+      "voice-b",
     );
-    await render("Billing", true);
-    const key = modelOptionKey("openai-compatible", "shared-model", "connection-a");
-    await chooseModel(key);
-    await clickSave();
-    if (refreshState === "refreshing") {
-      const retry = [...container.querySelectorAll("button")].find(
-        (entry) => entry.textContent === "Retry",
-      );
-      expect(retry).toBeDefined();
-      await act(async () => retry?.click());
-    }
-
-    const option = (label: string) => {
-      const entry = [...container.querySelectorAll("button")].find(
-        (button) => button.textContent === label,
-      );
-      if (!entry) throw new Error(`Missing option ${label}`);
-      return entry;
-    };
-    await act(async () => option("Private").click());
-    await act(async () => option("Isolated").click());
-    const autoSpeak = container.querySelector<HTMLButtonElement>('button[id$="-auto-speak"]');
-    if (!autoSpeak) throw new Error("Missing read-aloud control");
-    await act(async () => autoSpeak.click());
-    const voice = container.querySelector<HTMLSelectElement>('select[id$="-voice"]');
-    if (!voice) throw new Error("Missing voice picker");
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(
-        voice,
-        "voice-b",
-      );
-      voice.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(onSave).toHaveBeenCalledTimes(1);
-    expect(saveButton().disabled).toBe(false);
-    expect(saveButton().textContent).toBe("Save other settings");
-    const saved = deferred<undefined>();
-    onSave.mockImplementationOnce(() => saved.promise);
-    await clickSave();
-    expect(onSave).toHaveBeenCalledTimes(2);
-    expect(onSave.mock.calls[1]?.[0]).toMatchObject({
-      computerMode: "dedicated",
-      memoryScope: "isolated",
-      autoSpeak: true,
-      voiceId: "voice-b",
-    });
-    for (const field of [
-      "modelProvider",
-      "modelId",
-      "modelCredentialId",
-      "expectedRevision",
-      "thinkingLevel",
-    ])
-      expect(onSave.mock.calls[1]?.[0]).not.toHaveProperty(field);
-    expect(saveButton().disabled).toBe(true);
-    expect(container.querySelector("select")?.value).toBe(key);
-    await act(async () => saved.resolve(undefined));
-    expect(saveButton().disabled).toBe(false);
-    expect(saveButton().textContent).toBe("Save other settings");
-    expect(container.querySelector("select")?.value).toBe(key);
-
-    if (refreshState === "failed") {
-      const retry = [...container.querySelectorAll("button")].find(
-        (entry) => entry.textContent === "Retry",
-      );
-      expect(retry).toBeDefined();
-      await act(async () => retry?.click());
-    }
-    if (refreshState !== "ready") {
-      await act(async () => refreshed.resolve([pinnedCredential("connection-a", 9)]));
-    }
-    const accept = [...container.querySelectorAll("button")].find(
-      (entry) => entry.textContent === "Use updated connection",
-    );
-    expect(accept).toBeDefined();
-    await act(async () => accept?.click());
-    expect(saveButton().textContent).toBe("Save");
-    await clickSave();
-    expect(onSave.mock.calls[2]?.[0]).toMatchObject({
-      modelCredentialId: "connection-a",
-      expectedRevision: 9,
-      computerMode: "dedicated",
-      memoryScope: "isolated",
-      voiceId: "voice-b",
-    });
-    expect(onSave.mock.calls[2]?.[0]).not.toHaveProperty("autoSpeak");
-  },
-);
+    voice.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(onSave.mock.calls.slice(1).map(([patch]) => patch)).toEqual([
+    { computerMode: "dedicated" },
+    { memoryScope: "isolated" },
+    { autoSpeak: true, expectedReadAloudRevision: undefined },
+    { voiceId: "voice-b" },
+  ]);
+  await act(async () => refresh.resolve([pinnedCredential("connection-a", 9)]));
+  await act(async () => button("Use updated connection").click());
+  expect(onSave.mock.calls[5]?.[0]).toEqual({
+    modelProvider: "openai-compatible",
+    modelId: "shared-model",
+    modelCredentialId: "connection-a",
+    expectedRevision: 9,
+    thinkingLevel: null,
+  });
+});
 
 it("locks read-aloud changes until their saved revision is accepted", async () => {
   await render("Billing", false, { readAloudRevision: 2 });
@@ -822,7 +722,6 @@ it("locks read-aloud changes until their saved revision is accepted", async () =
   onSave.mockImplementationOnce(() => pending.promise);
   const control = container.querySelector<HTMLButtonElement>('button[id$="-auto-speak"]')!;
   await act(async () => control.click());
-  await clickSave();
   expect(onSave.mock.calls[0]?.[0]).toMatchObject({
     autoSpeak: true,
     expectedReadAloudRevision: 2,
@@ -837,24 +736,19 @@ it("locks read-aloud changes until their saved revision is accepted", async () =
   await act(async () => pending.resolve(undefined));
   expect(control.disabled).toBe(false);
   await act(async () => control.click());
-  await clickSave();
   expect(onSave.mock.calls[1]?.[0]).toMatchObject({
     autoSpeak: false,
     expectedReadAloudRevision: 3,
   });
 });
 
-it("does not replace a newer model draft or its revision when an older save conflicts and refreshes late", async () => {
+it("does not replace a newer model draft or its revision when an older save conflicts", async () => {
   const initial = [pinnedCredential("connection-a", 7), pinnedCredential("connection-b", 4)];
-  const refresh = deferred<typeof initial>();
   const saving = deferred<undefined>();
-  vi.mocked(rpc.models.credentials)
-    .mockResolvedValueOnce(initial)
-    .mockImplementationOnce(() => refresh.promise);
+  vi.mocked(rpc.models.credentials).mockResolvedValueOnce(initial);
   onSave.mockImplementationOnce(() => saving.promise);
   await render();
   await chooseModel(modelOptionKey("openai-compatible", "shared-model", "connection-a"));
-  await clickSave();
   const newerKey = modelOptionKey("openai-compatible", "shared-model", "connection-b");
   await chooseModel(newerKey);
   await setDescription("Newer draft");
@@ -862,20 +756,15 @@ it("does not replace a newer model draft or its revision when an older save conf
     saving.reject(Object.assign(new Error("Connection changed"), { code: "CONFLICT" }));
     await Promise.resolve();
   });
-  expect(rpc.models.credentials).toHaveBeenCalledTimes(2);
-  await act(async () => {
-    refresh.resolve(initial.map((entry) => ({ ...entry, connectionRevision: 9 })));
-    await refresh.promise;
-  });
+  expect(rpc.models.credentials).toHaveBeenCalledTimes(1);
   expect(container.querySelector("select")?.value).toBe(newerKey);
   expect(descriptionField().value).toBe("Newer draft");
   expect(container.textContent).not.toContain("Use updated connection");
-  await clickSave();
   expect(onSave.mock.calls[1]?.[0]).toMatchObject({
     modelCredentialId: "connection-b",
     expectedRevision: 4,
-    description: "Newer draft",
   });
+  expect(onSave.mock.calls[1]?.[0]).not.toHaveProperty("description");
 });
 
 it("retries only the connection refresh after a failed conflict reload before accepting its revision", async () => {
@@ -890,9 +779,6 @@ it("retries only the connection refresh after a failed conflict reload before ac
   const key = modelOptionKey("openai-compatible", "shared-model", "connection-a");
   await chooseModel(key);
   await setDescription("Keep while offline");
-  await clickSave();
-  expect(saveButton().disabled).toBe(false);
-  expect(saveButton().textContent).toBe("Save other settings");
   const retry = [...container.querySelectorAll("button")].find(
     (entry) => entry.textContent === "Retry",
   );
@@ -907,7 +793,6 @@ it("retries only the connection refresh after a failed conflict reload before ac
   );
   expect(accept).toBeDefined();
   await act(async () => accept?.click());
-  await clickSave();
   expect(onSave.mock.calls[1]?.[0]).toMatchObject({
     modelCredentialId: "connection-a",
     expectedRevision: 9,
@@ -925,7 +810,6 @@ it("ignores a conflict refresh after the Space epoch changes and returns", async
   await render();
   const key = modelOptionKey("openai-compatible", "shared-model", "connection-a");
   await chooseModel(key);
-  await clickSave();
   modelScope.generation += 2;
   await setDescription("Newer instructions");
   await act(async () => {
@@ -984,26 +868,26 @@ describe("independent execution rules", () => {
   it("description-only edits never send execution rules or their CAS", async () => {
     await render();
     await setDescription("Invoices");
-    await clickSave();
+    await blur(descriptionField());
     expect(onSave.mock.calls[0]?.[0]).toMatchObject({ description: "Invoices" });
     expect(onSave.mock.calls[0]?.[0]).not.toHaveProperty("instructions");
     expect(onSave.mock.calls[0]?.[0]).not.toHaveProperty("expectedInstructions");
   });
   it("uses accepted raw instructions for CAS and keeps a newer in-flight draft", async () => {
-    const pending = deferred<void>();
+    const pending = deferred<undefined>();
     onSave.mockReturnValueOnce(pending.promise);
     await render();
     await setInstructions(" \nFirst\n");
-    await clickSave();
+    await blur(instructionsField());
     expect(onSave.mock.calls[0]?.[0]).toMatchObject({
       instructions: " \nFirst\n",
       expectedInstructions: longInstructions,
     });
     await setInstructions(" \nSecond\n");
-    await act(async () => pending.resolve());
+    await act(async () => pending.resolve(undefined));
     expect(instructionsField().value).toBe(" \nSecond\n");
     await render();
-    await clickSave();
+    await blur(instructionsField());
     expect(onSave.mock.calls[1]?.[0]).toMatchObject({
       instructions: " \nSecond\n",
       expectedInstructions: " \nFirst\n",
@@ -1018,14 +902,14 @@ describe("independent execution rules", () => {
     );
     await render();
     await setInstructions("");
-    await clickSave();
+    await blur(instructionsField());
     expect(onSave.mock.calls[0]?.[0]).toMatchObject({
       instructions: "",
       expectedInstructions: longInstructions,
     });
     expect(instructionsField().value).toBe("");
     await setDescription("New public role");
-    await clickSave();
+    await blur(descriptionField());
     expect(onSave.mock.calls[1]?.[0]).toMatchObject({ description: "New public role" });
     expect(onSave.mock.calls[1]?.[0]).not.toHaveProperty("instructions");
     expect(onSave.mock.calls[1]?.[0]).not.toHaveProperty("expectedInstructions");
@@ -1035,8 +919,8 @@ describe("independent execution rules", () => {
     onSave.mockRejectedValueOnce(new Error("offline"));
     await render();
     await setInstructions("  Rules\n");
-    await clickSave();
-    await clickSave();
+    await blur(instructionsField());
+    await act(async () => button("Retry").click());
     expect(onSave.mock.calls[1]?.[0]).toMatchObject({
       instructions: "  Rules\n",
       expectedInstructions: longInstructions,
@@ -1103,122 +987,52 @@ describe("full instruction draft limits", () => {
       expect.objectContaining({ instructions: "R".repeat(20_000) }),
     );
   });
-  it("rejects an oversized rule blur before sending a save and preserves the complete draft", async () => {
+  it("rejects oversized rules while still saving the selected model", async () => {
     vi.mocked(rpc.models.credentials).mockResolvedValueOnce([pinnedCredential("connection-a", 3)]);
     await render();
     await chooseModel(modelOptionKey("openai-compatible", "shared-model", "connection-a"));
     const rules = "R".repeat(20_001);
     await setInstructions(rules);
-    await act(async () =>
-      instructionsField().dispatchEvent(new FocusEvent("focusout", { bubbles: true })),
-    );
-    expect(onSave).not.toHaveBeenCalled();
+    await blur(instructionsField());
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0]?.[0]).toMatchObject({
+      modelCredentialId: "connection-a",
+      expectedRevision: 3,
+    });
     expect(instructionsField().value).toBe(rules);
     expect(instructionsField().maxLength).toBe(-1);
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
       "Instructions must be at most 20000 characters",
     );
-    expect(saveButton().disabled).toBe(false);
-  });
-  it("rejects an oversized mixed rule and model save before any mutation", async () => {
-    vi.mocked(rpc.models.credentials).mockResolvedValueOnce([pinnedCredential("connection-a", 3)]);
-    await render();
-    const key = modelOptionKey("openai-compatible", "shared-model", "connection-a");
-    await chooseModel(key);
-    const rules = "R".repeat(20_001);
-    await setInstructions(rules);
-    await setDescription("New public role");
-    await act(async () => {
-      saveButton().click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(onSave).not.toHaveBeenCalled();
-    expect(instructionsField().value).toBe(rules);
-    expect(descriptionField().value).toBe("New public role");
-    expect(container.querySelector("select")?.value).toBe(key);
-    expect(saveButton().disabled).toBe(false);
-    await setInstructions("R".repeat(20_000));
-    await clickSave();
-    expect(onSave.mock.calls[0]?.[0]).toMatchObject({
-      instructions: "R".repeat(20_000),
-      expectedInstructions: longInstructions,
-      modelCredentialId: "connection-a",
-      expectedRevision: 3,
-      description: "New public role",
-    });
   });
 });
 
-describe("independent conflict reasons", () => {
-  it("preserves changed rules through a model-only conflict and retries both after explicit connection acceptance", async () => {
-    vi.mocked(rpc.models.credentials)
-      .mockResolvedValueOnce([pinnedCredential("connection-a", 7)])
-      .mockResolvedValueOnce([pinnedCredential("connection-a", 9)]);
-    onSave.mockRejectedValueOnce(
-      Object.assign(new Error("Connection changed"), { code: "CONFLICT" }),
-    );
-    await render();
-    const key = modelOptionKey("openai-compatible", "shared-model", "connection-a");
-    await chooseModel(key);
-    const rules = " \nPreserve my execution draft\n\n";
-    await setInstructions(rules);
-    await clickSave();
-    expect(onSave.mock.calls[0]?.[0]).toMatchObject({
-      instructions: rules,
-      expectedInstructions: longInstructions,
-      expectedRevision: 7,
-    });
-    expect(rpc.models.credentials).toHaveBeenCalledTimes(2);
-    expect(instructionsField().value).toBe(rules);
-    const accept = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Use updated connection",
-    );
-    expect(accept).toBeDefined();
-    await act(async () => accept?.click());
-    await clickSave();
-    expect(onSave.mock.calls[1]?.[0]).toMatchObject({
-      instructions: rules,
-      expectedInstructions: longInstructions,
-      modelCredentialId: "connection-a",
-      expectedRevision: 9,
-    });
-    expect(instructionsField().value).toBe(rules);
-    expect(saveButton().textContent).toBe("Save");
+it("loads the latest instructions after a conflict and uses their baseline for the next edit", async () => {
+  onSave.mockRejectedValueOnce(
+    Object.assign(new Error("Rules changed elsewhere"), {
+      code: "CONFLICT",
+      data: { reason: BOT_INSTRUCTIONS_CONFLICT_REASON },
+    }),
+  );
+  const reload = vi.fn(async () => "Rules from another window");
+  await render("Billing", false, {}, reload);
+  await setInstructions("My unsaved rules");
+  await render("Billing", false, { instructions: "Rules from another window" }, reload);
+  await blur(instructionsField());
+  expect(onSave).toHaveBeenCalledExactlyOnceWith({
+    instructions: "My unsaved rules",
+    expectedInstructions: longInstructions,
   });
-  it("blocks only the changed rules for a tagged rule conflict and does not refresh a valid model draft", async () => {
-    vi.mocked(rpc.models.credentials)
-      .mockResolvedValueOnce([pinnedCredential("connection-a", 7)])
-      .mockResolvedValueOnce([pinnedCredential("connection-a", 9)]);
-    onSave.mockRejectedValueOnce(
-      Object.assign(new Error("Rules changed elsewhere"), {
-        code: "CONFLICT",
-        data: { reason: BOT_INSTRUCTIONS_CONFLICT_REASON },
-      }),
-    );
-    await render();
-    const key = modelOptionKey("openai-compatible", "shared-model", "connection-a");
-    await chooseModel(key);
-    const rules = "My unsaved rules";
-    await setInstructions(rules);
-    await clickSave();
-    expect(saveButton().textContent).toBe("Save other settings");
-    await setDescription("Public role during rule conflict");
-    await clickSave();
-    expect(onSave.mock.calls[1]?.[0]).toMatchObject({
-      description: "Public role during rule conflict",
-      modelCredentialId: "connection-a",
-      expectedRevision: 7,
-    });
-    expect(onSave.mock.calls[1]?.[0]).not.toHaveProperty("instructions");
-    expect(onSave.mock.calls[1]?.[0]).not.toHaveProperty("expectedInstructions");
-    expect(rpc.models.credentials).toHaveBeenCalledTimes(1);
-    expect(instructionsField().value).toBe(rules);
-    expect(
-      [...container.querySelectorAll("button")].some(
-        (button) => button.textContent === "Use updated connection",
-      ),
-    ).toBe(false);
+  expect(instructionsField().value).toBe("My unsaved rules");
+  await act(async () => button("Load latest version").click());
+  expect(reload).toHaveBeenCalledTimes(1);
+  expect(instructionsField().value).toBe("Rules from another window");
+  expect(onSave).toHaveBeenCalledTimes(1);
+  await setInstructions("My new edit");
+  await blur(instructionsField());
+  expect(onSave).toHaveBeenNthCalledWith(2, {
+    instructions: "My new edit",
+    expectedInstructions: "Rules from another window",
   });
 });
 

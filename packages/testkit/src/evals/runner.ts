@@ -726,7 +726,12 @@ export async function runTrial(
   return result;
 }
 
-async function rpc<T>(app: App, cookie: string, proc: string, body: unknown = {}): Promise<T> {
+export async function rpc<T>(
+  app: App,
+  cookie: string,
+  proc: string,
+  body: unknown = {},
+): Promise<T> {
   const res = await app.request(`/rpc/${proc}`, {
     method: "POST",
     headers: { "content-type": "application/json", cookie, origin: "http://127.0.0.1:5173" },

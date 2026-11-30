@@ -5,7 +5,7 @@ import path from "node:path";
 const MISSING_HELPER =
   /error getting credentials - err: exec: "docker-credential-[^"\r\n]+": executable file not found in (?:\$PATH|%PATH%)/;
 const PUBLIC_IMAGE =
-  /^(?:ghcr\.io\/cogine-ai\/coginebot\/(?:app|computer|updater)|(?:(?:docker\.io|index\.docker\.io)\/)?(?:library\/)?(?:busybox|postgres))(?::[\w][\w.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$/;
+  /^(?:ghcr\.io\/cogine-ai\/coginebot\/(?:app|computer|updater)|(?:(?:docker\.io|index\.docker\.io)\/)?(?:library\/)?(?:busybox|postgres))(?:[:@][^/]*)?$/;
 const COMPOSE_PLUGIN =
   '{{range .ClientInfo.Plugins}}{{if eq .Name "compose"}}{{.Path}}{{end}}{{end}}';
 
@@ -69,8 +69,6 @@ export async function retryPublicImagePull(output, options, run, retry) {
   } catch {
     return null;
   } finally {
-    // A cleanup failure must not discard the pull result or bypass updater rollback.
-    if (directory !== undefined)
-      await rm(directory, { recursive: true, force: true }).catch(() => {});
+    if (directory !== undefined) await rm(directory, { recursive: true, force: true });
   }
 }

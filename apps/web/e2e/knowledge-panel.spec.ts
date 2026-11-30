@@ -76,17 +76,15 @@ test("memory and skills are readable and editable in the app", async ({ page }, 
   await page.getByLabel("Close memory settings").click();
   await expect(page.getByLabel("Close memory settings")).toHaveCount(0);
 
-  // The bot's Knowledge section lives under Advanced in its settings panel.
   await page
     .locator("main")
     .getByRole("button", { name: /^Chief/ })
     .click();
   const settings = page.getByTestId("bot-settings");
-  await expect(settings.getByRole("button", { name: "Save", exact: true })).toBeVisible();
-  await settings.getByText("Advanced", { exact: true }).click();
+  await settings.getByRole("button", { name: "Memory and skills", exact: true }).click();
   const knowledge = settings.getByTestId("bot-knowledge");
   await expect(knowledge).toBeVisible();
-  await expect(knowledge.getByRole("tablist", { name: "Knowledge" })).toBeVisible();
+  await expect(knowledge.getByRole("heading", { name: "Memory", exact: true })).toBeVisible();
 
   // Bot creation seeds MEMORY.md (`# Chief`); edit it and assert the revision bumps.
   const botMemory = knowledge.getByTestId("bot-knowledge-memory");
@@ -131,7 +129,9 @@ test("memory and skills are readable and editable in the app", async ({ page }, 
   await expect(botDocEditor).toHaveValue(newerBotMemory);
   await botMemory.getByRole("button", { name: "Cancel", exact: true }).click();
 
-  await knowledge.getByRole("tab", { name: "Shared skills", exact: true }).click();
+  await expect(
+    knowledge.getByRole("heading", { name: "Shared skills", exact: true }),
+  ).toBeVisible();
   const builtinSkill = knowledge.getByRole("button", { name: /Interrogate/ });
   await expect(builtinSkill).toBeVisible();
   await expect(builtinSkill.getByText("Built-in", { exact: true })).toBeVisible();

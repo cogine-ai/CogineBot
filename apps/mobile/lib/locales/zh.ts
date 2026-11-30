@@ -244,6 +244,9 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Run history": "运行记录",
   "Showing saved chats.": "正在显示已保存的聊天。",
   "The model provider returned an error.": "模型提供商返回了错误。",
+  "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task.":
+    "还在等你接管电脑。准备好后，点上面的接管卡即可继续。也可以停止这项任务。",
+  "The computer is unavailable.": "电脑暂时不可用。",
   "The server could not complete the request": "服务器未能完成请求",
   "This Space is unavailable": "当前 Space 不可用",
   "View chat": "查看聊天",

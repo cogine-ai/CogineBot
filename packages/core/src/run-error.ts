@@ -7,6 +7,7 @@ export const MISSING_TOOL_FINAL_RESPONSE_ERROR =
   "The tools finished, but the model did not write a final answer. Rephrase the request and try again.";
 
 export const MODEL_IMAGE_INPUT_UNKNOWN = "Image input is not configured for this model.";
+export const COMPUTER_UNAVAILABLE_ERROR = "The computer is unavailable.";
 export const MODEL_IMAGE_INPUT_ERROR =
   "This model cannot read images. Choose a model that supports images.";
 
@@ -125,6 +126,9 @@ export function normalizeRunError(
   locale = "en-US",
 ): { summary: string; details: string; kind?: RunErrorKind; action?: "chatgpt-usage" | "add_key" } {
   details = sanitizeRunErrorDetails(details);
+  if (details.startsWith(`${COMPUTER_UNAVAILABLE_ERROR}\n`)) {
+    return { summary: safeSummary(translate(COMPUTER_UNAVAILABLE_ERROR)), details };
+  }
   // Only the controlled application token carries policy recovery advice.
   // Provider status/prose must never decide whether a deployment grant exists.
   if (details === "platform_model_forbidden") {

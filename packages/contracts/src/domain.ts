@@ -19,6 +19,7 @@ import {
 } from "./mcp.js";
 import { ModelHeadersSchema } from "./model-headers.js";
 import { NativeRoutineTriggerSchema, NativeRoutineTriggersInputSchema } from "./native-events.js";
+import { RunActivitySchema } from "./run-activity.js";
 import { RunTriggerSchema } from "./runs.js";
 
 export const ComputerModeSchema = z.enum(["team", "dedicated"]);
@@ -1171,6 +1172,7 @@ export const ThreadSnapshotSchema = z.object({
   members: z.array(GroupMemberSchema).optional(),
   run: RunSchema.nullable(),
   activeRuns: z.array(RunSchema).optional(),
+  runActivities: z.array(RunActivitySchema).optional(),
   attentionMessageId: Id.nullable().optional(),
   answerableApprovalMessageIds: z.array(Id).optional(),
   computer: ComputerStatusSchema.optional(),
@@ -1908,10 +1910,14 @@ export const AppBootstrapSchema = z.object({
 });
 export type AppBootstrap = z.infer<typeof AppBootstrapSchema>;
 
-export const ExportManifestSchema = z.object({
+export const BotSettingsExportSchema = z.object({
   version: z.literal(1),
   exportedAt: z.string(),
   bot: BotSchema.pick({ name: true, title: true, description: true, instructions: true }),
+});
+export type BotSettingsExport = z.infer<typeof BotSettingsExportSchema>;
+
+export const ExportManifestSchema = BotSettingsExportSchema.extend({
   memory: z.array(z.object({ path: z.string(), content: z.string() })),
   routines: z.array(RoutineSchema.pick({ name: true, prompt: true, crons: true, timezone: true })),
   files: z.array(

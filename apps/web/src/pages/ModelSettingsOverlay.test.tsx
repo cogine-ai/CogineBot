@@ -17,6 +17,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const models = vi.hoisted(() => ({
   list: vi.fn(),
   defaults: vi.fn(),
+  thinkingDefaults: vi.fn(),
+  updateDefaults: vi.fn(),
+  setAccountDefault: vi.fn(),
+  updateThinkingDefaults: vi.fn(),
   references: vi.fn<() => Promise<{ references: ModelCredentialReference[] }>>(async () => ({
     references: [],
   })),
@@ -38,7 +42,6 @@ const models = vi.hoisted(() => ({
   submitOAuthCode: vi.fn(),
 }));
 
-const scope = vi.hoisted(() => ({ generation: 0, spaceId: "space-1" }));
 const autoReview = vi.hoisted(() => ({
   modelDefaults: vi.fn(
     async (): Promise<ApprovalModelDefaults> => ({
@@ -59,7 +62,8 @@ const autoReview = vi.hoisted(() => ({
   modelOptions: vi.fn(async () => []),
   setModel: vi.fn(),
 }));
-const thinkingChange = vi.hoisted(() => ({ current: (_value: string | null) => {} }));
+
+const scope = vi.hoisted(() => ({ generation: 0, spaceId: "space-1" }));
 
 vi.mock("../lib/rpc", () => {
   const client = { models, autoReview, me: vi.fn() };
@@ -75,11 +79,13 @@ vi.mock("../lib/localized-provider-hint", () => ({
   localizedProviderHint: () => "API key",
 }));
 vi.mock("@lingui/react/macro", () => {
-  const t = (parts: TemplateStringsArray, ...values: unknown[]) =>
-    parts.reduce(
-      (text, part, index) => `${text}${index > 0 ? String(values[index - 1]) : ""}${part}`,
-      "",
-    );
+  const t = (parts: TemplateStringsArray | { message: string }, ...values: unknown[]) =>
+    "message" in parts
+      ? parts.message
+      : parts.reduce(
+          (text, part, index) => `${text}${index > 0 ? String(values[index - 1]) : ""}${part}`,
+          "",
+        );
   return {
     useLingui: () => ({ t }),
     Trans: ({ children }: { children?: ReactNode }) => children,
@@ -88,7 +94,7 @@ vi.mock("@lingui/react/macro", () => {
   };
 });
 vi.mock("@rakazo/ui-web", async () => {
-  const { ModelSettingsFields } = await vi.importActual<typeof UiWeb>("@rakazo/ui-web");
+  const { ModelSettingsFields, Spinner } = await vi.importActual<typeof UiWeb>("@rakazo/ui-web");
   const Pass = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   return {
     AlertDialog: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
@@ -152,15 +158,23 @@ vi.mock("@rakazo/ui-web", async () => {
     ),
     Label: Pass,
     Input: (props: ComponentProps<"input">) => <input {...props} />,
-    ModelThinkingOptions: ({
-      onThinkingLevelChange,
-    }: {
-      onThinkingLevelChange: (value: string | null) => void;
-    }) => {
-      thinkingChange.current = onThinkingLevelChange;
-      return null;
-    },
+    ModelThinkingOptions: Pass,
     ModelSettingsFields,
+    Spinner,
+    Switch: ({
+      checked,
+      onCheckedChange,
+      ...props
+    }: ComponentProps<"input"> & { onCheckedChange: (value: boolean) => void }) => (
+      <input
+        type="checkbox"
+        role="switch"
+        aria-checked={checked}
+        checked={checked}
+        onChange={(event) => onCheckedChange(event.target.checked)}
+        {...props}
+      />
+    ),
     NativeSelect: (props: ComponentProps<"select">) => <select {...props} />,
     NativeSelectOption: (props: ComponentProps<"option">) => <option {...props} />,
   };
@@ -241,21 +255,65 @@ async function typeInto(input: HTMLInputElement, value: string) {
   });
 }
 
-async function renderSettings(localOwner = false) {
+async function blur(input: HTMLInputElement) {
+  await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+}
+
+async function renderSettings(
+  localOwner = false,
+  start: "default" | "main" | "backups" = "default",
+) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  let subpage: { title: string; back: () => void } | null = null;
   await act(async () => {
     root.render(
-      <ModelSettingsOverlay embedded localOwner={localOwner} onClose={() => undefined} />,
+      <ModelSettingsOverlay
+        embedded
+        localOwner={localOwner}
+        onClose={() => undefined}
+        onSubpageChange={(next) => {
+          subpage = next;
+        }}
+      />,
     );
   });
   await act(async () => {
     await Promise.resolve();
   });
+  const openProvider = async (id: string) => {
+    if (subpage) await act(async () => subpage?.back());
+    const row = () =>
+      container.querySelector<HTMLButtonElement>(`[data-testid="model-provider-${id}"]`);
+    if (!row()) await act(async () => buttons(container, "Add provider")[0]?.click());
+    if (!row()) throw new Error(`Missing provider: ${id}`);
+    await act(async () => row()?.click());
+    const disclosure = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Replace",
+    );
+    if (disclosure) await act(async () => disclosure.click());
+  };
+  if (start === "backups") {
+    await act(async () => buttons(container, "Backup models")[0]?.click());
+  } else if (start === "default" && !localOwner) {
+    const me = await vi.mocked(rpc.me).mock.results[0]?.value;
+    const entries = await models.list.mock.results[0]?.value;
+    if (entries?.length) {
+      const provider =
+        entries.find((entry: typeof deepseekEntry) => entry.provider === me?.defaultProvider)
+          ?.provider ?? entries[0].provider;
+      await openProvider(provider);
+    }
+  }
   return {
     container,
+    openProvider,
+    async openBackups() {
+      if (subpage) await act(async () => subpage?.back());
+      await act(async () => buttons(container, "Backup models")[0]!.click());
+    },
     async unmount() {
       await act(async () => {
         root.unmount();
@@ -272,14 +330,33 @@ beforeEach(() => {
   scope.generation = 0;
   scope.spaceId = "space-1";
   vi.mocked(rpc.me).mockResolvedValue(account("deepseek", "deepseek-chat"));
-  models.defaults.mockReset();
+  const settings = {
+    account: { value: null, revision: 0 },
+    space: { value: false, revision: 0 },
+    effective: { choice: null, source: "system", unavailable: null },
+    choices: [],
+    followingSpaces: [{ id: "space-1", name: "Fixture space" }],
+  };
+  models.defaults.mockReset().mockResolvedValue(settings);
+  models.thinkingDefaults.mockReset().mockResolvedValue({
+    account: { value: null, revision: 0 },
+    space: { value: null, revision: 0 },
+    effective: { level: null, source: "system", unsupported: false },
+    binding: null,
+    levels: [],
+    followsAccount: true,
+    followingSpaces: [],
+  });
+  models.setAccountDefault.mockReset();
+  models.updateDefaults.mockReset();
+  models.updateThinkingDefaults.mockReset();
   models.references.mockResolvedValue({ references: [] });
   models.probeCatalog.mockReset().mockResolvedValue({ models: [] });
   models.probeOpenAiCompatible.mockReset().mockResolvedValue({ models: [] });
   models.setDefault.mockReset().mockResolvedValue(undefined);
   models.saveModelSettings.mockReset().mockResolvedValue({ ok: true });
   models.list.mockResolvedValue([deepseekEntry]);
-  models.credentials.mockResolvedValue([]);
+  models.credentials.mockReset().mockResolvedValue([]);
   models.connect.mockReset().mockResolvedValue({ id: "cred-saved", connectionRevision: 1 });
   models.backups.mockReset().mockResolvedValue([]);
   models.setBackups.mockReset().mockResolvedValue({ ok: true });
@@ -342,7 +419,11 @@ it.each([
       await act(async () =>
         buttons(
           view.container,
-          newRegistration ? "Add account" : "Continue with subscription",
+          newRegistration
+            ? "Add account"
+            : provider === "chatgpt-plan"
+              ? "Continue with ChatGPT"
+              : "Sign in",
         )[0]?.click(),
       );
       expect(models.beginOAuth).toHaveBeenCalledOnce();
@@ -394,11 +475,6 @@ it.each([true, false])(
     vi.spyOn(window, "open").mockReturnValue({} as Window);
     const view = await renderSettings();
     try {
-      const providerRow = buttons(view.container, "ChatGPT Plan")[0];
-      if (placeholder) {
-        expect(providerRow?.textContent).toContain("Sign in");
-        expect(providerRow?.textContent).not.toContain("# model");
-      }
       const usage = view.container.querySelector('a[href="https://chatgpt.com/settings/usage"]');
       expect(usage?.textContent).toBe("Manage usage");
       const picker = view.container.querySelector('select[aria-label="ChatGPT account"]');
@@ -453,7 +529,7 @@ it("keeps other providers available while a failed account lookup blocks new Cha
   const view = await renderSettings();
   try {
     expect(keyField(view.container)).toBeInstanceOf(HTMLInputElement);
-    await act(async () => buttons(view.container, "ChatGPT")[0]?.click());
+    await view.openProvider("chatgpt-plan");
     expect(view.container.textContent).toContain("Could not load ChatGPT accounts");
     expect(buttons(view.container, "Continue with ChatGPT")[0]?.disabled).toBe(true);
     expect(models.beginOAuth).not.toHaveBeenCalled();
@@ -580,6 +656,8 @@ it("shows a stored BYOK key when provider settings reopen", async () => {
       expect.objectContaining({ provider: "deepseek", apiKey: "sk-replacement-key" }),
       { context: { spaceId: "space-1" } },
     );
+    expect(view.container.querySelector("#model-api-key")).toBeNull();
+    await act(async () => buttons(view.container, "Replace")[0]?.click());
     expect(keyField(view.container).value).toBe("");
     expect(keyField(view.container).placeholder).toBe(STORED_PLACEHOLDER);
 
@@ -598,8 +676,7 @@ it("shows a stored BYOK key when provider settings reopen", async () => {
       { provider: "deepseek", credentialId: "cred-deepseek", expectedRevision: 1 },
       { context: { spaceId: "space-1" } },
     );
-    expect(keyField(view.container).value).toBe("");
-    expect(keyField(view.container).placeholder).toBe("sk-…");
+    expect(view.container.querySelector("#model-api-key")).toBeNull();
   } finally {
     await view.unmount();
   }
@@ -778,16 +855,18 @@ it("keeps a reordered backup draft usable after this screen saves its connection
   ]);
   models.connect.mockResolvedValue(savedConnection);
   models.credentials.mockResolvedValueOnce([connection]).mockResolvedValue([savedConnection]);
-  const view = await renderSettings();
+  const view = await renderSettings(false, "backups");
   try {
     await act(async () => {
       view.container
         .querySelector<HTMLButtonElement>('[data-testid="model-backup-2"] button')
         ?.click();
     });
+    await view.openProvider("openai-compatible");
     await typeInto(compatibleKeyField(view.container), "synthetic-replacement-key");
     await act(async () => buttons(view.container, "Save")[0]?.click());
     expect(models.connect).toHaveBeenCalledOnce();
+    await view.openBackups();
     await act(async () => buttons(view.container, "Save backups")[0]?.click());
     expect(models.setBackups).toHaveBeenCalledWith(
       [
@@ -851,15 +930,17 @@ it("acknowledges subscription sign-in for an existing backup connection", async 
   models.completeOAuth.mockResolvedValue({ status: "ready" });
   models.finishOAuth.mockResolvedValue(savedConnection);
   const open = vi.spyOn(window, "open").mockReturnValue(null);
-  const view = await renderSettings();
+  const view = await renderSettings(false, "backups");
   try {
     await act(async () => {
       view.container
         .querySelector<HTMLButtonElement>('[data-testid="model-backup-2"] button')
         ?.click();
     });
+    await view.openProvider("openai");
     await act(async () => buttons(view.container, "Sign in again")[0]?.click());
     expect(models.finishOAuth).toHaveBeenCalledOnce();
+    await view.openBackups();
     await act(async () => buttons(view.container, "Save backups")[0]?.click());
     expect(models.setBackups).toHaveBeenCalledWith(
       [
@@ -895,7 +976,7 @@ it("discovers without enabling models and saves explicit enabled choices with co
     });
     const checks = [
       ...view.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
-    ].filter((entry) => !entry.closest("details"));
+    ].filter((entry) => !entry.closest("details, [data-testid=model-settings-panel]"));
     expect(checks.map((entry) => entry.checked)).toEqual([true, true, false]);
     expect(checks[0]?.disabled).toBe(true);
     await act(async () => {
@@ -925,7 +1006,7 @@ it("shows all compatible models for an empty search and keeps hidden enabled cho
   const view = await renderSettings();
   const checks = () =>
     [...view.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].filter(
-      (entry) => !entry.closest("details"),
+      (entry) => !entry.closest("details, [data-testid=model-settings-panel]"),
     );
   try {
     expect(checks()).toHaveLength(11);
@@ -1145,27 +1226,66 @@ it("lists connection impacts and prevents disconnect while a bot is pinned", asy
   }
 });
 
-it("switches the default only through the selected saved connection and captured revision", async () => {
-  useCompatibleConnections();
-  const view = await renderSettings();
-  try {
-    await choose(select(view.container, "Models from server"), "model-b");
-    await act(async () => {
-      buttons(view.container, "Use this model")[0]?.click();
-    });
-    expect(models.setDefault).toHaveBeenCalledWith(
-      {
+it.each([false, true])(
+  "saves the exact connection at the chosen model scope (%s)",
+  async (spaceOnly) => {
+    useCompatibleConnections();
+    const snapshot = {
+      account: { value: null, revision: 0 },
+      space: { value: spaceOnly, revision: 1 },
+      effective: {
+        choice: { provider: "openai-compatible", modelId: "model-a" },
+        source: "space",
+        unavailable: null,
+      },
+      choices: [],
+      followingSpaces: [{ id: "space-1", name: "Fixture space" }],
+    };
+    models.defaults.mockResolvedValue(snapshot);
+    models.setAccountDefault.mockResolvedValue({ status: "updated", settings: snapshot });
+    const view = await renderSettings(false, "main");
+    try {
+      expect(view.container.querySelector('button[aria-label="Default model"]')).toBeNull();
+      await view.openProvider("openai-compatible");
+      const modelB = view.container.querySelector<HTMLButtonElement>('[data-model-id="model-b"]')!;
+      await act(async () => modelB.click());
+      if (!spaceOnly) {
+        expect(models.setAccountDefault).not.toHaveBeenCalled();
+        expect(view.container.textContent).toContain("Change my default model?");
+        await act(async () =>
+          [...view.container.querySelectorAll("button")]
+            .find((entry) => entry.textContent === "Change")!
+            .click(),
+        );
+      } else {
+        expect(view.container.textContent).not.toContain("Change my default model?");
+      }
+      const binding = {
         provider: "openai-compatible",
         modelId: "model-b",
         modelCredentialId: "connection-a",
         expectedRevision: 7,
-      },
-      { context: { spaceId: "space-1" } },
-    );
-  } finally {
-    await view.unmount();
-  }
-});
+      };
+      if (spaceOnly) {
+        expect(models.setDefault.mock.calls[0]?.[0]).toMatchObject({
+          ...binding,
+          expectedSpaceOverrideRevision: 1,
+        });
+        expect(models.setAccountDefault).not.toHaveBeenCalled();
+      } else {
+        expect(models.setAccountDefault.mock.calls[0]?.[0]).toMatchObject({
+          ...binding,
+          expectedAccountRevision: 0,
+          expectedSpaceRevision: 1,
+          followingSpaceIds: ["space-1"],
+        });
+        expect(models.setDefault).not.toHaveBeenCalled();
+      }
+    } finally {
+      await view.unmount();
+    }
+  },
+);
 
 it("resets discovery on a connection change and ignores the previous connection's response", async () => {
   useCompatibleConnections([
@@ -1242,7 +1362,7 @@ it.each(["https://models.example.test/", "https://models.example.test/v1/"])(
       });
       const checks = [
         ...view.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
-      ].filter((entry) => !entry.closest("details"));
+      ].filter((entry) => !entry.closest("details, [data-testid=model-settings-panel]"));
       await act(async () => {
         checks[1]?.click();
         checks[2]?.click();
@@ -1503,12 +1623,7 @@ it("reopens and saves a legacy Azure row through its catalog alias without rebin
   const view = await renderSettings();
   try {
     expect(keyField(view.container).placeholder).toBe(STORED_PLACEHOLDER);
-    const providerRow = buttons(view.container, "Azure")[0]!;
-    expect(providerRow.previousElementSibling?.textContent).toBe("Connected");
-    expect(providerRow.textContent).toContain("Azure model");
-    expect(providerRow.getAttribute("aria-current")).toBe("true");
-    await act(async () => providerRow.click());
-    expect(providerRow.getAttribute("aria-current")).toBe("true");
+    await view.openProvider("azure");
     await typeInto(keyField(view.container), "synthetic-azure-replacement");
     await act(async () => buttons(view.container, "Replace API key")[0]?.click());
     expect(models.connect.mock.calls.at(-1)?.[0]).toMatchObject({
@@ -1548,11 +1663,7 @@ it.each(["before readback", "during readback"] as const)(
     const readback = deferred<ModelCredential[]>();
     models.credentials.mockReturnValueOnce(readback.promise);
     const reselectProvider = async () => {
-      const provider = buttons(view.container, "DeepSeek").find((button) =>
-        button.hasAttribute("aria-current"),
-      );
-      expect(provider).toBeDefined();
-      await act(async () => provider!.click());
+      await view.openProvider("deepseek");
     };
     try {
       if (timing === "before readback")
@@ -1560,8 +1671,8 @@ it.each(["before readback", "during readback"] as const)(
       const panel = view.container.querySelector<HTMLElement>(
         '[data-testid="model-settings-panel"]',
       )!;
-      await act(async () => panel.querySelector("summary")?.click());
-      await act(async () => buttons(panel, "Reset to defaults")[0]?.click());
+
+      await act(async () => buttons(panel, "Restore")[0]?.click());
       expect(models.saveModelSettings).toHaveBeenCalledTimes(1);
       expect(models.credentials).toHaveBeenCalledTimes(2);
       if (timing === "during readback") {
@@ -1576,7 +1687,7 @@ it.each(["before readback", "during readback"] as const)(
       await act(async () =>
         readback.resolve([{ ...saved, connectionRevision: 8, modelSettings: {} }]),
       );
-      if (timing === "before readback") expect(panel.textContent).toContain("Saved.");
+      if (timing === "before readback") expect(panel.textContent).toContain("Saved");
       await act(async () => pending.resolve({ models: [] }));
       expect(view.container.textContent).not.toContain("No models listed.");
       if (timing === "during readback") await reselectProvider();
@@ -1653,7 +1764,7 @@ it.each(["save", "reset"] as const)(
       await choose(select(view.container, "Models from server"), "model-b");
       const panel = () =>
         view.container.querySelector<HTMLDetailsElement>('[data-testid="model-settings-panel"]')!;
-      await act(async () => panel().querySelector("summary")?.click());
+
       const output = () => {
         const label = [...panel().querySelectorAll("label")].find(
           (item) => item.textContent === "Maximum output tokens",
@@ -1661,13 +1772,13 @@ it.each(["save", "reset"] as const)(
         return document.getElementById(label.htmlFor) as HTMLInputElement;
       };
       expect(output().value).toBe("512");
-      if (action === "save") await typeInto(output(), "2048");
-      await act(async () =>
-        buttons(panel(), action === "save" ? "Save" : "Reset to defaults")[0]?.click(),
-      );
+      if (action === "save") {
+        await typeInto(output(), "2048");
+        await blur(output());
+      } else await act(async () => buttons(panel(), "Restore")[0]?.click());
       expect(select(view.container, "Models from server").value).toBe("model-b");
       expect(output().value).toBe(action === "save" ? "2048" : "");
-      expect(panel().textContent).toContain("Saved.");
+      expect(panel().textContent).toContain("Saved");
       expect(saved["model-a"]).toEqual({ maxTokens: 1024 });
       expect(connection.modelId).toBe("model-a");
       expect(models.connect).not.toHaveBeenCalled();
@@ -1686,9 +1797,8 @@ it("keeps a failed model settings draft, reloads the saved model and resets with
   try {
     const panel = () =>
       view.container.querySelector<HTMLDetailsElement>('[data-testid="model-settings-panel"]')!;
-    expect(panel().open).toBe(false);
-    expect(panel().querySelector("summary")?.textContent).toContain("Default");
-    await act(async () => panel().querySelector("summary")?.click());
+    expect(panel().textContent).toContain("Limits");
+
     const limit = () => {
       const label = [...panel().querySelectorAll("label")].find(
         (item) => item.textContent === "Maximum output tokens",
@@ -1696,32 +1806,29 @@ it("keeps a failed model settings draft, reloads the saved model and resets with
       return document.getElementById(label.htmlFor) as HTMLInputElement;
     };
     await typeInto(limit(), "2048");
-    await act(async () => buttons(panel(), "Save")[0]?.click());
+    await blur(limit());
     expect(limit().value).toBe("2048");
     expect(panel().textContent).toContain("Settings temporarily unavailable");
-    expect(models.saveModelSettings).toHaveBeenCalledWith(
-      {
-        credentialId: "connection-a",
-        modelId: "model-a",
-        settings: { maxTokens: 2048, images: false, reasoning: false },
-      },
-      { context: { spaceId: "space-1" } },
-    );
+    expect(models.saveModelSettings).toHaveBeenCalledWith({
+      credentialId: "connection-a",
+      modelId: "model-a",
+      settings: { maxTokens: 2048, images: false, reasoning: false },
+    });
     models.credentials.mockResolvedValue([
       { ...connection, modelSettings: { "model-a": { maxTokens: 2048 } } },
     ]);
-    await act(async () => buttons(panel(), "Save")[0]?.click());
+    await blur(limit());
     expect(limit().value).toBe("2048");
-    expect(panel().querySelector("summary")?.textContent).toContain("Adjusted");
+    expect(buttons(panel(), "Restore")).toHaveLength(1);
     models.credentials.mockResolvedValue([{ ...connection, modelSettings: { "model-a": {} } }]);
-    await act(async () => buttons(panel(), "Reset to defaults")[0]?.click());
+    await act(async () => buttons(panel(), "Restore")[0]?.click());
     expect(models.saveModelSettings.mock.calls.at(-1)?.[0]).toEqual({
       credentialId: "connection-a",
       modelId: "model-a",
       settings: {},
     });
     expect(limit().value).toBe("");
-    expect(panel().querySelector("summary")?.textContent).toContain("Default");
+    expect(panel().textContent).not.toContain("Restore");
     expect(models.connect).not.toHaveBeenCalled();
     expect(models.setDefault).not.toHaveBeenCalled();
   } finally {
@@ -1729,8 +1836,44 @@ it("keeps a failed model settings draft, reloads the saved model and resets with
   }
 });
 
+it("keeps a reopened model locked through a pending write and compares the next edit with the committed value", async () => {
+  const connection = {
+    ...compatibleConnection(),
+    modelSettings: { "model-a": { maxTokens: 1024 } },
+  };
+  useCompatibleConnections([connection]);
+  const saving = deferred<{ ok: true }>();
+  models.saveModelSettings.mockReturnValueOnce(saving.promise);
+  const view = await renderSettings();
+  const limit = () => {
+    const label = [...view.container.querySelectorAll("label")].find(
+      (item) => item.textContent === "Maximum output tokens",
+    )!;
+    return document.getElementById(label.htmlFor) as HTMLInputElement;
+  };
+  try {
+    await typeInto(limit(), "2048");
+    await blur(limit());
+    await view.openProvider("openai-compatible");
+    expect(limit().disabled).toBe(true);
+    await act(async () => saving.resolve({ ok: true }));
+    expect(limit().disabled).toBe(false);
+    expect(limit().value).toBe("2048");
+    models.credentials.mockRejectedValueOnce(new Error("Fixture read unavailable"));
+    await typeInto(limit(), "4096");
+    await blur(limit());
+    await typeInto(limit(), "2048");
+    await blur(limit());
+    expect(models.saveModelSettings.mock.calls.map(([input]) => input.settings.maxTokens)).toEqual([
+      2048, 4096, 2048,
+    ]);
+  } finally {
+    await view.unmount();
+  }
+});
+
 it.each(["save", "read"] as const)(
-  "retains the settings draft when an effort edit invalidates its pending %s",
+  "retains the settings draft when a protocol edit invalidates its pending %s",
   async (phase) => {
     const connection = { ...compatibleConnection(), thinkingLevel: "low" as const };
     useCompatibleConnections([connection]);
@@ -1748,16 +1891,16 @@ it.each(["save", "read"] as const)(
       )!;
       const limit = document.getElementById(label.htmlFor) as HTMLInputElement;
       await typeInto(limit, "2048");
-      await act(async () => buttons(panel, "Save")[0]?.click());
+      await blur(limit);
       const reads = models.credentials.mock.calls.length;
-      await act(async () => thinkingChange.current("high"));
+      await choose(select(view.container, "API protocol"), "responses");
       await act(async () => {
         if (phase === "save") saving.resolve({ ok: true });
         else
           reading.resolve([{ ...connection, modelSettings: { "model-a": { maxTokens: 2048 } } }]);
       });
       expect(models.credentials).toHaveBeenCalledTimes(reads);
-      expect(panel.textContent).not.toContain("Saved.");
+      expect(panel.textContent).not.toMatch(/\bSaved\b/);
       expect(limit.value).toBe("2048");
     } finally {
       await view.unmount();
@@ -1781,15 +1924,19 @@ it("retains the settings draft when another refresh supersedes its readback", as
     )!;
     const limit = document.getElementById(label.htmlFor) as HTMLInputElement;
     await typeInto(limit, "2048");
-    await act(async () => buttons(panel, "Save")[0]?.click());
-    await act(async () => buttons(view.container, "Use this model")[0]?.click());
-    expect(models.setDefault).toHaveBeenCalledTimes(1);
+    await blur(limit);
+    await act(async () =>
+      buttons(view.container, "Save")
+        .find((button) => button.textContent === "Save")
+        ?.click(),
+    );
+    expect(models.connect).toHaveBeenCalledTimes(1);
     expect(models.credentials).toHaveBeenCalledTimes(3);
     await act(async () =>
       reading.resolve([{ ...connection, modelSettings: { "model-a": { maxTokens: 2048 } } }]),
     );
     await act(async () => replacing.reject(new Error("Synthetic replacement read failure")));
-    expect(panel.textContent).not.toContain("Saved.");
+    expect(panel.textContent).not.toMatch(/\bSaved\b/);
     expect(limit.value).toBe("2048");
     expect(panel.textContent).toContain("Could not load model settings");
   } finally {
@@ -1798,7 +1945,7 @@ it("retains the settings draft when another refresh supersedes its readback", as
 });
 
 it.each([false, true])(
-  "saves model-enabled effort without changing another model (protocol change %s)",
+  "keeps legacy effort hidden while editing a connection (protocol change %s)",
   async (changeProtocol) => {
     const connection = {
       ...compatibleConnection(),
@@ -1809,7 +1956,7 @@ it.each([false, true])(
     useCompatibleConnections([connection]);
     const view = await renderSettings();
     try {
-      await act(async () => thinkingChange.current("high"));
+      expect(view.container.querySelector('[aria-label="Reasoning effort"]')).toBeNull();
       if (changeProtocol) await choose(select(view.container, "API protocol"), "responses");
       const save = buttons(view.container, "Save").find(
         (button) => !button.closest('[data-testid="model-settings-panel"]'),
@@ -1819,8 +1966,8 @@ it.each([false, true])(
       expect(models.connect.mock.calls.at(-1)?.[0]).toMatchObject({
         credentialId: "connection-a",
         reasoning: false,
-        thinkingLevel: "high",
       });
+      expect(models.connect.mock.calls.at(-1)?.[0]).not.toHaveProperty("thinkingLevel");
       expect(connection.modelSettings["model-b"].reasoning).toBe(false);
     } finally {
       await view.unmount();
@@ -1848,17 +1995,15 @@ it.each(["save", "reset"] as const)(
       const panel = view.container.querySelector<HTMLDetailsElement>(
         '[data-testid="model-settings-panel"]',
       )!;
-      await act(async () => panel.querySelector("summary")?.click());
+
       if (action === "save") {
-        const label = [...panel.querySelectorAll("label")].find(
-          (entry) => entry.textContent === "Supports thinking",
-        )!;
-        await act(async () => label.querySelector<HTMLButtonElement>('[role="checkbox"]')!.click());
-      }
-      await act(async () =>
-        buttons(panel, action === "save" ? "Save" : "Reset to defaults")[0]?.click(),
-      );
-      expect(panel.textContent).toContain("Saved.");
+        await act(async () =>
+          panel
+            .querySelector<HTMLButtonElement>('[role="switch"][aria-label="Supports thinking"]')!
+            .click(),
+        );
+      } else await act(async () => buttons(panel, "Restore")[0]?.click());
+      expect(panel.textContent).toContain("Saved");
       expect(connection.modelSettings?.["model-a"]?.reasoning ?? false).toBe(false);
       const save = buttons(view.container, "Save").find(
         (button) => !button.closest('[data-testid="model-settings-panel"]'),
@@ -1899,7 +2044,7 @@ it("preserves a dormant effort when saving the connection after resetting model 
 });
 
 it.each([false, true])(
-  "reveals the retained effort after enabling model reasoning without replacing connection drafts (protocol change %s)",
+  "enables model reasoning immediately without replacing connection drafts (protocol change %s)",
   async (changeProtocol) => {
     const connection: ModelCredential = {
       ...compatibleConnection(),
@@ -1919,21 +2064,21 @@ it.each([false, true])(
       const panel = view.container.querySelector<HTMLDetailsElement>(
         '[data-testid="model-settings-panel"]',
       )!;
-      await act(async () => panel.querySelector("summary")?.click());
-      const label = [...panel.querySelectorAll("label")].find(
-        (item) => item.textContent === "Supports thinking",
-      )!;
-      await act(async () => label.querySelector<HTMLButtonElement>('[role="checkbox"]')!.click());
-      await act(async () => buttons(panel, "Save")[0]?.click());
-      expect(panel.textContent).toContain("Saved.");
+
+      await act(async () =>
+        panel
+          .querySelector<HTMLButtonElement>('[role="switch"][aria-label="Supports thinking"]')!
+          .click(),
+      );
+      expect(panel.textContent).toContain("Saved");
       const save = buttons(view.container, "Save").find(
         (item) => !item.closest('[data-testid="model-settings-panel"]'),
       )!;
       await act(async () => save.click());
       expect(models.connect.mock.calls.at(-1)?.[0]).toMatchObject({
-        thinkingLevel: "high",
         apiKey: "synthetic-replacement",
       });
+      expect(models.connect.mock.calls.at(-1)?.[0]).not.toHaveProperty("thinkingLevel");
     } finally {
       await view.unmount();
     }
@@ -1962,8 +2107,9 @@ it("keeps the committed connection revision when a settings readback supersedes 
     const label = [...panel.querySelectorAll("label")].find(
       (item) => item.textContent === "Maximum output tokens",
     )!;
-    await typeInto(document.getElementById(label.htmlFor) as HTMLInputElement, "2048");
-    await act(async () => buttons(panel, "Save")[0]?.click());
+    const limit = document.getElementById(label.htmlFor) as HTMLInputElement;
+    await typeInto(limit, "2048");
+    await blur(limit);
     await act(async () => reading.resolve([{ ...connection, connectionRevision: 8 }]));
     await act(async () => save().click());
     expect(models.connect.mock.calls.at(-1)?.[0].expectedRevision).toBe(8);
@@ -1971,3 +2117,92 @@ it("keeps the committed connection revision when a settings readback supersedes 
     await view.unmount();
   }
 });
+
+it("keeps the active thinking level editable in host-authorized settings", async () => {
+  const connection = { ...compatibleConnection(), reasoning: true, thinkingLevel: "high" as const };
+  useCompatibleConnections([connection]);
+  vi.mocked(rpc.me).mockResolvedValue({
+    ...account(connection.provider, "model-a"),
+    defaultModelCredentialId: connection.id,
+  });
+  const view = await renderSettings(true, "main");
+  try {
+    const thinking = view.container.querySelector<HTMLSelectElement>(
+      "select:has(option[value=high])",
+    )!;
+    expect(thinking.value).toBe("high");
+    await choose(thinking, "");
+    expect(models.setDefault).toHaveBeenCalledWith({
+      provider: connection.provider,
+      modelId: "model-a",
+      modelCredentialId: connection.id,
+      expectedRevision: connection.connectionRevision,
+      thinkingLevel: null,
+      updateThinkingLevelOnly: true,
+    });
+    expect(models.thinkingDefaults).not.toHaveBeenCalled();
+  } finally {
+    await view.unmount();
+  }
+});
+
+it.each(["fixed", "legacy"] as const)(
+  "shows the effective %s thinking while following the account model",
+  async (mode) => {
+    const connection = { ...compatibleConnection(), reasoning: true };
+    const model = { provider: connection.provider, modelId: "model-a" };
+    useCompatibleConnections([connection]);
+    vi.mocked(rpc.me).mockResolvedValue({
+      ...account(connection.provider, model.modelId),
+      defaultModelCredentialId: connection.id,
+    });
+    models.defaults.mockResolvedValue({
+      account: { value: model, revision: 1 },
+      space: { value: false, revision: 0 },
+      effective: { choice: model, source: "account", unavailable: null },
+      choices: [model],
+      followingSpaces: [],
+    });
+    const snapshot = {
+      account: { value: { model, level: "low" }, revision: 2 },
+      space: { value: mode === "fixed" ? { mode, model, level: "high" } : null, revision: 3 },
+      effective: { level: "high", source: "space", unsupported: false },
+      binding: {
+        model,
+        credentialId: connection.id,
+        connectionRevision: connection.connectionRevision,
+        modelAccountRevision: 1,
+        modelSpaceRevision: 0,
+      },
+      levels: ["low", "medium", "high"],
+      followsAccount: false,
+      followingSpaces: [],
+    };
+    models.thinkingDefaults.mockResolvedValue(snapshot);
+    models.updateThinkingDefaults.mockResolvedValue({ status: "updated", settings: snapshot });
+    const view = await renderSettings(false, "main");
+    try {
+      const thinking = view.container.querySelector<HTMLSelectElement>(
+        "select:has(option[value=high])",
+      )!;
+      expect(thinking.value).toBe("high");
+      expect(view.container.querySelector<HTMLInputElement>('[role="switch"]')?.checked).toBe(
+        false,
+      );
+      await choose(thinking, "medium");
+      expect(view.container.textContent).toContain("Change my default thinking level?");
+      await act(async () =>
+        [...view.container.querySelectorAll("button")]
+          .find((button) => button.textContent === "Change")
+          ?.click(),
+      );
+      expect(models.updateThinkingDefaults.mock.calls[0]?.[0]).toMatchObject({
+        scope: "account",
+        level: "medium",
+        followInCurrentSpace: 3,
+      });
+    } finally {
+      await view.unmount();
+    }
+  },
+);

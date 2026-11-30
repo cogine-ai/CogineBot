@@ -138,7 +138,7 @@ afterEach(() => {
   container.remove();
 });
 
-type SavePatch = { disabledBuiltinTools?: string[]; color?: string };
+type SavePatch = { disabledBuiltinTools?: string[]; color?: string; name?: string };
 
 function setField(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -161,13 +161,18 @@ async function renderSettings(onSave: (patch: SavePatch) => Promise<void>, curre
         bot={currentBot}
         memoryProviderConfigured={false}
         onSkillsChange={() => undefined}
-        onSave={onSave}
+        onSave={async (patch) => {
+          await onSave(patch);
+          return undefined;
+        }}
         onExport={async () => undefined}
         onClear={() => undefined}
       />,
     );
   });
   await flush();
+  const tools = container.querySelector<HTMLButtonElement>('[data-page="tools"]')!;
+  if (!container.querySelector('[id$="-disabled-tools"]')) await act(async () => tools.click());
 }
 
 describe("BotSettings disabled tools", () => {
@@ -175,14 +180,9 @@ describe("BotSettings disabled tools", () => {
     const onSave = vi.fn<(patch: SavePatch) => Promise<void>>(async () => undefined);
     await renderSettings(onSave);
 
-    const save = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Save",
-    );
-    if (!save) throw new Error("Missing save button");
-    await act(async () => {
-      save.click();
-    });
-    await flush();
+    const name = container.querySelector<HTMLInputElement>('[id$="-name"]')!;
+    await act(async () => setField(name, "New name"));
+    await act(async () => name.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
 
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onSave.mock.calls[0]?.[0]).not.toHaveProperty("disabledBuiltinTools");
@@ -427,14 +427,7 @@ describe("BotSettings disabled tools", () => {
     await flush();
     expect(container.textContent).not.toContain("Unknown tool");
 
-    const save = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Save",
-    );
-    if (!save) throw new Error("Missing save button");
-    await act(async () => {
-      save.click();
-    });
-    await flush();
+    await submitToolName(input, "web_search");
     expect(container.textContent).toContain("Network failed");
 
     await act(async () => {
@@ -462,7 +455,9 @@ describe("BotSettings avatar auto-save", () => {
     expect(container.textContent).toContain("Network failed");
     expect(onSave).toHaveBeenCalledTimes(1);
     await act(async () => {
-      choice.click();
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Retry")
+        ?.click();
     });
     await flush();
     expect(onSave).toHaveBeenCalledTimes(2);

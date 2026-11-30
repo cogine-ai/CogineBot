@@ -94,6 +94,7 @@ import {
   BotSchema,
   BotSectionNameSchema,
   BotSectionSchema,
+  BotSettingsExportSchema,
   CapabilityInstallSchema,
   ComputerModeSchema,
   ComputerReleaseReasonSchema,
@@ -336,6 +337,7 @@ const spaceName = z.string().trim().min(1).max(60);
 
 import {
   ModelDefaultsSchema,
+  SetAccountDefaultModelInput,
   UpdateModelDefaultsInput,
   UpdateModelDefaultsResult,
 } from "./model-defaults.js";
@@ -419,7 +421,9 @@ export const appContract = {
       .input(z.object({ spaceId: Id }))
       .output(z.object({ ok: z.literal(true), activeSpaceId: Id })),
   },
-  bootstrap: oc.input(z.object({ botId: Id.optional() })).output(AppBootstrapSchema),
+  bootstrap: oc
+    .input(z.object({ botId: Id.optional(), includeRunActivity: z.boolean().optional() }))
+    .output(AppBootstrapSchema),
   deployment: {
     get: oc.output(DeploymentSettingsSchema),
     update: oc
@@ -526,9 +530,11 @@ export const appContract = {
           expectedRevision: z.number().int().positive(),
           thinkingLevel: ThinkingLevelSchema.nullable().optional(),
           updateThinkingLevelOnly: z.literal(true).optional(),
+          expectedSpaceOverrideRevision: z.number().int().nonnegative().optional(),
         }),
       )
       .output(z.object({ ok: z.literal(true) })),
+    setAccountDefault: oc.input(SetAccountDefaultModelInput).output(UpdateModelDefaultsResult),
     disconnect: oc
       .input(
         z.object({
@@ -623,7 +629,9 @@ export const appContract = {
         cursor: z.number().int().min(-1),
       }),
     ),
-    get: oc.input(threadTarget).output(ThreadSnapshotSchema),
+    get: oc
+      .input(threadTarget.safeExtend({ includeRunActivity: z.boolean().optional() }))
+      .output(ThreadSnapshotSchema),
     messages: oc
       .input(
         threadTarget.safeExtend({
@@ -643,7 +651,12 @@ export const appContract = {
       .input(z.object({ references: HistorySourceReferencesSchema }))
       .output(z.array(HistorySourceSchema)),
     subscribe: oc
-      .input(threadTarget.safeExtend({ cursor: z.number().int().min(-1) }))
+      .input(
+        threadTarget.safeExtend({
+          cursor: z.number().int().min(-1),
+          includeRunActivity: z.boolean().optional(),
+        }),
+      )
       .output(eventIterator(ProductEventSchema)),
     imageInput: oc
       .input(
@@ -1435,6 +1448,7 @@ export const appContract = {
   },
   export: {
     bot: oc.input(botId).output(ExportManifestSchema),
+    botSettings: oc.input(botId).output(BotSettingsExportSchema),
   },
   notifications: {
     registerPush: oc

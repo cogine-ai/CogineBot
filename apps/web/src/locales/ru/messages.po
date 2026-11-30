@@ -7688,6 +7688,81 @@ msgstr "Проверка может учитываться в лимите по�
 msgid "Your subscription usage limit was reached."
 msgstr "Достигнут лимит использования подписки."
 
+#: src/lib/run-status-label.ts
+msgid "Browsing the web"
+msgstr "Просматривает веб-страницы"
+
+#: src/lib/run-status-label.ts
+msgid "Delegating to a subagent"
+msgstr "Передаёт задачу вспомогательному агенту"
+
+#: src/lib/run-status-label.ts
+msgid "Listing files"
+msgstr "Просматривает список файлов"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Queued"
+msgstr "В очереди"
+
+#: src/lib/run-status-label.ts
+msgid "Reading {object}"
+msgstr "Читает {object}"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a file"
+msgstr "Читает файл"
+
+#: src/lib/run-status-label.ts
+msgid "Running {object}"
+msgstr "Запускает {object}"
+
+#: src/lib/run-status-label.ts
+msgid "Running a command"
+msgstr "Выполняет команду"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Searching chat history"
+msgstr "Ищет в истории чата"
+
+#: src/lib/run-status-label.ts
+msgid "Searching the web"
+msgstr "Ищет в интернете"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Thinking"
+msgstr "Думает"
+
+#: src/lib/run-status-label.ts
+msgid "Using a tool"
+msgstr "Использует инструмент"
+
+#: src/lib/run-status-label.ts
+msgid "Using the computer"
+msgstr "Работает на компьютере"
+
+#: src/lib/run-status-label.ts
+msgid "Waiting for the model"
+msgstr "Ожидает ответа модели"
+
+#: src/lib/run-status-label.ts
+msgid "Working"
+msgstr "В работе"
+
+#: src/lib/run-status-label.ts
+msgid "Working with a file"
+msgstr "Работает с файлом"
+
+#: src/lib/run-status-label.ts
+msgid "Writing {object}"
+msgstr "Записывает в {object}"
+
+#: src/lib/run-status-label.ts
+msgid "Writing a file"
+msgstr "Записывает в файл"
+
 msgid "Approval model"
 msgstr "Модель проверки"
 

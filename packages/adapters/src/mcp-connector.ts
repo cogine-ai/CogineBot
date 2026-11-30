@@ -77,6 +77,22 @@ const DISCOVERY_BACKOFF_MS = 30_000;
 const DISCOVERY_BACKOFF_MAX_MS = 5 * 60_000;
 const UNAVAILABLE_ROUTE = " connector unavailable ";
 
+function savedLoopbackAccessToken(material: OAuthMaterial, endpoint: URL): string | undefined {
+  const oauth = material.oauth;
+  const discovery = oauth?.discoveryState;
+  const issuer = discovery?.authorizationServerUrl;
+  if (
+    !issuer ||
+    !URL.canParse(issuer) ||
+    new URL(issuer).origin !== endpoint.origin ||
+    discovery.resourceMetadata?.resource !== endpoint.href ||
+    (mcpOAuthAccessTokenExpiry(material) ?? Infinity) <= Date.now()
+  ) {
+    return undefined;
+  }
+  return oauth?.tokens?.access_token;
+}
+
 type DiscoveryFailure = {
   checkedAt: Date;
   until: number;
@@ -1156,9 +1172,22 @@ export class McpConnector implements ConnectorProvider {
             ? material.secret
             : `Bearer ${material.secret}`
           : undefined;
+        const explicitAuthorization = Object.keys(material.headers ?? {}).some(
+          (name) => name.toLowerCase() === "authorization",
+        );
+        // Reuse a saved grant only on its authorized loopback resource, without runtime OAuth discovery.
+        const loopbackAccessToken =
+          localHttp && allowPrivateEndpoint && !staticToken && !explicitAuthorization
+            ? savedLoopbackAccessToken(material, endpoint)
+            : undefined;
+        if (loopbackAccessToken) {
+          launchSecrets.push(loopbackAccessToken);
+          expiresAt = mcpOAuthAccessTokenExpiry(material);
+        }
         const headers = {
           ...(material.headers ?? {}),
           ...(staticToken ? { Authorization: staticToken } : {}),
+          ...(loopbackAccessToken ? { Authorization: `Bearer ${loopbackAccessToken}` } : {}),
         };
         context.signal.throwIfAborted();
         await session.connectRemote({

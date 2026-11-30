@@ -2,7 +2,6 @@ import { i18n } from "@lingui/core";
 import { t } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useDelegatedApprovals } from "@rakazo/chat-ui/delegated-approvals";
-import { ChatMarkdown, LinkifiedText } from "@rakazo/chat-ui/web";
 import type {
   AgentSkillCatalogEntry,
   Bot,
@@ -14,6 +13,7 @@ import type {
   DelegatedApproval,
   Group,
   Me,
+  MessageReaction,
   ProductEvent,
   RemovedBotSection,
   Routine,
@@ -27,75 +27,54 @@ import type {
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
 import {
-  ATTACHMENT_ALLOWED_MIME_TYPES,
   ATTACHMENT_MAX_BYTES,
   ATTACHMENT_MAX_COUNT,
-  canReactToThreadMessage,
   computerStateRequiresRecovery,
   currentComputerStatus,
   DelegatedApprovalAction,
-  HISTORY_LOOKUP_STATUS,
   isReadAloudConflict,
-  MESSAGE_REACTIONS,
-  type MessageReaction,
 } from "@rakazo/contracts";
-import type { AnnouncementEvent, BotCreationReceipt, MemoryCleanupObservation } from "@rakazo/core";
+import type {
+  AnnouncementEvent,
+  BotCreationReceipt,
+  ComposerMention,
+  MemoryCleanupObservation,
+} from "@rakazo/core";
 import {
   applyThreadClearReceipt,
   applyThreadRunCancellations,
-  attachmentLabels,
   buildComposerMentionOptions,
-  type ComposerMention,
-  clampMentionHighlightIndex,
   createComputerHeartbeat,
   createGroupSettingsSave,
   cronFromPreset,
   formatMessageTime,
-  groupVoiceChats,
   hasNewThreadWork,
   inferAttachmentMimeType,
   isActive,
   isApprovalAskBlock,
   isOneShotRoutineCrons,
-  isPeerReceiptBlocks,
   isRunTerminalEvent,
   isServerUnreachable,
-  isToolActivityBlock,
   latestAnswerableAskMessageId,
-  liveNarrationStatusLine,
-  mentionChipKey,
-  messageAttachmentLabels,
-  messageBlocksForQuestionCards,
   nestRosterByParent,
   observeMemoryCleanup,
   parseModelOptionKey,
   parseRoutineDateTime,
-  plainTextFromMarkdown,
-  projectMessageReactions,
   reconcileWebsiteLoginAnswer,
   reorderBotTo,
-  replyAttachment,
   resolveComposerSendPlan,
-  resolveMentionPickerKey,
   routineCronPresets,
   runThreadSubscription,
-  SLASH_ACTIONS,
-  type SlashActionId,
   searchHitThreadTarget,
-  serializeComposerPrompt,
   shouldResetHistoryAfterClear,
   speechFromBlocks,
   threadClearCancelledRunIds,
-  timeSeparatorIds,
-  truncateSlashDescription,
   userVisibleMessages,
   withLiveStreamingProgress,
-  withoutLegacyPageCardFallbacks,
-  withPageReplyContext,
 } from "@rakazo/core";
+import type { GroupAvatarMember } from "@rakazo/ui-web";
 import {
   AccountAvatar,
-  AttachmentPreview,
   BotAvatar,
   Button,
   CogineBotWordmark,
@@ -105,11 +84,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   GroupAvatar,
-  type GroupAvatarMember,
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
-  MessageInput,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -128,44 +105,30 @@ import {
   LogOut,
   Maximize2,
   Menu,
-  Mic,
   Monitor,
-  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
   Plus,
-  Reply,
   Search,
   Settings,
-  Smile,
-  Square,
   SquareKanban,
-  TextQuote,
   Trash2,
   X,
 } from "lucide-react";
-import type { ClipboardEvent, DragEvent, MutableRefObject, ReactNode, RefObject } from "react";
+import type { MutableRefObject } from "react";
 import {
-  Fragment,
-  memo,
   Suspense,
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import { createPortal } from "react-dom";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ArtifactFileCard } from "../components/ArtifactFileCard";
-import { AskCard } from "../components/AskCard";
-import { ActiveBotGlyph, CollaborationMarker } from "../components/ai/CollaborationMarker";
-import { BotPackageTools } from "../components/BotPackageTools";
-import { CloudAgentCard } from "../components/CloudAgentCard";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { BotPackageSkills, BotPackageTools } from "../components/BotPackageTools";
 import { ComputerMaintenanceActions } from "../components/ComputerMaintenanceActions";
 import {
   ComputersUnavailableHint,
@@ -173,29 +136,16 @@ import {
 } from "../components/ComputersUnavailableHint";
 import { ComputerUpdateProgress } from "../components/ComputerUpdateProgress";
 import { CallCard } from "../components/call/CallCard";
-import { VoiceChatCard } from "../components/call/VoiceChatCard";
 import { ComputerActiveLimit } from "../components/computer/ComputerActiveLimit";
 import { ComputerStorageButton } from "../components/computer/ComputerStorage";
 import { ComputerWorkspace } from "../components/computer/ComputerWorkspace";
 import { FilesApp } from "../components/computer/FilesApp";
 import { WorkspaceSaveStatus } from "../components/computer/WorkspaceSaveStatus";
-import { DelegatedApprovalCard } from "../components/DelegatedApprovalCard";
 import { DeploymentTransferTools } from "../components/DeploymentTransfer";
 import { lazyOverlay } from "../components/ErrorBoundary";
 import { LoadFailureNotice } from "../components/LoadFailureNotice";
-import { MessageHoverMetadata } from "../components/MessageHoverMetadata";
-import { PageBlockCard } from "../components/pages/PageBlockCard";
 import { PagesList } from "../components/pages/PagesList";
 import { PageViewHost } from "../components/pages/PageViewHost";
-import { RunErrorDetails } from "../components/RunErrorDetails";
-import {
-  LIVE_TOOL_STEP_WINDOW,
-  StandaloneToolActivity,
-  ToolActivityDisclosure,
-  ToolOnlyNarration,
-  ToolSteps,
-} from "../components/ToolActivityDisclosure";
-import { SkillDraftCard } from "../components/teach/SkillDraftCard";
 import { TeachCaptureOverlay } from "../components/teach/TeachCaptureOverlay";
 import { TeachComputerOverlayControl } from "../components/teach/TeachComputerOverlay";
 import { TeachRecordingChrome, TeachStopButton } from "../components/teach/TeachRecordingChrome";
@@ -211,11 +161,6 @@ import {
 } from "../lib/browser-notifications";
 import { getSnapshot as getCallSnapshot, startCall, useCallSession } from "../lib/call-session";
 import { newClientId } from "../lib/client-id";
-import type {
-  ComposerDraft,
-  ComposerDraftChange,
-  PendingComposerAttachment,
-} from "../lib/composer-draft";
 import {
   clearComposerDrafts,
   consumeSubmittedComposerDraft,
@@ -247,26 +192,16 @@ import {
 } from "../lib/desktop-workspace-layout";
 import { syncSavedGroupSnapshot } from "../lib/group-settings-state";
 import { localTimezone } from "../lib/local-timezone";
-import { currentMentionAppearance } from "../lib/mention-display";
-import { copyableMessageText } from "../lib/message-text";
-import { messageProviderLabel } from "../lib/messaging";
 import { groupCreationIntent, newChatDraft } from "../lib/new-chat";
-import type { PageBlock } from "../lib/page-cards";
 import { projectPageCards } from "../lib/page-cards";
 import type { PageSession } from "../lib/pages";
-import { PAGE_PARAM, PagesProvider, useOpenPage, usePagesForChat } from "../lib/pages";
-import {
-  isFileDrag,
-  isFilePaste,
-  readFileAsBase64,
-  revokePendingAttachmentPreviews,
-} from "../lib/pending-attachments";
+import { PAGE_PARAM, PagesProvider, usePagesForChat } from "../lib/pages";
+import { readFileAsBase64, revokePendingAttachmentPreviews } from "../lib/pending-attachments";
 import { markAfterPaint, markOnce } from "../lib/performance";
 import {
   consumePreloadRecoverySnapshot,
   registerPreloadRecoverySnapshot,
 } from "../lib/preload-recovery-state";
-import { quoteDraftForSelection } from "../lib/quote-selection";
 import { getResponseStreamingEnabled, subscribeResponseStreaming } from "../lib/response-streaming";
 import type { Panel, RightPanelState } from "../lib/right-panel-state";
 import {
@@ -285,6 +220,8 @@ import {
   selectSpace,
 } from "../lib/rpc";
 import { readSeenRunErrorIds, rememberSeenRunErrorId } from "../lib/run-error-storage";
+import { selectRunStatus } from "../lib/run-status";
+import { useRunStatusLabel } from "../lib/run-status-label";
 import { sharedInflight } from "../lib/shared-inflight";
 import {
   activeThreadRuns,
@@ -305,18 +242,7 @@ import {
 } from "../lib/thread-events";
 import { readThreadSnapshot } from "../lib/thread-snapshot-request";
 import { getToolActivityEnabled, subscribeToolActivity } from "../lib/tool-activity-preference";
-import {
-  isToolOnlyNarration,
-  messageHasVisibleBlocks,
-  renderableMessageBlocks,
-  shouldRenderToolCard,
-  toolStepCount,
-} from "../lib/tool-activity-view";
-import {
-  transcriptCanSnapAfterFrame,
-  transcriptIsNearEnd,
-  transcriptMovedDown,
-} from "../lib/transcript-scroll";
+import { transcriptCanSnapAfterFrame, transcriptIsNearEnd } from "../lib/transcript-scroll";
 import { speaker } from "../lib/tts";
 import { useAccountTimezone } from "../lib/use-account-timezone";
 import { useBotCreation, useBotCreationEditor } from "../lib/use-bot-creation";
@@ -329,10 +255,10 @@ import type { ContextMenuPosition } from "./BotContextMenu";
 import { GroupSettings, memberName } from "./GroupPanel";
 import { HostComputerPrompt } from "./HostComputerPrompt";
 import { ResizableSidePanel } from "./ResizableSidePanel";
+import type { RoutineDraftState } from "./RoutineEditor";
 import {
   draftFromRoutine,
   emptyRoutineDraft,
-  type RoutineDraftState,
   RoutineEditor,
   RoutineListHeader,
   RoutineListRow,
@@ -342,7 +268,9 @@ import { nativeRoutineTriggerInputs } from "./routine-native-events";
 import type { SettingsSection } from "./SettingsOverlay";
 import { SpaceSearchResults } from "./SpaceSearch";
 import { BotSettings, CreateBotForm } from "./shell/bot-panel";
-import { ComposerReplyPreview, ReplyLine, TimeSeparator } from "./shell/chat-context";
+import type { PendingAttachment } from "./shell/Composer";
+import { Composer } from "./shell/Composer";
+import { ComputerReleaseActions } from "./shell/ComputerReleaseActions";
 import { ChatRecipients } from "./shell/chat-recipients";
 import { CommandPalette, isCommandPaletteHotkey } from "./shell/command-palette";
 import { ConversationRow } from "./shell/conversation-row";
@@ -354,25 +282,26 @@ import {
   RenameSpaceDialog,
 } from "./shell/dialogs";
 import { GroupTitle } from "./shell/group-title";
-import { ImageInputChoice } from "./shell/image-input-choice";
 import { InlineSectionName } from "./shell/inline-section-name";
-import { MentionIdentity, SentMentionText, useBotIdentityTextColor } from "./shell/mention-display";
-import {
-  AppConnectCard,
-  ArtifactImage,
-  ChartBlockView,
-  ChoiceCard,
-  HistorySourcesCard,
-  McpApprovalCard,
-} from "./shell/message-cards";
+import { FALLBACK_BOT_COLOR, previewMessageText } from "./shell/MessageView";
 import { SidebarSectionHeader } from "./shell/sidebar-section-header";
+import {
+  collapsedRosterParentsStorageKey,
+  collapsedSidebarSectionsStorageKey,
+  readCollapsedRosterParents,
+  readCollapsedSidebarSections,
+  toggleCollapsedIdSet,
+} from "./shell/sidebar-storage";
 import {
   commitSpaceRename,
   restoreSidebarSectionOrder,
   sidebarGroupsForSpaces,
 } from "./shell/space-sidebar";
+import { Transcript } from "./shell/Transcript";
 import { useContextPress } from "./shell/use-context-press";
 import { WindowChrome } from "./WindowChrome";
+
+export { Composer } from "./shell/Composer";
 
 type SidebarChatTarget = {
   kind: "bot" | "group";
@@ -382,23 +311,26 @@ type SidebarChatTarget = {
 const BotContextMenu = lazyOverlay(() =>
   import("./BotContextMenu").then((module) => module.BotContextMenu),
 );
+
 const MessagingSettingsOverlay = lazyOverlay(() =>
   import("./MessagingSettingsOverlay").then((module) => module.MessagingSettingsOverlay),
 );
+
 const SettingsOverlay = lazyOverlay(() =>
   import("./SettingsOverlay").then((module) => module.SettingsOverlay),
 );
+
 const PeerMessagesOverlay = lazyOverlay(() =>
   import("./PeerMessagesOverlay").then((module) => module.PeerMessagesOverlay),
 );
+
 const PluginsOverlay = lazyOverlay(() =>
   import("./PluginsOverlay").then((module) => module.PluginsOverlay),
 );
+
 const McpServersOverlay = lazyOverlay(() =>
   import("./McpServersOverlay").then((module) => module.McpServersOverlay),
 );
-
-type PendingAttachment = PendingComposerAttachment;
 
 type PendingBrowserNotification = {
   event: Pick<ProductEvent, "id" | "type" | "threadId" | "botId" | "payload">;
@@ -407,68 +339,19 @@ type PendingBrowserNotification = {
   groupNotification: boolean;
 };
 
-const ATTACHMENT_ACCEPT = ATTACHMENT_ALLOWED_MIME_TYPES.join(",");
-/** Identity colour for bots the roster no longer knows about. */
-const FALLBACK_BOT_COLOR = "#85858A";
 /** Bound Settings leave so a hung voice status refresh cannot block dismissal. */
 const VOICE_STATUS_REFRESH_TIMEOUT_MS = 10_000;
+
 const MOBILE_SIDEBAR_SWIPE_EDGE_PX = 32;
+
 const MOBILE_SIDEBAR_SWIPE_DISTANCE_PX = 56;
+
 function voiceStatusRefreshTimeout(): Promise<never> {
   return new Promise((_, reject) => {
     AbortSignal.timeout(VOICE_STATUS_REFRESH_TIMEOUT_MS).addEventListener("abort", () => {
       reject(new DOMException("Voice status refresh timed out", "TimeoutError"));
     });
   });
-}
-
-function collapsedSidebarSectionsStorageKey(userId: string | null | undefined): string | null {
-  if (!userId) return null;
-  return `rakazo:collapsed-sidebar-sections:${userId}`;
-}
-
-function collapsedRosterParentsStorageKey(userId: string | null | undefined): string | null {
-  if (!userId) return null;
-  return `rakazo:collapsed-roster-parents:${userId}`;
-}
-
-function readCollapsedIdSet(storageKey: string | null): Set<string> {
-  if (!storageKey) return new Set();
-  try {
-    const value = window.localStorage.getItem(storageKey);
-    const keys: unknown = value ? JSON.parse(value) : [];
-    return new Set(
-      Array.isArray(keys) ? keys.filter((key): key is string => typeof key === "string") : [],
-    );
-  } catch {
-    return new Set();
-  }
-}
-
-function toggleCollapsedIdSet(
-  previous: ReadonlySet<string>,
-  id: string,
-  storageKey: string | null,
-): Set<string> {
-  const next = new Set(previous);
-  if (next.has(id)) next.delete(id);
-  else next.add(id);
-  if (storageKey) {
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify([...next]));
-    } catch {
-      // Keep the UI usable when storage is unavailable.
-    }
-  }
-  return next;
-}
-
-function readCollapsedSidebarSections(userId: string | null | undefined): Set<string> {
-  return readCollapsedIdSet(collapsedSidebarSectionsStorageKey(userId));
-}
-
-function readCollapsedRosterParents(userId: string | null | undefined): Set<string> {
-  return readCollapsedIdSet(collapsedRosterParentsStorageKey(userId));
 }
 
 export function ShellPage() {
@@ -1124,6 +1007,11 @@ export function ShellPage() {
     nonce: number;
   } | null>(null);
   const clearScrollRequest = useCallback(() => setScrollRequest(null), []);
+  const [sentMessageScroll, setSentMessageScroll] = useState<{
+    scope: string;
+    seq: number;
+  } | null>(null);
+  const clearSentMessageScroll = useCallback(() => setSentMessageScroll(null), []);
   const initiallyScrolledThread = useRef<string | null>(null);
   const messageScroll = useRef<HTMLDivElement>(null);
   const pinnedAroundRef = useRef<{
@@ -1965,7 +1853,10 @@ export function ShellPage() {
     const epoch = historyEpoch.current;
     const spaceId = selectedSpaceId() ?? groupSettingsActor.current.spaceId;
     const request = ++groupRefreshEpoch.current;
-    const snap = await rpc.threads.get({ groupId: id }, signal ? { signal } : undefined);
+    const snap = await rpc.threads.get(
+      { groupId: id, includeRunActivity: true },
+      signal ? { signal } : undefined,
+    );
     markOnce("rk:renderer:thread-response");
     if (
       signal?.aborted ||
@@ -2011,7 +1902,10 @@ export function ShellPage() {
     // Apply threads.get as soon as it returns so stop/takeover status is not held behind
     // routines/skills/screen fetches (progress can advance the cursor meanwhile).
     const client = isCurrent ? createSpaceRpc(spaceId ?? null, isCurrent) : rpc;
-    const snap = await client.threads.get({ botId: id }, signal ? { signal } : undefined);
+    const snap = await client.threads.get(
+      { botId: id, includeRunActivity: true },
+      signal ? { signal } : undefined,
+    );
     markOnce("rk:renderer:thread-response");
     if (
       isCurrent?.() === false ||
@@ -2152,7 +2046,7 @@ export function ShellPage() {
       const target = targetGroupId ? { groupId: targetGroupId } : { botId: targetBotId! };
       const [page, snap] = await Promise.all([
         rpc.threads.messages({ ...target, before }),
-        rpc.threads.get(target),
+        rpc.threads.get({ ...target, includeRunActivity: true }),
       ]);
       if (
         epoch !== historyEpoch.current ||
@@ -2171,7 +2065,7 @@ export function ShellPage() {
       const admitted = current.snapshot.olderCursor !== null && next !== current.snapshot;
       if (admitted) expandedHistoryThread.current = page.threadId;
       commitSnapshot(next);
-      if (!admitted) return;
+      if (!admitted || !next) return;
       window.requestAnimationFrame(() => {
         const element = messageScroll.current;
         if (
@@ -2184,6 +2078,7 @@ export function ShellPage() {
         )
           element.scrollTop += element.scrollHeight - previousHeight;
       });
+      return next.messages;
     } catch {
       // Leave the existing page and approval controls intact; the next load can retry.
     } finally {
@@ -2462,6 +2357,7 @@ export function ShellPage() {
     if (active || !pendingJump) expandedHistoryThread.current = null;
     historyEpoch.current += 1;
     setLoadingOlder(false);
+    setSentMessageScroll(null);
   }, [active?.id, activeGroup?.id, draftScopeKey]);
 
   useEffect(() => {
@@ -2500,7 +2396,7 @@ export function ShellPage() {
             ? Promise.resolve(primed)
             : pendingJump
               ? readThreadSnapshot(abort.signal, (signal) =>
-                  rpc.threads.get({ botId: active.id }, { signal }),
+                  rpc.threads.get({ botId: active.id, includeRunActivity: true }, { signal }),
                 )
               : readThreadSnapshot(abort.signal, (signal) => refreshThread(active.id, signal)),
         );
@@ -2513,7 +2409,10 @@ export function ShellPage() {
         reader.read(readThreadSnapshot(abort.signal, (signal) => refreshThread(active.id, signal))),
       currentSnapshot: () => snapshotRef.current,
       subscribe: (cursor) =>
-        rpc.threads.subscribe({ botId: active.id, cursor }, { signal: abort.signal }),
+        rpc.threads.subscribe(
+          { botId: active.id, cursor, includeRunActivity: true },
+          { signal: abort.signal },
+        ),
       onHeartbeat: () => {
         if (reader.ownsReader()) refreshDelegatedApprovals.current();
       },
@@ -2632,7 +2531,9 @@ export function ShellPage() {
       loadInitial: () =>
         reader.read(
           pendingJump
-            ? readThreadSnapshot(abort.signal, (signal) => rpc.threads.get({ groupId }, { signal }))
+            ? readThreadSnapshot(abort.signal, (signal) =>
+                rpc.threads.get({ groupId, includeRunActivity: true }, { signal }),
+              )
             : readThreadSnapshot(abort.signal, (signal) => refreshGroupThread(groupId, signal)),
         ),
       loadHead: () =>
@@ -2642,7 +2543,11 @@ export function ShellPage() {
           readThreadSnapshot(abort.signal, (signal) => refreshGroupThread(groupId, signal)),
         ),
       currentSnapshot: () => snapshotRef.current,
-      subscribe: (cursor) => rpc.threads.subscribe({ groupId, cursor }, { signal: abort.signal }),
+      subscribe: (cursor) =>
+        rpc.threads.subscribe(
+          { groupId, cursor, includeRunActivity: true },
+          { signal: abort.signal },
+        ),
       beforeEvent: reader.beforeEvent,
       applyEvent: reader.applyEvent,
       onEvent: (event, initial) => {
@@ -3226,7 +3131,7 @@ export function ShellPage() {
     const spaceId = selectedSpaceId() ?? groupSettingsActor.current.spaceId;
     jumpGeneration.current += 1;
     const jumpId = jumpGeneration.current;
-    const snap = await rpc.threads.get(threadTarget);
+    const snap = await rpc.threads.get({ ...threadTarget, includeRunActivity: true });
     // The epoch check drops a jump that raced a conversation clear (or a bot switch): applying
     // the fetched page would pin deleted messages that every later refresh keeps restoring.
     // jumpId drops an older jump that finished after a newer click.
@@ -3509,10 +3414,6 @@ export function ShellPage() {
     () => new Set(activeSnapshot?.answerableApprovalMessageIds),
     [activeSnapshot?.answerableApprovalMessageIds],
   );
-  const workingRuns = currentRuns.filter((run) =>
-    ["running", "queued", "leased"].includes(run.status),
-  );
-  const transcriptRunning = workingRuns.length > 0;
   const composerRunning = currentRuns.some((run) => isActive(run.status));
   const exampleTarget = useMemo(
     () => ({
@@ -3699,12 +3600,6 @@ export function ShellPage() {
       refreshDelegatedApprovals.current();
     }
   }, []);
-  const narrationStatus = liveNarrationStatusLine(
-    transcriptMessages,
-    workingRuns.filter((run) => run.status === "running").map((run) => run.id),
-  );
-  const workingNarrationStatus =
-    narrationStatus === HISTORY_LOOKUP_STATUS ? t`Searching chat history` : narrationStatus;
   const pageProjection = useMemo(() => projectPageCards(transcriptMessages), [transcriptMessages]);
   const transcriptArtifactTarget = useMemo<ArtifactTarget>(
     () => (inGroup ? { groupId: groupId ?? "" } : { botId: active?.id ?? "" }),
@@ -3727,15 +3622,30 @@ export function ShellPage() {
     },
     [bots, transcriptMembers],
   );
-  const workingBots: GroupAvatarMember[] = workingRuns.map((run) => {
-    const bot = resolveTranscriptBot(run.botId);
-    return {
-      botId: run.botId,
-      color: bot?.color ?? FALLBACK_BOT_COLOR,
-      name: bot?.name,
-      status: run.status,
-    };
-  });
+  const currentThreadConnection =
+    threadConnection?.target === (inGroup ? `group:${groupId}` : `bot:${active?.id}`)
+      ? threadConnection
+      : null;
+  const status = selectRunStatus(
+    activeSnapshot,
+    currentRuns,
+    currentThreadConnection?.status === "recovering" ||
+      currentThreadConnection?.status === "failed",
+  );
+  const statusLabel = useRunStatusLabel(status);
+  const statusBot = status && resolveTranscriptBot(status.run.botId);
+  const workingStatus =
+    status && statusLabel
+      ? {
+          label: statusLabel,
+          bot: {
+            botId: status.run.botId,
+            color: statusBot?.color ?? FALLBACK_BOT_COLOR,
+            name: statusBot?.name,
+            status: status.run.status,
+          } satisfies GroupAvatarMember,
+        }
+      : undefined;
   const quotaWaits = currentRuns.flatMap((run) => {
     if (run.status !== "waiting_limit" || !run.quotaWaitUntil) return [];
     const bot = resolveTranscriptBot(run.botId);
@@ -4280,6 +4190,9 @@ export function ShellPage() {
           });
           if (!isCurrentAttempt()) return false;
           if (!sent?.runId || !sent?.taskId) throw new Error(t`Failed to send message`);
+          if (!newChat && !reroutedToGroup && stillHere()) {
+            setSentMessageScroll({ scope: originThreadKey, seq: sent.seq });
+          }
           if (botTarget && stillHere()) {
             updateSnapshot((current) =>
               applyThreadSendReceipt(
@@ -5237,10 +5150,6 @@ export function ShellPage() {
   const compactSidebar = isDesktop && layout.sidebarCollapsed;
   const currentSpace = spaces.find((space) => space.id === bootstrapMe?.spaceId);
   const currentSpaceName = currentSpace?.name ?? t`My space`;
-  const currentThreadConnection =
-    threadConnection?.target === (inGroup ? `group:${groupId}` : `bot:${active?.id}`)
-      ? threadConnection
-      : null;
   const expandSidebar = () => {
     if (
       compactSidebar &&
@@ -6581,8 +6490,13 @@ export function ShellPage() {
               scrollRef={messageScroll}
               paused={Boolean(peerConversation)}
               botName={active?.name}
+              singleBot={inGroup ? undefined : active}
               scrollRequest={scrollRequest}
               onScrollRequestHandled={clearScrollRequest}
+              sentMessageSeq={
+                sentMessageScroll?.scope === draftScopeKey ? sentMessageScroll.seq : null
+              }
+              onSentMessageScrolled={clearSentMessageScroll}
               artifactTarget={transcriptArtifactTarget}
               messages={transcriptMessages}
               pageProjection={pageProjection}
@@ -6591,9 +6505,7 @@ export function ShellPage() {
               loadingOlder={loadingOlder}
               answerableAskMessageId={answerableAskMessageId}
               answerableApprovalMessageIds={answerableApprovalMessageIds}
-              running={transcriptRunning}
-              workingBots={workingBots}
-              workingNarrationStatus={workingNarrationStatus}
+              workingStatus={workingStatus}
               quotaWaits={quotaWaits}
               onLoadOlder={loadOlder}
               onOpenBot={openBot}
@@ -6651,6 +6563,8 @@ export function ShellPage() {
               active={!peerConversation}
               draftState={composerDraft}
               onDraftChange={updateComposerDraft}
+              historyMessages={transcriptMessages}
+              onLoadOlderHistory={activeSnapshot?.olderCursor == null ? undefined : loadOlder}
               activeName={
                 inNewChat
                   ? pendingChat.botIds
@@ -6787,7 +6701,93 @@ export function ShellPage() {
         open={panelVisible}
         panel={panel ?? "closed"}
       >
-        {panel && (active || activeGroup || panel === "create") ? (
+        {panel === "settings" && active ? (
+          <BotSettings
+            key={active.id}
+            bot={active}
+            memoryProviderConfigured={memoryProviderConfig != null}
+            packageTools={
+              creationSpaceId === active.spaceId ? (
+                <BotPackageTools
+                  botId={active.id}
+                  spaceId={active.spaceId}
+                  isCurrent={creationScope.scopeCurrent}
+                />
+              ) : undefined
+            }
+            packageSkills={
+              creationSpaceId === active.spaceId ? (
+                <BotPackageSkills
+                  botId={active.id}
+                  spaceId={active.spaceId}
+                  isCurrent={creationScope.scopeCurrent}
+                />
+              ) : undefined
+            }
+            transferTools={
+              creationSpaceId === active.spaceId ? (
+                <DeploymentTransferTools
+                  botId={active.id}
+                  spaceId={active.spaceId}
+                  isCurrent={creationScope.scopeCurrent}
+                />
+              ) : undefined
+            }
+            onSkillsChange={setAgentSkills}
+            onSave={async ({ computerMode, ...patch }) => {
+              const generation = currentSpaceSelectionGeneration();
+              const options = { context: { spaceId: active.spaceId } };
+              if (computerMode !== undefined) invalidateComputerBoot();
+              const updated = await (computerMode === undefined
+                ? rpc.bots.update({ botId: active.id, ...patch }, options)
+                : rpc.bots.setComputer({ botId: active.id, mode: computerMode }, options)
+              ).catch(async (error: unknown) => {
+                if (
+                  isReadAloudConflict(error) &&
+                  generation === currentSpaceSelectionGeneration()
+                ) {
+                  await refreshBots().catch(() => undefined);
+                }
+                throw error;
+              });
+              if (generation === currentSpaceSelectionGeneration()) {
+                setBots((current) => current.map((bot) => (bot.id === updated.id ? updated : bot)));
+                await refreshBots().catch(() => undefined);
+              }
+              return updated;
+            }}
+            onReloadInstructions={async () => {
+              const generation = currentSpaceSelectionGeneration();
+              const latest = await rpc.bots.get(
+                { botId: active.id },
+                { context: { spaceId: active.spaceId } },
+              );
+              if (generation === currentSpaceSelectionGeneration()) {
+                setBots((current) => current.map((bot) => (bot.id === latest.id ? latest : bot)));
+              }
+              return latest.instructions;
+            }}
+            onExport={async () => {
+              const manifest = await rpc.export.botSettings(
+                { botId: active.id },
+                { context: { spaceId: active.spaceId } },
+              );
+              const blob = new Blob([JSON.stringify(manifest, null, 2)], {
+                type: "application/json",
+              });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `${active.name.toLowerCase().replace(/\s+/g, "-")}-export.json`;
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+            onClear={() => setClearTarget({ kind: "bot", chat: active })}
+            onClose={() => setPanel(null)}
+            onShowComputer={() => setPanel("computer")}
+          />
+        ) : null}
+        {panel && panel !== "settings" && (active || activeGroup || panel === "create") ? (
           <div className="rk-scroll h-full w-full overflow-y-auto px-5 py-[17px]">
             {panel !== "routine" &&
             panel !== "create" &&
@@ -6797,8 +6797,6 @@ export function ShellPage() {
                 <span className="text-[13.5px] text-muted-foreground">
                   {panel === "pages" ? (
                     <Trans>Pages</Trans>
-                  ) : panel === "settings" ? (
-                    <Trans>Settings</Trans>
                   ) : active ? (
                     panel === "computer" && savingWorkspace ? (
                       <Trans>Computer</Trans>
@@ -6833,9 +6831,9 @@ export function ShellPage() {
                     <Button
                       variant="ghost"
                       size="icon-sm"
-                      aria-label={panel === "settings" ? t`Show computer` : t`Show settings`}
-                      onClick={() => setPanel(panel === "settings" ? "computer" : "settings")}
-                      className={panel === "settings" ? "text-foreground" : "text-muted-foreground"}
+                      aria-label={t`Show settings`}
+                      onClick={() => setPanel("settings")}
+                      className="text-muted-foreground"
                     >
                       <Settings size={16} strokeWidth={1.7} />
                     </Button>
@@ -7055,65 +7053,6 @@ export function ShellPage() {
                     : undefined
                 }
                 onCancel={() => setPanel(null)}
-              />
-            ) : null}
-            {panel === "settings" && active ? (
-              <BotSettings
-                key={active.id}
-                bot={active}
-                memoryProviderConfigured={memoryProviderConfig != null}
-                packageTools={
-                  creationSpaceId === active.spaceId ? (
-                    <>
-                      <BotPackageTools
-                        key={`${creationScope.scopeKey}:${active.id}`}
-                        botId={active.id}
-                        spaceId={active.spaceId}
-                        isCurrent={creationScope.scopeCurrent}
-                      />
-                      <DeploymentTransferTools
-                        key={`transfer:${creationScope.scopeKey}:${active.id}`}
-                        botId={active.id}
-                        spaceId={active.spaceId}
-                        isCurrent={creationScope.scopeCurrent}
-                      />
-                    </>
-                  ) : undefined
-                }
-                onSkillsChange={setAgentSkills}
-                onSave={async ({ computerMode, ...patch }) => {
-                  if (computerMode !== undefined && computerMode !== active.computerMode) {
-                    invalidateComputerBoot();
-                    await rpc.bots.setComputer({
-                      botId: active.id,
-                      mode: computerMode,
-                    });
-                  }
-                  const updated = await rpc.bots
-                    .update({ botId: active.id, ...patch })
-                    .catch(async (error: unknown) => {
-                      if (isReadAloudConflict(error)) await refreshBots().catch(() => undefined);
-                      throw error;
-                    });
-                  setBots((current) =>
-                    current.map((bot) => (bot.id === updated.id ? updated : bot)),
-                  );
-                  // Persistence succeeded; a failed navigation refresh must not undo the tool edit.
-                  await refreshBots().catch(() => undefined);
-                }}
-                onExport={async () => {
-                  const manifest = await rpc.export.bot({ botId: active.id });
-                  const blob = new Blob([JSON.stringify(manifest, null, 2)], {
-                    type: "application/json",
-                  });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement("a");
-                  a.href = url;
-                  a.download = `${active.name.toLowerCase().replace(/\s+/g, "-")}-export.json`;
-                  a.click();
-                  URL.revokeObjectURL(url);
-                }}
-                onClear={() => setClearTarget({ kind: "bot", chat: active })}
               />
             ) : null}
             {panel === "routine" && active ? (
@@ -8185,1758 +8124,6 @@ export function ShellPage() {
   return <PagesProvider value={pages}>{shell}</PagesProvider>;
 }
 
-const Transcript = memo(function Transcript({
-  paused,
-  botName,
-  scrollRef,
-  scrollRequest,
-  onScrollRequestHandled,
-  artifactTarget,
-  messages,
-  pageProjection,
-  showToolActivity,
-  olderCursor,
-  loadingOlder,
-  answerableAskMessageId,
-  answerableApprovalMessageIds,
-  running,
-  workingBots,
-  workingNarrationStatus,
-  quotaWaits,
-  onLoadOlder,
-  onOpenBot,
-  onAnswer,
-  delegatedApprovals,
-  onAnswerDelegated,
-  onReply,
-  onQuote,
-  onReact,
-  onJumpToMessage,
-  onOpenPeerMessages,
-  memberName,
-  peerBot,
-  mentionTargets,
-  onRefresh,
-  onBotChanged,
-  onConnectionsChanged,
-  onAddRoutine,
-  canSpeakBot,
-  speakingMessageId,
-  onSpeak,
-  onOpenComputer,
-}: {
-  paused: boolean;
-  botName?: string;
-  scrollRef: RefObject<HTMLDivElement | null>;
-  scrollRequest: { messageId: string; nonce: number } | null;
-  onScrollRequestHandled: () => void;
-  artifactTarget: ArtifactTarget;
-  messages: ThreadMessage[];
-  pageProjection: ReturnType<typeof projectPageCards<ThreadMessage>>;
-  showToolActivity: boolean;
-  olderCursor: number | null;
-  loadingOlder: boolean;
-  answerableAskMessageId: string | null;
-  answerableApprovalMessageIds: ReadonlySet<string>;
-  running: boolean;
-  workingBots: GroupAvatarMember[];
-  workingNarrationStatus?: string;
-  quotaWaits: { id: string; bot: GroupAvatarMember; label: string }[];
-  onLoadOlder: () => void | Promise<void>;
-  onOpenBot: (botId: string) => void;
-  onAnswer: (
-    message: ThreadMessage,
-    text: string,
-    username?: string,
-    login?: WebsiteLoginAnswer,
-  ) => Promise<void>;
-  delegatedApprovals: ReadonlyMap<string, DelegatedApproval[]>;
-  onAnswerDelegated: (approval: DelegatedApproval, action: string) => Promise<void>;
-  onReply: (message: ThreadMessage) => void;
-  onQuote: (message: ThreadMessage, quote: string) => void;
-  onReact: (message: ThreadMessage, reaction: MessageReaction) => Promise<void>;
-  onJumpToMessage: (messageId: string) => void;
-  onOpenPeerMessages: (peer: { botId?: string; peerBotId: string; peerBotName: string }) => void;
-  memberName?: (botId: string | undefined) => string | undefined;
-  peerBot: (botId: string) => { name?: string; color: string; status?: string } | undefined;
-  mentionTargets: readonly ComposerMention[];
-  onRefresh: () => Promise<void>;
-  onBotChanged: () => Promise<void>;
-  onConnectionsChanged: () => void;
-  onAddRoutine: (name: string, prompt: string) => void;
-  canSpeakBot: (botId?: string) => boolean;
-  speakingMessageId: string | null;
-  onSpeak: (message: ThreadMessage) => void;
-  onOpenComputer: (botId?: string) => void;
-}) {
-  const { t } = useLingui();
-  const artifactDescriptions = useMemo(() => messageAttachmentLabels(messages), [messages]);
-  const [atEnd, setAtEnd] = useState(true);
-  const following = useRef(true);
-  const autoScrolling = useRef(false);
-  const lastScrollTop = useRef<number | null>(null);
-  const autoScrollTimer = useRef<number | undefined>(undefined);
-  const jumpButtonRef = useRef<HTMLButtonElement>(null);
-  const messageById = useMemo(
-    () => new Map(messages.map((message) => [message.id, message])),
-    [messages],
-  );
-  const reactionView = useMemo(
-    () => projectMessageReactions(pageProjection.visibleMessages),
-    [pageProjection],
-  );
-  const separatorIds = timeSeparatorIds(
-    reactionView.visibleMessages.filter((message) =>
-      messageHasVisibleBlocks(message.blocks, showToolActivity),
-    ),
-  );
-  const workingBotName = workingBots.length === 1 ? workingBots[0]?.name : undefined;
-  const workingLabel =
-    workingBotName != null && workingBotName !== ""
-      ? t`${workingBotName} is working`
-      : t`Bots are working`;
-  const [quoteDraft, setQuoteDraft] = useState<{
-    message: ThreadMessage;
-    text: string;
-    range: Range;
-  } | null>(null);
-  const selectingWithMouse = useRef(false);
-
-  const evaluateSelection = useCallback(() => {
-    const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
-      setQuoteDraft(null);
-      return;
-    }
-    const range = selection.getRangeAt(0);
-    const contentOf = (node: Node) =>
-      (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>(
-        "[data-quote-message-id]",
-      ) ?? null;
-    const startContent = contentOf(range.startContainer);
-    const endContent = contentOf(range.endContainer);
-    // selection.toString() serializes the whole range (a Ctrl+A transcript is
-    // unbounded), so it only runs once both endpoints sit in one message.
-    const draft = quoteDraftForSelection(
-      {
-        startContent,
-        endContent,
-        text: startContent && startContent === endContent ? selection.toString() : "",
-      },
-      messageById,
-    );
-    setQuoteDraft((prev) => {
-      if (!draft) return null;
-      // Repeat firings for an unchanged selection reuse the draft so the
-      // transcript isn't re-rendered by every unrelated selection event. A
-      // moved selection (e.g. keyboard-selecting a second occurrence of the
-      // same text) must carry its new Range — the pill anchors to it.
-      if (
-        prev &&
-        prev.message === draft.message &&
-        prev.text === draft.text &&
-        prev.range.compareBoundaryPoints(Range.START_TO_START, range) === 0 &&
-        prev.range.compareBoundaryPoints(Range.END_TO_END, range) === 0
-      ) {
-        return prev;
-      }
-      return { ...draft, range };
-    });
-  }, [messageById]);
-
-  // Keyboard and assistive-tech selections never reach a mouseup, so the pill
-  // lifecycle listens on selectionchange; the mouse flag keeps it hidden while
-  // a drag is still in flight.
-  useEffect(() => {
-    if (paused) {
-      setQuoteDraft(null);
-      return;
-    }
-    const onMouseDown = (event: MouseEvent) => {
-      selectingWithMouse.current = true;
-      if ((event.target as Element | null)?.closest?.("[data-quote-selection]")) return;
-      setQuoteDraft(null);
-    };
-    const onMouseUp = () => {
-      selectingWithMouse.current = false;
-      evaluateSelection();
-    };
-    const onSelectionChange = () => {
-      if (!selectingWithMouse.current) evaluateSelection();
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setQuoteDraft(null);
-    };
-    // A drag that ends outside the window never fires document mouseup; reset
-    // the flag on blur so keyboard selections keep working afterwards.
-    const onWindowBlur = () => {
-      selectingWithMouse.current = false;
-    };
-    document.addEventListener("mousedown", onMouseDown, true);
-    document.addEventListener("mouseup", onMouseUp, true);
-    document.addEventListener("selectionchange", onSelectionChange);
-    document.addEventListener("keydown", onKey);
-    window.addEventListener("blur", onWindowBlur);
-    return () => {
-      document.removeEventListener("mousedown", onMouseDown, true);
-      document.removeEventListener("mouseup", onMouseUp, true);
-      document.removeEventListener("selectionchange", onSelectionChange);
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("blur", onWindowBlur);
-    };
-  }, [evaluateSelection, paused]);
-  const snapToEnd = useCallback(() => {
-    const element = scrollRef.current;
-    if (!element) return;
-    following.current = true;
-    autoScrolling.current = false;
-    setAtEnd(true);
-    element.scrollTo({ top: element.scrollHeight, behavior: "auto" });
-  }, [scrollRef]);
-
-  const jumpToLatest = useCallback(() => {
-    const element = scrollRef.current;
-    if (!element) return;
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    following.current = true;
-    autoScrolling.current = !reducedMotion;
-    setAtEnd(true);
-    element.scrollTo({
-      top: element.scrollHeight,
-      behavior: reducedMotion ? "auto" : "smooth",
-    });
-    window.clearTimeout(autoScrollTimer.current);
-    // Fallback only: onScroll clears autoScrolling once near-end is reached.
-    autoScrollTimer.current = window.setTimeout(
-      () => {
-        autoScrolling.current = false;
-      },
-      reducedMotion ? 0 : 2_000,
-    );
-  }, [scrollRef]);
-
-  const scrolledJump = useRef<number | null>(null);
-  const jumpScrolling = useRef(false);
-  const jumpScrollTimer = useRef<number | undefined>(undefined);
-  const endJumpScroll = useCallback(() => {
-    jumpScrolling.current = false;
-    window.clearTimeout(jumpScrollTimer.current);
-    scrollRef.current?.removeEventListener("scrollend", endJumpScroll);
-  }, [scrollRef]);
-  // A jump scroll must win over follow-the-tail: unfollow inside the commit
-  // that mounts the row so a live commit cannot cancel the animation, keep
-  // retrying while the pinned window is still rendering, and suppress the
-  // near-end follow re-arm only for the jump's own scroll events — scrollend
-  // (or user input interrupting it, which also fires scrollend) ends the
-  // suppression, with the timeout as fallback when no scroll happens.
-  useLayoutEffect(() => {
-    if (paused || !scrollRequest || scrolledJump.current === scrollRequest.nonce) return;
-    const element = scrollRef.current;
-    const visualId =
-      pageProjection.foldedInto.get(scrollRequest.messageId) ?? scrollRequest.messageId;
-    const row = element?.querySelector(`[data-message-id="${CSS.escape(visualId)}"]`);
-    if (!element || !row) return;
-    scrolledJump.current = scrollRequest.nonce;
-    following.current = false;
-    autoScrolling.current = false;
-    jumpScrolling.current = true;
-    element.addEventListener("scrollend", endJumpScroll, { once: true });
-    window.clearTimeout(jumpScrollTimer.current);
-    jumpScrollTimer.current = window.setTimeout(endJumpScroll, 2_000);
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    // Center synchronously so streamed layout updates cannot interrupt the jump.
-    row.scrollIntoView({ behavior: "auto", block: "center" });
-    row.animate(
-      reducedMotion
-        ? [{ backgroundColor: "var(--muted)" }, { backgroundColor: "var(--muted)" }]
-        : [
-            { backgroundColor: "transparent" },
-            { backgroundColor: "var(--muted)" },
-            { backgroundColor: "transparent" },
-          ],
-      { duration: 1200 },
-    );
-    onScrollRequestHandled();
-  }, [pageProjection, paused, scrollRequest, scrollRef, endJumpScroll, onScrollRequestHandled]);
-
-  useLayoutEffect(() => {
-    if (paused) {
-      following.current = false;
-      return;
-    }
-    if (following.current) snapToEnd();
-  }, [messages, running, snapToEnd, paused]);
-
-  useLayoutEffect(() => {
-    const button = jumpButtonRef.current;
-    if (atEnd && button && document.activeElement === button) {
-      button.blur();
-    }
-  }, [atEnd]);
-
-  const loadOlder = useCallback(() => {
-    const wasFollowing = following.current;
-    // Prepend must not race the messages-driven snap-to-end follow path.
-    following.current = false;
-    autoScrolling.current = false;
-    const pending = onLoadOlder();
-    if (!pending) return;
-    return Promise.resolve(pending).catch((error) => {
-      const element = scrollRef.current;
-      if (wasFollowing && element && transcriptIsNearEnd(element)) {
-        following.current = true;
-        setAtEnd(true);
-      }
-      throw error;
-    });
-  }, [onLoadOlder, scrollRef]);
-
-  useEffect(
-    () => () => {
-      window.clearTimeout(autoScrollTimer.current);
-      window.clearTimeout(jumpScrollTimer.current);
-    },
-    [],
-  );
-
-  return (
-    <div className="relative flex min-h-0 flex-1">
-      <div
-        ref={scrollRef}
-        data-testid="transcript"
-        onPointerDown={(event) => {
-          lastScrollTop.current = event.currentTarget.scrollTop;
-          autoScrolling.current = false;
-          following.current = false;
-        }}
-        onTouchStart={(event) => {
-          lastScrollTop.current = event.currentTarget.scrollTop;
-          autoScrolling.current = false;
-          following.current = false;
-        }}
-        onWheel={(event) => {
-          if (event.deltaY < 0) {
-            lastScrollTop.current = event.currentTarget.scrollTop;
-            autoScrolling.current = false;
-            following.current = false;
-          }
-        }}
-        onScroll={(event) => {
-          const scrolledDown = transcriptMovedDown(
-            lastScrollTop.current,
-            event.currentTarget.scrollTop,
-          );
-          lastScrollTop.current = event.currentTarget.scrollTop;
-          const nearEnd = transcriptIsNearEnd(event.currentTarget);
-          setAtEnd(nearEnd);
-          // A jump scroll owns the viewport until its animation settles; its
-          // own near-end crossings must not re-arm tail-following.
-          if (jumpScrolling.current) return;
-          if (nearEnd) {
-            if (scrolledDown) following.current = true;
-            if (autoScrolling.current) {
-              autoScrolling.current = false;
-              window.clearTimeout(autoScrollTimer.current);
-            }
-          } else if (!autoScrolling.current) {
-            following.current = false;
-          }
-        }}
-        className="rk-scroll @container/chat min-h-0 flex-1 overflow-y-auto px-4 py-5 @[480px]/conversation:px-7 @[480px]/conversation:py-6"
-      >
-        <div
-          data-testid="conversation-column"
-          className="mx-auto flex w-full max-w-[764px] flex-col gap-5"
-        >
-          {olderCursor != null ? (
-            <button
-              type="button"
-              disabled={loadingOlder}
-              onClick={() => void loadOlder()}
-              className="self-center rounded-lg px-3 py-1.5 text-[13px] text-muted-foreground hover:bg-muted hover:text-foreground/75 disabled:opacity-50"
-            >
-              {loadingOlder ? t`Loading…` : t`Load earlier messages`}
-            </button>
-          ) : null}
-          {groupVoiceChats(reactionView.visibleMessages).map((item) => {
-            if (item.kind === "voiceChat") {
-              return (
-                <div key={item.key}>
-                  {item.messages[0] && separatorIds.has(item.messages[0].id) ? (
-                    <TimeSeparator
-                      createdAt={item.messages[0].createdAt}
-                      locale={i18n.locale || "en"}
-                    />
-                  ) : null}
-                  <VoiceChatCard group={item} revealMessageId={scrollRequest?.messageId} />
-                </div>
-              );
-            }
-            const foldedPages = pageProjection.pages.get(item.message.id) ?? [];
-            const message = foldedPages.length
-              ? { ...item.message, blocks: [...item.message.blocks, ...foldedPages] }
-              : item.message;
-            if (!messageHasVisibleBlocks(message.blocks, showToolActivity)) return null;
-            const peerReceipt = isPeerReceiptBlocks(message.blocks);
-            const messageReactions = reactionView.reactions.get(message.id);
-            return (
-              <Fragment key={message.id}>
-                {separatorIds.has(message.id) ? (
-                  <TimeSeparator createdAt={message.createdAt} locale={i18n.locale || "en"} />
-                ) : null}
-                <div
-                  data-message-id={message.id}
-                  className={peerReceipt ? "relative py-0.5" : "group/message relative hover:z-20"}
-                >
-                  <div
-                    className={
-                      peerReceipt
-                        ? undefined
-                        : `relative flex ${message.role === "user" ? "justify-end" : "justify-start"}`
-                    }
-                  >
-                    <div
-                      data-testid={peerReceipt ? undefined : "message-bubble-frame"}
-                      className={
-                        peerReceipt
-                          ? undefined
-                          : `relative ${message.blocks.some((block) => block.kind === "page") ? "w-full" : "w-fit"} min-w-0 ${
-                              message.blocks.some((block) => block.kind === "page")
-                                ? "w-full max-w-[88%]"
-                                : message.role === "user"
-                                  ? "max-w-[85%]"
-                                  : "max-w-[88%]"
-                            }`
-                      }
-                    >
-                      <MessageView
-                        pageUpdated={(block) => pageProjection.isSuperseded(message.id, block)}
-                        artifactDescriptions={artifactDescriptions}
-                        artifactTarget={artifactTarget}
-                        message={message}
-                        canAnswer={
-                          message.blocks.some(isApprovalAskBlock)
-                            ? answerableApprovalMessageIds.has(message.id)
-                            : message.id === answerableAskMessageId
-                        }
-                        onOpenBot={onOpenBot}
-                        onOpenPeerMessages={onOpenPeerMessages}
-                        onAnswer={onAnswer}
-                        speakerName={
-                          peerReceipt
-                            ? undefined
-                            : message.role === "bot"
-                              ? (memberName?.(message.botId) ??
-                                (message.botId ? peerBot(message.botId)?.name : undefined) ??
-                                botName ??
-                                t`Bot`)
-                              : undefined
-                        }
-                        memberName={memberName}
-                        peerBot={peerBot}
-                        mentionTargets={mentionTargets}
-                        replyParent={
-                          message.replyToMessageId
-                            ? messageById.get(message.replyToMessageId)
-                            : undefined
-                        }
-                        onJumpToMessage={onJumpToMessage}
-                        onRefresh={onRefresh}
-                        onBotChanged={onBotChanged}
-                        onConnectionsChanged={onConnectionsChanged}
-                        onAddRoutine={onAddRoutine}
-                        voiceReady={speakingMessageId === message.id || canSpeakBot(message.botId)}
-                        speaking={speakingMessageId === message.id}
-                        onSpeak={() => onSpeak(message)}
-                        onOpenComputer={onOpenComputer}
-                        showToolActivity={showToolActivity}
-                        hoverActions={
-                          peerReceipt ? undefined : (
-                            <MessageHoverActions
-                              message={message}
-                              side={message.role === "user" ? "start" : "end"}
-                              onReply={onReply}
-                              onReact={onReact}
-                            />
-                          )
-                        }
-                      />
-                      {message.messagingDelivery ? (
-                        <MessagingDeliveryLabel delivery={message.messagingDelivery} />
-                      ) : null}
-                      {delegatedApprovals.get(message.id)?.map((approval) => (
-                        <DelegatedApprovalCard
-                          key={approval.effectId}
-                          approval={approval}
-                          onAnswer={onAnswerDelegated}
-                          onOpenBot={onOpenBot}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                  {!peerReceipt && message.role !== "bot" && !message.id.startsWith("progress:") ? (
-                    <time
-                      dateTime={message.createdAt}
-                      data-testid="message-hover-time"
-                      className={cn(
-                        "pointer-events-none absolute top-1 z-10 text-xs tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover/message:opacity-100 group-focus-within/message:opacity-100 group-has-[[aria-expanded=true]]/message:opacity-100 [@media(hover:none)]:transition-none",
-                        // Hover keeps the date in the side margin. Touch leaves that margin for the bubble and drops the revealed time under it.
-                        message.role === "user"
-                          ? "start-0 max-w-[max(8rem,16%)] text-start"
-                          : "end-0 max-w-[max(8rem,12%)] text-end",
-                        "[@media(hover:none)]:group-hover/message:static [@media(hover:none)]:group-focus-within/message:static [@media(hover:none)]:group-has-[[aria-expanded=true]]/message:static",
-                        "[@media(hover:none)]:group-hover/message:block [@media(hover:none)]:group-focus-within/message:block [@media(hover:none)]:group-has-[[aria-expanded=true]]/message:block",
-                        "[@media(hover:none)]:group-hover/message:mt-1 [@media(hover:none)]:group-focus-within/message:mt-1 [@media(hover:none)]:group-has-[[aria-expanded=true]]/message:mt-1",
-                        "[@media(hover:none)]:group-hover/message:w-full [@media(hover:none)]:group-focus-within/message:w-full [@media(hover:none)]:group-has-[[aria-expanded=true]]/message:w-full",
-                        "[@media(hover:none)]:group-hover/message:max-w-none [@media(hover:none)]:group-focus-within/message:max-w-none [@media(hover:none)]:group-has-[[aria-expanded=true]]/message:max-w-none",
-                        message.role === "user"
-                          ? "[@media(hover:none)]:group-hover/message:text-end [@media(hover:none)]:group-focus-within/message:text-end [@media(hover:none)]:group-has-[[aria-expanded=true]]/message:text-end"
-                          : "[@media(hover:none)]:group-hover/message:text-start [@media(hover:none)]:group-focus-within/message:text-start [@media(hover:none)]:group-has-[[aria-expanded=true]]/message:text-start",
-                      )}
-                    >
-                      {formatMessageTime(message.createdAt, i18n.locale || "en")}
-                    </time>
-                  ) : null}
-                  {!peerReceipt && messageReactions ? (
-                    <div
-                      data-testid="message-reactions"
-                      className={cn(
-                        "mt-1 flex flex-wrap gap-1",
-                        message.role === "user" && "justify-end",
-                      )}
-                    >
-                      {[...messageReactions].map(([emoji, count]) => (
-                        <span
-                          key={emoji}
-                          className="rounded-full border border-border bg-muted px-2 py-0.5 text-xs"
-                        >
-                          {emoji}
-                          {count > 1 ? ` ${count}` : ""}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              </Fragment>
-            );
-          })}
-          {running &&
-          !messages.some(
-            (message) =>
-              message.id.startsWith("progress:") &&
-              message.blocks.some(
-                (block) =>
-                  block.kind === "progress" && !isToolActivityBlock(block) && Boolean(block.text),
-              ),
-          ) ? (
-            <ActiveBotGlyph
-              bots={workingBots}
-              label={workingLabel}
-              narrationStatus={workingNarrationStatus}
-            />
-          ) : null}
-          {quotaWaits.map(({ id, bot, label }) => (
-            <ActiveBotGlyph
-              key={id}
-              bots={[bot]}
-              label={label}
-              narrationStatus={label}
-              wrapNarration
-            />
-          ))}
-        </div>
-      </div>
-      {!paused && quoteDraft ? (
-        <QuoteSelectionButton
-          range={quoteDraft.range}
-          onQuote={() => {
-            onQuote(quoteDraft.message, quoteDraft.text);
-            window.getSelection()?.removeAllRanges();
-            setQuoteDraft(null);
-          }}
-        />
-      ) : null}
-      <button
-        ref={jumpButtonRef}
-        type="button"
-        aria-label={t`Jump to latest`}
-        aria-hidden={atEnd}
-        tabIndex={atEnd ? -1 : 0}
-        onClick={jumpToLatest}
-        className={`absolute bottom-4 left-1/2 z-20 grid h-9 w-9 -translate-x-1/2 place-items-center rounded-full border border-border bg-muted/95 text-foreground/75 shadow-md backdrop-blur transition-[opacity,transform,background-color] duration-200 ease-[cubic-bezier(.22,1,.36,1)] hover:bg-border motion-reduce:transition-none ${
-          atEnd ? "pointer-events-none translate-y-2 opacity-0" : "translate-y-0 opacity-100"
-        }`}
-      >
-        <ArrowDown size={17} strokeWidth={1.8} />
-      </button>
-    </div>
-  );
-});
-
-/**
- * Floating Quote action anchored to the selection's bounding rect. Measures
- * itself after mount so it can flip below the selection when there is no room
- * above and stay clamped inside the viewport; re-anchors on scroll/resize.
- */
-const QuoteSelectionButton = memo(function QuoteSelectionButton({
-  range,
-  onQuote,
-}: {
-  range: Range;
-  onQuote: () => void;
-}) {
-  const { t } = useLingui();
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const [placement, setPlacement] = useState<{
-    top: number;
-    left: number;
-  } | null>(null);
-
-  useLayoutEffect(() => {
-    const update = () => {
-      if (range.collapsed || !document.contains(range.commonAncestorContainer)) {
-        setPlacement(null);
-        return;
-      }
-      const rect = range.getBoundingClientRect();
-      const width = buttonRef.current?.offsetWidth ?? 0;
-      const height = buttonRef.current?.offsetHeight ?? 0;
-      const top = rect.top >= height + 8 ? rect.top - height - 8 : rect.bottom + 8;
-      setPlacement({
-        top: Math.max(8, Math.min(top, window.innerHeight - height - 8)),
-        left: Math.min(
-          Math.max(rect.left + rect.width / 2, width / 2 + 8),
-          window.innerWidth - width / 2 - 8,
-        ),
-      });
-    };
-    update();
-    window.addEventListener("resize", update);
-    // Scroll doesn't bubble — listen on the capture phase to catch any scroller.
-    window.addEventListener("scroll", update, { capture: true, passive: true });
-    return () => {
-      window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
-    };
-  }, [range]);
-
-  return createPortal(
-    <button
-      ref={buttonRef}
-      type="button"
-      data-quote-selection
-      data-testid="quote-selection"
-      onMouseDown={(event) => {
-        // Keep the highlight alive until the click commits the quote.
-        event.preventDefault();
-        event.stopPropagation();
-      }}
-      onClick={onQuote}
-      style={placement ? { top: placement.top, left: placement.left } : { visibility: "hidden" }}
-      className="fixed z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-[13px] font-medium text-foreground shadow-md hover:bg-muted"
-    >
-      <TextQuote size={13} strokeWidth={2} />
-      {t`Quote`}
-    </button>,
-    document.body,
-  );
-});
-
-export const Composer = memo(function Composer({
-  imageAdmissionRevision = "",
-  imageAdmissionTarget,
-  imageAdmissionMessages,
-  imageSendRefusal,
-  pageSession,
-  draftKey,
-  active,
-  draftState,
-  onDraftChange,
-  artifactTarget,
-  activeName,
-  running,
-  disabled,
-  pendingAttachments,
-  attachmentNotice,
-  sendError,
-  runError,
-  runErrorId,
-  onAddKey,
-  onChooseImageModel,
-  onRunErrorPresented,
-  onDismissError,
-  sending,
-  fileInputRef,
-  onAttachmentPick,
-  onRemoveAttachment,
-  onSend,
-  onStop,
-  onVoice,
-  replyTarget,
-  replyQuote,
-  replyTargetName,
-  onClearReply,
-  mentionTargets,
-  agentSkills,
-  onSlashOpen,
-  onSlashAction,
-}: {
-  imageAdmissionRevision?: string;
-  imageAdmissionTarget?: Parameters<typeof rpc.threads.imageInput>[0];
-  imageAdmissionMessages?: readonly ThreadMessage[];
-  imageSendRefusal?: { revision: number; status: "unsupported" | "unknown"; botId?: string };
-  pageSession?: PageSession;
-  draftKey: string | null;
-  active: boolean;
-  draftState: ComposerDraft;
-  onDraftChange: (change: ComposerDraftChange) => void;
-  activeName?: string;
-  running: boolean;
-  disabled?: boolean;
-  pendingAttachments: PendingAttachment[];
-  attachmentNotice: string | null;
-  sendError: string | null;
-  runError: string | null;
-  runErrorId: string | null;
-  onAddKey?: () => void;
-  onChooseImageModel?: (botId?: string) => void;
-  onRunErrorPresented: (runId: string) => void;
-  onDismissError: () => void;
-  sending: boolean;
-  fileInputRef: RefObject<HTMLInputElement | null>;
-  onAttachmentPick: (files: FileList | null) => void | Promise<void>;
-  onRemoveAttachment: (attachment: PendingAttachment) => void;
-  onSend: (text: string, mentions: ComposerMention[], submittedVersion: number) => Promise<boolean>;
-  onStop: () => Promise<void>;
-  onVoice?: () => void;
-  artifactTarget: ArtifactTarget;
-  replyTarget?: ThreadMessage | null;
-  replyQuote?: string | null;
-  replyTargetName?: string;
-  onClearReply?: () => void;
-  mentionTargets?: ComposerMention[];
-  agentSkills?: AgentSkillCatalogEntry[];
-  onSlashOpen?: () => void;
-  onSlashAction?: (action: SlashActionId) => void;
-}) {
-  const { t } = useLingui();
-  const dock = useSyncExternalStore(
-    pageSession?.dock.subscribe ?? noPageDockSubscribe,
-    pageSession?.dock.get ?? noPageDock,
-    noPageDock,
-  );
-  const draft = draftState.text;
-  const setDraft = (value: string | ((current: string) => string)) =>
-    onDraftChange((current) => ({
-      text: typeof value === "function" ? value(current.text) : value,
-    }));
-  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
-  const [mentionHighlightKey, setMentionHighlightKey] = useState<string | null>(null);
-  const [slashQuery, setSlashQuery] = useState<string | null>(null);
-  const selectedSkill = draftState.selectedSkill;
-  const selectedMentions = draftState.selectedMentions;
-  const setSelectedSkill = (value: AgentSkillCatalogEntry | null) =>
-    onDraftChange({ selectedSkill: value });
-  const setSelectedMentions = (
-    value: ComposerMention[] | ((current: ComposerMention[]) => ComposerMention[]),
-  ) =>
-    onDraftChange((current) => ({
-      selectedMentions: typeof value === "function" ? value(current.selectedMentions) : value,
-    }));
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const pageReplyHandlers = useRef({ onDraftChange, onClearReply });
-  pageReplyHandlers.current = { onDraftChange, onClearReply };
-  useEffect(
-    () =>
-      pageSession?.subscribeReply((text) => {
-        pageReplyHandlers.current.onClearReply?.();
-        const current = readComposerDraft(draftKey).text;
-        const next = current.trim() ? `${current.trimEnd()} ${text}` : text;
-        pageReplyHandlers.current.onDraftChange({ text: next });
-        requestAnimationFrame(() => {
-          const field = textareaRef.current;
-          field?.focus();
-          field?.setSelectionRange(next.length, next.length);
-        });
-      }),
-    [pageSession, draftKey],
-  );
-  const composerBarRef = useRef<HTMLDivElement>(null);
-  const composerActionsRef = useRef<HTMLDivElement>(null);
-  const composerMentionsRef = useRef<HTMLDivElement>(null);
-  const [composerExpanded, setComposerExpanded] = useState(false);
-  const [mentionsOverflow, setMentionsOverflow] = useState(false);
-  useLayoutEffect(() => {
-    const bar = composerBarRef.current;
-    const mentions = composerMentionsRef.current;
-    if (!bar || !mentions) {
-      setMentionsOverflow(false);
-      return;
-    }
-    function measureMentions() {
-      if (!bar || !mentions) return;
-      const middleWidth = Number.parseFloat(
-        getComputedStyle(bar).gridTemplateColumns.split(" ")[1] ?? "0",
-      );
-      const compactWidth = middleWidth * 0.65;
-      const gap = Number.parseFloat(getComputedStyle(mentions).columnGap) || 0;
-      const chips = Array.from(mentions.children);
-      // Compare against the compact row even while expanded, so wrapping cannot toggle the layout.
-      const neededWidth = chips.reduce(
-        (width, chip) => width + Math.min(chip.getBoundingClientRect().width, compactWidth),
-        Math.max(0, chips.length - 1) * gap,
-      );
-      setMentionsOverflow(neededWidth > compactWidth + 1);
-    }
-    measureMentions();
-    let frame = 0;
-    const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(measureMentions);
-    });
-    observer.observe(bar);
-    observer.observe(mentions);
-    for (const chip of mentions.children) observer.observe(chip);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [selectedMentions]);
-  const getInlineWidth = useCallback(() => {
-    const bar = composerBarRef.current;
-    if (!bar) return 0;
-    const columns = getComputedStyle(bar).gridTemplateColumns.split(" ");
-    const middleWidth = Number.parseFloat(columns[1] ?? "0");
-    const mentionsWidth = selectedMentions.length
-      ? Math.min(composerMentionsRef.current?.scrollWidth ?? 0, middleWidth * 0.65)
-      : 0;
-    return Math.max(40, middleWidth - mentionsWidth - (mentionsWidth ? 8 : 0));
-  }, [selectedMentions.length]);
-  const [replyAnnouncement, setReplyAnnouncement] = useState("");
-  // What the live region currently holds — a send disarming the reply clears
-  // "reply" text, while an explicit cancel must keep "Reply cancelled".
-  const replyAnnouncementKind = useRef<"reply" | "cancelled" | null>(null);
-  const prevReplyTarget = useRef<ThreadMessage | null>(null);
-  const runErrorRef = useRef<HTMLDivElement>(null);
-  const presentedRunErrorIdRef = useRef<string | null>(null);
-  const mentionListboxId = useId();
-  const dragDepth = useRef(0);
-  const [draggingFiles, setDraggingFiles] = useState(false);
-  const canSend =
-    draft.trim().length > 0 ||
-    selectedSkill !== null ||
-    selectedMentions.length > 0 ||
-    pendingAttachments.length > 0;
-
-  useEffect(() => {
-    if (!runError || !runErrorId) return;
-    const currentRunErrorId = runErrorId;
-    let frame = 0;
-    function recordIfPresented() {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const element = runErrorRef.current;
-        if (!element || document.visibilityState !== "visible") return;
-        const rect = element.getBoundingClientRect();
-        const topElement = document.elementFromPoint(
-          rect.left + rect.width / 2,
-          rect.top + rect.height / 2,
-        );
-        if (topElement && (topElement === element || element.contains(topElement))) {
-          if (presentedRunErrorIdRef.current === currentRunErrorId) return;
-          presentedRunErrorIdRef.current = currentRunErrorId;
-          onRunErrorPresented(currentRunErrorId);
-        }
-      });
-    }
-    recordIfPresented();
-    const observer = new MutationObserver(recordIfPresented);
-    observer.observe(document.body, { childList: true, subtree: true });
-    document.addEventListener("transitionend", recordIfPresented);
-    document.addEventListener("visibilitychange", recordIfPresented);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      document.removeEventListener("transitionend", recordIfPresented);
-      document.removeEventListener("visibilitychange", recordIfPresented);
-    };
-  }, [onRunErrorPresented, runError, runErrorId]);
-
-  const mentionQueryPattern = /(?:^|\s)@([^@\r\n]*)$/;
-
-  function updateDraft(value: string) {
-    setDraft(value);
-    const mentionMatch = mentionQueryPattern.exec(value);
-    setMentionQuery(mentionMatch ? (mentionMatch[1] ?? "") : null);
-    // `/` only at the start of the draft so forced skills expand (`Use skill:` / `/Name` prefix).
-    const slashMatch = selectedSkill === null ? /^\/([^\n]*)$/.exec(value) : null;
-    const nextSlash = slashMatch ? (slashMatch[1] ?? "") : null;
-    if (nextSlash !== null && slashQuery === null) onSlashOpen?.();
-    setSlashQuery(nextSlash);
-  }
-
-  function focusComposer() {
-    textareaRef.current?.focus();
-  }
-
-  function insertMention(mention: ComposerMention) {
-    setDraft((current) =>
-      current.replace(mentionQueryPattern, (match) => match.slice(0, match.lastIndexOf("@"))),
-    );
-    setMentionQuery(null);
-    setMentionHighlightKey(null);
-    setSelectedMentions((current) =>
-      current.some((selected) => mentionChipKey(selected) === mentionChipKey(mention))
-        ? current
-        : [...current, mention],
-    );
-    focusComposer();
-  }
-
-  function insertSkill(skill: AgentSkillCatalogEntry) {
-    setSelectedSkill(skill);
-    setDraft("");
-    setSlashQuery(null);
-  }
-
-  function runSlashAction(action: SlashActionId) {
-    setDraft("");
-    setSlashQuery(null);
-    onSlashAction?.(action);
-  }
-
-  function removeLastChip() {
-    if (selectedMentions.length > 0) {
-      setSelectedMentions((current) => current.slice(0, -1));
-      return;
-    }
-    if (selectedSkill) setSelectedSkill(null);
-  }
-
-  const mentionOptions = useMemo(() => {
-    if (mentionQuery === null || !mentionTargets?.length) return [];
-    const query = mentionQuery.trim().toLowerCase();
-    return mentionTargets
-      .filter((target) => !query || target.name.toLowerCase().startsWith(query))
-      .slice(0, 10);
-  }, [mentionQuery, mentionTargets]);
-
-  useEffect(() => {
-    setMentionHighlightKey(null);
-  }, [mentionQuery]);
-
-  const activeMentionIndex = clampMentionHighlightIndex(
-    mentionOptions.findIndex((mention) => mentionChipKey(mention) === mentionHighlightKey),
-    mentionOptions.length,
-  );
-  const mentionPickerOpen = mentionOptions.length > 0;
-  const activeMentionOptionId = mentionPickerOpen
-    ? `${mentionListboxId}-option-${activeMentionIndex}`
-    : undefined;
-
-  const slashSkillOptions = useMemo(() => {
-    if (slashQuery === null) return [];
-    const query = slashQuery.trim().toLowerCase();
-    const skills = agentSkills ?? [];
-    return skills
-      .filter((skill) => {
-        if (!query) return true;
-        return (
-          skill.name.toLowerCase().includes(query) ||
-          skill.description.toLowerCase().includes(query)
-        );
-      })
-      .slice(0, 8);
-  }, [agentSkills, slashQuery]);
-
-  const slashActionOptions = useMemo(() => {
-    if (slashQuery === null) return [];
-    const query = slashQuery.trim().toLowerCase();
-    return SLASH_ACTIONS.filter((action) => !query || action.label.toLowerCase().includes(query));
-  }, [slashQuery]);
-
-  const showSlashPicker =
-    slashQuery !== null &&
-    mentionQuery === null &&
-    (slashSkillOptions.length > 0 || slashActionOptions.length > 0);
-
-  function send() {
-    if (!canSend || sending || disabled) return;
-    const text = serializeComposerPrompt(draft, selectedSkill, selectedMentions);
-    void onSend(text, selectedMentions, draftState.version).then((succeeded) => {
-      if (!succeeded || readComposerDraft(draftKey).version !== 0) return;
-      setMentionQuery(null);
-      setMentionHighlightKey(null);
-      setSlashQuery(null);
-    });
-  }
-
-  function handleDragEnter(event: DragEvent<HTMLFieldSetElement>) {
-    const dataTransfer = event.dataTransfer;
-    if (!isFileDrag(dataTransfer)) return;
-    event.preventDefault();
-    if (disabled) {
-      dragDepth.current = 0;
-      setDraggingFiles(false);
-      return;
-    }
-    dragDepth.current += 1;
-    setDraggingFiles(true);
-  }
-
-  function handleDragOver(event: DragEvent<HTMLFieldSetElement>) {
-    const dataTransfer = event.dataTransfer;
-    if (!isFileDrag(dataTransfer)) return;
-    event.preventDefault();
-    dataTransfer.dropEffect = disabled ? "none" : "copy";
-    if (disabled) {
-      dragDepth.current = 0;
-      setDraggingFiles(false);
-      return;
-    }
-    setDraggingFiles(true);
-  }
-
-  function handleDragLeave(event: DragEvent<HTMLFieldSetElement>) {
-    if (!isFileDrag(event.dataTransfer)) return;
-    if (disabled) {
-      dragDepth.current = 0;
-      setDraggingFiles(false);
-      return;
-    }
-    dragDepth.current = Math.max(0, dragDepth.current - 1);
-    if (dragDepth.current === 0) setDraggingFiles(false);
-  }
-
-  function handleDrop(event: DragEvent<HTMLFieldSetElement>) {
-    const dataTransfer = event.dataTransfer;
-    if (!isFileDrag(dataTransfer)) return;
-    event.preventDefault();
-    dragDepth.current = 0;
-    setDraggingFiles(false);
-    if (!disabled) void onAttachmentPick(dataTransfer.files);
-  }
-
-  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    const clipboardData = event.clipboardData;
-    // Only intercept real FileList pastes; leave text-only / empty-files native.
-    if (disabled || !clipboardData || !isFilePaste(clipboardData)) return;
-    event.preventDefault();
-    void onAttachmentPick(clipboardData.files);
-    const text = clipboardData.getData("text/plain");
-    if (!text) return;
-    const textarea = event.currentTarget;
-    const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
-    updateDraft(`${draft.slice(0, start)}${text}${draft.slice(end)}`);
-    const caret = start + text.length;
-    window.requestAnimationFrame(() => {
-      textareaRef.current?.setSelectionRange(caret, caret);
-    });
-  }
-
-  const showComposerPlaceholder =
-    draft.length === 0 && selectedSkill === null && selectedMentions.length === 0;
-  const attachmentDescriptions = attachmentLabels(
-    pendingAttachments.map((attachment) => ({
-      id: attachment.id,
-      name: attachment.file.name,
-      size: attachment.file.size,
-    })),
-  );
-  const hasAttachmentContent = pendingAttachments.length > 0 || attachmentNotice !== null;
-  const expandedLayout = composerExpanded || mentionsOverflow || hasAttachmentContent;
-  const replyName = replyTarget ? (replyTargetName ?? previewMessageText(replyTarget)) : "";
-  const replyNameRef = useRef(replyName);
-  replyNameRef.current = replyName;
-  const announceTimer = useRef(0);
-  useEffect(() => () => window.clearTimeout(announceTimer.current), []);
-
-  // Arming or retargeting a reply unmounts the control that started it, so
-  // focus would drop to <body>; announce on start and when the target changes.
-  // The timer lives in a ref: a same-id rerender (e.g. the display name
-  // resolving after arming) must not cancel the pending announcement.
-  useEffect(() => {
-    const prev = prevReplyTarget.current;
-    prevReplyTarget.current = replyTarget ?? null;
-    if (!replyTarget) {
-      // Cancel (or send) within the delay must not let a stale "Replying to"
-      // overwrite the cancel announcement — kill the pending timer.
-      window.clearTimeout(announceTimer.current);
-      // A send disarms the reply without touching the region — drop the stale
-      // "Replying to" so it cannot linger or re-announce. An explicit cancel
-      // sets "Reply cancelled" in the same event, so only clear "reply" text.
-      if (replyAnnouncementKind.current === "reply") {
-        replyAnnouncementKind.current = null;
-        setReplyAnnouncement("");
-      }
-      return;
-    }
-    if (!prev || prev.id !== replyTarget.id) {
-      textareaRef.current?.focus();
-      // Clear-then-set so a switch between same-author targets re-announces —
-      // identical live-region text would otherwise be a no-op.
-      setReplyAnnouncement("");
-      replyAnnouncementKind.current = null;
-      window.clearTimeout(announceTimer.current);
-      announceTimer.current = window.setTimeout(() => {
-        replyAnnouncementKind.current = "reply";
-        setReplyAnnouncement(t`Replying to ${replyNameRef.current}`);
-      }, 50);
-    }
-  }, [replyTarget, replyName, t]);
-
-  const content = (
-    <fieldset
-      aria-label={t`Message composer`}
-      data-dragging={draggingFiles ? "files" : undefined}
-      onDragEnter={handleDragEnter}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-      className={`relative z-30 mx-auto w-full max-w-[820px] min-w-0 border-0 px-4 pb-[18px] pt-3 @[480px]/conversation:px-7 ${
-        draggingFiles ? "rounded-[14px] ring-2 ring-inset ring-ring" : ""
-      }`}
-    >
-      <div role="status" data-testid="composer-announcement" className="sr-only">
-        {replyAnnouncement}
-      </div>
-      {sendError || draftState.deliveryNotice || runError ? (
-        <div
-          ref={runErrorRef}
-          role="alert"
-          data-testid="composer-error"
-          className="mb-3 flex items-center gap-2 rounded-[14px] border border-destructive/40 bg-destructive/10 px-4 py-2 text-[13px] text-destructive"
-        >
-          {sendError ? (
-            sendError === "platform_model_forbidden" ? (
-              <RunErrorDetails key={sendError} error={sendError} onAddKey={onAddKey} />
-            ) : (
-              <span className="min-w-0 flex-1">{sendError}</span>
-            )
-          ) : draftState.deliveryNotice ? (
-            <>
-              <span className="min-w-0 flex-1">
-                {draftState.deliveryNotice.imageHandling === "confirm"
-                  ? t`Already sent as an image. Your draft is kept.`
-                  : t`Already sent as a file. Your draft is kept.`}
-              </span>
-              {draftState.deliveryNotice.chatPath ? (
-                <Link to={draftState.deliveryNotice.chatPath} className="shrink-0 underline">
-                  {t`View chat`}
-                </Link>
-              ) : null}
-            </>
-          ) : runError ? (
-            <RunErrorDetails key={runError} error={runError} onAddKey={onAddKey} />
-          ) : null}
-          <button
-            type="button"
-            aria-label={t`Dismiss error`}
-            data-testid="composer-error-dismiss"
-            onClick={() => {
-              if (!sendError && draftState.deliveryNotice)
-                onDraftChange({ deliveryNotice: undefined });
-              else onDismissError();
-              window.requestAnimationFrame(() => textareaRef.current?.focus());
-            }}
-            className="shrink-0 text-destructive hover:text-foreground"
-          >
-            <X size={13} strokeWidth={2} />
-          </button>
-        </div>
-      ) : null}
-      {replyTarget ? (
-        <ComposerReplyPreview
-          active={active}
-          author={replyName}
-          text={previewMessageText(replyTarget)}
-          quote={replyQuote}
-          attachment={replyAttachment(replyTarget.blocks)}
-          target={artifactTarget}
-          onDismiss={() => {
-            replyAnnouncementKind.current = "cancelled";
-            window.clearTimeout(announceTimer.current);
-            onClearReply?.();
-            setReplyAnnouncement(t`Reply cancelled`);
-            textareaRef.current?.focus();
-          }}
-        />
-      ) : null}
-      <div className="relative">
-        {mentionPickerOpen ? (
-          <div
-            id={mentionListboxId}
-            role="listbox"
-            aria-label={t`Mentions`}
-            data-testid="mention-picker"
-            className="rk-scroll absolute bottom-full left-0 z-50 mb-2 max-h-[320px] w-[360px] max-w-full overflow-y-auto rounded-[14px] border border-border bg-popover p-1.5 text-popover-foreground shadow-lg"
-          >
-            {mentionOptions.map((mention, index) => {
-              const optionId = `${mentionListboxId}-option-${index}`;
-              const highlighted = index === activeMentionIndex;
-              const routineOwner =
-                mention.kind === "routine"
-                  ? mentionTargets?.find(
-                      (target) => target.kind === "bot" && target.id === mention.botId,
-                    )?.name
-                  : undefined;
-              return (
-                <button
-                  id={optionId}
-                  key={mentionChipKey(mention)}
-                  type="button"
-                  role="option"
-                  aria-selected={highlighted}
-                  aria-label={t`@${mention.name}`}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => insertMention(mention)}
-                  // Opening the list under a stationary pointer must not steal the keyboard highlight.
-                  onMouseMove={() => setMentionHighlightKey(mentionChipKey(mention))}
-                  className={`flex h-9 w-full items-center gap-2 rounded-[8px] px-2 text-start text-[13px] leading-5 hover:bg-accent ${
-                    highlighted ? "bg-accent" : ""
-                  }`}
-                >
-                  <span className="min-w-0 flex-1">
-                    <MentionIdentity mention={mention} showAt={false} truncateName />
-                  </span>
-                  {(mention.kind === "connector" || mention.kind === "routine") &&
-                  mention.subtitle ? (
-                    <span
-                      title={mention.subtitle}
-                      className="max-w-[40%] min-w-0 truncate text-[12px] text-muted-foreground"
-                    >
-                      {mention.kind === "routine"
-                        ? (routineOwner ?? mention.subtitle)
-                        : mention.authStatus === "connected"
-                          ? t`Connected`
-                          : t`Needs auth`}
-                    </span>
-                  ) : null}
-                  <span
-                    data-testid="mention-kind-label"
-                    className="ms-auto shrink-0 text-[12px] text-muted-foreground"
-                  >
-                    {mentionTypeLabel(mention)}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
-        {showSlashPicker ? (
-          <div
-            data-testid="slash-picker"
-            className="mb-2 overflow-hidden rounded-[14px] border border-border bg-muted"
-          >
-            {slashSkillOptions.map((skill) => (
-              <button
-                key={skill.id}
-                type="button"
-                aria-label={t`Skill ${skill.name}`}
-                onClick={() => insertSkill(skill)}
-                className="flex w-full items-start gap-3 px-4 py-2.5 text-start hover:bg-accent"
-              >
-                <Box
-                  size={16}
-                  strokeWidth={1.7}
-                  className="mt-0.5 shrink-0 text-muted-foreground"
-                />
-                <span className="min-w-0">
-                  <span dir="auto" className="block text-[14px] text-foreground">
-                    {skill.name}
-                  </span>
-                  <span dir="auto" className="block truncate text-[12.5px] text-muted-foreground">
-                    {truncateSlashDescription(skill.description)}
-                  </span>
-                </span>
-              </button>
-            ))}
-            {slashActionOptions.map((action) => {
-              const label = slashActionLabel(action.id);
-              return (
-                <button
-                  key={action.id}
-                  type="button"
-                  aria-label={label}
-                  onClick={() => runSlashAction(action.id)}
-                  className="flex w-full items-center gap-3 px-4 py-2.5 text-start hover:bg-accent"
-                >
-                  <Settings
-                    size={16}
-                    strokeWidth={1.7}
-                    className="shrink-0 text-muted-foreground"
-                  />
-                  <span className="text-[14px] text-foreground">{label}</span>
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
-        {selectedSkill ? (
-          <div data-testid="composer-context" className="mb-2 flex min-w-0 flex-wrap gap-1.5">
-            {selectedSkill ? (
-              <span
-                data-testid="skill-chip"
-                className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-accent px-2.5 py-1 text-[13px] text-foreground"
-              >
-                <Box size={13} strokeWidth={1.7} className="shrink-0 text-muted-foreground/70" />
-                <span dir="auto" className="truncate">
-                  {selectedSkill.name}
-                </span>
-                <button
-                  type="button"
-                  aria-label={t`Remove skill ${selectedSkill.name}`}
-                  onClick={() => setSelectedSkill(null)}
-                  className="text-muted-foreground hover:text-foreground"
-                >
-                  <X size={12} strokeWidth={2} />
-                </button>
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-        <div
-          ref={composerBarRef}
-          data-testid="composer-bar"
-          data-expanded={expandedLayout ? "true" : "false"}
-          className={cn(
-            "grid min-h-12 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 border border-border bg-muted px-3 transition-colors focus-within:border-ring",
-            expandedLayout ? "gap-y-2 pt-3 pb-2 rounded-[20px]" : "py-[7px] rounded-[26px]",
-          )}
-        >
-          {hasAttachmentContent ? (
-            <div
-              data-testid="composer-attachments"
-              className="col-span-3 col-start-1 row-start-1 min-w-0"
-            >
-              {attachmentNotice ? (
-                <div
-                  role="status"
-                  data-testid="composer-attachment-notice"
-                  className="mb-2 text-[12px] leading-4 text-muted-foreground"
-                >
-                  {attachmentNotice}
-                </div>
-              ) : null}
-              {pendingAttachments.length ? (
-                <div className="flex flex-wrap gap-2">
-                  {pendingAttachments.map((attachment) => (
-                    <AttachmentPreview
-                      key={attachment.id}
-                      name={attachment.file.name}
-                      description={attachmentDescriptions.get(attachment.id)}
-                      mimeType={
-                        inferAttachmentMimeType(attachment.file.name, attachment.file.type) ?? ""
-                      }
-                      previewUrl={attachment.previewUrl}
-                      removeLabel={`${t`Remove ${attachment.file.name}`}${attachmentDescriptions.has(attachment.id) ? ` · ${attachmentDescriptions.get(attachment.id)}` : ""}`}
-                      onRemove={() => onRemoveAttachment(attachment)}
-                    />
-                  ))}
-                </div>
-              ) : null}
-              {pendingAttachments.some((item) =>
-                inferAttachmentMimeType(item.file.name, item.file.type)?.startsWith("image/"),
-              ) ? (
-                <ImageInputChoice
-                  value={draftState.imageHandling ?? "confirm"}
-                  revision={JSON.stringify([
-                    draftKey,
-                    imageAdmissionRevision,
-                    imageSendRefusal?.revision,
-                  ])}
-                  refusal={imageSendRefusal}
-                  onChange={(imageHandling) => onDraftChange({ imageHandling })}
-                  onChooseModel={onChooseImageModel}
-                  target={(() => {
-                    const plan = resolveComposerSendPlan({
-                      text: serializeComposerPrompt(draft, selectedSkill, selectedMentions),
-                      mentions: selectedMentions,
-                      hasAttachments: true,
-                    });
-                    const page = !plan.rerouteGroupId
-                      ? pageSession?.send(
-                          plan.trimmed,
-                          imageAdmissionMessages ?? [],
-                          replyTarget?.id,
-                        )
-                      : undefined;
-                    return {
-                      ...(plan.rerouteGroupId
-                        ? { groupId: plan.rerouteGroupId }
-                        : (imageAdmissionTarget ?? artifactTarget)),
-                      text: plan.trimmed,
-                      pageContext: page?.pageContext,
-                      mentions: plan.mentionPayload,
-                    };
-                  })()}
-                />
-              ) : null}
-            </div>
-          ) : null}
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept={ATTACHMENT_ACCEPT}
-            className="hidden"
-            onChange={(event) => void onAttachmentPick(event.target.files)}
-          />
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={t`Attach file`}
-            disabled={disabled}
-            onClick={() => fileInputRef.current?.click()}
-            className={cn(
-              "col-start-1 size-8 shrink-0 self-end rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
-              expandedLayout && (hasAttachmentContent ? "row-start-3" : "row-start-2"),
-            )}
-          >
-            <Plus size={16} strokeWidth={2} />
-          </Button>
-          <div
-            className={cn(
-              "flex min-w-0 items-center gap-x-2 gap-y-1.5",
-              expandedLayout && "flex-wrap",
-              expandedLayout ? "col-span-3 col-start-1" : "col-start-2",
-              hasAttachmentContent ? "row-start-2" : "row-start-1",
-            )}
-          >
-            {selectedMentions.length > 0 ? (
-              <div
-                ref={composerMentionsRef}
-                data-testid="composer-mentions"
-                className={cn(
-                  "flex w-max shrink-0 items-center gap-x-1.5 gap-y-1.5",
-                  expandedLayout
-                    ? "max-w-full flex-wrap"
-                    : "max-w-[65%] overflow-x-auto [scrollbar-width:none]",
-                )}
-              >
-                {selectedMentions.map((mention) => (
-                  <span
-                    key={mentionChipKey(mention)}
-                    data-testid="mention-chip"
-                    data-mention-kind={mention.kind}
-                    className="group/mention inline-flex max-w-full shrink-0 items-center gap-0.5 text-[13px] leading-5"
-                  >
-                    <MentionIdentity
-                      mention={currentMentionAppearance(mention, mentionTargets)}
-                      showAt={false}
-                      truncateName
-                    />
-                    <button
-                      type="button"
-                      aria-label={t`Remove mention ${mention.name}`}
-                      onClick={() => {
-                        setSelectedMentions((current) =>
-                          current.filter(
-                            (selected) => mentionChipKey(selected) !== mentionChipKey(mention),
-                          ),
-                        );
-                        focusComposer();
-                      }}
-                      className="grid size-4 shrink-0 place-items-center rounded-full text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover/mention:opacity-100 focus:opacity-100"
-                    >
-                      <X size={10} strokeWidth={2} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            ) : null}
-            <MessageInput
-              ref={textareaRef}
-              onExpandedChange={setComposerExpanded}
-              getInlineWidth={getInlineWidth}
-              inlineActionsRef={composerActionsRef}
-              value={draft}
-              onChange={(event) => updateDraft(event.target.value)}
-              onPaste={handlePaste}
-              onKeyDown={(event) => {
-                if (
-                  event.key === "Backspace" &&
-                  draft.length === 0 &&
-                  (selectedSkill !== null || selectedMentions.length > 0)
-                ) {
-                  event.preventDefault();
-                  removeLastChip();
-                  return;
-                }
-                const action = resolveMentionPickerKey({
-                  key: event.key,
-                  shiftKey: event.shiftKey,
-                  isComposing: event.nativeEvent.isComposing || event.keyCode === 229,
-                  optionCount: mentionOptions.length,
-                  highlightedIndex: activeMentionIndex,
-                });
-                if (action.type === "complete") {
-                  const mention = mentionOptions[action.index];
-                  if (!mention) return;
-                  event.preventDefault();
-                  insertMention(mention);
-                  return;
-                }
-                if (action.type === "move") {
-                  event.preventDefault();
-                  const mention = mentionOptions[action.index];
-                  if (mention) setMentionHighlightKey(mentionChipKey(mention));
-                  return;
-                }
-                if (action.type === "dismiss") {
-                  event.preventDefault();
-                  setMentionQuery(null);
-                  setMentionHighlightKey(null);
-                  return;
-                }
-                if (action.type === "send") {
-                  event.preventDefault();
-                  send();
-                }
-              }}
-              disabled={disabled}
-              placeholder={
-                showComposerPlaceholder
-                  ? activeName
-                    ? t`Message ${activeName}`
-                    : t`Message…`
-                  : undefined
-              }
-              aria-label={activeName ? t`Message ${activeName}` : t`Message`}
-              role="combobox"
-              aria-autocomplete="list"
-              aria-haspopup="listbox"
-              aria-expanded={mentionPickerOpen}
-              aria-controls={mentionPickerOpen ? mentionListboxId : undefined}
-              aria-activedescendant={activeMentionOptionId}
-              name="chat-message"
-              className={expandedLayout ? "basis-full" : undefined}
-              autoComplete="off"
-              dir="auto"
-            />
-          </div>
-          <div
-            ref={composerActionsRef}
-            className={cn(
-              "col-start-3 flex shrink-0 items-center gap-1.5 self-end justify-self-end",
-              expandedLayout && (hasAttachmentContent ? "row-start-3" : "row-start-2"),
-            )}
-          >
-            {onVoice && draft.trim().length === 0 ? (
-              <Button
-                variant="outline"
-                size="icon"
-                aria-label={t`Voice`}
-                title={t`Voice`}
-                disabled={disabled}
-                onClick={onVoice}
-                className="size-8 shrink-0 rounded-full text-foreground/75"
-              >
-                <Mic size={16} strokeWidth={1.8} />
-              </Button>
-            ) : null}
-            {running ? (
-              <>
-                <Button
-                  size="icon"
-                  aria-label={
-                    draftState.imageHandling === "file" && pendingAttachments.length
-                      ? t`Send as file`
-                      : t`Send`
-                  }
-                  disabled={sending || !canSend || disabled}
-                  onClick={send}
-                  className="size-8 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm transition-transform active:scale-95"
-                >
-                  <ArrowUp size={16} strokeWidth={2.2} />
-                </Button>
-                <Button
-                  variant="outline"
-                  size="icon"
-                  aria-label={t`Stop`}
-                  disabled={sending}
-                  onClick={() => void onStop()}
-                  className="size-8 rounded-full border border-border bg-muted text-foreground/80 shadow-sm transition-colors hover:bg-accent hover:text-foreground"
-                >
-                  <Square size={11} strokeWidth={0} fill="currentColor" />
-                </Button>
-              </>
-            ) : (
-              <Button
-                size="icon"
-                aria-label={
-                  draftState.imageHandling === "file" && pendingAttachments.length
-                    ? t`Send as file`
-                    : t`Send`
-                }
-                disabled={sending || !canSend || disabled}
-                onClick={send}
-                className="size-8 shrink-0 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm transition-transform active:scale-95 disabled:bg-accent disabled:text-muted-foreground/40 disabled:shadow-none"
-              >
-                <ArrowUp size={16} strokeWidth={2.2} />
-              </Button>
-            )}
-          </div>
-        </div>
-      </div>
-    </fieldset>
-  );
-  return dock.node ? createPortal(content, dock.node) : content;
-});
-
-function slashActionLabel(id: SlashActionId) {
-  switch (id) {
-    case "chat-settings":
-      return t`Chat Settings`;
-    case "settings-general":
-      return t`Settings: General`;
-    case "settings-usage":
-      return t`Settings: Usage`;
-  }
-}
-
-function mentionTypeLabel(mention: ComposerMention) {
-  switch (mention.kind) {
-    case "bot":
-    case "everyone":
-      return t`Bot`;
-    case "group":
-      return t`Group`;
-    case "routine":
-      return t`Routine`;
-    case "connector":
-      return t`App`;
-  }
-}
-
-function previewMessageText(message: ThreadMessage): string {
-  const blocks = withoutLegacyPageCardFallbacks(message.blocks);
-  const text = blocks
-    .map((block) => {
-      if (block.kind === "channel_message") return block.text;
-      if (block.kind === "text") {
-        // Bot text is Markdown; user text is already plain.
-        return message.role === "bot" ? plainTextFromMarkdown(block.text) : block.text;
-      }
-      return "";
-    })
-    .filter(Boolean)
-    .join(" ")
-    .trim();
-  if (text) return text;
-  const page = blocks.find((block) => block.kind === "page");
-  if (page) return page.title;
-  const attachment = replyAttachment(blocks);
-  if (attachment) return attachment.kind === "image" ? t`Photo` : attachment.name || t`Attachment`;
-  return t`Message`;
-}
-
-function MessageHoverActions({
-  message,
-  side,
-  onReply,
-  onReact,
-}: {
-  message: ThreadMessage;
-  side: "start" | "end";
-  onReply: (message: ThreadMessage) => void;
-  onReact: (message: ThreadMessage, reaction: MessageReaction) => Promise<void>;
-}) {
-  const { t } = useLingui();
-  const [moreOpen, setMoreOpen] = useState(false);
-  const [reactionsOpen, setReactionsOpen] = useState(false);
-
-  // Streaming progress bubbles keep hover free for selection / stop clicks.
-  if (message.id.startsWith("progress:")) return null;
-
-  function copyMessage() {
-    const text = copyableMessageText(message);
-    if (!text || !navigator.clipboard) return;
-    void navigator.clipboard.writeText(text).catch(() => undefined);
-  }
-
-  const iconButtonClass =
-    "grid h-7 w-7 place-items-center text-muted-foreground transition-colors hover:text-foreground";
-
-  return (
-    <MessageHoverMetadata pinned={moreOpen || reactionsOpen} side={side}>
-      <div data-testid="message-hover-actions" className="flex items-center gap-0.5">
-        {canReactToThreadMessage(message) ? (
-          <Popover open={reactionsOpen} onOpenChange={setReactionsOpen}>
-            <PopoverTrigger
-              aria-label={t`React`}
-              className={cn(
-                iconButtonClass,
-                "h-11 w-11 [@media(hover:hover)_and_(pointer:fine)]:h-7 [@media(hover:hover)_and_(pointer:fine)]:w-7",
-              )}
-            >
-              <Smile size={15} strokeWidth={1.7} />
-            </PopoverTrigger>
-            <PopoverContent
-              align={side === "end" ? "start" : "end"}
-              className="w-auto flex-row gap-0 rounded-2xl p-1.5"
-              aria-label={t`Reactions`}
-            >
-              {MESSAGE_REACTIONS.map((emoji) => (
-                <button
-                  key={emoji}
-                  type="button"
-                  aria-label={emoji}
-                  className="grid h-11 w-11 place-items-center rounded-xl text-2xl hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-                  onClick={() => {
-                    setReactionsOpen(false);
-                    void onReact(message, emoji);
-                  }}
-                >
-                  {emoji}
-                </button>
-              ))}
-            </PopoverContent>
-          </Popover>
-        ) : null}
-        <button
-          type="button"
-          aria-label={t`Reply`}
-          onClick={() => onReply(message)}
-          className={cn(
-            iconButtonClass,
-            "h-11 w-11 [@media(hover:hover)_and_(pointer:fine)]:h-7 [@media(hover:hover)_and_(pointer:fine)]:w-7",
-          )}
-        >
-          <Reply size={15} strokeWidth={1.7} />
-        </button>
-        <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
-          <DropdownMenuTrigger
-            aria-label={t`More`}
-            className={cn(
-              iconButtonClass,
-              "h-11 w-11 [@media(hover:hover)_and_(pointer:fine)]:h-7 [@media(hover:hover)_and_(pointer:fine)]:w-7",
-            )}
-          >
-            <MoreHorizontal size={15} strokeWidth={1.7} />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align={side === "end" ? "start" : "end"}>
-            <DropdownMenuItem
-              onClick={() => {
-                setMoreOpen(false);
-                onReply(message);
-              }}
-            >
-              <Reply size={14} strokeWidth={1.7} />
-              <Trans>Reply</Trans>
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={copyMessage}>
-              <Copy size={14} strokeWidth={1.7} />
-              <Trans>Copy</Trans>
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-    </MessageHoverMetadata>
-  );
-}
-
 function privatePageSearch(params: URLSearchParams): string {
   const page = params.get(PAGE_PARAM);
   return page ? `?${new URLSearchParams({ [PAGE_PARAM]: page })}` : "";
@@ -9991,659 +8178,6 @@ function applyThreadEvent(
   }
 }
 
-function ComputerReleaseActions({
-  takeoverRequested,
-  onRelease,
-}: {
-  takeoverRequested: boolean;
-  onRelease: (reason?: ComputerReleaseReason) => Promise<void>;
-}) {
-  const [releasing, setReleasing] = useState(false);
-  const pending = useRef(false);
-  async function release(reason: ComputerReleaseReason) {
-    if (pending.current) return;
-    pending.current = true;
-    setReleasing(true);
-    try {
-      await onRelease(reason);
-    } finally {
-      pending.current = false;
-      setReleasing(false);
-    }
-  }
-  return (
-    <div className="flex items-center gap-2">
-      {takeoverRequested ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={releasing}
-          onClick={() => void release("skipped")}
-        >
-          <Trans>Skip</Trans>
-        </Button>
-      ) : null}
-      <Button type="button" size="sm" disabled={releasing} onClick={() => void release("done")}>
-        <Trans>I’m done</Trans>
-      </Button>
-    </div>
-  );
-}
-
-function MessagingDeliveryLabel({
-  delivery,
-}: {
-  delivery: NonNullable<ThreadMessage["messagingDelivery"]>;
-}) {
-  const { t } = useLingui();
-  const labels = {
-    sending: t`Sending to channel`,
-    accepted: t`Accepted by channel`,
-    delivered: t`Delivered to channel`,
-    partial_failure: t`Partially sent to channel`,
-    failed: t`Could not send to channel`,
-    unknown: t`Channel delivery unconfirmed`,
-  };
-  const detail =
-    delivery.reason === "reply_window_closed"
-      ? t`Ask the recipient to send a new WhatsApp message before replying.`
-      : delivery.reason === "attachment_unavailable"
-        ? t`An attachment could not be sent.`
-        : undefined;
-  return (
-    <div data-testid="message-channel-delivery" className="ms-8 mt-1 text-xs text-muted-foreground">
-      {detail ? (
-        <details>
-          <summary className="cursor-pointer">{labels[delivery.state]}</summary>
-          <div>{detail}</div>
-        </details>
-      ) : (
-        labels[delivery.state]
-      )}
-    </div>
-  );
-}
-
-const MessageView = memo(function MessageView({
-  artifactDescriptions,
-  artifactTarget,
-  canAnswer,
-  message,
-  onAnswer,
-  onOpenBot,
-  onOpenPeerMessages,
-  speakerName,
-  memberName,
-  peerBot,
-  mentionTargets,
-  replyParent,
-  onJumpToMessage,
-  onRefresh,
-  onBotChanged,
-  onConnectionsChanged,
-  onAddRoutine,
-  voiceReady,
-  speaking,
-  onSpeak,
-  onOpenComputer,
-  showToolActivity,
-  hoverActions,
-  pageUpdated,
-}: {
-  artifactDescriptions: ReadonlyMap<string, string>;
-  artifactTarget: ArtifactTarget;
-  canAnswer: boolean;
-  message: ThreadMessage;
-  onAnswer: (
-    message: ThreadMessage,
-    text: string,
-    username?: string,
-    login?: WebsiteLoginAnswer,
-  ) => Promise<void>;
-  onOpenBot: (botId: string) => void;
-  onOpenPeerMessages: (peer: { botId?: string; peerBotId: string; peerBotName: string }) => void;
-  speakerName?: string;
-  memberName?: (botId: string | undefined) => string | undefined;
-  peerBot: (botId: string) => { name?: string; color: string; status?: string } | undefined;
-  mentionTargets: readonly ComposerMention[];
-  replyParent?: ThreadMessage;
-  onJumpToMessage?: (messageId: string) => void;
-  onRefresh: () => Promise<void>;
-  onBotChanged: () => Promise<void>;
-  onConnectionsChanged: () => void;
-  onAddRoutine: (name: string, prompt: string) => void;
-  voiceReady: boolean;
-  speaking: boolean;
-  onSpeak: () => void;
-  onOpenComputer: (botId?: string) => void;
-  showToolActivity: boolean;
-  hoverActions?: ReactNode;
-  pageUpdated?: (block: PageBlock) => boolean;
-}) {
-  const { t } = useLingui();
-  const openPage = useOpenPage();
-  const isNarration =
-    message.role === "bot" &&
-    message.blocks.length > 0 &&
-    message.blocks.every(
-      (block) => block.kind === "text" || block.kind === "progress" || block.kind === "steps",
-    );
-  const isLive = message.id.startsWith("progress:");
-  const quoteMessageId = message.id.includes(":") ? undefined : message.id;
-  const visibleNarrationBlocks = renderableMessageBlocks(message.blocks, showToolActivity);
-
-  const replyBotId = message.replyPreview?.botId ?? replyParent?.botId;
-  const speakerBot = message.botId ? peerBot?.(message.botId) : undefined;
-  const speakerColor = useBotIdentityTextColor(speakerBot?.color);
-  const messageContext = (
-    <>
-      {speakerName ? (
-        <div
-          className="mb-1.5 flex min-w-0 items-center gap-2 text-[11px] font-medium text-foreground"
-          dir="auto"
-        >
-          <BotAvatar
-            color={speakerBot?.color ?? FALLBACK_BOT_COLOR}
-            identity={message.botId}
-            size={24}
-          />
-          <span className="min-w-0 truncate" style={{ color: speakerColor }}>
-            {speakerName}
-          </span>
-          {!isLive ? (
-            <time
-              dateTime={message.createdAt}
-              className="shrink-0 text-[10px] font-normal text-muted-foreground"
-            >
-              {new Date(message.createdAt).toLocaleTimeString(i18n.locale || "en", {
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
-            </time>
-          ) : null}
-        </div>
-      ) : null}
-      <ReplyLine
-        target={artifactTarget}
-        message={message}
-        fallbackText={replyParent ? previewMessageText(replyParent) : undefined}
-        author={
-          (message.replyPreview?.role ?? replyParent?.role) === "user"
-            ? t`You`
-            : ((replyBotId ? peerBot(replyBotId)?.name : undefined) ??
-              memberName?.(replyBotId) ??
-              t`Bot`)
-        }
-        onJump={onJumpToMessage}
-      />
-    </>
-  );
-  if (isNarration) {
-    if (visibleNarrationBlocks.length === 0) return null;
-    if (isToolOnlyNarration(message.blocks, showToolActivity)) {
-      return (
-        <>
-          {messageContext}
-          <div className="relative w-fit max-w-full">
-            <ToolOnlyNarration blocks={visibleNarrationBlocks} live={isLive} />
-            {hoverActions}
-          </div>
-        </>
-      );
-    }
-    return (
-      <>
-        {messageContext}
-        <div className="relative w-fit max-w-full [@media(hover:none)]:w-full">
-          <div
-            data-testid="message-bot-bubble"
-            className="ms-8 max-w-full space-y-2.5 rounded-[18px] rounded-ss-[5px] bg-muted px-[15px] py-2.5 text-[14px] leading-[1.7] text-foreground/90"
-            dir="auto"
-          >
-            {visibleNarrationBlocks.map((block, i) => {
-              if (block.kind === "steps") {
-                return (
-                  <ToolActivityDisclosure
-                    key={i}
-                    live={isLive}
-                    stepCount={toolStepCount(block.steps)}
-                    durationMs={block.durationMs}
-                  >
-                    <ToolSteps
-                      steps={block.steps}
-                      currentIndex={isLive ? block.steps.length - 1 : undefined}
-                      limit={isLive ? LIVE_TOOL_STEP_WINDOW : undefined}
-                    />
-                  </ToolActivityDisclosure>
-                );
-              }
-              if (block.kind === "text" || block.kind === "progress") {
-                return (
-                  <div
-                    key={i}
-                    data-quote-message-id={block.kind === "text" ? quoteMessageId : undefined}
-                  >
-                    <ChatMarkdown onOpenPage={openPage} streaming={block.kind === "progress"}>
-                      {block.text}
-                    </ChatMarkdown>
-                  </div>
-                );
-              }
-              return null;
-            })}
-            {!isLive && voiceReady && message.blocks.some((block) => block.kind === "text") ? (
-              <button
-                type="button"
-                aria-label={speaking ? t`Stop speaking` : t`Speak this reply`}
-                onClick={onSpeak}
-                className="text-[12px] text-muted-foreground hover:text-foreground"
-              >
-                {speaking ? <Trans>Stop</Trans> : <Trans>Speak</Trans>}
-              </button>
-            ) : null}
-          </div>
-          {hoverActions}
-        </div>
-      </>
-    );
-  }
-  return (
-    <>
-      {messageContext}
-      <div className="relative">
-        {messageBlocksForQuestionCards(
-          message.blocks,
-          Boolean("botId" in artifactTarget ? artifactTarget.botId : message.botId),
-        ).map((block, i) => {
-          if (block.kind === "history_sources") return <HistorySourcesCard key={i} block={block} />;
-          if (block.kind === "page")
-            return <PageBlockCard key={i} block={block} updated={pageUpdated?.(block)} />;
-          if (block.kind === "steps" && shouldRenderToolCard(block, showToolActivity)) {
-            return (
-              <StandaloneToolActivity
-                key={i}
-                live={isLive}
-                steps={block.steps}
-                stepCount={toolStepCount(block.steps)}
-                durationMs={block.durationMs}
-              />
-            );
-          }
-          if (isToolActivityBlock(block)) return null;
-          const deliveryStatus =
-            "deliveryStatus" in block
-              ? block.deliveryStatus === "policy_disabled"
-                ? t`Automatic collaboration stopped`
-                : block.deliveryStatus === "waiting_peer"
-                  ? t`Waiting…`
-                  : block.deliveryStatus === "completed"
-                    ? t`Done`
-                    : undefined
-              : undefined;
-          if (block.kind === "handoff") {
-            const from = memberName?.(block.fromBotId) ?? t`bot`;
-            const to = memberName?.(block.toBotId) ?? t`bot`;
-            return (
-              <div
-                key={i}
-                className="flex items-center justify-center gap-2 py-1 text-[13.5px] text-muted-foreground"
-              >
-                <span>
-                  ↪ {to} ← {from}
-                </span>
-                <span>{block.text}</span>
-                {deliveryStatus ? <span>{deliveryStatus}</span> : null}
-              </div>
-            );
-          }
-          if (block.kind === "bot_message_sent" || block.kind === "bot_message_received") {
-            const sent = block.kind === "bot_message_sent";
-            const peer = sent ? block.toBotName : block.fromBotName;
-            const peerBotId = sent ? block.toBotId : block.fromBotId;
-            const label = sent ? t`Messaged ${peer}` : t`Message from ${peer}`;
-            return (
-              <CollaborationMarker
-                key={i}
-                ariaLabel={deliveryStatus ? `${label}. ${deliveryStatus}` : label}
-                status={deliveryStatus}
-                color={peerBot(peerBotId)?.color ?? FALLBACK_BOT_COLOR}
-                identity={peerBotId}
-                label={sent ? t`Messaged` : t`Message from`}
-                peerName={peer}
-                onClick={() =>
-                  onOpenPeerMessages({ botId: message.botId, peerBotId, peerBotName: peer })
-                }
-              />
-            );
-          }
-          if (block.kind === "channel_message") {
-            return (
-              <div
-                key={i}
-                className="flex items-center justify-center gap-2 py-1 text-[13.5px] text-muted-foreground"
-              >
-                <span>
-                  {messageProviderLabel(block.provider, block.transport)} · {block.fromLabel}:{" "}
-                  {block.text}
-                </span>
-              </div>
-            );
-          }
-          if (block.kind === "meta") {
-            return (
-              <div
-                key={i}
-                className="flex items-center justify-center gap-2 py-1 text-[13.5px] text-muted-foreground"
-              >
-                <span className="text-warning">◷</span>
-                <span>{block.text}</span>
-              </div>
-            );
-          }
-          if (block.kind === "progress") {
-            return (
-              <div
-                key={i}
-                className="flex w-fit max-w-full justify-start [@media(hover:none)]:w-full"
-              >
-                <div
-                  data-testid="message-bot-bubble"
-                  className="ms-8 max-w-full rounded-[18px] rounded-ss-[5px] bg-muted px-[15px] py-2.5 text-[14px] leading-[1.7] text-foreground/90"
-                  dir="auto"
-                >
-                  <ChatMarkdown onOpenPage={openPage} streaming>
-                    {block.text}
-                  </ChatMarkdown>
-                </div>
-              </div>
-            );
-          }
-          if (block.kind === "subagent") {
-            const running = block.status === "running";
-            const failed = block.status === "failed";
-            return (
-              <div
-                key={i}
-                className="w-[min(420px,90%)] rounded-[18px] border border-border bg-muted px-[18px] py-4"
-              >
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-[15px] font-medium text-foreground" dir="auto">
-                    {block.name}
-                  </span>
-                  <span
-                    className={`rounded-full px-[11px] py-1 text-[13px] ${
-                      failed
-                        ? "bg-destructive/15 text-destructive"
-                        : running
-                          ? "bg-warning/15 text-warning"
-                          : "bg-success/15 text-success"
-                    }`}
-                    style={{
-                      animation: running ? "rkPulse 1.2s ease-in-out infinite" : undefined,
-                    }}
-                  >
-                    {running ? <Trans>subagent</Trans> : block.status}
-                  </span>
-                </div>
-                <div className="mt-2 text-[13.5px] text-muted-foreground">{block.task}</div>
-                {block.progress || block.result ? (
-                  <div className="mt-2.5 text-[14.5px] leading-[1.5] text-foreground/75">
-                    <ChatMarkdown onOpenPage={openPage} streaming={running}>
-                      {block.result || block.progress || ""}
-                    </ChatMarkdown>
-                  </div>
-                ) : null}
-              </div>
-            );
-          }
-          if (block.kind === "child_bot") {
-            const removed = block.status === "deleted" || block.status === "archived";
-            return (
-              <button
-                key={i}
-                type="button"
-                disabled={removed}
-                onClick={() => onOpenBot(block.botId)}
-                className="w-[min(340px,90%)] rounded-[18px] border border-border bg-muted px-[18px] py-4 text-start disabled:opacity-60"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-[15px] font-medium text-foreground" dir="auto">
-                    {block.name}
-                  </span>
-                  <span
-                    className={`rounded-full px-[11px] py-1 text-[13px] ${
-                      removed ? "bg-destructive/15 text-destructive" : "bg-success/15 text-success"
-                    }`}
-                  >
-                    {block.status === "archived" ? (
-                      <Trans>archived</Trans>
-                    ) : block.status === "deleted" ? (
-                      <Trans>deleted</Trans>
-                    ) : (
-                      <Trans>bot</Trans>
-                    )}
-                  </span>
-                </div>
-                <div className="mt-2 text-[14.5px] leading-[1.5] text-foreground/75" dir="auto">
-                  {removed
-                    ? block.status === "archived"
-                      ? t`Archived. Chat, memory, and files kept.`
-                      : t`Removed with chat, computer, and memory.`
-                    : block.title || t`Opened its thread.`}
-                </div>
-                {deliveryStatus ? (
-                  <div className="mt-2 text-[13px] text-muted-foreground">{deliveryStatus}</div>
-                ) : null}
-              </button>
-            );
-          }
-          if (block.kind === "choice") {
-            const botId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
-            if (!botId) return null;
-            return <ChoiceCard key={i} botId={botId} block={block} onBotChanged={onBotChanged} />;
-          }
-          if (block.kind === "app_connect") {
-            const botId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
-            if (!botId) return null;
-            return (
-              <div key={i} className="flex justify-start py-1">
-                <AppConnectCard
-                  botId={botId}
-                  messageId={message.id}
-                  block={block}
-                  onConnectionsChanged={onConnectionsChanged}
-                />
-              </div>
-            );
-          }
-          if (block.kind === "chart") {
-            return (
-              <div key={i} className="flex justify-start">
-                <ChartBlockView name={block.name} spec={block.spec} data={block.data} />
-              </div>
-            );
-          }
-          if (block.kind === "mcp_approval") {
-            const botId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
-            if (!botId) return null;
-            return (
-              <div key={i} className="flex justify-start">
-                <McpApprovalCard botId={botId} threadId={message.threadId} block={block} />
-              </div>
-            );
-          }
-          if (block.kind === "image") {
-            return (
-              <div
-                key={i}
-                className={`flex flex-col ${message.role === "user" ? "items-end" : "items-start"}`}
-              >
-                {artifactDescriptions.has(block.artifactId) ? (
-                  <span className="max-w-full wrap-anywhere text-xs text-muted-foreground">
-                    {block.name} · {artifactDescriptions.get(block.artifactId)}
-                  </span>
-                ) : null}
-                <ArtifactImage
-                  target={artifactTarget}
-                  artifactId={block.artifactId}
-                  name={block.name}
-                />
-              </div>
-            );
-          }
-          if (block.kind === "file") {
-            return (
-              <div
-                key={i}
-                className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
-              >
-                <ArtifactFileCard
-                  target={artifactTarget}
-                  artifactId={block.artifactId}
-                  name={block.name}
-                  mimeType={block.mimeType}
-                  size={block.size}
-                  description={artifactDescriptions.get(block.artifactId)}
-                />
-              </div>
-            );
-          }
-          if (block.kind === "text" && message.role === "user") {
-            // Only the persisted Page context can turn a user message's prefix into a Page link.
-            const prefix = block.pageContext && withPageReplyContext("", block.pageContext);
-            const reference = prefix?.trimEnd();
-            const ownerText =
-              prefix && (block.text === reference || block.text.startsWith(prefix))
-                ? block.text.slice(prefix.length)
-                : undefined;
-            return (
-              <div
-                key={i}
-                className="flex w-fit max-w-full justify-end [@media(hover:none)]:w-full"
-              >
-                <div
-                  data-testid="message-user-bubble"
-                  data-quote-message-id={quoteMessageId}
-                  className="max-w-full whitespace-pre-wrap wrap-anywhere rounded-[18px] bg-chat-user px-[15px] py-2.5 text-[14px] leading-[1.7] text-chat-user-foreground"
-                  dir="auto"
-                >
-                  {reference && ownerText !== undefined ? (
-                    <>
-                      <LinkifiedText onOpenPage={openPage}>{reference}</LinkifiedText>
-                      {ownerText && "\n"}
-                    </>
-                  ) : null}
-                  <SentMentionText text={ownerText ?? block.text} targets={mentionTargets} />
-                </div>
-              </div>
-            );
-          }
-          if (block.kind === "text") {
-            return (
-              <div
-                key={i}
-                className="flex w-fit max-w-full justify-start [@media(hover:none)]:w-full"
-              >
-                <div
-                  data-testid="message-bot-bubble"
-                  className="ms-8 max-w-full rounded-[18px] rounded-ss-[5px] bg-muted px-[15px] py-2.5 text-[14px] leading-[1.7] text-foreground/90"
-                  dir="auto"
-                >
-                  <div data-quote-message-id={quoteMessageId}>
-                    <ChatMarkdown onOpenPage={openPage}>{block.text}</ChatMarkdown>
-                  </div>
-                  {voiceReady ? (
-                    <button
-                      type="button"
-                      aria-label={speaking ? t`Stop speaking` : t`Speak this reply`}
-                      onClick={onSpeak}
-                      className="mt-2 text-[12px] text-muted-foreground hover:text-foreground"
-                    >
-                      {speaking ? <Trans>Stop</Trans> : <Trans>Speak</Trans>}
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-            );
-          }
-          if (block.kind === "card") {
-            return (
-              <div key={i} className="flex justify-start">
-                <div className="flex flex-col gap-2 rounded-[20px] bg-muted px-5 py-4">
-                  {block.lines.map((line) => (
-                    <div key={line.k} className="flex items-baseline gap-2.5 text-[15px]">
-                      <span className="text-success">✓</span>
-                      <span className="font-semibold text-white">{line.k}</span>
-                      <span className="text-muted-foreground">→</span>
-                      <span>{line.v}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            );
-          }
-          if (block.kind === "ask") {
-            return (
-              <AskCard
-                key={i}
-                block={block}
-                canAnswer={canAnswer}
-                onAnswer={(text, username, login) => onAnswer(message, text, username, login)}
-              />
-            );
-          }
-          if (block.kind === "cloud_agent") return <CloudAgentCard key={i} block={block} />;
-          if (block.kind === "skill_draft") {
-            return (
-              <div key={i} className="flex justify-start">
-                <SkillDraftCard block={block} onRefresh={onRefresh} onAddRoutine={onAddRoutine} />
-              </div>
-            );
-          }
-          if (block.kind === "computer") {
-            return (
-              <div
-                key={i}
-                data-testid="computer-card"
-                className="w-[340px] rounded-[18px] border border-border bg-muted px-[18px] py-4"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-[15px] font-medium text-foreground">
-                    <Trans>Computer</Trans>
-                  </span>
-                  <span
-                    className={
-                      block.state === "Needs you"
-                        ? "rounded-full bg-warning/15 px-[11px] py-1 text-[13px] text-warning"
-                        : "rounded-full bg-success/15 px-[11px] py-1 text-[13px] text-success"
-                    }
-                  >
-                    {block.state}
-                  </span>
-                </div>
-                <div className="my-2.5 text-[14.5px] leading-[1.5] text-foreground/75">
-                  <ChatMarkdown onOpenPage={openPage}>{block.text}</ChatMarkdown>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  data-testid="computer-card-open"
-                  onClick={() => onOpenComputer(message.botId)}
-                >
-                  <Trans>Open</Trans>
-                </Button>
-              </div>
-            );
-          }
-          return null;
-        })}
-        {hoverActions}
-      </div>
-    </>
-  );
-});
-
 function DesktopKindEmptyState({ className }: { className?: string }) {
   return (
     <div className={className}>
@@ -10676,7 +8210,3 @@ function computerLabel(mode: ComputerStatus["mode"] | undefined, botName: string
 function newClientNonce(): string {
   return newClientId();
 }
-
-const EMPTY_PAGE_DOCK = { node: null, page: null };
-const noPageDock = () => EMPTY_PAGE_DOCK;
-const noPageDockSubscribe = () => () => {};

@@ -145,6 +145,12 @@ export interface SandboxProvider {
     request: CommandRequest,
     context: AdapterContext,
   ): AsyncIterable<ProcessEvent>;
+  /** Execute with only project files mounted, independently of desktop sessions and credentials. */
+  executeProject?(
+    computer: ComputerRef,
+    request: { command: string; cwd?: string; timeoutMs: number },
+    context: AdapterContext,
+  ): AsyncIterable<ProcessEvent>;
   inspectBackgroundWork?(
     computer: ComputerRef,
     markerId: string,
@@ -348,12 +354,13 @@ export interface AgentHomeStore {
   restore(botId: string, revision: string, dest: string, context: AdapterContext): Promise<void>;
   /**
    * Paths are relative to `directory`; a missing or linked directory exports nothing.
-   * `skipHidden` leaves out hidden entries at the top of the directory, also behind links.
+   * `skipHidden` leaves out hidden entries at the top of each root, also behind links.
+   * `projectOwner` includes the bot’s isolated project files with project:// paths.
    */
   exportHome(
     botId: string,
     context: AdapterContext,
-    options?: { directory?: string; skipHidden?: boolean },
+    options?: { directory?: string; skipHidden?: boolean; projectOwner?: string },
   ): AsyncIterable<PortableFile>;
   readFile(
     botId: string,

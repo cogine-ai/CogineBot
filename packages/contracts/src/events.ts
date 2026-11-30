@@ -22,6 +22,7 @@ export const ProductEventType = z.enum([
   "thread.cloud_agent",
   "thread.call.ended",
   "run.started",
+  "run.activity",
   "run.checkpointed",
   "run.waiting_input",
   "run.waiting_limit",

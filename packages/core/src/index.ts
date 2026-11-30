@@ -71,6 +71,7 @@ export {
   parseRoutineDateTime,
   routineDateTimeLocal,
 } from "./routine-time.js";
+export * from "./run-activity.js";
 export * from "./run-error.js";
 export * from "./run-state.js";
 export * from "./sandbox-command.js";

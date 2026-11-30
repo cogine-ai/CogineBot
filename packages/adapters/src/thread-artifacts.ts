@@ -29,6 +29,7 @@ export type MaterializedThreadFile = {
   mimeType: string;
   size: number;
   path: string;
+  projectPath?: string;
 };
 
 /** Read a workspace file that can travel through the existing attachment store. */
@@ -194,79 +195,88 @@ async function materializeThreadFiles(
       input.context.botId,
       relativePath,
     );
-    let computer: ComputerRef | undefined;
-    if (preserveExisting) {
-      computer = await input.computer();
-      input.context.signal.throwIfAborted();
-    }
-    const probeMaxBytes = 1;
-    const exists = preserveExisting
-      ? await deps.sandbox
-          .readFile(computer!, workspacePath, input.context, { maxBytes: probeMaxBytes })
-          .then(
-            () => true,
-            (error: unknown) => {
-              if (error instanceof Error) {
-                const limitMessage = `computer file exceeds ${probeMaxBytes} bytes`;
-                // Existing provider limits confirm the file without reading its contents.
-                if (error.message === limitMessage) return true;
-                const dockerLimitPrefix = "sandbox file read failed: 413 ";
-                if (error.message.startsWith(dockerLimitPrefix)) {
-                  try {
-                    const body: unknown = JSON.parse(error.message.slice(dockerLimitPrefix.length));
-                    if (
-                      typeof body === "object" &&
-                      body !== null &&
-                      "error" in body &&
-                      body.error === limitMessage
-                    )
-                      return true;
-                  } catch {
-                    // An unrelated or malformed 413 cannot establish file existence.
-                  }
-                  throw error;
-                }
-              }
-              if (
-                (typeof error === "object" &&
-                  error !== null &&
-                  "code" in error &&
-                  error.code === "ENOENT") ||
-                (error instanceof Error &&
-                  /\bfile not found\b|\bno such file or directory\b/i.test(error.message))
-              ) {
-                return false;
-              }
-              // An unreadable existing file may contain edits; do not replace it.
-              throw error;
-            },
-          )
-      : false;
-    input.context.signal.throwIfAborted();
-    if (!exists) {
+    const loadBytes = async () => {
       const bytes = await deps.artifacts.get(row.storageKey, input.context);
       input.context.signal.throwIfAborted();
       if (bytes.byteLength > ATTACHMENT_MAX_BYTES) {
         throw new Error(`Attached file exceeds the 10 MiB limit: ${row.name}`);
       }
-      computer ??= await input.computer();
+      return bytes;
+    };
+    // Reject an unreadable current upload before starting a computer. History
+    // may already exist with local edits, so fetch its bytes only if needed.
+    let bytes = preserveExisting ? undefined : await loadBytes();
+    const computer = await input.computer();
+    input.context.signal.throwIfAborted();
+    const projectPath = computer.kind === "docker" ? `project://${relativePath}` : undefined;
+    for (const destination of projectPath ? [workspacePath, projectPath] : [workspacePath]) {
+      if (
+        preserveExisting &&
+        (await attachmentCopyExists(deps.sandbox, computer, destination, input.context))
+      )
+        continue;
       input.context.signal.throwIfAborted();
+      bytes ??= await loadBytes();
       input.markWorkspaceDirty?.();
-      await deps.sandbox.writeFile(
-        computer,
-        { path: workspacePath, content: bytes },
-        input.context,
-      );
+      await deps.sandbox.writeFile(computer, { path: destination, content: bytes }, input.context);
     }
     materialized.push({
       name: row.name,
       mimeType: row.mimeType,
       size: row.size,
       path: relativePath,
+      ...(projectPath ? { projectPath } : {}),
     });
   }
 
   return materialized;
+}
+
+function attachmentCopyExists(
+  sandbox: SandboxProvider,
+  computer: ComputerRef,
+  workspacePath: string,
+  context: AdapterContext,
+): Promise<boolean> {
+  const probeMaxBytes = 1;
+  return sandbox.readFile(computer, workspacePath, context, { maxBytes: probeMaxBytes }).then(
+    () => true,
+    (error: unknown) => {
+      if (error instanceof Error) {
+        const limitMessage = `computer file exceeds ${probeMaxBytes} bytes`;
+        // Existing provider limits confirm the file without reading its contents.
+        if (error.message === limitMessage) return true;
+        const dockerLimitPrefix = "sandbox file read failed: 413 ";
+        if (error.message.startsWith(dockerLimitPrefix)) {
+          try {
+            const body: unknown = JSON.parse(error.message.slice(dockerLimitPrefix.length));
+            if (
+              typeof body === "object" &&
+              body !== null &&
+              "error" in body &&
+              body.error === limitMessage
+            )
+              return true;
+          } catch {
+            // An unrelated or malformed 413 cannot establish file existence.
+          }
+          throw error;
+        }
+      }
+      if (
+        (typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          error.code === "ENOENT") ||
+        (error instanceof Error &&
+          /\bfile not found\b|\bno such file or directory\b/i.test(error.message))
+      ) {
+        return false;
+      }
+      // An unreadable existing file may contain edits; do not replace it.
+      throw error;
+    },
+  );
 }
 
 export async function materializeRecentThreadFiles(
@@ -311,6 +321,7 @@ export async function listRecentThreadFiles(
   messages: ReadonlyArray<{ id: string; blocks: MessageBlock[] }>,
   input: {
     context: AdapterContext;
+    projectWorkspace?: boolean;
     skipMessageId?: string | null;
     maxTurns: number;
   },
@@ -330,12 +341,14 @@ export async function listRecentThreadFiles(
     .flatMap((block) => {
       const row = byId.get(block.artifactId);
       if (!row || row.size > limit) return [];
+      const path = `attachments/${row.id}${attachmentExtensionForMimeType(row.mimeType)}`;
       return [
         {
           name: row.name,
           mimeType: row.mimeType,
           size: row.size,
-          path: `attachments/${row.id}${attachmentExtensionForMimeType(row.mimeType)}`,
+          path,
+          ...(input.projectWorkspace ? { projectPath: `project://${path}` } : {}),
         },
       ];
     })
@@ -368,7 +381,10 @@ function recentAttachmentBlocks(
 }
 
 function fileLine(file: MaterializedThreadFile): string {
-  return `- ${JSON.stringify(file.name)} (${file.mimeType}, ${file.size} bytes): ${JSON.stringify(file.path)}`;
+  const location = file.projectPath
+    ? `shell path ${JSON.stringify(file.path)} (from /workspace), file tools ${JSON.stringify(file.projectPath)}`
+    : JSON.stringify(file.path);
+  return `- ${JSON.stringify(file.name)} (${file.mimeType}, ${file.size} bytes): ${location}`;
 }
 
 export function currentTurnFilesInstruction(files: readonly MaterializedThreadFile[]): string {

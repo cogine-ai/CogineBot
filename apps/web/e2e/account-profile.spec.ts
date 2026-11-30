@@ -88,32 +88,31 @@ test("bot description and raw rules save independently, with a visible stale-edi
     .poll(async () => (await rpc<Bot>(page, "bots/get", { botId })).description)
     .toBe("Updated public division");
   expect((await rpc<Bot>(page, "bots/get", { botId })).instructions).toBe(original);
+  const draft = "  My unsaved rules\n\n";
+  await instructions.fill(draft);
   await rpc(page, "bots/update", {
     botId,
     instructions: "Collaborator rules",
     expectedInstructions: original,
   });
-  const draft = "  My unsaved rules\n\n";
-  await instructions.fill(draft);
-  await instructions.press("Tab");
-  const saveOtherSettings = settings.getByRole("button", {
-    name: "Save other settings",
+  await instructions.blur();
+  const loadLatest = settings.getByRole("button", {
+    name: "Load latest version",
     exact: true,
   });
-  await expect(saveOtherSettings).toBeVisible();
+  await expect(loadLatest).toBeVisible();
   await expect(instructions).toHaveValue(draft);
   expect((await rpc<Bot>(page, "bots/get", { botId })).instructions).toBe("Collaborator rules");
-  await saveOtherSettings.scrollIntoViewIfNeeded();
-  await expect(saveOtherSettings).toBeInViewport({ ratio: 1 });
+  await loadLatest.scrollIntoViewIfNeeded();
+  await expect(loadLatest).toBeInViewport({ ratio: 1 });
   await captureScreenshot(page, testInfo, "a5-instructions-conflict");
   await description.fill("Safe other settings");
-  await saveOtherSettings.click();
+  await description.blur();
   await expect
     .poll(async () => (await rpc<Bot>(page, "bots/get", { botId })).description)
     .toBe("Safe other settings");
   expect((await rpc<Bot>(page, "bots/get", { botId })).instructions).toBe("Collaborator rules");
-  await page.reload();
-  await page.locator("main").getByRole("button", { name: "Separate profile", exact: true }).click();
+  await loadLatest.click();
   await expect(instructions).toHaveValue("Collaborator rules");
   await instructions.fill("");
   await instructions.press("Tab");
@@ -201,7 +200,6 @@ test("oversized instructions stay intact and are rejected before profile writes"
     settings.getByText("Instructions must be at most 20000 characters", { exact: true }),
   ).toBeVisible();
   await expect(editRules).toHaveValue(rules);
-  await settings.getByRole("button", { name: "Save", exact: true }).click();
   expect(updates).toBe(0);
   expect((await rpc<Bot>(page, "bots/get", { botId })).instructions).toBe("Accepted rules");
   await captureScreenshot(page, testInfo, "a5-instructions-limit-preserves-draft");

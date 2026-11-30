@@ -86,8 +86,10 @@ vi.mock("../lib/bootstrap", () => ({
   isRecoverableReadError: () => false,
 }));
 vi.mock("@lingui/react/macro", () => {
-  const t = (parts: TemplateStringsArray, ...values: unknown[]) =>
-    parts.reduce((text, part, index) => `${text}${part}${values[index] ?? ""}`, "");
+  const t = (parts: TemplateStringsArray | { message: string }, ...values: unknown[]) =>
+    "message" in parts
+      ? parts.message
+      : parts.reduce((text, part, index) => `${text}${part}${values[index] ?? ""}`, "");
   return {
     useLingui: () => ({ t, i18n: { locale: "en" } }),
     Trans: ({ children }: { children: ReactNode }) => children,
@@ -369,6 +371,50 @@ async function openPanelAndStartComputer() {
   }
   expect(bootCalls).toEqual(["chief"]);
 }
+
+it("restores a tool already running when switching to another Bot's chat", async () => {
+  const worker = snapshot(status("worker"));
+  const run: NonNullable<ThreadSnapshot["run"]> = {
+    id: "worker-run",
+    botId: "worker",
+    threadId: worker.threadId,
+    taskId: "worker-task",
+    status: "running",
+    trigger: "user",
+    routineId: null,
+    modelProvider: null,
+    modelId: null,
+    error: null,
+    startedAt: chief.createdAt,
+    completedAt: null,
+    createdAt: chief.createdAt,
+  };
+  const fallback = boundary.call.getMockImplementation()!;
+  boundary.call.mockImplementation(async (path, input, options) => {
+    if (path !== "threads.get" || input?.botId !== "worker") return fallback(path, input, options);
+    return {
+      ...worker,
+      cursor: 5,
+      run,
+      ...(input.includeRunActivity && {
+        runActivities: [
+          {
+            runId: run.id,
+            attempt: 1,
+            steps: [{ stepId: 1, seq: 5, kind: "shell", object: "echo" }],
+            lastStartedSeq: 5,
+            lastStartedStepId: 1,
+          },
+        ],
+      }),
+    } satisfies ThreadSnapshot;
+  });
+
+  await render();
+  await act(async () => navigate("/app/worker"));
+
+  expect(container.querySelector('[data-testid="run-status"]')?.textContent).toBe("Running echo");
+});
 
 it.each(["stopped", "error", undefined] as const)(
   "keeps a %s computer passive when its side panel opens",
@@ -1653,26 +1699,25 @@ it("invalidates a screen recovery boot only when the confirmed reset dispatches"
 it("invalidates a screen recovery boot before changing the computer mode", async () => {
   currentComputer = status("chief", "running");
   boundary.bootstrap.mockResolvedValue({ ...bootstrap(), thread: snapshot(currentComputer) });
-  const changeMode = deferred<void>();
+  const changeMode = deferred<Bot>();
   const otherwise = boundary.call.getMockImplementation()!;
   boundary.call.mockImplementation((path: string, ...args: unknown[]) => {
     if (path === "computer.screenUrl") return Promise.resolve({ url: null });
     if (path === "bots.setComputer") return changeMode.promise;
-    if (path === "bots.update") return Promise.resolve({ ...chief, computerMode: "dedicated" });
     return otherwise(path, ...args);
   });
   await render();
   await openPanelAndStartComputer();
   await click(button("Show settings"));
   await click(button("Private"));
-  await click(button("Save"));
+  expect(boundary.call.mock.calls.some(([path]) => path === "bots.update")).toBe(false);
   expect(boundary.call.mock.calls.filter(([path]) => path === "bots.setComputer")).toHaveLength(1);
   await act(async () =>
     firstBoot.resolve({ ...currentComputer, controlHolder: "user", controlBotId: "chief" }),
   );
   expect(document.body.textContent).not.toContain("You have control");
   const getsBeforeOpen = boundary.call.mock.calls.filter(([path]) => path === "threads.get").length;
-  await act(async () => changeMode.resolve());
+  await act(async () => changeMode.resolve({ ...chief, computerMode: "dedicated" }));
   expect(boundary.call.mock.calls.filter(([path]) => path === "threads.get")).toHaveLength(
     getsBeforeOpen,
   );

@@ -48,7 +48,7 @@ export function routineIntervalMode(crons: string[], requested?: boolean): boole
 type Timing = Pick<
   Routine,
   "crons" | "timezone" | "active" | "nextRunAt" | "startAt" | "intervalBased" | "intervalAnchorAt"
-> & { failurePausedAt?: Date | null };
+> & { failurePausedAt?: Date | null; autoCompletedRunId?: string | null };
 
 /** Recompute only when the schedule changes. Metadata edits leave worker progress alone. */
 export function patchRoutineTiming(
@@ -113,6 +113,7 @@ export function patchRoutineTiming(
   const nextFloor = resumingAfterFailure && startAt?.getTime() === now.getTime() ? null : startAt;
   let nextRunAt = current.nextRunAt;
 
+  let awaitingRun = false;
   if (oneShot) {
     if (input.runAt && !active) {
       throw new RoutineTimingError("Resume this one-shot to save a new run time.");
@@ -121,7 +122,13 @@ export function patchRoutineTiming(
       throw new RoutineTimingError("Run time must be in the future.");
     }
     nextRunAt = input.runAt ?? nextRunAt;
-    if (active && (!nextRunAt || (input.active === true && nextRunAt <= now))) {
+    awaitingRun =
+      active &&
+      current.active &&
+      !cadenceChanged &&
+      Boolean(current.autoCompletedRunId) &&
+      !nextRunAt;
+    if (active && !awaitingRun && (!nextRunAt || (input.active === true && nextRunAt <= now))) {
       throw new RoutineTimingError("Add a run time for this one-shot.");
     }
   } else if (repeating && (retime || (active && (activating || !nextRunAt)))) {
@@ -160,6 +167,7 @@ export function patchRoutineTiming(
   const changed =
     retime || active !== current.active || nextRunAt?.getTime() !== current.nextRunAt?.getTime();
   return {
+    awaitingRun,
     changed,
     data: { crons, timezone, active, nextRunAt, startAt, intervalBased, intervalAnchorAt },
   };

@@ -106,7 +106,9 @@ export async function failScriptedRunPreservingSteering(
         runId: input.runId,
         payload: { error: input.error },
       });
-      await tx.event.deleteMany({ where: { runId: input.runId, type: "thread.progress" } });
+      await tx.event.deleteMany({
+        where: { runId: input.runId, type: { in: ["thread.progress", "run.activity"] } },
+      });
       await expireComputerExecutionLeases(tx, { runId: input.runId });
       // A user control lease remains on screen until release or revocation.
       await tx.computer.updateMany({

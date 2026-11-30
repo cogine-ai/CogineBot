@@ -3727,6 +3727,45 @@ describe("Pi current-call output recovery", () => {
     expect(providerState.stream).toHaveBeenCalledTimes(2);
   });
 
+  it("reports observed model and reasoning phases without copying reasoning text", async () => {
+    const input = { ...request(), reportActivity: true as const };
+    providerState.stream.mockImplementationOnce(() => {
+      const fixture = new AssistantMessageEventStream();
+      const thinking = message(
+        primary,
+        [{ type: "thinking", thinking: "fixture-only reasoning" }],
+        "stop",
+      );
+      const finished = { ...thinking, content: [...thinking.content, part("Done.")] };
+      fixture.push({ type: "start", partial: { ...thinking, content: [] } });
+      fixture.push({
+        type: "thinking_delta",
+        contentIndex: 0,
+        delta: "fixture-only reasoning",
+        partial: thinking,
+      });
+      fixture.push({
+        type: "thinking_end",
+        contentIndex: 0,
+        content: "fixture-only reasoning",
+        partial: thinking,
+      });
+      fixture.push({ type: "text_delta", contentIndex: 1, delta: "Done.", partial: finished });
+      fixture.push({ type: "done", reason: "stop", message: finished });
+      fixture.end(finished);
+      return fixture;
+    });
+    const events = await run(input);
+    expect(events.filter((event) => event.type === "model_activity")).toEqual([
+      { type: "model_activity", kind: "model", phase: "start" },
+      { type: "model_activity", kind: "thinking", phase: "start" },
+      { type: "model_activity", kind: "thinking", phase: "end" },
+      { type: "model_activity", kind: "model", phase: "end" },
+    ]);
+    expect(visible(events)).toBe("Done.");
+    expect(JSON.stringify(events)).not.toContain("fixture-only reasoning");
+  });
+
   it("retries an interrupted thinking-only call without exposing private reasoning", async () => {
     const input = request();
     input.reserveSelfRecovery = vi.fn(async () => true);

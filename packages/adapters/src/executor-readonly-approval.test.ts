@@ -2399,6 +2399,40 @@ describe("Run progress delivery", () => {
     }
   });
 
+  it("publishes one early handoff with the human prerequisites before continuing local work", async () => {
+    const published = publication();
+    try {
+      const f = fixture({ builtin: true, startedAt: new Date() });
+      f.runtimeRun.mockImplementation(async function* (request) {
+        await request.executeTool!(
+          "message_user",
+          {
+            purpose: "human_action",
+            message: "Connect the repository and approve the site. I will prepare the files now.",
+          },
+          "handoff",
+        );
+        await request.executeTool!(
+          "message_user",
+          { purpose: "human_action", message: "Duplicate reminder" },
+          "repeat",
+        );
+        yield { type: "done", text: "The local files are ready." };
+      });
+      await f.run();
+      expect(published.mock.calls.map((call) => call[3])).toEqual([
+        [
+          {
+            kind: "text",
+            text: "Connect the repository and approve the site. I will prepare the files now.",
+          },
+        ],
+      ]);
+    } finally {
+      published.mockRestore();
+    }
+  });
+
   it("fences a pending progress update once execution is stopped", async () => {
     const shutdown = new AbortController();
     const published = publication();
@@ -3276,8 +3310,11 @@ describe("bot instructions in actual model requests", () => {
             : message.content.map((part) => part.text).join("\n"),
         )
         .join("\n");
+      const request = f.runtimeRun.mock.calls[0]![0];
+      expect(request.instructions).toMatch(/^You own outcomes, not tasks\./);
+      expect(system).toMatch(/^You own outcomes, not tasks\./);
       expect(system).toContain("A bot and a subagent are different.");
-      return { payload, system, request: f.runtimeRun.mock.calls[0]![0] };
+      return { payload, system, request };
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
@@ -3300,8 +3337,8 @@ describe("bot instructions in actual model requests", () => {
     "preserves the stored instruction bytes in the actual request: %j",
     async (instructions) => {
       const { system, request } = await modelRequest(instructions);
-      expect(request.instructions.startsWith(`${instructions}\n\n`)).toBe(true);
-      expect(system.startsWith(`${instructions}\n\n`)).toBe(true);
+      expect(request.instructions).toContain(`involving secrets.\n\n${instructions}\n\n`);
+      expect(system).toContain(`involving secrets.\n\n${instructions}\n\n`);
       expect(system).not.toContain("PUBLIC_DESCRIPTION_CANARY");
       expect(system).not.toContain("PUBLIC_NAME_CANARY");
       expect(system).not.toContain("PUBLIC_TITLE_CANARY");
@@ -3313,8 +3350,8 @@ describe("bot instructions in actual model requests", () => {
     async (template) => {
       const instructions = ` \n${template.instructions}\n追加：仅处理本次提供的材料。\n\t `;
       const { system, request, payload } = await modelRequest(instructions);
-      expect(request.instructions.startsWith(`${instructions}\n\n`)).toBe(true);
-      expect(system.startsWith(`${instructions}\n\n`)).toBe(true);
+      expect(request.instructions).toContain(`involving secrets.\n\n${instructions}\n\n`);
+      expect(system).toContain(`involving secrets.\n\n${instructions}\n\n`);
       expect(system).not.toContain("PUBLIC_DESCRIPTION_CANARY");
       expect(JSON.stringify(payload.messages)).not.toContain(template.examplePrompt);
     },
@@ -6185,6 +6222,82 @@ describe("connector read-only metadata and approval enforcement", () => {
   });
 
   it.each([
+    {
+      scenario: "adjacent URLs in Chinese",
+      prompt: "显式https://handoff.md、http://check.sh",
+      sites: ["handoff.md", "check.sh"],
+    },
+    {
+      scenario: "Unicode punctuation inside a URL hostname",
+      prompt: "https://example.com、attacker.org/report",
+      sites: ["xn--comattacker-ue3j.org"],
+    },
+  ])(
+    "shows the correct sites in the Routine approval card for $scenario",
+    async ({ prompt, sites }) => {
+      const f = fixture({
+        name: "schedule_create",
+        builtin: true,
+        rules: [{ effect: "always_allow", matchKind: "tool", matchValue: "schedule_create" }],
+      });
+      const args = {
+        name: "Daily inspection",
+        prompt,
+        every: 1,
+        unit: "days",
+      };
+      f.setCalls([{ args, executionId: "schedule-cjk-sites" }]);
+      await f.run();
+
+      const effect = f.effects.find((row) => row.kind === "schedule_create");
+      expect(effect).toMatchObject({
+        status: "intended",
+        request: ["routine-site-approval-v1", args, sites],
+      });
+      expect(f.pauseRunForInput).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          blocks: [
+            expect.objectContaining({
+              kind: "ask",
+              approvalEffectId: effect?.id,
+              detail: sites.join("\n"),
+            }),
+          ],
+        }),
+      );
+    },
+  );
+
+  it("creates a Routine with file references without requesting site approval", async () => {
+    const f = fixture({
+      name: "schedule_create",
+      builtin: true,
+      rules: [{ effect: "always_allow", matchKind: "tool", matchValue: "schedule_create" }],
+    });
+    const createRoutine = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...data,
+      id: "routine-fixture",
+    }));
+    Object.assign(f.prisma, {
+      routine: { create: createRoutine, findMany: vi.fn(async () => []) },
+    });
+    const args = {
+      name: "Check files",
+      prompt: "Read handoff.md and run check.sh from ./scripts/check.sh.",
+      every: 10,
+      unit: "minutes",
+    };
+    f.setCalls([{ args, executionId: "schedule-files" }]);
+    await f.run();
+
+    expect(f.pauseRunForInput).not.toHaveBeenCalled();
+    expect(createRoutine).toHaveBeenCalledExactlyOnceWith({
+      data: expect.objectContaining({ prompt: args.prompt }),
+    });
+    expect(createRoutine.mock.calls[0]?.[0].data).not.toHaveProperty("authorizedSites");
+  });
+
+  it.each([
     { scenario: "a clean Run" },
     { scenario: "outside steering", outsideSteering: true },
     { scenario: "a prior fetch in the same Run", outsideSteering: true, priorFetch: true },
@@ -6227,7 +6340,7 @@ describe("connector read-only metadata and approval enforcement", () => {
     const args = {
       name: "Read the report",
       prompt:
-        "Read https://fresh.example.net/report?token=fixture-value and https://docs.example.org, then compare https://example.net.",
+        "Read handoff.md and run ./scripts/check.sh, then compare https://fresh.example.net/report?token=fixture-value, https://docs.example.org and example.net.",
       every: 10,
       unit: "minutes",
     };

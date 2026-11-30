@@ -1,6 +1,7 @@
 import { useLingui } from "@lingui/react/macro";
 import type { ReplyPreview, ThreadMessage } from "@rakazo/contracts";
 import { formatTimeSeparator, isPeerReceiptBlocks, replyLabel } from "@rakazo/core";
+import { cn } from "@rakazo/ui-web/lib/utils";
 import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ArtifactTarget } from "../../lib/artifact-open";
@@ -57,12 +58,23 @@ function ReplyThumbnail({
   );
 }
 
-export function TimeSeparator({ createdAt, locale }: { createdAt: string; locale: string }) {
+export function TimeSeparator({
+  createdAt,
+  locale,
+  className,
+}: {
+  createdAt: string;
+  locale: string;
+  className?: string;
+}) {
   const { t } = useLingui();
   return (
     <h3
       data-testid="time-separator"
-      className="my-3 select-none text-center text-xs font-normal text-muted-foreground"
+      className={cn(
+        "select-none text-center text-xs font-normal text-muted-foreground",
+        className ?? "my-3",
+      )}
     >
       {formatTimeSeparator(createdAt, locale, { today: t`Today`, yesterday: t`Yesterday` })}
     </h3>
@@ -128,8 +140,10 @@ export function ReplyLine({
   target,
   author,
   onJump,
+  className = "mb-1",
 }: {
   message: ThreadMessage;
+  className?: string;
   fallbackText?: string;
   target?: ArtifactTarget;
   author: string;
@@ -144,7 +158,7 @@ export function ReplyLine({
     return (
       <div
         data-testid="reply-parent-preview"
-        className="mb-1 truncate text-xs text-muted-foreground"
+        className={cn("truncate text-xs text-muted-foreground", className)}
       >{t`Original message unavailable`}</div>
     );
   const attachment = message.replyPreview?.attachment;
@@ -163,7 +177,10 @@ export function ReplyLine({
       onClick={() => {
         if (message.replyToMessageId) onJump?.(message.replyToMessageId);
       }}
-      className="mb-1 flex max-w-full items-center gap-1 text-start text-xs text-muted-foreground hover:text-foreground"
+      className={cn(
+        "flex max-w-full items-center gap-1 text-start text-xs text-muted-foreground hover:text-foreground",
+        className,
+      )}
       dir="auto"
     >
       <span aria-hidden="true">↩ </span>

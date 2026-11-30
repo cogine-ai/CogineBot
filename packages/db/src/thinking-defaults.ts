@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type {
   DefaultModelChoice,
+  SpaceThinkingChoice,
   ThinkingDefaults,
   ThinkingLevel,
   UpdateThinkingDefaultsInput,
@@ -181,6 +182,48 @@ export function readThinkingDefaults(
   });
 }
 
+async function writeSpaceThinkingChoice(
+  tx: Prisma.TransactionClient,
+  actor: Scope,
+  history: ReturnType<typeof spaceVersion>,
+  value: SpaceThinkingChoice,
+) {
+  await tx.spaceMember.update({
+    where: memberKey(actor),
+    data: {
+      thinkingOverrideHistory: [
+        { value, revision: (history[0]?.revision ?? 0) + 1 },
+        ...history,
+      ].slice(0, 20),
+    },
+  });
+}
+
+/** Capture or release the thinking choice with the model override in the same transaction. */
+export async function syncSpaceThinkingDefault(
+  tx: Prisma.TransactionClient,
+  actor: Scope,
+  change:
+    | { mode: "fixed"; prepared: PreparedThinkingModel | null }
+    | { mode: "inherit"; model: DefaultModelChoice | null },
+) {
+  if (change.mode === "inherit" && !change.model) return true;
+  const prepared = change.mode === "fixed" ? change.prepared : null;
+  const { settings, spaceHistory, context } = await readSettings(tx, actor, prepared, true);
+  if (change.mode === "fixed" && !context && (settings.binding || prepared)) return false;
+  const model = change.mode === "inherit" ? change.model : settings.binding?.model;
+  if (!model) return true;
+  await writeSpaceThinkingChoice(
+    tx,
+    actor,
+    spaceHistory,
+    change.mode === "inherit"
+      ? { mode: "inherit", model }
+      : { mode: "fixed", model, level: settings.effective.level },
+  );
+  return true;
+}
+
 export function updateThinkingDefaults(
   prisma: PrismaClient,
   actor: Scope,
@@ -231,6 +274,14 @@ export function updateThinkingDefaults(
             return conflict;
           if (input.level && (!context || !settings.levels.includes(input.level)))
             return unavailable;
+          if (input.followInCurrentSpace !== undefined) {
+            if (!context || settings.space.revision !== input.followInCurrentSpace) return conflict;
+            if (!settings.followsAccount)
+              await writeSpaceThinkingChoice(tx, actor, spaceHistory, {
+                mode: "inherit",
+                model: context.binding.model,
+              });
+          }
           const value =
             input.level && context ? { model: context.binding.model, level: input.level } : null;
           await tx.user.update({
@@ -297,6 +348,7 @@ export async function recordSpaceThinkingEdit(
   actor: Scope,
   model: DefaultModelChoice,
   level: ThinkingLevel | null,
+  capture = false,
 ) {
   const member = await tx.spaceMember.findUnique({
     where: memberKey(actor),
@@ -304,14 +356,6 @@ export async function recordSpaceThinkingEdit(
   });
   const history = spaceVersion(member?.thinkingOverrideHistory);
   const current = history[0];
-  if (!current?.value || !sameDefaultModel(current.value.model, model)) return;
-  await tx.spaceMember.update({
-    where: memberKey(actor),
-    data: {
-      thinkingOverrideHistory: [
-        { value: { mode: "fixed", model, level }, revision: current.revision + 1 },
-        ...history,
-      ].slice(0, 20),
-    },
-  });
+  if (!capture && (!current?.value || !sameDefaultModel(current.value.model, model))) return;
+  await writeSpaceThinkingChoice(tx, actor, history, { mode: "fixed", model, level });
 }

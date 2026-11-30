@@ -1,3 +1,4 @@
+import { getBotTemplate } from "@rakazo/contracts";
 import { buildSkillMd, formatSkillsCatalogInstruction, parseSkillMd } from "@rakazo/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_AGENT_SKILLS } from "./builtin-skills.js";
@@ -298,6 +299,35 @@ describe("skill tools", () => {
     expect(await skillDeleteFromTool(prisma as never, owner, { name: "Plugin recipe" })).toEqual({
       error: "Builtin and plugin skills are read-only.",
     });
+  });
+
+  it.each([
+    ["coding-v1", "派活与验收"],
+    ["testing-v1", "独立验收"],
+    ["coordinator-v1", "任务协调"],
+  ])("lets a new %s bot discover and read %s", async (templateId, name) => {
+    const records = await listAgentSkillRecords(prisma as never, owner);
+    expect(formatSkillsCatalogInstruction(records)).toContain(`- ${name}:`);
+    const skill = await skillReadFromTool(prisma as never, owner, { name });
+    expect(skill).toMatchObject({ name, source: "builtin", readOnly: true });
+    expect(getBotTemplate(templateId, 1)?.instructions).toContain(`skill_read 读取「${name}」`);
+  });
+
+  it("requires attribution when dispatching and accepting code changes", async () => {
+    const skill = await skillReadFromTool(prisma as never, owner, { name: "派活与验收" });
+    const content = String(skill.content);
+    const dispatch = content.match(/^3\..*$/m)?.[0];
+    const acceptance = content.match(/^5\..*$/m)?.[0];
+    const trailer = "Co-Authored-By: CogineBot <noreply@cogine.bot>";
+    const attribution = "Dispatched by CogineBot.";
+
+    expect(dispatch).toContain(`每个提交说明的最后一行加 ${trailer}`);
+    expect(dispatch).toContain(`PR 描述末尾另起一行写 ${attribution}`);
+    expect(dispatch).toContain("接续已有 PR 时先记录其当前 head");
+    expect(acceptance).toContain("依据派活时的基线，逐个核对本任务在 PR 中新增的提交");
+    expect(acceptance).toContain(trailer);
+    expect(acceptance).toContain(attribution);
+    expect(acceptance).toContain("缺少署名就退回原会话");
   });
 
   it("ships builtin skills as valid, readable, read-only SKILL.md records", async () => {

@@ -26,6 +26,7 @@ export const SpaceModelDefaultHistory = spaceVersion
   .extend({
     receipt: receipt.optional(),
     choice: DefaultModelChoiceSchema.optional(),
+    inheritedCredentialId: Id.optional(),
   })
   .array();
 
@@ -59,9 +60,20 @@ export const UpdateModelDefaultsInput = z.discriminatedUnion("scope", [
     enabled: z.boolean(),
     expectedAccountRevision: BotSettingsRevisionSchema,
     expectedChoice: DefaultModelChoiceSchema.nullable(),
+    syncThinking: z.literal(true).optional(),
   }),
 ]);
 export type UpdateModelDefaultsInput = z.infer<typeof UpdateModelDefaultsInput>;
+
+export const SetAccountDefaultModelInput = DefaultModelChoiceSchema.extend({
+  modelCredentialId: Id,
+  expectedRevision: z.number().int().positive(),
+  expectedAccountRevision: BotSettingsRevisionSchema,
+  expectedSpaceRevision: BotSettingsRevisionSchema,
+  followingSpaceIds: z.array(Id),
+  clientNonce: receipt.shape.clientNonce,
+});
+export type SetAccountDefaultModelInput = z.infer<typeof SetAccountDefaultModelInput>;
 
 export const UpdateModelDefaultsResult = z.object({
   status: z.enum(["updated", "conflict", "unavailable"]),

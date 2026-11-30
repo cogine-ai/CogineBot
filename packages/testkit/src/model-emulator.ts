@@ -187,13 +187,17 @@ export async function startModelEmulator(options: {
     baseUrl,
     ...(options.apiKey ? { apiKey: options.apiKey } : {}),
   };
+  function assertNoFailures() {
+    if (failures.length)
+      throw new AggregateError(failures, failures.map((error) => error.message).join("\n"));
+  }
   return {
     baseUrl,
     model,
     requests,
+    assertNoFailures,
     assertComplete() {
-      if (failures.length)
-        throw new AggregateError(failures, failures.map((error) => error.message).join("\n"));
+      assertNoFailures();
       assert.equal(stepIndex, options.steps.length, "Not all model fixture steps were consumed");
     },
     async close() {

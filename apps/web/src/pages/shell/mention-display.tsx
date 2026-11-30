@@ -1,6 +1,6 @@
 import { LinkifiedText } from "@rakazo/chat-ui/web";
 import type { ComposerMention } from "@rakazo/core";
-import { BotAvatar, DEFAULT_GROK_BOT_COLOR, parseBotAvatar } from "@rakazo/ui-web";
+import { BotAvatar, cn, DEFAULT_GROK_BOT_COLOR, parseBotAvatar } from "@rakazo/ui-web";
 import { AtSign, Clock, Puzzle, Users } from "lucide-react";
 import { splitSentMentionText } from "../../lib/mention-display";
 
@@ -16,13 +16,17 @@ export function MentionIdentity({
   showAt = true,
   truncateName = false,
   testId,
+  inheritColor = false,
 }: {
   mention: ComposerMention;
   showAt?: boolean;
   truncateName?: boolean;
   testId?: string;
+  inheritColor?: boolean;
 }) {
-  const identityColor = useBotIdentityTextColor(mention.kind === "bot" ? mention.color : undefined);
+  const identityColor = useBotIdentityTextColor(
+    !inheritColor && mention.kind === "bot" ? mention.color : undefined,
+  );
   const Icon =
     mention.kind === "group"
       ? Users
@@ -36,7 +40,10 @@ export function MentionIdentity({
     <span
       data-testid={testId}
       data-mention-id={mention.id}
-      className="inline-flex min-w-0 max-w-full items-center gap-1 align-middle text-foreground"
+      className={cn(
+        "inline-flex min-w-0 max-w-full items-center gap-1 align-middle",
+        inheritColor ? "text-inherit" : "text-foreground",
+      )}
       style={identityColor ? { color: identityColor } : undefined}
     >
       {mention.kind === "bot" ? (
@@ -63,13 +70,20 @@ export function MentionIdentity({
 export function SentMentionText({
   text,
   targets,
+  inheritColor,
 }: {
   text: string;
   targets: readonly ComposerMention[];
+  inheritColor?: boolean;
 }) {
   return splitSentMentionText(text, targets).map((part, index) =>
     part.kind === "mention" ? (
-      <MentionIdentity key={index} mention={part.mention} testId="message-mention" />
+      <MentionIdentity
+        key={index}
+        mention={part.mention}
+        testId="message-mention"
+        inheritColor={inheritColor}
+      />
     ) : (
       <LinkifiedText key={index}>{part.text}</LinkifiedText>
     ),

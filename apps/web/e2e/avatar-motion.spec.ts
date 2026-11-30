@@ -49,7 +49,7 @@ test("active views share geometry after late mounting and history remains static
       ),
     );
   expect(colors.length).toBeGreaterThanOrEqual(4);
-  expect(new Set(colors)).toEqual(new Set(["#F5A15D"]));
+  expect(new Set(colors)).toEqual(new Set(["#C87426"]));
   await captureScreenshot(page, testInfo, "companion-activity");
   await page.getByRole("button", { name: "Toggle activity" }).click();
   await expect(page.locator(".avatar-activity")).toHaveCount(0);
@@ -97,14 +97,14 @@ test("generated activity trails preserve companion color when it changes", async
       ),
     }));
   const first = await effectPaint();
-  expect(new Set(first.stops)).toEqual(new Set(["rgb(98, 168, 236)"]));
-  for (const color of first.particles) expect(color).toBe("rgb(98, 168, 236)");
+  expect(new Set(first.stops)).toEqual(new Set(["rgb(70, 145, 215)"]));
+  for (const color of first.particles) expect(color).toBe("rgb(70, 145, 215)");
   expect(new Set(first.eyes)).toEqual(new Set(["rgb(24, 37, 45)"]));
   await page.getByRole("button", { name: "Change color" }).click();
   await expect
     .poll(async () => {
       const { stops } = await effectPaint();
-      return stops.length > 0 && stops.every((color) => color === "rgb(245, 161, 93)");
+      return stops.length > 0 && stops.every((color) => color === "rgb(200, 116, 38)");
     })
     .toBe(true);
   expect(new Set((await effectPaint()).eyes)).toEqual(new Set(["rgb(24, 37, 45)"]));

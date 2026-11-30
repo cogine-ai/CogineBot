@@ -10,6 +10,7 @@ import {
   resolveGazeAvatar,
   resolvePersonaColorDef,
 } from "@rakazo/core";
+import { botDisplayColor } from "@rakazo/ui-tokens";
 import type { CSSProperties } from "react";
 import { memo } from "react";
 import { AvatarActivity } from "./avatar-activity/avatar-activity.js";
@@ -75,7 +76,7 @@ export const BotAvatar = memo(function BotAvatar({
   const effectiveIdentity = identity || "companion";
   const working =
     status !== "waiting_limit" && ACTIVE_RUN_STATUSES.some((active) => active === status);
-  const bodyColor = resolvePersonaColorDef(effectiveIdentity, parsed.color).hex;
+  const bodyColor = botDisplayColor(resolvePersonaColorDef(effectiveIdentity, parsed.color).hex);
   const gaze = resolveGazeAvatar(effectiveIdentity, parsed.shapeIndex);
   const artwork = (
     <svg
