@@ -207,6 +207,16 @@ for (const scenario of scenarios) {
     expect(sends).toEqual([]);
     if (scenario.id === "coding-v1") {
       await captureScreenshot(page, testInfo, "a6-coding-template-example");
+      await composer(page).fill("/派活");
+      const dispatchSkill = page
+        .getByTestId("slash-picker")
+        .getByRole("button", { name: "Skill 派活与验收", exact: true });
+      await expect(dispatchSkill).toBeVisible();
+      await captureScreenshot(page, testInfo, "a6-coding-template-dispatch-skill-picker");
+      await dispatchSkill.click();
+      await expect(page.getByTestId("skill-chip")).toContainText("派活与验收");
+      expect(sends).toEqual([]);
+      await captureScreenshot(page, testInfo, "a6-coding-template-dispatch-skill-selected");
     }
   });
 }
