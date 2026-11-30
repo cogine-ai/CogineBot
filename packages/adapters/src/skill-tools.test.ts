@@ -1,3 +1,4 @@
+import { getBotTemplate } from "@rakazo/contracts";
 import { buildSkillMd, formatSkillsCatalogInstruction, parseSkillMd } from "@rakazo/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_AGENT_SKILLS } from "./builtin-skills.js";
@@ -298,6 +299,15 @@ describe("skill tools", () => {
     expect(await skillDeleteFromTool(prisma as never, owner, { name: "Plugin recipe" })).toEqual({
       error: "Builtin and plugin skills are read-only.",
     });
+  });
+
+  it("lets a new coding bot discover and read its builtin dispatch and acceptance skill", async () => {
+    const name = "派活与验收";
+    const records = await listAgentSkillRecords(prisma as never, owner);
+    expect(formatSkillsCatalogInstruction(records)).toContain(`- ${name}:`);
+    const skill = await skillReadFromTool(prisma as never, owner, { name });
+    expect(skill).toMatchObject({ name, source: "builtin", readOnly: true });
+    expect(getBotTemplate("coding-v1", 1)?.instructions).toContain(`skill_read 读取「${name}」`);
   });
 
   it("ships builtin skills as valid, readable, read-only SKILL.md records", async () => {
