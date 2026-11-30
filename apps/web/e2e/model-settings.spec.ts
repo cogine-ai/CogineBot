@@ -3547,7 +3547,7 @@ for (const { provider, providerName, modelId, rejection, rejectionText, variant 
       }),
     );
 
-    // Exercise the detail pane shrinking after an inference result has arrived.
+    // Let the overview defaults arrive while the provider detail is showing a test result.
     const thinkingRead = variant === "GPT-5" ? Promise.withResolvers<void>() : null;
     if (thinkingRead) {
       await page.route("**/rpc/models/thinkingDefaults", async (route) => {
@@ -3578,12 +3578,17 @@ for (const { provider, providerName, modelId, rejection, rejectionText, variant 
     const accepted = settings.getByRole("status").filter({ hasText: "accepted the test request" });
     try {
       await expect(accepted).toBeInViewport({ ratio: 0.98 });
+      if (thinkingRead) {
+        const defaultsResponse = page.waitForResponse("**/rpc/models/thinkingDefaults");
+        thinkingRead.resolve();
+        expect((await defaultsResponse).ok()).toBe(true);
+        const viewport = page.viewportSize()!;
+        await page.setViewportSize({ width: viewport.width, height: viewport.height - 80 });
+        await expect(accepted).toBeInViewport({ ratio: 0.98 });
+        await page.setViewportSize(viewport);
+      }
     } finally {
       thinkingRead?.resolve();
-    }
-    if (thinkingRead) {
-      await expect(settings.getByRole("region", { name: "Thinking defaults" })).toBeVisible();
-      await expect(accepted).toBeInViewport({ ratio: 0.98 });
     }
     await captureScreenshot(page, testInfo, `a1-${screenshotPrefix}-model-test-accepted`);
 
@@ -3612,6 +3617,10 @@ for (const { provider, providerName, modelId, rejection, rejectionText, variant 
       await refusal.scrollIntoViewIfNeeded();
       await expect(refusal).toBeInViewport({ ratio: 0.98 });
       await captureScreenshot(page, testInfo, "a1-vercel-ai-gateway-model-billing-refusal");
+    }
+    if (thinkingRead) {
+      await settings.getByRole("button", { name: "Back to models", exact: true }).click();
+      await expect(settings.getByRole("combobox", { name: "Thinking", exact: true })).toBeVisible();
     }
   });
 }
