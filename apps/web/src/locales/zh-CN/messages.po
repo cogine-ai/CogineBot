@@ -8179,3 +8179,29 @@ msgstr "已连接，正在使用 {savedLabel}。"
 
 msgid "Disconnect connection"
 msgstr "断开连接"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "{hiddenChoices} more. Search by name."
+msgstr "还有 {hiddenChoices} 个，输入名称搜索"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Connected. Pick a model to set as default."
+msgstr "已连接。点一个模型设为默认。"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Default settings"
+msgstr "默认设置"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "My default model is unavailable in this space. Open a provider to choose a model."
+msgstr "我的默认模型在此空间不可用，请点一个提供方选择模型。"
+
+#. placeholder {0}: orderedChoices.length
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Search {0} models"
+msgstr "搜索 {0} 个模型"
+
+#. placeholder {0}: using.label
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Using {0}"
+msgstr "正在使用 {0}"

@@ -3,7 +3,6 @@ import type { SpaceMemoryConfig } from "@rakazo/contracts";
 import { Button, Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
 import {
   Brain,
-  ChevronLeft,
   CloudDownload,
   Cpu,
   CreditCard,
@@ -34,6 +33,7 @@ import {
 import { BillingSettingsPanel } from "./BillingSettingsPanel";
 import { MemorySettingsOverlay } from "./MemorySettingsOverlay";
 import { ModelSettingsOverlay } from "./ModelSettingsOverlay";
+import { ModelSettingsTitle } from "./ModelSettingsTitle";
 import { BotCredentialsSection } from "./shell/bot-credentials";
 import { VoiceSettingsOverlay } from "./VoiceSettingsOverlay";
 
@@ -119,6 +119,7 @@ export function SettingsOverlay({
   const [modelSubpage, setModelSubpage] = useState<{ title: string; back: () => void } | null>(
     null,
   );
+  const [modelScrolled, setModelScrolled] = useState(false);
   useLayoutEffect(() => onSectionChange?.(section), [section, onSectionChange]);
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
@@ -318,35 +319,23 @@ export function SettingsOverlay({
           </nav>
 
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className="flex items-start justify-between gap-4 px-6 pt-6 sm:px-8 sm:pt-7">
-              <DialogTitle className="min-w-0 wrap-anywhere text-2xl font-medium text-foreground">
-                {section === "models" && modelSubpage ? (
-                  <span className="flex min-w-0 flex-wrap items-center gap-x-1">
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={t`Back to models`}
-                      className="-ms-2 shrink-0 text-muted-foreground"
-                      onClick={modelSubpage.back}
-                    >
-                      <ChevronLeft className="size-5 rtl:rotate-180" />
-                    </Button>
-                    <button
-                      type="button"
-                      className="font-normal text-muted-foreground"
-                      onClick={modelSubpage.back}
-                    >
-                      {sectionTitle}
-                    </button>
-                    <span aria-hidden="true" className="text-muted-foreground">
-                      /
-                    </span>
-                    <span>{modelSubpage.title}</span>
-                  </span>
-                ) : (
-                  sectionTitle
-                )}
-              </DialogTitle>
+            <div
+              className={`flex justify-between gap-4 px-6 pt-6 sm:px-8 sm:pt-7 ${
+                section === "models"
+                  ? `items-center border-b bg-background pb-4 ${modelScrolled ? "border-border" : "border-transparent"}`
+                  : "items-start"
+              }`}
+            >
+              {section === "models" ? (
+                <ModelSettingsTitle
+                  title={modelSubpage?.title ?? sectionTitle}
+                  back={modelSubpage?.back}
+                />
+              ) : (
+                <DialogTitle className="min-w-0 wrap-anywhere text-2xl font-medium text-foreground">
+                  {sectionTitle}
+                </DialogTitle>
+              )}
               <div className="flex shrink-0 items-center gap-2 sm:gap-3">
                 {SPACE_SECTIONS.has(section) && space && spaces.length > 0 ? (
                   <ListboxSelect
@@ -431,6 +420,7 @@ export function SettingsOverlay({
                         onClose={requestClose}
                         spaceName={space?.name}
                         onSubpageChange={setModelSubpage}
+                        onScrollChange={setModelScrolled}
                       />
                     ) : null}
                     {section === "memory" ? (
