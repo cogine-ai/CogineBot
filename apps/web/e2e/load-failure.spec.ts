@@ -48,9 +48,9 @@ test("a failed page chunk shows Refresh instead of a blank app", async ({ page }
   await expect(page.getByText("Something went wrong. Try again.", { exact: true })).toHaveCount(0);
 });
 
-for (const [failing, intact] of [
-  ["ScratchpadSection", "bot-knowledge"],
-  ["KnowledgeSection", "bot-scratchpad"],
+for (const [failing, pageName, intactPage, intact] of [
+  ["ScratchpadSection", "Open work", "Memory and skills", "bot-knowledge"],
+  ["KnowledgeSection", "Memory and skills", "Open work", "bot-scratchpad"],
 ] as const) {
   test(`a failed ${failing} chunk keeps the rest of the bot settings panel`, async ({ page }) => {
     const stamp = Date.now();
@@ -69,10 +69,11 @@ for (const [failing, intact] of [
       .click();
 
     const settings = page.getByTestId("bot-settings");
-    await settings.getByText("Advanced", { exact: true }).click();
+    await settings.getByRole("button", { name: pageName, exact: true }).click();
     await expect(settings.getByText("Could not load", { exact: true })).toBeVisible();
+    await settings.getByRole("button", { name: "Back", exact: true }).click();
+    await settings.getByRole("button", { name: intactPage, exact: true }).click();
     await expect(settings.getByTestId(intact)).toBeVisible();
-    await expect(settings.getByRole("button", { name: "Save", exact: true })).toBeVisible();
     await expect(composer).toHaveValue("Keep this draft");
   });
 }

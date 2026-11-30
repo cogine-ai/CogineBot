@@ -6,13 +6,22 @@ import { useEffect, useRef, useState } from "react";
 
 import { rpc } from "../lib/rpc";
 
-export function ScratchpadSection({ botId }: { botId: string }) {
+export function ScratchpadSection({
+  botId,
+  onCountChange,
+}: {
+  botId: string;
+  onCountChange?: (count: number) => void;
+}) {
   const { t } = useLingui();
   const [items, setItems] = useState<ScratchpadItem[]>([]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const listGeneration = useRef(0);
+  useEffect(() => {
+    onCountChange?.(items.length);
+  }, [items, onCountChange]);
 
   async function refresh() {
     const generation = ++listGeneration.current;
@@ -101,10 +110,7 @@ export function ScratchpadSection({ botId }: { botId: string }) {
   }
 
   return (
-    <div className="mt-6" data-testid="bot-scratchpad">
-      <div className="mb-3 text-[14px] text-muted-foreground">
-        <Trans>Open work</Trans>
-      </div>
+    <div data-testid="bot-scratchpad">
       {items.length === 0 ? (
         <div className="py-1 text-[13.5px] text-muted-foreground/80">
           <Trans>None yet</Trans>

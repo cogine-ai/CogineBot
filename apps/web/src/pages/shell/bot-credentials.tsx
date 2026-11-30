@@ -560,15 +560,7 @@ export function BotCredentialsSection({ botId, defaultBotId }: EditorProps) {
     valueReady(authType);
 
   return (
-    <section
-      data-testid={spaceView ? "space-credentials" : "bot-credentials"}
-      className={spaceView ? undefined : "mt-5 border-t border-border/20 pt-4"}
-    >
-      {spaceView ? null : (
-        <div className="text-[13.5px] font-medium text-foreground">
-          <Trans>Credentials</Trans>
-        </div>
-      )}
+    <section data-testid={spaceView ? "space-credentials" : "bot-credentials"}>
       {loadFailed ? (
         <div className="space-y-2">
           <p role="alert" className="mt-3 text-[13px] text-destructive">

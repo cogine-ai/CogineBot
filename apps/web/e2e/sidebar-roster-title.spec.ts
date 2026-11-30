@@ -57,7 +57,7 @@ test("sidebar shows the last message and leaves the profile title in details", a
   await captureSidebarRoster(page, testInfo, "sidebar-roster-name-preview");
 
   await page.getByTestId("bot-settings-trigger").click();
-  await expect(page.getByTestId("side-panel").locator("label:has-text('Title') input")).toHaveValue(
+  await expect(page.getByTestId("side-panel").getByLabel("Title", { exact: true })).toHaveValue(
     "Research & outreach lead",
   );
 });

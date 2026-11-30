@@ -271,7 +271,6 @@ async function renderTools(spaceId = targetScope.spaceId, isCurrent = currentSco
   );
 }
 async function startReceiver() {
-  await act(async () => button("Receive passwords and API keys").click());
   const input = host.querySelector("input")!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
@@ -332,13 +331,13 @@ it("aborts an outstanding status read when closed and opens a fresh receiver wit
   tools.status.mockReturnValueOnce(pending.promise);
   await act(async () => button("Check status").click());
   const signal = tools.status.mock.calls[0]![1].signal as AbortSignal;
-  await act(async () => button("Receive passwords and API keys").click());
+  await act(async () => root.render(null));
   expect(signal.aborted).toBe(true);
   const before = path;
   await act(async () => pending.resolve(received()));
   expect(path).toBe(before);
   expect(host.querySelector("input")).toBeNull();
-  await act(async () => button("Receive passwords and API keys").click());
+  await renderTools();
   expect(tools.makeClient).toHaveBeenCalledTimes(2);
   expect(host.querySelector("input")).not.toBeNull();
   expect(host.textContent).not.toContain("Waiting for the source");

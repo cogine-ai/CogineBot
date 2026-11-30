@@ -7,7 +7,7 @@ import {
   initialBotPackageExport,
   initialBotPackageSkills,
 } from "@rakazo/core";
-import { Button, Input, Switch } from "@rakazo/ui-web";
+import { Button, Checkbox, Input, Switch } from "@rakazo/ui-web";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { downloadBotPackage } from "../lib/bot-package-file";
 import { createSpaceRpc } from "../lib/rpc";
@@ -57,7 +57,7 @@ export function BotPackageSkills({ botId, spaceId, isCurrent }: Props) {
   );
 }
 
-function PackageExport({ botId, spaceId, isCurrent }: Props) {
+export function BotPackageTools({ botId, spaceId, isCurrent }: Props) {
   const { t } = useLingui();
   const ids = useId();
   const [state, setState] = useState(initialBotPackageExport);
@@ -133,7 +133,7 @@ function PackageExport({ botId, spaceId, isCurrent }: Props) {
     manager.current?.invalidate();
   }
   return (
-    <section className="mt-3 space-y-3 rounded-lg border p-3" data-testid="bot-package-export">
+    <section className="space-y-3" data-testid="bot-package-export">
       <label htmlFor={`${ids}-memory`} className="flex items-center justify-between gap-3 text-sm">
         <Trans>Include memory</Trans>
         <Switch
@@ -146,11 +146,20 @@ function PackageExport({ botId, spaceId, isCurrent }: Props) {
           }}
         />
       </label>
-      <h3 className="text-sm font-medium">
-        <Trans>Shared skills (optional)</Trans>
-      </h3>
+      <div className="flex items-baseline justify-between gap-2 border-t border-sidebar-border pt-3">
+        <h3 className="text-[15px]">
+          <Trans>Shared skills (optional)</Trans>
+        </h3>
+        {selection.size > 0 ? (
+          <span className="text-xs text-muted-foreground">
+            <Trans>Selected skills: {selection.size}</Trans>
+          </span>
+        ) : null}
+      </div>
       <Input
         aria-label={t`Search shared skills`}
+        placeholder={t`Search shared skills`}
+        className="h-10 rounded-xl bg-card"
         value={query}
         maxLength={200}
         disabled={busy}
@@ -159,21 +168,6 @@ function PackageExport({ botId, spaceId, isCurrent }: Props) {
           setVisible(50);
         }}
       />
-      <p className="text-xs text-muted-foreground">
-        <Trans>Selected skills: {selection.size}</Trans>
-      </p>
-      {selection.size ? (
-        <Button
-          variant="ghost"
-          disabled={busy}
-          onClick={() => {
-            invalidate();
-            setSelection(new Set());
-          }}
-        >
-          <Trans>Clear selection</Trans>
-        </Button>
-      ) : null}
       {loading ? (
         <p className="text-sm">
           <Trans>Loading…</Trans>
@@ -193,11 +187,11 @@ function PackageExport({ botId, spaceId, isCurrent }: Props) {
         <label
           htmlFor={`${ids}-${skill.id}`}
           key={skill.id}
-          className="flex items-center justify-between gap-3 text-sm"
+          className="flex min-h-9 items-center gap-3 text-sm"
         >
-          <span dir="auto">{skill.name}</span>
-          <Switch
+          <Checkbox
             id={`${ids}-${skill.id}`}
+            className="size-[18px] rounded-md data-checked:border-bot data-checked:bg-bot data-checked:text-bot-foreground dark:data-checked:bg-bot"
             checked={selection.has(skill.id)}
             disabled={
               busy || (!selection.has(skill.id) && selection.size >= BOT_PACKAGE_MAX_SKILLS)
@@ -212,21 +206,47 @@ function PackageExport({ botId, spaceId, isCurrent }: Props) {
               });
             }}
           />
+          <span className="font-mono" dir="auto">
+            {skill.name}
+          </span>
         </label>
       ))}
+      {selection.size > 0 ? (
+        <Button
+          variant="ghost"
+          disabled={busy}
+          onClick={() => {
+            invalidate();
+            setSelection(new Set());
+          }}
+        >
+          <Trans>Clear selection</Trans>
+        </Button>
+      ) : null}
       {filtered.length > visible ? (
         <Button variant="ghost" disabled={busy} onClick={() => setVisible((value) => value + 50)}>
           <Trans>Show more</Trans>
         </Button>
       ) : null}
       <Button
+        className="h-[42px] w-full rounded-xl bg-bot text-[15px] text-bot-foreground hover:bg-bot/90"
         disabled={busy || loading || loadError}
         onClick={() => {
+          if (state.phase === "review" && requested.current === selectionKey) {
+            void manager.current?.confirm();
+            return;
+          }
           requested.current = selectionKey;
           void manager.current?.run({ botId, skillIds: [...selection], includeMemory });
         }}
       >
-        {state.phase === "exporting" ? <Trans>Exporting…</Trans> : <Trans>Preview package</Trans>}
+        {state.phase === "exporting" ? (
+          <Trans>Exporting…</Trans>
+        ) : state.phase === "review" && requested.current === selectionKey ? (
+          <Trans>Download package</Trans>
+        ) : (
+          <Trans>Preview package</Trans>
+        )}
       </Button>
       {state.error ? (
         <p role="alert" className="text-sm text-destructive">
@@ -237,26 +257,8 @@ function PackageExport({ botId, spaceId, isCurrent }: Props) {
         <>
           <BotPackageDocumentView document={state.result.document} />
           <BotPackageLeftOutList items={state.result.leftOut} />
-          {state.phase === "review" ? (
-            <Button onClick={() => void manager.current?.confirm()}>
-              <Trans>Download package</Trans>
-            </Button>
-          ) : null}
         </>
       ) : null}
-    </section>
-  );
-}
-
-export function BotPackageTools(props: Props) {
-  const [open, setOpen] = useState(false);
-  return (
-    <section className="mt-5" data-testid="bot-package-tools">
-      <Button variant="outline" onClick={() => setOpen(!open)}>
-        <Trans>Export package</Trans>
-      </Button>
-      {open ? <PackageExport {...props} /> : null}
-      <BotPackageSkills {...props} />
     </section>
   );
 }

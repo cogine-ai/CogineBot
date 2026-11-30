@@ -539,7 +539,9 @@ test("bot context menu pins, duplicates, edits, and confirms deletion", async ({
 
   await chief.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Edit Profile" }).click();
-  await expect(page.locator("label:has-text('Name') input")).toHaveValue("Chief");
+  await expect(page.getByTestId("bot-settings").getByLabel("Name", { exact: true })).toHaveValue(
+    "Chief",
+  );
   await captureScreenshot(page, testInfo, "19-edit-profile");
 });
 

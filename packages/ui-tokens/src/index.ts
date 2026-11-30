@@ -389,5 +389,18 @@ export function renderTokensCss(): string {
     renderBlock(':root,\n[data-theme="dark"]', "dark", webDarkTokens),
     renderBlock('[data-theme="light"]', "light", webLightTokens),
     `:root {\n  --page-print-background: ${pageKitPalette.shared.paper};\n}`,
+    `[data-bot-accent] {
+  --bot-soft: color-mix(in oklab, var(--bot) 24%, var(--card));
+  --bot-ink: color-mix(in oklab, var(--bot-light) 88%, white);
+  --bot-ring: color-mix(in oklab, var(--bot) 40%, transparent);
+  --bot-bubble: color-mix(in oklab, var(--bot) 30%, var(--card));
+}
+
+[data-theme="light"] [data-bot-accent] {
+  --bot-soft: color-mix(in oklab, var(--bot) 14%, var(--card));
+  --bot-ink: color-mix(in oklab, var(--bot-dark) 84%, var(--foreground));
+  --bot-ring: color-mix(in oklab, var(--bot) 28%, transparent);
+  --bot-bubble: color-mix(in oklab, var(--bot) 16%, var(--card));
+}`,
   ].join("\n\n")}\n`;
 }

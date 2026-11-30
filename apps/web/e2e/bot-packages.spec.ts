@@ -144,15 +144,15 @@ test("package review preserves text, keeps execution off, and explicitly enables
   await page.waitForURL(`**/app/${imported.id}`);
   await page.locator("main").getByRole("button", { name: imported.name, exact: true }).click();
   const settings = page.getByTestId("bot-settings");
-  await settings.getByRole("button", { name: "Export package", exact: true }).click();
+  await settings.getByRole("button", { name: "Export", exact: true }).click();
   const exporting = settings.getByTestId("bot-package-export");
   await expect(
     exporting.getByRole("switch", { name: "Include memory", exact: true }),
   ).not.toBeChecked();
   await expect(
-    exporting.getByRole("switch", { name: "package-reviewed-copy", exact: true }),
+    exporting.getByRole("checkbox", { name: "package-reviewed-copy", exact: true }),
   ).not.toBeChecked();
-  await exporting.getByRole("switch", { name: "package-reviewed-copy", exact: true }).click();
+  await exporting.getByRole("checkbox", { name: "package-reviewed-copy", exact: true }).click();
   let downloads = 0;
   page.on("download", () => downloads++);
   await expect(
@@ -179,8 +179,15 @@ test("package review preserves text, keeps execution off, and explicitly enables
   expect(exported.skills.map((skill) => skill.name)).toEqual(["package-reviewed-copy"]);
   expect(exported).not.toHaveProperty("history");
   expect(exported).not.toHaveProperty("files");
+  const settingsDownload = page.waitForEvent("download");
+  await settings.getByRole("button", { name: "Export settings only (JSON)", exact: true }).click();
+  const manifest = await settingsDownload;
+  expect(manifest.suggestedFilename()).toBe(
+    `${imported.name.toLowerCase().replace(/\s+/g, "-")}-export.json`,
+  );
+
   expect(imports).toBe(1);
-  expect(downloads).toBe(1);
+  expect(downloads).toBe(2);
 });
 
 test("reviews text reference files before importing a Bot package", async ({ page }, testInfo) => {

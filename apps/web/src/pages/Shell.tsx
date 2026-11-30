@@ -130,7 +130,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { BotPackageTools } from "../components/BotPackageTools";
+import { BotPackageSkills, BotPackageTools } from "../components/BotPackageTools";
 import { ComputerMaintenanceActions } from "../components/ComputerMaintenanceActions";
 import {
   ComputersUnavailableHint,
@@ -6673,7 +6673,93 @@ export function ShellPage() {
         open={panelVisible}
         panel={panel ?? "closed"}
       >
-        {panel && (active || activeGroup || panel === "create") ? (
+        {panel === "settings" && active ? (
+          <BotSettings
+            key={active.id}
+            bot={active}
+            memoryProviderConfigured={memoryProviderConfig != null}
+            packageTools={
+              creationSpaceId === active.spaceId ? (
+                <BotPackageTools
+                  botId={active.id}
+                  spaceId={active.spaceId}
+                  isCurrent={creationScope.scopeCurrent}
+                />
+              ) : undefined
+            }
+            packageSkills={
+              creationSpaceId === active.spaceId ? (
+                <BotPackageSkills
+                  botId={active.id}
+                  spaceId={active.spaceId}
+                  isCurrent={creationScope.scopeCurrent}
+                />
+              ) : undefined
+            }
+            transferTools={
+              creationSpaceId === active.spaceId ? (
+                <DeploymentTransferTools
+                  botId={active.id}
+                  spaceId={active.spaceId}
+                  isCurrent={creationScope.scopeCurrent}
+                />
+              ) : undefined
+            }
+            onSkillsChange={setAgentSkills}
+            onSave={async ({ computerMode, ...patch }) => {
+              const generation = currentSpaceSelectionGeneration();
+              const options = { context: { spaceId: active.spaceId } };
+              if (computerMode !== undefined) invalidateComputerBoot();
+              const updated = await (computerMode === undefined
+                ? rpc.bots.update({ botId: active.id, ...patch }, options)
+                : rpc.bots.setComputer({ botId: active.id, mode: computerMode }, options)
+              ).catch(async (error: unknown) => {
+                if (
+                  isReadAloudConflict(error) &&
+                  generation === currentSpaceSelectionGeneration()
+                ) {
+                  await refreshBots().catch(() => undefined);
+                }
+                throw error;
+              });
+              if (generation === currentSpaceSelectionGeneration()) {
+                setBots((current) => current.map((bot) => (bot.id === updated.id ? updated : bot)));
+                await refreshBots().catch(() => undefined);
+              }
+              return updated;
+            }}
+            onReloadInstructions={async () => {
+              const generation = currentSpaceSelectionGeneration();
+              const latest = await rpc.bots.get(
+                { botId: active.id },
+                { context: { spaceId: active.spaceId } },
+              );
+              if (generation === currentSpaceSelectionGeneration()) {
+                setBots((current) => current.map((bot) => (bot.id === latest.id ? latest : bot)));
+              }
+              return latest.instructions;
+            }}
+            onExport={async () => {
+              const manifest = await rpc.export.bot(
+                { botId: active.id },
+                { context: { spaceId: active.spaceId } },
+              );
+              const blob = new Blob([JSON.stringify(manifest, null, 2)], {
+                type: "application/json",
+              });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `${active.name.toLowerCase().replace(/\s+/g, "-")}-export.json`;
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+            onClear={() => setClearTarget({ kind: "bot", chat: active })}
+            onClose={() => setPanel(null)}
+            onShowComputer={() => setPanel("computer")}
+          />
+        ) : null}
+        {panel && panel !== "settings" && (active || activeGroup || panel === "create") ? (
           <div className="rk-scroll h-full w-full overflow-y-auto px-5 py-[17px]">
             {panel !== "routine" &&
             panel !== "create" &&
@@ -6683,8 +6769,6 @@ export function ShellPage() {
                 <span className="text-[13.5px] text-muted-foreground">
                   {panel === "pages" ? (
                     <Trans>Pages</Trans>
-                  ) : panel === "settings" ? (
-                    <Trans>Settings</Trans>
                   ) : active ? (
                     panel === "computer" && savingWorkspace ? (
                       <Trans>Computer</Trans>
@@ -6719,9 +6803,9 @@ export function ShellPage() {
                     <Button
                       variant="ghost"
                       size="icon-sm"
-                      aria-label={panel === "settings" ? t`Show computer` : t`Show settings`}
-                      onClick={() => setPanel(panel === "settings" ? "computer" : "settings")}
-                      className={panel === "settings" ? "text-foreground" : "text-muted-foreground"}
+                      aria-label={t`Show settings`}
+                      onClick={() => setPanel("settings")}
+                      className="text-muted-foreground"
                     >
                       <Settings size={16} strokeWidth={1.7} />
                     </Button>
@@ -6941,65 +7025,6 @@ export function ShellPage() {
                     : undefined
                 }
                 onCancel={() => setPanel(null)}
-              />
-            ) : null}
-            {panel === "settings" && active ? (
-              <BotSettings
-                key={active.id}
-                bot={active}
-                memoryProviderConfigured={memoryProviderConfig != null}
-                packageTools={
-                  creationSpaceId === active.spaceId ? (
-                    <>
-                      <BotPackageTools
-                        key={`${creationScope.scopeKey}:${active.id}`}
-                        botId={active.id}
-                        spaceId={active.spaceId}
-                        isCurrent={creationScope.scopeCurrent}
-                      />
-                      <DeploymentTransferTools
-                        key={`transfer:${creationScope.scopeKey}:${active.id}`}
-                        botId={active.id}
-                        spaceId={active.spaceId}
-                        isCurrent={creationScope.scopeCurrent}
-                      />
-                    </>
-                  ) : undefined
-                }
-                onSkillsChange={setAgentSkills}
-                onSave={async ({ computerMode, ...patch }) => {
-                  if (computerMode !== undefined && computerMode !== active.computerMode) {
-                    invalidateComputerBoot();
-                    await rpc.bots.setComputer({
-                      botId: active.id,
-                      mode: computerMode,
-                    });
-                  }
-                  const updated = await rpc.bots
-                    .update({ botId: active.id, ...patch })
-                    .catch(async (error: unknown) => {
-                      if (isReadAloudConflict(error)) await refreshBots().catch(() => undefined);
-                      throw error;
-                    });
-                  setBots((current) =>
-                    current.map((bot) => (bot.id === updated.id ? updated : bot)),
-                  );
-                  // Persistence succeeded; a failed navigation refresh must not undo the tool edit.
-                  await refreshBots().catch(() => undefined);
-                }}
-                onExport={async () => {
-                  const manifest = await rpc.export.bot({ botId: active.id });
-                  const blob = new Blob([JSON.stringify(manifest, null, 2)], {
-                    type: "application/json",
-                  });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement("a");
-                  a.href = url;
-                  a.download = `${active.name.toLowerCase().replace(/\s+/g, "-")}-export.json`;
-                  a.click();
-                  URL.revokeObjectURL(url);
-                }}
-                onClear={() => setClearTarget({ kind: "bot", chat: active })}
               />
             ) : null}
             {panel === "routine" && active ? (

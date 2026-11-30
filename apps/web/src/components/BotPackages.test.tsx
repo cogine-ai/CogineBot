@@ -64,6 +64,18 @@ vi.mock("@rakazo/ui-web", () => ({
       onChange={(event) => onCheckedChange(event.target.checked)}
     />
   ),
+  Checkbox: ({
+    checked,
+    onCheckedChange,
+    ...props
+  }: Omit<ComponentProps<"input">, "onChange"> & { onCheckedChange(value: boolean): void }) => (
+    <input
+      {...props}
+      type="checkbox"
+      checked={checked}
+      onChange={(event) => onCheckedChange(event.target.checked)}
+    />
+  ),
 }));
 
 import { BotPackageImport } from "./BotPackageImport";
@@ -364,7 +376,6 @@ it("exports no unrelated shared skills or memory by default and cancels stale de
   await act(async () =>
     root.render(<BotPackageTools botId="bot-old" spaceId="space-a" isCurrent={current} />),
   );
-  await click("Export package");
   expect((field("Include memory") as HTMLInputElement).checked).toBe(false);
   expect(field("Own shared recipe")).toBeTruthy();
   expect(field("Built-in recipe")).toBeNull();
@@ -398,7 +409,6 @@ it("searches beyond the first export page while preserving exact selected IDs ac
   await act(async () =>
     root.render(<BotPackageTools botId="bot-old" spaceId="space-a" isCurrent={current} />),
   );
-  await click("Export package");
   expect(field("Recipe 75")).toBeNull();
   await act(async () => field("Recipe 0").click());
   await click("Show more");
@@ -431,7 +441,6 @@ it("reviews the export and omissions before delivery and invalidates the review 
   await act(async () =>
     root.render(<BotPackageTools botId="bot-old" spaceId="space-a" isCurrent={current} />),
   );
-  await click("Export package");
   expect(button("Download package")).toBeUndefined();
   await click("Preview package");
   expect(node.querySelector('[data-testid="bot-package-document"]')).not.toBeNull();

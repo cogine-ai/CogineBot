@@ -584,13 +584,6 @@ test("custom connections persist reasoning support and bot thinking", async ({
   await page.locator("main").getByRole("button", { name: "Chief", exact: true }).click();
   const settings = page.getByTestId("bot-settings");
   await expect(settings).toBeVisible();
-  const advanced = settings.getByTestId("bot-settings-advanced");
-  await advanced.evaluate((element) => {
-    (element as HTMLDetailsElement).open = true;
-  });
-  // NativeSelect sits inside a wrapping <label>, so label text includes option
-  // copy and getByLabel(..., { exact: true }) misses the control. Use the
-  // combobox accessible name, matching other model E2E tests.
   const model = settings.getByRole("combobox", { name: "Model", exact: true });
   await expect(model).toBeVisible();
   await expect(model).toContainText("arbitrary-model");
@@ -602,20 +595,19 @@ test("custom connections persist reasoning support and bot thinking", async ({
   );
   const thinking = settings.getByRole("combobox", { name: "Thinking", exact: true });
   await expect(thinking).toBeVisible();
+  const saved = page.waitForResponse(
+    (response) =>
+      response.url().includes("/rpc/bots/update") &&
+      response.ok() &&
+      response.request().postDataJSON().json.thinkingLevel === "low",
+  );
   await thinking.selectOption("low");
+  await saved;
   await thinking.scrollIntoViewIfNeeded();
   await captureScreenshot(page, testInfo, "openai-compatible-thinking");
-  const saved = page.waitForResponse(
-    (response) => response.url().includes("/rpc/bots/update") && response.ok(),
-  );
-  await settings.getByRole("button", { name: "Save", exact: true }).click();
-  await saved;
   await page.reload();
   await page.locator("main").getByRole("button", { name: "Chief", exact: true }).click();
   await expect(settings).toBeVisible();
-  await advanced.evaluate((element) => {
-    (element as HTMLDetailsElement).open = true;
-  });
   await expect(thinking).toHaveValue("low");
 });
 
@@ -1370,9 +1362,6 @@ test("keeps enabled models and exact connection bindings across two model server
     await page.locator("main").getByRole("button", { name: "Chief", exact: true }).click();
     const settings = page.getByTestId("bot-settings");
     await expect(settings).toBeVisible();
-    await settings.getByTestId("bot-settings-advanced").evaluate((element) => {
-      (element as HTMLDetailsElement).open = true;
-    });
     const model = settings.getByRole("combobox", { name: "Model", exact: true });
     const binding = JSON.stringify(["openai-compatible", "second-model", second?.id]);
     await expect(model).toContainText("second-model");
@@ -1382,6 +1371,9 @@ test("keeps enabled models and exact connection bindings across two model server
     expect(choices).toContain(JSON.stringify(["openai-compatible", "second-model", first?.id]));
     expect(choices).toContain(binding);
     expect(choices.some((key) => key.includes("unselected-model"))).toBe(false);
+    const saved = page.waitForResponse(
+      (response) => response.url().includes("/rpc/bots/update") && response.ok(),
+    );
     await model.selectOption(binding);
     // Show the native option list in the screenshot, then restore the native picker.
     const expandedModel = settings.locator(`[id="${await model.getAttribute("id")}"]`);
@@ -1395,10 +1387,6 @@ test("keeps enabled models and exact connection bindings across two model server
       element.size = 0;
       element.style.removeProperty("height");
     });
-    const saved = page.waitForResponse(
-      (response) => response.url().includes("/rpc/bots/update") && response.ok(),
-    );
-    await settings.getByRole("button", { name: "Save", exact: true }).click();
     await saved;
     const botId = new URL(page.url()).pathname.split("/").filter(Boolean).at(-1);
     const bot = await rpc<{ modelId: string; modelCredentialId: string }>(page, "bots/get", {
@@ -1406,14 +1394,18 @@ test("keeps enabled models and exact connection bindings across two model server
     });
     expect(bot.modelId).toBe("second-model");
     expect(bot.modelCredentialId).toBe(second?.id);
+    const name = settings.getByLabel("Name", { exact: true });
+    const nameSaved = page.waitForResponse(
+      (response) => response.url().includes("/rpc/bots/update") && response.ok(),
+    );
+    await name.fill("Builder");
+    await name.blur();
+    expect((await nameSaved).request().postDataJSON().json).toEqual({ botId, name: "Builder" });
+
     await page.reload();
-    await page.locator("main").getByRole("button", { name: "Chief", exact: true }).click();
-    await settings.getByTestId("bot-settings-advanced").evaluate((element) => {
-      (element as HTMLDetailsElement).open = true;
-    });
+    await page.locator("main").getByRole("button", { name: "Builder", exact: true }).click();
     await expect(model).toHaveValue(binding);
     const conflictedBinding = JSON.stringify(["openai-compatible", "second-model", first?.id]);
-    await model.selectOption(conflictedBinding);
     await rpc(page, "models/connect", {
       provider: "openai-compatible",
       credentialId: first!.id,
@@ -1425,22 +1417,21 @@ test("keeps enabled models and exact connection bindings across two model server
     const conflict = page.waitForResponse(
       (response) => response.url().includes("/rpc/bots/update") && response.status() === 409,
     );
-    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await model.selectOption(conflictedBinding);
     await conflict;
-    const saveOther = settings.getByRole("button", { name: "Save other settings", exact: true });
-    await expect(saveOther).toBeEnabled();
-    await expect(
-      settings.getByRole("button", { name: "Use updated connection", exact: true }),
-    ).toBeEnabled();
+    const acceptConnection = settings.getByRole("button", {
+      name: "Use updated connection",
+      exact: true,
+    });
+    await expect(acceptConnection).toBeEnabled();
     const readAloud = settings.getByRole("switch", { name: "Read replies aloud", exact: true });
     const originalReadAloud = await readAloud.isChecked();
-    await readAloud.click();
-    await saveOther.scrollIntoViewIfNeeded();
+    await acceptConnection.scrollIntoViewIfNeeded();
     await captureScreenshot(page, testInfo, "a1-conflict-other-settings");
     const otherSave = page.waitForResponse(
       (response) => response.url().includes("/rpc/bots/update") && response.ok(),
     );
-    await saveOther.click();
+    await readAloud.click();
     const otherResponse = await otherSave;
     const otherPatch = otherResponse.request().postDataJSON().json;
     for (const key of [
@@ -1458,7 +1449,7 @@ test("keeps enabled models and exact connection bindings across two model server
       autoSpeak: !originalReadAloud,
     });
     await expect(model).toHaveValue(conflictedBinding);
-    await expect(saveOther).toBeEnabled();
+    await expect(acceptConnection).toBeEnabled();
     await expect(page.locator("vite-error-overlay")).toHaveCount(0);
     const expectedConflictError =
       "console.error: Failed to load resource: the server responded with a status of 409 (Conflict)";
