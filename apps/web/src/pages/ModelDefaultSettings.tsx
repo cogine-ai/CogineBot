@@ -73,6 +73,62 @@ export function connectedModelChoices(
 
 const row = "flex min-h-[54px] flex-wrap items-center justify-between gap-x-3.5 gap-y-1 py-1.5";
 
+export function DefaultThinkingSetting({
+  levels,
+  level,
+  disabled,
+  unsupported,
+  onChange,
+}: {
+  levels: readonly ThinkingLevel[];
+  level: ThinkingLevel | null;
+  disabled: boolean;
+  unsupported?: boolean;
+  onChange: (level: ThinkingLevel | null) => void;
+}) {
+  const { t } = useLingui();
+  const id = useId();
+  const choices = levels.filter((value) => value !== "off");
+  if (choices.length === 0) return null;
+  const retained = level && !choices.some((value) => value === level);
+  return (
+    <div className={row}>
+      <div className="text-[15px]">
+        <label htmlFor={id}>
+          <Trans>Thinking</Trans>
+        </label>
+        {unsupported ? (
+          <p className="text-[12.5px] text-destructive">
+            <Trans>Thinking level is unavailable for this model.</Trans>
+          </p>
+        ) : null}
+      </div>
+      <NativeSelect
+        id={id}
+        value={level ?? ""}
+        disabled={disabled}
+        onChange={(event) => {
+          const value = event.target.value;
+          const parsed = ThinkingLevelSchema.safeParse(value);
+          if (parsed.success || !value) onChange(parsed.data ?? null);
+        }}
+      >
+        <NativeSelectOption value="">{t`Model default`}</NativeSelectOption>
+        {retained ? (
+          <NativeSelectOption value={level} disabled>
+            {level === "off" ? t`Off` : thinkingLevelLabel(level)}
+          </NativeSelectOption>
+        ) : null}
+        {choices.map((value) => (
+          <NativeSelectOption key={value} value={value}>
+            {thinkingLevelLabel(value)}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+    </div>
+  );
+}
+
 type ModelWrite =
   | { kind: "scope"; input: UpdateModelDefaultsInput }
   | { kind: "account"; input: SetAccountDefaultModelInput }
@@ -105,7 +161,6 @@ export function ModelDefaultSettings({
   const isCurrent = useSpaceRpcCurrent();
   const { t } = useLingui();
   const switchId = useId();
-  const thinkingId = useId();
   const modelTransport = useMemo(
     () => ({
       read: (signal: AbortSignal) => rpc.models.defaults({}, { signal }),
@@ -187,14 +242,6 @@ export function ModelDefaultSettings({
   const fallback = settings?.effective.unavailable
     ? t`Unavailable`
     : (effective?.modelId ?? t`Deployment default`);
-  const thinkingChoice = local ? boundThinking?.space.value : boundThinking?.account.value;
-  const savedLevel =
-    thinkingChoice &&
-    "level" in thinkingChoice &&
-    sameDefaultModel(thinkingChoice.model, effective ?? null)
-      ? thinkingChoice.level
-      : null;
-
   async function saveModel(input: ModelWrite) {
     const owner = begin();
     if (owner === null) return;
@@ -305,45 +352,17 @@ export function ModelDefaultSettings({
             <span className="text-sm">{fallback}</span>
           )}
         </div>
-        {boundThinking && possibleLevels.length ? (
-          <label htmlFor={thinkingId} className={row}>
-            <div className="text-[15px]">
-              <Trans>Thinking</Trans>
-              {boundThinking.effective.unsupported ? (
-                <p className="text-[12.5px] text-destructive">
-                  <Trans>Thinking level is unavailable for this model.</Trans>
-                </p>
-              ) : null}
-            </div>
-            <NativeSelect
-              id={thinkingId}
-              value={
-                savedLevel && savedLevel !== "off" && possibleLevels.includes(savedLevel)
-                  ? savedLevel
-                  : ""
-              }
-              disabled={disabled || thinking.pending}
-              onChange={(event) => {
-                const value = event.target.value;
-                const level = ThinkingLevelSchema.safeParse(value);
-                if (!level.success && value) return;
-                if (local) void saveThinking(level.data ?? null, boundThinking, true);
-                else
-                  setIntent({
-                    kind: "thinking",
-                    level: level.data ?? null,
-                    snapshot: boundThinking,
-                  });
-              }}
-            >
-              <NativeSelectOption value="">{t`Model default`}</NativeSelectOption>
-              {possibleLevels.map((level) => (
-                <NativeSelectOption key={level} value={level}>
-                  {levelLabel(level)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
+        {boundThinking ? (
+          <DefaultThinkingSetting
+            levels={boundThinking.levels}
+            level={boundThinking.effective.level}
+            unsupported={boundThinking.effective.unsupported}
+            disabled={disabled || thinking.pending}
+            onChange={(level) => {
+              if (local) void saveThinking(level, boundThinking, true);
+              else setIntent({ kind: "thinking", level, snapshot: boundThinking });
+            }}
+          />
         ) : null}
         {choices.length > 0 && settings ? (
           <div className={row}>

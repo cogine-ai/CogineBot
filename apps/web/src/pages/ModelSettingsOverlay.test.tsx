@@ -2056,3 +2056,92 @@ it("keeps the committed connection revision when a settings readback supersedes 
     await view.unmount();
   }
 });
+
+it("keeps the active thinking level editable in host-authorized settings", async () => {
+  const connection = { ...compatibleConnection(), reasoning: true, thinkingLevel: "high" as const };
+  useCompatibleConnections([connection]);
+  vi.mocked(rpc.me).mockResolvedValue({
+    ...account(connection.provider, "model-a"),
+    defaultModelCredentialId: connection.id,
+  });
+  const view = await renderSettings(true, "main");
+  try {
+    const thinking = view.container.querySelector<HTMLSelectElement>(
+      "select:has(option[value=high])",
+    )!;
+    expect(thinking.value).toBe("high");
+    await choose(thinking, "");
+    expect(models.setDefault).toHaveBeenCalledWith({
+      provider: connection.provider,
+      modelId: "model-a",
+      modelCredentialId: connection.id,
+      expectedRevision: connection.connectionRevision,
+      thinkingLevel: null,
+      updateThinkingLevelOnly: true,
+    });
+    expect(models.thinkingDefaults).not.toHaveBeenCalled();
+  } finally {
+    await view.unmount();
+  }
+});
+
+it.each(["fixed", "legacy"] as const)(
+  "shows the effective %s thinking while following the account model",
+  async (mode) => {
+    const connection = { ...compatibleConnection(), reasoning: true };
+    const model = { provider: connection.provider, modelId: "model-a" };
+    useCompatibleConnections([connection]);
+    vi.mocked(rpc.me).mockResolvedValue({
+      ...account(connection.provider, model.modelId),
+      defaultModelCredentialId: connection.id,
+    });
+    models.defaults.mockResolvedValue({
+      account: { value: model, revision: 1 },
+      space: { value: false, revision: 0 },
+      effective: { choice: model, source: "account", unavailable: null },
+      choices: [model],
+      followingSpaces: [],
+    });
+    const snapshot = {
+      account: { value: { model, level: "low" }, revision: 2 },
+      space: { value: mode === "fixed" ? { mode, model, level: "high" } : null, revision: 3 },
+      effective: { level: "high", source: "space", unsupported: false },
+      binding: {
+        model,
+        credentialId: connection.id,
+        connectionRevision: connection.connectionRevision,
+        modelAccountRevision: 1,
+        modelSpaceRevision: 0,
+      },
+      levels: ["low", "medium", "high"],
+      followsAccount: false,
+      followingSpaces: [],
+    };
+    models.thinkingDefaults.mockResolvedValue(snapshot);
+    models.updateThinkingDefaults.mockResolvedValue({ status: "updated", settings: snapshot });
+    const view = await renderSettings(false, "main");
+    try {
+      const thinking = view.container.querySelector<HTMLSelectElement>(
+        "select:has(option[value=high])",
+      )!;
+      expect(thinking.value).toBe("high");
+      expect(view.container.querySelector<HTMLInputElement>('[role="switch"]')?.checked).toBe(
+        false,
+      );
+      await choose(thinking, "medium");
+      expect(view.container.textContent).toContain("Change my default thinking level?");
+      await act(async () =>
+        [...view.container.querySelectorAll("button")]
+          .find((button) => button.textContent === "Change")
+          ?.click(),
+      );
+      expect(models.updateThinkingDefaults.mock.calls[0]?.[0]).toMatchObject({
+        scope: "account",
+        level: "medium",
+        followInCurrentSpace: 3,
+      });
+    } finally {
+      await view.unmount();
+    }
+  },
+);

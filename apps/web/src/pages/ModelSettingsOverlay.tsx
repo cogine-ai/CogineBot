@@ -5,6 +5,7 @@ import type {
   ModelCatalogProbeResult,
   ModelCredentialReference,
   ModelHeaderRow,
+  ThinkingLevel,
 } from "@rakazo/contracts";
 import {
   CLOUDFLARE_AI_GATEWAY_PROVIDER_ID,
@@ -37,6 +38,7 @@ import {
   modelConnectInferenceRejection,
   modelConnectRequest,
   modelInferenceProbeInput,
+  modelThinkingLevels,
   prioritizeProviderListedModels,
   savedCompatibleModelIds,
   selectedModelDirectoryStatus,
@@ -90,7 +92,11 @@ import { useModelOAuthSignIn } from "../lib/use-model-oauth-signin";
 import { errorCode, errorText } from "../lib/user-error";
 import type { ModelConnectionSave } from "./ModelBackupsSettings";
 import { ModelBackupsSettings } from "./ModelBackupsSettings";
-import { connectedModelChoices, ModelDefaultSettings } from "./ModelDefaultSettings";
+import {
+  connectedModelChoices,
+  DefaultThinkingSetting,
+  ModelDefaultSettings,
+} from "./ModelDefaultSettings";
 import { ModelPicker } from "./model-picker";
 import { ModelSettingsPanel } from "./model-settings-panel";
 
@@ -481,6 +487,16 @@ export function ModelSettingsOverlay({
     () => connectedModelChoices(catalog, credentials),
     [catalog, credentials],
   );
+  const localChoice = localOwner
+    ? choices.find(
+        (choice) =>
+          choice.credentialId === me?.defaultModelCredentialId &&
+          choice.modelId === me?.defaultModel,
+      )
+    : undefined;
+  const localCredential = localChoice
+    ? credentials.find((entry) => entry.id === localChoice.credentialId)
+    : undefined;
   const credential = credentials.find(
     (entry) =>
       canonicalPiProviderId(entry.provider) === canonicalPiProviderId(provider ?? "") &&
@@ -994,7 +1010,7 @@ export function ModelSettingsOverlay({
     };
   }, [credentials, me?.userId, me?.spaceId]);
 
-  async function setLocalOwnerDefault(key: string) {
+  async function setLocalOwnerDefault(key: string, thinkingLevel?: ThinkingLevel | null) {
     const choice = choices.find((entry) => entry.id === key);
     if (!choice || busy || !contextCurrent()) return;
     const owner = beginPending("default");
@@ -1004,6 +1020,10 @@ export function ModelSettingsOverlay({
         modelId: choice.modelId,
         modelCredentialId: choice.credentialId,
         expectedRevision: choice.revision,
+        ...(thinkingLevel !== undefined && {
+          thinkingLevel,
+          updateThinkingLevelOnly: true as const,
+        }),
       });
       await refresh();
     } catch (error) {
@@ -1314,6 +1334,11 @@ export function ModelSettingsOverlay({
     <>
       {subscriptionSignIn ? (
         <div className="mt-5 first:mt-0">
+          {credential?.authKind === "oauth" && !oauth ? (
+            <p className="py-2 text-[15px]">
+              <Trans>Subscription · Signed in</Trans>
+            </p>
+          ) : null}
           {provider === "chatgpt-plan" && chatgptProfilesError ? (
             <p role="alert" className="mb-3 text-sm text-destructive">
               {chatgptProfilesError}
@@ -1345,7 +1370,7 @@ export function ModelSettingsOverlay({
             </div>
           ) : null}
           {oauth ? (
-            <div className="rounded-xl border border-border px-4 py-3">
+            <div className="rounded-[18px] border border-border bg-card px-6 py-7 text-center">
               {oauth.mode === "auth-url" ? (
                 <>
                   <p className="text-sm leading-[1.5] text-muted-foreground">
@@ -1438,8 +1463,8 @@ export function ModelSettingsOverlay({
                       </Trans>
                     )}
                   </p>
-                  <div className="mt-2 flex items-center gap-3">
-                    <p className="font-mono text-[22px] tracking-[0.2em] text-foreground">
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-3">
+                    <p className="font-mono text-[32px] font-medium tracking-[0.12em] text-foreground">
                       {oauth.userCode}
                     </p>
                     <Button
@@ -1859,13 +1884,7 @@ export function ModelSettingsOverlay({
                       {choices.length ? (
                         <ModelPicker
                           options={choices}
-                          value={
-                            choices.find(
-                              (choice) =>
-                                choice.credentialId === me?.defaultModelCredentialId &&
-                                choice.modelId === me?.defaultModel,
-                            )?.id ?? ""
-                          }
+                          value={localChoice?.id ?? ""}
                           label={t`Default model`}
                           fallback={t`Deployment default`}
                           onAdd={() => openPage("add")}
@@ -1878,6 +1897,18 @@ export function ModelSettingsOverlay({
                         </span>
                       )}
                     </div>
+                    {localChoice && localCredential ? (
+                      <DefaultThinkingSetting
+                        levels={modelThinkingLevels(
+                          localCredential,
+                          localChoice,
+                          localChoice.modelId,
+                        )}
+                        level={localCredential.thinkingLevel ?? null}
+                        disabled={busy}
+                        onChange={(level) => void setLocalOwnerDefault(localChoice.id, level)}
+                      />
+                    ) : null}
                   </div>
                 </section>
               ) : (
@@ -2248,45 +2279,20 @@ export function ModelSettingsOverlay({
                 compatSaveButton
               ) : (
                 <>
-                  {view === "provider" && credential ? (
-                    <section className="mb-[30px]">
-                      <h2 className="mb-1.5 text-[15px] font-semibold">
-                        <Trans>Connection</Trans>
-                      </h2>
-                      <div className={settingsGroup}>
-                        <div className={settingsRow}>
-                          <div>
-                            <p className="text-[15px]">
-                              <Trans>Connected</Trans>
-                            </p>
-                            <p className="text-[12.5px] text-muted-foreground">
-                              {credential.authKind === "oauth"
-                                ? t`Subscription · Signed in`
-                                : t`API key`}
-                            </p>
-                          </div>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={busy}
-                            onClick={() => setConfirmDisconnect(true)}
-                          >
-                            <Trans>Disconnect</Trans>
-                          </Button>
-                        </div>
-                      </div>
-                    </section>
-                  ) : null}
                   {canonicalPiProviderId(provider) ===
                   canonicalPiProviderId(me?.hostCredentialProvider ?? "")
                     ? serverCredentialsNote
                     : null}
-                  {view === "provider" && credential?.authKind === "oauth" ? testModelSelect : null}
-                  {connectionControls}
-                  {directoryNotice}
-                  {billingNote ? (
-                    <p className="mt-3 text-[13px] text-muted-foreground">{billingNote}</p>
-                  ) : null}
+                  <div className={credential ? settingsGroup : undefined}>
+                    {view === "provider" && credential?.authKind === "oauth"
+                      ? testModelSelect
+                      : null}
+                    {connectionControls}
+                    {directoryNotice}
+                    {billingNote ? (
+                      <p className="py-2 text-[13px] text-muted-foreground">{billingNote}</p>
+                    ) : null}
+                  </div>
                 </>
               )}
               {credential &&
@@ -2310,6 +2316,17 @@ export function ModelSettingsOverlay({
                     if (!applied || !current()) throw new Error(t`Could not load model settings`);
                   }}
                 />
+              ) : null}
+              {!isOpenAiCompatible && credential ? (
+                <button
+                  type="button"
+                  aria-label={t`Disconnect`}
+                  className={`${settingsRow} mt-[30px] border-y border-border text-[15px] text-destructive hover:bg-accent/50`}
+                  disabled={busy}
+                  onClick={() => setConfirmDisconnect(true)}
+                >
+                  <Trans>Disconnect connection</Trans>
+                </button>
               ) : null}
             </>
           ) : null}

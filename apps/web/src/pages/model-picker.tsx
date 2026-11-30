@@ -1,6 +1,6 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { filterModelCatalog } from "@rakazo/core";
-import { Check, ChevronsUpDown, Plus } from "lucide-react";
+import { Check, ChevronsUpDown, Plus, Search } from "lucide-react";
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ModelCatalogEntry } from "../lib/model-auth";
@@ -218,24 +218,30 @@ export function ModelPicker({
         <div
           className={`absolute end-0 top-full z-20 mt-2 overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-lg ${onAdd ? "w-full sm:w-[380px]" : "w-full"}`}
         >
-          <input
-            ref={searchRef}
-            type="text"
-            value={query}
-            role="combobox"
-            aria-label={t`Search models`}
-            aria-controls={listboxId}
-            aria-expanded={open}
-            aria-autocomplete="list"
-            aria-activedescendant={activeDescendantId}
-            placeholder={t`Search models`}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setHighlightedIndex(0);
-            }}
-            onKeyDown={onSearchKeyDown}
-            className="w-full border-b border-border bg-transparent px-3 py-2.5 text-[13.5px] text-foreground outline-none placeholder:text-muted-foreground/80"
-          />
+          <div className="relative border-b border-border p-2">
+            <Search
+              className="pointer-events-none absolute start-5 top-5 size-4 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <input
+              ref={searchRef}
+              type="text"
+              value={query}
+              role="combobox"
+              aria-label={t`Search models`}
+              aria-controls={listboxId}
+              aria-expanded={open}
+              aria-autocomplete="list"
+              aria-activedescendant={activeDescendantId}
+              placeholder={t`Search models`}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setHighlightedIndex(0);
+              }}
+              onKeyDown={onSearchKeyDown}
+              className="h-10 w-full rounded-lg border border-input bg-card ps-9 pe-3 text-[13.5px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring"
+            />
+          </div>
           <div
             id={listboxId}
             role="listbox"
