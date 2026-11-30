@@ -88,6 +88,7 @@ import {
   BotSchema,
   BotSectionNameSchema,
   BotSectionSchema,
+  BotSettingsExportSchema,
   CapabilityInstallSchema,
   ComputerModeSchema,
   ComputerReleaseReasonSchema,
@@ -1440,6 +1441,7 @@ export const appContract = {
   },
   export: {
     bot: oc.input(botId).output(ExportManifestSchema),
+    botSettings: oc.input(botId).output(BotSettingsExportSchema),
   },
   notifications: {
     registerPush: oc

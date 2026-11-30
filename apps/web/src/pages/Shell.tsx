@@ -6767,7 +6767,7 @@ export function ShellPage() {
               return latest.instructions;
             }}
             onExport={async () => {
-              const manifest = await rpc.export.bot(
+              const manifest = await rpc.export.botSettings(
                 { botId: active.id },
                 { context: { spaceId: active.spaceId } },
               );
