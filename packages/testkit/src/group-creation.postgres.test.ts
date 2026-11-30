@@ -359,6 +359,30 @@ describePostgres("retrying group creation through the real API", () => {
       await rpc("threads/stop", { groupId: group.id });
     }
   });
+  it("queues only the canonically mentioned bot through threads/send", async () => {
+    const plain = await createBot("Editeur");
+    const editor = await createBot("Éditeur");
+    const longer = await createBot("Éditeurs");
+    const group = await rpc<Group>("groups/create", {
+      name: "Canonical mention",
+      botIds: [plain.id, editor.id, longer.id],
+    });
+    try {
+      const receipt = await rpc<{ runId: string; runIds?: string[] }>("threads/send", {
+        groupId: group.id,
+        text: "@E\u0301diteur, please review.",
+        clientNonce: `canonical-mention-${stamp}`,
+      });
+      const runs = await handles.prisma.run.findMany({
+        where: { id: { in: receipt.runIds ?? [receipt.runId] } },
+        select: { botId: true },
+      });
+      expect(runs.map((run) => run.botId)).toEqual([editor.id]);
+    } finally {
+      await rpc("threads/stop", { groupId: group.id });
+    }
+  });
+
   it("creates ten members in order and rejects an eleventh without changing the group", async () => {
     const members: Bot[] = [];
     for (let index = 1; index <= 11; index += 1) members.push(await createBot(`Member ${index}`));
