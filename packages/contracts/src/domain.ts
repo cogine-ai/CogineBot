@@ -1278,6 +1278,7 @@ export const MAX_MODEL_SETTINGS_PER_CONNECTION = 200;
 
 export const ModelSettingsSaveSchema = z.object({
   credentialId: Id,
+  expectedRevision: z.number().int().positive().optional(),
   modelId: z.string().trim().min(1).max(512),
   settings: ModelSettingsSchema,
 });

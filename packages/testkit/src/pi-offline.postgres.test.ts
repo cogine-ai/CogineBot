@@ -830,6 +830,39 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
               modelId: otherSubscriptionModel,
             }),
           ).rejects.toThrow(/models\/setDefault: 400/);
+          await rpc(app, cookie, "models/saveModelSettings", {
+            credentialId: connection.id,
+            expectedRevision: connection.connectionRevision,
+            modelId: selectedSubscriptionModel,
+            settings: { maxTokens: 512 },
+          });
+          await expect(
+            rpc(app, cookie, "models/saveModelSettings", {
+              credentialId: connection.id,
+              expectedRevision: connection.connectionRevision! + 1,
+              modelId: selectedSubscriptionModel,
+              settings: { maxTokens: 1024 },
+            }),
+          ).rejects.toThrow(/models\/saveModelSettings: 409/);
+          const updatedConnections = await rpc<ModelCredential[]>(
+            app,
+            cookie,
+            "models/credentials",
+            {
+              includeProviderCatalog: true,
+            },
+          );
+          expect(updatedConnections.find(({ id }) => id === connection.id)).toMatchObject({
+            modelId,
+            modelSettings: { [selectedSubscriptionModel]: { maxTokens: 512 } },
+          });
+          const otherSaved = updatedConnections.find(({ id }) => id === otherConnection?.id);
+          expect(otherSaved).toBeDefined();
+          expect(otherSaved?.modelSettings?.[selectedSubscriptionModel]).toBeUndefined();
+          await expect(rpc(app, cookie, "me", null)).resolves.toMatchObject({
+            defaultModel: modelId,
+            defaultModelCredentialId: connection.id,
+          });
           await rpc(app, cookie, "models/setDefault", {
             ...selection,
             modelId: selectedSubscriptionModel,

@@ -324,10 +324,19 @@ test("settings retain a saved bundled subscription model missing from the provid
     connectionCatalogBundledModels: [otherOption],
     savedModelDirectory: undefined,
   };
+  let accountCatalogAvailable = true;
   await page.route("**/rpc/models/credentials", async (route) => {
     const response = await route.fetch();
     const { json } = (await response.json()) as { json: ModelCredential[] };
-    await route.fulfill({ response, json: { json: [...json, saved, other] } });
+    const current = accountCatalogAvailable
+      ? saved
+      : {
+          ...saved,
+          modelId: alternative.id,
+          connectionCatalogBundledModels: undefined,
+          savedModelDirectory: undefined,
+        };
+    await route.fulfill({ response, json: { json: [...json, current, other] } });
   });
   const settings = await openUserSettings(page, "models");
   await settings.getByPlaceholder("Search providers").fill(provider);
@@ -356,7 +365,32 @@ test("settings retain a saved bundled subscription model missing from the provid
   await settings.getByRole("option", { name: alternative.label, exact: true }).click();
   await expect(picker).toHaveText(alternative.label);
   await expect(useModel).toBeEnabled();
-  await expect(settings.getByRole("button", { name: "Save limits", exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Save limits", exact: true })).toHaveCount(0);
+  const selectionWrites: string[] = [];
+  page.on("request", (request) => {
+    if (/\/rpc\/models\/(?:connect|setDefault)$/.test(request.url())) {
+      selectionWrites.push(request.url());
+    }
+  });
+  await page.route("**/rpc/models/saveModelSettings", (route) =>
+    route.fulfill({ json: { json: { ok: true } } }),
+  );
+  const panel = settings.getByTestId("model-settings-panel");
+  await panel.locator("summary").click();
+  await panel.getByLabel("Maximum output tokens", { exact: true }).fill("512");
+  const limits = page.waitForRequest("**/rpc/models/saveModelSettings");
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await limits).postDataJSON().json).toMatchObject({
+    credentialId: saved.id,
+    expectedRevision: saved.connectionRevision,
+    modelId: alternative.id,
+    settings: { maxTokens: 512 },
+  });
+  await expect(panel.getByRole("status")).toHaveText("Saved.");
+  expect(selectionWrites).toHaveLength(0);
+  await expect(picker).toHaveText(alternative.label);
+  await expect(useModel).toBeEnabled();
+  await captureScreenshot(page, testInfo, "a1-subscription-limits-without-switching");
   await page.route("**/rpc/models/setDefault", (route) =>
     route.fulfill({ json: { json: { ok: true } } }),
   );
@@ -368,6 +402,34 @@ test("settings retain a saved bundled subscription model missing from the provid
     modelCredentialId: saved.id,
     expectedRevision: saved.connectionRevision,
   });
+
+  accountCatalogAvailable = false;
+  await page.route("**/rpc/models/list", async (route) => {
+    const response = await route.fetch();
+    const { json } = (await response.json()) as { json: ModelCatalogEntry[] };
+    await route.fulfill({
+      response,
+      json: {
+        json: [
+          ...json.filter((entry) => entry.provider !== provider),
+          { ...alternative, providerName: "ChatGPT Plus/Pro" },
+        ],
+      },
+    });
+  });
+  await page.reload();
+  const fallback = await openUserSettings(page, "models");
+  await fallback.getByPlaceholder("Search providers").fill(provider);
+  await fallback
+    .getByRole("button", { name: /ChatGPT Plus\/Pro/ })
+    .first()
+    .click();
+  await expect(fallback.getByText("Connected · Selected subscription")).toBeVisible();
+  await expect(fallback.getByRole("combobox", { name: "Model", exact: true })).toHaveText(
+    alternative.label,
+  );
+  await expect(fallback.getByRole("button", { name: "Save limits", exact: true })).toHaveCount(0);
+  await expect(fallback.getByTestId("model-settings-panel")).toBeVisible();
 });
 
 test("settings checks and saves a subscription directory model and retains it if the account stops listing it", async ({

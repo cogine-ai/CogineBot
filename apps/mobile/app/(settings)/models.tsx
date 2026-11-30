@@ -36,7 +36,6 @@ import {
 import {
   CHATGPT_USAGE_SETTINGS_URL,
   canUseCompatibleModelAsDefault,
-  catalogEntryFor,
   clampCatalogThinkingLevel,
   compatibleConnectionReady,
   compatibleModelRows,
@@ -855,19 +854,14 @@ function ModelsForm({
     apiProtocol,
     headerRows,
   });
+  // Account-scoped limits use the per-model editor so saving cannot select a model.
   const builtinLimitSave =
     !isOpenAiCompatible &&
     provider !== "chatgpt-plan" &&
-    Boolean(credential) &&
-    !cannotConfirmModel &&
+    credential !== undefined &&
+    (provider !== "openai-codex" || credential.authKind === "api_key") &&
     selected !== undefined &&
-    Boolean(
-      catalogEntryFor(
-        credential?.connectionCatalogBundledModels ?? catalog,
-        selected.provider,
-        selected.id,
-      ),
-    ) &&
+    catalog.includes(selected) &&
     apiKey.trim().length === 0;
 
   function applyConnectionFields(fields: ReturnType<typeof connectionFormFields>) {
@@ -2099,7 +2093,7 @@ function ModelsForm({
       credential.enabledModelIds?.includes(settingsModelId) ||
       credential.modelId === settingsModelId) ? (
       <ModelSettingsPanel
-        key={`${credential.id}:${settingsModelId}`}
+        key={`${credential.id}:${credential.connectionRevision}:${settingsModelId}`}
         credential={credential}
         modelId={settingsModelId}
         entry={selected}
@@ -2109,7 +2103,12 @@ function ModelsForm({
             throw new Error(t("Model connection changed. Reload and try again."));
           await rpc(
             "models/saveModelSettings",
-            { credentialId: credential.id, modelId: settingsModelId, settings: values },
+            {
+              credentialId: credential.id,
+              expectedRevision: credential.connectionRevision,
+              modelId: settingsModelId,
+              settings: values,
+            },
             { requestContext },
           );
         }}

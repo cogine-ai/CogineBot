@@ -2470,6 +2470,8 @@ export function createRouter(deps: RouterDeps) {
           },
         });
         if (!credential) throw new ORPCError("NOT_FOUND", { message: "Connection not found" });
+        if (input.expectedRevision !== undefined)
+          assertConnectionRevision(credential, input.expectedRevision);
         const defaultModel = credential.preferences[0]?.modelId;
         const saved = await updateStoredModelSecret(
           deps.prisma,

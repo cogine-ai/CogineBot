@@ -1576,7 +1576,11 @@ it.each(["before readback", "during readback"] as const)(
       await act(async () =>
         readback.resolve([{ ...saved, connectionRevision: 8, modelSettings: {} }]),
       );
-      if (timing === "before readback") expect(panel.textContent).toContain("Saved.");
+      if (timing === "before readback") {
+        const currentPanel = view.container.querySelector('[data-testid="model-settings-panel"]');
+        expect(currentPanel).not.toBe(panel);
+        expect(currentPanel?.textContent).toContain("Advanced · Default");
+      }
       await act(async () => pending.resolve({ models: [] }));
       expect(view.container.textContent).not.toContain("No models listed.");
       if (timing === "during readback") await reselectProvider();
@@ -1702,6 +1706,7 @@ it("keeps a failed model settings draft, reloads the saved model and resets with
     expect(models.saveModelSettings).toHaveBeenCalledWith(
       {
         credentialId: "connection-a",
+        expectedRevision: connection.connectionRevision,
         modelId: "model-a",
         settings: { maxTokens: 2048, images: false, reasoning: false },
       },
@@ -1717,6 +1722,7 @@ it("keeps a failed model settings draft, reloads the saved model and resets with
     await act(async () => buttons(panel(), "Reset to defaults")[0]?.click());
     expect(models.saveModelSettings.mock.calls.at(-1)?.[0]).toEqual({
       credentialId: "connection-a",
+      expectedRevision: connection.connectionRevision,
       modelId: "model-a",
       settings: {},
     });
@@ -1792,6 +1798,43 @@ it("retains the settings draft when another refresh supersedes its readback", as
     expect(panel.textContent).not.toContain("Saved.");
     expect(limit.value).toBe("2048");
     expect(panel.textContent).toContain("Could not load model settings");
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("loads the new connection's limits when the same model's credential is replaced", async () => {
+  const connection = {
+    ...compatibleConnection(),
+    modelSettings: { "model-a": { maxTokens: 1024 } },
+  };
+  useCompatibleConnections([connection]);
+  const view = await renderSettings();
+  try {
+    const panel = () =>
+      view.container.querySelector<HTMLElement>('[data-testid="model-settings-panel"]')!;
+    const limit = () => {
+      const label = [...panel().querySelectorAll("label")].find(
+        (item) => item.textContent === "Maximum output tokens",
+      )!;
+      return document.getElementById(label.htmlFor) as HTMLInputElement;
+    };
+    await typeInto(limit(), "2048");
+    const replacement = {
+      ...connection,
+      connectionRevision: connection.connectionRevision! + 1,
+      modelSettings: { "model-a": { maxTokens: 4096 } },
+    };
+    models.connect.mockResolvedValue(replacement);
+    models.credentials.mockResolvedValue([replacement]);
+    await act(async () =>
+      buttons(view.container, "Save")
+        .find((button) => !button.closest('[data-testid="model-settings-panel"]'))
+        ?.click(),
+    );
+    expect(models.connect).toHaveBeenCalledTimes(1);
+    expect(limit().value).toBe("4096");
+    expect(models.saveModelSettings).not.toHaveBeenCalled();
   } finally {
     await view.unmount();
   }

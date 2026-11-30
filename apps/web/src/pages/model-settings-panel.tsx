@@ -60,7 +60,12 @@ export function ModelSettingsPanel({
     setPending(true);
     try {
       await rpc.models.saveModelSettings(
-        { credentialId: credential.id, modelId, settings },
+        {
+          credentialId: credential.id,
+          expectedRevision: credential.connectionRevision,
+          modelId,
+          settings,
+        },
         { context: { spaceId } },
       );
     } catch (err) {

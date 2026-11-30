@@ -28,7 +28,6 @@ import {
 import {
   CHATGPT_USAGE_SETTINGS_URL,
   canUseCompatibleModelAsDefault,
-  catalogEntryFor,
   clampCatalogThinkingLevel,
   compatibleConnectionReady,
   compatibleModelRows,
@@ -634,19 +633,14 @@ export function ModelSettingsOverlay({
     probeModels,
   );
   const defaultModelOptions = [...new Set([...enabledModelIds, modelId])].filter(Boolean);
+  // Account-scoped limits use the per-model editor so saving cannot select a model.
   const builtinLimitSave =
     !isOpenAiCompatible &&
     provider !== "chatgpt-plan" &&
-    Boolean(credential) &&
-    !cannotConfirmModel &&
+    credential !== undefined &&
+    (provider !== "openai-codex" || credential.authKind === "api_key") &&
     selected !== undefined &&
-    Boolean(
-      catalogEntryFor(
-        credential?.connectionCatalogBundledModels ?? catalog,
-        selected.provider,
-        selected.id,
-      ),
-    ) &&
+    catalog.includes(selected) &&
     apiKey.trim().length === 0;
 
   function invalidatePreflight() {
@@ -2318,7 +2312,7 @@ export function ModelSettingsOverlay({
                 credential.enabledModelIds?.includes(settingsModelId) ||
                 credential.modelId === settingsModelId) ? (
                 <ModelSettingsPanel
-                  key={`${credential.id}:${settingsModelId}`}
+                  key={`${credential.id}:${credential.connectionRevision}:${settingsModelId}`}
                   credential={credential}
                   modelId={settingsModelId}
                   entry={selected}
