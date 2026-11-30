@@ -52,7 +52,7 @@ function plan(lanes, reason) {
   }
   if (result.web) {
     for (let shard = 1; shard <= 3; shard += 1) {
-      add(`Selected fake web E2E (${shard}/3)`, "web", 25, `${shard}/3`);
+      add(`Selected fake web E2E (${shard}/3)`, "web", 30, `${shard}/3`);
     }
   }
   return {
