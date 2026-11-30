@@ -807,7 +807,10 @@ export const Composer = memo(function Composer({
           data-testid="composer-bar"
           data-expanded={expandedLayout ? "true" : "false"}
           className={cn(
-            "grid min-h-12 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 border border-border bg-muted px-3 transition-colors focus-within:border-ring",
+            "grid min-h-12 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 border px-3 transition-colors focus-within:border-ring",
+            "botId" in artifactTarget && artifactTarget.botId
+              ? "border-sidebar-border bg-card dark:border-border"
+              : "border-border bg-muted",
             expandedLayout ? "gap-y-2 pt-3 pb-2 rounded-[20px]" : "py-[7px] rounded-[26px]",
           )}
         >

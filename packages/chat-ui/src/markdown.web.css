@@ -159,6 +159,26 @@
   white-space: pre;
 }
 
+[data-single-bot-thread] .rk-chat-markdown code {
+  border: 0;
+  border-radius: 5px;
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+  padding: 0.1em 0.38em;
+}
+
+[data-single-bot-thread] .rk-chat-markdown pre {
+  border: 0;
+  border-radius: 12px;
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+  padding: 10px 13px;
+}
+
+[data-single-bot-thread] .rk-chat-markdown pre code {
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+}
+
 .rk-chat-markdown-pre-wrap {
   position: relative;
   margin: 0.65em 0;

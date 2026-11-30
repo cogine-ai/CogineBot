@@ -263,6 +263,14 @@ export function updateModelDefaults(
   prisma: PrismaClient,
   actor: Scope,
   input: UpdateModelDefaultsInput,
+  options?: {
+    syncThinking?: (tx: Prisma.TransactionClient, settings: ModelDefaults) => Promise<boolean>;
+    canRestoreBinding?: (
+      tx: Prisma.TransactionClient,
+      choice: DefaultModelChoice,
+      credential: NonNullable<Resolution["credential"]>,
+    ) => Promise<boolean>;
+  },
 ) {
   const hash = createHash("sha256")
     .update(
@@ -275,6 +283,7 @@ export function updateModelDefaults(
               input.enabled,
               input.expectedAccountRevision,
               input.expectedChoice,
+              ...(input.syncThinking ? [true] : []),
             ],
       ),
     )
@@ -316,6 +325,9 @@ export function updateModelDefaults(
             return conflict;
           if (input.enabled) {
             if (!credential || settings.effective.unavailable) return unavailable;
+          }
+          if (options?.syncThinking && !(await options.syncThinking(tx, settings))) return conflict;
+          if (input.enabled && credential) {
             await selectSpaceModelPreference(
               tx,
               actor,
@@ -323,6 +335,38 @@ export function updateModelDefaults(
               credential.defaultModel,
               credential.thinkingLevel,
             );
+          }
+          const inherited = settings.account.value;
+          const priorScope = spaceHistory.find(({ value, receipt }) => !value || receipt);
+          if (
+            !input.enabled &&
+            priorScope?.value &&
+            inherited &&
+            sameModel(priorScope.choice ?? null, inherited) &&
+            options?.canRestoreBinding
+          ) {
+            // A Space can store only one model per connection. Switching models
+            // on the same connection can overwrite the inherited model's row.
+            const [binding, other] = await tx.spaceModelPreference.findMany({
+              where: {
+                spaceId: actor.spaceId,
+                userId: actor.userId,
+                credential: { userId: actor.userId, provider: inherited.provider },
+              },
+              include: { credential: true },
+              take: 2,
+            });
+            if (
+              binding &&
+              !other &&
+              binding.modelId !== inherited.modelId &&
+              (await options.canRestoreBinding(tx, inherited, withModelPreference(binding)))
+            ) {
+              await tx.spaceModelPreference.update({
+                where: { id: binding.id },
+                data: { modelId: inherited.modelId, thinkingLevel: null },
+              });
+            }
           }
           const choice = settings.effective.choice;
           await tx.spaceMember.update({

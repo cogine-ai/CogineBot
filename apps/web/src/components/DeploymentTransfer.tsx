@@ -6,6 +6,7 @@ import { Button, Input, Switch } from "@rakazo/ui-web";
 import { ChevronRight } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { botCardFieldClass } from "../lib/bot-accent";
 import {
   createWebDeploymentTransfer,
   rememberTransferAddress,
@@ -456,7 +457,7 @@ export function DeploymentTransferTools({
         value={sourceOrigin}
         onChange={(event) => setSourceOrigin(event.target.value)}
         disabled={state.request !== "idle"}
-        className="h-10 rounded-xl bg-card focus-visible:border-bot focus-visible:ring-bot-ring"
+        className={`h-10 rounded-xl ${botCardFieldClass}`}
       />
       <Button
         className="h-[42px] w-full rounded-xl bg-bot text-[15px] text-bot-foreground hover:bg-bot/90"

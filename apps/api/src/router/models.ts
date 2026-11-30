@@ -81,6 +81,7 @@ import {
   runAsSystemInTransaction,
   selectSpaceModelPreference,
   setAccountDefaultModel,
+  syncSpaceThinkingDefault,
   updateModelDefaults,
   updateThinkingDefaults,
 } from "@rakazo/db";
@@ -454,9 +455,48 @@ export function createModelRoutes({
     defaults: authed.models.defaults.handler(async ({ context }) =>
       readModelDefaults(deps.prisma, context.actor),
     ),
-    updateDefaults: authed.models.updateDefaults.handler(async ({ context, input }) =>
-      updateModelDefaults(deps.prisma, context.actor, input),
-    ),
+    updateDefaults: authed.models.updateDefaults.handler(async ({ context, input }) => {
+      const { actor } = context;
+      if (input.scope !== "space") return updateModelDefaults(deps.prisma, actor, input);
+      const prepared =
+        input.enabled && input.syncThinking
+          ? await prepareThinkingModel(deps.prisma, deps.secrets, actor, codexCatalog)
+          : null;
+      return updateModelDefaults(deps.prisma, actor, input, {
+        syncThinking: input.syncThinking
+          ? (tx, settings) =>
+              syncSpaceThinkingDefault(
+                tx,
+                actor,
+                input.enabled
+                  ? { mode: "fixed", prepared }
+                  : { mode: "inherit", model: settings.account.value ?? settings.effective.choice },
+              )
+          : undefined,
+        async canRestoreBinding(tx, choice, credential) {
+          try {
+            await validateModelBinding(
+              tx,
+              deps.secrets,
+              actor,
+              {
+                modelProvider: choice.provider,
+                modelId: choice.modelId,
+                modelCredentialId: credential.id,
+                expectedRevision: credential.connectionRevision,
+              },
+              undefined,
+              { lockConnection: true },
+            );
+            return true;
+          } catch (error) {
+            if (error instanceof ORPCError && ["BAD_REQUEST", "NOT_FOUND"].includes(error.code))
+              return false;
+            throw error;
+          }
+        },
+      });
+    }),
     list: authed.models.list.handler(async ({ context }) => {
       const auth = await modelCredentialAuthKindsForSpace(deps.prisma, deps.secrets, context.actor);
       const available = listAvailablePiCatalog(auth.byProvider, auth.byModel);
@@ -1317,6 +1357,16 @@ export function createModelRoutes({
     }),
     setDefault: authed.models.setDefault.handler(async ({ context, input }) => {
       await writeDefault(context, input, false, async (tx, checked, catalogThinkingLevels) => {
+        if (input.expectedSpaceOverrideRevision !== undefined) {
+          const current = await findEffectiveModelDefault(tx, context.actor);
+          if (
+            current.source !== "space" ||
+            current.revisions.space !== input.expectedSpaceOverrideRevision
+          )
+            throw new ORPCError("CONFLICT", {
+              message: "Model selection changed. Reload and try again.",
+            });
+        }
         let thinkingLevel =
           input.thinkingLevel === undefined
             ? checked.credential.defaultModel === input.modelId
@@ -1378,6 +1428,14 @@ export function createModelRoutes({
           provider: input.provider,
           modelId: input.modelId.trim(),
         });
+        if (input.expectedSpaceOverrideRevision !== undefined)
+          await recordSpaceThinkingEdit(
+            tx,
+            context.actor,
+            { provider: input.provider, modelId: input.modelId.trim() },
+            ThinkingLevelSchema.nullable().parse(thinkingLevel),
+            true,
+          );
       });
       return { ok: true as const };
     }),

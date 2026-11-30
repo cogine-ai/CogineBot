@@ -1,6 +1,7 @@
 import { i18n } from "@lingui/core";
 import { useLingui } from "@lingui/react/macro";
 import type {
+  Bot,
   DelegatedApproval,
   MessageReaction,
   ThreadMessage,
@@ -35,16 +36,19 @@ import { ActiveBotGlyph } from "../../components/ai/CollaborationMarker";
 import { VoiceChatCard } from "../../components/call/VoiceChatCard";
 import { DelegatedApprovalCard } from "../../components/DelegatedApprovalCard";
 import type { ArtifactTarget } from "../../lib/artifact-open";
+import { botAccentStyle } from "../../lib/bot-accent";
 import type { projectPageCards } from "../../lib/page-cards";
 import { quoteDraftForSelection } from "../../lib/quote-selection";
 import { messageHasVisibleBlocks } from "../../lib/tool-activity-view";
 import { transcriptIsNearEnd, transcriptMovedDown } from "../../lib/transcript-scroll";
 import { TimeSeparator } from "./chat-context";
 import { MessageHoverActions, MessageView, MessagingDeliveryLabel } from "./MessageView";
+import { continuesSingleBotGroup } from "./single-bot-message-layout";
 
 export const Transcript = memo(function Transcript({
   paused,
   botName,
+  singleBot,
   scrollRef,
   scrollRequest,
   onScrollRequestHandled,
@@ -84,6 +88,7 @@ export const Transcript = memo(function Transcript({
 }: {
   paused: boolean;
   botName?: string;
+  singleBot?: Pick<Bot, "id" | "color">;
   scrollRef: RefObject<HTMLDivElement | null>;
   scrollRequest: { messageId: string; nonce: number } | null;
   onScrollRequestHandled: () => void;
@@ -142,11 +147,28 @@ export const Transcript = memo(function Transcript({
     () => projectMessageReactions(pageProjection.visibleMessages),
     [pageProjection],
   );
-  const separatorIds = timeSeparatorIds(
-    reactionView.visibleMessages.filter((message) =>
-      messageHasVisibleBlocks(message.blocks, showToolActivity),
-    ),
+  const items = useMemo(
+    () =>
+      groupVoiceChats(reactionView.visibleMessages).flatMap<
+        ReturnType<typeof groupVoiceChats<ThreadMessage>>[number]
+      >((item) => {
+        if (item.kind === "voiceChat") return [item];
+        const folded = pageProjection.pages.get(item.message.id) ?? [];
+        const message = folded.length
+          ? { ...item.message, blocks: [...item.message.blocks, ...folded] }
+          : item.message;
+        return messageHasVisibleBlocks(message.blocks, showToolActivity)
+          ? [{ kind: "message" as const, message }]
+          : [];
+      }),
+    [pageProjection, reactionView.visibleMessages, showToolActivity],
   );
+  const separatorIds = timeSeparatorIds(
+    items
+      .flatMap((item) => (item.kind === "message" ? [item.message] : item.messages))
+      .filter((message) => messageHasVisibleBlocks(message.blocks, showToolActivity)),
+  );
+  const singleChat = Boolean(singleBot);
   const [quoteDraft, setQuoteDraft] = useState<{
     message: ThreadMessage;
     text: string;
@@ -414,7 +436,10 @@ export const Transcript = memo(function Transcript({
       >
         <div
           data-testid="conversation-column"
-          className="mx-auto flex w-full max-w-[764px] flex-col gap-5"
+          data-single-bot-thread={singleBot ? "" : undefined}
+          data-bot-accent={singleBot ? "" : undefined}
+          style={singleBot ? botAccentStyle(singleBot.id, singleBot.color) : undefined}
+          className={cn("mx-auto flex w-full max-w-[764px] flex-col", !singleChat && "gap-5")}
         >
           {olderCursor != null ? (
             <button
@@ -426,35 +451,61 @@ export const Transcript = memo(function Transcript({
               {loadingOlder ? t`Loading…` : t`Load earlier messages`}
             </button>
           ) : null}
-          {groupVoiceChats(reactionView.visibleMessages).map((item) => {
+          {items.map((item, index) => {
+            const hasPreviousRow = index > 0 || olderCursor != null;
+            const separatedSpace = singleChat && hasPreviousRow ? "mt-[22px]" : undefined;
             if (item.kind === "voiceChat") {
               return (
-                <div key={item.key}>
+                <div key={item.key} className={separatedSpace}>
                   {item.messages[0] && separatorIds.has(item.messages[0].id) ? (
                     <TimeSeparator
                       createdAt={item.messages[0].createdAt}
                       locale={i18n.locale || "en"}
+                      className={singleChat ? "mt-0 mb-[22px]" : undefined}
                     />
                   ) : null}
                   <VoiceChatCard group={item} revealMessageId={scrollRequest?.messageId} />
                 </div>
               );
             }
-            const foldedPages = pageProjection.pages.get(item.message.id) ?? [];
-            const message = foldedPages.length
-              ? { ...item.message, blocks: [...item.message.blocks, ...foldedPages] }
-              : item.message;
-            if (!messageHasVisibleBlocks(message.blocks, showToolActivity)) return null;
+            const { message } = item;
+            const previous = items[index - 1];
+            const next = items[index + 1];
+            const continues = singleBot
+              ? continuesSingleBotGroup(
+                  previous?.kind === "message" ? previous.message : undefined,
+                  message,
+                  singleBot.id,
+                  separatorIds,
+                )
+              : false;
+            const userContinues =
+              singleBot && message.role === "user" && next?.kind === "message"
+                ? continuesSingleBotGroup(message, next.message, singleBot.id, separatorIds)
+                : false;
             const peerReceipt = isPeerReceiptBlocks(message.blocks);
+            const alignedBot = singleChat && message.role === "bot" && !peerReceipt;
+            const hasSeparator = separatorIds.has(message.id);
             const messageReactions = reactionView.reactions.get(message.id);
             return (
               <Fragment key={message.id}>
-                {separatorIds.has(message.id) ? (
-                  <TimeSeparator createdAt={message.createdAt} locale={i18n.locale || "en"} />
+                {hasSeparator ? (
+                  <TimeSeparator
+                    createdAt={message.createdAt}
+                    locale={i18n.locale || "en"}
+                    className={
+                      singleChat
+                        ? cn(hasPreviousRow ? "mt-[22px]" : "mt-0", "mb-[22px]")
+                        : undefined
+                    }
+                  />
                 ) : null}
                 <div
                   data-message-id={message.id}
-                  className={peerReceipt ? "relative py-0.5" : "group/message relative hover:z-20"}
+                  className={cn(
+                    peerReceipt ? "relative py-0.5" : "group/message relative hover:z-20",
+                    !hasSeparator && (continues ? "mt-2.5" : separatedSpace),
+                  )}
                 >
                   <div
                     className={
@@ -468,13 +519,16 @@ export const Transcript = memo(function Transcript({
                       className={
                         peerReceipt
                           ? undefined
-                          : `relative ${message.blocks.some((block) => block.kind === "page") ? "w-full" : "w-fit"} min-w-0 ${
-                              message.blocks.some((block) => block.kind === "page")
-                                ? "w-full max-w-[88%]"
+                          : cn(
+                              "relative min-w-0",
+                              alignedBot
+                                ? "w-full max-w-full @min-[800px]/chat:@max-[960px]/chat:[@media(hover:hover)_and_(pointer:fine)]:max-w-[88%]"
                                 : message.role === "user"
-                                  ? "max-w-[85%]"
-                                  : "max-w-[88%]"
-                            }`
+                                  ? "w-fit max-w-[85%]"
+                                  : message.blocks.some((block) => block.kind === "page")
+                                    ? "w-full max-w-[88%]"
+                                    : "w-fit max-w-[88%]",
+                            )
                       }
                     >
                       <MessageView
@@ -482,6 +536,8 @@ export const Transcript = memo(function Transcript({
                         artifactDescriptions={artifactDescriptions}
                         artifactTarget={artifactTarget}
                         message={message}
+                        singleBot={peerReceipt ? undefined : singleBot}
+                        userContinues={userContinues}
                         canAnswer={
                           message.blocks.some(isApprovalAskBlock)
                             ? answerableApprovalMessageIds.has(message.id)
@@ -491,7 +547,7 @@ export const Transcript = memo(function Transcript({
                         onOpenPeerMessages={onOpenPeerMessages}
                         onAnswer={onAnswer}
                         speakerName={
-                          peerReceipt
+                          peerReceipt || continues
                             ? undefined
                             : message.role === "bot"
                               ? (memberName?.(message.botId) ??
@@ -522,6 +578,7 @@ export const Transcript = memo(function Transcript({
                           peerReceipt ? undefined : (
                             <MessageHoverActions
                               message={message}
+                              compact={singleChat}
                               side={message.role === "user" ? "start" : "end"}
                               onReply={onReply}
                               onReact={onReact}
@@ -530,15 +587,22 @@ export const Transcript = memo(function Transcript({
                         }
                       />
                       {message.messagingDelivery ? (
-                        <MessagingDeliveryLabel delivery={message.messagingDelivery} />
+                        <MessagingDeliveryLabel
+                          delivery={message.messagingDelivery}
+                          singleChat={singleChat}
+                        />
                       ) : null}
                       {delegatedApprovals.get(message.id)?.map((approval) => (
-                        <DelegatedApprovalCard
+                        <div
                           key={approval.effectId}
-                          approval={approval}
-                          onAnswer={onAnswerDelegated}
-                          onOpenBot={onOpenBot}
-                        />
+                          className={alignedBot ? "ms-8 mt-2.5" : undefined}
+                        >
+                          <DelegatedApprovalCard
+                            approval={approval}
+                            onAnswer={onAnswerDelegated}
+                            onOpenBot={onOpenBot}
+                          />
+                        </div>
                       ))}
                     </div>
                   </div>
@@ -570,6 +634,7 @@ export const Transcript = memo(function Transcript({
                       data-testid="message-reactions"
                       className={cn(
                         "mt-1 flex flex-wrap gap-1",
+                        alignedBot && "ms-8",
                         message.role === "user" && "justify-end",
                       )}
                     >
@@ -589,21 +654,22 @@ export const Transcript = memo(function Transcript({
             );
           })}
           {workingStatus ? (
-            <ActiveBotGlyph
-              bots={[workingStatus.bot]}
-              label={workingStatus.label}
-              narrationStatus={workingStatus.label}
-              testId="run-status"
-            />
+            <div className={singleChat && items.length ? "mt-[22px]" : undefined}>
+              <ActiveBotGlyph
+                bots={[workingStatus.bot]}
+                label={workingStatus.label}
+                narrationStatus={workingStatus.label}
+                testId="run-status"
+              />
+            </div>
           ) : null}
           {quotaWaits.map(({ id, bot, label }) => (
-            <ActiveBotGlyph
+            <div
               key={id}
-              bots={[bot]}
-              label={label}
-              narrationStatus={label}
-              wrapNarration
-            />
+              className={singleChat && (items.length || workingStatus) ? "mt-[22px]" : undefined}
+            >
+              <ActiveBotGlyph bots={[bot]} label={label} narrationStatus={label} wrapNarration />
+            </div>
           ))}
         </div>
       </div>

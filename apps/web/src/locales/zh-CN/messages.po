@@ -2459,7 +2459,7 @@ msgstr "断开"
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Disconnect {disconnectName}?"
-msgstr ""
+msgstr "断开 {disconnectName}？"
 
 #: src/pages/PluginsOverlay.tsx
 msgid "Disconnect account"
@@ -2765,11 +2765,6 @@ msgstr ""
 msgid "Extra high"
 msgstr "极高"
 
-#. js-lingui-explicit-id
-#: src/lib/model-catalog.ts
-msgid "Extra high"
-msgstr ""
-
 #: src/components/CloudAgentCard.tsx
 msgid "failed"
 msgstr "失败"
@@ -2980,11 +2975,6 @@ msgstr "隐藏文字记录"
 #: src/pages/Onboarding.tsx
 msgid "High"
 msgstr "高"
-
-#. js-lingui-explicit-id
-#: src/lib/model-catalog.ts
-msgid "High"
-msgstr ""
 
 #: src/pages/RoutineSchedule.tsx
 msgid "hour"
@@ -3297,11 +3287,6 @@ msgstr "退出登录"
 msgid "Low"
 msgstr "低"
 
-#. js-lingui-explicit-id
-#: src/lib/model-catalog.ts
-msgid "Low"
-msgstr ""
-
 #: src/pages/shell/bot-credentials.tsx
 msgid "Lowercase letters, numbers, hyphens and underscores, starting with a letter."
 msgstr ""
@@ -3365,11 +3350,6 @@ msgstr "请选择 Notion 集成中已启用的权限。"
 msgid "Max"
 msgstr "最大"
 
-#. js-lingui-explicit-id
-#: src/lib/model-catalog.ts
-msgid "Max"
-msgstr ""
-
 #: src/pages/Artifacts.tsx
 msgid "Maximize"
 msgstr ""
@@ -3401,11 +3381,6 @@ msgstr "MCP 服务器"
 #: src/pages/Onboarding.tsx
 msgid "Medium"
 msgstr "中"
-
-#. js-lingui-explicit-id
-#: src/lib/model-catalog.ts
-msgid "Medium"
-msgstr ""
 
 #: src/pages/GroupPanel.tsx
 msgid "Members ({GROUP_MEMBER_MIN}–{GROUP_MEMBER_MAX})"
@@ -3487,11 +3462,6 @@ msgstr "麦克风失败"
 #: src/pages/Onboarding.tsx
 msgid "Minimal"
 msgstr "最低"
-
-#. js-lingui-explicit-id
-#: src/lib/model-catalog.ts
-msgid "Minimal"
-msgstr ""
 
 #: src/pages/WindowChrome.tsx
 msgid "Minimize"
@@ -3776,7 +3746,7 @@ msgstr "未列出模型。"
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "No providers found."
-msgstr "未找到提供方。"
+msgstr "没有找到提供方。"
 
 #: src/components/integrations/IntegrationSetup.tsx
 msgid "No remote MCP servers found"
@@ -4988,7 +4958,7 @@ msgstr "登录"
 #: src/lib/user-error.ts
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in again"
-msgstr ""
+msgstr "重新登录"
 
 #: src/pages/Auth.tsx
 msgid "Sign in to CogineBot"
@@ -5362,7 +5332,7 @@ msgstr "此提供方尚未连接。"
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "This removes the connection from every space."
-msgstr ""
+msgstr "所有空间都会移除这个连接。"
 
 #: src/pages/Auth.tsx
 msgid "This reset link is invalid or expired"
@@ -6207,7 +6177,7 @@ msgstr "为已保存的模型选择连接"
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Choose another model for these items before disconnecting."
-msgstr "请先为这些项目选择其他模型，再断开连接。"
+msgstr "先为下面这些换一个模型，再断开。"
 
 #: src/pages/RoutineEditor.tsx
 msgid "Routine model"
@@ -7883,7 +7853,7 @@ msgid "Override model in this Space"
 msgstr "为此 Space 单独设置模型"
 
 msgid "Choose a model connection in this Space."
-msgstr "请在此 Space 选择模型连接。"
+msgstr "请在此空间选择模型连接。"
 
 msgid "Could not load model defaults"
 msgstr "无法加载模型默认设置"
@@ -7895,7 +7865,7 @@ msgid "Change my default model?"
 msgstr "更改我的默认模型？"
 
 msgid "Following Spaces use their own connection for new runs."
-msgstr "跟随此设置的 Space 会用各自的连接开始新任务。"
+msgstr "跟随此设置的空间会用各自的连接开始新任务。"
 
 msgid "Thinking defaults"
 msgstr "思考级别默认设置"
@@ -8107,3 +8077,105 @@ msgstr "此连接已在别处更改。"
 #: src/pages/Shell.tsx
 msgid "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task."
 msgstr "还在等你接管电脑。准备好后，点上面的接管卡即可继续。也可以停止这项任务。"
+
+msgid "Default model"
+msgstr "默认模型"
+
+msgid "Only this space"
+msgstr "仅此空间"
+
+msgid "Only affects {spaceName}"
+msgstr "只影响 {spaceName}"
+
+msgid "Follows my default when off"
+msgstr "关闭时跟随我的默认"
+
+msgid "Add provider"
+msgstr "添加提供方"
+
+msgid "Search providers or models"
+msgstr "搜索提供方或模型"
+
+msgid "Back to models"
+msgstr "返回模型"
+
+msgid "Limits"
+msgstr "限额"
+
+msgid "Per model"
+msgstr "按模型设置"
+
+msgid "Model for limits"
+msgstr "限额对应的模型"
+
+msgid "Model to test"
+msgstr "要测试的模型"
+
+msgid "Context {0} · Output {1}"
+msgstr "上下文 {0} · 输出 {1}"
+
+msgid "Check connection"
+msgstr "检查连接"
+
+msgid "Subscription · Signed in"
+msgstr "订阅 · 已登录"
+
+msgid "Spaces that follow this setting use it for new runs."
+msgstr "跟随此设置的空间会在新任务中使用此思考级别。"
+
+msgid "Change my default thinking level?"
+msgstr "更改我的默认思考级别？"
+
+msgid "modelSettings.spaceDefault"
+msgstr "空间默认"
+
+msgid "Uses your ChatGPT plan."
+msgstr "使用你的 ChatGPT 订阅。"
+
+msgid "Uses your OpenAI subscription."
+msgstr "使用你的 OpenAI 订阅。"
+
+msgid "Uses your Copilot subscription."
+msgstr "使用你的 Copilot 订阅。"
+
+msgid "Uses your xAI key or subscription."
+msgstr "使用你的 xAI 密钥或订阅。"
+
+msgid "Uses your {selectedProviderName} API key."
+msgstr "使用你的 {selectedProviderName} API 密钥。"
+
+msgid "Sign in with ChatGPT Plus/Pro"
+msgstr "使用 ChatGPT Plus/Pro 登录"
+
+msgid "Sign in with GitHub Copilot"
+msgstr "使用 GitHub Copilot 登录"
+
+msgid "Sign in with Claude Pro/Max"
+msgstr "使用 Claude Pro/Max 登录"
+
+msgid "Sign in with SuperGrok or X Premium"
+msgstr "使用 SuperGrok 或 X Premium 登录"
+
+msgid "Chat Completions"
+msgstr "聊天补全"
+
+msgid "Responses"
+msgstr "响应"
+
+msgid "Anthropic Messages"
+msgstr "Anthropic 消息"
+
+msgid "Change"
+msgstr "更改"
+
+msgid "Replace"
+msgstr "替换"
+
+msgid "Connected and using {label}."
+msgstr "已连接，正在使用 {label}。"
+
+msgid "Connected and using {savedLabel}."
+msgstr "已连接，正在使用 {savedLabel}。"
+
+msgid "Disconnect connection"
+msgstr "断开连接"

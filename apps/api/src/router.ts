@@ -20,7 +20,13 @@ import {
   toComputerRef,
   verifyMcpInstall,
 } from "@rakazo/adapters";
-import type { Actor, ExportManifest, Me, SpaceNavigation } from "@rakazo/contracts";
+import type {
+  Actor,
+  BotSettingsExport,
+  ExportManifest,
+  Me,
+  SpaceNavigation,
+} from "@rakazo/contracts";
 import {
   appContract,
   IDENTITY_CONFIRMATION_REQUIRED,
@@ -1801,6 +1807,9 @@ export function createRouter(deps: RouterDeps) {
       }),
     },
     export: {
+      botSettings: authed.export.botSettings.handler(async ({ context, input }) =>
+        exportBotSettings(await repos.getBot(context.actor, input.botId)),
+      ),
       bot: authed.export.bot.handler(async ({ context, input }) => {
         const bot = await repos.getBot(context.actor, input.botId);
         if (!bot.thread || !bot.computer) throw new IsolationError();
@@ -1835,14 +1844,7 @@ export function createRouter(deps: RouterDeps) {
           loadAllMessages(deps.prisma, bot.thread.id, EXPORT_MESSAGE_PAGE_SIZE),
         ]);
         return {
-          version: 1 as const,
-          exportedAt: new Date().toISOString(),
-          bot: {
-            name: bot.name,
-            title: bot.title,
-            description: bot.description,
-            instructions: bot.instructions,
-          },
+          ...exportBotSettings(bot),
           memory: memory.map((m) => ({ path: m.path, content: m.content })),
           routines: routines.map((r) => ({
             name: r.name,
@@ -2215,6 +2217,19 @@ async function deploymentDto(prisma: PrismaClient, sandboxProvider: string) {
     computerHost: computerHostFor(settings?.computerHost, sandboxProvider),
     canChooseHostComputer: sandboxProvider === "docker",
     sandboxProvider,
+  };
+}
+
+function exportBotSettings({
+  name,
+  title,
+  description,
+  instructions,
+}: BotSettingsExport["bot"]): BotSettingsExport {
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    bot: { name, title, description, instructions },
   };
 }
 

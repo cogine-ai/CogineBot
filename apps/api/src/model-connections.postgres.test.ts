@@ -280,6 +280,56 @@ describePostgres("model connection HTTP acceptance", () => {
         where: { ...actor, credentialId: connection.id },
       }),
     ).toMatchObject({ modelId: "second-model", isDefault: true });
+
+    async function setSpaceOverride(enabled: boolean) {
+      const current = await rpc<ModelDefaults>(cookie, "models/defaults");
+      return rpc(cookie, "models/updateDefaults", {
+        scope: "space",
+        enabled,
+        expectedRevision: current.space.revision,
+        expectedAccountRevision: current.account.revision,
+        expectedChoice: current.effective.choice,
+        clientNonce: randomUUID(),
+      });
+    }
+    await setSpaceOverride(true);
+    await rpc(cookie, "models/setDefault", {
+      provider,
+      modelId: "same-model",
+      modelCredentialId: connection.id,
+      expectedRevision: connection.connectionRevision,
+    });
+    expect(await rpc(cookie, "me")).toMatchObject({ defaultModel: "same-model" });
+    expect(await setSpaceOverride(false)).toMatchObject({
+      status: "updated",
+      settings: {
+        account: { revision: request.expectedAccountRevision + 1 },
+        space: { value: false },
+        effective: {
+          source: "account",
+          unavailable: null,
+          choice: { provider, modelId: "second-model" },
+        },
+      },
+    });
+    expect(await rpc(cookie, "me")).toMatchObject({
+      defaultModel: "second-model",
+      defaultModelCredentialId: connection.id,
+    });
+
+    await setSpaceOverride(true);
+    await rpc(
+      cookie,
+      "models/connect",
+      edit(connection, { modelId: "same-model", enabledModelIds: ["same-model"] }),
+    );
+    expect(await setSpaceOverride(false)).toMatchObject({
+      status: "updated",
+      settings: {
+        space: { value: false },
+        effective: { source: "account", unavailable: "missing" },
+      },
+    });
   });
 
   it("audits committed model credential generations and removal in the initiating Space", async () => {

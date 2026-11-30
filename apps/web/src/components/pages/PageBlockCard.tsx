@@ -5,7 +5,15 @@ import { errorCode } from "../../lib/user-error";
 import { PageCard } from "./PageCard";
 
 /** Older cards retain their saved preview; every card opens the current page. */
-export function PageBlockCard({ block, updated = false }: { block: PageBlock; updated?: boolean }) {
+export function PageBlockCard({
+  block,
+  updated = false,
+  className,
+}: {
+  block: PageBlock;
+  updated?: boolean;
+  className?: string;
+}) {
   const pages = usePages();
   const openPage = useOpenPage();
   const current = usePageDetail(block.pageId);
@@ -32,6 +40,7 @@ export function PageBlockCard({ block, updated = false }: { block: PageBlock; up
   const viewer = usePageDocument(data?.code, "card", false, 0, documentKey);
   return (
     <PageCard
+      className={className}
       title={current.data?.title ?? block.title}
       document={viewer.document}
       documentKey={viewer.documentKey}

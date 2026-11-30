@@ -182,7 +182,7 @@ export function AvatarStudioPopover({
           />
         </span>
         {badge ? (
-          <span className="pointer-events-none absolute -end-0.5 bottom-0 grid size-6 place-items-center rounded-full bg-bot text-bot-foreground ring-2 ring-background transition-colors">
+          <span className="pointer-events-none absolute -end-0.5 bottom-0 grid size-6 place-items-center rounded-full bg-bot text-bot-foreground ring-2 ring-background transition-colors duration-200">
             <Pencil size={12} strokeWidth={1.8} aria-hidden />
           </span>
         ) : (

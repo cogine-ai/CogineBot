@@ -32,6 +32,7 @@ import { CheckIcon, CopyIcon, GlobeIcon, ImageIcon } from "./icons";
 import type { ChatMarkdownProps } from "./markdown";
 import {
   closeUnterminatedFence,
+  compactInlineCodeSpacing,
   inlineMarkdownImageSrc,
   LinkFaviconsPausedContext,
   linkFaviconOrigin,
@@ -71,9 +72,20 @@ function preserveSkippedTableText() {
   };
 }
 
+function normalizeInlineCodeSpacing() {
+  return (tree: HastNode) => {
+    const walk = (node: HastNode) => {
+      if (!node.children || node.tagName === "pre") return;
+      compactInlineCodeSpacing(node.children, (child) => child.tagName === "code", "value");
+      node.children.forEach(walk);
+    };
+    walk(tree);
+  };
+}
+
 const markdownOptions = {
   remarkPlugins: [remarkGfm],
-  rehypePlugins: [preserveSkippedTableText],
+  rehypePlugins: [preserveSkippedTableText, normalizeInlineCodeSpacing],
   skipHtml: true,
   // Images own their source policy; links receive the same safe destination as the UI.
   urlTransform: (url: string, key: string) =>

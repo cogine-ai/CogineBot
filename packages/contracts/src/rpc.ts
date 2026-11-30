@@ -88,6 +88,7 @@ import {
   BotSchema,
   BotSectionNameSchema,
   BotSectionSchema,
+  BotSettingsExportSchema,
   CapabilityInstallSchema,
   ComputerModeSchema,
   ComputerReleaseReasonSchema,
@@ -522,6 +523,7 @@ export const appContract = {
           expectedRevision: z.number().int().positive(),
           thinkingLevel: ThinkingLevelSchema.nullable().optional(),
           updateThinkingLevelOnly: z.literal(true).optional(),
+          expectedSpaceOverrideRevision: z.number().int().nonnegative().optional(),
         }),
       )
       .output(z.object({ ok: z.literal(true) })),
@@ -1440,6 +1442,7 @@ export const appContract = {
   },
   export: {
     bot: oc.input(botId).output(ExportManifestSchema),
+    botSettings: oc.input(botId).output(BotSettingsExportSchema),
   },
   notifications: {
     registerPush: oc

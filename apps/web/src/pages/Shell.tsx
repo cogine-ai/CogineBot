@@ -6490,6 +6490,7 @@ export function ShellPage() {
               scrollRef={messageScroll}
               paused={Boolean(peerConversation)}
               botName={active?.name}
+              singleBot={inGroup ? undefined : active}
               scrollRequest={scrollRequest}
               onScrollRequestHandled={clearScrollRequest}
               sentMessageSeq={
@@ -6767,7 +6768,7 @@ export function ShellPage() {
               return latest.instructions;
             }}
             onExport={async () => {
-              const manifest = await rpc.export.bot(
+              const manifest = await rpc.export.botSettings(
                 { botId: active.id },
                 { context: { spaceId: active.spaceId } },
               );
