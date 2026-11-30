@@ -132,7 +132,12 @@ export function displayBotWorkspacePath(
   requestedPath: string,
   storedPath: string,
 ): string {
-  if (scope !== "team" || !isBotRelativeRequest(requestedPath)) return storedPath;
+  if (
+    storedPath.startsWith("project://") ||
+    scope !== "team" ||
+    !isBotRelativeRequest(requestedPath)
+  )
+    return storedPath;
   const normalized = normalizeWorkspacePath(storedPath);
   const botDirectory = teamBotWorkspaceDirectory(botId);
   if (normalized === botDirectory) return "";

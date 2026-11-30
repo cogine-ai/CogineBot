@@ -2799,6 +2799,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const artifacts = deps.artifacts;
         const recentFilesInput = {
           context,
+          projectWorkspace: computerKind === "docker",
           computerMode,
           skipMessageId: currentTurnMessage?.id,
           maxTurns: RECENT_TURN_IMAGE_TURNS,
