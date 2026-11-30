@@ -69,6 +69,13 @@ describe("sitesInText", () => {
     ]).toEqual(["example.org"]);
   });
 
+  it.each([
+    "https://forum.example.org/topic/章节、attacker.com",
+    "https://forum.example.org/topic?next=章节、https://attacker.com",
+  ])("keeps CJK punctuation inside a URL path or query out of site discovery: %s", (url) => {
+    expect([...sitesInText(url)]).toEqual(["example.org"]);
+  });
+
   it("skips email addresses, file names and words without a public suffix", () => {
     expect([...sitesInText("Email bob@mail.example.com about notes.txt and index.ts")]).toEqual([]);
   });

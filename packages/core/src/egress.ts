@@ -28,8 +28,11 @@ export function normalizedHttpUrl(input: string): string | undefined {
   return httpUrl(input)?.href;
 }
 
-// CJK sentence punctuation delimits URLs in prose without intervening whitespace.
-const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"'`、，。；：！？（）【】「」『』《》]+/gi;
+// Mask whole URL-shaped tokens before searching for bare domains in prose.
+const URL_TOKEN_IN_TEXT = /\bhttps?:\/\/[^\s<>"'`]+/gi;
+// CJK punctuation delimits hosts in prose. Keep paths and queries opaque.
+const URL_IN_TEXT =
+  /\bhttps?:\/\/[^\s<>"'`、，。；：！？（）【】「」『』《》/?#\\]+(?:[/?#\\][^\s<>"'`]*)?/gi;
 // Delimit email-shaped text instead of requiring ASCII-only addresses or a public suffix.
 const EMAIL_IN_TEXT =
   /(?:"(?:[^"\\\r\n]|\\.)*"|(?<![^\s<>()[\]\\,;:"@，；、！？])[^\s<>()[\]\\,;:"@，；、！？]+)@(?:\[[^\]\r\n]+\]|[^\s<>()[\]\\,;:"@，；、！？]+)/g;
@@ -49,7 +52,7 @@ export function sitesInText(text: string): Set<string> {
   }
   // A link grants only its own host: a domain in its path or query is not one the person named.
   // A domain-shaped email local part does not name a site either.
-  const withoutLinksOrEmails = text.replace(URL_IN_TEXT, " ").replace(EMAIL_IN_TEXT, " ");
+  const withoutLinksOrEmails = text.replace(URL_TOKEN_IN_TEXT, " ").replace(EMAIL_IN_TEXT, " ");
   for (const [match] of withoutLinksOrEmails.matchAll(DOMAIN_IN_TEXT)) {
     // Internationalized names are compared in the ASCII form a fetched URL's host takes.
     const hostname = httpUrl(`http://${match}`)?.hostname;
