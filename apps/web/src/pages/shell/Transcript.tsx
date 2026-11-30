@@ -12,7 +12,6 @@ import {
   groupVoiceChats,
   isApprovalAskBlock,
   isPeerReceiptBlocks,
-  isToolActivityBlock,
   messageAttachmentLabels,
   projectMessageReactions,
   timeSeparatorIds,
@@ -57,9 +56,7 @@ export const Transcript = memo(function Transcript({
   loadingOlder,
   answerableAskMessageId,
   answerableApprovalMessageIds,
-  running,
-  workingBots,
-  workingNarrationStatus,
+  workingStatus,
   quotaWaits,
   onLoadOlder,
   onOpenBot,
@@ -96,9 +93,7 @@ export const Transcript = memo(function Transcript({
   loadingOlder: boolean;
   answerableAskMessageId: string | null;
   answerableApprovalMessageIds: ReadonlySet<string>;
-  running: boolean;
-  workingBots: GroupAvatarMember[];
-  workingNarrationStatus?: string;
+  workingStatus?: { bot: GroupAvatarMember; label: string };
   quotaWaits: { id: string; bot: GroupAvatarMember; label: string }[];
   onLoadOlder: () => Promise<unknown>;
   onOpenBot: (botId: string) => void;
@@ -148,11 +143,6 @@ export const Transcript = memo(function Transcript({
       messageHasVisibleBlocks(message.blocks, showToolActivity),
     ),
   );
-  const workingBotName = workingBots.length === 1 ? workingBots[0]?.name : undefined;
-  const workingLabel =
-    workingBotName != null && workingBotName !== ""
-      ? t`${workingBotName} is working`
-      : t`Bots are working`;
   const [quoteDraft, setQuoteDraft] = useState<{
     message: ThreadMessage;
     text: string;
@@ -323,7 +313,7 @@ export const Transcript = memo(function Transcript({
       return;
     }
     if (following.current) snapToEnd();
-  }, [messages, running, snapToEnd, paused]);
+  }, [messages, workingStatus?.label, snapToEnd, paused]);
 
   useLayoutEffect(() => {
     const button = jumpButtonRef.current;
@@ -576,19 +566,12 @@ export const Transcript = memo(function Transcript({
               </Fragment>
             );
           })}
-          {running &&
-          !messages.some(
-            (message) =>
-              message.id.startsWith("progress:") &&
-              message.blocks.some(
-                (block) =>
-                  block.kind === "progress" && !isToolActivityBlock(block) && Boolean(block.text),
-              ),
-          ) ? (
+          {workingStatus ? (
             <ActiveBotGlyph
-              bots={workingBots}
-              label={workingLabel}
-              narrationStatus={workingNarrationStatus}
+              bots={[workingStatus.bot]}
+              label={workingStatus.label}
+              narrationStatus={workingStatus.label}
+              testId="run-status"
             />
           ) : null}
           {quotaWaits.map(({ id, bot, label }) => (

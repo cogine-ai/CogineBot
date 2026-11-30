@@ -8001,3 +8001,78 @@ msgstr "测试可能占用订阅额度。"
 #: src/lib/model-connection-preflight.ts
 msgid "Your subscription usage limit was reached."
 msgstr "已达到订阅使用额度。"
+
+#: src/lib/run-status-label.ts
+msgid "Browsing the web"
+msgstr "正在浏览网页"
+
+#: src/lib/run-status-label.ts
+msgid "Delegating to a subagent"
+msgstr "正在派子 Agent"
+
+#: src/lib/run-status-label.ts
+msgid "Listing files"
+msgstr "正在查看文件列表"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Queued"
+msgstr "正在排队"
+
+#: src/lib/run-status-label.ts
+msgid "Reading {object}"
+msgstr "正在读取 {object}"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a file"
+msgstr "正在读取文件"
+
+#: src/lib/run-status-label.ts
+msgid "Running {object}"
+msgstr "正在运行命令 {object}"
+
+#: src/lib/run-status-label.ts
+msgid "Running a command"
+msgstr "正在运行命令"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Searching chat history"
+msgstr "正在查找聊天记录"
+
+#: src/lib/run-status-label.ts
+msgid "Searching the web"
+msgstr "正在搜索网页"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Thinking"
+msgstr "正在思考"
+
+#: src/lib/run-status-label.ts
+msgid "Using a tool"
+msgstr "正在使用工具"
+
+#: src/lib/run-status-label.ts
+msgid "Using the computer"
+msgstr "正在操作电脑"
+
+#: src/lib/run-status-label.ts
+msgid "Waiting for the model"
+msgstr "正在等待模型"
+
+#: src/lib/run-status-label.ts
+msgid "Working"
+msgstr "正在处理"
+
+#: src/lib/run-status-label.ts
+msgid "Working with a file"
+msgstr "正在处理文件"
+
+#: src/lib/run-status-label.ts
+msgid "Writing {object}"
+msgstr "正在写入 {object}"
+
+#: src/lib/run-status-label.ts
+msgid "Writing a file"
+msgstr "正在写入文件"

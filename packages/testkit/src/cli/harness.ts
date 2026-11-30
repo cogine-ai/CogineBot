@@ -338,7 +338,12 @@ async function main() {
       { fetch: thirdParties.fetch, resolveHostname: thirdParties.resolveHostname },
     );
     const email = new EmailEmulator();
+    const scriptedFixture =
+      sandboxProvider === "fake" && agentRuntime === "scripted"
+        ? (await import("../run-status-fixture.js")).runStatusFixture()
+        : undefined;
     const handles = await createApp({
+      ...scriptedFixture,
       databaseUrl,
       prisma: undefined,
       pageSharingEnabled: true,

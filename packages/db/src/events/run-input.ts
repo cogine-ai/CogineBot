@@ -1015,7 +1015,9 @@ export async function pauseRunForInput(
       runId: input.runId,
       payload: {},
     });
-    await tx.event.deleteMany({ where: { runId: input.runId, type: "thread.progress" } });
+    await tx.event.deleteMany({
+      where: { runId: input.runId, type: { in: ["thread.progress", "run.activity"] } },
+    });
     return {
       threadId: waitingEvent.threadId,
       seq: waitingEvent.seq,
@@ -1174,7 +1176,9 @@ export async function pauseRunForTakeover(
       },
     });
     await bindScriptedPause(tx, input, { kind: "takeover", eventSeq: waitingEvent.seq });
-    await tx.event.deleteMany({ where: { runId: input.runId, type: "thread.progress" } });
+    await tx.event.deleteMany({
+      where: { runId: input.runId, type: { in: ["thread.progress", "run.activity"] } },
+    });
     return {
       threadId: waitingEvent.threadId,
       seq: waitingEvent.seq,

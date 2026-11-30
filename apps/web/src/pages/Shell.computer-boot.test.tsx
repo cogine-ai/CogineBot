@@ -86,8 +86,10 @@ vi.mock("../lib/bootstrap", () => ({
   isRecoverableReadError: () => false,
 }));
 vi.mock("@lingui/react/macro", () => {
-  const t = (parts: TemplateStringsArray, ...values: unknown[]) =>
-    parts.reduce((text, part, index) => `${text}${part}${values[index] ?? ""}`, "");
+  const t = (parts: TemplateStringsArray | { message: string }, ...values: unknown[]) =>
+    "message" in parts
+      ? parts.message
+      : parts.reduce((text, part, index) => `${text}${part}${values[index] ?? ""}`, "");
   return {
     useLingui: () => ({ t, i18n: { locale: "en" } }),
     Trans: ({ children }: { children: ReactNode }) => children,

@@ -7631,3 +7631,78 @@ msgstr "Test, abonelik kullanım kotanıza dahil edilebilir."
 #: src/lib/model-connection-preflight.ts
 msgid "Your subscription usage limit was reached."
 msgstr "Abonelik kullanım kotana ulaştın."
+
+#: src/lib/run-status-label.ts
+msgid "Browsing the web"
+msgstr "Web’de geziniyor"
+
+#: src/lib/run-status-label.ts
+msgid "Delegating to a subagent"
+msgstr "Bir alt ajana görev veriyor"
+
+#: src/lib/run-status-label.ts
+msgid "Listing files"
+msgstr "Dosyaları listeliyor"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Queued"
+msgstr "Sırada"
+
+#: src/lib/run-status-label.ts
+msgid "Reading {object}"
+msgstr "{object} okunuyor"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a file"
+msgstr "Dosya okuyor"
+
+#: src/lib/run-status-label.ts
+msgid "Running {object}"
+msgstr "{object} çalıştırılıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Running a command"
+msgstr "Komut çalıştırıyor"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Searching chat history"
+msgstr "Sohbet geçmişinde arıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Searching the web"
+msgstr "Web’de arıyor"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Thinking"
+msgstr "Düşünüyor"
+
+#: src/lib/run-status-label.ts
+msgid "Using a tool"
+msgstr "Araç kullanıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Using the computer"
+msgstr "Bilgisayarı kullanıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Waiting for the model"
+msgstr "Modeli bekliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Working"
+msgstr "İşliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Working with a file"
+msgstr "Dosya üzerinde çalışıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Writing {object}"
+msgstr "{object} dosyasına yazıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Writing a file"
+msgstr "Dosyaya yazıyor"

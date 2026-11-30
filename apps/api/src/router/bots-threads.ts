@@ -1265,7 +1265,7 @@ export function createBotAndThreadRoutes({
           includeArchived: true,
         });
         return projectThreadPageFallbacks(
-          await threadSnapshot(deps, target),
+          await threadSnapshot(deps, target, input.includeRunActivity),
           context.supportsWebsiteLoginCard,
         );
       }),
@@ -1343,6 +1343,7 @@ export function createBotAndThreadRoutes({
             const event = next.value;
             // Filtered peer events also restart the heartbeat, so check before skipping them.
             await assertStillAuthorized();
+            if (event.type === "run.activity" && !input.includeRunActivity) continue;
             let sourceRunId = event.runId;
             if (
               !sourceRunId &&

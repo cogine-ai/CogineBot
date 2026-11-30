@@ -7929,3 +7929,78 @@ msgstr "Testing may count toward your subscription usage."
 #: src/lib/model-connection-preflight.ts
 msgid "Your subscription usage limit was reached."
 msgstr "Your subscription usage limit was reached."
+
+#: src/lib/run-status-label.ts
+msgid "Browsing the web"
+msgstr "Browsing the web"
+
+#: src/lib/run-status-label.ts
+msgid "Delegating to a subagent"
+msgstr "Delegating to a subagent"
+
+#: src/lib/run-status-label.ts
+msgid "Listing files"
+msgstr "Listing files"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Queued"
+msgstr "Queued"
+
+#: src/lib/run-status-label.ts
+msgid "Reading {object}"
+msgstr "Reading {object}"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a file"
+msgstr "Reading a file"
+
+#: src/lib/run-status-label.ts
+msgid "Running {object}"
+msgstr "Running {object}"
+
+#: src/lib/run-status-label.ts
+msgid "Running a command"
+msgstr "Running a command"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Searching chat history"
+msgstr "Searching chat history"
+
+#: src/lib/run-status-label.ts
+msgid "Searching the web"
+msgstr "Searching the web"
+
+#: src/lib/run-status-label.ts
+msgctxt "Live run status"
+msgid "Thinking"
+msgstr "Thinking"
+
+#: src/lib/run-status-label.ts
+msgid "Using a tool"
+msgstr "Using a tool"
+
+#: src/lib/run-status-label.ts
+msgid "Using the computer"
+msgstr "Using the computer"
+
+#: src/lib/run-status-label.ts
+msgid "Waiting for the model"
+msgstr "Waiting for the model"
+
+#: src/lib/run-status-label.ts
+msgid "Working"
+msgstr "Working"
+
+#: src/lib/run-status-label.ts
+msgid "Working with a file"
+msgstr "Working with a file"
+
+#: src/lib/run-status-label.ts
+msgid "Writing {object}"
+msgstr "Writing {object}"
+
+#: src/lib/run-status-label.ts
+msgid "Writing a file"
+msgstr "Writing a file"

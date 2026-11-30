@@ -583,14 +583,23 @@ export class PiAgentRuntime implements AgentRuntime {
             });
           },
         };
+        const modelActivities = new Set<"model" | "thinking">();
+        const modelActivity = (kind: "model" | "thinking", active: boolean) => {
+          if (!request.reportActivity || active === modelActivities.has(kind)) return;
+          if (active) modelActivities.add(kind);
+          else modelActivities.delete(kind);
+          queue.push({ type: "model_activity", kind, phase: active ? "start" : "end" });
+        };
         agent = new Agent({
           sessionId: conversationSessionId(request.threadId, request.botId),
           steeringMode: "all",
-          streamFn: (_m, ctx, options) =>
-            fallbackAwareModelStream(fallbackState, ctx, {
+          streamFn: (_m, ctx, options) => {
+            modelActivity("model", true);
+            return fallbackAwareModelStream(fallbackState, ctx, {
               ...options,
               fetch: this.modelFetch ?? options?.fetch,
-            }),
+            });
+          },
           getApiKey: hasBackups
             ? async () => activeStreamTarget.credentials?.accessToken ?? activeStreamTarget.apiKey
             : async () => apiKey,
@@ -730,6 +739,26 @@ export class PiAgentRuntime implements AgentRuntime {
         // it counts as the final reply, including when the completed message omits it.
         let streamedBeforePendingFinal = 0;
         agent.subscribe(async (event) => {
+          if (request.reportActivity && event.type === "message_update") {
+            const update = event.assistantMessageEvent.type;
+            if (update === "thinking_start" || update === "thinking_delta") {
+              modelActivity("thinking", true);
+            } else if (
+              update === "thinking_end" ||
+              update === "text_delta" ||
+              update === "toolcall_start"
+            ) {
+              modelActivity("thinking", false);
+            }
+          }
+          if (
+            request.reportActivity &&
+            event.type === "message_end" &&
+            event.message.role === "assistant"
+          ) {
+            modelActivity("thinking", false);
+            modelActivity("model", false);
+          }
           if (
             event.type === "tool_execution_end" &&
             !truncatedToolBatch &&

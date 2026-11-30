@@ -73,7 +73,10 @@ async function requestBootstrap(botId?: string) {
   });
   try {
     const bootstrap = await Promise.race([
-      rpc.bootstrap(botId ? { botId } : {}, { signal: controller.signal }),
+      rpc.bootstrap(
+        { ...(botId ? { botId } : {}), includeRunActivity: true },
+        { signal: controller.signal },
+      ),
       deadline,
     ]);
     markOnce("rk:renderer:bootstrap-response");
