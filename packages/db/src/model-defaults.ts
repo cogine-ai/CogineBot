@@ -263,6 +263,7 @@ export function updateModelDefaults(
   prisma: PrismaClient,
   actor: Scope,
   input: UpdateModelDefaultsInput,
+  syncThinking?: (tx: Prisma.TransactionClient, settings: ModelDefaults) => Promise<boolean>,
 ) {
   const hash = createHash("sha256")
     .update(
@@ -275,6 +276,7 @@ export function updateModelDefaults(
               input.enabled,
               input.expectedAccountRevision,
               input.expectedChoice,
+              ...(input.syncThinking ? [true] : []),
             ],
       ),
     )
@@ -316,6 +318,9 @@ export function updateModelDefaults(
             return conflict;
           if (input.enabled) {
             if (!credential || settings.effective.unavailable) return unavailable;
+          }
+          if (syncThinking && !(await syncThinking(tx, settings))) return conflict;
+          if (input.enabled && credential) {
             await selectSpaceModelPreference(
               tx,
               actor,

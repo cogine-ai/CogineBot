@@ -2,7 +2,7 @@
 
 import type * as UiWeb from "@rakazo/ui-web";
 import type { ComponentProps, ReactNode } from "react";
-import { act } from "react";
+import { act, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -13,8 +13,10 @@ const config = vi.hoisted(() => ({
 }));
 vi.mock("@lingui/react/macro", () => ({
   useLingui: () => ({
-    t: (parts: TemplateStringsArray, ...values: unknown[]) =>
-      parts.reduce((s, p, i) => s + (i ? String(values[i - 1]) : "") + p, ""),
+    t: (parts: TemplateStringsArray | { message: string }, ...values: unknown[]) =>
+      "message" in parts
+        ? parts.message
+        : parts.reduce((s, p, i) => s + (i ? String(values[i - 1]) : "") + p, ""),
   }),
   Trans: ({ children }: { children?: ReactNode }) => children,
 }));
@@ -66,7 +68,23 @@ vi.mock("./AccountSettingsOverlay", () => ({
   UpdatesSettingsPanel: () => null,
 }));
 vi.mock("./BillingSettingsPanel", () => ({ BillingSettingsPanel: () => null }));
-vi.mock("./ModelSettingsOverlay", () => ({ ModelSettingsOverlay: () => <p>Models pane</p> }));
+vi.mock("./ModelSettingsOverlay", () => ({
+  ModelSettingsOverlay: ({
+    onSubpageChange,
+  }: {
+    onSubpageChange: (page: { title: string; back: () => void } | null) => void;
+  }) => {
+    const [detail, setDetail] = useState(false);
+    useEffect(() => {
+      onSubpageChange(detail ? { title: "Fixture Provider", back: () => setDetail(false) } : null);
+    }, [detail, onSubpageChange]);
+    return (
+      <button type="button" onClick={() => setDetail(true)}>
+        Models pane
+      </button>
+    );
+  },
+}));
 vi.mock("./VoiceSettingsOverlay", () => ({ VoiceSettingsOverlay: () => <p>Voice pane</p> }));
 vi.mock("../components/ApprovalRulesSettings", () => ({
   ApprovalRulesSettings: () => <p>Approval rules pane</p>,
@@ -412,6 +430,23 @@ it("keeps the settings target and navigation locked until a collaboration write 
       h.container.querySelector<HTMLButtonElement>('[data-testid="settings-space"]')?.disabled,
     ).toBe(false);
     expect(localStorage.getItem("rakazo:space-id")).toBe("space-a");
+  } finally {
+    await h.close();
+  }
+});
+
+it("renders the current model subpage in the settings title and returns to Models", async () => {
+  const h = await setup("models");
+  const button = (text: string) =>
+    [...h.container.querySelectorAll("button")].find(
+      (control) => control.textContent === text || control.getAttribute("aria-label") === text,
+    );
+  try {
+    await act(async () => button("Models pane")!.click());
+    expect(h.container.textContent).toContain("Fixture Provider");
+    await act(async () => button("Back to models")!.click());
+    expect(h.container.textContent).not.toContain("Fixture Provider");
+    expect(button("Models pane")).toBeDefined();
   } finally {
     await h.close();
   }

@@ -59,6 +59,7 @@ export const UpdateModelDefaultsInput = z.discriminatedUnion("scope", [
     enabled: z.boolean(),
     expectedAccountRevision: BotSettingsRevisionSchema,
     expectedChoice: DefaultModelChoiceSchema.nullable(),
+    syncThinking: z.literal(true).optional(),
   }),
 ]);
 export type UpdateModelDefaultsInput = z.infer<typeof UpdateModelDefaultsInput>;
