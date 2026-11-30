@@ -282,6 +282,66 @@ test("settings show image limits for the selected subscription connection", asyn
   await captureScreenshot(page, testInfo, "a1-selected-subscription-image-limit");
 });
 
+test("settings retain a saved bundled subscription model missing from the provider list", async ({
+  page,
+}, testInfo) => {
+  await signup(
+    page,
+    `subscription-saved-model-${Date.now()}@example.test`,
+    "password12",
+    "Model fixture",
+  );
+  await completeOnboarding(page);
+  const provider = "openai-codex";
+  const saved: ModelCredential = {
+    id: "fixture-retained-subscription",
+    provider,
+    label: "Subscription fixture",
+    modelId: "gpt-6.2-sol",
+    authKind: "oauth",
+    hasKey: false,
+    isDefault: false,
+    connectionRevision: 3,
+    connectionCatalogSavedModel: {
+      provider,
+      id: "gpt-6.2-sol",
+      label: "GPT-6.2 Sol",
+      billing: "",
+      auth: "oauth",
+      subscription: true,
+      signIn: "device-code",
+    },
+    savedModelDirectory: { confirmationRequired: true, notListed: true },
+  };
+  await page.route("**/rpc/models/credentials", async (route) => {
+    const response = await route.fetch();
+    const { json } = (await response.json()) as { json: ModelCredential[] };
+    await route.fulfill({ response, json: { json: [...json, saved] } });
+  });
+  const settings = await openUserSettings(page, "models");
+  await settings.getByPlaceholder("Search providers").fill(provider);
+  await settings
+    .getByRole("button", { name: /ChatGPT Plus\/Pro/ })
+    .first()
+    .click();
+  const picker = settings.getByRole("combobox", { name: "Model", exact: true });
+  await expect(picker).toHaveText("GPT-6.2 Sol");
+  await expect(
+    settings.getByText(
+      "This model is missing from the provider’s list. You can choose another model.",
+    ),
+  ).toBeVisible();
+  const useModel = settings.getByRole("button", { name: "Use this model", exact: true });
+  await expect(useModel).toBeDisabled();
+  await expect(settings.getByRole("button", { name: "Test model", exact: true })).toHaveCount(0);
+  await captureScreenshot(page, testInfo, "a1-retained-subscription-model");
+
+  await picker.click();
+  await settings.getByRole("option", { name: "GPT-6.1 Sol", exact: true }).click();
+  await expect(picker).toHaveText("GPT-6.1 Sol");
+  await expect(useModel).toBeEnabled();
+});
+
 test("settings checks and saves a subscription directory model and retains it if the account stops listing it", async ({
   page,
 }, testInfo) => {

@@ -744,6 +744,26 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           botId: bot.id,
         });
         expect(JSON.stringify(thread.messages)).toContain(answer);
+        if (codex && modelId === "gpt-6.2-sol") {
+          modelRetired = true;
+          catalogTime += 16 * 60_000;
+          const connections = await rpc<ModelCredential[]>(app, cookie, "models/credentials", {
+            includeProviderCatalog: true,
+          });
+          const saved = connections.find(({ id }) => id === connection.id);
+          expect(saved).toMatchObject({
+            modelId,
+            isDefault: true,
+            connectionCatalogSavedModel: { provider, id: modelId },
+            savedModelDirectory: { confirmationRequired: true, notListed: true },
+          });
+          expect(saved?.connectionCatalogSavedModel).not.toHaveProperty("inferenceProbe");
+          await expect(rpc(app, cookie, "me", null)).resolves.toMatchObject({
+            defaultModel: modelId,
+            defaultModelCredentialId: connection.id,
+          });
+          expect(modelFetch).toHaveBeenCalledTimes(2);
+        }
         if (discovered) {
           await rpc(app, cookie, "models/setDefault", { ...selection, thinkingLevel: "low" });
           modelRetired = true;

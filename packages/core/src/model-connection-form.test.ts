@@ -106,6 +106,32 @@ it("uses the selected subscription's image evidence without changing shared choi
   expect(choices.map(({ images }) => images)).toEqual([true, true, true]);
 });
 
+it("retains a saved bundled model for the selected subscription", () => {
+  const provider = "openai-codex";
+  const savedModel = {
+    provider,
+    id: "gpt-6.2-sol",
+    label: "GPT-6.2 Sol",
+    billing: "",
+    images: true,
+  };
+  const alternative = { ...savedModel, id: "gpt-6.1-sol" };
+  const unrelated = { ...savedModel, provider: "openai" };
+  const saved = credential({
+    provider,
+    modelId: savedModel.id,
+    connectionCatalogSavedModel: savedModel,
+    connectionCatalogImages: { [savedModel.id]: null },
+  });
+  const base = [unrelated, alternative];
+  const retained = { ...savedModel, images: undefined };
+  expect(withConnectionCatalogModels(base, saved)).toEqual([...base, retained]);
+  expect(
+    withConnectionCatalogModels([...base, { ...savedModel, inferenceProbe: true }], saved),
+  ).toEqual([...base, retained]);
+  expect(withConnectionCatalogModels(base, saved, 6)).toBe(base);
+});
+
 it("keeps subscription billing copy off API-key-only directory choices", () => {
   const modelId = "grok-fixture-directory-choice";
   const base = {
