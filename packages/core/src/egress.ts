@@ -28,16 +28,22 @@ export function normalizedHttpUrl(input: string): string | undefined {
   return httpUrl(input)?.href;
 }
 
-const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"'`]+/gi;
+// Mask whole URL-shaped tokens before searching for bare domains in prose.
+const URL_TOKEN_IN_TEXT = /\bhttps?:\/\/[^\s<>"'`]+/gi;
+// Keep Unicode host characters. In prose, punctuation can introduce another URL or Han text.
+// A path or query stays part of its URL token.
+const URL_IN_TEXT =
+  /\bhttps?:\/\/(?:[^\s<>"'`、，。；：！？（）【】「」『』《》/?#\\]|。(?!https?:\/\/)|[、，；：！？（）【】「」『』《》](?!https?:\/\/|\p{Script=Han}+(?=\s|$)))+(?:[/?#\\][^\s<>"'`]*)?/giu;
 // Delimit email-shaped text instead of requiring ASCII-only addresses or a public suffix.
 const EMAIL_IN_TEXT =
   /(?:"(?:[^"\\\r\n]|\\.)*"|(?<![^\s<>()[\]\\,;:"@，；、！？])[^\s<>()[\]\\,;:"@，；、！？]+)@(?:\[[^\]\r\n]+\]|[^\s<>()[\]\\,;:"@，；、！？]+)/g;
 const DOMAIN_IN_TEXT =
-  /(?<![\p{L}\p{N}\p{M}_@.-])(?:[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]{0,61}[\p{L}\p{N}\p{M}])?\.)+\p{L}[\p{L}\p{N}\p{M}-]{0,62}[\p{L}\p{N}\p{M}](?![\p{L}\p{N}\p{M}_-])/gu;
+  /(?<![\p{L}\p{N}\p{M}_@./\\-])(?:[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]{0,61}[\p{L}\p{N}\p{M}])?\.)+\p{L}[\p{L}\p{N}\p{M}-]{0,62}[\p{L}\p{N}\p{M}](?![\p{L}\p{N}\p{M}_\\-]|\.[\p{L}\p{N}])/gu;
 
 /**
  * The sites a person named in their own words: http(s) links and bare domain names on a known
  * public suffix. Neither part of an email address names a site to fetch.
+ * Markdown and shell file names need an explicit HTTP(S) scheme to name a site.
  */
 export function sitesInText(text: string): Set<string> {
   const sites = new Set<string>();
@@ -47,11 +53,13 @@ export function sitesInText(text: string): Set<string> {
   }
   // A link grants only its own host: a domain in its path or query is not one the person named.
   // A domain-shaped email local part does not name a site either.
-  const withoutLinksOrEmails = text.replace(URL_IN_TEXT, " ").replace(EMAIL_IN_TEXT, " ");
+  const withoutLinksOrEmails = text.replace(URL_TOKEN_IN_TEXT, " ").replace(EMAIL_IN_TEXT, " ");
   for (const [match] of withoutLinksOrEmails.matchAll(DOMAIN_IN_TEXT)) {
     // Internationalized names are compared in the ASCII form a fetched URL's host takes.
     const hostname = httpUrl(`http://${match}`)?.hostname;
     if (!hostname) continue;
+    // These public suffixes are also common local file extensions.
+    if (hostname.endsWith(".md") || hostname.endsWith(".sh")) continue;
     const parsed = parse(hostname, { allowPrivateDomains: true });
     if ((parsed.isIcann || parsed.isPrivate) && parsed.domain) sites.add(parsed.domain);
   }
