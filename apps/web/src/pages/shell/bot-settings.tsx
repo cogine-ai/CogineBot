@@ -48,7 +48,12 @@ import {
   useState,
 } from "react";
 import { ErrorBoundary, SectionLoadFailed } from "../../components/ErrorBoundary";
-import { botAccentStyle, botSwitchClass } from "../../lib/bot-accent";
+import {
+  botAccentStyle,
+  botCardFieldClass,
+  botFieldFocusClass,
+  botSwitchClass,
+} from "../../lib/bot-accent";
 import { thinkingLevelLabel } from "../../lib/model-catalog";
 import { currentSpaceSelectionGeneration, rpc } from "../../lib/rpc";
 import { errorCode, errorText } from "../../lib/user-error";
@@ -87,11 +92,10 @@ type Save = {
   failure?: (error: unknown) => Issue | undefined;
 };
 
-const accentFocus = "focus-visible:border-bot focus-visible:ring-3 focus-visible:ring-bot-ring";
 const sectionClass = "border-t border-sidebar-border py-2.5";
 const selectClass =
-  "min-w-0 max-w-[62%] [&_select]:h-9 [&_select]:truncate [&_select]:rounded-xl [&_select]:bg-card [&_select]:focus-visible:border-bot [&_select]:focus-visible:ring-bot-ring";
-const textAreaClass = `w-full rounded-[14px] bg-card px-3.5 py-2.5 text-[14.5px] leading-relaxed md:text-[14.5px] ${accentFocus}`;
+  "min-w-0 max-w-[62%] has-[select:disabled]:opacity-55 [&_select]:h-9 [&_select]:truncate [&_select]:rounded-xl [&_select]:bg-card [&_select]:duration-200 [&_select]:focus-visible:border-bot [&_select]:focus-visible:ring-bot-ring [&_select[aria-invalid=true]]:border-destructive [&_select[aria-invalid=true]]:ring-0";
+const textAreaClass = `w-full rounded-[14px] px-3.5 py-2.5 text-[14.5px] leading-relaxed md:text-[14.5px] ${botCardFieldClass}`;
 const emptyTools: string[] = [];
 
 function useSettingSaves(generation: number) {
@@ -238,7 +242,7 @@ function Segments<T extends string | null>({
           onPressedChange={(pressed) => {
             if (pressed) onChange(option.value);
           }}
-          className="h-[30px] rounded-lg border-transparent px-2 text-sm text-muted-foreground transition-colors aria-pressed:bg-bot-soft aria-pressed:font-semibold aria-pressed:text-bot-ink"
+          className="h-[30px] rounded-lg border-transparent px-2 text-sm text-muted-foreground transition-colors duration-200 aria-pressed:bg-bot-soft aria-pressed:font-semibold aria-pressed:text-bot-ink"
         >
           {option.label}
         </Toggle>
@@ -380,7 +384,9 @@ function SettingsContent({
         {labels[next]}
         <span className="flex shrink-0 items-center gap-1.5">
           {count ? (
-            <span className="text-sm font-semibold tabular-nums text-bot-ink">{count}</span>
+            <span className="text-sm font-semibold tabular-nums text-bot-ink transition-colors duration-200">
+              {count}
+            </span>
           ) : null}
           <ChevronRight aria-hidden className="size-4 text-muted-foreground rtl:rotate-180" />
         </span>
@@ -790,7 +796,7 @@ function SettingsContent({
       data-testid="bot-settings"
       data-bot-accent=""
       style={botAccentStyle(bot.id, color.value)}
-      className="flex h-full min-h-0 flex-col"
+      className="flex h-full min-h-0 flex-col text-foreground"
     >
       <div className="flex min-h-[30px] items-center gap-2.5 px-6 pt-[18px] pb-4">
         {page ? (
@@ -817,11 +823,14 @@ function SettingsContent({
         </h2>
         <span
           role="status"
-          className={`flex items-center gap-1.5 text-[12.5px] text-bot-ink motion-safe:transition-opacity motion-safe:duration-200 ${status === "fading" ? "opacity-0" : ""}`}
+          className={`flex items-center gap-1.5 text-[12.5px] text-bot-ink motion-safe:transition-[color,opacity] motion-safe:duration-200 ${status === "fading" ? "opacity-0" : ""}`}
         >
           {status !== "idle" ? (
             <>
-              <span aria-hidden className="size-1.5 rounded-full bg-bot" />
+              <span
+                aria-hidden
+                className="size-1.5 rounded-full bg-bot transition-colors duration-200"
+              />
               {status === "saving" ? t`Saving…` : t`Saved`}
             </>
           ) : null}
@@ -872,7 +881,7 @@ function SettingsContent({
                 maxLength={BOT_NAME_MAX_LENGTH}
                 onChange={(event) => name.setDraft({ value: event.target.value })}
                 onBlur={(event) => saveProfile("name", event.currentTarget.value)}
-                className={`-ms-2 h-auto w-full border-transparent bg-transparent px-2 py-0.5 text-[22px] font-semibold tracking-tight shadow-none hover:border-input md:text-[22px] dark:bg-transparent ${accentFocus}`}
+                className={`-ms-2 h-auto w-full border-transparent bg-transparent px-2 py-0.5 text-[22px] font-semibold tracking-tight shadow-none hover:border-input md:text-[22px] dark:bg-transparent ${botFieldFocusClass}`}
               />
               {fieldError("name")}
               <Input
@@ -884,7 +893,7 @@ function SettingsContent({
                 onChange={(event) => title.setDraft({ value: event.target.value })}
                 onBlur={(event) => saveProfile("title", event.currentTarget.value)}
                 placeholder={t`e.g. Hivenet Agent, Presales, Timesheets bot`}
-                className={`-ms-2 h-auto w-full border-transparent bg-transparent px-2 py-0.5 text-[14.5px] text-muted-foreground shadow-none hover:border-input md:text-[14.5px] dark:bg-transparent ${accentFocus}`}
+                className={`-ms-2 h-auto w-full border-transparent bg-transparent px-2 py-0.5 text-[14.5px] text-muted-foreground shadow-none hover:border-input md:text-[14.5px] dark:bg-transparent ${botFieldFocusClass}`}
               />
               {fieldError("title")}
             </div>
@@ -1196,7 +1205,7 @@ function SettingsContent({
                     addTool(event.currentTarget.value);
                   }}
                   onBlur={(event) => addTool(event.currentTarget.value)}
-                  className={`h-10 rounded-xl bg-card font-mono ${accentFocus}`}
+                  className={`h-10 rounded-xl font-mono ${botCardFieldClass}`}
                 />
                 {unknownTool ? (
                   <p role="alert" className="text-[13px] text-destructive">

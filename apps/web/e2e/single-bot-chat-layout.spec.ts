@@ -27,6 +27,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   expect(connection.pathname).toBe(`/${isolatedDatabase}`);
 
   await page.setViewportSize({ width: 1300, height: 1050 });
+  await page.emulateMedia({ colorScheme: "light" });
   await signup(page, `thread-layout-${Date.now()}@example.test`, "password12", "Chat Layout");
   await completeOnboarding(page);
   const botId = activeBotId(page);
@@ -151,6 +152,9 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   );
   await expect(markdown.locator("pre > code")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(markdown.locator("pre")).toHaveCSS("border-top-width", "0px");
+  const composer = page.getByTestId("composer-bar");
+  await expect(composer).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(composer).toHaveCSS("border-top-color", "rgb(232, 232, 228)");
   await captureLayout("d268-single-chat-layout");
 
   await page.setViewportSize({ width: 1170, height: 1050 });
@@ -175,7 +179,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   await captureLayout("d268-single-chat-avatar-accent");
   const orange = await background(bubble(0));
 
-  await rpc(page, "bots/update", { botId, color: "#FFFFFF::shape_0" });
+  await rpc(page, "bots/update", { botId, color: "#FFF::shape_0" });
   await page.reload();
   await expect(row(6)).toBeVisible();
   const whiteAccent = await column.evaluate((node) => {
@@ -194,4 +198,56 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   await expect(column).not.toHaveAttribute("data-single-bot-thread");
   expect(await background(groupBubble)).not.toBe(blue);
   await captureLayout("d268-group-chat");
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  await rpc(page, "bots/update", { botId, color: "#3B82F6::shape_0" });
+  await page.goto(`/app/${botId}`);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(bubble(0)).toHaveCSS("background-color", "rgb(59, 130, 246)");
+  await expect(bubble(0)).toHaveCSS("color", "rgb(255, 255, 255)");
+  const settings = page.getByTestId("bot-settings");
+  if (!(await settings.isVisible())) await page.getByTestId("bot-settings-trigger").click();
+  const description = settings.getByRole("textbox", { name: "Description", exact: true });
+  await expect(description).toHaveCSS("background-color", "rgb(20, 21, 24)");
+  await expect(description).toHaveCSS("color", "rgb(236, 236, 238)");
+  await description.focus();
+  await expect(description).toHaveCSS("border-top-color", "rgb(59, 130, 246)");
+  const notifications = settings.getByRole("switch", { name: "Notifications", exact: true });
+  await expect(notifications).toBeChecked();
+  await expect(notifications.locator("[data-slot=switch-thumb]")).toHaveCSS(
+    "background-color",
+    "rgb(255, 255, 255)",
+  );
+  const readAloud = settings.getByRole("switch", { name: "Read replies aloud", exact: true });
+  await expect(readAloud).not.toBeChecked();
+  await expect(readAloud).toHaveCSS("background-color", "rgb(24, 25, 30)");
+  await captureLayout("d268-single-chat-dark-colors");
+  await settings.getByRole("button", { name: "Close panel" }).click();
+
+  const white = "rgb(255, 255, 255)";
+  const avatarColors = [
+    { name: "blue", hex: "#3B82F6", fill: "rgb(59, 130, 246)", ink: white },
+    { name: "orange", hex: "#F97316", fill: "rgb(249, 115, 22)", ink: white },
+    { name: "yellow", hex: "#EAB308", fill: "rgb(234, 179, 8)", ink: "rgb(20, 20, 20)" },
+    { name: "green", hex: "#10B981", fill: "rgb(16, 185, 129)", ink: white },
+  ];
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    const whiteAvatar =
+      theme === "light"
+        ? { fill: "rgb(26, 26, 26)", ink: "rgb(241, 241, 239)" }
+        : { fill: "rgb(241, 241, 239)", ink: "rgb(11, 12, 14)" };
+    for (const avatar of [...avatarColors, { name: "white", hex: "#FFFFFF", ...whiteAvatar }]) {
+      await rpc(page, "bots/update", { botId, color: `${avatar.hex}::shape_0` });
+      await page.goto(`/app/${botId}`);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(bubble(0)).toHaveCSS("background-color", avatar.fill);
+      await expect(bubble(0)).toHaveCSS("color", avatar.ink);
+      await captureLayout(`d268-solid-${theme}-${avatar.name}`);
+    }
+  }
+
+  await page.goto(`/app/g/${group.id}`);
+  await expect(groupBubble).toHaveCSS("background-color", "rgb(34, 36, 43)");
+  await expect(groupBubble).toHaveCSS("color", "rgb(236, 236, 238)");
 });
