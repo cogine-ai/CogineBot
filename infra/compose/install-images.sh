@@ -53,9 +53,13 @@ for arg in "$@"; do
 done
 
 temporary_file=""
+pull_directory=""
 cleanup() {
   if [[ -n "$temporary_file" ]]; then
     rm -f -- "$temporary_file"
+  fi
+  if [[ -n "$pull_directory" ]]; then
+    rm -rf -- "$pull_directory"
   fi
 }
 trap cleanup EXIT
@@ -333,10 +337,55 @@ if [[ "$prepare_only" == true ]]; then
 fi
 
 prepare_proxy_env
+pull_recovered=false
+pull_images() {
+  local context plugin source images image
+  local public_image='^(ghcr\.io/cogine-ai/coginebot/(app|computer|updater)|((docker\.io|index\.docker\.io)/)?(library/)?(busybox|postgres))(:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$'
+  pull_directory="$(mktemp -d "${TMPDIR:-/tmp}/coginebot-pull.XXXXXX")" || return 1
+  if docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" pull 2>&1 | awk -v marker="$pull_directory/missing-helper" '
+    {
+      print
+      fflush()
+      if ($0 ~ /error getting credentials - err: exec: "docker-credential-[^"]+": executable file not found in ([$]PATH|%PATH%)/) {
+        print 1 > marker
+        close(marker)
+      }
+    }
+  '; then
+    return 0
+  fi
+  [[ -e "$pull_directory/missing-helper" ]] || return 1
+  images="$(docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" config --images)" || return 1
+  while IFS= read -r image; do
+    [[ "$image" =~ $public_image ]] || return 1
+  done <<< "$images"
+  context="$(docker context show)" || return 1
+  [[ "$context" =~ ^[[:alnum:]_.-]+$ ]] || return 1
+  plugin="$(docker info --format '{{range .ClientInfo.Plugins}}{{if eq .Name "compose"}}{{.Path}}{{end}}{{end}}')" || return 1
+  [[ "$plugin" == /* && -f "$plugin" ]] || return 1
+  source="${DOCKER_CONFIG:-$HOME/.docker}"
+  [[ "$source" == /* ]] || source="$PWD/$source"
+  mkdir "$pull_directory/cli-plugins" || return 1
+  ln -s -- "$plugin" "$pull_directory/cli-plugins/docker-compose" || return 1
+  if [[ "$context" != default ]]; then
+    [[ -d "$source/contexts" ]] || return 1
+    ln -s -- "$source/contexts" "$pull_directory/contexts" || return 1
+  fi
+  # Keep Docker's endpoint and Compose plugin, with no login or helper in the temporary config.
+  printf '{"currentContext":"%s","auths":{"https://index.docker.io/v1/":{}}}\n' "$context" > "$pull_directory/config.json" || return 1
+  echo "Docker credential helper unavailable. Retrying public image downloads anonymously."
+  (
+    unset DOCKER_AUTH_CONFIG
+    DOCKER_CONFIG="$pull_directory" DOCKER_CERT_PATH="${DOCKER_CERT_PATH:-$source}" \
+      docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" pull
+  ) || return 1
+  pull_recovered=true
+}
+
 if [[ "$pull_never" == true ]]; then
   echo "Skipping image pull (--pull-never / --offline); images must already be on this Docker host."
 else
-  if ! docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" pull; then
+  if ! pull_images; then
     fail "could not pull images. Shell HTTP_PROXY often does not reach the Docker daemon. Configure daemon proxy/registry-mirrors, set image env vars to a reachable registry, or preload images then compose up with --pull never."
   fi
 fi
@@ -350,6 +399,11 @@ if [[ "$pull_never" == true ]]; then
   else
     echo "cannot enforce pull-never on this Compose version; startup fails if an image is missing locally" >&2
   fi
+elif [[ "$pull_recovered" == true ]]; then
+  if ! grep -q -- '--pull' <<<"$compose_up_help"; then
+    fail "upgrade Docker Compose so startup can reuse the downloaded images without pulling again."
+  fi
+  up_pull_args=(--pull never)
 fi
 # Stop old database writers before Compose starts its administrator one-shot.
 docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" stop --timeout 120 api worker

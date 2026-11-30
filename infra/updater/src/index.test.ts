@@ -37,7 +37,8 @@ function createUpdaterApp(...[config, dependencies]: Parameters<typeof createAct
                         service: "migrate",
                         oneoff: "False",
                       })
-                    : options.configurationRead
+                    : options.configurationRead &&
+                        args.slice(-3).join(" ") === "config --format json"
                       ? JSON.stringify({
                           services: Object.fromEntries(
                             [...config.updateServices, "migrate"].map((name) => [
@@ -211,6 +212,65 @@ describe("updater HTTP surface", () => {
 });
 
 describe("updater orchestration", () => {
+  it("retries public image pulls with a separate Docker config before touching running services", async () => {
+    const fixture = await deployment();
+    let retryDirectory: string | undefined;
+    const run: UpdaterCommandRunner = async (command, args, options) => {
+      if (command === "git" && args.includes("ls-remote")) {
+        return ok(`${targetCommit}\trefs/tags/v1.1.0\n`);
+      }
+      if (options.configurationRead && args.includes("config")) {
+        const [format, output, ...services] = args.slice(args.indexOf("config") + 1);
+        expect([format, output]).toEqual(["--format", "json"]);
+        expect(services).toEqual([...fixture.config.updateServices, "migrate"]);
+        return ok(
+          JSON.stringify({
+            services: {
+              ...Object.fromEntries(
+                services.map((name) => [
+                  name,
+                  {
+                    image: "ghcr.io/cogine-ai/coginebot/app:v1.1.0",
+                  },
+                ]),
+              ),
+              postgres: { image: "private.example.invalid/team/postgres:16" },
+            },
+          }),
+        );
+      }
+      if (args[0] === "context") return ok("default");
+      if (args[0] === "info") return ok(path.join(fixture.deployDir, "docker-compose"));
+      if (args.includes("pull")) {
+        const directory = options.env?.DOCKER_CONFIG;
+        if (!directory) {
+          return failed(
+            'error getting credentials - err: exec: "docker-credential-desktop": executable file not found in $PATH',
+          );
+        }
+        retryDirectory = directory;
+        const config = JSON.parse(await readFile(path.join(directory, "config.json"), "utf8"));
+        expect(config).toEqual({
+          currentContext: "default",
+          cliPluginsExtraDirs: [fixture.deployDir],
+          auths: { "https://index.docker.io/v1/": {} },
+        });
+        expect(options.env?.RAKAZO_IMAGE_TAG).toBe(`sha-${targetCommit}`);
+      }
+      if (args.includes("stop")) expect(options.env?.DOCKER_CONFIG).toBeUndefined();
+      return ok();
+    };
+    const subject = createUpdaterApp(fixture.config, { run });
+    const response = await request(subject, "/apply", {
+      repoUrl: "https://github.com/cogine-ai/CogineBot",
+      branch: "main",
+    });
+    const record = (await response.json()) as ServerUpdateRun;
+    expect(record.ok).toBe(true);
+    expect(retryDirectory).toBeDefined();
+    await expect(lstat(retryDirectory!)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("serializes updates before their asynchronous preflight can race", async () => {
     const fixture = await deployment();
     let releaseGate: ((result: ReturnType<typeof ok>) => void) | undefined;

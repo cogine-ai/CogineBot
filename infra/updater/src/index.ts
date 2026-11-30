@@ -12,6 +12,7 @@ import {
   chooseUpdateStrategy,
   commitImageTag,
   composeMigrationArgv,
+  composePullArgv,
   composeUpArgv,
   composeUpdatePlan,
   DEFAULT_UPDATE_REMOTE,
@@ -36,6 +37,7 @@ import {
   upsertEnvAssignments,
   validateUpdateRequest,
 } from "@rakazo/core";
+import { retryPublicImagePull } from "@rakazo/core/node/docker-public-pull";
 import type { Logger } from "@rakazo/logging";
 import { SERVICE_NAMES } from "@rakazo/logging";
 import { createRootLogger } from "@rakazo/logging/axiom";
@@ -1090,11 +1092,44 @@ export function createUpdaterApp(
     env?: Record<string, string>,
     setError = true,
   ) {
-    const result = await run(step.command, step.args, {
+    const options = {
       cwd: config.deployDir,
       timeoutMs: STEP_TIMEOUT_MS[step.id] ?? DEFAULT_TIMEOUT_MS,
       env: step.command === "docker" ? { COMPOSE_PROJECT_NAME: config.projectName, ...env } : env,
-    });
+    };
+    let result = await run(step.command, step.args, options);
+    if (step.id === "pull" && !result.ok) {
+      const base = composePullArgv(composeTarget, []).args.slice(0, -1);
+      const services = step.args.slice(base.length + 1);
+      const imageArgs = [...base, "config", "--format", "json", ...services];
+      result =
+        (await retryPublicImagePull(
+          result.output,
+          {
+            cwd: options.cwd,
+            env: commandEnvironment(process.env, options.env),
+            imageArgs,
+            // Compose includes dependencies in config output even when pull will skip them.
+            // Never record the resolved configuration in update progress.
+            imagesFromOutput(output) {
+              const config = JSON.parse(output) as {
+                services?: Record<string, { image?: unknown }>;
+              };
+              return services.map((service) => {
+                const image = config.services?.[service]?.image;
+                return typeof image === "string" ? image : "";
+              });
+            },
+          },
+          (args) =>
+            run("docker", args, {
+              ...options,
+              timeoutMs: DEFAULT_TIMEOUT_MS,
+              configurationRead: true,
+            }),
+          (env) => run("docker", step.args, { ...options, env: { ...options.env, ...env } }),
+        )) ?? result;
+    }
     record.steps.push({
       id: step.id,
       label: step.label,

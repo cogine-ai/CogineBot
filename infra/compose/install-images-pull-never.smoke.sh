@@ -41,6 +41,13 @@ log="${STUB_DOCKER_LOG:?}"
   printf '\n'
 } >> "$log"
 
+if [[ "${STUB_CREDENTIAL_FAILURE:-}" == 1 ]]; then
+  case "$1" in
+    context) echo "fixture"; exit 0 ;;
+    info) printf '%s\n' "$(dirname "$0")/docker-compose"; exit 0 ;;
+  esac
+fi
+
 if [[ "${1:-}" != compose ]]; then
   echo "STUB: unexpected docker $*" >&2
   exit 1
@@ -88,6 +95,10 @@ case "$verb" in
     fi
     ;;
   config)
+    if [[ " $* " == *' --images '* ]]; then
+      printf '%s\n' "${STUB_IMAGES:-ghcr.io/cogine-ai/coginebot/app:v0.2.1}"
+      exit 0
+    fi
     cat <<'EOF'
 POSTGRES_PASSWORD=test-postgres
 POSTGRES_APP_PASSWORD=test-runtime
@@ -97,7 +108,20 @@ SCREEN_PROXY_SECRET=test-screen-secret
 SANDBOX_SUPERVISOR_TOKEN=test-supervisor-token
 EOF
     ;;
-  pull|up|stop)
+  pull)
+    if [[ "${STUB_CREDENTIAL_FAILURE:-}" == 1 ]]; then
+      if [[ "$DOCKER_CONFIG" == "$STUB_SOURCE_CONFIG" ]]; then
+        echo 'error getting credentials - err: exec: "docker-credential-desktop": executable file not found in $PATH' >&2
+        exit 1
+      fi
+      expected='{"currentContext":"fixture","auths":{"https://index.docker.io/v1/":{}}}'
+      [[ "$(cat "$DOCKER_CONFIG/config.json")" == "$expected" ]]
+      [[ -z "${DOCKER_AUTH_CONFIG+x}" ]]
+      [[ -L "$DOCKER_CONFIG/contexts" && -L "$DOCKER_CONFIG/cli-plugins/docker-compose" ]]
+      printf '%s\n' "$DOCKER_CONFIG" > "$log.retry-dir"
+    fi
+    ;;
+  up|stop)
     ;;
   *)
     echo "STUB: unexpected compose verb ${verb:-none} $*" >&2
@@ -237,5 +261,35 @@ set -e
 [[ "$default_out" != *"unbound variable"* ]] || fail "empty array expansion aborted: $default_out"
 has_compose_pull "$tmp/default" || fail "default install should run compose pull"
 grep -q 'VERB=up' "$tmp/default/docker.log" || fail "default install should run compose up"
+
+setup_work "$tmp/public-retry"
+setup_work "$tmp/private-no-retry"
+setup_work "$tmp/legacy-retry"
+export STUB_CREDENTIAL_FAILURE=1
+export STUB_SOURCE_CONFIG="$tmp/source-config"
+export DOCKER_CONFIG="$STUB_SOURCE_CONFIG"
+export DOCKER_AUTH_CONFIG='{"auths":{"example.invalid":{"auth":"fixture"}}}'
+mkdir -p "$DOCKER_CONFIG/contexts"
+config='{"credsStore":"desktop","auths":{"example.invalid":{"auth":"fixture"}}}'
+printf '%s\n' "$config" > "$DOCKER_CONFIG/config.json"
+touch "$tmp/public-retry/bin/docker-compose" "$tmp/private-no-retry/bin/docker-compose" "$tmp/legacy-retry/bin/docker-compose"
+retry_out="$(run_install "$tmp/public-retry" --local 2>&1)" || fail "$retry_out"
+[[ "$retry_out" == *"Retrying public image downloads anonymously"* ]] || fail "public install did not retry"
+[[ "$(grep -c 'VERB=pull' "$tmp/public-retry/docker.log")" == 2 ]] || fail "expected one retry"
+has_up_pull_never "$tmp/public-retry" || fail "recovered install should not pull again during up"
+[[ ! -e "$(cat "$tmp/public-retry/docker.log.retry-dir")" ]] || fail "temporary config still exists"
+[[ "$(cat "$DOCKER_CONFIG/config.json")" == "$config" ]] || fail "source config changed"
+if legacy_out="$(STUB_COMPOSE_UP_HELP='Usage: docker compose up' run_install "$tmp/legacy-retry" --local 2>&1)"; then
+  fail "legacy retry should stop before replacing running services"
+fi
+[[ "$legacy_out" == *"upgrade Docker Compose"* ]] || fail "legacy retry did not explain the blocker"
+if grep -qE '^docker .* (stop --timeout|up -d)( |$)' "$tmp/legacy-retry/docker.log"; then
+  fail "legacy retry touched running services"
+fi
+export STUB_IMAGES='busybox:5000/team/private:latest'
+if run_install "$tmp/private-no-retry" --local >/dev/null 2>&1; then
+  fail "private image should retain the original Docker error"
+fi
+[[ "$(grep -c 'VERB=pull' "$tmp/private-no-retry/docker.log")" == 1 ]] || fail "private image was retried"
 
 echo "ok"
