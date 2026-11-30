@@ -112,7 +112,7 @@ test("compact editor uses eleven shapes, eight colors, and instant updates", asy
     .locator("svg path")
     .first()
     .getAttribute("fill");
-  expect(fill?.toLowerCase()).toBe("#62a8ec");
+  expect(fill).toBe("#4691D7");
   await captureScreenshot(page, testInfo, "avatar-editor-bot");
 
   // A repeated choice can retry an existing failed auto-save.

@@ -243,6 +243,7 @@ export const MessageView = memo(function MessageView({
   canAnswer,
   message,
   singleBot,
+  hasBotThreadAccent,
   userContinues,
   onAnswer,
   onOpenBot,
@@ -270,6 +271,7 @@ export const MessageView = memo(function MessageView({
   canAnswer: boolean;
   message: ThreadMessage;
   singleBot?: Pick<Bot, "id" | "color">;
+  hasBotThreadAccent?: boolean;
   userContinues?: boolean;
   onAnswer: (
     message: ThreadMessage,
@@ -310,6 +312,7 @@ export const MessageView = memo(function MessageView({
   const visibleNarrationBlocks = renderableMessageBlocks(message.blocks, showToolActivity);
 
   const singleChat = Boolean(singleBot);
+  const coloredUserBubble = singleChat && hasBotThreadAccent;
   const alignedBot = singleChat && message.role === "bot";
   const cardClass = singleChat ? singleBotCardClass : undefined;
   const botTextClass = alignedBot
@@ -332,7 +335,11 @@ export const MessageView = memo(function MessageView({
     >
       <BotAvatar color={avatarColor} identity={speakerId} size={24} />
       <span
-        className={cn("min-w-0 truncate", currentBot && "text-bot-ink")}
+        className={cn(
+          "min-w-0 truncate",
+          currentBot &&
+            (hasBotThreadAccent ? "text-bot dark:text-bot-thread-name-dark" : "text-bot-ink"),
+        )}
         style={currentBot ? undefined : { color: speakerColor }}
       >
         {speakerName}
@@ -777,8 +784,8 @@ export const MessageView = memo(function MessageView({
                   data-quote-message-id={quoteMessageId}
                   className={cn(
                     "max-w-full whitespace-pre-wrap wrap-anywhere rounded-[18px] px-[15px] py-2.5 text-[14px] leading-[1.7]",
-                    singleChat
-                      ? "bg-bot text-bot-foreground"
+                    coloredUserBubble
+                      ? "bg-bot text-white [&_a]:text-inherit"
                       : "bg-chat-user text-chat-user-foreground",
                     userContinues && "rounded-ee-[5px]",
                   )}
@@ -790,7 +797,11 @@ export const MessageView = memo(function MessageView({
                       {ownerText && "\n"}
                     </>
                   ) : null}
-                  <SentMentionText text={ownerText ?? block.text} targets={mentionTargets} />
+                  <SentMentionText
+                    text={ownerText ?? block.text}
+                    targets={mentionTargets}
+                    inheritColor={coloredUserBubble}
+                  />
                 </div>
               </div>
             );
