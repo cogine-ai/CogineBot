@@ -7762,3 +7762,99 @@ msgstr "Записывает в {object}"
 #: src/lib/run-status-label.ts
 msgid "Writing a file"
 msgstr "Записывает в файл"
+
+msgid "Approval model"
+msgstr "Модель проверки"
+
+msgid "Use default"
+msgstr "Использовать модель по умолчанию"
+
+msgid "Loading models…"
+msgstr "Загрузка моделей…"
+
+msgid "Could not load models"
+msgstr "Не удалось загрузить модели"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model backups"
+msgstr "Резервные модели проверки"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model scope"
+msgstr "Область модели проверки"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model source"
+msgstr "Источник модели проверки"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Follow my default"
+msgstr "Использовать мои настройки по умолчанию"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Override in this Space"
+msgstr "Переопределить в этом пространстве"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Several connections match. Choose one for this Space."
+msgstr "Подходят несколько подключений. Выберите одно для этого пространства."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Connect a model in this Space."
+msgstr "Подключите модель в этом пространстве."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Temporarily unavailable"
+msgstr "Временно недоступно"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This connection uses its default thinking level."
+msgstr "Это подключение использует уровень рассуждения по умолчанию."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Change my default approval models?"
+msgstr "Изменить мои модели проверки по умолчанию?"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "My default"
+msgstr "Мои настройки по умолчанию"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This Space"
+msgstr "Это пространство"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "System default"
+msgstr "По умолчанию в системе"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "No account default"
+msgstr "По умолчанию для аккаунта не задано"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Settings changed elsewhere."
+msgstr "Настройки были изменены в другом месте."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Choose a model connection in this Space."
+msgstr "Выберите подключение модели в этом пространстве."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Following Spaces use their own connection for new runs."
+msgstr "Пространства, использующие этот вариант, будут использовать собственное подключение для новых запусков."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Confirm"
+msgstr "Подтвердить"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Reload"
+msgstr "Перезагрузить"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Saved value"
+msgstr "Сохранённое значение"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Save without unavailable backups?"
+msgstr "Сохранить без недоступных резервных моделей?"
