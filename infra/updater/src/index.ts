@@ -1101,11 +1101,27 @@ export function createUpdaterApp(
     let result = await run(step.command, step.args, options);
     if (step.id === "pull" && !result.ok) {
       const base = composePullArgv(composeTarget, []).args.slice(0, -1);
-      const imageArgs = [...base, "config", "--images", ...step.args.slice(base.length + 1)];
+      const services = step.args.slice(base.length + 1);
+      const imageArgs = [...base, "config", "--format", "json", ...services];
       result =
         (await retryPublicImagePull(
           result.output,
-          { cwd: options.cwd, env: commandEnvironment(process.env, options.env), imageArgs },
+          {
+            cwd: options.cwd,
+            env: commandEnvironment(process.env, options.env),
+            imageArgs,
+            // Compose includes dependencies in config output even when pull will skip them.
+            // Never record the resolved configuration in update progress.
+            imagesFromOutput(output) {
+              const config = JSON.parse(output) as {
+                services?: Record<string, { image?: unknown }>;
+              };
+              return services.map((service) => {
+                const image = config.services?.[service]?.image;
+                return typeof image === "string" ? image : "";
+              });
+            },
+          },
           (args) =>
             run("docker", args, {
               ...options,

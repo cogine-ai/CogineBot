@@ -15,12 +15,15 @@ const COMPOSE_PLUGIN =
  */
 export async function retryPublicImagePull(output, options, run, retry) {
   if (!MISSING_HELPER.test(output) || options.signal?.aborted) return null;
-  const { cwd, env, imageArgs, signal } = options;
+  const { cwd, env, imageArgs, imagesFromOutput, signal } = options;
   let directory;
   try {
     const images = await run(imageArgs);
-    const refs = images.output.trim().split(/\s+/);
-    if (!images.ok || !refs.every((ref) => PUBLIC_IMAGE.test(ref)) || signal?.aborted) {
+    if (!images.ok || signal?.aborted) return null;
+    const refs = imagesFromOutput
+      ? imagesFromOutput(images.output)
+      : images.output.trim().split(/\s+/);
+    if (!refs.length || !refs.every((ref) => PUBLIC_IMAGE.test(ref))) {
       return null;
     }
 
