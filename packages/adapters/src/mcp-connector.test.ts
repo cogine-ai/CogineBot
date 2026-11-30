@@ -2094,6 +2094,64 @@ describe("MCP connector private endpoints", () => {
     },
   );
 
+  it.each([
+    ["the granted resource", "http://127.0.0.1:3927/mcp", "http://127.0.0.1:3927", true],
+    ["another resource", "http://127.0.0.1:3927/other", "http://127.0.0.1:3927", false],
+    ["another issuer", "http://127.0.0.1:3927/mcp", "http://127.0.0.1:3928", false],
+  ] as const)(
+    "uses saved loopback OAuth only for %s",
+    async (_case, resource, issuer, authorized) => {
+      const endpoint = "http://127.0.0.1:3927/mcp";
+      const server = { ...SHARED_SERVER, endpoint, secretId: "grant" };
+      const material: OAuthMaterial = {
+        oauth: {
+          tokens: { access_token: "fixture-grant", token_type: "Bearer" },
+          discoveryState: {
+            authorizationServerUrl: issuer,
+            resourceMetadata: { resource, authorization_servers: [issuer] },
+          },
+        },
+      };
+      const state = {
+        failNext: false,
+        initializations: 0,
+        headers: [] as Record<string, string>[],
+      };
+      const respond = mcpFetch(state, endpoint);
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const request = new Request(input, init);
+        if (authorized && request.headers.get("authorization") !== "Bearer fixture-grant") {
+          return Response.json({ error: "invalid_mcp_credential" }, { status: 403 });
+        }
+        return respond(request);
+      };
+      const connector = new McpConnector(
+        {
+          mcpServer: { findMany: async () => [server], updateMany: async () => ({ count: 1 }) },
+          secret: { findFirst: async () => ({ id: "grant", ciphertext: "fixture-ref" }) },
+        } as never,
+        { load: async () => JSON.stringify(material) } as never,
+        { allowPrivateEndpoint: true, network: { fetch } },
+      );
+      try {
+        const tools = await connector.discoverTools({
+          operationId: "oauth-discovery",
+          traceId: "fixture",
+          spaceId: "w1",
+          userId: "u1",
+          botId: "bot-1",
+          signal: new AbortController().signal,
+        });
+        expect(tools.map(({ name }) => name)).toEqual(["mcp__demo__echo"]);
+        expect(Array.from(new Set(state.headers.map((header) => header.authorization)))).toEqual([
+          authorized ? "Bearer fixture-grant" : undefined,
+        ]);
+      } finally {
+        await connector.close();
+      }
+    },
+  );
+
   it("connects a private IP when the current user is the deployment owner", async () => {
     const state = { failNext: false, initializations: 0 };
     vi.stubGlobal("fetch", mcpFetch(state, "http://10.0.0.8:3927/mcp"));
