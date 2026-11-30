@@ -2765,11 +2765,6 @@ msgstr ""
 msgid "Extra high"
 msgstr "极高"
 
-#. js-lingui-explicit-id
-#: src/lib/model-catalog.ts
-msgid "Extra high"
-msgstr ""
-
 #: src/components/CloudAgentCard.tsx
 msgid "failed"
 msgstr "失败"
@@ -2980,11 +2975,6 @@ msgstr "隐藏文字记录"
 #: src/pages/Onboarding.tsx
 msgid "High"
 msgstr "高"
-
-#. js-lingui-explicit-id
-#: src/lib/model-catalog.ts
-msgid "High"
-msgstr ""
 
 #: src/pages/RoutineSchedule.tsx
 msgid "hour"
@@ -3297,11 +3287,6 @@ msgstr "退出登录"
 msgid "Low"
 msgstr "低"
 
-#. js-lingui-explicit-id
-#: src/lib/model-catalog.ts
-msgid "Low"
-msgstr ""
-
 #: src/pages/shell/bot-credentials.tsx
 msgid "Lowercase letters, numbers, hyphens and underscores, starting with a letter."
 msgstr ""
@@ -3365,11 +3350,6 @@ msgstr "请选择 Notion 集成中已启用的权限。"
 msgid "Max"
 msgstr "最大"
 
-#. js-lingui-explicit-id
-#: src/lib/model-catalog.ts
-msgid "Max"
-msgstr ""
-
 #: src/pages/Artifacts.tsx
 msgid "Maximize"
 msgstr ""
@@ -3401,11 +3381,6 @@ msgstr "MCP 服务器"
 #: src/pages/Onboarding.tsx
 msgid "Medium"
 msgstr "中"
-
-#. js-lingui-explicit-id
-#: src/lib/model-catalog.ts
-msgid "Medium"
-msgstr ""
 
 #: src/pages/GroupPanel.tsx
 msgid "Members ({GROUP_MEMBER_MIN}–{GROUP_MEMBER_MAX})"
@@ -3487,11 +3462,6 @@ msgstr "麦克风失败"
 #: src/pages/Onboarding.tsx
 msgid "Minimal"
 msgstr "最低"
-
-#. js-lingui-explicit-id
-#: src/lib/model-catalog.ts
-msgid "Minimal"
-msgstr ""
 
 #: src/pages/WindowChrome.tsx
 msgid "Minimize"
@@ -8155,9 +8125,6 @@ msgstr "跟随此设置的空间会在新任务中使用此思考级别。"
 
 msgid "Change my default thinking level?"
 msgstr "更改我的默认思考级别？"
-
-msgid "modelSettings.space"
-msgstr "空间"
 
 msgid "modelSettings.spaceDefault"
 msgstr "空间默认"

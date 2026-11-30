@@ -116,7 +116,7 @@ export function DefaultThinkingSetting({
         <NativeSelectOption value="">{t`Model default`}</NativeSelectOption>
         {retained ? (
           <NativeSelectOption value={level} disabled>
-            {level === "off" ? t`Off` : thinkingLevelLabel(level)}
+            {thinkingLevelLabel(level)}
           </NativeSelectOption>
         ) : null}
         {choices.map((value) => (

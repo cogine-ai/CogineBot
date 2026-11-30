@@ -2997,6 +2997,11 @@ test("redesigned model settings save account and Space choices and provider limi
     reasoning: true,
     apiKey: "fake-layout-key",
   });
+  await rpc(page, "models/saveModelSettings", {
+    credentialId: first.id,
+    modelId: "fixture-model-b",
+    settings: { reasoning: true },
+  });
   const follower = await rpc<{ id: string }>(page, "spaces/create", { name: "Follower fixture" });
   const followRpc = async <T>(procedure: string, body: unknown = {}): Promise<T> => {
     const response = await page.request.post(`/rpc/${procedure}`, {
@@ -3069,6 +3074,35 @@ test("redesigned model settings save account and Space choices and provider limi
       effective: { level: null },
     });
 
+  await onlyHere.click();
+  await expect(onlyHere).not.toBeChecked();
+  await expect(picker).toContainText("fixture-model-b");
+  await expect
+    .poll(() => rpc<Me>(page, "me", {}))
+    .toMatchObject({
+      defaultModel: "fixture-model-b",
+      defaultModelCredentialId: first.id,
+      defaultModelUnavailable: null,
+    });
+  await expect.poll(() => followRpc<Me>("me")).toMatchObject({ defaultModel: "fixture-model-b" });
+  await page.reload();
+  await openUserSettings(page, "models");
+  await expect(onlyHere).not.toBeChecked();
+  await expect(picker).toContainText("fixture-model-b");
+
+  await onlyHere.click();
+  await expect(onlyHere).toBeChecked();
+  await picker.click();
+  await main.getByRole("option", { name: "fixture-model-a", exact: true }).click();
+  await expect(onlyHere).toBeEnabled();
+  await expect
+    .poll(() => rpc<Me>(page, "me", {}))
+    .toMatchObject({
+      defaultModel: "fixture-model-a",
+    });
+  await page.reload();
+  await openUserSettings(page, "models");
+
   await main.getByRole("button", { name: /^openai-compatible/i }).click();
   const detail = main.getByTestId("model-settings-panel");
   await expect(detail).toBeVisible();
@@ -3124,6 +3158,7 @@ test("redesigned model settings save account and Space choices and provider limi
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await settings.getByTestId("settings-nav-models").click();
   await expect(main.getByRole("switch", { name: "仅此空间" })).toBeChecked();
+  await expect(settings.getByTestId("settings-space")).toHaveAccessibleName("空间");
   await expect(main.getByRole("heading", { name: "默认模型" })).toBeVisible();
   await expect(main.getByRole("button", { name: "添加提供方" })).toBeVisible();
   await captureScreenshot(page, testInfo, "a1-model-settings-defaults-zh");
@@ -3139,4 +3174,17 @@ test("redesigned model settings save account and Space choices and provider limi
   const disconnect = page.getByRole("alertdialog");
   await expect(disconnect).toContainText("Chief");
   await expect(disconnect.getByRole("button", { name: "断开", exact: true })).toBeDisabled();
+  await disconnect.getByRole("button", { name: "取消", exact: true }).click();
+  await settings.getByRole("button", { name: "返回模型", exact: true }).click();
+  const spaceOnly = main.getByRole("switch", { name: "仅此空间" });
+  await spaceOnly.click();
+  await expect(spaceOnly).not.toBeChecked();
+  const thinking = main.getByRole("combobox", { name: "思考", exact: true });
+  await expect(thinking.locator("option[value=high]")).toHaveText("高");
+  await expect(thinking.locator("option[value=low]")).toHaveText("低");
+  await thinking.selectOption("high");
+  const confirmation = page.getByRole("alertdialog", { name: "更改我的默认思考级别？" });
+  await expect(confirmation.getByText("高", { exact: true })).toBeVisible();
+  await captureScreenshot(page, testInfo, "a1-model-settings-thinking-confirm-zh");
+  await confirmation.getByRole("button", { name: "取消", exact: true }).click();
 });
