@@ -320,7 +320,8 @@ describe("skill tools", () => {
 
     expect(dispatch).toContain(`每个提交说明的最后一行加 ${trailer}`);
     expect(dispatch).toContain(`PR 描述末尾另起一行写 ${attribution}`);
-    expect(acceptance).toContain("逐个核对 PR 所含提交说明的最后一行");
+    expect(dispatch).toContain("接续已有 PR 时先记录其当前 head");
+    expect(acceptance).toContain("依据派活时的基线，逐个核对本任务在 PR 中新增的提交");
     expect(acceptance).toContain(trailer);
     expect(acceptance).toContain(attribution);
     expect(acceptance).toContain("缺少署名就退回原会话");
