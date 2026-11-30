@@ -12,7 +12,7 @@ import {
   parseModelSecret,
   persistPreparedSecret,
 } from "@rakazo/adapters";
-import type { ModelCredential } from "@rakazo/contracts";
+import type { ModelCredential, ModelDefaults } from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
   claimSteering,
@@ -233,6 +233,54 @@ describePostgres("model connection HTTP acceptance", () => {
       },
     };
   }
+
+  it("makes a different connected model the account default for new runs without enabling the Space override", async () => {
+    const { cookie, actor } = await account();
+    const connection = await rpc<ModelCredential>(cookie, "models/connect", input());
+    const defaults = await rpc<ModelDefaults>(cookie, "models/defaults");
+    const request = {
+      provider,
+      modelId: "second-model",
+      modelCredentialId: connection.id,
+      expectedRevision: connection.connectionRevision,
+      expectedAccountRevision: defaults.account.revision,
+      expectedSpaceRevision: defaults.space.revision,
+      followingSpaceIds: defaults.followingSpaces.map(({ id }) => id),
+      clientNonce: randomUUID(),
+    };
+    expect(await rpc(cookie, "models/setAccountDefault", request)).toMatchObject({
+      status: "updated",
+      settings: {
+        space: defaults.space,
+        effective: {
+          choice: { provider, modelId: "second-model" },
+          source: "account",
+          unavailable: null,
+        },
+      },
+    });
+    expect(
+      await rpc(cookie, "models/setAccountDefault", { ...request, clientNonce: randomUUID() }),
+    ).toMatchObject({ status: "conflict" });
+    expect(
+      (
+        await raw(cookie, "models/setAccountDefault", {
+          ...request,
+          expectedRevision: request.expectedRevision! + 1,
+        })
+      ).status,
+    ).toBe(409);
+    expect(await rpc(cookie, "me")).toMatchObject({
+      defaultProvider: provider,
+      defaultModel: "second-model",
+      defaultModelCredentialId: connection.id,
+    });
+    expect(
+      await database.prisma.spaceModelPreference.findFirstOrThrow({
+        where: { ...actor, credentialId: connection.id },
+      }),
+    ).toMatchObject({ modelId: "second-model", isDefault: true });
+  });
 
   it("audits committed model credential generations and removal in the initiating Space", async () => {
     const { cookie, actor } = await account();

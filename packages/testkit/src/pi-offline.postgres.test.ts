@@ -13,7 +13,12 @@ import {
   probeCatalogProviderModels,
   serializeModelSecret,
 } from "@rakazo/adapters";
-import type { ModelConnectResult, ModelCredential } from "@rakazo/contracts";
+import type {
+  ModelConnectResult,
+  ModelCredential,
+  ModelDefaults,
+  UpdateModelDefaultsResult,
+} from "@rakazo/contracts";
 import { MessageBlock as MessageBlockSchema } from "@rakazo/contracts";
 import { lockSpaceModelSelection } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
@@ -1519,12 +1524,23 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
       helperCredentialId = helper.id;
       // This account connection remains explicitly available to helpers without a local preference.
       await handles.prisma.spaceModelPreference.deleteMany({ where: { credentialId: helper.id } });
-      await rpc(handles.app, cookie, "models/setDefault", {
-        provider: model.model.provider,
-        modelId: model.model.id,
-        modelCredentialId: credential.id,
-        expectedRevision: credential.connectionRevision,
-      });
+      const defaults = await rpc<ModelDefaults>(handles.app, cookie, "models/defaults");
+      const saved = await rpc<UpdateModelDefaultsResult>(
+        handles.app,
+        cookie,
+        "models/setAccountDefault",
+        {
+          provider: model.model.provider,
+          modelId: model.model.id,
+          modelCredentialId: credential.id,
+          expectedRevision: credential.connectionRevision,
+          expectedAccountRevision: defaults.account.revision,
+          expectedSpaceRevision: defaults.space.revision,
+          followingSpaceIds: defaults.followingSpaces.map(({ id }) => id),
+          clientNonce: randomUUID(),
+        },
+      );
+      expect(saved).toMatchObject({ status: "updated", settings: { space: { value: false } } });
       const bot = await rpc<{ id: string }>(handles.app, cookie, "bots/create", {
         name: "File fixture",
         title: "",
@@ -1533,13 +1549,6 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
         notifyOnFinish: false,
       });
       await discardBotIntroRun(handles, cookie, bot.id);
-      await rpc(handles.app, cookie, "bots/update", {
-        botId: bot.id,
-        modelProvider: model.model.provider,
-        modelId: model.model.id,
-        modelCredentialId: credential.id,
-        expectedRevision: credential.connectionRevision,
-      });
       const sent = await rpc<{ runId: string }>(handles.app, cookie, "threads/send", {
         botId: bot.id,
         text: "Save hello to notes/result.txt.",
@@ -1557,6 +1566,13 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           { timeout: 15_000, interval: 100 },
         )
         .toBe("completed");
+      expect(await rpc<ModelDefaults>(handles.app, cookie, "models/defaults")).toMatchObject({
+        space: defaults.space,
+        effective: {
+          source: "account",
+          choice: { provider: model.model.provider, modelId: model.model.id },
+        },
+      });
       model.assertComplete();
       const file = await rpc<{ content: string }>(handles.app, cookie, "computer/readFile", {
         botId: bot.id,

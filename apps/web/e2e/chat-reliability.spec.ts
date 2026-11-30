@@ -1260,6 +1260,89 @@ test("expanding and collapsing tool activity preserves the composer draft", asyn
   expect(errors).toEqual([]);
 });
 
+for (const scenario of ["short", "long", "from-history"] as const) {
+  test(`sending stays at the latest message (${scenario})`, async ({ page }, testInfo) => {
+    const { state } = await mockChat(page);
+    const stream = await controlledStream(page);
+    const history: ThreadMessage[] = Array.from({ length: 20 }, (_, seq) => ({
+      id: `scroll-history-${seq}`,
+      threadId: "thread-chief",
+      botId: "chief",
+      seq,
+      role: "bot",
+      blocks: [{ kind: "text", text: `Earlier reply ${seq + 1}. The sample report is ready.` }],
+      createdAt: stamp,
+    }));
+    const withHistory = (data: ThreadSnapshot) => ({ ...data, cursor: 19, messages: history });
+    state.bootstrap = (route, data) => json(route, { ...data, thread: withHistory(data.thread!) });
+    const releaseRefresh = deferred();
+    state.thread = async (route, data) => {
+      // Observe the live message before a follow-up snapshot can adjust the viewport.
+      if (state.sends.length > 0) await releaseRefresh.promise;
+      return json(route, withHistory(data));
+    };
+    const acknowledge = deferred();
+    state.send = async (route) => {
+      if (scenario === "short") await acknowledge.promise;
+      return json(route, { runId: "scroll-run", taskId: "scroll-task", seq: 20, eventSeq: 20 });
+    };
+    const text =
+      scenario === "long"
+        ? Array.from({ length: 8 }, (_, index) => `Include sample section ${index + 1}.`).join("\n")
+        : "Please review the sample report.";
+    const transcript = page.getByTestId("transcript");
+    const composer = page.getByRole("combobox", { name: "Message Chief", exact: true });
+    const sent = transcript.locator('[data-message-id="scroll-sent"]');
+    const scrollGap = () =>
+      transcript.evaluate(
+        (element) => element.scrollHeight - element.clientHeight - element.scrollTop,
+      );
+
+    try {
+      await ready(page);
+      await expect.poll(() => stream.activeTargets()).toContain("bot:chief");
+      await expect.poll(scrollGap).toBeLessThanOrEqual(1);
+      if (scenario === "from-history") {
+        const box = (await transcript.boundingBox())!;
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.wheel(0, -400);
+        await expect.poll(scrollGap).toBeGreaterThan(300);
+      } else {
+        await transcript.getByText("Earlier reply 20. The sample report is ready.").click();
+      }
+      await composer.fill(text);
+      await composer.press("Enter");
+      await expect.poll(() => state.sends.length).toBe(1);
+      if (scenario !== "short") await expect(composer).toHaveValue("");
+      await stream.emit({
+        id: "scroll-event",
+        spaceId: "space-primary",
+        threadId: "thread-chief",
+        botId: "chief",
+        runId: "scroll-run",
+        seq: 20,
+        type: "thread.message.created",
+        payload: {
+          messageId: "scroll-sent",
+          messageSeq: 20,
+          role: "user",
+          blocks: [{ kind: "text", text }],
+        },
+        createdAt: stamp,
+      });
+      await expect(sent).toBeAttached();
+      acknowledge.resolve();
+      await expect(composer).toHaveValue("");
+      await expect(sent).toBeInViewport({ ratio: 1, timeout: 3_000 });
+      await expect.poll(scrollGap).toBeLessThanOrEqual(1);
+      await captureScreenshot(page, testInfo, `send-scroll-${scenario}`);
+    } finally {
+      acknowledge.resolve();
+      releaseRefresh.resolve();
+    }
+  });
+}
+
 test("a lost send receipt is never replayed automatically, and manual retry retains newer edits", async ({
   page,
 }, testInfo) => {
