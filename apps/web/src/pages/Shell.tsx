@@ -1007,6 +1007,11 @@ export function ShellPage() {
     nonce: number;
   } | null>(null);
   const clearScrollRequest = useCallback(() => setScrollRequest(null), []);
+  const [sentMessageScroll, setSentMessageScroll] = useState<{
+    scope: string;
+    seq: number;
+  } | null>(null);
+  const clearSentMessageScroll = useCallback(() => setSentMessageScroll(null), []);
   const initiallyScrolledThread = useRef<string | null>(null);
   const messageScroll = useRef<HTMLDivElement>(null);
   const pinnedAroundRef = useRef<{
@@ -2352,6 +2357,7 @@ export function ShellPage() {
     if (active || !pendingJump) expandedHistoryThread.current = null;
     historyEpoch.current += 1;
     setLoadingOlder(false);
+    setSentMessageScroll(null);
   }, [active?.id, activeGroup?.id, draftScopeKey]);
 
   useEffect(() => {
@@ -4184,6 +4190,9 @@ export function ShellPage() {
           });
           if (!isCurrentAttempt()) return false;
           if (!sent?.runId || !sent?.taskId) throw new Error(t`Failed to send message`);
+          if (!newChat && !reroutedToGroup && stillHere()) {
+            setSentMessageScroll({ scope: originThreadKey, seq: sent.seq });
+          }
           if (botTarget && stillHere()) {
             updateSnapshot((current) =>
               applyThreadSendReceipt(
@@ -6483,6 +6492,10 @@ export function ShellPage() {
               botName={active?.name}
               scrollRequest={scrollRequest}
               onScrollRequestHandled={clearScrollRequest}
+              sentMessageSeq={
+                sentMessageScroll?.scope === draftScopeKey ? sentMessageScroll.seq : null
+              }
+              onSentMessageScrolled={clearSentMessageScroll}
               artifactTarget={transcriptArtifactTarget}
               messages={transcriptMessages}
               pageProjection={pageProjection}
