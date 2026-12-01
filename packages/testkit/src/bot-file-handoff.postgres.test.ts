@@ -36,6 +36,7 @@ async function rpc<T>(handles: AppHandles, cookie: string, procedure: string, in
 describe.skipIf(!enabled)("Bot file delivery through the actual executor (PostgreSQL)", () => {
   it.each([
     { mode: "team", route: "peer" },
+    { mode: "team", route: "peer-project" },
     { mode: "dedicated", route: "peer" },
     { mode: "dedicated", route: "group-outside" },
     { mode: "dedicated", route: "group-inside" },
@@ -123,12 +124,14 @@ describe.skipIf(!enabled)("Bot file delivery through the actual executor (Postgr
           await execute(runId, plan);
           return runId;
         };
+        const projectInput = route === "peer-project";
+        const senderPath = projectInput ? "project://notes/input.txt" : "notes/input.txt";
         await send(a.id, [
           {
             toolCalls: [
               {
                 name: "write_file",
-                args: { path: "notes/input.txt", content: "Selected material α" },
+                args: { path: senderPath, content: "Selected material α" },
               },
             ],
             complete: true,
@@ -146,7 +149,7 @@ describe.skipIf(!enabled)("Bot file delivery through the actual executor (Postgr
         });
         expect(bots.every((bot) => bot.computerId)).toBe(true);
         expect(bots[0]!.computerId === bots[1]!.computerId).toBe(mode === "team");
-        if (route !== "peer") {
+        if (route !== "peer" && !projectInput) {
           const group = await rpc<{ id: string; threadId: string }>(
             handles,
             cookie,
@@ -448,7 +451,7 @@ describe.skipIf(!enabled)("Bot file delivery through the actual executor (Postgr
                 args: {
                   bot_id: b.id,
                   message: "Review this material and return the selected report.",
-                  files: ["notes/input.txt"],
+                  files: [senderPath],
                 },
               },
             ],
@@ -465,11 +468,11 @@ describe.skipIf(!enabled)("Bot file delivery through the actual executor (Postgr
         const files = blocks.filter(
           (block): block is FileBlock => block.kind === "file" || block.kind === "image",
         );
-        expect(files).toHaveLength(mode === "team" ? 0 : 1);
-        const inputPath =
-          mode === "team"
-            ? resolveBotWorkspacePath(mode, a.id, "notes/input.txt")
-            : `attachments/${files[0]!.artifactId}${attachmentExtensionForMimeType(files[0]!.mimeType)}`;
+        const sharedInput = mode === "team" && !projectInput;
+        expect(files).toHaveLength(sharedInput ? 0 : 1);
+        const inputPath = sharedInput
+          ? resolveBotWorkspacePath(mode, a.id, senderPath)
+          : `attachments/${files[0]!.artifactId}${attachmentExtensionForMimeType(files[0]!.mimeType)}`;
         if (files.length) {
           expect(
             await handles.prisma.artifact.findUniqueOrThrow({
@@ -563,6 +566,32 @@ describe.skipIf(!enabled)("Bot file delivery through the actual executor (Postgr
           },
         );
         expect(new TextDecoder().decode(readback)).toBe("Selected material α");
+
+        if (projectInput) {
+          await send(a.id, [
+            {
+              toolCalls: [{ name: "attach_file", args: { path: senderPath } }],
+              complete: true,
+            },
+          ]);
+          const senderChat = await rpc<ThreadSnapshot>(handles, cookie, "threads/get", {
+            botId: a.id,
+          });
+          const attached = senderChat.messages
+            .flatMap((message) => message.blocks)
+            .find((block) => block.kind === "file" && block.name === "input.txt");
+          expect(attached).toMatchObject({ kind: "file", name: "input.txt" });
+          if (attached?.kind !== "file") throw new Error("Sender attachment missing");
+          const attachment = await rpc<{ contentBase64: string }>(
+            handles,
+            cookie,
+            "artifacts/get",
+            { botId: a.id, artifactId: attached.artifactId },
+          );
+          expect(Buffer.from(attachment.contentBase64, "base64").toString()).toBe(
+            "Selected material α",
+          );
+        }
       } finally {
         held?.mockRestore();
         await handles.stop();
