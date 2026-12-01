@@ -49,7 +49,12 @@ new task, so guidance about when to send a message is part of delivery behavior.
 
 Direct teammate messages received while a bot is working or waiting for input
 can share one queued turn. Each chat message keeps its attachments and delivery
-receipt. A response for one sender can return automatically. With several
+receipt. When a new private turn starts, it also takes eligible messages already
+queued for that conversation. A routine keeps its original goal and receives the
+queued messages as teammate context. The routine's final response stays in its
+own conversation. Replies to teammates use the scoped message tool, and queued
+requests that require a restricted recipient's automatic reply keep that path.
+A response for one sender can return automatically in a direct teammate turn. With several
 senders, the wake prompt gives a separate reply route for each request. If the
 recipient cannot use `message_bot`, the worker processes each sender in their
 own turn so automatic replies still reach them.

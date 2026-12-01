@@ -151,6 +151,7 @@ import {
 } from "@rakazo/core/node/approval-effect-key";
 import type { PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
 import {
+  absorbQueuedPeerDeliveries,
   appendEventInTransaction,
   authorizeCollaborationRunStart,
   BOT_COLLABORATION_ORIGINS,
@@ -164,6 +165,7 @@ import {
   findAuthorizedSpaceModelCredential,
   findEffectiveModelDefault,
   findModelCredential,
+  hasAbsorbedPeerDeliveries,
   hasRunHistoryGrant,
   historyGrantWhere,
   historyMyChatsAllowed,
@@ -175,6 +177,7 @@ import {
   loadRunTurnCheckpoint,
   lockActiveRoutineGroup,
   lockMemoryWritePolicyRows,
+  lockSpaceLifecycle,
   MemoryWriteAuthorizationError,
   mergeHistorySourceReferences,
   Prisma,
@@ -258,8 +261,10 @@ import { createAutoReviewProvider } from "./auto-review-factory.js";
 import { attachedImageArtifactIds, resolveUpdateBotAvatar } from "./bot-avatar.js";
 import { handoffToBotWithFiles, messageBotWithFiles } from "./bot-file-handoff.js";
 import {
+  absorbedPeerInboxPrompt,
   directPeerRunMustWait,
   loadPeerInbox,
+  peerInboxPrompt,
   returnBotMessageOutcome,
   separateRestrictedPeerInbox,
 } from "./bot-messages.js";
@@ -1455,7 +1460,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
       if (deps.stoppingSignal?.aborted || deps.shutdownSignal?.aborted) return;
       const run = await deps.prisma.run.findUnique({
         where: { id: runId },
-        include: { space: { select: { allowAllWebsites: true } } },
+        include: {
+          space: { select: { allowAllWebsites: true } },
+          thread: { select: { botId: true, groupId: true, externalConversationId: true } },
+        },
       });
       if (!run) return;
       const quotaWait =
@@ -1477,7 +1485,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
       const settleLocalPeerDelivery = async () => {
         if (
           run.trigger !== "bot_message" &&
-          BOT_COLLABORATION_ORIGINS.some((origin) => origin === run.origin)
+          (hasAbsorbedPeerDeliveries(run) ||
+            BOT_COLLABORATION_ORIGINS.some((origin) => origin === run.origin))
         ) {
           await settlePeerDelivery(deps, runId, "completed").catch((error) => {
             getLogger().error("collaboration result settlement", error);
@@ -1563,6 +1572,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
       const fence = nextFence(run.leaseFence);
       const now = new Date();
       const admissionStopped = () => deps.stoppingSignal?.aborted || deps.shutdownSignal?.aborted;
+      const freshPrivateTurn =
+        !run.startedAt &&
+        run.status === "queued" &&
+        run.thread?.botId === run.botId &&
+        !run.thread.groupId &&
+        !run.thread.externalConversationId &&
+        !run.historySourceReferences;
       const claimAndStart = async (db: Pick<PrismaClient, "run">): Promise<boolean> => {
         if (admissionStopped()) return false;
         const leased = await db.run.updateMany({
@@ -1649,20 +1665,54 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 const gate = await authorizeCollaborationRunStart(tx, runId);
                 if (!gate.allowed || admissionStopped())
                   return { started: false, notices: gate.notices };
-                if (isDirectPeerRun(run) && run.leaseFence === 0) {
+                if (isDirectPeerRun(run) && !run.startedAt) {
                   if ((await directPeerRunMustWait(tx, run)) || admissionStopped())
                     return { started: false, notices: gate.notices };
                   await separateRestrictedPeerInbox(tx, run);
                 }
-                return {
-                  started: await claimAndStart(tx),
-                  notices: gate.notices,
-                };
+                const started = await claimAndStart(tx);
+                if (!started || !freshPrivateTurn || !isDirectPeerRun(run))
+                  return { started, notices: gate.notices };
+                const adoption = await absorbQueuedPeerDeliveries(tx, run);
+                if (adoption.absorbed) {
+                  const inbox = await loadPeerInbox(tx, run);
+                  await tx.task.update({
+                    where: { id: run.taskId },
+                    data: { prompt: peerInboxPrompt(inbox) },
+                  });
+                }
+                return { started, notices: [...gate.notices, ...adoption.notices] };
               }),
             ),
           );
           await notifyCollaborationNotices(deps.events, admission.notices);
           started = admission.started;
+        } else if (
+          run.origin === "human" &&
+          freshPrivateTurn &&
+          ["user", "routine", "resume", "follow_up", "reaction", "skill", "created"].includes(
+            run.trigger,
+          )
+        ) {
+          const admission = await runAsSystem(
+            "admit a local run with queued teammate messages",
+            () =>
+              withTransactionRetry(() =>
+                deps.prisma.$transaction(async (tx) => {
+                  await lockSpaceLifecycle(tx, run.spaceId);
+                  if (!(await claimAndStart(tx))) return null;
+                  return absorbQueuedPeerDeliveries(tx, run);
+                }),
+              ),
+          );
+          started = admission !== null;
+          if (admission) {
+            if (admission.absorbed) {
+              run.receivedOutsideMessage = true;
+              run.collaborationStatus = "waiting_peer";
+            }
+            await notifyCollaborationNotices(deps.events, admission.notices);
+          }
         } else {
           started = await claimAndStart(deps.prisma);
         }
@@ -2140,7 +2190,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           loadRunHistoryMessages(deps.prisma, run, LEGACY_HISTORY_WINDOW_SIZE, channelId),
           loadReplyContext(deps.prisma, run.threadId, run.sourceMessageId),
           fence > 1 ? loadWaitingAnswer(deps.prisma, run) : undefined,
-          isDirectPeerRun(run) ? loadPeerInbox(deps.prisma, run) : Promise.resolve([]),
+          isDirectPeerRun(run) || hasAbsorbedPeerDeliveries(run)
+            ? loadPeerInbox(deps.prisma, run)
+            : Promise.resolve([]),
           deps.prisma.task.findUniqueOrThrow({ where: { id: run.taskId } }),
           deps.prisma.connection.findMany({
             where: { userId: run.userId, spaceId: run.spaceId },
@@ -2478,7 +2530,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
         );
         const turnBlocks =
           peerInbox.length > 0
-            ? peerInbox.flatMap(({ blocks }) => blocks)
+            ? [
+                ...(isDirectPeerRun(run) ? [] : (currentTurnMessage?.blocks ?? [])),
+                ...peerInbox.flatMap(({ blocks }) => blocks),
+              ]
             : currentTurnMessage?.blocks;
         const allowSilentEmptyRun = messagingChannelRun || runAllowsSilentEmpty(run.trigger);
         const recallPromise =
@@ -3578,6 +3633,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           sourcePage: pageSource && !pendingPageSource,
           waitingAnswer,
           ownerStartedRun,
+          outsidePeerInput: hasAbsorbedPeerDeliveries(run) && peerInbox.length > 0,
           messagingChannelRun,
           restored: turnState.stored || scriptedResume.stored !== undefined,
           connectedProviders: connectedPlugins.map((plugin) => plugin.provider),
@@ -9088,12 +9144,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const invokedSkill = savedSkills.find((skill) =>
           promptInvokesSkill(taskPrompt, skill.name || skill.goal),
         );
-        const basePrompt = invokedSkill
+        const initialPrompt = invokedSkill
           ? `${formatSkillRunPrompt(
               invokedSkill.name || invokedSkill.goal.slice(0, 80),
               parsePlaybook(invokedSkill.playbook),
             )}\n\n${taskPrompt}`
           : taskPrompt;
+        const basePrompt =
+          hasAbsorbedPeerDeliveries(run) && peerInbox.length > 0
+            ? `${initialPrompt}\n\n${absorbedPeerInboxPrompt(peerInbox)}`
+            : initialPrompt;
         const approvalContinuation = buildApprovalContinuation(
           approvedEffects,
           (request) => redactSecrets(JSON.stringify(request), runSecrets),

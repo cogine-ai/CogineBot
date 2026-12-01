@@ -176,8 +176,12 @@ export function buildBotMessageWakePrompt(args: BotMessageWake): string {
   return renderBotMessageWake(args);
 }
 
-export function buildBotMessageBatchWakePrompt(messages: readonly BotMessageWake[]): string {
-  const separateReplies = new Set(messages.map(({ from }) => from.id)).size > 1;
+export function buildBotMessageBatchWakePrompt(
+  messages: readonly BotMessageWake[],
+  options: { repliesViaTool?: boolean } = {},
+): string {
+  const separateReplies =
+    options.repliesViaTool || new Set(messages.map(({ from }) => from.id)).size > 1;
   return [
     "These teammate messages arrived while your inbox was waiting. Handle them together in this turn, keeping each sender's work distinct.",
     ...messages.map((message) => renderBotMessageWake(message, separateReplies)),

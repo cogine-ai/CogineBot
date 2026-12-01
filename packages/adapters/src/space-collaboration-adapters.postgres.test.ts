@@ -327,6 +327,114 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
       });
     });
 
+    it("brings a queued teammate result into a routine without a second wake or reply", async () => {
+      const f = await fixture();
+      const computer = await prisma.computer.create({
+        data: {
+          spaceId: f.spaceId,
+          userId: f.spaceId,
+          scopeKey: f.spaceId,
+          homeKey: f.spaceId,
+          kind: "fake",
+          state: "running",
+        },
+      });
+      await prisma.bot.update({
+        where: { id: f.target.bot.id },
+        data: { computerId: computer.id },
+      });
+      const scope = {
+        spaceId: f.spaceId,
+        userId: f.spaceId,
+        botId: f.target.bot.id,
+        threadId: f.target.thread.id,
+      };
+      const result = "Independent verification passed for the candidate";
+      const dispatch = await messageBot(f.deps, f.run, f.sender.bot, {
+        bot_id: f.target.bot.id,
+        message: result,
+        intent: "result",
+        deliveryKey: "verification-result",
+      });
+      expect(dispatch.ok).toBe(true);
+      const [pending] = await f.recipientRuns();
+      expect(pending).toMatchObject({ status: "queued", leaseFence: 0 });
+      const task = await prisma.task.create({
+        data: { ...scope, prompt: "Follow up on the candidate", status: "queued" },
+      });
+      const routine = await prisma.routine.create({
+        data: { ...scope, name: "Follow up", prompt: task.prompt, crons: [] },
+      });
+      const followup = await prisma.run.create({
+        data: {
+          ...scope,
+          taskId: task.id,
+          routineId: routine.id,
+          trigger: "routine",
+          leaseFence: 1,
+          status: "queued",
+        },
+      });
+      const scripted = new ScriptedAgentRuntime();
+      const runScript = vi.fn((request: AgentRunRequest) =>
+        scripted.run({
+          ...request,
+          script: [
+            {
+              assistant: "The candidate is ready for the next step.",
+              toolCalls: [
+                {
+                  name: "message_bot",
+                  args: {
+                    bot_id: f.sender.bot.id,
+                    message: "Proceed with the verified candidate",
+                    intent: "result",
+                  },
+                },
+              ],
+              complete: true,
+            },
+          ],
+        }),
+      );
+      const dataDir = await mkdtemp(join(tmpdir(), "routine-peer-inbox-"));
+      const executor = createRunExecutor({
+        prisma,
+        events: createThreadEvents(prisma),
+        jobs: f.deps.jobs,
+        runtime: { describe: () => scripted.describe(), run: runScript },
+        sandbox: new FakeSandboxProvider(),
+        home: new LocalAgentHomeStore(dataDir, prisma),
+        memory: { read: async () => ({ documents: [] }) },
+        memoryProviders: { resolve: async () => null },
+        secretStore: new EncryptedSecretStore("fixture-encryption-key"),
+        secrets: [],
+        dataDir,
+      } as unknown as ExecutorDeps);
+      try {
+        await executor.continueRun(followup.id, "routine-worker");
+        expect(runScript.mock.calls[0]?.[0].prompt).toContain(task.prompt);
+        expect(runScript.mock.calls[0]?.[0].prompt).toContain(result);
+        await executor.continueRun(pending!.id, "stale-peer-worker");
+        expect(runScript).toHaveBeenCalledTimes(1);
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: pending!.id } })).toMatchObject({
+          status: "cancelled",
+          startedAt: null,
+        });
+        expect((await f.transcript()).map(({ blocks }) => blocks)).toEqual([
+          [expect.objectContaining({ kind: "bot_message_sent", deliveryStatus: "completed" })],
+          [
+            expect.objectContaining({
+              kind: "bot_message_received",
+              text: "Proceed with the verified candidate",
+            }),
+          ],
+        ]);
+      } finally {
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    });
+
     it.each([
       { restricted: false, label: "batches messages while a recipient is waiting for approval" },
       { restricted: true, label: "preserves replies when messaging is disabled after batching" },

@@ -1,6 +1,11 @@
 import type { SpaceCollaborationPolicy } from "@rakazo/contracts";
 import { MessageBlock } from "@rakazo/contracts";
-import { ACTIVE_RUN_STATUSES, botMessageContext, stuckWorkStatusMessages } from "@rakazo/core";
+import {
+  ACTIVE_RUN_STATUSES,
+  botMessageContext,
+  botMessageExpectsReply,
+  stuckWorkStatusMessages,
+} from "@rakazo/core";
 import { cancelRunsInTransaction } from "./cancel-runs.js";
 import type { PrismaClient } from "./client.js";
 import { Prisma } from "./client.js";
@@ -197,6 +202,111 @@ export function isDirectPeerRun(run: { trigger?: string; origin?: string }): boo
   );
 }
 
+/** Adopt unstarted same-thread deliveries while holding the Space admission lock. */
+export async function absorbQueuedPeerDeliveries(
+  tx: Tx,
+  recipient: {
+    id: string;
+    spaceId: string;
+    threadId: string;
+    botId: string;
+    userId: string;
+    trigger: string;
+    origin: string;
+  },
+) {
+  const queued = await tx.run.findMany({
+    where: {
+      id: { not: recipient.id },
+      spaceId: recipient.spaceId,
+      collaborationSourceSpaceId: recipient.spaceId,
+      threadId: recipient.threadId,
+      botId: recipient.botId,
+      userId: recipient.userId,
+      trigger: "bot_message",
+      origin: { in: ["bot_peer", "peer_return"] },
+      status: "queued",
+      collaborationStatus: "waiting_peer",
+      startedAt: null,
+    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  const notices: CollaborationNotice[] = [];
+  if (queued.length === 0) return { absorbed: false, notices };
+  const target = await tx.bot.findUniqueOrThrow({
+    where: { id: recipient.botId },
+    select: { disabledBuiltinTools: true },
+  });
+  const canReply = !target.disabledBuiltinTools.includes("message_bot");
+  // A restricted direct recipient still needs its standalone reply path.
+  if (!canReply && isDirectPeerRun(recipient)) return { absorbed: false, notices };
+  const eligible = [];
+  for (const delivery of queued) {
+    const gate = await authorizeCollaborationRunStart(tx, delivery.id);
+    notices.push(...gate.notices);
+    if (!gate.allowed) continue;
+    const inputs = await loadDirectPeerInputs(tx, delivery);
+    if (inputs.length === 0) continue;
+    if (
+      !canReply &&
+      inputs.some(({ blocks }) => {
+        const parsed = MessageBlock.array().safeParse(blocks);
+        const context = parsed.success ? botMessageContext(parsed.data) : undefined;
+        return context && botMessageExpectsReply(context.intent);
+      })
+    )
+      continue;
+    eligible.push({
+      id: delivery.id,
+      taskId: delivery.taskId,
+      inputIds: inputs.map(({ id }) => id),
+    });
+  }
+  const now = new Date();
+  const cancelled = await cancelRunsInTransaction(tx, eligible, now);
+  if (cancelled.length === 0) return { absorbed: false, notices };
+  await tx.message.updateMany({
+    where: {
+      id: { in: cancelled.flatMap(({ inputIds }) => inputIds) },
+      threadId: recipient.threadId,
+    },
+    data: { runId: recipient.id },
+  });
+  await tx.run.updateMany({
+    where: { id: { in: cancelled.map(({ id }) => id) } },
+    data: { collaborationStatus: "completed", botOutcomeReturnedAt: now },
+  });
+  await tx.run.update({
+    where: { id: recipient.id },
+    data: { receivedOutsideMessage: true, collaborationStatus: "waiting_peer" },
+  });
+  for (const delivery of cancelled) {
+    const event = await appendEventInTransaction(tx, {
+      spaceId: recipient.spaceId,
+      threadId: recipient.threadId,
+      botId: recipient.botId,
+      type: "run.cancelled",
+      runId: delivery.id,
+      allowCancelledRun: true,
+      payload: {},
+    });
+    notices.push({ threadId: event.threadId, seq: event.seq });
+  }
+  return { absorbed: true, notices };
+}
+
+export function hasAbsorbedPeerDeliveries(run: {
+  origin?: string;
+  receivedOutsideMessage?: boolean | null;
+  collaborationStatus?: string | null;
+}) {
+  return (
+    run.origin === "human" &&
+    run.receivedOutsideMessage === true &&
+    run.collaborationStatus === "waiting_peer"
+  );
+}
+
 async function additionalPeerReceipts(
   db: Tx,
   run: { id: string; threadId: string; sourceMessageId?: string | null },
@@ -227,6 +337,7 @@ async function settleRows(
     spaceId?: string;
     userId?: string;
     sourceMessageId?: string | null;
+    receivedOutsideMessage?: boolean | null;
   }>,
   status: "completed" | "policy_disabled",
 ): Promise<CollaborationNotice[]> {
@@ -262,7 +373,7 @@ async function settleRows(
           })
         : null;
     const additional =
-      run.threadId && isDirectPeerRun(run)
+      run.threadId && (isDirectPeerRun(run) || hasAbsorbedPeerDeliveries(run))
         ? await additionalPeerReceipts(tx, { ...run, threadId: run.threadId })
         : [];
     const receipts =
@@ -347,7 +458,11 @@ async function settleDelivery(
   return withTransactionRetry(() =>
     prisma.$transaction(async (tx) => {
       const initial = await tx.run.findUnique({ where: { id: runId } });
-      if (!initial || !BOT_COLLABORATION_ORIGINS.includes(initial.origin as BotCollaborationOrigin))
+      if (
+        !initial ||
+        (!BOT_COLLABORATION_ORIGINS.includes(initial.origin as BotCollaborationOrigin) &&
+          !hasAbsorbedPeerDeliveries(initial))
+      )
         return [];
       await lockSpaces(tx, [
         initial.spaceId,

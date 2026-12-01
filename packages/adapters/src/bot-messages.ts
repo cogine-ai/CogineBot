@@ -65,7 +65,7 @@ export async function loadPeerInbox(db: Pick<PrismaClient, "message">, run: Peer
 
 type PeerInput = Awaited<ReturnType<typeof loadPeerInbox>>[number];
 
-function peerInboxPrompt(inbox: readonly PeerInput[]): string {
+export function peerInboxPrompt(inbox: readonly PeerInput[]): string {
   const messages = inbox.map(({ context }) => ({
     from: { id: context.fromBotId, name: context.fromBotName },
     text: context.text,
@@ -76,16 +76,37 @@ function peerInboxPrompt(inbox: readonly PeerInput[]): string {
     : buildBotMessageBatchWakePrompt(messages);
 }
 
+export function absorbedPeerInboxPrompt(inbox: readonly PeerInput[]): string {
+  return [
+    "These queued teammate messages accompany your original task. Continue that task using the new evidence. Your final response stays in the original conversation.",
+    buildBotMessageBatchWakePrompt(
+      inbox.map(({ context }) => ({
+        from: { id: context.fromBotId, name: context.fromBotName },
+        text: context.text,
+        intent: context.intent,
+      })),
+      { repliesViaTool: true },
+    ),
+  ].join("\n\n");
+}
+
 /** Keep automatic replies available when a recipient cannot address separate senders. */
 export async function separateRestrictedPeerInbox(
   tx: Prisma.TransactionClient,
-  run: PeerRun & { botId: string; spaceId: string; userId: string; taskId: string },
+  run: PeerRun & {
+    botId: string;
+    spaceId: string;
+    userId: string;
+    taskId: string;
+    leaseFence: number;
+  },
 ) {
   const restricted = await tx.run.findFirst({
     where: {
       id: run.id,
       status: "queued",
-      leaseFence: 0,
+      leaseFence: run.leaseFence,
+      startedAt: null,
       sourceMessageId: run.sourceMessageId,
       bot: { disabledBuiltinTools: { has: "message_bot" } },
     },
@@ -178,6 +199,7 @@ type PeerRun = {
   sourceMessageId?: string | null;
   trigger?: string;
   origin?: string;
+  receivedOutsideMessage?: boolean | null;
 };
 
 /**
@@ -193,7 +215,8 @@ function highestHop(contexts: ReadonlyArray<{ hop?: number }>): number {
 }
 
 async function loadPeerSourceContexts(prisma: PrismaClient, run: PeerRun) {
-  if (isDirectPeerRun(run)) return (await loadPeerInbox(prisma, run)).map(({ context }) => context);
+  if (isDirectPeerRun(run) || run.receivedOutsideMessage)
+    return (await loadPeerInbox(prisma, run)).map(({ context }) => context);
   const context = await loadBotMessageContext(prisma, run.sourceMessageId);
   return context ? [context] : [];
 }
@@ -221,6 +244,7 @@ export async function messageBot(
     sourceMessageId?: string | null;
     origin?: string;
     trigger?: string;
+    receivedOutsideMessage?: boolean | null;
   },
   sender: { id: string; name: string },
   input: {

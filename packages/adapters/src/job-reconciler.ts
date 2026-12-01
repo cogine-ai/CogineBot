@@ -393,14 +393,19 @@ export function createJobReconciler(
         );
         const terminalPeerDeliveries = await deps.prisma.run.findMany({
           where: {
-            origin: { in: [...BOT_COLLABORATION_ORIGINS] },
             OR: [
-              { trigger: { not: "bot_message" } },
               {
-                trigger: "bot_message",
-                status: "cancelled",
-                OR: [{ error: null }, { error: { notIn: [...stuckWorkStatusMessages()] } }],
+                origin: { in: [...BOT_COLLABORATION_ORIGINS] },
+                OR: [
+                  { trigger: { not: "bot_message" } },
+                  {
+                    trigger: "bot_message",
+                    status: "cancelled",
+                    OR: [{ error: null }, { error: { notIn: [...stuckWorkStatusMessages()] } }],
+                  },
+                ],
               },
+              { origin: "human", receivedOutsideMessage: true },
             ],
             collaborationStatus: "waiting_peer",
             status: { in: ["completed", "failed", "cancelled"] },
