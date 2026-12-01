@@ -37,6 +37,36 @@ describe("resolveGroupTargetBotIds", () => {
     ).toEqual(["a", "b"]);
   });
 
+  it.each(["NFC", "NFD"] as const)("routes canonically equivalent names stored in %s", (form) => {
+    const n = (name: string) => name.normalize(form);
+    const mention = (name: string) => name.normalize(form === "NFC" ? "NFD" : "NFC");
+    const namedMembers = [
+      { id: "fallback", name: "Fallback" },
+      { id: "editor", name: n("Éditeur") },
+      { id: "plain", name: "Editeur" },
+      { id: "long", name: n("Éditeurs") },
+      { id: "writer", name: n("Zoë") },
+      { id: "compatibility", name: "Ｚｏë" },
+    ];
+    expect(
+      resolveGroupTargetBotIds({
+        text: `@${mention("Éditeur")} and @${mention("Zoë")}.`,
+        members: namedMembers,
+      }),
+    ).toEqual(["editor", "writer"]);
+    expect(
+      resolveGroupTargetBotIds({
+        text: `@${mention("Éditeurs")}.`,
+        members: namedMembers,
+      }),
+    ).toEqual(["long"]);
+  });
+
+  it("treats combining marks on either side of a mention as part of the surrounding word", () => {
+    expect(hasMentionToken("@Éditeur\u0338", "Éditeur")).toBe(false);
+    expect(hasMentionToken("x\u0338@Éditeur", "Éditeur")).toBe(false);
+  });
+
   it("returns all members for @everyone", () => {
     expect(
       resolveGroupTargetBotIds({
