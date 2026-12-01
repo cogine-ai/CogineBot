@@ -1335,6 +1335,9 @@ export const DE_MESSAGES: Record<string, string> = {
     "Anweisungen dürfen höchstens {count} Zeichen lang sein",
   "Save other settings": "Andere Einstellungen speichern",
   "Bot collaboration": "Bot-Zusammenarbeit",
+  "Allow access to all websites": "Zugriff auf alle Websites erlauben",
+  "Websites can trick Bots into sending information to other sites.":
+    "Websites können Bots dazu verleiten, Informationen an andere Websites zu senden.",
   "Allow Bots to message and assign work to other Bots and connected agents.":
     "Bots dürfen anderen Bots und verbundenen Agenten Nachrichten senden und Aufgaben zuweisen.",
   "Only the Space owner can change this.": "Nur der Space-Inhaber kann dies ändern.",

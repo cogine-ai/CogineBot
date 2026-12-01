@@ -23,6 +23,44 @@ import {
   signup,
 } from "./helpers";
 
+test("the Space owner can enable and revoke website access", async ({ page }, testInfo) => {
+  await signup(page, `website-access-${Date.now()}@example.test`, "password12", "Website Access");
+  await completeOnboarding(page);
+  const settings = await openUserSettings(page);
+  await settings.getByTestId("ui-appearance-light").click();
+  await settings.getByTestId("settings-nav-confirmations").click();
+  const toggle = settings.getByRole("switch", {
+    name: "Allow access to all websites",
+  });
+  const risk = settings.getByText(
+    "Websites can trick Bots into sending information to other sites.",
+  );
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).not.toBeChecked();
+  await expect(risk).toBeHidden();
+  await captureScreenshot(page, testInfo, "space-website-access-off");
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await expect(risk).toBeVisible();
+  await captureScreenshot(page, testInfo, "space-website-access-light");
+
+  await settings.getByTestId("settings-nav-general").click();
+  await settings.getByTestId("ui-appearance-dark").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await settings.getByTestId("settings-nav-confirmations").click();
+  await expect(toggle).toBeChecked();
+  await expect(risk).toBeVisible();
+  await captureScreenshot(page, testInfo, "space-website-access-dark");
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(risk).toBeHidden();
+  const navigation = await rpc<SpaceNavigation>(page, "spaces/list", {});
+  expect(navigation.spaces.find(({ id }) => id === navigation.current.id)?.websiteAccess).toEqual({
+    allowAllWebsites: false,
+    revision: 2,
+  });
+});
+
 test("personal model defaults use each Space's connection and keep explicit overrides", async ({
   page,
 }, testInfo) => {

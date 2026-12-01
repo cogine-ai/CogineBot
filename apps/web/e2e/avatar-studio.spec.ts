@@ -21,14 +21,18 @@ test("Bot settings open the compact companion editor and save shape and color im
   await expect(studio.getByRole("button", { name: "Upload", exact: true })).toBeVisible();
   await expect(studio.getByRole("button", { name: "Generate", exact: true })).toHaveCount(0);
   await expect(studio.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
-  await expect(studio.getByTestId("avatar-studio-bot-tab").locator("button")).toHaveCount(19);
+  const shapes = studio.getByTestId("avatar-studio-bot-tab").locator(".grid").first();
+  await expect(shapes.getByRole("button")).toHaveCount(19);
+  await expect(shapes.getByRole("button", { name: "scallop", exact: true })).toBeVisible();
+  await expect(shapes.getByRole("button", { name: "leaf", exact: true })).toBeVisible();
+  await captureScreenshot(page, testInfo, "avatar-studio-shape-picker");
 
   const shapeSave = page.waitForResponse(
     (response) => response.url().includes("/rpc/bots/update") && response.ok(),
   );
-  await studio.getByRole("button", { name: "arch", exact: true }).click();
+  await studio.getByRole("button", { name: "cloud", exact: true }).press("Space");
   await shapeSave;
-  await expect(studio.getByRole("button", { name: "arch", exact: true })).toHaveAttribute(
+  await expect(studio.getByRole("button", { name: "cloud", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
@@ -41,7 +45,7 @@ test("Bot settings open the compact companion editor and save shape and color im
     "aria-pressed",
     "true",
   );
-  await expect(studio.getByRole("button", { name: "arch", exact: true })).toHaveAttribute(
+  await expect(studio.getByRole("button", { name: "cloud", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
@@ -51,7 +55,7 @@ test("Bot settings open the compact companion editor and save shape and color im
   await page.getByTestId("bot-settings-trigger").waitFor({ state: "visible" });
   if (!(await settings.isVisible())) await page.getByTestId("bot-settings-trigger").click();
   await settings.getByTestId("avatar-studio-trigger").click();
-  await expect(studio.getByRole("button", { name: "arch", exact: true })).toHaveAttribute(
+  await expect(studio.getByRole("button", { name: "cloud", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );

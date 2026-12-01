@@ -36,6 +36,7 @@ import { AttachmentValidationError, containsSecret } from "@rakazo/core";
 import type { createGroupRepos, createRepos, PrismaClient } from "@rakazo/db";
 import {
   CannotChangeCollaborationError,
+  CannotChangeWebsiteAccessError,
   CannotDeleteDefaultSpaceError,
   CannotDeleteLastSpaceError,
   CannotDeleteSpaceAsNonOwnerError,
@@ -73,6 +74,8 @@ import {
   selectSpaceVoicePreference,
   updateReadAloud,
   updateSpaceCollaborationForMember,
+  updateSpaceWebsiteAccessForMember,
+  WebsiteAccessRevisionConflictError,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { deleteAgentSecret, listAgentSecrets, putAgentSecret } from "./agent-secrets.js";
@@ -283,6 +286,7 @@ export function createRouter(deps: RouterDeps) {
             allowBotCollaboration: true,
             collaborationRevision: 0,
             canManageCollaboration: true,
+            websiteAccess: { allowAllWebsites: false, revision: 0 },
             bots: [],
             groups: [],
             externalConversations: [],
@@ -310,6 +314,29 @@ export function createRouter(deps: RouterDeps) {
               throw new ORPCError("NOT_FOUND", { message: error.message });
             if (
               error instanceof CollaborationRevisionConflictError ||
+              error instanceof SpaceDeletionInProgressError
+            )
+              throw new ORPCError("CONFLICT", { message: error.message });
+            throw error;
+          }
+        }),
+      ),
+      updateWebsiteAccess: authed.spaces.updateWebsiteAccess.handler(({ context, input }) =>
+        runAsSystem("update website access for the verified Space owner", async () => {
+          if (!context.sessionId) throw new ORPCError("FORBIDDEN");
+          try {
+            return await updateSpaceWebsiteAccessForMember(deps.prisma, {
+              currentSpaceId: context.actor.spaceId,
+              userId: context.actor.userId,
+              ...input,
+            });
+          } catch (error) {
+            if (error instanceof CannotChangeWebsiteAccessError)
+              throw new ORPCError("FORBIDDEN", { message: error.message });
+            if (error instanceof SpaceNotFoundError)
+              throw new ORPCError("NOT_FOUND", { message: error.message });
+            if (
+              error instanceof WebsiteAccessRevisionConflictError ||
               error instanceof SpaceDeletionInProgressError
             )
               throw new ORPCError("CONFLICT", { message: error.message });
@@ -2069,6 +2096,8 @@ async function memberSpaceNavigation(
           deletingAt: true,
           allowBotCollaboration: true,
           collaborationRevision: true,
+          allowAllWebsites: true,
+          websiteAccessRevision: true,
         },
       },
     },
@@ -2143,6 +2172,10 @@ async function memberSpaceNavigation(
         allowBotCollaboration: membership.space.allowBotCollaboration,
         collaborationRevision: membership.space.collaborationRevision,
         canManageCollaboration: membership.role === "owner" && membership.space.deletingAt === null,
+        websiteAccess: {
+          allowAllWebsites: membership.space.allowAllWebsites,
+          revision: membership.space.websiteAccessRevision,
+        },
         canDelete:
           membership.role === "owner" &&
           !membership.space.isDefault &&

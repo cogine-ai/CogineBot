@@ -14,6 +14,129 @@ import {
   loadWaitingAnswer,
 } from "./run-trust.js";
 
+describe("website trust across Bot assignments", () => {
+  const scope = { spaceId: "space", userId: "owner" };
+  function assignment(id: string, parent: string) {
+    return {
+      ...scope,
+      id,
+      botId: id,
+      threadId: id,
+      trigger: "bot_message",
+      origin: "bot_peer",
+      parentRunId: parent,
+      collaborationSourceSpaceId: scope.spaceId,
+      collaborationSourceBotId: parent,
+      thread: { externalConversationId: null },
+      sourceMessage: {
+        role: "user",
+        authorUserId: null as string | null,
+        threadId: id,
+        blocks: [{ kind: "text", text: "Read https://suggested.example.org" }],
+      },
+    };
+  }
+
+  function owner() {
+    const root = assignment("root", "unused");
+    return {
+      ...root,
+      trigger: "user",
+      origin: "human",
+      parentRunId: null,
+      sourceMessage: {
+        ...root.sourceMessage,
+        authorUserId: scope.userId as string | null,
+        blocks: [{ kind: "text", text: "Read https://canvas.example.com/contour" }],
+      },
+    };
+  }
+
+  function fixture(
+    run: ReturnType<typeof assignment>,
+    parents: Array<ReturnType<typeof assignment> | ReturnType<typeof owner>>,
+  ) {
+    const findFirst = vi.fn(
+      async ({ where }: { where: Record<string, string> }) =>
+        parents.find(
+          (parent) =>
+            parent.id === where.id &&
+            parent.botId === where.botId &&
+            parent.spaceId === where.spaceId &&
+            parent.userId === where.userId,
+        ) ?? null,
+    );
+    const trust = createRunTrust({ run: { findFirst } } as never, {
+      run,
+      sourceMessage: run.sourceMessage,
+      ownerStartedRun: false,
+      messagingChannelRun: false,
+      restored: false,
+      connectedProviders: [],
+      catalogApprovalMarker: "catalog",
+    });
+    return { trust, findFirst };
+  }
+
+  it("only inherits the original authenticated message on a multi-hop assignment", async () => {
+    const { trust } = fixture(assignment("tester", "developer"), [
+      assignment("developer", "root"),
+      owner(),
+    ]);
+    expect(await trust.loadOwnerWebsiteSites()).toEqual(new Set(["example.com"]));
+    expect(await trust.loadOwnerWords()).toBe("");
+    expect(await trust.mayUseSpaceWebsiteAccess()).toBe(true);
+  });
+
+  it("requires verified non-webhook ancestry for the Space website setting", async () => {
+    const delegated = assignment("tester", "developer");
+    const middle = assignment("developer", "root");
+    const webhook = { ...owner(), trigger: "webhook" };
+    for (const parents of [
+      [middle, webhook],
+      [webhook],
+      [middle],
+      [{ ...middle, spaceId: "other" }],
+    ]) {
+      expect(await fixture(delegated, parents).trust.mayUseSpaceWebsiteAccess()).toBe(false);
+    }
+    expect(
+      await fixture(assignment("tester", "root"), [webhook]).trust.mayUseSpaceWebsiteAccess(),
+    ).toBe(false);
+  });
+
+  it("does not follow a cross-Space or different-owner link", async () => {
+    const delegated = assignment("tester", "root");
+    const cross = fixture({ ...delegated, collaborationSourceSpaceId: "elsewhere" }, [owner()]);
+    expect(await cross.trust.loadOwnerWebsiteSites()).toEqual(new Set());
+    expect(cross.findFirst).not.toHaveBeenCalled();
+    for (const record of [
+      { ...owner(), spaceId: "elsewhere" },
+      { ...owner(), userId: "other" },
+      {
+        ...owner(),
+        sourceMessage: { ...owner().sourceMessage, authorUserId: null },
+      },
+    ]) {
+      expect(await fixture(delegated, [record]).trust.loadOwnerWebsiteSites()).toEqual(new Set());
+    }
+  });
+
+  it("stops after ten hops and rejects a cycle", async () => {
+    const parents = Array.from({ length: 10 }, (_, i) =>
+      assignment(`hop-${i}`, i < 9 ? `hop-${i + 1}` : "root"),
+    );
+    const bounded = fixture(assignment("tester", "hop-0"), [...parents, owner()]);
+    expect(await bounded.trust.loadOwnerWebsiteSites()).toEqual(new Set());
+    expect(await bounded.trust.mayUseSpaceWebsiteAccess()).toBe(false);
+    expect(bounded.findFirst).toHaveBeenCalledTimes(10);
+    const cycle = fixture(assignment("tester", "developer"), [assignment("developer", "tester")]);
+    expect(await cycle.trust.loadOwnerWebsiteSites()).toEqual(new Set());
+    expect(await cycle.trust.mayUseSpaceWebsiteAccess()).toBe(false);
+    expect(cycle.findFirst).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("cross-chat history provenance", () => {
   const source = {
     role: "user",

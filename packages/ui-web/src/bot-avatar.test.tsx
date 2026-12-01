@@ -59,7 +59,8 @@ describe("companion avatars", () => {
       const preview = renderToString(
         <GazeShapePreview color="#A78BE4" shapeIndex={index} selected />,
       );
-      expect(preview).toContain(`aria-label="${key}"`);
+      const label = index === 7 ? "scallop" : index === 8 ? "leaf" : key;
+      expect(preview).toContain(`aria-label="${label}"`);
       expect(preview).toContain('aria-pressed="true"');
       expect(preview).toContain(`data-shape="${key}"`);
     },
@@ -97,7 +98,8 @@ describe("companion avatars", () => {
     for (const suffix of ["-1", "3junk", "", "999999999999999999999"]) {
       expect(parseBotAvatar(`#62A8EC::shape_${suffix}`).shapeIndex).toBe(0);
     }
-    expect(parseBotAvatar("#62A8EC::shape_12").shapeIndex).toBe(1);
+    expect(parseBotAvatar("#62A8EC::shape_12").shapeIndex).toBe(12);
+    expect(parseBotAvatar("#62A8EC::shape_23").shapeIndex).toBe(1);
     expect(defaultBotAvatarValue("#62A8EC::shape_10")).toBe("#62A8EC");
     expect(defaultBotAvatarValue("data:image/png;base64,abc")).toBe(DEFAULT_GROK_BOT_COLOR);
     expect(defaultBotAvatarValue("#zzzzzz::shape_1")).toBe(DEFAULT_GROK_BOT_COLOR);

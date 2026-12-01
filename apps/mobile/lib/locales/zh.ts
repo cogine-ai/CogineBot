@@ -1274,6 +1274,9 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Instructions must be at most {count} characters": "指令最多可包含 {count} 个字符",
   "Save other settings": "保存其他设置",
   "Bot collaboration": "Bot 协作",
+  "Allow access to all websites": "允许访问所有网站",
+  "Websites can trick Bots into sending information to other sites.":
+    "网页可能诱导 Bot 把信息发到其他网站。",
   "Allow Bots to message and assign work to other Bots and connected agents.":
     "允许 Bot 向其他 Bot 和已连接的智能体发送消息并分配工作。",
   "Only the Space owner can change this.": "只有 Space 所有者可以更改此设置。",

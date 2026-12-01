@@ -6456,6 +6456,14 @@ msgstr "添加 API 密钥"
 msgid "Bot collaboration"
 msgstr "Bot 协作"
 
+#: src/components/SpaceWebsiteAccessSettings.tsx
+msgid "Allow access to all websites"
+msgstr "允许访问所有网站"
+
+#: src/components/SpaceWebsiteAccessSettings.tsx
+msgid "Websites can trick Bots into sending information to other sites."
+msgstr "网页可能诱导 Bot 把信息发到其他网站。"
+
 #: src/components/SpaceCollaborationSettings.tsx
 msgid "Allow Bots to message and assign work to other Bots and connected agents."
 msgstr "允许 Bot 向其他 Bot 和已连接的代理发送消息和分配工作。"

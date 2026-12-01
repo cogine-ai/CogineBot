@@ -496,7 +496,10 @@ function fixture({
       }),
     },
     spaceMember: { findUnique: vi.fn(async () => null) },
-    space: { findUniqueOrThrow: vi.fn(async () => ({ organizationId: "org-1" })) },
+    space: {
+      findUnique: vi.fn(async () => ({ allowAllWebsites: false })),
+      findUniqueOrThrow: vi.fn(async () => ({ organizationId: "org-1" })),
+    },
     auditEvent: {
       createMany: vi.fn<
         (input: {
@@ -5443,6 +5446,14 @@ describe("authenticated request destination policy", () => {
     return { ...f, fetch, resolveHostname, findCredential, credential };
   }
 
+  it("still asks before sending a credential with Space website access enabled", async () => {
+    const f = authFixture();
+    f.prisma.space.findUnique.mockResolvedValue({ allowAllWebsites: true });
+    await f.run();
+    expect(f.fetch).not.toHaveBeenCalled();
+    expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+  });
+
   beforeEach(() => reviewMock.mockReset());
 
   const completion = (executionId: string, outcome: "success" | "error") => ({
@@ -6729,6 +6740,49 @@ describe("connector read-only metadata and approval enforcement", () => {
     expect(create).not.toHaveBeenCalled();
     expect(f.pauseRunForInput).not.toHaveBeenCalled();
     expect(f.effects).toHaveLength(0);
+  });
+
+  it.each([
+    { trigger: "user", enabled: false, fetched: false, asks: true },
+    { trigger: "user", enabled: true, fetched: true, asks: false },
+    { trigger: "webhook", enabled: true, fetched: false, asks: false },
+    { trigger: "bot_message", enabled: true, fetched: false, asks: true },
+  ])("applies Space website access for $trigger when enabled=$enabled", async (scenario) => {
+    const url = "https://unlisted.example.org/canvas";
+    const fetch = vi.fn(async () => ({
+      url,
+      title: "Canvas",
+      text: "Canvas",
+      truncated: false,
+    }));
+    const f = fixture({
+      name: "web_fetch",
+      builtin: true,
+      trigger: scenario.trigger,
+      webProvider: {
+        describe: () => ({
+          id: "website-access-test",
+          contractVersion: "1",
+          adapterVersion: "1",
+          capabilities: { search: true, fetch: true, readability: true },
+        }),
+        fetch,
+        search: vi.fn(async () => []),
+      },
+    });
+    f.prisma.space.findUnique.mockResolvedValue({
+      allowAllWebsites: scenario.enabled,
+    });
+    f.setCalls([{ args: { url }, executionId: "space-website-access" }]);
+    await f.run();
+    expect(fetch).toHaveBeenCalledTimes(scenario.fetched ? 1 : 0);
+    expect(f.pauseRunForInput).toHaveBeenCalledTimes(scenario.asks ? 1 : 0);
+    if (scenario.trigger === "webhook")
+      expect(f.results).toEqual([
+        {
+          error: "Fetching example.org needs approval, and a webhook run cannot ask.",
+        },
+      ]);
   });
 
   it.each(["site", "tool"] as const)(
