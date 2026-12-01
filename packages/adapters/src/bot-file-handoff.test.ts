@@ -112,6 +112,51 @@ describe("sending files to another bot", () => {
     );
   });
 
+  it("copies sender project files even when the bots share a computer", async () => {
+    const { ctx } = context("computer-team");
+    const filePath = "project://reports/site.zip";
+    const bytes = new Uint8Array([80, 75, 0, 255]);
+    mocks.readWorkspaceFile.mockResolvedValueOnce({ bytes, artifacts: ctx.deps.artifacts });
+
+    await expect(
+      messagingTools.message_bot(ctx, callWith("message_bot", { files: ["site", filePath] })),
+    ).resolves.toMatchObject({ ok: true });
+
+    expect(mocks.readWorkspaceFile).toHaveBeenCalledWith(
+      ctx.deps,
+      expect.objectContaining({ botId: "bot-coder", filePath }),
+    );
+    expect(mocks.saveWorkspaceFile).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ botId: "bot-servo", filePath, bytes }),
+    );
+    expect(mocks.messageBot).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        message: "deploy this\n\nFiles on our shared computer:\n- bots/bot-coder/site",
+        files: [expect.objectContaining({ artifactId: "artifact-zip" })],
+      }),
+    );
+  });
+
+  it("sends nothing when a project file cannot be read on a shared computer", async () => {
+    const { ctx } = context("computer-team");
+    mocks.readWorkspaceFile.mockResolvedValueOnce({ error: "file not found or unreadable" });
+    await expect(
+      messagingTools.message_bot(
+        ctx,
+        callWith("message_bot", { files: ["site", "project://missing.txt"] }),
+      ),
+    ).resolves.toEqual({
+      error:
+        "project://missing.txt: file not found or unreadable; zip it and send the zip. Nothing was sent.",
+    });
+    expect(mocks.saveWorkspaceFile).not.toHaveBeenCalled();
+    expect(mocks.messageBot).not.toHaveBeenCalled();
+  });
+
   it("hands off shared paths to a member of the group", async () => {
     const { ctx, findMany } = context("computer-team");
     await messagingTools.handoff_to_bot!(ctx, callWith("handoff_to_bot", { files: ["site"] }));

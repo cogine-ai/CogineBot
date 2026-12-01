@@ -67,7 +67,7 @@ async function saveWorkspaceFile(
 const ZIP_HELPS = new Set(["file not found or unreadable", "unsupported attachment type"]);
 
 /** `recipientId` is the bot the files were prepared for; delivery must go to that same bot. */
-type SentFiles = { files: AttachmentBlock[]; sharedPaths: string[]; recipientId?: string };
+type SentFiles = { files: AttachmentBlock[]; message: string; recipientId?: string };
 
 /**
  * Files a bot passes by path to another bot. A recipient on the same computer reads them
@@ -81,27 +81,35 @@ async function prepareSentFiles(
   recipient: { botId?: string; name?: string; groupId?: string },
 ): Promise<{ error: string } | SentFiles> {
   const raw = call.args.files;
-  if (raw === undefined || raw === null) return { files: [], sharedPaths: [] };
+  const plain = { files: [], message: redactSecrets(String(call.args.message ?? ""), ctx.secrets) };
+  if (raw === undefined || raw === null) return plain;
   if (!Array.isArray(raw) || raw.some((path) => typeof path !== "string" || !path.trim())) {
     return { error: "files must be a list of file paths" };
   }
   const paths = [...new Set(raw.map((path: string) => path.trim()))];
-  if (!paths.length) return { files: [], sharedPaths: [] };
+  if (!paths.length) return plain;
   if (paths.length > ATTACHMENT_MAX_COUNT) {
     return { error: `send at most ${ATTACHMENT_MAX_COUNT} files; zip the rest into one file` };
   }
   const target = await findRecipient(ctx, recipient);
   if (!target) return { error: "no bot found with that id or name. Nothing was sent." };
   const { bot } = ctx;
-  if (
+  const sharesComputer =
     bot.computerId &&
     !bot.computerSwitching &&
     !target.computerSwitching &&
-    target.computerId === bot.computerId
-  )
-    return withRecipient(await sharedFiles(ctx, paths), target.id);
+    target.computerId === bot.computerId;
+  // Project paths belong to the sender's isolated workspace, even on a shared computer.
+  const pathsToCopy = sharesComputer
+    ? paths.filter((path) => path.startsWith("project://"))
+    : paths;
+  const pathsToShare = sharesComputer ? paths.filter((path) => !path.startsWith("project://")) : [];
+  const shared = pathsToShare.length ? await sharedFiles(ctx, pathsToShare) : { sharedPaths: [] };
+  if ("error" in shared) return shared;
+  const delivered = deliveredMessage(ctx, call.args.message, shared.sharedPaths);
+  if ("error" in delivered) return delivered;
   const read: Array<{ path: string; bytes: Uint8Array; artifacts: ArtifactStore }> = [];
-  for (const path of paths) {
+  for (const path of pathsToCopy) {
     const file = await readWorkspaceFile(ctx, call, path);
     if ("error" in file) {
       // The recipient has its own computer, so a folder or raw source file has to travel zipped.
@@ -124,11 +132,7 @@ async function prepareSentFiles(
       return { error: `${file.path}: ${reason}. Nothing was sent.` };
     }
   }
-  return { files, sharedPaths: [], recipientId: target.id };
-}
-
-function withRecipient(prepared: { error: string } | SentFiles, recipientId: string) {
-  return "error" in prepared ? prepared : { ...prepared, recipientId };
+  return { files, message: delivered.message, recipientId: target.id };
 }
 
 /** The bot a message or handoff names, among the sender's bots or the group's members. */
@@ -154,7 +158,7 @@ async function findRecipient(
 async function sharedFiles(
   ctx: BotFileContext,
   paths: string[],
-): Promise<{ error: string } | SentFiles> {
+): Promise<{ error: string } | { sharedPaths: string[] }> {
   let computer: Awaited<ReturnType<typeof ctx.computer.get>>;
   try {
     computer = await ctx.computer.get();
@@ -189,7 +193,7 @@ async function sharedFiles(
     }
     sharedPaths.push(stored);
   }
-  return { files: [], sharedPaths };
+  return { sharedPaths };
 }
 
 /**
@@ -233,8 +237,6 @@ export async function messageBotWithFiles(ctx: BotFileContext, call: BotFileCall
     name: args.confirm_name ? String(args.confirm_name) : undefined,
   });
   if ("error" in stored) return { ok: false as const, error: stored.error };
-  const delivered = deliveredMessage(ctx, args.message, stored.sharedPaths);
-  if ("error" in delivered) return { ok: false as const, error: delivered.error };
   return messageBot(
     deps,
     run,
@@ -246,7 +248,7 @@ export async function messageBotWithFiles(ctx: BotFileContext, call: BotFileCall
         : args.confirm_name
           ? String(args.confirm_name)
           : undefined,
-      message: delivered.message,
+      message: stored.message,
       intent: args.intent as "request" | "result" | "question" | "status" | "fyi" | undefined,
       deliveryKey: effectKey,
       files: stored.files,
@@ -266,8 +268,6 @@ export async function handoffToBotWithFiles(ctx: BotFileContext, call: BotFileCa
     groupId,
   });
   if ("error" in stored) return stored;
-  const delivered = deliveredMessage(ctx, args.message, stored.sharedPaths);
-  if ("error" in delivered) return delivered;
   return handoffToGroupBot(ctx.deps, ctx.run, groupId, {
     bot_id: stored.recipientId ?? (args.bot_id ? String(args.bot_id) : undefined),
     confirm_name: stored.recipientId
@@ -275,7 +275,7 @@ export async function handoffToBotWithFiles(ctx: BotFileContext, call: BotFileCa
       : args.confirm_name
         ? String(args.confirm_name)
         : undefined,
-    message: delivered.message,
+    message: stored.message,
     deliveryKey: effectKey,
     files: stored.files,
   });

@@ -10,12 +10,12 @@ function escapeRegExp(value: string): string {
 }
 
 export function hasMentionToken(text: string, name: string): boolean {
-  const normalized = name.trim();
+  const normalized = name.trim().normalize("NFC");
   if (!normalized) return false;
   return new RegExp(
-    `(?:^|[^\\p{L}\\p{N}_-])@${escapeRegExp(normalized)}(?![\\p{L}\\p{N}_-])`,
+    `(?:^|[^\\p{L}\\p{N}\\p{M}_-])@${escapeRegExp(normalized)}(?![\\p{L}\\p{N}\\p{M}_-])`,
     "iu",
-  ).test(text);
+  ).test(text.normalize("NFC"));
 }
 
 export function parseMentionNames(text: string): string[] {
