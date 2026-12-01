@@ -3596,7 +3596,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           catalogApprovalMarker: CATALOG_APPROVAL_TOOL,
         });
         const allowsAllWebsites = async () => {
-          if (run.trigger === "webhook") return false;
+          if (!(await trust.mayUseSpaceWebsiteAccess())) return false;
           const current = await deps.prisma.space.findUnique({
             where: { id: run.spaceId, deletingAt: null },
             select: { allowAllWebsites: true },
@@ -5037,7 +5037,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return completed ? policyBlock : uncertainEffectResult(name);
           };
           const blocked = approvalResolved.decision === "deny";
-          const unattendedNewSite = run.trigger === "webhook" && siteGate === "new";
+          const unattendedNewSite = siteGate === "new" && !(await trust.mayUseSpaceWebsiteAccess());
           const reviewable = !requiresMandatoryApproval && !unattendedNewSite && !blocked;
           const autoReviewPref = reviewable && (await loadAutoReviewPreference());
           const injectedReview = reviewable ? deps.autoReview : undefined;

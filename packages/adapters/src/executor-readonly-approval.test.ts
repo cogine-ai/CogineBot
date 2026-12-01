@@ -6746,6 +6746,7 @@ describe("connector read-only metadata and approval enforcement", () => {
     { trigger: "user", enabled: false, fetched: false, asks: true },
     { trigger: "user", enabled: true, fetched: true, asks: false },
     { trigger: "webhook", enabled: true, fetched: false, asks: false },
+    { trigger: "bot_message", enabled: true, fetched: false, asks: true },
   ])("applies Space website access for $trigger when enabled=$enabled", async (scenario) => {
     const url = "https://unlisted.example.org/canvas";
     const fetch = vi.fn(async () => ({

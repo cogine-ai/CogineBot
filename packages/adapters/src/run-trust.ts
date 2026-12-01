@@ -51,17 +51,30 @@ type WebsiteTrustRun = {
 
 const MAX_WEBSITE_TRUST_HANDOFFS = 10;
 
-async function inheritedOwnerWebsiteSites(prisma: PrismaClient, run: WebsiteTrustRun) {
+async function websiteAccessProvenance(prisma: PrismaClient, run: WebsiteTrustRun) {
   let child = run;
   const visited = new Set([run.id]);
-  for (let depth = 0; depth < MAX_WEBSITE_TRUST_HANDOFFS; depth++) {
+  let sites: Set<string> | undefined;
+  let allowsSpaceSetting = false;
+  for (let depth = 0; depth <= MAX_WEBSITE_TRUST_HANDOFFS; depth++) {
     const isAssignment =
       (child.origin === "bot_peer" && child.trigger === "bot_message") ||
       (child.origin === "group_handoff" && child.trigger === "follow_up") ||
       (child.origin === "child_prompt" && child.trigger === "spawn");
+    if (child.trigger === "webhook") break;
+    if (!child.parentRunId) {
+      const delegated =
+        child.origin === "bot_peer" ||
+        child.origin === "group_handoff" ||
+        child.origin === "child_prompt" ||
+        child.trigger === "bot_message" ||
+        child.trigger === "spawn";
+      allowsSpaceSetting = !delegated;
+      break;
+    }
     if (
       !isAssignment ||
-      !child.parentRunId ||
+      depth >= MAX_WEBSITE_TRUST_HANDOFFS ||
       visited.has(child.parentRunId) ||
       child.collaborationSourceSpaceId !== run.spaceId ||
       !child.collaborationSourceBotId
@@ -100,13 +113,14 @@ async function inheritedOwnerWebsiteSites(prisma: PrismaClient, run: WebsiteTrus
     if (!parent) break;
     const source = parent.sourceMessage;
     if (
+      !sites &&
       source?.threadId === parent.threadId &&
       historyMyChatsAllowed(parent, source, Boolean(parent.thread.externalConversationId))
     )
-      return sitesInText(textBlocks(source.blocks));
+      sites = sitesInText(textBlocks(source.blocks));
     child = parent;
   }
-  return new Set<string>();
+  return { sites: sites ?? new Set<string>(), allowsSpaceSetting };
 }
 
 function textBlocks(blocks: unknown): string {
@@ -398,9 +412,10 @@ export function createRunTrust(
     ]
       .filter(Boolean)
       .join("\n");
-  let inheritedSites: Promise<Set<string>> | undefined;
-  const loadInheritedOwnerWebsiteSites = () =>
-    (inheritedSites ??= inheritedOwnerWebsiteSites(prisma, run));
+  let websiteProvenance: ReturnType<typeof websiteAccessProvenance> | undefined;
+  const loadWebsiteProvenance = () => (websiteProvenance ??= websiteAccessProvenance(prisma, run));
+  const loadInheritedOwnerWebsiteSites = async () => (await loadWebsiteProvenance()).sites;
+  const mayUseSpaceWebsiteAccess = async () => (await loadWebsiteProvenance()).allowsSpaceSetting;
   const loadOwnerWebsiteSites = async () => {
     const sites = new Set(await loadInheritedOwnerWebsiteSites());
     if (run.trigger !== "webhook" && run.trigger !== "routine") {
@@ -502,6 +517,7 @@ export function createRunTrust(
     loadMemoryOwnerWords,
     loadOwnerWebsiteSites,
     loadInheritedOwnerWebsiteSites,
+    mayUseSpaceWebsiteAccess,
     loadTrustedSites,
     loadTrustedConnectors,
     invalidateDestinationTrust() {
