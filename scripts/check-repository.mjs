@@ -12,7 +12,6 @@ const documents = [
   "THIRD_PARTY_NOTICES.md",
   "docs/development.md",
   "docs/automation.md",
-  "docs/preparation-baseline.md",
   ".github/PULL_REQUEST_TEMPLATE.md",
 ];
 const failures = [];

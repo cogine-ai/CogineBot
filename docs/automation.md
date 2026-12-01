@@ -32,9 +32,7 @@ The selected browser specs cover desktop layout, conversation and draft behavior
 
 ## Results and failures
 
-The [preparation baseline](preparation-baseline.md) records the preceding local checks. Its default unit run had 7,456 passes, two failures, and 231 skips. The two launcher failures reproduced on the original macOS environment; Linux results are a separate check. This workflow keeps the complete default suite blocking, without `continue-on-error` or selective exclusions.
-
-The preparation baseline predates the current checks and releases. Use the run for the exact current commit as evidence. A successful check establishes only the scope of that lane; skipped tests and unexecuted lanes remain unverified. The native PostgreSQL preparation checks did not run the official full PostgreSQL lane; consult current workflow results for that lane rather than extrapolating from the initial record.
+Check the workflow run for the commit you are verifying and report which lanes ran. Each lane verifies the behavior in its own scope.
 
 Each dependency-based lane has a timeout and saves command logs. On failure, artifacts include those logs, the unit result file when produced, available harness summaries, and browser reports or screenshots. The workflow deliberately excludes the harness data directories and environment files. A harness that fails before its success summary is written may have no summary file; use the command log and browser diagnostics. Canceled runs may finish without artifacts.
 

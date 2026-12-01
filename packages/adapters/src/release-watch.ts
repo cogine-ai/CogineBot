@@ -1,12 +1,7 @@
 /**
- * Provider-neutral helpers for the release-watch routine eval (GitHub issue about
- * Chief-of-Staff daily release monitoring falling back to a computer browser).
- *
- * Offline pieces run in normal CI. The live LLM path maps Elie's "GPT 5.6 Luna"
- * name to a concrete model id without locking the product to one vendor.
+ * Provider-neutral helpers for the release-watch routine evaluation.
+ * The live evaluation maps a display label to a provider model ID.
  */
-
-/** Elie's name for the eval model. */
 export const RELEASE_WATCH_EVAL_MODEL_LABEL = "GPT 5.6 Luna";
 
 /**

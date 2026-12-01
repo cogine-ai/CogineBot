@@ -291,7 +291,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: single-bot-chat-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/single-bot-chat-layout-*/**/d268-*.png
+          path: |
+            apps/web/test-results/single-bot-chat-layout-*/**/chat-layout-*.png
+            apps/web/test-results/single-bot-chat-layout-*/**/avatar-colors-*.png
           if-no-files-found: error
           retention-days: 7
       - name: Retain group and Space settings acceptance screenshots
