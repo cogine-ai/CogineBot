@@ -10,7 +10,7 @@ Include the affected commit, a minimal reproduction using synthetic data, the ex
 
 Reports about code maintained in this repository are welcome, including inherited Rakazo code. Relevant areas include authentication, authorization, credential storage, sandbox boundaries, host commands, and integrations. Vulnerabilities in external services should also be reported to their owners; describe any impact on this repository in a private report here.
 
-CogineBot has published [version 0.2.1](https://github.com/cogine-ai/CogineBot/releases/tag/v0.2.1). Reports should identify the affected release or exact commit; no long-term support window is defined here. The upstream provenance is recorded in [UPSTREAM.md](UPSTREAM.md). The [preparation baseline](docs/preparation-baseline.md) is a historical record from the initial adaptation, not the current release's security or test status.
+CogineBot has published [version 0.2.1](https://github.com/cogine-ai/CogineBot/releases/tag/v0.2.1). Reports should identify the affected release or exact commit; no long-term support window is defined here. The upstream provenance is recorded in [UPSTREAM.md](UPSTREAM.md).
 
 A published desktop release does not establish that every self-hosted configuration is suitable for shared public hosting. Review the [self-hosting guide](docs/self-host.md) and the applicable authentication, secret-storage, and computer-isolation settings for your deployment.
 

@@ -155,7 +155,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   const composer = page.getByTestId("composer-bar");
   await expect(composer).toHaveCSS("background-color", "rgb(255, 255, 255)");
   await expect(composer).toHaveCSS("border-top-color", "rgb(232, 232, 228)");
-  await captureLayout("d268-single-chat-layout");
+  await captureLayout("chat-layout-single-chat-layout");
 
   await page.setViewportSize({ width: 1170, height: 1050 });
   const transcript = page.getByTestId("transcript");
@@ -176,7 +176,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("bot-settings").getByRole("status")).toHaveText("Saved");
   await expect.poll(() => background(bubble(0))).not.toBe(blue);
-  await captureLayout("d268-single-chat-avatar-accent");
+  await captureLayout("chat-layout-single-chat-avatar-accent");
   const orange = await background(bubble(0));
 
   await rpc(page, "bots/update", { botId, color: "#FFF::shape_0" });
@@ -184,7 +184,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   await expect(row(6)).toBeVisible();
   await expect(bubble(0)).toHaveCSS("background-color", "rgb(226, 226, 220)");
   expect(await background(bubble(0))).not.toBe(orange);
-  await captureLayout("d268-single-chat-white-accent");
+  await captureLayout("chat-layout-single-chat-white-accent");
 
   await page.goto(`/app/g/${group.id}`);
   await expect(page.getByTestId("message-user-bubble")).toHaveCount(2);
@@ -193,7 +193,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   await expect(groupBubble).toHaveCSS("border-bottom-right-radius", "18px");
   await expect(column).not.toHaveAttribute("data-single-bot-thread");
   expect(await background(groupBubble)).not.toBe(blue);
-  await captureLayout("d268-group-chat");
+  await captureLayout("chat-layout-group-chat");
 
   await page.emulateMedia({ colorScheme: "dark" });
   await rpc(page, "bots/update", { botId, color: "#62A8EC::shape_0" });
@@ -217,7 +217,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   const readAloud = settings.getByRole("switch", { name: "Read replies aloud", exact: true });
   await expect(readAloud).not.toBeChecked();
   await expect(readAloud).toHaveCSS("background-color", "rgb(24, 25, 30)");
-  await captureLayout("d268-single-chat-dark-colors");
+  await captureLayout("chat-layout-single-chat-dark-colors");
   await settings.getByRole("button", { name: "Close panel" }).click();
 
   const imageAvatar =
@@ -246,7 +246,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
         "color",
         theme === "dark" ? avatar.darkName : avatar.fill,
       );
-      await captureLayout(`d268-v11-${theme}-${avatar.name}`);
+      await captureLayout(`avatar-colors-${theme}-${avatar.name}`);
     }
     for (const color of ["#FFFFFF::shape_0", imageAvatar]) {
       await rpc(page, "bots/update", { botId, color });
