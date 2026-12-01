@@ -29,3 +29,33 @@ Stop new API intake and workers for that maintenance window. Measure the lock
 duration on a representative copy before scheduling a large deployment.
 During rollback, stop policy-controlled work until
 policy-aware workers are restored, and retain the policy and delivery records.
+
+## Developer inventory
+
+Use this inventory when changing how a bot delegates work, receives results, or
+reports progress. A peer message can start a model turn even when it carries no
+new task, so guidance about when to send a message is part of delivery behavior.
+
+### Prompts and delivery
+
+| Surface | Guidance and behavior | Conflict to avoid |
+| --- | --- | --- |
+| Direct `request` and `question` wakes | A useful final reply returns to the requesting teammate. A reply with result files uses `message_bot` with `intent=result`. | Sending a result explicitly and repeating it as an automatic return can wake the requester twice. A reply may be empty when there is nothing useful to send. |
+| Direct `result`, `status`, and `fyi` wakes | Report information when it changes the user's outcome or advances the work. An FYI conveys information without asking for a reply or an action. | A mandatory status relay or acknowledgement overrides the coordination skill's silence rule. An FYI can still start a turn. |
+| Connected agent wake | The approved connection is the return path via `message_agent`. | The direct teammate promise of automatic return does not apply to connected agents. |
+| Tool and teammate directory | `message_bot` makes a new asynchronous delivery. The direct wake prompt indicates when the platform will instead deliver the final text. | A blanket instruction to always call the tool for replies duplicates the platform return. |
+| Skill catalog | `formatSkillsCatalogInstruction` points the model to load matching skill instructions. The dispatch, independent-verification, and coordination skills define the handoff and evidence needed to finish. | A skill must agree with the active reply path and set an evidence threshold proportional to the outcome. Routine follow-ups belong to the bot that created them and should be stopped when their purpose ends. |
+| Ticket assignment wake | `ticket-wake.ts` queues background work on assignment. It directs the bot to read the ticket, comment there, and update its state. | Ticket comments and status changes do not wake the assignee. The board is opt-in and has no effect on direct messages. |
+
+Direct teammate messages received while a bot is working or waiting for input
+can share one queued turn. Each chat message keeps its attachments and delivery
+receipt. A response for one sender can return automatically. With several
+senders, the wake prompt gives a separate reply route for each request.
+Connected-agent messages keep their own approval and conversation context.
+
+### Existing controls
+
+- **FYI intent.** It has no automatic return, but delivery can still wake the recipient. It is appropriate when the recipient needs context and no response is expected.
+- **Hop limits.** Direct delegation and other collaboration paths already have hop limits. A hop limit bounds one delivery chain. It does not deduplicate outcomes or combine concurrent deliveries, and it is not a shared usage budget across routines or independent runs.
+- **Space collaboration switch.** The owner can disable automatic collaboration. Admission checks the policy again before started work, and disabling cancels pending deliveries. This is an emergency stop rather than ordinary coordination.
+- **Ticket board.** A ticket provides durable progress and ownership without a new wake for every update. It only participates when the board is enabled and work is assigned there.

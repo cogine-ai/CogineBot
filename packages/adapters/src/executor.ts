@@ -93,7 +93,6 @@ import {
   appendToolCallSegment,
   applyJudgeDecision,
   assertTransition,
-  botMessageAllowsSilence,
   CALL_CLIENT_NONCE_PREFIX,
   COMPUTER_UNAVAILABLE_ERROR,
   callIdFromClientNonce,
@@ -170,6 +169,7 @@ import {
   historyMyChatsAllowed,
   InvalidSpaceNameError,
   isDatabaseUnavailable,
+  isDirectPeerRun,
   loadRunHistoryMessages,
   loadRunProgressReset,
   loadRunTurnCheckpoint,
@@ -257,7 +257,7 @@ import {
 import { createAutoReviewProvider } from "./auto-review-factory.js";
 import { attachedImageArtifactIds, resolveUpdateBotAvatar } from "./bot-avatar.js";
 import { handoffToBotWithFiles, messageBotWithFiles } from "./bot-file-handoff.js";
-import { loadBotMessageContext, returnBotMessageOutcome } from "./bot-messages.js";
+import { directPeerRunMustWait, loadPeerInbox, returnBotMessageOutcome } from "./bot-messages.js";
 import {
   allowPrivateHttpSecretOrigins,
   BOT_SECRET_HTTP_APPROVAL_CHANGED,
@@ -1563,6 +1563,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           where: {
             id: runId,
             ...continueRunClaimFence(run),
+            ...(isDirectPeerRun(run) ? { sourceMessageId: run.sourceMessageId } : {}),
             leaseFence: run.leaseFence,
             ...(quotaWait ? { quotaWait: { equals: quotaWait } } : {}),
             ...(isSteeringContinuation
@@ -1640,8 +1641,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
             withTransactionRetry(() =>
               deps.prisma.$transaction(async (tx) => {
                 const gate = await authorizeCollaborationRunStart(tx, runId);
+                const waiting =
+                  gate.allowed &&
+                  isDirectPeerRun(run) &&
+                  run.leaseFence === 0 &&
+                  (await directPeerRunMustWait(tx, run));
                 return {
-                  started: gate.allowed && (await claimAndStart(tx)),
+                  started: gate.allowed && !waiting && (await claimAndStart(tx)),
                   notices: gate.notices,
                 };
               }),
@@ -2108,7 +2114,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           loadedMessages,
           sourceReply,
           waitingAnswer,
-          peerMessage,
+          peerInbox,
           task,
           storedConnections,
           settings,
@@ -2126,9 +2132,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           loadRunHistoryMessages(deps.prisma, run, LEGACY_HISTORY_WINDOW_SIZE, channelId),
           loadReplyContext(deps.prisma, run.threadId, run.sourceMessageId),
           fence > 1 ? loadWaitingAnswer(deps.prisma, run) : undefined,
-          run.trigger === "bot_message"
-            ? loadBotMessageContext(deps.prisma, run.sourceMessageId)
-            : Promise.resolve(undefined),
+          isDirectPeerRun(run) ? loadPeerInbox(deps.prisma, run) : Promise.resolve([]),
           deps.prisma.task.findUniqueOrThrow({ where: { id: run.taskId } }),
           deps.prisma.connection.findMany({
             where: { userId: run.userId, spaceId: run.spaceId },
@@ -2464,21 +2468,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
           historyMessages,
           run.sourceMessageId,
         );
-        const turnBlocks = currentTurnMessage?.blocks;
-        const allowSilentPeerMessage = botMessageAllowsSilence(
-          peerMessage?.intent,
-          peerMessage?.repliesToRequest,
-        );
-        const allowSilentEmptyRun =
-          allowSilentPeerMessage || messagingChannelRun || runAllowsSilentEmpty(run.trigger);
-        const emptyResponseText = peerMessage
-          ? peerMessage.intent === "result" ||
-            peerMessage.intent === "status" ||
-            peerMessage.intent === "question" ||
-            peerMessage.repliesToRequest
-            ? `Update from ${peerMessage.fromBotName}: ${peerMessage.text}`
-            : DELEGATED_EMPTY_NOTICE
-          : undefined;
+        const turnBlocks =
+          peerInbox.length > 0
+            ? peerInbox.flatMap(({ blocks }) => blocks)
+            : currentTurnMessage?.blocks;
+        const allowSilentEmptyRun = messagingChannelRun || runAllowsSilentEmpty(run.trigger);
         const recallPromise =
           threadContext.includeSemanticRecall &&
           semanticMemory &&
@@ -3355,7 +3349,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             scripted ||
             historyEvidence !== undefined ||
             !pendingProgress ||
-            !runPromotesMidTurnNarration(run.trigger)
+            !runPromotesMidTurnNarration(run.trigger) ||
+            (run.trigger === "bot_message" &&
+              (NO_RESPONSE.startsWith(assembled.trimStart()) || isExactNoResponse(assembled)))
           )
             return;
           await deps.events.append({
@@ -9558,7 +9554,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   }
                 : {}),
               allowSilentEmpty: allowSilentEmptyRun,
-              emptyResponseText,
               reportActivity: true,
               executeTool: scripted ? undefined : applyTool,
               resolveModel: scripted
@@ -10197,8 +10192,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
           terminalCheckpointComplete = true;
 
           flushPendingTools();
-          // Only routine runs are instructed to emit NO_RESPONSE. Other
-          // allowSilentEmpty wakes (FYI, messaging) may finish truly empty.
           const historyRevoked = historyEvidence !== undefined && !(await canReadMyChats());
           const silentReply = historyRevoked
             ? {
@@ -10223,7 +10216,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
             // NO_RESPONSE finals are treated as empty before this fallback runs.
             completionBlocks = completionMessageSegments(completionBlocks, {
               allowSilentEmpty: allowSilentEmptyRun || publishedMidTurnUserMessage,
-              emptyResponseText,
               suppressOutput: handedOff || isBackgroundRunTrigger(run.trigger),
               skipEmptyFallback: publishedTerminalSubagent || publishedMidTurnUserMessage,
             });
@@ -10249,16 +10241,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
             : redactSecrets(completionNotificationBody(finalBoundary.text, blocks), runSecrets);
           if (containsSecret(text, runSecrets)) {
             throw new RunCompletionValidationError("refusing to persist a secret in the thread");
-          }
-          // Tool steps succeeded and the only completion text is the synthetic
-          // empty notice. That is a missed final answer or a swallowed provider
-          // failure, not a successful delegated summary.
-          if (
-            !handedOff &&
-            !silentReply.assembled.trim() &&
-            emptyDelegatedToolTurnShouldFail(completionBlocks)
-          ) {
-            throw new RunCompletionValidationError(TOOL_STEPS_WITHOUT_RESPONSE);
           }
           if (!(await renewRunLease(deps, runId, workerId, fence))) return;
           const botMessageOutcome =
@@ -10290,7 +10272,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               .enqueue(runContinueJob(completed.continuationRunId))
               .catch((error) => getLogger().error("steering continuation enqueue", error));
           }
-          if (botMessageOutcome) {
+          if (run.trigger === "bot_message") {
             // Prefer the final reply. If the turn only posted mid-turn progress, return that
             // text explicitly as status. Delivery uses a stable auto-outcome key; mark
             // botOutcomeReturnedAt only after a successful (or intentionally skipped) return
@@ -10299,8 +10281,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               deps,
               { ...run, sourceMessageId: run.sourceMessageId },
               { id: bot.id, name: bot.name },
-              botMessageOutcome.text,
-              botMessageOutcome.intent,
+              botMessageOutcome?.text ?? "",
+              botMessageOutcome?.intent,
             ).catch((error) => getLogger().error("bot message result return", error));
           }
           const notifyBody = completionNotificationPreview(
@@ -10672,46 +10654,18 @@ export function runSendsFinishNotification(trigger: string): boolean {
 
 export { isExactNoResponse, NO_RESPONSE, stripNoResponseReply };
 
-export const DELEGATED_EMPTY_NOTICE =
-  "The delegated bot completed its turn without a written summary.";
-
-/** Failure used when a tool-bearing turn would otherwise complete as the empty notice. */
-export const TOOL_STEPS_WITHOUT_RESPONSE =
-  "The model finished its tool steps without a written response.";
-
-/** True when the only written completion is the empty delegated notice after tool steps. */
-export function emptyDelegatedToolTurnShouldFail(blocks: MessageBlock[]): boolean {
-  const text = blocks
-    .filter((block): block is Extract<MessageBlock, { kind: "text" }> => block.kind === "text")
-    .map((block) => block.text)
-    .join("")
-    .trim();
-  return text === DELEGATED_EMPTY_NOTICE && blocks.some((block) => block.kind === "steps");
-}
-
 export function completionMessageSegments(
   segments: MessageBlock[],
   options?: {
     allowSilentEmpty?: boolean;
-    emptyResponseText?: string;
     suppressOutput?: boolean;
     skipEmptyFallback?: boolean;
   },
 ): MessageBlock[] {
   if (options?.suppressOutput) return [];
-  const fallback = options?.emptyResponseText?.trim() || "done.";
-  if (segments.length > 0) {
-    if (
-      !options?.allowSilentEmpty &&
-      options?.emptyResponseText !== undefined &&
-      !segments.some((segment) => segment.kind === "text" && segment.text)
-    ) {
-      return [...segments, { kind: "text", text: fallback }];
-    }
-    return segments;
-  }
+  if (segments.length > 0) return segments;
   if (options?.allowSilentEmpty || options?.skipEmptyFallback) return [];
-  return [{ kind: "text", text: fallback }];
+  return [{ kind: "text", text: "done." }];
 }
 
 /** User-facing text for completion notifications; empty when only tool/step activity remains. */

@@ -1,10 +1,11 @@
 import type { SpaceCollaborationPolicy } from "@rakazo/contracts";
 import { MessageBlock } from "@rakazo/contracts";
-import { ACTIVE_RUN_STATUSES, stuckWorkStatusMessages } from "@rakazo/core";
+import { ACTIVE_RUN_STATUSES, botMessageContext, stuckWorkStatusMessages } from "@rakazo/core";
 import { cancelRunsInTransaction } from "./cancel-runs.js";
 import type { PrismaClient } from "./client.js";
 import { Prisma } from "./client.js";
 import { appendEventInTransaction } from "./events.js";
+import { loadDirectPeerInputs } from "./messages.js";
 import { runAsSystem } from "./row-security.js";
 import { IsolationError } from "./scope.js";
 import { lockSpaceLifecycle, SpaceDeletionInProgressError, SpaceNotFoundError } from "./spaces.js";
@@ -190,6 +191,27 @@ export function collaborationRunFields(input: {
   };
 }
 
+export function isDirectPeerRun(run: { trigger?: string; origin?: string }): boolean {
+  return (
+    run.trigger === "bot_message" && (run.origin === "bot_peer" || run.origin === "peer_return")
+  );
+}
+
+async function additionalPeerReceipts(
+  db: Tx,
+  run: { id: string; threadId: string; sourceMessageId?: string | null },
+) {
+  const inputs = await loadDirectPeerInputs(db, run);
+  return inputs.flatMap((input) => {
+    if (input.id === run.sourceMessageId) return [];
+    const blocks = MessageBlock.array().safeParse(input.blocks);
+    const peer = blocks.success ? botMessageContext(blocks.data) : undefined;
+    return peer?.returnToMessageId
+      ? [{ id: peer.returnToMessageId, botId: peer.fromBotId, nonce: input.clientNonce }]
+      : [];
+  });
+}
+
 /** Persist sender-card settlement without changing any Run lifecycle status. */
 async function settleRows(
   tx: Tx,
@@ -199,6 +221,12 @@ async function settleRows(
     parentRunId: string | null;
     collaborationMessageId: string | null;
     collaborationStatus: string | null;
+    origin?: string;
+    trigger?: string;
+    threadId?: string;
+    spaceId?: string;
+    userId?: string;
+    sourceMessageId?: string | null;
   }>,
   status: "completed" | "policy_disabled",
 ): Promise<CollaborationNotice[]> {
@@ -215,54 +243,93 @@ async function settleRows(
         ...(status === "policy_disabled" ? { botOutcomeReturnedAt: new Date() } : {}),
       },
     });
-    if (!run.collaborationMessageId || !run.parentRunId) continue;
-    const message = await tx.message.findFirst({
-      where: {
-        id: run.collaborationMessageId,
-        OR: [
-          { runId: run.parentRunId },
-          {
-            runId: null,
-            sourceRuns: {
-              some: { id: run.id, origin: "group_handoff", parentRunId: run.parentRunId },
+    const primary =
+      run.collaborationMessageId && run.parentRunId
+        ? await tx.message.findFirst({
+            where: {
+              id: run.collaborationMessageId,
+              OR: [
+                { runId: run.parentRunId },
+                {
+                  runId: null,
+                  sourceRuns: {
+                    some: { id: run.id, origin: "group_handoff", parentRunId: run.parentRunId },
+                  },
+                },
+              ],
             },
-          },
-        ],
-      },
-      include: { thread: { select: { spaceId: true } } },
-    });
-    if (!message?.botId) continue;
-    const parsed = MessageBlock.array().safeParse(message.blocks);
-    if (!parsed.success) continue;
-    let changed = false;
-    const blocks = parsed.data.map((block) => {
-      if (
-        !(
-          (block.kind === "bot_message_sent" || block.kind === "handoff") &&
-          block.toBotId === run.botId
-        ) &&
-        !(block.kind === "child_bot" && block.botId === run.botId)
-      )
-        return block;
-      if ("deliveryStatus" in block && block.deliveryStatus === "policy_disabled") return block;
-      if ("deliveryStatus" in block && block.deliveryStatus === status) return block;
-      changed = true;
-      return { ...block, deliveryStatus: status };
-    });
-    if (!changed) continue;
-    await tx.message.update({ where: { id: message.id }, data: { blocks } });
-    const event = await appendEventInTransaction(tx, {
-      spaceId: message.thread.spaceId,
-      threadId: message.threadId,
-      botId: message.botId,
-      type: "thread.message.updated",
-      runId: message.runId ?? undefined,
-      allowCancelledRun: true,
-      payload: { messageId: message.id, messageSeq: message.seq, role: message.role, blocks },
-    });
-    notices.push({ threadId: event.threadId, seq: event.seq });
+            include: { thread: { select: { spaceId: true } } },
+          })
+        : null;
+    const additional =
+      run.threadId && isDirectPeerRun(run)
+        ? await additionalPeerReceipts(tx, { ...run, threadId: run.threadId })
+        : [];
+    const receipts =
+      additional.length === 0
+        ? []
+        : await tx.message.findMany({
+            where: {
+              role: "bot",
+              thread: { spaceId: run.spaceId, userId: run.userId },
+              OR: additional.map(({ id, botId }) => ({ id, botId })),
+            },
+            include: { thread: { select: { spaceId: true } } },
+          });
+    if (primary) receipts.push(primary);
+    for (const message of receipts) {
+      const notice = await settleReceipt(tx, message, run.botId, status);
+      if (notice) notices.push(notice);
+    }
   }
   return notices;
+}
+
+async function settleReceipt(
+  tx: Tx,
+  message: {
+    id: string;
+    botId: string | null;
+    blocks: unknown;
+    threadId: string;
+    runId: string | null;
+    seq: number;
+    role: string;
+    thread: { spaceId: string };
+  },
+  targetBotId: string,
+  status: "completed" | "policy_disabled",
+) {
+  if (!message.botId) return;
+  const parsed = MessageBlock.array().safeParse(message.blocks);
+  if (!parsed.success) return;
+  let changed = false;
+  const blocks = parsed.data.map((block) => {
+    if (
+      !(
+        (block.kind === "bot_message_sent" || block.kind === "handoff") &&
+        block.toBotId === targetBotId
+      ) &&
+      !(block.kind === "child_bot" && block.botId === targetBotId)
+    )
+      return block;
+    if ("deliveryStatus" in block && block.deliveryStatus === "policy_disabled") return block;
+    if ("deliveryStatus" in block && block.deliveryStatus === status) return block;
+    changed = true;
+    return { ...block, deliveryStatus: status };
+  });
+  if (!changed) return;
+  await tx.message.update({ where: { id: message.id }, data: { blocks } });
+  const event = await appendEventInTransaction(tx, {
+    spaceId: message.thread.spaceId,
+    threadId: message.threadId,
+    botId: message.botId,
+    type: "thread.message.updated",
+    runId: message.runId ?? undefined,
+    allowCancelledRun: true,
+    payload: { messageId: message.id, messageSeq: message.seq, role: message.role, blocks },
+  });
+  return { threadId: event.threadId, seq: event.seq };
 }
 
 /** Return settlement is durable, so disabling never turns into a delayed return on reopen. */
@@ -431,6 +498,35 @@ export async function authorizeCollaborationRunStart(
         `)
       : [];
     permitted = locked[0]?.status === "approved";
+  }
+  if (permitted && isDirectPeerRun(run)) {
+    const receipts = await additionalPeerReceipts(tx, run);
+    if (receipts.length > 0) {
+      const senders = await tx.bot.findMany({
+        where: {
+          id: { in: [...new Set(receipts.map(({ botId }) => botId))] },
+          spaceId: run.spaceId,
+          userId: run.userId,
+          archivedAt: null,
+        },
+        select: { id: true, disabledBuiltinTools: true },
+      });
+      const senderById = new Map(senders.map((bot) => [bot.id, bot]));
+      for (const receipt of receipts) {
+        const sender = senderById.get(receipt.botId);
+        if (sender && !sender.disabledBuiltinTools.includes("message_bot")) continue;
+        const outbound =
+          sender &&
+          (await tx.message.findFirst({
+            where: { id: receipt.id, botId: receipt.botId, thread: { spaceId: run.spaceId } },
+            select: { runId: true },
+          }));
+        if (!outbound?.runId || receipt.nonce !== `bot-message:auto-outcome:${outbound.runId}`) {
+          permitted = false;
+          break;
+        }
+      }
+    }
   }
   if (permitted) return { allowed: true, notices: [] };
   await cancelRunsInTransaction(tx, [run], new Date());

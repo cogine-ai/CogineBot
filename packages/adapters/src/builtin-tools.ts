@@ -1298,7 +1298,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "message_bot",
     description:
-      'Send a useful update, question, or result to another of the user\'s bots. You must call this tool to actually deliver it — writing the message in your own reply text (e.g. "[to Comms] ...") does not send anything and the recipient never sees it. Delivery is async and does not end your turn. Continue independent work; do not poll or send ack-only messages. Later updates only if they add something new.',
+      "Send an asynchronous request, question, or useful update to a teammate. Follow the incoming wake's reply instructions for delegated work. When the final text returns automatically, use this tool only for an interim update or a result that needs attachments. An explicit result replaces the automatic return. Use FYI for useful context that needs no action or reply.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1321,7 +1321,8 @@ export const builtinAgentTools: ConnectorTool[] = [
         intent: {
           type: "string",
           enum: ["request", "result", "question", "status", "fyi"],
-          description: "What the recipient should do with this message. Defaults to request.",
+          description:
+            "What the teammate should do. Defaults to request, or to result when replying to the teammate who requested this work.",
         },
       },
       required: ["message"],
