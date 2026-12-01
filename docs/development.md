@@ -1,6 +1,6 @@
 # Developing CogineBot from source
 
-[Project overview](../README.md) · [简体中文入口](../README.zh-CN.md) · [Contributing](../CONTRIBUTING.md) · [Recorded baseline](preparation-baseline.md) · [Automation](automation.md)
+[Project overview](../README.md) · [简体中文入口](../README.zh-CN.md) · [Contributing](../CONTRIBUTING.md) · [Automation](automation.md)
 
 This guide separates a fast repository check, source validation, and running the application. Follow the first two without a model key. Runtime examples use an isolated local database and synthetic data.
 
@@ -14,7 +14,7 @@ cd CogineBot
 node scripts/check-repository.mjs
 ```
 
-This check needs only Node: it inspects repository metadata and documentation, not application behavior. It does not install packages or start services. Its result and the current PR checks are separate from the historical [preparation baseline](preparation-baseline.md).
+This check needs only Node: it inspects repository metadata and documentation, not application behavior. It does not install packages or start services.
 
 ## 2. Validate source without paid inference
 
@@ -34,7 +34,7 @@ The shell examples use POSIX syntax. In PowerShell, set `$env:NODE_ENV = "test"`
 
 The default Vitest setup pins scripted/fake providers unless verification is explicitly enabled. Ordinary test processes do not load the checkout's `.env`; opt-in verification CLIs have different configuration behavior. Do not enable live-provider flags to make an offline test pass.
 
-Some offline desktop-helper tests execute `python3` and shell fixtures. The initial 2026-10-09 preparation baseline recorded two macOS launcher failures: an empty argument record and a missing process record. A 0.2-second launch probe does not guarantee that a child's first record is already written. A different PATH/Python rerun passed, while the original host-PATH rerun reproduced both failures. See [known test failures](preparation-baseline.md#known-test-failures); record Python/shell versions and do not claim a platform fix from one green run.
+Some offline desktop-helper tests require `python3` and shell utilities. Include the Python and shell versions when reporting launcher failures.
 
 ## 3. Run the local UI and API
 
@@ -144,7 +144,7 @@ Real agent execution uses `AGENT_RUNTIME=pi`. Choose the test model, allowed too
 | Local computer replay | `corepack pnpm test:computer-replay` | Docker and a reviewed local computer image; no model key by default |
 | List model-quality scenarios | `corepack pnpm test:evals --list` | Lists cases without live inference |
 
-Follow [agent verification](agent-verification.md) for the exact scope of each harness. The preparation baseline's selected native-PostgreSQL and browser runs do not establish that the complete Docker/Testcontainers lane passed. Skipped database, Linux-only, or provider checks remain unverified.
+Follow [agent verification](agent-verification.md) for the exact scope of each harness.
 
 Live canaries, real-model evals, and hosted-computer tests can incur costs and affect external systems. They require an explicit opt-in and a defined scope and budget; they are not a prerequisite for the quick check or the read-only source-check lanes in [Repository CI](automation.md). Its separate trusted-`main` mobile OTA job and the release workflows are publishing operations, not offline source checks.
 

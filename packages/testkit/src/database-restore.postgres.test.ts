@@ -257,6 +257,21 @@ postgres("custom archive recovery into a different cluster and database identity
   }
 
   async function verify(urls = [targetRuntimeUrl]) {
+    const observerUrl = new URL(target.url);
+    const database = isolatedTarget(target.url).database;
+    observerUrl.pathname = "/postgres";
+    observerUrl.searchParams.delete("dbname");
+    observerUrl.searchParams.delete("database");
+    // A closed client socket can still be visible while PostgreSQL removes the backend.
+    await clientWork(observerUrl.toString(), (observer) =>
+      vi.waitFor(async () => {
+        const { rows } = await observer.query(
+          "SELECT pid FROM pg_stat_activity WHERE datname = $1 AND backend_type = 'client backend'",
+          [database],
+        );
+        expect(rows).toEqual([]);
+      }),
+    );
     return verifyDatabaseRestore(target.url, urls);
   }
 
@@ -1074,7 +1089,7 @@ postgres("custom archive recovery into a different cluster and database identity
     try {
       await writer.connect();
       await writer.query("SELECT 1");
-      await expect(verify()).rejects.toThrow(
+      await expect(verifyDatabaseRestore(target.url, [targetRuntimeUrl])).rejects.toThrow(
         "Stop database writers before verifying the restored database",
       );
     } finally {

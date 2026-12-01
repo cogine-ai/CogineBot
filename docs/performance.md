@@ -4,13 +4,13 @@ Rakazo measures the production Vite renderer inside a packaged Electron director
 disposable Postgres database, the scripted agent runtime, and the fake sandbox. No provider account
 or production data is used.
 
-Run a baseline from a local Conductor workspace with Docker available:
+Run a baseline from a local checkout with Docker available:
 
 ```sh
 pnpm perf:desktop -- --label=before
 ```
 
-The command uses `CONDUCTOR_PORT` and the next allocated port for its web and API servers. Reports
+The command uses `CONDUCTOR_PORT` for the web server and the following port for the API server. Reports
 are written to `.context/performance/<label>.json` and `.md`, which remain local to the workspace.
 Override the number of cold and warm launch samples when iterating:
 
