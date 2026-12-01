@@ -183,6 +183,7 @@ type CatalogModelRef = {
 type CredentialModelRef = {
   id?: string;
   connectionRevision?: number;
+  botModelIds?: readonly string[] | null;
   enabledModelIds?: readonly string[] | null;
   provider: string;
   baseUrl?: string;
@@ -331,8 +332,15 @@ export function connectedModelChoices(
       label: `${modelConnectionLabel(credential)} · ${modelId}`,
     });
     const enabled = credential.enabledModelIds?.map((id) => id.trim()).filter(Boolean);
-    const next: ConnectedModelChoice[] = enabled?.length
-      ? enabled.map(freeForm)
+    // A missing or empty connection directory is authoritative for this picker.
+    const scoped =
+      credential.botModelIds !== undefined
+        ? (credential.botModelIds ?? [])
+        : enabled?.length
+          ? enabled
+          : undefined;
+    const next: ConnectedModelChoice[] = scoped
+      ? scoped.map(freeForm)
       : credential.provider === "openai-compatible"
         ? raw
           ? [freeForm(raw)]

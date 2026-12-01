@@ -574,7 +574,9 @@ function SettingsContent({
   const [credentials, setCredentials] = useState<ModelCredential[]>([]);
   const [catalog, setCatalog] = useState<ModelCatalogEntry[]>([]);
   const [me, setMe] = useState<Me | null>(null);
+  const [modelLoadAttempt, setModelLoadAttempt] = useState(0);
   const [modelReady, setModelReady] = useState(false);
+  const [modelLoadFailed, setModelLoadFailed] = useState(false);
   const [modelRefreshing, setModelRefreshing] = useState(false);
   const modelSelectionVersion = useRef(0);
   const modelRefreshVersion = useRef(0);
@@ -598,8 +600,14 @@ function SettingsContent({
         if (!controller.signal.aborted) setVoices(value);
       })
       .catch(() => undefined);
+    return () => controller.abort();
+  }, [bot.spaceId]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const options = { signal: controller.signal, context: { spaceId: bot.spaceId } };
+    setModelLoadFailed(false);
     void Promise.all([
-      rpc.models.credentials({}, options),
+      rpc.models.credentials({ includeBotModels: true }, options),
       rpc.models.list({}, options),
       rpc.me({}, options),
     ])
@@ -610,9 +618,11 @@ function SettingsContent({
         setMe(nextMe);
         setModelReady(true);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!controller.signal.aborted) setModelLoadFailed(true);
+      });
     return () => controller.abort();
-  }, [bot.spaceId]);
+  }, [bot.spaceId, modelLoadAttempt]);
 
   const connected = connectedModelChoices(credentials, catalog);
   const storedModel = model.value.key ? parseModelOptionKey(model.value.key) : null;
@@ -696,7 +706,10 @@ function SettingsContent({
             refreshVersion === modelRefreshVersion.current &&
             version === modelSelectionVersion.current;
           try {
-            const updated = await rpc.models.credentials({}, { context: { spaceId: bot.spaceId } });
+            const updated = await rpc.models.credentials(
+              { includeBotModels: true },
+              { context: { spaceId: bot.spaceId } },
+            );
             if (!ownsRefresh()) return;
             setCredentials(updated);
             const option = connectedModelChoices(updated, catalog).find(
@@ -974,6 +987,16 @@ function SettingsContent({
                 ))}
               </NativeSelect>
             </SettingRow>
+            {(modelLoadFailed ||
+              credentials.some((credential) => credential.botModelIds === null)) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setModelLoadAttempt((count) => count + 1)}
+              >
+                <Trans>Retry</Trans>
+              </Button>
+            )}
             {fieldError("model")}
             {thinkingOptions.length ? (
               <>

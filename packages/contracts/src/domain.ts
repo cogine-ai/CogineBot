@@ -1321,6 +1321,8 @@ export const ModelCredentialSchema = z.object({
   maxImagesPerPrompt: z.number().int().min(1).max(1000).optional(),
   thinkingLevels: z.array(ThinkingLevelSchema).optional(),
   enabledModelIds: z.array(z.string()).optional(),
+  /** Connection-scoped Bot choices. Null indicates the directory is unavailable. */
+  botModelIds: z.array(z.string()).nullable().optional(),
   /** Chat model IDs observed in this revision's trusted provider catalog. */
   providerListedModelIds: z.array(z.string()).optional(),
   /** Additional model entries scoped to the current revision of this connection. */

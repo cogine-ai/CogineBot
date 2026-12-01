@@ -125,6 +125,7 @@ export default function BotSettingsScreen() {
   const [credentials, setCredentials] = useState<MobileModelCredential[]>([]);
   const [catalog, setCatalog] = useState<MobileModel[]>([]);
   const [me, setMe] = useState<MobileMe | null>(null);
+  const [modelLoadAttempt, setModelLoadAttempt] = useState(0);
   const [modelMetaReady, setModelMetaReady] = useState(false);
   const [modelMetaError, setModelMetaError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -183,12 +184,15 @@ export default function BotSettingsScreen() {
   }, [botId]);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
     void Promise.all([
-      rpc<MobileMe>("me"),
-      rpc<MobileModel[]>("models/list"),
-      rpc<MobileModelCredential[]>("models/credentials"),
+      rpc<MobileMe>("me", {}, options),
+      rpc<MobileModel[]>("models/list", {}, options),
+      rpc<MobileModelCredential[]>("models/credentials", { includeBotModels: true }, options),
     ])
       .then(([nextMe, nextCatalog, nextCredentials]) => {
+        if (controller.signal.aborted) return;
         setMe(nextMe);
         setCatalog(nextCatalog);
         setCredentials(nextCredentials);
@@ -196,10 +200,12 @@ export default function BotSettingsScreen() {
         setModelMetaReady(true);
       })
       .catch((err) => {
+        if (controller.signal.aborted) return;
         setModelMetaReady(false);
         setModelMetaError(errorText(err, t("Could not load model settings")));
       });
-  }, [t]);
+    return () => controller.abort();
+  }, [t, botId, modelLoadAttempt]);
 
   const connectedOptions = useMemo(
     () => connectedModelChoices(credentials, catalog),
@@ -852,6 +858,13 @@ export default function BotSettingsScreen() {
                     params: { spaceId: bot.spaceId, botId },
                   })
                 }
+              />
+            ) : null}
+            {credentials.some((credential) => credential.botModelIds === null) || modelMetaError ? (
+              <NativeActionButton
+                label={t("Retry")}
+                prominence="plain"
+                onPress={() => setModelLoadAttempt((count) => count + 1)}
               />
             ) : null}
             {modelMetaError ? (

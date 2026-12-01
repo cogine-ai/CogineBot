@@ -115,6 +115,7 @@ type SettingsDeps = {
   prisma: PrismaClient;
   secretStore: Pick<SecretStore, "load">;
   codexCatalog?: CodexLiveCatalog;
+  modelLiveCatalogEnabled?: boolean;
 };
 type DefaultModel = { provider?: string | null; id?: string | null; thinkingLevel?: string | null };
 type ModelCredential = NonNullable<Awaited<ReturnType<typeof findDefaultModelCredential>>>;
@@ -138,7 +139,8 @@ async function modelChoices(deps: SettingsDeps, scope: Scope) {
     deps.prisma,
     deps.secretStore,
     scope,
-    deps.codexCatalog,
+    deps.modelLiveCatalogEnabled === false ? undefined : deps.codexCatalog,
+    "bot",
   );
   const catalog = new Map(listPiCatalog().map((row) => [`${row.provider}/${row.id}`, row.label]));
   return connections.flatMap((connection) =>

@@ -1719,6 +1719,17 @@ describe("helper model connections", () => {
         .find(({ modelCredentialId }) => modelCredentialId === second.id)
         ?.thinkingLevels?.get(anchors[0]!),
     ).toEqual(["high"]);
+    const botChoices = await listOwnedModelConnections(prisma, { load }, actor, { read }, "bot");
+    expect(botChoices.find((choice) => choice.modelCredentialId === first.id)?.modelIds).toContain(
+      model,
+    );
+    expect(
+      botChoices.find((choice) => choice.modelCredentialId === second.id)?.modelIds,
+    ).not.toContain(model);
+    read.mockResolvedValue(undefined);
+    await expect(
+      listOwnedModelConnections(prisma, { load }, actor, { read }, "bot"),
+    ).resolves.toEqual([]);
     expect(read).toHaveBeenCalledWith(
       actor.userId,
       expect.objectContaining({

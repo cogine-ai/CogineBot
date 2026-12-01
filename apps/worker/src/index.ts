@@ -48,6 +48,7 @@ import {
   McpOAuthBroker,
   messagingEnvFromProcess,
   messagingPlatformsFromEnv,
+  modelLiveCatalogEnabled,
   PiAgentRuntime,
   PipedreamConnector,
   PostgresRealtimeFanout,
@@ -246,6 +247,7 @@ async function main() {
     runtime,
     // Live per-account Codex catalog; never refreshes or writes credentials.
     codexCatalog: new CodexCatalogCache(),
+    modelLiveCatalogEnabled: modelLiveCatalogEnabled(process.env),
     sandbox,
     memory: new MarkdownMemoryStore(prisma),
     memoryProviders,
