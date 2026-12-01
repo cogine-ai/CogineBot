@@ -1655,6 +1655,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
         });
         return started.count === 1;
       };
+      const lockPrivateAdmissionThread = async (tx: Prisma.TransactionClient) => {
+        // Stop and history writes lock the thread before changing its runs.
+        await tx.$queryRaw`SELECT id FROM threads WHERE id = ${run.threadId} FOR NO KEY UPDATE`;
+      };
       let setupFailure: { error: unknown } | undefined;
       let started: boolean;
       try {
@@ -1666,6 +1670,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 if (!gate.allowed || admissionStopped())
                   return { started: false, notices: gate.notices };
                 if (isDirectPeerRun(run) && !run.startedAt) {
+                  if (freshPrivateTurn) await lockPrivateAdmissionThread(tx);
                   if ((await directPeerRunMustWait(tx, run)) || admissionStopped())
                     return { started: false, notices: gate.notices };
                   await separateRestrictedPeerInbox(tx, run);
@@ -1700,6 +1705,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               withTransactionRetry(() =>
                 deps.prisma.$transaction(async (tx) => {
                   await lockSpaceLifecycle(tx, run.spaceId);
+                  await lockPrivateAdmissionThread(tx);
                   if (!(await claimAndStart(tx))) return null;
                   return absorbQueuedPeerDeliveries(tx, run);
                 }),
