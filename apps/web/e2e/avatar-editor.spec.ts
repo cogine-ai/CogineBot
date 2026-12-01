@@ -85,7 +85,7 @@ async function releaseImageDecoding(page: Page) {
   });
 }
 
-test("compact editor uses eleven shapes, eight colors, and instant updates", async ({
+test("compact editor uses nineteen shapes, eight colors, and instant updates", async ({
   page,
 }, testInfo) => {
   const editor = await openEditor(page);
@@ -93,7 +93,8 @@ test("compact editor uses eleven shapes, eight colors, and instant updates", asy
   await expect(editor.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
   await expect(editor.locator('[aria-label="circle"]')).toHaveAttribute("aria-pressed", "true");
   await expect(editor.locator('[aria-label^="Color "]')).toHaveCount(8);
-  await expect(editor.getByTestId("avatar-studio-bot-tab").locator("button")).toHaveCount(19);
+  const shapes = editor.getByTestId("avatar-studio-bot-tab").locator(".grid").first();
+  await expect(shapes.getByRole("button")).toHaveCount(19);
   const trigger = await page.getByTestId("avatar-studio-trigger").boundingBox();
   const card = await editor.boundingBox();
   expect(card!.width).toBeLessThanOrEqual(286);
