@@ -257,7 +257,12 @@ import {
 import { createAutoReviewProvider } from "./auto-review-factory.js";
 import { attachedImageArtifactIds, resolveUpdateBotAvatar } from "./bot-avatar.js";
 import { handoffToBotWithFiles, messageBotWithFiles } from "./bot-file-handoff.js";
-import { directPeerRunMustWait, loadPeerInbox, returnBotMessageOutcome } from "./bot-messages.js";
+import {
+  directPeerRunMustWait,
+  loadPeerInbox,
+  returnBotMessageOutcome,
+  separateRestrictedPeerInbox,
+} from "./bot-messages.js";
 import {
   allowPrivateHttpSecretOrigins,
   BOT_SECRET_HTTP_APPROVAL_CHANGED,
@@ -1641,13 +1646,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
             withTransactionRetry(() =>
               deps.prisma.$transaction(async (tx) => {
                 const gate = await authorizeCollaborationRunStart(tx, runId);
-                const waiting =
-                  gate.allowed &&
-                  isDirectPeerRun(run) &&
-                  run.leaseFence === 0 &&
-                  (await directPeerRunMustWait(tx, run));
+                if (gate.allowed && isDirectPeerRun(run) && run.leaseFence === 0) {
+                  if (await directPeerRunMustWait(tx, run))
+                    return { started: false, notices: gate.notices };
+                  await separateRestrictedPeerInbox(tx, run);
+                }
                 return {
-                  started: gate.allowed && !waiting && (await claimAndStart(tx)),
+                  started: gate.allowed && (await claimAndStart(tx)),
                   notices: gate.notices,
                 };
               }),

@@ -50,7 +50,9 @@ new task, so guidance about when to send a message is part of delivery behavior.
 Direct teammate messages received while a bot is working or waiting for input
 can share one queued turn. Each chat message keeps its attachments and delivery
 receipt. A response for one sender can return automatically. With several
-senders, the wake prompt gives a separate reply route for each request.
+senders, the wake prompt gives a separate reply route for each request. If the
+recipient cannot use `message_bot`, the worker processes each sender in their
+own turn so automatic replies still reach them.
 Connected-agent messages keep their own approval and conversation context.
 
 ### Existing controls

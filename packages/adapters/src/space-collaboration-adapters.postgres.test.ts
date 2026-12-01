@@ -327,7 +327,10 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
       });
     });
 
-    it("keeps concurrent messages together while a recipient is waiting for approval", async () => {
+    it.each([
+      { restricted: false, label: "batches messages while a recipient is waiting for approval" },
+      { restricted: true, label: "preserves replies when messaging is disabled after batching" },
+    ])("$label", async ({ restricted }) => {
       const f = await fixture();
       const computer = await prisma.computer.create({
         data: {
@@ -402,8 +405,9 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
         batch.id,
         batch.id,
       ]);
-      const runScript = vi.fn(async function* (_request: AgentRunRequest) {
-        yield { type: "done" as const, text: NO_RESPONSE };
+      const runScript = vi.fn(async function* (request: AgentRunRequest) {
+        const result = request.prompt.includes("First request") ? "First result" : "Second result";
+        yield { type: "done" as const, text: restricted ? result : NO_RESPONSE };
       });
       const dataDir = await mkdtemp(join(tmpdir(), "peer-wake-scripts-"));
       const executor = createRunExecutor({
@@ -426,6 +430,12 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
           leaseFence: 0,
         });
         expect(runScript).not.toHaveBeenCalled();
+        if (restricted) {
+          await prisma.bot.update({
+            where: { id: f.target.bot.id },
+            data: { disabledBuiltinTools: ["message_bot"] },
+          });
+        }
         await prisma.run.update({ where: { id: busy.id }, data: { status: "completed" } });
         try {
           await Promise.all([
@@ -440,9 +450,35 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
           throw new Error(attempt?.error ?? "The scripted wake did not finish", { cause: error });
         }
         expect(runScript).toHaveBeenCalledTimes(1);
-        expect(runScript.mock.calls[0]?.[0].prompt).toContain("First request");
-        expect(runScript.mock.calls[0]?.[0].prompt).toContain("Second request");
-        expect(runScript.mock.calls[0]?.[0].prompt).not.toContain("automatically returned");
+        const firstPrompt = runScript.mock.calls[0]?.[0].prompt;
+        if (restricted) {
+          const separated = await prisma.run.findFirstOrThrow({
+            where: { botId: f.target.bot.id, status: "queued" },
+          });
+          await executor.continueRun(separated.id, "restricted-reply-worker");
+          const prompts = runScript.mock.calls.map(([request]) => request.prompt);
+          expect(prompts).toHaveLength(2);
+          expect(prompts.every((prompt) => prompt.includes("automatically returned"))).toBe(true);
+          expect(prompts.filter((prompt) => prompt.includes("First request"))).toHaveLength(1);
+          expect(prompts.filter((prompt) => prompt.includes("Second request"))).toHaveLength(1);
+          for (const [threadId, result] of [
+            [f.sender.thread.id, "First result"],
+            [second.thread.id, "Second result"],
+          ] as const) {
+            const messages = await f.transcript(threadId);
+            expect(messages).toHaveLength(2);
+            expect(messages[0]?.blocks).toEqual([
+              expect.objectContaining({ deliveryStatus: "completed" }),
+            ]);
+            expect(messages[1]?.blocks).toEqual([
+              expect.objectContaining({ kind: "bot_message_received", text: result }),
+            ]);
+          }
+          return;
+        }
+        expect(firstPrompt).toContain("First request");
+        expect(firstPrompt).toContain("Second request");
+        expect(firstPrompt).not.toContain("automatically returned");
         expect(await prisma.run.findUniqueOrThrow({ where: { id: batch.id } })).toMatchObject({
           status: "completed",
           leaseFence: 1,

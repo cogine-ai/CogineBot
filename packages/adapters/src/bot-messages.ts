@@ -59,7 +59,116 @@ export async function loadPeerInbox(db: Pick<PrismaClient, "message">, run: Peer
     if (!Array.isArray(row.blocks)) return [];
     const blocks = row.blocks as MessageBlock[];
     const context = botMessageContext(blocks);
-    return context ? [{ id: row.id, context, blocks }] : [];
+    return context ? [{ ...row, context, blocks }] : [];
+  });
+}
+
+type PeerInput = Awaited<ReturnType<typeof loadPeerInbox>>[number];
+
+function peerInboxPrompt(inbox: readonly PeerInput[]): string {
+  const messages = inbox.map(({ context }) => ({
+    from: { id: context.fromBotId, name: context.fromBotName },
+    text: context.text,
+    intent: context.intent,
+  }));
+  return messages.length === 1
+    ? buildBotMessageWakePrompt(messages[0]!)
+    : buildBotMessageBatchWakePrompt(messages);
+}
+
+/** Keep automatic replies available when a recipient cannot address separate senders. */
+export async function separateRestrictedPeerInbox(
+  tx: Prisma.TransactionClient,
+  run: PeerRun & { botId: string; spaceId: string; userId: string; taskId: string },
+) {
+  const restricted = await tx.run.findFirst({
+    where: {
+      id: run.id,
+      status: "queued",
+      leaseFence: 0,
+      sourceMessageId: run.sourceMessageId,
+      bot: { disabledBuiltinTools: { has: "message_bot" } },
+    },
+    select: { collaborationRevision: true, collaborationSourceRevision: true },
+  });
+  if (restricted?.collaborationRevision == null || restricted.collaborationSourceRevision == null)
+    return;
+  const inbox = await loadPeerInbox(tx, run);
+  const primary = inbox.find((input) => input.id === run.sourceMessageId);
+  if (!primary) return;
+  const otherSenders = new Map<string, PeerInput[]>();
+  for (const input of inbox) {
+    const senderId = input.context.fromBotId;
+    if (senderId === primary.context.fromBotId) continue;
+    const group = otherSenders.get(senderId);
+    if (group) group.push(input);
+    else otherSenders.set(senderId, [input]);
+  }
+  if (otherSenders.size === 0) return;
+  const scope = {
+    spaceId: run.spaceId,
+    threadId: run.threadId,
+    botId: run.botId,
+    userId: run.userId,
+  };
+  for (const [senderId, inputs] of otherSenders) {
+    const anchor =
+      inputs.find(({ context }) => botMessageExpectsReply(context.intent)) ?? inputs[0]!;
+    const outbound = anchor.context.returnToMessageId
+      ? await tx.message.findFirst({
+          where: {
+            id: anchor.context.returnToMessageId,
+            botId: senderId,
+            role: "bot",
+            thread: { spaceId: run.spaceId, userId: run.userId },
+          },
+          select: { id: true, runId: true },
+        })
+      : null;
+    let splitRunId: string | null = null;
+    if (outbound?.runId) {
+      const task = await tx.task.create({
+        data: { ...scope, status: "queued", prompt: peerInboxPrompt(inputs) },
+      });
+      const origin =
+        anchor.replyToMessageId ||
+        anchor.clientNonce === `bot-message:auto-outcome:${outbound.runId}`
+          ? "peer_return"
+          : "bot_peer";
+      const splitRun = await tx.run.create({
+        data: {
+          ...scope,
+          taskId: task.id,
+          status: "queued",
+          trigger: "bot_message",
+          sourceMessageId: anchor.id,
+          ...collaborationRunFields({
+            origin,
+            sourceRunId: outbound.runId,
+            sourceSpaceId: run.spaceId,
+            sourceBotId: senderId,
+            sourceRevision: restricted.collaborationSourceRevision,
+            targetRevision: restricted.collaborationRevision,
+            outboundMessageId: outbound.id,
+          }),
+        },
+        select: { id: true },
+      });
+      splitRunId = splitRun.id;
+    }
+    // If the sender cleared the dispatch meanwhile, there is no receipt to answer.
+    await tx.message.updateMany({
+      where: { runId: run.id, id: { in: inputs.map(({ id }) => id) } },
+      data: { runId: splitRunId },
+    });
+  }
+  await tx.task.update({
+    where: { id: run.taskId },
+    data: {
+      prompt: peerInboxPrompt(
+        inbox.filter(({ context }) => context.fromBotId === primary.context.fromBotId),
+      ),
+    },
   });
 }
 
@@ -385,15 +494,7 @@ export async function messageBot(
           const inbox = await loadPeerInbox(tx, { ...pending, threadId: targetThreadId });
           await tx.task.update({
             where: { id: pending.taskId },
-            data: {
-              prompt: buildBotMessageBatchWakePrompt(
-                inbox.map(({ context }) => ({
-                  from: { id: context.fromBotId, name: context.fromBotName },
-                  text: context.text,
-                  intent: context.intent,
-                })),
-              ),
-            },
+            data: { prompt: peerInboxPrompt(inbox) },
           });
         }
         const inboundEvent = await appendEventInTransaction(tx, {

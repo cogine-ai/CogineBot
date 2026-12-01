@@ -85,7 +85,7 @@ export function loadDirectPeerInputs(
       OR: [{ runId: run.id }, ...(run.sourceMessageId ? [{ id: run.sourceMessageId }] : [])],
     },
     orderBy: { seq: "asc" },
-    select: { id: true, blocks: true, clientNonce: true },
+    select: { id: true, blocks: true, clientNonce: true, replyToMessageId: true },
   });
 }
 
