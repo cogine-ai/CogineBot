@@ -266,6 +266,7 @@ function fixture({
     userId: "user-1",
     status: "queued",
     trigger,
+    createdAt: new Date(0),
     startedAt,
     leaseFence: 0,
   };
@@ -407,17 +408,22 @@ function fixture({
       findUnique: vi.fn(async () => run),
       findUniqueOrThrow: vi.fn(async () => run),
       findFirst: vi.fn(
-        async (_query: {
-          where: { leaseExpiresAt?: { gt: Date } };
+        async ({
+          where,
+        }: {
+          where: { id?: string | { not: string }; leaseExpiresAt?: { gt: Date } };
         }): Promise<{
           id: string;
           bot: { notifyOnFinish: boolean };
           thread: { groupId: string | null };
-        } | null> => ({
-          id: run.id,
-          bot: { notifyOnFinish: true },
-          thread: { groupId },
-        }),
+        } | null> => {
+          if (typeof where.id === "object" && where.id.not === run.id) return null;
+          return {
+            id: run.id,
+            bot: { notifyOnFinish: true },
+            thread: { groupId },
+          };
+        },
       ),
       updateMany: vi.fn(
         async ({
@@ -467,7 +473,10 @@ function fixture({
     },
     message: {
       findMany: vi.fn(
-        async (_query?: { select?: { clientNonce?: boolean } }): Promise<unknown[]> => [],
+        async (_query?: {
+          select?: { clientNonce?: boolean };
+          where?: { OR?: { id?: string }[] };
+        }): Promise<unknown[]> => [],
       ),
       findFirst: vi.fn(async (): Promise<unknown> => null),
       findUnique: vi.fn(async (): Promise<unknown> => null),
@@ -3966,7 +3975,8 @@ describe("generated command credentials in a Run", () => {
         secretStore,
       });
       Object.assign(f.runRecord, { origin: "bot_peer", sourceMessageId: "peer-message" });
-      f.prisma.message.findUnique.mockResolvedValue({
+      const peerMessage = {
+        id: "peer-message",
         role: "user",
         authorUserId: null,
         blocks: [
@@ -3979,7 +3989,11 @@ describe("generated command credentials in a Run", () => {
             intent: "request",
           },
         ],
-      });
+      };
+      f.prisma.message.findUnique.mockResolvedValue(peerMessage);
+      f.prisma.message.findMany.mockImplementation(async (query) =>
+        query?.where?.OR?.some(({ id }) => id === peerMessage.id) ? [peerMessage] : [],
+      );
       Object.assign(f.prisma.botSecret, { count: vi.fn(async () => 0), create });
       Object.assign(f.prisma, { $queryRaw: vi.fn(async () => [{ id: f.runRecord.botId }]) });
 

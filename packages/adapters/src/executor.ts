@@ -1562,8 +1562,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
 
       const fence = nextFence(run.leaseFence);
       const now = new Date();
+      const admissionStopped = () => deps.stoppingSignal?.aborted || deps.shutdownSignal?.aborted;
       const claimAndStart = async (db: Pick<PrismaClient, "run">): Promise<boolean> => {
-        if (deps.stoppingSignal?.aborted || deps.shutdownSignal?.aborted) return false;
+        if (admissionStopped()) return false;
         const leased = await db.run.updateMany({
           where: {
             id: runId,
@@ -1646,13 +1647,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
             withTransactionRetry(() =>
               deps.prisma.$transaction(async (tx) => {
                 const gate = await authorizeCollaborationRunStart(tx, runId);
-                if (gate.allowed && isDirectPeerRun(run) && run.leaseFence === 0) {
-                  if (await directPeerRunMustWait(tx, run))
+                if (!gate.allowed || admissionStopped())
+                  return { started: false, notices: gate.notices };
+                if (isDirectPeerRun(run) && run.leaseFence === 0) {
+                  if ((await directPeerRunMustWait(tx, run)) || admissionStopped())
                     return { started: false, notices: gate.notices };
                   await separateRestrictedPeerInbox(tx, run);
                 }
                 return {
-                  started: gate.allowed && (await claimAndStart(tx)),
+                  started: await claimAndStart(tx),
                   notices: gate.notices,
                 };
               }),
