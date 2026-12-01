@@ -330,6 +330,17 @@ describe("skill tools", () => {
     expect(acceptance).toContain("缺少署名就退回原会话");
   });
 
+  it.each([
+    ["独立验收", "最终回执", "可直接复制的复现命令"],
+    ["派活与验收", "最终回执", "可直接复制的复现命令"],
+    ["任务协调", "最终汇报", "缺少复现命令时先向原交接方补齐"],
+  ])("preserves executable delivery evidence in the %s skill", async (name, stage, evidence) => {
+    const skill = await skillReadFromTool(prisma as never, owner, { name });
+
+    expect(String(skill.content)).toContain(stage);
+    expect(String(skill.content)).toContain(evidence);
+  });
+
   it("ships builtin skills as valid, readable, read-only SKILL.md records", async () => {
     expect(BUILTIN_AGENT_SKILLS.map((skill) => skill.name)).toContain("Interrogate");
     for (const skill of BUILTIN_AGENT_SKILLS) {
