@@ -354,6 +354,11 @@ describe("bot settings device voice menu", () => {
     const sol = "gpt-6.2-sol";
     const astra = "gpt-6.2-astra";
     mocks.rpc.mockImplementation(async (procedure: string, input?: unknown) => {
+      if (procedure === "models/list")
+        return [
+          { provider: "openai-codex", id: "dated-sol", label: sol },
+          { provider: "openai-codex", id: "dated-astra", label: astra },
+        ];
       if (procedure === "bots/get")
         return {
           ...(await normal?.(procedure, input)),

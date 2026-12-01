@@ -24,6 +24,7 @@ import {
   effectiveDefaultModelCredential,
   modelOptionKey,
   parseModelOptionKey,
+  resolveBotModelOption,
   resolveSelectableModelId,
 } from "@rakazo/core";
 import {
@@ -625,10 +626,8 @@ function SettingsContent({
   }, [bot.spaceId, modelLoadAttempt]);
 
   const connected = connectedModelChoices(credentials, catalog);
-  const storedModel = model.value.key ? parseModelOptionKey(model.value.key) : null;
-  const modelId = storedModel
-    ? resolveSelectableModelId(catalog, storedModel.provider, storedModel.modelId)
-    : null;
+  const storedModel = resolveBotModelOption(model.value.key, credentials, catalog);
+  const modelId = storedModel?.modelId ?? null;
   const modelKey =
     storedModel && modelId
       ? modelOptionKey(storedModel.provider, modelId, storedModel.modelCredentialId)

@@ -7223,6 +7223,12 @@ describe("saved model catalog checks", () => {
     expect(inference).not.toHaveBeenCalled();
   });
 
+  it("offers no new subscription choices or retry when live discovery is disabled", async () => {
+    const { botChoices, state, readDirectory } = codexFixture();
+    expect(await botChoices()).toMatchObject({ modelId: state.modelId, botModelIds: [] });
+    expect(readDirectory).not.toHaveBeenCalled();
+  });
+
   it("offers and checks a new model only on the selected subscription's trusted directory", async () => {
     const { credentials, infer, inference, readDirectory, state } = codexFixture(undefined, true);
     readDirectory.mockResolvedValue(codexDirectory);

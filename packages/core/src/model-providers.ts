@@ -298,6 +298,35 @@ export function resolveSelectableModelId(
   return trimmed;
 }
 
+/** Connection directories supply exact IDs. Legacy catalog selections may store a display label. */
+export function resolveBotModelOption(
+  key: string,
+  credentials: readonly CredentialModelRef[],
+  catalog: readonly CatalogModelRef[],
+) {
+  const selected = parseModelOptionKey(key);
+  if (!selected) return null;
+  if (selected.modelCredentialId) {
+    const credential = credentialForModel(
+      credentials,
+      selected.provider,
+      selected.modelId,
+      selected.modelCredentialId,
+    );
+    if (
+      !credential ||
+      credential.botModelIds !== undefined ||
+      credential.enabledModelIds?.length ||
+      credential.provider === "openai-compatible"
+    )
+      return selected;
+  }
+  return {
+    ...selected,
+    modelId: resolveSelectableModelId(catalog, selected.provider, selected.modelId),
+  };
+}
+
 /**
  * Models a connected provider can run. Catalog entries submit their API ids.
  * A saved display label expands to those ids instead of becoming the only choice.

@@ -17,7 +17,7 @@ import {
   GAZE_SHAPE_KEYS,
   gazeShapeLabel,
   modelOptionKey,
-  parseModelOptionKey,
+  resolveBotModelOption,
   resolveGazeAvatar,
   resolveSelectableModelId,
 } from "@rakazo/core";
@@ -211,14 +211,7 @@ export default function BotSettingsScreen() {
     () => connectedModelChoices(credentials, catalog),
     [catalog, credentials],
   );
-  const storedModel = modelKey ? parseModelOptionKey(modelKey) : null;
-  const selectedModel = storedModel
-    ? {
-        provider: storedModel.provider,
-        modelCredentialId: storedModel.modelCredentialId,
-        modelId: resolveSelectableModelId(catalog, storedModel.provider, storedModel.modelId),
-      }
-    : null;
+  const selectedModel = resolveBotModelOption(modelKey, credentials, catalog);
   const selectedModelKey = selectedModel
     ? modelOptionKey(selectedModel.provider, selectedModel.modelId, selectedModel.modelCredentialId)
     : "";

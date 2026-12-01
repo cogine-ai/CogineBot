@@ -535,6 +535,7 @@ export function createModelRoutes({
       const { actor, signal, stillAuthorized } = context;
       const { userId, spaceId } = actor;
       const catalogCache = input?.includeProviderCatalog ? apiKeyCatalog : undefined;
+      const unavailableBotModels = deps.env.modelLiveCatalogEnabled === false ? [] : null;
       const rows = await deps.prisma.userModelCredential.findMany({
         where: { userId },
         include: {
@@ -568,7 +569,7 @@ export function createModelRoutes({
           const botDirectory = input?.includeBotModels && row.provider === CHATGPT_OAUTH_PROVIDER;
           const fallback = () => ({
             ...modelCredentialDto(selected),
-            ...(botDirectory && { botModelIds: null }),
+            ...(botDirectory && { botModelIds: unavailableBotModels }),
           });
           const ciphertext = ciphertextById.get(row.secretId);
           if (!ciphertext) return { credential: fallback() };
@@ -617,7 +618,7 @@ export function createModelRoutes({
                 ? listAvailablePiCatalog({ [row.provider]: "api_key" })
                     .filter((entry) => entry.provider === row.provider)
                     .map((entry) => entry.id)
-                : null;
+                : unavailableBotModels;
           }
           if ((!input?.includeProviderCatalog && !botDirectory) || signal?.aborted)
             return { credential };
@@ -685,7 +686,10 @@ export function createModelRoutes({
           readback.map(async ({ credential, catalog, codexDirectory }) => {
             if (codexDirectory && (await codexDirectory.current())) {
               const botModels = input?.includeBotModels
-                ? { botModelIds: confirmedCodexModelIds(codexDirectory.models) }
+                ? {
+                    botModelIds:
+                      confirmedCodexModelIds(codexDirectory.models) ?? unavailableBotModels,
+                  }
                 : {};
               if (!input?.includeProviderCatalog) return { ...credential, ...botModels };
               const directory = codexConnectionDirectory(

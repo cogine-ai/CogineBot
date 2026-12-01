@@ -5,6 +5,7 @@ import {
   credentialForModel,
   modelOptionKey,
   parseModelOptionKey,
+  resolveBotModelOption,
   savedCompatibleModelIds,
 } from "./model-providers.js";
 
@@ -75,6 +76,21 @@ describe("connection-bound model choices", () => {
       ["both", astra],
       ["astra-only", astra],
     ]);
+  });
+
+  it("resolves legacy catalog labels while retaining exact directory and offline pins", () => {
+    const provider = "openai-codex";
+    const id = "gpt-6.2-astra";
+    const catalog = [{ provider, id: "dated-astra", label: id }];
+    const credential = { id: "one", label: "Subscription", provider };
+    const key = modelOptionKey(provider, id, credential.id);
+    expect(resolveBotModelOption(key, [credential], catalog)?.modelId).toBe("dated-astra");
+    for (const botModelIds of [[id], [], null]) {
+      expect(resolveBotModelOption(key, [{ ...credential, botModelIds }], catalog)?.modelId).toBe(
+        id,
+      );
+    }
+    expect(resolveBotModelOption(key, [], catalog)?.modelId).toBe(id);
   });
 
   it("never guesses a connection for an unbound, missing or unsupported pin", () => {
