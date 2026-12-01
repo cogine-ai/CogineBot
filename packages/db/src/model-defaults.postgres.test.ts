@@ -174,6 +174,47 @@ postgres("personal model defaults", () => {
     ).toBeTruthy();
   });
 
+  it.each([false, true])(
+    "restores only the inherited connection (still connected: %s)",
+    async (connected) => {
+      const original = await connect(actor, model, true);
+      expect(await write(account())).toMatchObject({ status: "updated" });
+      expect(await write(override(true))).toMatchObject({ status: "updated" });
+      const sibling = await connect(actor, alternate);
+      const where = { ...actor, credentialId: original.id };
+      if (connected) {
+        await db.prisma.spaceModelPreference.updateMany({
+          where,
+          data: { modelId: alternate.modelId },
+        });
+      } else {
+        await db.prisma.spaceModelPreference.deleteMany({ where });
+      }
+      const before = await read();
+      const input = {
+        ...override(false, 1, before.space.revision),
+        expectedChoice: before.effective.choice,
+      };
+      const seen: string[] = [];
+      const result = await runAsTenant(actor, () =>
+        updateModelDefaults(db.prisma, actor, input, {
+          canRestoreBinding: async (_tx, _choice, credential) => {
+            seen.push(credential.id);
+            return true;
+          },
+        }),
+      );
+      expect(result.status).toBe("updated");
+      expect(seen).toEqual(connected ? [original.id] : []);
+      expect(result.settings.effective.unavailable).toBe(connected ? null : "missing");
+      expect(
+        await db.prisma.spaceModelPreference.findFirst({
+          where: { ...actor, credentialId: sibling.id },
+        }),
+      ).toMatchObject({ modelId: alternate.modelId });
+    },
+  );
+
   it("binds the chosen account model locally without changing the Space override history", async () => {
     const connection = await connect(actor, model, true);
     const localFollower = await connect(follower, alternate);

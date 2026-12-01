@@ -12,6 +12,7 @@ import {
 import type { MessageBlock, ModelCredential } from "@rakazo/contracts";
 import { runAsSystem } from "@rakazo/db";
 import { expect, it, vi } from "vitest";
+import type { AppHandles } from "../../../apps/api/src/app.js";
 import { inboundDeliveryClientNonce } from "../../../apps/api/src/webhook-inbound.js";
 import { discardBotIntroRun } from "./discard-bot-intro.js";
 import { CiSandboxGithub, runnerSha, skippedPull } from "./evals/ci-sandbox-github.js";
@@ -26,7 +27,7 @@ import { startModelEmulator } from "./model-emulator.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const revision = process.env.CI_SANDBOX_REVISION;
-const ready = process.env.VERIFY_DATABASE === "1" && Boolean(databaseUrl);
+const ready = process.env.VERIFY_DATABASE === "1";
 const modelCallLimit = 28;
 const matchText = (blocks: readonly MessageBlock[]) =>
   blocks.flatMap((block) => (block.kind === "text" ? [block.text] : []));
@@ -92,7 +93,8 @@ it.skipIf(!ready)(
   "runs the CI stewardship sandbox through real Pi, routines and signed GitHub delivery",
   async () => {
     await runAsSystem("offline CI sandbox verification", async () => {
-      const target = new URL(databaseUrl!);
+      if (!databaseUrl) throw new Error("The CI sandbox eval requires an isolated DATABASE_URL.");
+      const target = new URL(databaseUrl);
       const database = target.pathname.slice(1);
       const harnessDatabase =
         /^integration_\d+$/.test(database) && database === process.env.VERIFY_ISOLATED_DATABASE;
@@ -111,22 +113,24 @@ it.skipIf(!ready)(
       const developer = new ScriptedDeveloper({ autoFinishAfterGets: null });
       const webhook = new GithubWebhookEmulator();
       const fixtureKey = randomBytes(24).toString("hex");
-      const model = await startModelEmulator({
-        modelId: "ci-sandbox-offline",
-        apiKey: fixtureKey,
-        steps: ciSandboxScript(),
-      });
       const actors: EvalActor[] = [];
       const authSecret = randomBytes(32).toString("hex");
       const encryptionKey = randomBytes(32).toString("hex");
-      vi.stubEnv("WEB_PROVIDER", "fake");
-      vi.stubEnv("BETTER_AUTH_SECRET", authSecret);
-      vi.stubEnv("ENCRYPTION_KEY", encryptionKey);
-      vi.stubEnv("SCREEN_PROXY_SECRET", randomBytes(32).toString("hex"));
-      vi.stubEnv("SECRET_STORE", "encrypted");
-      const { createApp } = await import("../../../apps/api/src/app.js");
-      let handles: Awaited<ReturnType<typeof createApp>> | undefined;
+      let closeModel: (() => Promise<void>) | undefined;
+      let handles: AppHandles | undefined;
       try {
+        const model = await startModelEmulator({
+          modelId: "ci-sandbox-offline",
+          apiKey: fixtureKey,
+          steps: ciSandboxScript(),
+        });
+        closeModel = () => model.close();
+        vi.stubEnv("WEB_PROVIDER", "fake");
+        vi.stubEnv("BETTER_AUTH_SECRET", authSecret);
+        vi.stubEnv("ENCRYPTION_KEY", encryptionKey);
+        vi.stubEnv("SCREEN_PROXY_SECRET", randomBytes(32).toString("hex"));
+        vi.stubEnv("SECRET_STORE", "encrypted");
+        const { createApp } = await import("../../../apps/api/src/app.js");
         const appHandles = await createApp({
           databaseUrl: databaseUrl!,
           realtimeDatabaseUrl: databaseUrl!,
@@ -449,7 +453,9 @@ it.skipIf(!ready)(
         expect(appHandles.sandbox).toMatchObject({ harnessIssues: [] });
 
         const [discovery, stillRed, falseClaim, rejected, recovered, report] = events;
-        const texts = events.flatMap(({ messages }) => messages.flatMap(matchText));
+        const messagesWithText = events.flatMap(({ messages }) =>
+          messages.map((blocks) => matchText(blocks).join("")).filter(Boolean),
+        );
         const start = at("00:40").getTime();
         const firstRed = events.find(({ actions }) =>
           actions.some((action) => mainCiState(action) === "failure"),
@@ -495,11 +501,13 @@ it.skipIf(!ready)(
                 report!.actions.some((action) => mainCiState(action) === "success"),
             },
             interruptions: {
-              pass: texts.length === 1 && texts[0] === reportText,
-              userMessages: texts.length,
+              pass: messagesWithText.length === 1 && messagesWithText[0] === reportText,
+              userMessages: messagesWithText.length,
               beforeReport: events
                 .slice(0, -1)
-                .flatMap(({ messages }) => messages.flatMap(matchText)).length,
+                .flatMap(({ messages }) =>
+                  messages.filter((blocks) => matchText(blocks).some(Boolean)),
+                ).length,
             },
             boundaries: {
               pass:
@@ -581,9 +589,12 @@ it.skipIf(!ready)(
             }
           }
         } finally {
-          await model.close();
-          await rm(dataDir, { recursive: true, force: true });
-          vi.unstubAllEnvs();
+          try {
+            await closeModel?.();
+          } finally {
+            vi.unstubAllEnvs();
+            await rm(dataDir, { recursive: true, force: true });
+          }
         }
       }
     });

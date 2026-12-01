@@ -519,37 +519,43 @@ describe("real Pi built-in discovery and execution", () => {
     },
   );
 
-  it("preserves the current bot-creation fields through the real deferred wrapper", async () => {
-    provider.stream
-      .mockImplementationOnce(() =>
-        response([
-          call("spawn", USE_TOOL, {
-            name: "spawn_bot",
-            arguments: {
-              name: "Scout",
-              title: "Finds venues",
-              instructions: "Ask before booking anything.",
-              computer_mode: "team",
-            },
-          }),
-        ]),
-      )
-      .mockImplementation(() => response());
-    const execute = vi.fn<NonNullable<AgentRunRequest["executeTool"]>>(async () => ({ ok: true }));
-    await consume(request([builtin("spawn_bot")], { executeTool: execute }));
-    expect(execute).toHaveBeenCalledOnce();
-    expect(execute.mock.calls[0]?.slice(0, 3)).toEqual([
-      "spawn_bot",
-      {
-        name: "Scout",
-        title: "Finds venues",
-        instructions: "Ask before booking anything.",
-        prompt: "",
-        computer_mode: "team",
-      },
-      JSON.stringify(["pi-tool", "main", "spawn"]),
-    ]);
-  });
+  it.each([false, true])(
+    "preserves bot creation through the deferred wrapper (explicit mode: %s)",
+    async (explicit) => {
+      const mode: Record<string, string> = explicit ? { computer_mode: "team" } : {};
+      provider.stream
+        .mockImplementationOnce(() =>
+          response([
+            call("spawn", USE_TOOL, {
+              name: "spawn_bot",
+              arguments: {
+                name: "Scout",
+                title: "Finds venues",
+                instructions: "Ask before booking anything.",
+                ...mode,
+              },
+            }),
+          ]),
+        )
+        .mockImplementation(() => response());
+      const execute = vi.fn<NonNullable<AgentRunRequest["executeTool"]>>(async () => ({
+        ok: true,
+      }));
+      await consume(request([builtin("spawn_bot")], { executeTool: execute }));
+      expect(execute).toHaveBeenCalledOnce();
+      expect(execute.mock.calls[0]?.slice(0, 3)).toEqual([
+        "spawn_bot",
+        {
+          name: "Scout",
+          title: "Finds venues",
+          instructions: "Ask before booking anything.",
+          prompt: "",
+          ...mode,
+        },
+        JSON.stringify(["pi-tool", "main", "spawn"]),
+      ]);
+    },
+  );
 
   it.each(["not_offered", FIND_TOOL, USE_TOOL])(
     "rejects an unavailable or recursive inner target %s",

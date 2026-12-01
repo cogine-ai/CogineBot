@@ -18,7 +18,7 @@ name: Offline model settings
     element: "OpenAI-compatible server URL"
 - copyTextFrom: "OpenAI-compatible server URL"
 - assertTrue: ${maestro.copiedText === "http://127.0.0.1:11436/v1"}
-- takeScreenshot: 01a-url-draft
+- takeScreenshot: 01-url-draft
 - scrollUntilVisible:
     element: "Custom headers"
 - tapOn: "Custom headers"
@@ -26,7 +26,7 @@ name: Offline model settings
 - tapOn: "Header name"
 - inputText: "X-Fixture-Draft"
 - hideKeyboard
-- takeScreenshot: 01-connection-draft
+- takeScreenshot: 02-connection-draft
 # Leave without saving, then re-open the same connection.
 - tapOn: "Back"
 - openLink: "coginebot:///models"
@@ -34,18 +34,18 @@ name: Offline model settings
     element: "OpenAI-compatible server URL"
 - copyTextFrom: "OpenAI-compatible server URL"
 - assertTrue: ${maestro.copiedText === "http://127.0.0.1:11435/v1"}
-- takeScreenshot: 02a-url-reopened
+- takeScreenshot: 03-url-reopened
 - scrollUntilVisible:
     element: "Custom headers"
 - tapOn: "Custom headers"
 - assertVisible: "Add header"
 - assertNotVisible: "Remove header"
-- takeScreenshot: 02-connection-reopened
+- takeScreenshot: 04-connection-reopened
 - scrollUntilVisible:
     element: "Add connected model"
 - tapOn: "Add connected model"
 - assertVisible: ".*fixture-backup"
-- takeScreenshot: 03-backup-picker
+- takeScreenshot: 05-backup-picker
 - tapOn: "Cancel"
 - tapOn: "Back"
 - openLink: "coginebot:///models"
@@ -53,7 +53,7 @@ name: Offline model settings
     element: "Add connected model"
 - assertVisible: "1[.] .*fixture-primary"
 - assertNotVisible: "2[.] .*fixture-backup"
-- takeScreenshot: 04-backup-cancelled
+- takeScreenshot: 06-backup-cancelled
 - tapOn: "Add connected model"
 - tapOn: ".*fixture-backup"
 - scrollUntilVisible:
@@ -61,10 +61,10 @@ name: Offline model settings
 - tapOn: "Save backups"
 - scrollUntilVisible:
     element: "Backup models saved[.]"
-- takeScreenshot: 05-backup-saved
+- takeScreenshot: 07-backup-saved
 - tapOn: "Back"
 - openLink: "coginebot:///models"
 - scrollUntilVisible:
     element: "2[.] .*fixture-backup"
 - assertVisible: "1[.] .*fixture-primary"
-- takeScreenshot: 06-backups-reopened
+- takeScreenshot: 08-backups-reopened

@@ -607,16 +607,14 @@ export async function claimSteering(
           )
         : -1;
       const resetCandidate = claimed[resetIndex];
-      if (resetCandidate) {
-        // Fence the claim before task writes, in the same order as cancellation.
-        const [locked] = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id FROM public.runs
-          WHERE id = ${input.runId} AND status = 'running'
-            AND "leaseOwner" = ${input.leaseOwner} AND "leaseFence" = ${input.leaseFence}
-          FOR UPDATE
-        `;
-        if (!locked) return [];
-      }
+      // Fence the claim before task writes, in the same order as cancellation.
+      const [locked] = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM public.runs
+        WHERE id = ${input.runId} AND status = 'running'
+          AND "leaseOwner" = ${input.leaseOwner} AND "leaseFence" = ${input.leaseFence}
+        FOR UPDATE
+      `;
+      if (!locked) return [];
       const selections = steering.map((item) => item.connectionIds ?? []);
       await updateTaskConnectionSelection(tx, run, run.taskId, selections);
       const now = new Date();

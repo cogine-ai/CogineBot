@@ -474,19 +474,30 @@ export class InMemoryJobQueue implements JobPublisher, JobWorkerHost {
         return;
       }
     }
+    this.schedule(stored);
+  }
+
+  private schedule(stored: QueuedJob) {
     const delay = stored.availableAt
       ? Math.max(0, stored.availableAt.getTime() - this.nowFor(stored))
       : 0;
-    const timer = setTimeout(() => {
-      this.timers.delete(timer);
-      this.scheduled.delete(timer);
-      if (stored.replaceKey && this.keyed.get(stored.replaceKey) === timer) {
-        this.keyed.delete(stored.replaceKey);
-      }
-      const handlers = this.handlers;
-      if (!handlers) return;
-      void this.dispatch(handlers, stored);
-    }, delay);
+    const timer = setTimeout(
+      () => {
+        this.timers.delete(timer);
+        this.scheduled.delete(timer);
+        if (stored.replaceKey && this.keyed.get(stored.replaceKey) === timer) {
+          this.keyed.delete(stored.replaceKey);
+        }
+        const handlers = this.handlers;
+        if (!handlers) return;
+        if (stored.availableAt && stored.availableAt.getTime() > this.nowFor(stored)) {
+          this.schedule(stored);
+          return;
+        }
+        void this.dispatch(handlers, stored);
+      },
+      Math.min(delay, 2_147_483_647),
+    );
     this.timers.add(timer);
     this.scheduled.set(timer, stored);
     if (stored.replaceKey) this.keyed.set(stored.replaceKey, timer);

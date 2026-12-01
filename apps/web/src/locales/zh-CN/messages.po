@@ -8213,3 +8213,55 @@ msgstr "搜索 {0} 个模型"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Using {0}"
 msgstr "正在使用 {0}"
+
+msgid "Approval model"
+msgstr "审批模型"
+
+msgid "Use default"
+msgstr "使用默认模型"
+
+msgid "Loading models…"
+msgstr "正在加载模型…"
+
+msgid "Could not load models"
+msgstr "无法加载模型"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model backups"
+msgstr "备用审批模型"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model scope"
+msgstr "审批模型范围"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model source"
+msgstr "审批模型来源"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Several connections match. Choose one for this Space."
+msgstr "有多个连接匹配，请为此 Space 选择一个。"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Connect a model in this Space."
+msgstr "请在此 Space 连接模型。"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Temporarily unavailable"
+msgstr "暂不可用"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This connection uses its default thinking level."
+msgstr "此连接使用默认思考级别。"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Change my default approval models?"
+msgstr "更改我的默认审批模型？"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Saved value"
+msgstr "已保存值"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Save without unavailable backups?"
+msgstr "省略不可用的备用模型并保存？"

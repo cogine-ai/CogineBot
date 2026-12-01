@@ -486,7 +486,7 @@ export function createModelRoutes({
                 expectedRevision: credential.connectionRevision,
               },
               undefined,
-              { lockConnection: true },
+              { lockConnection: true, catalogSelections: deps.providerCatalogSelections },
             );
             return true;
           } catch (error) {
@@ -675,6 +675,7 @@ export function createModelRoutes({
               return {
                 ...credential,
                 ...(directory.models.length ? { connectionCatalogModels: directory.models } : {}),
+                connectionCatalogImages: directory.images,
                 savedModelDirectory: directory.savedModelDirectory,
               };
             }

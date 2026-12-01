@@ -7706,3 +7706,99 @@ msgstr "Écriture de {object}"
 #: src/lib/run-status-label.ts
 msgid "Writing a file"
 msgstr "Écriture d’un fichier"
+
+msgid "Approval model"
+msgstr "Modèle d’approbation"
+
+msgid "Use default"
+msgstr "Utiliser le modèle par défaut"
+
+msgid "Loading models…"
+msgstr "Chargement des modèles…"
+
+msgid "Could not load models"
+msgstr "Impossible de charger les modèles"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model backups"
+msgstr "Modèles de secours pour les approbations"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model scope"
+msgstr "Portée du modèle d’approbation"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model source"
+msgstr "Source du modèle d’approbation"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Follow my default"
+msgstr "Utiliser mes valeurs par défaut"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Override in this Space"
+msgstr "Personnaliser dans cet espace"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Several connections match. Choose one for this Space."
+msgstr "Plusieurs connexions correspondent. Choisissez-en une pour cet espace."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Connect a model in this Space."
+msgstr "Connectez un modèle dans cet espace."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Temporarily unavailable"
+msgstr "Temporairement indisponible"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This connection uses its default thinking level."
+msgstr "Cette connexion utilise son niveau de raisonnement par défaut."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Change my default approval models?"
+msgstr "Modifier mes modèles d’approbation par défaut ?"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "My default"
+msgstr "Mes valeurs par défaut"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This Space"
+msgstr "Cet espace"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "System default"
+msgstr "Valeurs par défaut du système"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "No account default"
+msgstr "Aucune valeur par défaut du compte"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Settings changed elsewhere."
+msgstr "Les paramètres ont été modifiés ailleurs."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Choose a model connection in this Space."
+msgstr "Choisissez une connexion de modèle dans cet espace."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Following Spaces use their own connection for new runs."
+msgstr "Les espaces qui suivent ces valeurs utilisent leur propre connexion pour les nouvelles exécutions."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Confirm"
+msgstr "Confirmer"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Reload"
+msgstr "Recharger"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Saved value"
+msgstr "Valeur enregistrée"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Save without unavailable backups?"
+msgstr "Enregistrer sans les modèles de secours indisponibles ?"

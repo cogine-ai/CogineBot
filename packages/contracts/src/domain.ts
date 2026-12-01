@@ -1325,6 +1325,8 @@ export const ModelCredentialSchema = z.object({
   providerListedModelIds: z.array(z.string()).optional(),
   /** Additional model entries scoped to the current revision of this connection. */
   connectionCatalogModels: z.array(z.lazy(() => ModelCatalogEntrySchema)).optional(),
+  /** Image declarations for bundled models, scoped to this connection revision. */
+  connectionCatalogImages: z.record(z.string(), z.boolean().nullable()).optional(),
   savedProviderCatalogModelIds: z.array(z.string()).optional(),
   /** A signed saved key can be tested, and a live directory can also confirm a replacement. */
   providerCatalogInferenceProbe: z.enum(["saved", "replacement"]).optional(),
@@ -1364,15 +1366,77 @@ export const ModelBackupChoiceSchema = z.object({
 });
 export type ModelBackupChoice = z.infer<typeof ModelBackupChoiceSchema>;
 
+export const ApprovalThinkingLevelSchema = ThinkingLevelSchema.exclude(["off"]);
+
 export const ApprovalModelChoiceSchema = ModelBackupChoiceSchema.pick({
   provider: true,
   modelId: true,
-}).extend({ modelCredentialId: Id });
+}).extend({
+  modelCredentialId: Id,
+  thinkingLevel: ApprovalThinkingLevelSchema.nullable().optional(),
+});
+export type ApprovalModelChoice = z.infer<typeof ApprovalModelChoiceSchema>;
+
+export const ApprovalModelBackupListSchema = z
+  .array(ApprovalModelChoiceSchema)
+  .max(MAX_MODEL_BACKUPS);
 
 export const ApprovalModelSettingsSchema = z.object({
   model: ApprovalModelChoiceSchema.nullable(),
+  backups: ApprovalModelBackupListSchema.optional(),
   revision: z.number().int().nonnegative(),
 });
+export type ApprovalModelSettings = z.infer<typeof ApprovalModelSettingsSchema>;
+
+const ApprovalModelSelectionSchema = ApprovalModelChoiceSchema.extend({
+  expectedConnectionRevision: z.number().int().positive(),
+});
+
+const ApprovalModelWriteSchema = z.object({
+  model: ApprovalModelSelectionSchema.nullable(),
+  backups: z.array(ApprovalModelSelectionSchema).max(MAX_MODEL_BACKUPS),
+  expectedRevision: z.number().int().nonnegative(),
+});
+
+const ApprovalModelOverrideBaselineSchema = z.object({
+  accountRevision: z.number().int().nonnegative(),
+  effectiveVersion: z.string().regex(/^[a-f0-9]{64}$/u),
+});
+
+export const ReplaceInheritedApprovalModelsInputSchema = ApprovalModelWriteSchema.extend({
+  overrideBaseline: ApprovalModelOverrideBaselineSchema,
+});
+export type ReplaceInheritedApprovalModelsInput = z.infer<
+  typeof ReplaceInheritedApprovalModelsInputSchema
+>;
+
+export const ApprovalModelSaveInputSchema = ApprovalModelWriteSchema.partial({
+  model: true,
+  backups: true,
+})
+  .extend({
+    enableSpaceOverride: z.literal(true).optional(),
+    overrideBaseline: ApprovalModelOverrideBaselineSchema.optional(),
+  })
+  .refine(({ model, backups }) => model !== undefined || backups !== undefined, {
+    message: "Choose which approval models to update",
+  })
+  .refine(
+    ({ enableSpaceOverride, overrideBaseline, model, backups }) =>
+      enableSpaceOverride ? model !== undefined && backups !== undefined : !overrideBaseline,
+    {
+      message: "Choose the complete Space approval settings.",
+    },
+  );
+export type ApprovalModelSaveInput = z.infer<typeof ApprovalModelSaveInputSchema>;
+
+export const ApprovalModelOptionSchema = ApprovalModelSelectionSchema.extend({
+  modelLabel: z.string(),
+  connectionLabel: z.string(),
+  thinkingLevels: z.array(ApprovalThinkingLevelSchema).optional(),
+  availableInSpace: z.boolean().optional(),
+});
+export type ApprovalModelOption = z.infer<typeof ApprovalModelOptionSchema>;
 
 export const ModelBackupListSchema = z
   .array(ModelBackupChoiceSchema)

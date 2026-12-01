@@ -26,6 +26,7 @@ export const SpaceModelDefaultHistory = spaceVersion
   .extend({
     receipt: receipt.optional(),
     choice: DefaultModelChoiceSchema.optional(),
+    inheritedCredentialId: Id.optional(),
   })
   .array();
 

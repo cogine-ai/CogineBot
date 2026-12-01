@@ -46,7 +46,8 @@ export type CodexCatalogModel = {
   slug: string;
   reasoningEfforts: string[];
   contextWindow?: number;
-  supportsImages: boolean;
+  /** Absent when the account catalog does not declare its image input support. */
+  supportsImages?: boolean;
   supportsFastTier: boolean;
 };
 
@@ -68,8 +69,10 @@ type CodexConnectionScope = { secretId: string; connectionRevision: number };
  */
 export type CodexCatalogAccount = {
   accountId: string;
+  /** Identifies the bearer snapshot even before it belongs to a saved connection. */
+  bearerDigest: string;
   accessToken: () => Promise<string | null>;
-  connection?: CodexConnectionScope & { bearerDigest: string };
+  connection?: CodexConnectionScope;
 };
 
 type CodexCacheReadOptions = {
@@ -210,7 +213,11 @@ export function parseCodexCatalog(payload: unknown): CodexCatalogModel[] | undef
     if (typeof entry.slug !== "string" || !isValidSlug(entry.slug)) return undefined;
     const reasoningEfforts = parseReasoningEfforts(entry.supported_reasoning_levels);
     const contextWindow = parseContextWindow(entry.context_window);
-    const supportsImages = stringListContains(entry.input_modalities, "image");
+    const modalities = entry.input_modalities;
+    const supportsImages =
+      modalities === undefined || modalities === null
+        ? undefined
+        : stringListContains(modalities, "image");
     const supportsFastTier = stringListContains(entry.additional_speed_tiers, "fast");
     if (
       reasoningEfforts === INVALID ||
@@ -224,7 +231,7 @@ export function parseCodexCatalog(payload: unknown): CodexCatalogModel[] | undef
       slug: entry.slug,
       reasoningEfforts,
       ...(contextWindow !== undefined ? { contextWindow } : {}),
-      supportsImages,
+      ...(supportsImages !== undefined ? { supportsImages } : {}),
       supportsFastTier,
     });
   }
@@ -308,7 +315,7 @@ export class CodexCatalogCache implements CodexLiveCatalog {
       account.accountId,
       account.connection?.secretId,
       account.connection?.connectionRevision,
-      account.connection?.bearerDigest,
+      account.bearerDigest,
     ]);
     const { models, failure } = await this.cache.readObservation(
       key,
@@ -375,9 +382,8 @@ function codexAccountHandle(
   const { access, expires } = credential;
   return {
     accountId,
-    ...(connection && {
-      connection: { ...connection, bearerDigest: credentialDigest(access) },
-    }),
+    bearerDigest: credentialDigest(access),
+    ...(connection && { connection }),
     accessToken: async () => {
       if (expires > Date.now()) return access;
       onExpiredToken?.();
@@ -409,9 +415,9 @@ export async function codexLiveModel(
   return models?.find((model) => model.slug === modelId);
 }
 
-function trustedCodexDirectory(
+export function trustedCodexDirectory(
   models: readonly CodexCatalogModel[] | undefined,
-  known: ReadonlySet<string>,
+  known: ReadonlySet<string> = knownCodexSlugs(),
 ) {
   return models &&
     known.size > 0 &&
@@ -421,14 +427,24 @@ function trustedCodexDirectory(
     : undefined;
 }
 
+function firstCodexModelBySlug(models: readonly CodexCatalogModel[]) {
+  const bySlug = new Map<string, CodexCatalogModel>();
+  for (const model of models) {
+    if (!bySlug.has(model.slug)) bySlug.set(model.slug, model);
+  }
+  return bySlug;
+}
+
 /** Directory-only choices for the account whose credential the caller loaded. */
 export function codexConnectionDirectory(
   models: readonly CodexCatalogModel[] | undefined,
   savedId: string | undefined,
   inferenceProbesEnabled = false,
 ) {
-  const known = knownCodexSlugs();
-  const anchor = listPiCatalog().find((entry) => entry.provider === CHATGPT_OAUTH_PROVIDER);
+  const bundled = listPiCatalog().filter((entry) => entry.provider === CHATGPT_OAUTH_PROVIDER);
+  const known = new Set(bundled.map(({ id }) => id));
+  const anchor = bundled[0];
+  const accountModels = firstCodexModelBySlug(models ?? []);
   const observed = trustedCodexDirectory(models, known);
   const discovered = new Map<string, PiCatalogEntry>();
   const entryFor = (id: string, live?: CodexCatalogModel): PiCatalogEntry | undefined => {
@@ -447,7 +463,7 @@ export function codexConnectionDirectory(
       oauthLabel: anchor.oauthLabel,
       contextWindow: model.contextWindow,
       maxTokens: model.maxTokens,
-      images: live?.supportsImages ?? false,
+      images: live?.supportsImages,
       reasoning: Boolean(thinkingLevels?.some((level) => level !== "off")),
       thinkingLevels: thinkingLevels ?? ["off"],
       ...(live && inferenceProbesEnabled ? { inferenceProbe: true } : {}),
@@ -460,6 +476,15 @@ export function codexConnectionDirectory(
   const retained = savedId && !discovered.has(savedId) ? entryFor(savedId) : undefined;
   return {
     models: [...discovered.values(), ...(retained ? [retained] : [])],
+    images: Object.fromEntries(
+      bundled
+        .filter(({ id }) => codexAccountCatalogModelIds.has(id) || accountModels.has(id))
+        .map(({ id, images }) => [
+          id,
+          accountModels.get(id)?.supportsImages ??
+            (codexAccountCatalogModelIds.has(id) ? null : (images ?? null)),
+        ]),
+    ),
     savedModelDirectory: retained
       ? {
           confirmationRequired: true as const,
@@ -602,7 +627,7 @@ export function applyCodexLiveCatalog(
   const trusted = new Map<string, Map<string, CodexCatalogModel>>();
   for (const [secretId, models] of liveBySecretId) {
     if (!models.some((model) => knownSlugs.has(model.slug))) continue;
-    trusted.set(secretId, new Map(models.map((model) => [model.slug, model])));
+    trusted.set(secretId, firstCodexModelBySlug(models));
   }
   if (trusted.size === 0) return [...base];
   const baseSet = new Set(base);

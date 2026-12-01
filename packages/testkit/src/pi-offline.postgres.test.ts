@@ -306,6 +306,7 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
       const subscriptionModels = codexAnchors
         .slice(0, Math.ceil(codexAnchors.length / 4))
         .map(({ id }) => id);
+      const sharedImageModel = "gpt-6.1-sol";
       const catalogProbe: typeof probeCatalogProviderModels = (input, _fetch, signal) =>
         probeCatalogProviderModels(
           input,
@@ -365,14 +366,19 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
                       ? [...subscriptionModels, modelId]
                       : [modelId];
                 return Response.json({
-                  models: modelIds.map((slug) => ({
-                    slug,
-                    visibility: "list",
-                    supported_in_api: true,
-                    input_modalities:
-                      slug === subscriptionDirectoryModel ? ["text", "image"] : ["text"],
-                    supported_reasoning_levels: [{ effort: "low" }],
-                  })),
+                  models: [...new Set(discovered ? [...modelIds, sharedImageModel] : modelIds)].map(
+                    (slug) => ({
+                      slug,
+                      visibility: "list",
+                      supported_in_api: true,
+                      input_modalities:
+                        slug === subscriptionDirectoryModel ||
+                        (slug === sharedImageModel && requestedAccount === otherAccountId)
+                          ? ["text", "image"]
+                          : ["text"],
+                      supported_reasoning_levels: [{ effort: "low" }],
+                    }),
+                  ),
                 });
               },
             })
@@ -473,6 +479,12 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           const connections = await rpc<ModelCredential[]>(app, cookie, "models/credentials", {
             includeProviderCatalog: true,
           });
+          expect(
+            connections.find(({ id }) => id === connection.id)?.connectionCatalogImages,
+          ).toMatchObject({ [sharedImageModel]: false });
+          expect(
+            connections.find(({ id }) => id === otherConnection.id)?.connectionCatalogImages,
+          ).toMatchObject({ [sharedImageModel]: true });
           expect(
             connections.find(({ id }) => id === connection.id)?.connectionCatalogModels,
           ).toEqual([

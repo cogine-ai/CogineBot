@@ -113,6 +113,7 @@ export function patchRoutineTiming(
   const nextFloor = resumingAfterFailure && startAt?.getTime() === now.getTime() ? null : startAt;
   let nextRunAt = current.nextRunAt;
 
+  let awaitingRun = false;
   if (oneShot) {
     if (input.runAt && !active) {
       throw new RoutineTimingError("Resume this one-shot to save a new run time.");
@@ -121,8 +122,12 @@ export function patchRoutineTiming(
       throw new RoutineTimingError("Run time must be in the future.");
     }
     nextRunAt = input.runAt ?? nextRunAt;
-    const awaitingRun =
-      current.active && !cadenceChanged && current.autoCompletedRunId && !nextRunAt;
+    awaitingRun =
+      active &&
+      current.active &&
+      !cadenceChanged &&
+      Boolean(current.autoCompletedRunId) &&
+      !nextRunAt;
     if (active && !awaitingRun && (!nextRunAt || (input.active === true && nextRunAt <= now))) {
       throw new RoutineTimingError("Add a run time for this one-shot.");
     }
@@ -162,6 +167,7 @@ export function patchRoutineTiming(
   const changed =
     retime || active !== current.active || nextRunAt?.getTime() !== current.nextRunAt?.getTime();
   return {
+    awaitingRun,
     changed,
     data: { crons, timezone, active, nextRunAt, startAt, intervalBased, intervalAnchorAt },
   };

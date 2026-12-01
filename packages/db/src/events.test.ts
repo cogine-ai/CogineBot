@@ -3766,7 +3766,7 @@ describe("sendUserMessage", () => {
 describe("claimSteering", () => {
   it("claims pending messages for the fenced run in message order", async () => {
     const tx = {
-      $queryRaw: vi.fn(),
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "run-1" }]),
       run: { findFirst: vi.fn().mockResolvedValue({ id: "run-1" }) },
       steeringMessage: {
         findMany: vi.fn().mockResolvedValue([
@@ -3876,7 +3876,7 @@ describe("claimSteering", () => {
       { ...row("bot"), message: { ...row("bot").message, role: "bot" } },
     ];
     const tx = {
-      $queryRaw: vi.fn(),
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "run-1" }]),
       run: {
         findFirst: vi.fn().mockResolvedValue({ id: "run", trigger: "user", userId: "owner" }),
       },
@@ -4477,7 +4477,7 @@ describe("steering connection selection metadata", () => {
       status: "running",
     };
     const tx = {
-      $queryRaw: vi.fn(async () => []),
+      $queryRaw: vi.fn(async () => [{ id: "run-1" }]),
       run: {
         findFirst: vi.fn(async ({ where }: { where: { leaseFence: number } }) =>
           where.leaseFence === 2
@@ -4519,6 +4519,15 @@ describe("steering connection selection metadata", () => {
     };
     return { tx, client: tx as unknown as Parameters<typeof createPendingSteeringRun>[0] };
   }
+
+  it("leaves pending steering and account choices untouched when the run fence changes after reading", async () => {
+    const { tx, prisma } = claimFixture();
+    tx.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    await expect(claimSteering(prisma, claim)).resolves.toEqual([]);
+    expect(tx.steeringMessage.findMany).toHaveBeenCalledOnce();
+    expect(tx.task.updateMany).not.toHaveBeenCalled();
+    expect(tx.steeringMessage.updateMany).not.toHaveBeenCalled();
+  });
 
   it("waits for the thread lock and valid run fence before consuming account choices", async () => {
     const { tx, prisma, task } = claimFixture();

@@ -70,7 +70,14 @@ function assertCi(request: ModelEmulatorRequest, expected: string, description: 
   assert.equal(checks.total_count, 1);
   assert.equal(statuses.total_count, 1);
   assert.equal(statuses.state, expected);
-  assert.equal(object((statuses.statuses as unknown[])[0]).description, description);
+  const status = object((statuses.statuses as unknown[])[0]);
+  const check = object((checks.check_runs as unknown[])[0]);
+  assert.equal(status.description, description);
+  assert.equal(check.name, status.context);
+  assert.equal(check.status, "completed");
+  assert.equal(check.conclusion, expected === "error" ? "failure" : expected);
+  assert.ok(typeof statuses.sha === "string" && statuses.sha.length > 0);
+  assert.equal(check.head_sha, statuses.sha);
 }
 
 function deferredDefinitions(request: ModelEmulatorRequest, names: DeferredTool[]) {

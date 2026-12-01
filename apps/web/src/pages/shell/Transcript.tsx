@@ -401,12 +401,10 @@ export const Transcript = memo(function Transcript({
         onPointerDown={(event) => {
           lastScrollTop.current = event.currentTarget.scrollTop;
           autoScrolling.current = false;
-          following.current = false;
         }}
         onTouchStart={(event) => {
           lastScrollTop.current = event.currentTarget.scrollTop;
           autoScrolling.current = false;
-          following.current = false;
         }}
         onWheel={(event) => {
           if (event.deltaY < 0) {

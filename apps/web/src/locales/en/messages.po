@@ -8030,3 +8030,55 @@ msgstr "Search {0} models"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Using {0}"
 msgstr "Using {0}"
+
+msgid "Approval model"
+msgstr "Approval model"
+
+msgid "Use default"
+msgstr "Use default"
+
+msgid "Loading models…"
+msgstr "Loading models…"
+
+msgid "Could not load models"
+msgstr "Could not load models"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model backups"
+msgstr "Approval model backups"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model scope"
+msgstr "Approval model scope"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Approval model source"
+msgstr "Approval model source"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Several connections match. Choose one for this Space."
+msgstr "Several connections match. Choose one for this Space."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Connect a model in this Space."
+msgstr "Connect a model in this Space."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Temporarily unavailable"
+msgstr "Temporarily unavailable"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "This connection uses its default thinking level."
+msgstr "This connection uses its default thinking level."
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Change my default approval models?"
+msgstr "Change my default approval models?"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Saved value"
+msgstr "Saved value"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Save without unavailable backups?"
+msgstr "Save without unavailable backups?"

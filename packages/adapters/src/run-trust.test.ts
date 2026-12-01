@@ -85,6 +85,24 @@ describe("website trust across Bot assignments", () => {
     ]);
     expect(await trust.loadOwnerWebsiteSites()).toEqual(new Set(["example.com"]));
     expect(await trust.loadOwnerWords()).toBe("");
+    expect(await trust.mayUseSpaceWebsiteAccess()).toBe(true);
+  });
+
+  it("requires verified non-webhook ancestry for the Space website setting", async () => {
+    const delegated = assignment("tester", "developer");
+    const middle = assignment("developer", "root");
+    const webhook = { ...owner(), trigger: "webhook" };
+    for (const parents of [
+      [middle, webhook],
+      [webhook],
+      [middle],
+      [{ ...middle, spaceId: "other" }],
+    ]) {
+      expect(await fixture(delegated, parents).trust.mayUseSpaceWebsiteAccess()).toBe(false);
+    }
+    expect(
+      await fixture(assignment("tester", "root"), [webhook]).trust.mayUseSpaceWebsiteAccess(),
+    ).toBe(false);
   });
 
   it("does not follow a cross-Space or different-owner link", async () => {
@@ -110,9 +128,11 @@ describe("website trust across Bot assignments", () => {
     );
     const bounded = fixture(assignment("tester", "hop-0"), [...parents, owner()]);
     expect(await bounded.trust.loadOwnerWebsiteSites()).toEqual(new Set());
+    expect(await bounded.trust.mayUseSpaceWebsiteAccess()).toBe(false);
     expect(bounded.findFirst).toHaveBeenCalledTimes(10);
     const cycle = fixture(assignment("tester", "developer"), [assignment("developer", "tester")]);
     expect(await cycle.trust.loadOwnerWebsiteSites()).toEqual(new Set());
+    expect(await cycle.trust.mayUseSpaceWebsiteAccess()).toBe(false);
     expect(cycle.findFirst).toHaveBeenCalledTimes(1);
   });
 });

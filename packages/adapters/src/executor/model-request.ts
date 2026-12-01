@@ -770,7 +770,7 @@ export async function resolveModelKey(
   modelId: string,
   registerSecrets?: (values: string[]) => void,
   requireStoredSecret = false,
-  waitForThinkingCapabilities = false,
+  codexThinkingRead?: "wait" | "fresh",
 ): Promise<{
   authorize?: () => Promise<void>;
   modelCredentialId: string | null;
@@ -900,11 +900,20 @@ export async function resolveModelKey(
           throw new UnavailableModelForAuthError(
             "Confirm this model for the current API key or choose another model in Settings.",
           );
-        if (provider === CHATGPT_OAUTH_PROVIDER && !liveCodex) {
-          liveCodex = await codexLiveModel(deps.codexCatalog, userId, resolved.secret, modelId, {
-            connection: credential,
-            waitMs: waitForThinkingCapabilities ? CODEX_MODEL_CHECK_WAIT_MS : 0,
-          });
+        let codexThinkingModel = liveCodex;
+        if (provider === CHATGPT_OAUTH_PROVIDER && (!liveCodex || codexThinkingRead === "fresh")) {
+          codexThinkingModel = await codexLiveModel(
+            deps.codexCatalog,
+            userId,
+            resolved.secret,
+            modelId,
+            {
+              connection: credential,
+              waitMs: codexThinkingRead === "wait" ? CODEX_MODEL_CHECK_WAIT_MS : 0,
+              ...(codexThinkingRead === "fresh" && { freshOnly: true }),
+            },
+          );
+          liveCodex ??= codexThinkingModel;
         }
         assertCompatibleModelEnabled(credential, resolved.secret, modelId);
         const oauth = resolved.secret.kind === "oauth" ? resolved.secret.credential : undefined;
@@ -934,7 +943,7 @@ export async function resolveModelKey(
           contextWindow: settings.contextWindow,
           reasoning: settings.reasoning,
           providerCatalogModel: confirmedCatalogChoice,
-          thinkingLevels: liveCodex && liveThinkingLevels(liveCodex),
+          thinkingLevels: codexThinkingModel && liveThinkingLevels(codexThinkingModel),
           maxTokens: settings.maxTokens,
           thinkingLevel:
             resolved.secret.kind === "openai_compatible"

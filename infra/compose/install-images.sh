@@ -340,7 +340,7 @@ prepare_proxy_env
 pull_recovered=false
 pull_images() {
   local context plugin source images image
-  local public_image='^(ghcr\.io/cogine-ai/coginebot/(app|computer|updater)|((docker\.io|index\.docker\.io)/)?(library/)?(busybox|postgres))([:@]|$)'
+  local public_image='^(ghcr\.io/cogine-ai/coginebot/(app|computer|updater)|((docker\.io|index\.docker\.io)/)?(library/)?(busybox|postgres))([:@][^/]*)?$'
   pull_directory="$(mktemp -d "${TMPDIR:-/tmp}/coginebot-pull.XXXXXX")" || return 1
   if docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" pull 2>&1 | awk -v marker="$pull_directory/missing-helper" '
     {

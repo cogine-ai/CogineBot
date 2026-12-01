@@ -467,13 +467,19 @@ def apply_commit(
         elif change.type is ActionType.ADD:
             if change.new_content is None:
                 raise DiffError(f"ADD change for {path} has no content")
-            write_fn(path, change.new_content)
+            if write_fn is write_file:
+                target = pathlib.Path(path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("xt", encoding="utf-8") as fh:
+                    fh.write(change.new_content)
+            else:
+                write_fn(path, change.new_content)
         elif change.type is ActionType.UPDATE:
             if change.new_content is None:
                 raise DiffError(f"UPDATE change for {path} has no new content")
             target = change.move_path or path
             write_fn(target, change.new_content)
-            if change.move_path:
+            if change.move_path and pathlib.Path(target).resolve() != pathlib.Path(path).resolve():
                 remove_fn(path)
 
 
@@ -503,6 +509,17 @@ def apply_patch(
     if not text.startswith("*** Begin Patch"):
         raise DiffError("Patch text must start with *** Begin Patch")
     paths = identify_files_needed(text)
+    for path in identify_files_added(text):
+        if open_fn is open_file:
+            target = pathlib.Path(path)
+            if not target.exists() and not target.is_symlink():
+                continue
+        else:
+            try:
+                open_fn(path)
+            except FileNotFoundError:
+                continue
+        raise DiffError(f"Add File Error - file already exists: {path}")
     orig = load_files(paths, open_fn)
     patch, _fuzz = text_to_patch(text, orig)
     commit = patch_to_commit(patch, orig)
