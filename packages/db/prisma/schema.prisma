@@ -238,6 +238,8 @@ model Space {
   deletionClaimId             String?
   allowBotCollaboration       Boolean                      @default(true)
   collaborationRevision       Int                          @default(0)
+  allowAllWebsites            Boolean                      @default(false)
+  websiteAccessRevision       Int                          @default(0)
   collaborationAudit          SpaceCollaborationChange[]
   memberships                 SpaceMember[]
   bots                        Bot[]

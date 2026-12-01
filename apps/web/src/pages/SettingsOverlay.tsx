@@ -21,6 +21,7 @@ import { ApprovalRulesSettings } from "../components/ApprovalRulesSettings";
 import { computersAreUnavailable } from "../components/ComputersUnavailableHint";
 import { ListboxSelect } from "../components/ListboxSelect";
 import { SpaceCollaborationSettings } from "../components/SpaceCollaborationSettings";
+import { SpaceWebsiteAccessSettings } from "../components/SpaceWebsiteAccessSettings";
 import { createSpaceRpc } from "../lib/rpc";
 import { SpaceRpcProvider, useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
@@ -443,7 +444,12 @@ export function SettingsOverlay({
                         onBusyChange={handleVoiceBusy}
                       />
                     ) : null}
-                    {section === "confirmations" ? <ApprovalRulesSettings /> : null}
+                    {section === "confirmations" ? (
+                      <div className="space-y-5">
+                        <SpaceWebsiteAccessSettings />
+                        <ApprovalRulesSettings />
+                      </div>
+                    ) : null}
                     {section === "credentials" ? (
                       <BotCredentialsSection defaultBotId={currentBotId} />
                     ) : null}

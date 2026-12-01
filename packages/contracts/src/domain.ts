@@ -348,6 +348,12 @@ export const SpaceCollaborationPolicySchema = z.object({
 });
 export type SpaceCollaborationPolicy = z.infer<typeof SpaceCollaborationPolicySchema>;
 
+export const SpaceWebsiteAccessSchema = z.object({
+  allowAllWebsites: z.boolean(),
+  revision: z.number().int().nonnegative().max(2147483647),
+});
+export type SpaceWebsiteAccess = z.infer<typeof SpaceWebsiteAccessSchema>;
+
 export const SpaceSchema = z.object({
   id: Id,
   name: z.string(),
@@ -362,6 +368,7 @@ export const SpaceSchema = z.object({
   allowBotCollaboration: z.boolean().optional(),
   collaborationRevision: z.number().int().nonnegative().optional(),
   canManageCollaboration: z.boolean().optional(),
+  websiteAccess: SpaceWebsiteAccessSchema.optional(),
   bots: z.array(SpaceBotSchema),
   groups: z.array(SpaceGroupSchema),
   externalConversations: z.array(ExternalConversationSchema),

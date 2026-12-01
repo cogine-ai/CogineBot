@@ -1,5 +1,5 @@
-import type { SpaceCollaborationPolicy } from "@rakazo/contracts";
-import { SpaceCollaborationPolicySchema } from "@rakazo/contracts";
+import type { SpaceCollaborationPolicy, SpaceWebsiteAccess } from "@rakazo/contracts";
+import { SpaceCollaborationPolicySchema, SpaceWebsiteAccessSchema } from "@rakazo/contracts";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, Text } from "react-native";
@@ -32,7 +32,9 @@ function SpaceSettingsForm({ spaceId, name }: { spaceId?: string; name?: string 
   const settings = useSpaceSettings(spaceId);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [policy, setPolicy] = useState<SpaceCollaborationPolicy | null>(null);
+  const [policy, setPolicy] = useState<
+    (SpaceCollaborationPolicy & { websiteAccess?: SpaceWebsiteAccess }) | null
+  >(null);
   const [draft, setDraft] = useState(false);
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -40,12 +42,15 @@ function SpaceSettingsForm({ spaceId, name }: { spaceId?: string; name?: string 
   const operation = useRef(0);
   const busy = useRef(false);
   const readPolicy = useCallback(async () => {
-    const navigation = await settings.rpc<{ spaces: { id: string }[] }>("spaces/list");
+    const navigation = await settings.rpc<{
+      spaces: { id: string; websiteAccess?: unknown }[];
+    }>("spaces/list");
     const space = navigation.spaces.find((space) => space.id === spaceId);
     const result = SpaceCollaborationPolicySchema.safeParse({ ...space, spaceId: space?.id });
     if (!result.success || result.data.spaceId !== spaceId)
       throw new Error(t("Something went wrong. Try again."));
-    return result.data;
+    const websiteAccess = SpaceWebsiteAccessSchema.safeParse(space?.websiteAccess);
+    return { ...result.data, websiteAccess: websiteAccess.data };
   }, [spaceId, settings.rpc, t]);
   const load = useCallback(async () => {
     const request = ++operation.current;
@@ -101,17 +106,41 @@ function SpaceSettingsForm({ spaceId, name }: { spaceId?: string; name?: string 
       }
     }
   };
-  const save = async (value: boolean) => {
+  const save = async (value: boolean, setting: "collaboration" | "websites" = "collaboration") => {
     if (!policy?.canManageCollaboration || busy.current || needsRefresh || !settings.isCurrent())
       return;
-    setDraft(value);
-    if (value === policy.allowBotCollaboration) return;
+    const websiteAccess = policy.websiteAccess;
+    if (setting === "collaboration") {
+      setDraft(value);
+      if (value === policy.allowBotCollaboration) return;
+    } else if (!websiteAccess || value === websiteAccess.allowAllWebsites) {
+      return;
+    }
     const request = ++operation.current;
     const current = () => settings.isCurrent() && request === operation.current;
     busy.current = true;
     setSaving(true);
     setError(null);
     try {
+      if (setting === "websites" && websiteAccess) {
+        const receipt = await settings.rpc("spaces/updateWebsiteAccess", {
+          spaceId,
+          revision: websiteAccess.revision,
+          allowAllWebsites: value,
+        });
+        if (!current()) return;
+        const result = SpaceWebsiteAccessSchema.extend({
+          spaceId: SpaceCollaborationPolicySchema.shape.spaceId,
+        }).safeParse(receipt);
+        if (
+          !result.success ||
+          result.data.spaceId !== spaceId ||
+          result.data.allowAllWebsites !== value
+        )
+          throw new Error(t("Something went wrong. Try again."));
+        setPolicy({ ...policy, websiteAccess: result.data });
+        return;
+      }
       const receipt = await settings.rpc("spaces/update", {
         spaceId,
         allowBotCollaboration: value,
@@ -126,7 +155,7 @@ function SpaceSettingsForm({ spaceId, name }: { spaceId?: string; name?: string 
         result.data.collaborationRevision <= policy.collaborationRevision
       )
         throw new Error(t("Something went wrong. Try again."));
-      setPolicy(result.data);
+      setPolicy({ ...policy, ...result.data });
     } catch (error) {
       if (current()) {
         setError(errorText(error, t("Something went wrong. Try again.")));
@@ -176,6 +205,19 @@ function SpaceSettingsForm({ spaceId, name }: { spaceId?: string; name?: string 
               disabled={!policy?.canManageCollaboration || saving || refreshing || needsRefresh}
               onChange={(value) => void save(value)}
             />
+            {policy?.websiteAccess ? (
+              <SettingsSwitch
+                label={t("Allow access to all websites")}
+                detail={
+                  policy.websiteAccess.allowAllWebsites
+                    ? t("Websites can trick Bots into sending information to other sites.")
+                    : undefined
+                }
+                value={policy.websiteAccess.allowAllWebsites}
+                disabled={!policy.canManageCollaboration || saving || refreshing || needsRefresh}
+                onChange={(value) => void save(value, "websites")}
+              />
+            ) : null}
             <SettingsRow
               title={t("Credentials")}
               chevron="right"

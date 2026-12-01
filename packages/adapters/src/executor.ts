@@ -1448,7 +1448,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
     ) {
       let deps = baseDeps;
       if (deps.stoppingSignal?.aborted || deps.shutdownSignal?.aborted) return;
-      const run = await deps.prisma.run.findUnique({ where: { id: runId } });
+      const run = await deps.prisma.run.findUnique({
+        where: { id: runId },
+        include: { space: { select: { allowAllWebsites: true } } },
+      });
       if (!run) return;
       const quotaWait =
         run.quotaWait === null ? undefined : runQuotaWaitStateSchema.safeParse(run.quotaWait).data;
@@ -3576,6 +3579,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
           connectedProviders: connectedPlugins.map((plugin) => plugin.provider),
           catalogApprovalMarker: CATALOG_APPROVAL_TOOL,
         });
+        const allowsAllWebsites = async () => {
+          if (run.trigger === "webhook") return false;
+          const current = await deps.prisma.space.findUnique({
+            where: { id: run.spaceId, deletingAt: null },
+            select: { allowAllWebsites: true },
+          });
+          return current?.allowAllWebsites === true;
+        };
         const storedHistoryEvidence = RunHistoryEvidenceSchema.safeParse(
           run.historySourceReferences,
         );
@@ -4729,7 +4740,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           if (name === "web_fetch" && outboundUrl) {
             if (outboundUrl.length > MAX_FETCH_URL_LENGTH)
-              return { error: `url must be at most ${MAX_FETCH_URL_LENGTH} characters` };
+              return {
+                error: `url must be at most ${MAX_FETCH_URL_LENGTH} characters`,
+              };
+            if (containsSecret([args.url, outboundUrl], runSecrets))
+              return {
+                error: "Use the authenticated request tool to send a credential.",
+              };
             args = { ...args, url: outboundUrl };
             effectRequest = args;
           }
@@ -4738,11 +4755,20 @@ export function createRunExecutor(deps: ExecutorDeps) {
             outboundUrl &&
               outboundSite &&
               ((name === "web_fetch" && searchResultUrls.has(outboundUrl)) ||
-                (await trust.loadTrustedSites()).has(outboundSite)),
+                (await trust.loadTrustedSites()).has(outboundSite) ||
+                (name === "web_fetch" &&
+                  (await trust.loadInheritedOwnerWebsiteSites()).has(outboundSite))),
           );
-          const siteGate = outboundSite
-            ? outboundSiteGate({ site: outboundSite, trusted: siteTrusted, rules })
+          const defaultSiteGate = outboundSite
+            ? outboundSiteGate({
+                site: outboundSite,
+                trusted: siteTrusted,
+                rules,
+              })
             : "allow";
+          const usesWebsiteAccess =
+            name === "web_fetch" && defaultSiteGate === "new" && (await allowsAllWebsites());
+          const siteGate = usesWebsiteAccess ? "allow" : defaultSiteGate;
           const connectorProviders = connectedPlugins.map((plugin) => plugin.provider);
           const connectorKind = connectorKindFromToolName(name, connectorProviders);
           const wireToolName = liveRoute?.toolName ?? name;
@@ -4995,7 +5021,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return completed ? policyBlock : uncertainEffectResult(name);
           };
           const blocked = approvalResolved.decision === "deny";
-          const reviewable = !requiresMandatoryApproval && !blocked;
+          const unattendedNewSite = run.trigger === "webhook" && siteGate === "new";
+          const reviewable = !requiresMandatoryApproval && !unattendedNewSite && !blocked;
           const autoReviewPref = reviewable && (await loadAutoReviewPreference());
           const injectedReview = reviewable ? deps.autoReview : undefined;
           const approvalModel =
@@ -5029,7 +5056,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   )
                 : false));
           let plan =
-            requiresMandatoryApproval && !blocked
+            (requiresMandatoryApproval || unattendedNewSite) && !blocked
               ? "ask"
               : planActionGate({
                   resolved: approvalResolved,
@@ -6974,6 +7001,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           if (name === "web_fetch") {
             const trustedSites = await trust.loadTrustedSites();
+            const ownerSites = await trust.loadInheritedOwnerWebsiteSites();
+            const websiteAccessUrls = new Set<string>();
+            if (usesWebsiteAccess && outboundUrl && !claimedApproval)
+              websiteAccessUrls.add(outboundUrl);
             let blockedRequest = false;
             let reviewAdmission: Date | undefined;
             let observedResponse:
@@ -7003,12 +7034,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   throw new Error(
                     `Redirect URL must be at most ${MAX_FETCH_URL_LENGTH} characters`,
                   );
+                if (containsSecret(url, runSecrets))
+                  throw new Error("A redirect cannot send a protected credential.");
                 const site = urlSite(url);
                 const rules = await loadApprovalRules();
                 const resolved = resolveFetchRules(site, rules);
                 const siteAllowed =
                   site !== undefined &&
-                  outboundSiteGate({ site, trusted: trustedSites.has(site), rules }) === "allow";
+                  outboundSiteGate({
+                    site,
+                    trusted: trustedSites.has(site) || ownerSites.has(site),
+                    rules,
+                  }) === "allow";
                 // An exact search hit grants its URL. Site authority is separate.
                 if (site === outboundSite && siteAllowed) return;
                 if (
@@ -7017,13 +7054,24 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   (searchResultUrls.has(url) || siteAllowed)
                 )
                   return;
+                if (site && resolved.decision === "allow" && (await allowsAllWebsites())) {
+                  websiteAccessUrls.add(url);
+                  return;
+                }
                 throw new Error(
                   `Redirect to ${url} needs approval. Call web_fetch with that URL to request approval.`,
                 );
               },
               {
                 beforeRequest: async (url) => {
-                  resolveFetchRules(urlSite(url), await loadApprovalRules(undefined, "deny"));
+                  const site = urlSite(url);
+                  if (websiteAccessUrls.has(url)) {
+                    const resolved = resolveFetchRules(site, await loadApprovalRules());
+                    if (resolved.decision !== "allow" || !(await allowsAllWebsites()))
+                      throw new Error("Website access changed. Call web_fetch again for approval.");
+                  } else {
+                    resolveFetchRules(site, await loadApprovalRules(undefined, "deny"));
+                  }
                   reviewAdmission ??= appliedReviewAdmission();
                 },
                 onResponseStatus: (status) => {
@@ -9299,6 +9347,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 pluginLine,
                 agentSkillsLine,
                 taughtSkillsLine,
+                websiteAccessInstruction: tools.some(({ name }) => name === "web_fetch")
+                  ? [
+                      `Space setting “Allow access to all websites” is ${run.space?.allowAllWebsites ? "on" : "off"}. It applies to unauthenticated web_fetch reads. Webhook runs still cannot ask for access to new websites.`,
+                      `Websites supplied by the owner for this task: ${JSON.stringify(
+                        [...(await trust.loadOwnerWebsiteSites())].map((site) =>
+                          redactSecrets(site, runSecrets),
+                        ),
+                      )}.`,
+                    ].join("\n")
+                  : undefined,
                 replyGuidance: runReplyGuidance(run.trigger),
                 disabledBuiltinTools,
               })
