@@ -70,6 +70,20 @@ export class SpaceDeletionInProgressError extends Error {
   }
 }
 
+export class CannotChangeWebsiteAccessError extends Error {
+  constructor() {
+    super("Only the Space owner can change this.");
+    this.name = "CannotChangeWebsiteAccessError";
+  }
+}
+
+export class WebsiteAccessRevisionConflictError extends Error {
+  constructor() {
+    super("Website access changed. Refresh and try again.");
+    this.name = "WebsiteAccessRevisionConflictError";
+  }
+}
+
 export const SPACE_DELETION_CLAIM_TIMEOUT_MS = 5 * 60_000;
 
 type SpaceClient = Pick<
@@ -512,5 +526,48 @@ export async function renameSpaceForMember(
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     ),
+  );
+}
+
+export async function updateSpaceWebsiteAccessForMember(
+  prisma: PrismaClient,
+  input: SpaceMemberTargetInput & {
+    allowAllWebsites: boolean;
+    revision: number;
+  },
+) {
+  return withTransactionRetry(() =>
+    prisma.$transaction(async (tx) => {
+      await lockSpaceLifecycle(tx, input.spaceId);
+      const owned = await loadActorSpace(tx, input);
+      if (owned.role !== "owner") throw new CannotChangeWebsiteAccessError();
+      if (owned.deletingAt) throw new SpaceDeletionInProgressError();
+      const space = await tx.space.findUniqueOrThrow({
+        where: { id: input.spaceId },
+        select: { allowAllWebsites: true, websiteAccessRevision: true },
+      });
+      if (space.websiteAccessRevision !== input.revision)
+        throw new WebsiteAccessRevisionConflictError();
+      if (space.allowAllWebsites === input.allowAllWebsites)
+        return {
+          spaceId: input.spaceId,
+          allowAllWebsites: space.allowAllWebsites,
+          revision: input.revision,
+        };
+      if (input.revision === 2147483647) throw new WebsiteAccessRevisionConflictError();
+      const updated = await tx.space.update({
+        where: { id: input.spaceId },
+        data: {
+          allowAllWebsites: input.allowAllWebsites,
+          websiteAccessRevision: { increment: 1 },
+        },
+        select: { allowAllWebsites: true, websiteAccessRevision: true },
+      });
+      return {
+        spaceId: input.spaceId,
+        allowAllWebsites: updated.allowAllWebsites,
+        revision: updated.websiteAccessRevision,
+      };
+    }),
   );
 }

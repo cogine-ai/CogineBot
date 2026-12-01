@@ -1330,6 +1330,9 @@ export const RU_MESSAGES: Record<string, string> = {
     "Инструкции должны содержать не более {count} символов",
   "Save other settings": "Сохранить остальные настройки",
   "Bot collaboration": "Совместная работа ботов",
+  "Allow access to all websites": "Разрешить доступ ко всем сайтам",
+  "Websites can trick Bots into sending information to other sites.":
+    "Сайты могут обманом заставить ботов отправить информацию на другие сайты.",
   "Allow Bots to message and assign work to other Bots and connected agents.":
     "Разрешить ботам отправлять сообщения и поручать работу другим ботам и подключённым агентам.",
   "Only the Space owner can change this.": "Изменить это может только владелец Space.",

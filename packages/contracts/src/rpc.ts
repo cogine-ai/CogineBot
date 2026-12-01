@@ -150,6 +150,7 @@ import {
   SpaceMemoryConfigSchema,
   SpaceNavigationSchema,
   SpaceSchema,
+  SpaceWebsiteAccessSchema,
   TaughtSkillSchema,
   TeachRecordingEventSchema,
   ThinkingLevelSchema,
@@ -407,6 +408,9 @@ export const appContract = {
         }),
       )
       .output(SpaceCollaborationPolicySchema),
+    updateWebsiteAccess: oc
+      .input(SpaceWebsiteAccessSchema.extend({ spaceId: Id }))
+      .output(SpaceWebsiteAccessSchema.extend({ spaceId: Id })),
     rename: oc
       .input(z.object({ spaceId: Id, name: spaceName }))
       .output(z.object({ id: Id, name: z.string() })),

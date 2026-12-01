@@ -156,6 +156,32 @@ function button(label: string) {
   return control!;
 }
 
+it("updates website access in the Space opened in native settings", async () => {
+  state.rpc.mockImplementation(async (name: string) => {
+    if (name === "me") return { userId: "user-1", spaceId: "space-b" };
+    if (name === "spaces/list")
+      return {
+        spaces: [{ ...ownerPolicy, websiteAccess: { allowAllWebsites: false, revision: 2 } }],
+      };
+    if (name === "spaces/updateWebsiteAccess")
+      return { spaceId: "space-b", allowAllWebsites: true, revision: 3 };
+    throw new Error(`Unexpected procedure: ${name}`);
+  });
+  await render();
+  const websiteSwitch = container.querySelector<HTMLInputElement>(
+    '[aria-label="Allow access to all websites"]',
+  )!;
+  expect(websiteSwitch.checked).toBe(false);
+  await act(async () => websiteSwitch.click());
+  expect(websiteSwitch.checked).toBe(true);
+  expect(websiteSwitch.getAttribute("aria-description")).toBe(
+    "Websites can trick Bots into sending information to other sites.",
+  );
+  const request = state.rpc.mock.calls.find(([name]) => name === "spaces/updateWebsiteAccess");
+  expect(request?.[1]).toEqual({ spaceId: "space-b", allowAllWebsites: true, revision: 2 });
+  expect(request?.[2].requestContext.headers["x-rakazo-space-id"]).toBe("space-b");
+});
+
 it("lets the Space owner change fresh policy with its revision and shows the running-work hint only while disabling", async () => {
   const update = deferred<unknown>();
   const normal = state.rpc.getMockImplementation()!;
