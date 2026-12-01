@@ -1,7 +1,13 @@
 import * as z from "zod";
 
-/** Matches the eleven Gaze avatar shapes in `@rakazo/core`. */
-export const BOT_AVATAR_SHAPE_COUNT = 11;
+export const BOT_AVATAR_SHAPE_COUNT = 19;
+export const BOT_AVATAR_AUTOMATIC_SHAPE_COUNT = 11;
+
+export function normalizeBotAvatarShapeIndex(index: number): number {
+  if (!Number.isSafeInteger(index) || index < 0) return 0;
+  // Preserve the legacy rendering of out-of-range values accepted by older servers.
+  return index < BOT_AVATAR_SHAPE_COUNT ? index : index % BOT_AVATAR_AUTOMATIC_SHAPE_COUNT;
+}
 
 /**
  * 256x256 webp data URLs from Avatar Studio stay well under this. Cap writes so
@@ -28,7 +34,7 @@ export function parseBotAvatarValue(raw: string): ParsedBotAvatar {
     const color = parts[0] || "#F97316";
     const rawShape = parts[1] ?? "0";
     const parsedShape = /^\d+$/.test(rawShape) ? Number(rawShape) : 0;
-    const shapeIndex = Number.isSafeInteger(parsedShape) ? parsedShape % BOT_AVATAR_SHAPE_COUNT : 0;
+    const shapeIndex = normalizeBotAvatarShapeIndex(parsedShape);
     return { kind: "shape", color, shapeIndex };
   }
   if (HEX_COLOR.test(raw)) return { kind: "color", color: raw };

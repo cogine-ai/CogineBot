@@ -14,8 +14,11 @@ import {
   credentialForModel,
   effectiveDefaultModelCredential,
   GAZE_BOT_COLORS,
+  GAZE_SHAPE_KEYS,
+  gazeShapeLabel,
   modelOptionKey,
   parseModelOptionKey,
+  resolveGazeAvatar,
   resolveSelectableModelId,
 } from "@rakazo/core";
 import { botDisplayColor } from "@rakazo/ui-tokens";
@@ -80,6 +83,16 @@ export default function BotSettingsScreen() {
   const [instructions, setInstructions] = useState("");
   const [color, setColor] = useState<string>(GAZE_BOT_COLORS[0]);
   const parsedColor = parseBotAvatarValue(color);
+  const avatarColor =
+    parsedColor.kind === "color" || parsedColor.kind === "shape"
+      ? parsedColor.color
+      : GAZE_BOT_COLORS[0];
+  const selectedShape =
+    parsedColor.kind === "shape"
+      ? parsedColor.shapeIndex
+      : parsedColor.kind === "color" && bot
+        ? resolveGazeAvatar(bot.id).shapeIndex
+        : undefined;
   const [computerMode, setComputerMode] = useState<ComputerMode>("team");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [packageOpen, setPackageOpen] = useState(false);
@@ -662,6 +675,44 @@ export default function BotSettingsScreen() {
             />
           ))}
         </ScrollView>
+        {bot ? (
+          <View
+            accessibilityRole="radiogroup"
+            style={{
+              alignSelf: "center",
+              flexDirection: "row",
+              flexWrap: "wrap",
+              width: 220,
+              marginTop: 8,
+            }}
+          >
+            {GAZE_SHAPE_KEYS.map((shape, index) => {
+              const selected = selectedShape === index;
+              const value = `${avatarColor}::shape_${index}`;
+              return (
+                <Pressable
+                  key={shape}
+                  accessibilityRole="radio"
+                  accessibilityLabel={gazeShapeLabel(shape)}
+                  accessibilityState={{ checked: selected }}
+                  disabled={pending}
+                  onPress={() => setColor(value)}
+                  style={{
+                    width: 44,
+                    height: 44,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    borderRadius: 22,
+                    borderWidth: 1,
+                    borderColor: selected ? tokens.mutedForeground : "transparent",
+                  }}
+                >
+                  <BotAvatar color={value} identity={bot.id} size={34} />
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
         <ComputerModePicker value={computerMode} onChange={setComputerMode} />
         <View style={[styles.row, { marginTop: 20 }]}>
           <Text style={[styles.rowLabel, { color: tokens.mutedForeground }]}>

@@ -41,6 +41,16 @@ describe("shared Gaze avatar geometry", () => {
     expect(expressions.size).toBe(4);
   });
 
+  it("keeps automatic shape and expression assignments on the original eleven slots", () => {
+    for (let index = 0; index < 100; index++) {
+      const avatar = resolveGazeAvatar(`bot-${index}`);
+      expect(avatar.shapeIndex).toBe(avatar.seed % 11);
+      expect(avatar.eyesKey).toBe(
+        ["beans", "dots", "happy", "tall"][Math.floor(avatar.seed / 11) % 4],
+      );
+    }
+  });
+
   it("uses a safe identity default for invalid explicit indices", () => {
     const initial = resolveGazeAvatar("bot-1");
     for (const invalid of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {

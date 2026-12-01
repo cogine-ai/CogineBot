@@ -1,3 +1,4 @@
+import { BOT_AVATAR_AUTOMATIC_SHAPE_COUNT, normalizeBotAvatarShapeIndex } from "@rakazo/contracts";
 import { avatarIdentitySeed } from "./avatar-shape.js";
 
 export { GAZE_BOT_COLORS, GAZE_INK_COLOR } from "@rakazo/ui-tokens";
@@ -19,10 +20,37 @@ export const GAZE_SHAPE_KEYS = [
   "column",
   "egg",
   "arch",
+  "clover",
+  "flower",
+  "heart",
+  "cat",
+  "shield",
+  "plus",
+  "bell",
+  "cloud",
 ] as const;
 
 export type GazeShapeKey = (typeof GAZE_SHAPE_KEYS)[number];
-export type GazeShape = { readonly path: string; readonly eyeTransform: string };
+export type GazeShape = {
+  readonly path: string;
+  readonly eyeTransform: string;
+  readonly label?: string;
+};
+
+function polar(lobes: number, base: number, amplitude: number, rotation = 0) {
+  const points: string[] = [];
+  const steps = 144;
+  for (let i = 0; i < steps; i++) {
+    const t = (i / steps) * Math.PI * 2;
+    const r = base + amplitude * Math.cos(lobes * (t + rotation));
+    points.push(`${(50 + r * Math.sin(t)).toFixed(1)} ${(50 - r * Math.cos(t)).toFixed(1)}`);
+  }
+  return `M${points.join("L")}Z`;
+}
+export function gazeShapeLabel(key: GazeShapeKey): string {
+  const shape: GazeShape = GAZE_SHAPES[key];
+  return shape.label ?? key;
+}
 
 export const GAZE_SHAPES = {
   circle: {
@@ -54,12 +82,14 @@ export const GAZE_SHAPES = {
     eyeTransform: "matrix(.82 0 0 .82 25.4 46.44)",
   },
   pill: {
-    path: "M36 25h28a25 25 0 0 1 0 50H36a25 25 0 0 1 0-50Z",
-    eyeTransform: "matrix(1.1 0 0 1.1 17 43.2)",
+    path: polar(8, 32, 2.6),
+    eyeTransform: "translate(20 46)",
+    label: "scallop",
   },
   column: {
-    path: "M50 11a22 22 0 0 1 22 22v34a22 22 0 0 1-44 0V33a22 22 0 0 1 22-22Z",
-    eyeTransform: "matrix(.85 0 0 .85 24.5 43.2)",
+    path: "M48 16H78Q84 16 84 22V52Q84 84 52 84H22Q16 84 16 78V48Q16 16 48 16Z",
+    eyeTransform: "translate(20 45)",
+    label: "leaf",
   },
   egg: {
     path: "M50 13c19 0 29 19 29 37 0 22-13 36-29 36S21 72 21 50c0-18 10-37 29-37",
@@ -68,6 +98,38 @@ export const GAZE_SHAPES = {
   arch: {
     path: "M18 84V46c0-18 14-32 32-32s32 14 32 32v38c0 2.2-1.8 4-4 4H22c-2.2 0-4-1.8-4-4",
     eyeTransform: "matrix(.95 0 0 .95 21.5 47.4)",
+  },
+  clover: {
+    path: polar(4, 29, 5.5, Math.PI / 4),
+    eyeTransform: "matrix(.85 0 0 .85 24.5 46)",
+  },
+  flower: {
+    path: polar(5, 30, 4),
+    eyeTransform: "matrix(.95 0 0 .95 21.5 46.5)",
+  },
+  heart: {
+    path: "M50 82C30 70 16 58 16 40C16 27 26 18 37 18C44 18 48 22 50 26C52 22 56 18 63 18C74 18 84 27 84 40C84 58 70 70 50 82Z",
+    eyeTransform: "matrix(.95 0 0 .95 21.5 39)",
+  },
+  cat: {
+    path: "M22 32L23 15Q24 11 28 13L40 23Q50 21 60 23L72 13Q76 11 77 15L78 32Q84 41 84 52A34 31 0 0 1 16 52Q16 41 22 32Z",
+    eyeTransform: "translate(20 47)",
+  },
+  shield: {
+    path: "M16 26Q16 18 24 17Q50 12 76 17Q84 18 84 26V46Q84 72 55 84Q50 86 45 84Q16 72 16 46Z",
+    eyeTransform: "translate(20 42)",
+  },
+  plus: {
+    path: "M40 16H60Q68 16 68 24V26Q68 32 74 32H76Q84 32 84 40V60Q84 68 76 68H74Q68 68 68 74V76Q68 84 60 84H40Q32 84 32 76V74Q32 68 26 68H24Q16 68 16 60V40Q16 32 24 32H26Q32 32 32 26V24Q32 16 40 16Z",
+    eyeTransform: "matrix(.9 0 0 .9 23 43)",
+  },
+  bell: {
+    path: "M30 18H70Q78 18 80 26L86 72Q87 82 77 82H23Q13 82 14 72L20 26Q22 18 30 18Z",
+    eyeTransform: "translate(20 45)",
+  },
+  cloud: {
+    path: "M28 79A13 13 0 0 1 22 55A23 23 0 0 1 62 33A17 17 0 0 1 80 57A12 12 0 0 1 73 79Z",
+    eyeTransform: "translate(20 49)",
   },
 } as const satisfies Record<GazeShapeKey, GazeShape>;
 
@@ -111,12 +173,13 @@ export function resolveGazeAvatar(identity: string, explicitIndex?: number): Res
   const seed = avatarIdentitySeed(identity);
   const index =
     Number.isSafeInteger(explicitIndex) && (explicitIndex ?? -1) >= 0
-      ? (explicitIndex ?? 0) % GAZE_SHAPE_KEYS.length
-      : seed % GAZE_SHAPE_KEYS.length;
+      ? normalizeBotAvatarShapeIndex(explicitIndex ?? 0)
+      : seed % BOT_AVATAR_AUTOMATIC_SHAPE_COUNT;
   const shapeKey = GAZE_SHAPE_KEYS[index] ?? "circle";
   const shape = GAZE_SHAPES[shapeKey];
   const eyesKey =
-    GAZE_EYE_KEYS[Math.floor(seed / GAZE_SHAPE_KEYS.length) % GAZE_EYE_KEYS.length] ?? "beans";
+    GAZE_EYE_KEYS[Math.floor(seed / BOT_AVATAR_AUTOMATIC_SHAPE_COUNT) % GAZE_EYE_KEYS.length] ??
+    "beans";
   return {
     seed,
     shapeIndex: index,
