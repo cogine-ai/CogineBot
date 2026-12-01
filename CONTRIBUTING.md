@@ -23,7 +23,7 @@ Distinguish inherited Rakazo source capabilities from changes actually made in C
 
 Install with `corepack pnpm install --frozen-lockfile --ignore-scripts`. See [development.md](docs/development.md) for setup and the larger test matrix. A static repository check is not a substitute for behavior tests.
 
-The initial [2026-10-09 preparation baseline](docs/preparation-baseline.md) recorded **two launcher failures** and skipped suites; it does not describe the current commit's results. Report the command, commit, environment class, pass/fail/skip totals, and whether the failure matches [preparation-baseline.md](docs/preparation-baseline.md). A different PATH passing locally does not prove those failures were fixed. Preserve failed results; do not disable assertions or relabel skipped checks as passing.
+Report the command, commit, environment, and pass, fail, and skip totals. Include the evidence needed to reproduce failures.
 
 Use targeted tests for behavior changes and run the relevant broader checks. Documentation-only changes should verify commands, links, and rendering. Report tests you did not run and why. Consult [automation.md](docs/automation.md) for the active workflows. Repository source-check lanes use read-only permissions and no product credentials; the separate trusted-`main` mobile OTA job and release workflows can publish with their explicitly configured credentials. Preserved upstream CI descriptions do not define this repository's active checks.
 
@@ -43,12 +43,12 @@ For vulnerabilities, read [SECURITY.md](SECURITY.md) and use [private vulnerabil
 
 ## Open a pull request
 
-Target `main` and use the repository PR template. Explain the concrete problem, the resulting behavior, and how you verified it. Link related issues and call out changes to data handling, permissions, compatibility, or dependencies when relevant.
+Target `main` and use the repository PR template. Explain the concrete problem, the resulting behavior, and how you verified it. Link related public issues and call out changes to data handling, permissions, compatibility, or dependencies when relevant.
 
 If your checkout also has a Rakazo upstream remote, run `gh repo set-default cogine-ai/CogineBot` before opening or watching a PR with GitHub CLI. Confirm the target repository so feedback and changes go to CogineBot.
 
 For UI changes, include a shareable screenshot or CI screenshot link. Quote new user-facing copy and explain why it is needed. Keep English and Chinese README content aligned when changing the project's scope, setup, or status.
 
-Check the PR's current-head results rather than relying on the historical baseline or an earlier successful run. Wait for required checks and maintainer review, address actionable feedback, and update the description when the scope changes. Publishing images and desktop/Android releases uses separate workflows; mobile OTA uses the separate publishing job in Repository CI. These publishing paths are not authorized merely by passing read-only source checks. Follow the [desktop release guide](docs/desktop-release.md) for its release sequence.
+Check the results for the current PR commit. Wait for required checks and maintainer review, address actionable feedback, and update the description when the scope changes. Publishing images and desktop/Android releases uses separate workflows; mobile OTA uses the separate publishing job in Repository CI. These publishing paths are not authorized merely by passing read-only source checks. Follow the [desktop release guide](docs/desktop-release.md) for its release sequence.
 
-Modified on 2026-10-16 to separate current source checks and publishing paths from the initial preparation baseline; inherited attribution and repository instructions are retained.
+Modified for CogineBot to document the active checks and release workflows.

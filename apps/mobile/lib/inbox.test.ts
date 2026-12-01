@@ -58,7 +58,7 @@ describe("botTag", () => {
 
 describe("userInitials", () => {
   it("uses the first letter of each word", () => {
-    expect(userInitials("Elie Steinbock")).toBe("ES");
+    expect(userInitials("Example User")).toBe("EU");
     expect(userInitials("Ada")).toBe("A");
     expect(userInitials("")).toBe("?");
   });

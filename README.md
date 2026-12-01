@@ -12,7 +12,7 @@ We were among Rakazo's first users, and we're grateful to its author for making 
 
 Personal agents are still at an early stage, and there are many ideas about what they should be and how they should work. We have our own ideas about design and product direction, and we'd like to explore them through this fork.
 
-CogineBot is maintained independently by [cogine-ai](https://github.com/cogine-ai). So far, we have reworked the chat timeline, sidebar, group interactions, avatars, files, and computer takeover flow. The [adaptation notes](docs/upstream-adaptations.md) describe these changes. We follow upstream and bring over changes that fit.
+CogineBot is maintained independently by [cogine-ai](https://github.com/cogine-ai). So far, we have reworked the chat timeline, sidebar, group interactions, avatars, files, and computer takeover flow. We follow upstream and bring over changes that fit.
 
 ![CogineBot chat interface](docs/images/conversation.png)
 
@@ -80,7 +80,7 @@ node scripts/check-repository.mjs
 
 This checks repository documentation and workflow metadata. For dependencies, tests, and running the application, see [Development](docs/development.md).
 
-Current checks are in [GitHub Actions](https://github.com/cogine-ai/CogineBot/actions/workflows/repository-ci.yml). The [preparation baseline](docs/preparation-baseline.md) records the initial checks; [agent verification](docs/agent-verification.md) describes the test harnesses and what they cover.
+Current checks are in [GitHub Actions](https://github.com/cogine-ai/CogineBot/actions/workflows/repository-ci.yml). The [agent verification guide](docs/agent-verification.md) describes the test harnesses and what they cover.
 
 ## Near-term plans
 

@@ -23,7 +23,7 @@ git fetch --no-tags upstream
 
 Review proposed upstream updates on a separate branch, record the source revision and conflicts, and repeat the relevant verification before integrating them. Never replace company history with a force push or blindly mirror upstream branches and tags.
 
-The latest integrated revision is a complete upstream snapshot. Maintenance changes are combined with the existing CogineBot adaptations rather than copied over whole files. The retained product contracts and deliberately deferred capability changes are recorded in [upstream adaptations](docs/upstream-adaptations.md). Source integration does not publish an upstream release or configure its hosted services.
+The latest integrated revision is a complete upstream snapshot. Maintenance changes are combined with the existing CogineBot adaptations rather than copied over whole files. Source integration does not publish an upstream release or configure its hosted services.
 
 CogineBot now has its own public application identity, installer and image destinations, and update channels. [Version 0.2.1](https://github.com/cogine-ai/CogineBot/releases/tag/v0.2.1) is a published desktop release. Internal `@rakazo/*` package names and compatible configuration keys remain intentionally unchanged; upstream attribution and license notices are retained.
 

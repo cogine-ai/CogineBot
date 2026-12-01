@@ -12,7 +12,7 @@ CogineBot 是从 [Rakazo](https://github.com/elie222/rakazo) fork 的开源 AI B
 
 Personal Agent 还处在早期，大家对它应该是什么样、怎么做，都有很多不同的想法。我们也有自己的审美和产品方向，想通过 CogineBot 这个 fork 继续探索。
 
-项目由 [cogine-ai](https://github.com/cogine-ai) 独立维护。目前已调整聊天时间线、侧边栏、群聊、头像、文件和电脑接管交互，具体改动见[适配记录](docs/upstream-adaptations.md)。我们也会继续关注上游，评估并合入适合的改动。
+项目由 [cogine-ai](https://github.com/cogine-ai) 独立维护。目前已调整聊天时间线、侧边栏、群聊、头像、文件和电脑接管交互。我们也会继续关注上游，评估并合入适合的改动。
 
 ![CogineBot 聊天界面](docs/images/conversation.png)
 
@@ -80,7 +80,7 @@ node scripts/check-repository.mjs
 
 这条命令检查仓库文档和工作流元数据。安装依赖、运行测试及启动应用的方法见[开发文档](docs/development.md)。
 
-当前检查结果见 [GitHub Actions](https://github.com/cogine-ai/CogineBot/actions/workflows/repository-ci.yml)。[改造前验证基线](docs/preparation-baseline.md)保留初期检查记录；[Agent 验证文档](docs/agent-verification.md)说明测试工具及覆盖范围。
+当前检查结果见 [GitHub Actions](https://github.com/cogine-ai/CogineBot/actions/workflows/repository-ci.yml)。[Agent 验证文档](docs/agent-verification.md)说明测试工具及覆盖范围。
 
 ## 近期计划
 
