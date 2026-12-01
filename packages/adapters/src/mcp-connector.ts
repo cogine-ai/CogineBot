@@ -1180,6 +1180,10 @@ export class McpConnector implements ConnectorProvider {
           localHttp && allowPrivateEndpoint && !staticToken && !explicitAuthorization
             ? savedLoopbackAccessToken(material, endpoint)
             : undefined;
+        if (loopbackAccessToken) {
+          launchSecrets.push(loopbackAccessToken);
+          expiresAt = mcpOAuthAccessTokenExpiry(material);
+        }
         const headers = {
           ...(material.headers ?? {}),
           ...(staticToken ? { Authorization: staticToken } : {}),

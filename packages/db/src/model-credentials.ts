@@ -1,4 +1,8 @@
-import { usableModelId } from "@rakazo/contracts";
+import {
+  ApprovalModelBackupListSchema,
+  ApprovalThinkingLevelSchema,
+  usableModelId,
+} from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "./client.js";
 
 export const newestCredentialOrder = [
@@ -11,28 +15,48 @@ export const newestModelCredentialOrder = newestCredentialOrder;
 
 type ModelCredentialScope = { userId: string; spaceId: string };
 
+export const spaceApprovalModelSelect = {
+  approvalModelProvider: true,
+  approvalModelId: true,
+  approvalModelCredentialId: true,
+  approvalModelThinkingLevel: true,
+  approvalModelBackups: true,
+  approvalModelRevision: true,
+} as const;
+
 export async function readSpaceApprovalModel(
   prisma: Pick<PrismaClient, "spaceMember">,
   scope: ModelCredentialScope,
 ) {
-  const member = await prisma.spaceMember.findUnique({
-    where: { spaceId_userId: { spaceId: scope.spaceId, userId: scope.userId } },
-    select: {
-      approvalModelProvider: true,
-      approvalModelId: true,
-      approvalModelCredentialId: true,
-      approvalModelRevision: true,
-    },
-  });
+  return spaceApprovalModelSettings(
+    await prisma.spaceMember.findUnique({
+      where: { spaceId_userId: { spaceId: scope.spaceId, userId: scope.userId } },
+      select: spaceApprovalModelSelect,
+    }),
+  );
+}
+
+export function spaceApprovalModelSettings(
+  member: Prisma.SpaceMemberGetPayload<{ select: typeof spaceApprovalModelSelect }> | null,
+) {
+  const thinkingLevel = ApprovalThinkingLevelSchema.safeParse(
+    member?.approvalModelThinkingLevel,
+  ).data;
   const model =
     member?.approvalModelProvider && member.approvalModelId && member.approvalModelCredentialId
       ? {
           provider: member.approvalModelProvider,
           modelId: member.approvalModelId,
           modelCredentialId: member.approvalModelCredentialId,
+          ...(thinkingLevel ? { thinkingLevel } : {}),
         }
       : null;
-  return { model, revision: member?.approvalModelRevision ?? 0 };
+  const backups = ApprovalModelBackupListSchema.safeParse(member?.approvalModelBackups).data;
+  return {
+    model,
+    ...(backups?.length ? { backups } : {}),
+    revision: member?.approvalModelRevision ?? 0,
+  };
 }
 
 /** Hold one Space model selection across all recipients of an image send. */

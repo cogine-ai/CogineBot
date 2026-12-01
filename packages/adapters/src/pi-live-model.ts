@@ -3,6 +3,7 @@ import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { DEFAULT_MODEL_CONTEXT_WINDOW, DISCOVERED_MODEL_LIMITS } from "@rakazo/contracts";
 import { GEMINI_API_BASE_URL } from "./gemini-model-api.js";
 import { OPENROUTER_API_BASE_URL } from "./openrouter-model-api.js";
+import { codexAccountCatalogModelIds } from "./pi-current-models.js";
 
 /** Models endpoints often mix chat models with tools and media endpoints. */
 export function isChatModelId(id: string): boolean {
@@ -383,14 +384,17 @@ export function providerCatalogModel(
 }
 
 /**
- * The account catalog's image answer replaces whatever modalities were guessed.
- * An absent answer leaves them alone, including the text-only cross-family fallback.
+ * Account-only models require an explicit answer before the runtime can send images.
  */
 export function withLiveImageInput(
   model: Model<Api>,
   supportsImages: boolean | undefined,
 ): Model<Api> {
-  if (supportsImages === undefined) return model;
+  if (
+    supportsImages === undefined &&
+    !(model.provider === "openai-codex" && codexAccountCatalogModelIds.has(model.id))
+  )
+    return model;
   const input: Model<Api>["input"] = supportsImages ? ["text", "image"] : ["text"];
   if (
     model.input.length === input.length &&

@@ -96,6 +96,12 @@ export class LocalAgentHomeStore implements AgentHomeStore {
     return path.join(this.root, "homes", botId);
   }
 
+  private projectDir(homeKey: string, owner: string, storeRoot = this.root) {
+    this.botDir(homeKey);
+    this.botDir(owner);
+    return path.join(storeRoot, "project-workspaces", homeKey, owner);
+  }
+
   pathFor(botId: string) {
     return path.resolve(this.botDir(botId));
   }
@@ -106,8 +112,7 @@ export class LocalAgentHomeStore implements AgentHomeStore {
       await mkdir(this.botDir(botId), { recursive: true });
       if (projectOwner) {
         // The parent stays outside every desktop home and writable project mount.
-        this.botDir(projectOwner);
-        await mkdir(path.join(this.root, "project-workspaces", botId, projectOwner), {
+        await mkdir(this.projectDir(botId, projectOwner), {
           recursive: true,
           mode: 0o700,
         });
@@ -447,7 +452,11 @@ export class LocalAgentHomeStore implements AgentHomeStore {
   async *exportHome(
     botId: string,
     _context: AdapterContext,
-    { directory = "", skipHidden = false }: { directory?: string; skipHidden?: boolean } = {},
+    {
+      directory = "",
+      skipHidden = false,
+      projectOwner,
+    }: { directory?: string; skipHidden?: boolean; projectOwner?: string } = {},
   ): AsyncIterable<PortableFile> {
     const unlock = await this.lockReadableHome(botId);
     try {
@@ -456,11 +465,20 @@ export class LocalAgentHomeStore implements AgentHomeStore {
       const storeRoot = await resolveExportPath(this.root);
       if (!storeRoot) return;
       const home = await resolveExportPath(dir);
-      if (home !== safeJoin(storeRoot, `homes/${botId}`)) return;
-      const expected = safeJoin(home, directory);
-      const root = await resolveExportPath(expected);
-      if (root !== expected) return;
-      yield* walkFiles(root, root, skipHidden);
+      if (home === safeJoin(storeRoot, `homes/${botId}`)) {
+        const expected = safeJoin(home, directory);
+        const root = await resolveExportPath(expected);
+        if (root === expected) yield* walkFiles(root, root, skipHidden);
+      }
+      if (projectOwner) {
+        const expected = this.projectDir(botId, projectOwner, storeRoot);
+        const project = await resolveExportPath(expected);
+        if (project === expected) {
+          for await (const file of walkFiles(project, project, skipHidden)) {
+            yield { ...file, path: `project://${file.path}` };
+          }
+        }
+      }
     } finally {
       unlock();
     }

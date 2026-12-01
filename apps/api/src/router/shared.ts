@@ -29,6 +29,7 @@ import type {
   TicketChangeNotifier,
 } from "@rakazo/adapters";
 import {
+  approvalConnectionThinkingLevels,
   assertSafeRemoteUrl,
   CHATGPT_OAUTH_PROVIDER,
   CHATGPT_PLAN_PROVIDER_ID,
@@ -37,6 +38,7 @@ import {
   canUsePlatformModel,
   codexDirectoryModel,
   codexLiveListsModel,
+  codexLiveModel,
   compatibleThinkingLevels,
   defaultCatalogModelId,
   hostCredentialSource,
@@ -54,6 +56,7 @@ import {
   parseModelSecret,
   persistPreparedSecret,
   prepareStoredModelAuth,
+  readChatGPTPlanModels,
   retainedProviderCatalogRequirements,
   SUBSCRIPTION_SIGN_IN_PROVIDERS,
   validateModelAuthAvailability,
@@ -490,6 +493,7 @@ export async function prepareBoundModelAuth(
     modelId?: string | null;
     modelCredentialId?: string | null;
     expectedRevision?: number;
+    checkApprovalThinking?: boolean;
   },
   codexCatalog: CodexLiveCatalog,
   onExpiredToken?: (secretId: string, provider: string) => void,
@@ -506,6 +510,7 @@ export async function prepareBoundModelAuth(
   assertConnectionRevision(credential, binding.expectedRevision);
   return prepareModelCredentialAuth(deps, actor, credential, binding.modelId, codexCatalog, {
     onExpiredToken,
+    checkApprovalThinking: binding.checkApprovalThinking,
   });
 }
 
@@ -518,6 +523,7 @@ export async function prepareModelCredentialAuth(
   options: {
     onExpiredToken?: (secretId: string, provider: string) => void;
     waitMs?: number;
+    checkApprovalThinking?: boolean;
   },
 ) {
   const { provider } = credential;
@@ -559,6 +565,26 @@ export async function prepareModelCredentialAuth(
     if (plaintext === undefined || prepared.ref === null)
       throw new ORPCError("BAD_REQUEST", { message: "Model connection is unavailable." });
     const secret = parseModelSecret(plaintext);
+    let approvalThinkingLevels: ReturnType<typeof approvalConnectionThinkingLevels> | undefined;
+    if (options.checkApprovalThinking) {
+      const accountModel =
+        provider === CHATGPT_PLAN_PROVIDER_ID && secret.kind === "oauth"
+          ? readChatGPTPlanModels(secret.credential).find(({ id }) => id === modelId)
+          : (prepared.codexModel ??
+            (provider === CHATGPT_OAUTH_PROVIDER && deps.env.modelLiveCatalogEnabled !== false
+              ? await codexLiveModel(codexCatalog, actor.userId, secret, modelId, {
+                  connection: credential,
+                  freshOnly: true,
+                })
+              : undefined));
+      approvalThinkingLevels = approvalConnectionThinkingLevels(
+        provider,
+        modelId,
+        secret,
+        credential,
+        accountModel,
+      );
+    }
     return {
       modelCredentialId: credential.id,
       connectionRevision: credential.connectionRevision,
@@ -566,6 +592,7 @@ export async function prepareModelCredentialAuth(
       ciphertext: prepared.ref,
       plaintext,
       secret,
+      approvalThinkingLevels,
       legacyOpenRouterModel:
         credential.defaultModel === modelId &&
         isLegacyConfiguredOpenRouterModel(credential, secret, modelId),

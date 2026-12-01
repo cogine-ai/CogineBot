@@ -47,6 +47,7 @@ import {
   DENIED_ACTION_ERROR,
   isApprovalPausedResult,
 } from "./approval-effect.js";
+import { autoReviewTimeoutMs } from "./auto-review.js";
 import { encodeRunLogin } from "./bot-secrets.js";
 import { MAX_SHARED_MEMORY_CHARS } from "./builtin-tools.js";
 import * as ChildBotsModule from "./child-bots.js";
@@ -131,6 +132,7 @@ function fixture({
   rules = [] as ActionApprovalRule[],
   autoReview = false,
   reviewProvider = autoReviewProvider,
+  codexCatalog,
   deploymentModelKey,
   trigger = "user",
   secrets = [] as string[],
@@ -199,6 +201,7 @@ function fixture({
   steering?: ClaimedSteeringMessage[];
   bot?: { name: string; title: string; description: string; instructions?: string };
   shutdownSignal?: AbortSignal;
+  codexCatalog?: ExecutorDeps["codexCatalog"];
   connections?: TestConnection[];
   connectionIds?: string[];
   onConnectionRead?: (count: number) => void;
@@ -681,6 +684,7 @@ function fixture({
     secretStore,
     deploymentModelKey,
     autoReview: reviewProvider ?? undefined,
+    codexCatalog,
     cloudAgent,
     web: webProvider,
     secretHttp,
@@ -3368,7 +3372,33 @@ describe("bot instructions in actual model requests", () => {
 });
 
 describe("automatic review connection accounting", () => {
-  it.each([
+  const cases: Array<{
+    selected: string | null;
+    missingSecret: boolean;
+    answerId: string | null;
+    reviewId: string | null;
+    approvalModelCredentialId?: string;
+    nextApprovalConnection?: string;
+    customEndpoints?: boolean;
+    needsManualApproval?: boolean;
+    rotateBeforeDispatch?: boolean;
+    backupId?: string;
+    primaryDecision?: string;
+    backupUsed?: boolean;
+    removeBackupDuringReview?: boolean;
+    disableDuringReview?: boolean;
+    disableAfterBackupDispatch?: boolean;
+    disableBeforeClaim?: boolean;
+    usageFailure?: boolean;
+    slowBackupAuth?: boolean;
+    reviewThinking?: "supported" | "backup-disabled";
+    inheritedReviewer?:
+      | "available"
+      | "missing"
+      | "unbound-before-claim"
+      | "not-needed"
+      | "preparation-timeout";
+  }> = [
     {
       selected: "connection-a",
       missingSecret: false,
@@ -3398,6 +3428,24 @@ describe("automatic review connection accounting", () => {
       approvalModelCredentialId: "connection-b",
       customEndpoints: true,
     },
+    ...(["available", "missing", "unbound-before-claim"] as const).map((inheritedReviewer) => ({
+      inheritedReviewer,
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: inheritedReviewer === "missing" ? null : "connection-b",
+      customEndpoints: true,
+      needsManualApproval: inheritedReviewer !== "available",
+    })),
+    ...(["not-needed", "preparation-timeout"] as const).map((inheritedReviewer) => ({
+      inheritedReviewer,
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: null,
+      customEndpoints: true,
+      needsManualApproval: inheritedReviewer === "preparation-timeout",
+    })),
     {
       selected: "connection-a",
       missingSecret: false,
@@ -3424,8 +3472,59 @@ describe("automatic review connection accounting", () => {
       needsManualApproval: true,
       rotateBeforeDispatch: true,
     },
-  ])(
-    "attributes answer and review calls to their connection ($selected, approval=$approvalModelCredentialId, next=$nextApprovalConnection, custom=$customEndpoints, missing=$missingSecret)",
+    {
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: "connection-b",
+      approvalModelCredentialId: "removed-connection",
+      backupId: "connection-b",
+      customEndpoints: true,
+    },
+    {
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: null,
+      approvalModelCredentialId: "removed-connection",
+      backupId: "removed-backup",
+      needsManualApproval: true,
+      customEndpoints: true,
+    },
+    ...[
+      { primaryDecision: "invalid", backupUsed: true },
+      { primaryDecision: "ask", needsManualApproval: true },
+      { primaryDecision: "invalid", removeBackupDuringReview: true, needsManualApproval: true },
+      { primaryDecision: "invalid", disableDuringReview: true, needsManualApproval: true },
+      {
+        primaryDecision: "invalid",
+        disableAfterBackupDispatch: true,
+        backupUsed: true,
+        needsManualApproval: true,
+      },
+      {
+        primaryDecision: "invalid",
+        disableBeforeClaim: true,
+        backupUsed: true,
+        needsManualApproval: true,
+      },
+      { primaryDecision: "ask", usageFailure: true, needsManualApproval: true },
+      { primaryDecision: "invalid", slowBackupAuth: true, needsManualApproval: true },
+      { primaryDecision: "invalid", backupUsed: true, reviewThinking: "supported" as const },
+      { primaryDecision: "invalid", backupUsed: true, reviewThinking: "backup-disabled" as const },
+    ].map((scenario) => ({
+      ...scenario,
+      selected: "connection-a",
+      missingSecret: false,
+      answerId: "connection-a",
+      reviewId: "connection-b",
+      approvalModelCredentialId: "connection-b",
+      backupId: "connection-a",
+      customEndpoints: true,
+    })),
+  ];
+  it.each(cases)(
+    "attributes answer and review calls to their connection ($selected, approval=$approvalModelCredentialId, next=$nextApprovalConnection, custom=$customEndpoints, missing=$missingSecret, inherited=$inheritedReviewer)",
     async ({
       selected,
       missingSecret,
@@ -3436,6 +3535,17 @@ describe("automatic review connection accounting", () => {
       rotateBeforeDispatch,
       customEndpoints,
       nextApprovalConnection,
+      backupId,
+      primaryDecision,
+      backupUsed,
+      removeBackupDuringReview,
+      disableDuringReview,
+      disableAfterBackupDispatch,
+      disableBeforeClaim,
+      usageFailure,
+      slowBackupAuth,
+      reviewThinking,
+      inheritedReviewer,
     }) => {
       const provider = customEndpoints ? OPENAI_COMPATIBLE_PROVIDER_ID : "openrouter";
       const modelId = customEndpoints ? "fixture-chat" : "openai/gpt-5.6-luna";
@@ -3444,42 +3554,88 @@ describe("automatic review connection accounting", () => {
       vi.stubEnv("RAKAZO_AUTO_REVIEW_MODEL", modelId);
       vi.stubEnv("PI_DEFAULT_PROVIDER", provider);
       vi.stubEnv("OPENROUTER_API_KEY", "synthetic-host-key");
-      const reply = `${[
-        {
-          choices: [
-            {
-              index: 0,
-              delta: { role: "assistant", content: '{"decision":"pass"}' },
-              finish_reason: null,
-            },
-          ],
-        },
-        { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
-        { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } },
-      ]
-        .map((frame) => `data: ${JSON.stringify({ id: "review-fixture", ...frame })}\n\n`)
-        .join("")}data: [DONE]\n\n`;
-      const fetcher = vi.fn<typeof globalThis.fetch>(
-        async () => new Response(reply, { headers: { "content-type": "text/event-stream" } }),
-      );
+      if (slowBackupAuth) vi.stubEnv("RAKAZO_AUTO_REVIEW_TIMEOUT_MS", "500");
+      if (inheritedReviewer === "preparation-timeout")
+        vi.stubEnv("RAKAZO_AUTO_REVIEW_TIMEOUT_MS", "200");
+      const reply = (content: string) =>
+        `${[
+          {
+            choices: [
+              {
+                index: 0,
+                delta: { role: "assistant", content },
+                finish_reason: null,
+              },
+            ],
+          },
+          { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+          { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } },
+        ]
+          .map((frame) => `data: ${JSON.stringify({ id: "review-fixture", ...frame })}\n\n`)
+          .join("")}data: [DONE]\n\n`;
+      const fetcher = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        const request = new Request(input, init);
+        const body = await request.json();
+        const primaryReview = body.model === reviewModelId && request.url.includes(":41002/");
+        const decision = primaryReview && primaryDecision ? primaryDecision : "pass";
+        return new Response(reply(JSON.stringify({ decision })), {
+          headers: { "content-type": "text/event-stream" },
+        });
+      });
       vi.stubGlobal("fetch", () => {
         throw new Error("Unexpected fetch outside the model fixture");
       });
       try {
         const f = fixture({
-          name: "demo_send_message",
+          name: inheritedReviewer === "not-needed" ? "demo_get_item" : "demo_send_message",
           autoReview: true,
           reviewProvider: null,
           deploymentModelKey: "synthetic-host-key",
+          secretStore: {
+            async load(ciphertext, context) {
+              if (
+                inheritedReviewer === "preparation-timeout" &&
+                typeof context === "object" &&
+                context.signal
+              )
+                await new Promise<void>((_, reject) =>
+                  context.signal!.addEventListener("abort", () => reject(context.signal!.reason), {
+                    once: true,
+                  }),
+                );
+              return ciphertext;
+            },
+          },
         });
         let savedReviewer = approvalModelCredentialId;
+        let savedBackup = backupId;
+        let approvalModelRevision = 1;
+        let reviewEnabled = true;
+        let reviewerBound = inheritedReviewer !== "missing";
+        f.prisma.actionAutoReviewPreference.findUnique.mockImplementation(async () => ({
+          enabled: reviewEnabled,
+        }));
+        if (disableBeforeClaim || inheritedReviewer === "unbound-before-claim") {
+          vi.spyOn(DbModule, "lockSpaceModelSelection").mockImplementationOnce(async () => {
+            if (disableBeforeClaim) reviewEnabled = false;
+            else reviewerBound = false;
+          });
+        }
+        if (inheritedReviewer)
+          vi.spyOn(DbModule, "lockInheritedApprovalConnection").mockResolvedValue(true);
+        let primaryReviewCompleted = false;
+        let signalBackupAuthStarted!: () => void;
+        const backupAuthStarted = new Promise<void>((resolve) => {
+          signalBackupAuthStarted = resolve;
+        });
+        let finishBackupAuth: (() => void) | undefined;
         if (nextApprovalConnection) {
           f.setCalls([
             { args: { id: "item-1" }, executionId: "call-1" },
             { args: { id: "item-2" }, executionId: "call-2" },
           ]);
         }
-        if (approvalModelCredentialId) {
+        if (approvalModelCredentialId || inheritedReviewer) {
           Object.assign(f.prisma.spaceMember, {
             findUnique: vi.fn(
               async ({ where, select }: DbModule.Prisma.SpaceMemberFindUniqueArgs) =>
@@ -3487,10 +3643,38 @@ describe("automatic review connection accounting", () => {
                 where.spaceId_userId?.spaceId === "space-1" &&
                 where.spaceId_userId.userId === "user-1"
                   ? {
-                      approvalModelProvider: provider,
-                      approvalModelId: reviewModelId,
+                      approvalModelProvider: inheritedReviewer ? null : provider,
+                      approvalModelId: inheritedReviewer ? null : reviewModelId,
                       approvalModelCredentialId: savedReviewer,
-                      approvalModelRevision: 1,
+                      approvalModelThinkingLevel: reviewThinking ? "low" : null,
+                      approvalModelRevision,
+                      approvalModelBackups: savedBackup
+                        ? [
+                            {
+                              provider,
+                              modelId: reviewModelId,
+                              modelCredentialId: savedBackup,
+                              ...(reviewThinking ? { thinkingLevel: "high" } : {}),
+                            },
+                          ]
+                        : [],
+                      ...(inheritedReviewer && {
+                        approvalModelOverride: false,
+                        member: {
+                          user: {
+                            approvalModelDefaultHistory: [
+                              {
+                                value: { model: { provider, modelId: reviewModelId }, backups: [] },
+                                revision: 1,
+                                receipt: {
+                                  clientNonce: "fixture-account-review",
+                                  requestHash: "fixture",
+                                },
+                              },
+                            ],
+                          },
+                        },
+                      }),
                     }
                   : null,
             ),
@@ -3540,37 +3724,79 @@ describe("automatic review connection accounting", () => {
               ? { ...row, preferences: preferences.filter((item) => item.credentialId === row.id) }
               : null;
           }),
-          findMany: vi.fn(async () => credentials),
+          findMany: vi.fn(async ({ where }: DbModule.Prisma.UserModelCredentialFindManyArgs) =>
+            where?.preferences
+              ? credentials
+                  .filter((row) => row.id === "connection-a" || reviewerBound)
+                  .map((row) => ({
+                    ...row,
+                    preferences: preferences.filter((item) => item.credentialId === row.id),
+                  }))
+              : credentials,
+          ),
         });
+        const readSecret = async ({
+          id,
+          userId,
+          spaceId,
+        }: {
+          id: string;
+          userId: string;
+          spaceId: null;
+        }) => {
+          const credential = credentials.find(
+            (row) => row.secretId === id && row.userId === userId,
+          );
+          if (!credential || missingSecret || spaceId !== null) return null;
+          if (slowBackupAuth && primaryReviewCompleted && credential.id === backupId)
+            await new Promise<void>((resolve) => {
+              finishBackupAuth = resolve;
+              signalBackupAuthStarted();
+            });
+          const settings = {
+            maxTokens: credential.id === "connection-a" ? 97 : 193,
+            contextWindow: credential.id === "connection-a" ? 64000 : 128000,
+          };
+          const key = `synthetic-${credential.id}-key`;
+          return {
+            id,
+            ciphertext: serializeModelSecret({
+              ...(customEndpoints
+                ? {
+                    kind: "openai_compatible",
+                    baseUrl: `https://127.0.0.1:${credential.id === "connection-a" ? 41001 : 41002}/v1`,
+                    apiProtocol: "chat-completions",
+                    enabledModelIds:
+                      !inheritedReviewer || credential.id === "connection-b"
+                        ? [modelId, reviewModelId]
+                        : [modelId],
+                    apiKey: key,
+                  }
+                : { kind: "api_key", key }),
+              maxTokens: 64,
+              models: {
+                [modelId]: { ...settings, ...(reviewThinking ? { reasoning: true } : {}) },
+                [reviewModelId]: {
+                  ...settings,
+                  ...(reviewThinking
+                    ? { reasoning: reviewThinking === "supported" || credential.id !== backupId }
+                    : {}),
+                },
+              },
+            }),
+          };
+        };
         Object.assign(f.prisma.secret, {
           findFirst: vi.fn(
             async ({ where }: { where: { id: string; userId: string; spaceId: null } }) => {
-              const credential = credentials.find(
-                (row) => row.secretId === where.id && row.userId === where.userId,
-              );
-              if (!credential || missingSecret || where.spaceId !== null) return null;
-              const settings = {
-                maxTokens: credential.id === "connection-a" ? 97 : 193,
-                contextWindow: credential.id === "connection-a" ? 64000 : 128000,
-              };
-              const key = `synthetic-${credential.id}-key`;
-              return {
-                id: where.id,
-                ciphertext: serializeModelSecret({
-                  ...(customEndpoints
-                    ? {
-                        kind: "openai_compatible",
-                        baseUrl: `https://127.0.0.1:${credential.id === "connection-a" ? 41001 : 41002}/v1`,
-                        apiProtocol: "chat-completions",
-                        enabledModelIds: [modelId, reviewModelId],
-                        apiKey: key,
-                      }
-                    : { kind: "api_key", key }),
-                  maxTokens: 64,
-                  models: { [modelId]: settings, [reviewModelId]: settings },
-                }),
-              };
+              return readSecret(where);
             },
+          ),
+          findMany: vi.fn(
+            async ({ where }: { where: { id: { in: string[] }; userId: string; spaceId: null } }) =>
+              (await Promise.all(where.id.in.map((id) => readSecret({ ...where, id })))).filter(
+                Boolean,
+              ),
           ),
         });
         f.prisma.deploymentSettings.findUnique.mockResolvedValue({
@@ -3584,13 +3810,15 @@ describe("automatic review connection accounting", () => {
             modelProvider: provider,
             modelId,
             modelCredentialId: "connection-a",
-            thinkingLevel: null,
+            thinkingLevel: reviewThinking ? "minimal" : null,
           }));
         }
         const ledger: Array<Record<string, unknown>> = [];
         Object.assign(f.prisma, {
           usageRecord: {
             createMany: vi.fn(async ({ data }: { data: Array<Record<string, unknown>> }) => {
+              if (usageFailure && data.some((row) => row.operationKind === "setup"))
+                throw new Error("Fixture ledger unavailable");
               ledger.push(...data);
               return { count: data.length };
             }),
@@ -3610,11 +3838,48 @@ describe("automatic review connection accounting", () => {
           yield* pi.run({ ...request, tools: [], claimSteering: undefined }, context);
           if (request.runId.endsWith(":auto-review")) {
             if (nextApprovalConnection) savedReviewer = nextApprovalConnection;
+            if (request.model.modelCredentialId === approvalModelCredentialId) {
+              primaryReviewCompleted = true;
+              if (disableDuringReview) reviewEnabled = false;
+            }
+            if (disableAfterBackupDispatch && request.model.modelCredentialId === backupId)
+              reviewEnabled = false;
+            if (removeBackupDuringReview) {
+              savedBackup = undefined;
+              approvalModelRevision++;
+            }
           } else {
             yield* primary(request);
           }
         });
-        await f.run();
+        const active = f.run();
+        if (slowBackupAuth) {
+          try {
+            await Promise.race([
+              backupAuthStarted,
+              active.then(() => {
+                throw new Error("Run stopped before preparing the backup");
+              }),
+            ]);
+            const pending = f.effects.find((effect) => effect.kind === "demo_send_message");
+            expect(pending).toMatchObject({ status: "intended", reviewDecision: "ask" });
+            // A recovering worker sees the committed effect even during credential preparation.
+            const recovered = fixture({
+              name: "demo_send_message",
+              readOnly: false,
+              autoReview: false,
+            });
+            recovered.effects.push({ ...pending! });
+            await recovered.run();
+            expect(recovered.execute).not.toHaveBeenCalled();
+            expect(recovered.pauseRunForInput).toHaveBeenCalledOnce();
+          } finally {
+            await active.finally(() => finishBackupAuth?.());
+          }
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        } else {
+          await active;
+        }
         expect(f.execute).toHaveBeenCalledTimes(
           needsManualApproval ? 0 : nextApprovalConnection ? 2 : 1,
         );
@@ -3628,10 +3893,25 @@ describe("automatic review connection accounting", () => {
             }),
           }),
         );
+        if (inheritedReviewer === "not-needed")
+          expect(f.prisma.userModelCredential.findMany).not.toHaveBeenCalledWith(
+            expect.objectContaining({
+              where: expect.objectContaining({
+                preferences: expect.anything(),
+              }),
+            }),
+          );
         const expectedConnections =
-          needsManualApproval && !reviewId ? [answerId] : [answerId, reviewId];
+          (needsManualApproval || inheritedReviewer === "not-needed") && !reviewId
+            ? [answerId]
+            : [answerId, reviewId];
         if (nextApprovalConnection) expectedConnections.push(nextApprovalConnection);
-        const billedConnections = needsManualApproval ? [answerId] : expectedConnections;
+        if (backupUsed) expectedConnections.push(backupId!);
+        const sentConnections =
+          needsManualApproval && !primaryDecision && !inheritedReviewer
+            ? [answerId]
+            : expectedConnections;
+        const billedConnections = usageFailure ? [answerId] : sentConnections;
         expect(
           f.runtimeRun.mock.calls.map(([request]) => ({
             id: request.model.modelCredentialId,
@@ -3670,29 +3950,207 @@ describe("automatic review connection accounting", () => {
             model: index === 0 ? modelId : reviewModelId,
           })),
         );
-        expect(fetcher).toHaveBeenCalledTimes(billedConnections.length);
+        expect(fetcher).toHaveBeenCalledTimes(sentConnections.length);
         if (customEndpoints) {
           const requests = fetcher.mock.calls.map((call) => new Request(...call));
           expect(requests.map((request) => request.url)).toEqual(
-            billedConnections.map(
+            sentConnections.map(
               (id) =>
                 `https://127.0.0.1:${id === "connection-a" ? 41001 : 41002}/v1/chat/completions`,
             ),
           );
           expect(requests.map((request) => request.headers.get("authorization"))).toEqual(
-            billedConnections.map((id) => `Bearer synthetic-${id}-key`),
+            sentConnections.map((id) => `Bearer synthetic-${id}-key`),
           );
           const bodies = await Promise.all(requests.map((request) => request.json()));
           expect(bodies.map((body) => body.model)).toEqual(
-            billedConnections.map((_, index) => (index === 0 ? modelId : reviewModelId)),
+            sentConnections.map((_, index) => (index === 0 ? modelId : reviewModelId)),
           );
+          if (reviewThinking) {
+            const efforts = ["minimal", "low", reviewThinking === "supported" ? "high" : undefined];
+            expect(bodies.map((body) => body.reasoning_effort)).toEqual(efforts);
+            expect(f.runtimeRun.mock.calls.map(([request]) => request.model.thinkingLevel)).toEqual(
+              efforts,
+            );
+          }
         }
         expect(new Set(ledger.map((row) => row.callId)).size).toBe(billedConnections.length);
         for (const row of ledger) expect(row.callId).toEqual(expect.any(String));
       } finally {
+        if (disableBeforeClaim || inheritedReviewer === "unbound-before-claim")
+          vi.mocked(DbModule.lockSpaceModelSelection).mockRestore();
+        if (inheritedReviewer) vi.mocked(DbModule.lockInheritedApprovalConnection).mockRestore();
         vi.unstubAllGlobals();
         vi.unstubAllEnvs();
       }
+    },
+  );
+
+  it.each(["ask", "error"])(
+    "keeps a pending reviewed action manual after review is turned off (%s)",
+    async (reviewDecision) => {
+      const name = "demo_send_message";
+      const args = { id: "fixture-item" };
+      const f = fixture({ name, readOnly: false, autoReview: false });
+      f.setCalls([{ args, executionId: "replay-pending" }]);
+      f.effects.push({
+        id: "pending-effect",
+        kind: name,
+        status: "intended",
+        idempotencyKey: approvalEffectKey(f.runRecord.id, name, args),
+        request: args,
+        reviewDecision,
+        runId: f.runRecord.id,
+        spaceId: f.runRecord.spaceId,
+      });
+      await f.run();
+      expect(f.execute).not.toHaveBeenCalled();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { requested: "low", accountListsLevel: false, expectedLevel: "low", lookupCount: 1 },
+    { requested: "minimal", accountListsLevel: true, expectedLevel: "minimal", lookupCount: 2 },
+    { requested: "minimal", accountListsLevel: false, expectedLevel: undefined, lookupCount: 2 },
+    {
+      requested: "minimal",
+      accountListsLevel: false,
+      expectedLevel: undefined,
+      lookupCount: 5,
+      sharedBudget: true,
+    },
+  ])(
+    "dispatches an approval while the account catalog refreshes ($requested, accountLists=$accountListsLevel)",
+    async ({ requested, accountListsLevel, expectedLevel, lookupCount, sharedBudget }) => {
+      const provider = "openai-codex";
+      const modelId = "gpt-6-sol";
+      const modelCredentialId = "fixture-codex-review";
+      const backups = sharedBudget ? ["fixture-codex-backup-a", "fixture-codex-backup-b"] : [];
+      const connections = [modelCredentialId, ...backups];
+      const catalogWaits: number[] = [];
+      let elapsed = 0;
+      const read = vi.fn<NonNullable<ExecutorDeps["codexCatalog"]>["read"]>(
+        async (_userId, _account, options) => {
+          if (options?.waitMs) {
+            const waitMs = options.waitMs;
+            elapsed += catalogWaits.length ? waitMs : Math.floor(waitMs / 2);
+            catalogWaits.push(waitMs);
+          }
+          if (!options?.freshOnly || (options.waitMs && accountListsLevel))
+            return [
+              {
+                slug: modelId,
+                reasoningEfforts: options?.freshOnly ? [requested] : ["low"],
+                supportsImages: false,
+                supportsFastTier: false,
+              },
+            ];
+          return undefined;
+        },
+      );
+      const f = fixture({
+        name: "demo_send_message",
+        readOnly: false,
+        autoReview: true,
+        reviewProvider: null,
+        codexCatalog: { read },
+      });
+      const secret = serializeModelSecret({
+        kind: "oauth",
+        credential: {
+          type: "oauth",
+          access: "fixture-access",
+          refresh: "fixture-refresh",
+          expires: Date.now() + 3_600_000,
+          accountId: "fixture-account",
+        },
+      });
+      Object.assign(f.prisma.spaceMember, {
+        findUnique: vi.fn(async () => ({
+          approvalModelProvider: provider,
+          approvalModelId: modelId,
+          approvalModelCredentialId: modelCredentialId,
+          approvalModelThinkingLevel: requested,
+          approvalModelBackups: backups.map((id) => ({
+            provider,
+            modelId,
+            modelCredentialId: id,
+            thinkingLevel: requested,
+          })),
+          approvalModelRevision: 1,
+        })),
+      });
+      Object.assign(f.prisma.userModelCredential, {
+        findFirst: vi.fn(async ({ where }: DbModule.Prisma.UserModelCredentialFindFirstArgs) => {
+          const id = connections.find((id) => id === where?.id);
+          return id
+            ? {
+                id,
+                userId: f.runRecord.userId,
+                provider,
+                secretId: `secret-${id}`,
+                connectionRevision: 1,
+                preferences: [],
+              }
+            : null;
+        }),
+      });
+      Object.assign(f.prisma.secret, {
+        findFirst: vi.fn(async ({ where }: { where: { id: string } }) => ({
+          id: where.id,
+          ciphertext: secret,
+        })),
+      });
+      const runMain = f.runtimeRun.getMockImplementation()!;
+      const reviewers: string[] = [];
+      f.runtimeRun.mockImplementation(async function* (request, context) {
+        if (request.runId.endsWith(":auto-review")) {
+          const expectedConnection = connections[reviewers.length]!;
+          expect(request.model).toMatchObject({
+            provider,
+            id: modelId,
+            modelCredentialId: expectedConnection,
+            thinkingLevel: expectedLevel,
+            supportedThinkingLevels: accountListsLevel ? [requested] : undefined,
+          });
+          reviewers.push(expectedConnection);
+          yield {
+            type: "done",
+            text: reviewers.length < connections.length ? "No verdict" : '{"decision":"pass"}',
+          };
+        } else yield* runMain(request, context);
+      });
+      const clock = sharedBudget
+        ? vi.spyOn(performance, "now").mockImplementation(() => elapsed)
+        : undefined;
+      try {
+        await f.run();
+      } finally {
+        clock?.mockRestore();
+      }
+      expect(reviewers).toEqual(connections);
+      expect(read).toHaveBeenCalledTimes(lookupCount);
+      expect(read).toHaveBeenNthCalledWith(
+        1,
+        f.runRecord.userId,
+        expect.objectContaining({ accountId: "fixture-account" }),
+        expect.objectContaining({ freshOnly: true, waitMs: 0 }),
+      );
+      if (lookupCount === 2) {
+        const [userId, account, options] = read.mock.calls[1]!;
+        expect(userId).toBe(f.runRecord.userId);
+        expect(account.connection?.connectionRevision).toBe(1);
+        expect(options?.freshOnly).toBe(true);
+        expect(options?.waitMs).toBeGreaterThan(0);
+        expect(options?.waitMs).toBeLessThanOrEqual(Math.floor(autoReviewTimeoutMs() / 4));
+      }
+      if (sharedBudget) {
+        const allowance = Math.floor(autoReviewTimeoutMs() / 4);
+        expect(catalogWaits).toEqual([allowance, allowance - Math.floor(allowance / 2)]);
+      }
+      expect(f.execute).toHaveBeenCalledOnce();
+      expect(f.pauseRunForInput).not.toHaveBeenCalled();
     },
   );
 });

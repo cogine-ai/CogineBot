@@ -61,3 +61,34 @@ export function modelConnectionLabel(credential: {
     return credential.label;
   }
 }
+
+/** Use the same labels wherever settings display connections that otherwise look identical. */
+export function modelConnectionChoiceLabels(
+  credentials: readonly (Parameters<typeof modelConnectionLabel>[0] & { id: string })[],
+): Map<string, string> {
+  const idsByLabel = new Map<string, string[]>();
+  for (const credential of credentials) {
+    const label = modelConnectionLabel(credential);
+    const ids = idsByLabel.get(label) ?? [];
+    ids.push(credential.id);
+    idsByLabel.set(label, ids);
+  }
+  const reserved = new Set(idsByLabel.keys());
+  const labels = new Map<string, string>();
+  for (const [label, ids] of idsByLabel) {
+    if (ids.length === 1) {
+      labels.set(ids[0]!, label);
+      continue;
+    }
+    let suffix = 0;
+    for (const id of ids.sort()) {
+      let candidate: string;
+      do {
+        candidate = `${label} · #${++suffix}`;
+      } while (reserved.has(candidate));
+      reserved.add(candidate);
+      labels.set(id, candidate);
+    }
+  }
+  return labels;
+}

@@ -2,6 +2,7 @@
 
 import { i18n } from "@lingui/core";
 import type {
+  ApprovalModelDefaults,
   ModelApiProtocol,
   ModelBackupChoice,
   ModelCredential,
@@ -41,10 +42,31 @@ const models = vi.hoisted(() => ({
   submitOAuthCode: vi.fn(),
 }));
 
+const autoReview = vi.hoisted(() => ({
+  modelDefaults: vi.fn(
+    async (): Promise<ApprovalModelDefaults> => ({
+      account: { value: { model: null, backups: [] }, revision: 0 },
+      space: { model: null, revision: 0, overridesAccount: false },
+      effective: {
+        model: null,
+        revision: 0,
+        source: "system",
+        missing: [],
+        unsupportedThinking: [],
+        version: "a".repeat(64),
+      },
+      choices: [],
+      followingSpaces: [],
+    }),
+  ),
+  modelOptions: vi.fn(async () => []),
+  setModel: vi.fn(),
+}));
+
 const scope = vi.hoisted(() => ({ generation: 0, spaceId: "space-1" }));
 
 vi.mock("../lib/rpc", () => {
-  const client = { models, me: vi.fn() };
+  const client = { models, autoReview, me: vi.fn() };
   return {
     currentSpaceSelectionGeneration: () => scope.generation,
     rpcRecoveryScopeKey: () => JSON.stringify([scope.generation, scope.spaceId]),
@@ -288,6 +310,10 @@ async function renderSettings(
   return {
     container,
     openProvider,
+    async openBackups() {
+      if (subpage) await act(async () => subpage?.back());
+      await act(async () => buttons(container, "Backup models")[0]!.click());
+    },
     async unmount() {
       await act(async () => {
         root.unmount();
@@ -829,16 +855,18 @@ it("keeps a reordered backup draft usable after this screen saves its connection
   ]);
   models.connect.mockResolvedValue(savedConnection);
   models.credentials.mockResolvedValueOnce([connection]).mockResolvedValue([savedConnection]);
-  const view = await renderSettings();
+  const view = await renderSettings(false, "backups");
   try {
     await act(async () => {
       view.container
         .querySelector<HTMLButtonElement>('[data-testid="model-backup-2"] button')
         ?.click();
     });
+    await view.openProvider("openai-compatible");
     await typeInto(compatibleKeyField(view.container), "synthetic-replacement-key");
     await act(async () => buttons(view.container, "Save")[0]?.click());
     expect(models.connect).toHaveBeenCalledOnce();
+    await view.openBackups();
     await act(async () => buttons(view.container, "Save backups")[0]?.click());
     expect(models.setBackups).toHaveBeenCalledWith(
       [
@@ -902,15 +930,17 @@ it("acknowledges subscription sign-in for an existing backup connection", async 
   models.completeOAuth.mockResolvedValue({ status: "ready" });
   models.finishOAuth.mockResolvedValue(savedConnection);
   const open = vi.spyOn(window, "open").mockReturnValue(null);
-  const view = await renderSettings();
+  const view = await renderSettings(false, "backups");
   try {
     await act(async () => {
       view.container
         .querySelector<HTMLButtonElement>('[data-testid="model-backup-2"] button')
         ?.click();
     });
+    await view.openProvider("openai");
     await act(async () => buttons(view.container, "Sign in again")[0]?.click());
     expect(models.finishOAuth).toHaveBeenCalledOnce();
+    await view.openBackups();
     await act(async () => buttons(view.container, "Save backups")[0]?.click());
     expect(models.setBackups).toHaveBeenCalledWith(
       [
@@ -1806,6 +1836,42 @@ it("keeps a failed model settings draft, reloads the saved model and resets with
   }
 });
 
+it("keeps a reopened model locked through a pending write and compares the next edit with the committed value", async () => {
+  const connection = {
+    ...compatibleConnection(),
+    modelSettings: { "model-a": { maxTokens: 1024 } },
+  };
+  useCompatibleConnections([connection]);
+  const saving = deferred<{ ok: true }>();
+  models.saveModelSettings.mockReturnValueOnce(saving.promise);
+  const view = await renderSettings();
+  const limit = () => {
+    const label = [...view.container.querySelectorAll("label")].find(
+      (item) => item.textContent === "Maximum output tokens",
+    )!;
+    return document.getElementById(label.htmlFor) as HTMLInputElement;
+  };
+  try {
+    await typeInto(limit(), "2048");
+    await blur(limit());
+    await view.openProvider("openai-compatible");
+    expect(limit().disabled).toBe(true);
+    await act(async () => saving.resolve({ ok: true }));
+    expect(limit().disabled).toBe(false);
+    expect(limit().value).toBe("2048");
+    models.credentials.mockRejectedValueOnce(new Error("Fixture read unavailable"));
+    await typeInto(limit(), "4096");
+    await blur(limit());
+    await typeInto(limit(), "2048");
+    await blur(limit());
+    expect(models.saveModelSettings.mock.calls.map(([input]) => input.settings.maxTokens)).toEqual([
+      2048, 4096, 2048,
+    ]);
+  } finally {
+    await view.unmount();
+  }
+});
+
 it.each(["save", "read"] as const)(
   "retains the settings draft when a protocol edit invalidates its pending %s",
   async (phase) => {
@@ -1834,7 +1900,7 @@ it.each(["save", "read"] as const)(
           reading.resolve([{ ...connection, modelSettings: { "model-a": { maxTokens: 2048 } } }]);
       });
       expect(models.credentials).toHaveBeenCalledTimes(reads);
-      expect(panel.textContent).not.toContain("Saved.");
+      expect(panel.textContent).not.toMatch(/\bSaved\b/);
       expect(limit.value).toBe("2048");
     } finally {
       await view.unmount();
@@ -1870,7 +1936,7 @@ it("retains the settings draft when another refresh supersedes its readback", as
       reading.resolve([{ ...connection, modelSettings: { "model-a": { maxTokens: 2048 } } }]),
     );
     await act(async () => replacing.reject(new Error("Synthetic replacement read failure")));
-    expect(panel.textContent).not.toContain("Saved.");
+    expect(panel.textContent).not.toMatch(/\bSaved\b/);
     expect(limit.value).toBe("2048");
     expect(panel.textContent).toContain("Could not load model settings");
   } finally {

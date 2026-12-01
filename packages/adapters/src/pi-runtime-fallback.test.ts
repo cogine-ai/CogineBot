@@ -14,6 +14,7 @@ import type { AgentRunRequest, AgentRuntimeEvent, ModelCallObserver } from "@rak
 import type * as Core from "@rakazo/core";
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as CurrentModels from "./pi-current-models.js";
 
 const providerState = vi.hoisted(() => ({
   models: new Map<string, Record<string, unknown>>(),
@@ -53,7 +54,10 @@ vi.mock("@earendil-works/pi-ai/providers/all", () => ({
   },
 }));
 
-vi.mock("./pi-current-models.js", () => ({ supplementPiModels: (models: unknown) => models }));
+vi.mock("./pi-current-models.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof CurrentModels>()),
+  supplementPiModels: (models: unknown) => models,
+}));
 vi.mock("./pi-local-provider.js", () => ({ registerLocalProvider: (models: unknown) => models }));
 vi.mock("./pi-openai-compatible-provider.js", () => ({
   OPENAI_COMPATIBLE_PROVIDER_ID: "openai-compatible",

@@ -1863,6 +1863,7 @@ export function createRouter(deps: RouterDeps) {
             for await (const file of deps.home.exportHome(homeKey, exportContext, {
               directory,
               skipHidden: true,
+              projectOwner: bot.id,
             })) {
               exported.push(exportFile(file.path, file.content));
             }

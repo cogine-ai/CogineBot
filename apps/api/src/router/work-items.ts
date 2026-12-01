@@ -467,7 +467,8 @@ export function createRoutineRoutes({
                   ...(input.thinkingLevel !== undefined
                     ? { thinkingLevel: input.thinkingLevel }
                     : {}),
-                  ...(input.active === false || timing.changed || authorizationChanged
+                  ...(!timing.awaitingRun &&
+                  (input.active === false || timing.changed || authorizationChanged)
                     ? { latestRunId: null, autoCompletedRunId: null }
                     : {}),
                 },

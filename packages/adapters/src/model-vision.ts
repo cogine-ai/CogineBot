@@ -7,7 +7,7 @@ import {
   readChatGPTPlanModels,
 } from "./chatgpt-plan-provider.js";
 import { DEFAULT_OPENROUTER_MODEL_ID } from "./deployment-model.js";
-import { supplementPiModels } from "./pi-current-models.js";
+import { codexAccountCatalogModelIds, supplementPiModels } from "./pi-current-models.js";
 import { liveModelSibling, withLiveImageInput } from "./pi-live-model.js";
 import { registerLocalProvider } from "./pi-local-provider.js";
 import type { StoredModelSecret } from "./pi-oauth.js";
@@ -213,6 +213,8 @@ export function catalogModelWithOpenRouterFallback(models: Models, provider: str
 export function knownModelImageInput(provider: string, modelId: string): boolean | undefined {
   const resolved = resolveModelRefForVisionCheck(provider, modelId);
   if ([OPENAI_COMPATIBLE_PROVIDER_ID, CHATGPT_PLAN_PROVIDER_ID].includes(resolved.provider))
+    return undefined;
+  if (resolved.provider === CHATGPT_OAUTH_PROVIDER && codexAccountCatalogModelIds.has(resolved.id))
     return undefined;
   const model = catalogModelWithOpenRouterFallback(catalogModels(), resolved.provider, resolved.id);
   return model ? model.input.includes("image") : undefined;

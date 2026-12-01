@@ -107,13 +107,17 @@ export function createRunActivityWriter(
 ) {
   const active = new Map<string, number>();
   let nextStep = 0;
-  const publish = async (payload: RunActivityEvent) => {
-    try {
-      await events.append({ ...target, type: "run.activity", payload });
-    } catch {
-      // Status is auxiliary. A failed event write must not affect the running tool.
-      getLogger().debug("run activity event unavailable");
-    }
+  let pending = Promise.resolve();
+  const publish = (payload: RunActivityEvent) => {
+    pending = pending.then(async () => {
+      try {
+        await events.append({ ...target, type: "run.activity", payload });
+      } catch {
+        // Status is auxiliary. A failed event write must not affect the running tool.
+        getLogger().debug("run activity event unavailable");
+      }
+    });
+    return pending;
   };
   return {
     async start(key: string, activity: { kind: RunActivityKind; object?: string }) {

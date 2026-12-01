@@ -5,7 +5,7 @@ import path from "node:path";
 const MISSING_HELPER =
   /error getting credentials - err: exec: "docker-credential-[^"\r\n]+": executable file not found in (?:\$PATH|%PATH%)/;
 const PUBLIC_IMAGE =
-  /^(?:ghcr\.io\/cogine-ai\/coginebot\/(?:app|computer|updater)|(?:(?:docker\.io|index\.docker\.io)\/)?(?:library\/)?(?:busybox|postgres))(?=[:@]|$)/;
+  /^(?:ghcr\.io\/cogine-ai\/coginebot\/(?:app|computer|updater)|(?:(?:docker\.io|index\.docker\.io)\/)?(?:library\/)?(?:busybox|postgres))(?:[:@][^/]*)?$/;
 const COMPOSE_PLUGIN =
   '{{range .ClientInfo.Plugins}}{{if eq .Name "compose"}}{{.Path}}{{end}}{{end}}';
 

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createRouterClient, ORPCError } from "@orpc/server";
 import type { CodexLiveCatalog } from "@rakazo/adapters";
 import {
+  CodexCatalogCache,
   EncryptedSecretStore,
   listPiCatalog,
   ModelOAuthSessions,
@@ -204,6 +205,52 @@ describe.skipIf(!enabled)("durable model subscription sign-in (PostgreSQL)", () 
       ).toMatchObject({ modelId: expected, thinkingLevel: requested === expected ? "low" : null });
     },
   );
+
+  it("uses the new grant's model list when connecting the same account again", async () => {
+    const actor = await member();
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_, init) => {
+      const bearer = new Headers(init?.headers).get("authorization");
+      const slug = bearer === "Bearer fixture-first-grant" ? "gpt-6.2-sol" : "gpt-6.2-astra";
+      return Response.json({ models: [{ slug, visibility: "list", supported_in_api: true }] });
+    });
+    const catalog = new CodexCatalogCache({ fetch });
+    const connect = async (access: string) => {
+      const local = process(a, actor, undefined, undefined, catalog);
+      const { loginId } = await local.client.models.beginOAuth({ provider: "openai-codex" });
+      local.providerResult.resolve({ ...token, access, accountId: "fixture-codex-account" });
+      await vi.waitFor(async () =>
+        expect(await local.client.models.completeOAuth({ loginId })).toEqual({ status: "ready" }),
+      );
+      return { client: local.client, saved: await local.client.models.finishOAuth({ loginId }) };
+    };
+
+    const { client, saved: first } = await connect("fixture-first-grant");
+    expect(first.modelId).toBe("gpt-6.2-sol");
+    await client.models.disconnect({
+      provider: first.provider,
+      credentialId: first.id,
+      expectedRevision: first.connectionRevision,
+    });
+
+    const { saved: next } = await connect("fixture-next-grant");
+    expect(next).toMatchObject({ modelId: "gpt-6.2-astra", provider: "openai-codex" });
+    expect(next.id).not.toBe(first.id);
+    expect(
+      fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get("authorization")),
+    ).toEqual(["Bearer fixture-first-grant", "Bearer fixture-next-grant"]);
+    expect(
+      await a.prisma.spaceModelPreference.findUnique({
+        where: {
+          spaceId_userId_credentialId: {
+            spaceId: actor.spaceId,
+            userId: actor.userId,
+            credentialId: next.id,
+          },
+        },
+        select: { modelId: true },
+      }),
+    ).toEqual({ modelId: "gpt-6.2-astra" });
+  });
 
   it("keeps a saved directory model when the same account reconnects with different availability", async () => {
     const actor = await member();

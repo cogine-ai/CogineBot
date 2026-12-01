@@ -68,6 +68,7 @@ test("signed-out welcome fits a narrow phone and offers sign in", async ({ page 
   );
   await page.setViewportSize({ width: 320, height: 640 });
   await page.goto("/");
+  await expect(page).toHaveTitle("CogineBot");
   const main = page.getByRole("main");
   await expect(main.getByRole("heading", { name: "CogineBot", level: 1 })).toBeVisible();
   await expect(main.getByRole("button", { name: "Sign up", exact: true })).toBeVisible();

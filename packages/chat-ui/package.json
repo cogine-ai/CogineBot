@@ -9,6 +9,7 @@
     "./mermaid": "./src/mermaid.ts",
     "./announcement-visibility": "./src/announcement-visibility.ts",
     "./app-connect": "./src/app-connect.ts",
+    "./approval-model-settings": "./src/approval-model-settings.ts",
     "./bot-settings": "./src/bot-settings.ts",
     "./computer-storage": "./src/computer-storage.ts",
     "./read-aloud": "./src/read-aloud.ts",

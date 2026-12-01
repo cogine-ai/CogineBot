@@ -10,9 +10,9 @@ import {
   modelSettingsRequest,
 } from "@rakazo/core";
 import { Button, ModelSettingsFields, NativeSelect, NativeSelectOption } from "@rakazo/ui-web";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ModelCatalogEntry } from "../lib/model-auth";
-import { useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
+import { useSpaceRpcCurrent } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
 
 type Limit = "contextWindow" | "maxTokens" | "maxImagesPerPrompt";
@@ -29,17 +29,18 @@ export function ModelSettingsPanel({
   entry,
   models,
   onModelChange,
-  onSaved,
+  pending,
+  onSave,
 }: {
   credential: ModelCredential;
   modelId: string;
   entry: ModelCatalogEntry | undefined;
   models: ModelCatalogEntry[];
   onModelChange: (modelId: string) => void;
-  onSaved: () => Promise<unknown>;
+  pending: boolean;
+  onSave: (settings: ModelSettings) => Promise<boolean>;
 }) {
   const { t } = useLingui();
-  const rpc = useSpaceRpc();
   const modelSelectId = useId();
   const current = useSpaceRpcCurrent();
   const { provider } = credential;
@@ -47,8 +48,6 @@ export function ModelSettingsPanel({
   const saved = modelSettingsFields(overrides, entry);
   const [edited, setEdited] = useState<Fields | null>(null);
   const fields = edited ?? saved;
-  const [pending, setPending] = useState(false);
-  const saving = useRef(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const defaults = modelSettingsDefaults(provider, entry);
   const capabilities = modelCapabilitiesConfigurable(provider, entry);
@@ -60,22 +59,15 @@ export function ModelSettingsPanel({
   }, [feedback]);
 
   async function persist(settings: ModelSettings, field: Feedback["field"]) {
-    if (!current() || saving.current) return;
-    saving.current = true;
+    if (!current() || pending) return;
     setFeedback(null);
-    setPending(true);
     try {
-      await rpc.models.saveModelSettings({ credentialId: credential.id, modelId, settings });
-      if (!current()) return;
-      await onSaved();
+      if (!(await onSave(settings)) || !current()) return;
       setEdited(null);
       setFeedback({ field, saved: t`Saved` });
     } catch (err) {
       if (current())
         setFeedback({ field, error: errorText(err, t`Could not save model settings`) });
-    } finally {
-      saving.current = false;
-      setPending(false);
     }
   }
 
@@ -84,7 +76,7 @@ export function ModelSettingsPanel({
     const request = modelSettingsRequest({ fields: next, provider, entry });
     if (request.status === "invalid") {
       setFeedback({
-        field: field === "images" || field === "reasoning" ? "section" : field,
+        field: request.field === "outputRoom" ? "maxTokens" : request.field,
         error:
           request.field === "contextWindow"
             ? t`Enter a whole number from 1 to ${MAX_MODEL_CONTEXT_WINDOW} for the context limit.`

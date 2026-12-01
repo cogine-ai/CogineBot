@@ -169,6 +169,16 @@ describe("modelSettingsRequest", () => {
     ).toEqual({ status: "invalid", field: "maxImagesPerPrompt" });
   });
 
+  it("keeps the saved subscription image limit while the account capability is unavailable", () => {
+    expect(
+      modelSettingsRequest({
+        fields: { ...fields, images: false, maxImagesPerPrompt: "3", maxTokens: "16000" },
+        provider: "openai-codex",
+        entry: {},
+      }),
+    ).toEqual({ status: "ready", settings: { maxImagesPerPrompt: 3, maxTokens: 16_000 } });
+  });
+
   it("keeps the output below the context the model runs with", () => {
     expect(
       modelSettingsRequest({

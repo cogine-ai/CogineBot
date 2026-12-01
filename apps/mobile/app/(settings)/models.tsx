@@ -25,7 +25,7 @@ import {
   MODEL_INFERENCE_PROBE_TIMEOUT_MS,
   ModelApiProtocolSchema,
   ModelHeaderRowsSchema,
-  modelConnectionLabel,
+  modelConnectionChoiceLabels,
   modelHeadersInput,
   moveBackupChoice,
   OPENAI_COMPATIBLE_BASE_URL_HINT,
@@ -88,6 +88,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { ApprovalModelSettingsRows } from "../../components/approval-model-settings";
 import { MenuPicker } from "../../components/menu-picker";
 import { ModelDefaultSettingsRows } from "../../components/model-default-settings";
 import { ModelSettingsPanel } from "../../components/model-settings-panel";
@@ -172,6 +173,7 @@ function ModelsForm({
   const colorScheme = useResolvedAppearance();
   const [catalog, setCatalog] = useState<MobileModel[]>([]);
   const [credentials, setCredentials] = useState<MobileModelCredential[]>([]);
+  const connectionLabels = useMemo(() => modelConnectionChoiceLabels(credentials), [credentials]);
   const [me, setMe] = useState<MobileMe | null>(null);
   const [defaultsRevision, setDefaultsRevision] = useState(0);
   const [thinkingRevision, setThinkingRevision] = useState(0);
@@ -182,6 +184,16 @@ function ModelsForm({
   const [connectionRevision, setConnectionRevision] = useState<number | undefined>();
   const [savedBaseUrl, setSavedBaseUrl] = useState<string | undefined>();
   const [references, setReferences] = useState<ModelCredentialReference[]>([]);
+  const referenceRequest = useRef(0);
+  const refreshReferences = useCallback(() => {
+    const revision = ++referenceRequest.current;
+    void rpc<{ references: ModelCredentialReference[] }>("models/references", {})
+      .then((result) => {
+        if (settingsCurrent() && revision === referenceRequest.current)
+          setReferences(result.references);
+      })
+      .catch(() => undefined);
+  }, [rpc, settingsCurrent]);
   const backupOptionsSnapshotRef = useRef(new Map<string, ModelBackupChoice>());
   const savedBackupOptionsRef = useRef(new Map<string, Map<string, ModelBackupChoice>>());
   const savedBackupOwnerRef = useRef<{
@@ -395,6 +407,9 @@ function ModelsForm({
     async (preferred: ModelLoadOptions = {}): Promise<ModelLoadResult | undefined> => {
       setError(null);
       const generation = ++modelRequestGenerationRef.current;
+      const referenceRevision = preferred.keepConnectionState
+        ? undefined
+        : ++referenceRequest.current;
       if (!preferred.keepConnectionState && !preferred.keepCatalogCheck) invalidateCatalogCheck();
       const selectionRevision = selectionRevisionRef.current;
       const spaceGeneration = currentSpaceSelectionGeneration();
@@ -425,7 +440,7 @@ function ModelsForm({
       if (preferred.keepConnectionState) return { me: nextMe };
       if (!preferred.keepCatalogCheck) invalidateCatalogCheck();
       setDefaultsRevision((revision) => revision + 1);
-      setReferences(nextReferences.references);
+      if (referenceRevision === referenceRequest.current) setReferences(nextReferences.references);
       backupOptionsSnapshotRef.current = new Map(
         connectedBackupOptions(nextCatalog, nextCredentials).map((option) => [
           backupChoiceKey(option),
@@ -1612,7 +1627,7 @@ function ModelsForm({
             : []),
           ...providerConnections.map((entry) => ({
             key: entry.id,
-            label: modelConnectionLabel(entry),
+            label: connectionLabels.get(entry.id) ?? entry.label,
           })),
           { key: "", label: t("New connection") },
         ]}
@@ -2542,6 +2557,14 @@ function ModelsForm({
           />
         ) : null}
 
+        {me ? (
+          <ApprovalModelSettingsRows
+            rpc={rpc}
+            isCurrent={settingsCurrent}
+            connections={credentials}
+            onSaved={refreshReferences}
+          />
+        ) : null}
         <Text style={styles.sectionTitle}>{t("Providers")}</Text>
         <View style={styles.card}>
           {connectedGroups.length ? (
