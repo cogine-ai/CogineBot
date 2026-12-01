@@ -7,6 +7,7 @@ import {
   GAZE_VIEWBOX,
   GROK_BOT_COLORS,
   GROK_COLOR_LIST,
+  gazeShapeLabel,
   resolveGazeAvatar,
   resolvePersonaColorDef,
 } from "@rakazo/core";
@@ -147,7 +148,7 @@ export function GazeShapePreview({
     <button
       type="button"
       onClick={onClick}
-      aria-label={shape.shapeKey}
+      aria-label={gazeShapeLabel(shape.shapeKey)}
       aria-pressed={selected ?? false}
       className={cn(
         "relative flex size-11 items-center justify-center rounded-full border transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",

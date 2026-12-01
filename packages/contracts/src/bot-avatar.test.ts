@@ -9,13 +9,26 @@ import {
 } from "./index.js";
 
 describe("bot avatar values", () => {
-  it("round trips every persisted Gaze shape, including the final three", () => {
-    expect(BOT_AVATAR_SHAPE_COUNT).toBe(11);
+  it("round trips every persisted Gaze shape, including the eight manual-only shapes", () => {
+    expect(BOT_AVATAR_SHAPE_COUNT).toBe(19);
     for (let shapeIndex = 0; shapeIndex < BOT_AVATAR_SHAPE_COUNT; shapeIndex++) {
       const color = `#62A8EC::shape_${shapeIndex}`;
       expect(BotAvatarValueSchema.safeParse(color).success).toBe(true);
       expect(UpdateBotInput.safeParse({ botId: "bot-1", color }).success).toBe(true);
       expect(parseBotAvatarValue(color)).toEqual({ kind: "shape", color: "#62A8EC", shapeIndex });
+    }
+  });
+  it("preserves the legacy fallback for indices outside the picker", () => {
+    for (const [stored, shapeIndex] of [
+      ["19", 8],
+      ["0021", 10],
+      ["9007199254740992", 0],
+    ]) {
+      expect(parseBotAvatarValue(`#62A8EC::shape_${stored}`)).toEqual({
+        kind: "shape",
+        color: "#62A8EC",
+        shapeIndex,
+      });
     }
   });
   it("parses hex, encoded shapes, and data images", () => {
