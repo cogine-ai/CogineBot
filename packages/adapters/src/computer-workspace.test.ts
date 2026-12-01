@@ -229,15 +229,20 @@ describe("provider-neutral computer workspace", () => {
 });
 
 describe("Team run checkpoints", () => {
-  it("defers a remote export when another run prevents an exclusive checkpoint", async () => {
+  it.each(["e2b", "docker"] as const)("defers a %s checkpoint while a peer runs", async (kind) => {
     const { checkpointRunComputerWorkspace } = await import("./computer-workspace.js");
     const exportWorkspace = vi.fn();
     const updateMany = vi.fn().mockResolvedValue({ count: 0 });
-    const deps = { sandbox: { exportWorkspace }, home: {}, prisma: { computer: { updateMany } } };
+    const findFirst = vi.fn().mockResolvedValue(null);
+    const deps = {
+      sandbox: { exportWorkspace },
+      home: {},
+      prisma: { computer: { updateMany, findFirst } },
+    };
     const result = await checkpointRunComputerWorkspace(
       deps as never,
       { id: "team", homeKey: "team", scope: "team", spaceId: "workspace" },
-      { id: "remote", providerRef: "remote", kind: "e2b", botId: "team" },
+      { id: "sandbox", providerRef: "sandbox", kind, botId: "team" },
       { ...context, botId: "writer", screenLeaseId: "run-a:2" },
     );
     expect(result).toBeUndefined();

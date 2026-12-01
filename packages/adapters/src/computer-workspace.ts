@@ -387,7 +387,7 @@ async function freeSaveDisk(directory: string) {
   return Number(disk.bavail) * Number(disk.bsize) - SAVE_DISK_RESERVE_BYTES;
 }
 
-/** Remote exports quiesce browsers, so a run must not checkpoint while peers are driving them. */
+/** Defer a shared workspace checkpoint while other runs are using the computer. */
 export async function checkpointRunComputerWorkspace(
   deps: {
     home: AgentHomeStore;
@@ -399,7 +399,7 @@ export async function checkpointRunComputerWorkspace(
   computer: ComputerRef,
   context: AdapterContext,
 ): Promise<string | undefined> {
-  if (computerRecord.scope !== "team" || computer.kind === "docker") {
+  if (computerRecord.scope !== "team") {
     return checkpointAndRecordComputerWorkspace(deps, computerRecord, computer, context);
   }
   const now = new Date();
