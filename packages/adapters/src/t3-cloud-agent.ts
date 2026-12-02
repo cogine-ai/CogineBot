@@ -10,10 +10,10 @@ import { isLocalMcpHost } from "@rakazo/contracts";
 import { z } from "zod";
 import type { CodingExecutionMachineStatus } from "./coding-execution-provider.js";
 import { readCodingExecutionResult } from "./coding-execution-result.js";
-import { combineSignals } from "./connector-safety.js";
 import { McpSession } from "./mcp-transport.js";
 import { createT3CodingExecution, T3ExecutionSelectionMismatch } from "./t3-coding-execution.js";
 import { observeT3TerminalRun, readT3PullRequestCi } from "./t3-run-events.js";
+import { withAbort } from "./web-ssrf.js";
 
 const id = z.string().trim().min(1).max(160);
 const path = z.string().min(1).max(2048);
@@ -247,15 +247,10 @@ export function createT3CloudAgentConnection(filename: string, allowPrivateEndpo
       function status(signal: AbortSignal) {
         if (!probe || !effortAllowed(probe)) return Promise.resolve(null);
         const interval = Math.floor(Date.now() / PROBE_CACHE_MS);
-        if (sample?.interval === interval) return sample.result;
+        if (sample?.interval === interval) return withAbort(sample.result, signal);
         const requestId = `machine-status:${interval}`;
         const result = execution
-          .probeMachine(
-            machine.id,
-            probe,
-            requestId,
-            combineSignals(signal, AbortSignal.timeout(18_000)),
-          )
+          .probeMachine(machine.id, probe, requestId, AbortSignal.timeout(18_000))
           .then(
             (metrics) => (metrics ? { ...metrics, measuredAt: new Date().toISOString() } : null),
             async (error: unknown) => {
@@ -263,14 +258,17 @@ export function createT3CloudAgentConnection(filename: string, allowPrivateEndpo
                 await call(
                   "t3_thread_interrupt",
                   { threadId: error.handle.sessionId, runId: error.handle.runId },
-                  combineSignals(signal, AbortSignal.timeout(4_000)),
+                  AbortSignal.timeout(4_000),
                 ).catch(() => undefined);
               }
               return null;
             },
           );
         sample = { interval, result };
-        return result;
+        void result.then((value) => {
+          if (!value && sample?.result === result) sample = undefined;
+        });
+        return withAbort(result, signal);
       }
       return [
         machine.id,
@@ -313,6 +311,7 @@ export function createT3CloudAgentConnection(filename: string, allowPrivateEndpo
         .launch(
           {
             requestId: request.idempotencyKey,
+            replay: request.replay,
             machineId: selection.machineId,
             projectId: selection.projectId,
             selection,
@@ -390,7 +389,7 @@ export function createT3CloudAgentConnection(filename: string, allowPrivateEndpo
             ? "running"
             : result.state === "completed"
               ? "finished"
-              : "failed",
+              : result.state,
         executionOutput,
       };
     },

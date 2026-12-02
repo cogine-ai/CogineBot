@@ -98,7 +98,14 @@ export async function pollCloudAgent(
         connection.coding ? codingExecutionLaunchSchema : cloudAgentLaunchSchema
       ).parse(agent.launchRequest);
       try {
-        const snapshot = await provider.launch({ ...request, idempotencyKey: agent.id }, context);
+        const snapshot = await provider.launch(
+          {
+            ...request,
+            idempotencyKey: agent.id,
+            ...(connection.coding && { replay: agent.launchDispatched }),
+          },
+          context,
+        );
         await finishPoll(
           deps,
           agent,

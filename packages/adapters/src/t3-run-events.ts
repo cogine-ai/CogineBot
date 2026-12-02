@@ -65,7 +65,7 @@ type T3NativeConnection = {
 
 async function nativeRead(
   connection: T3NativeConnection,
-  method: "orchestration.subscribeThread" | "pullRequests.summary" | "pullRequests.checks",
+  method: "orchestration.subscribeThread" | "pullRequests.detail",
   payload: Record<string, unknown>,
   signal: AbortSignal,
   until?: (value: unknown) => boolean,
@@ -168,12 +168,10 @@ export async function observeT3TerminalRun(
   }
 }
 
-const prSummary = z.object({
+const prDetail = z.object({
   url: z.string(),
   baseBranch: z.string(),
   headSha: z.string().optional(),
-});
-const prChecks = z.object({
   checks: z.array(
     z.object({
       status: z.string(),
@@ -208,27 +206,22 @@ export async function readT3PullRequestCi(
   if (!Number.isSafeInteger(number) || number < 1) return "unverified";
   const ref = { ...project, number, allowStale: false };
   const deadline = combineSignals(signal, AbortSignal.timeout(12_000));
-  const headMatches = async () => {
-    const summary = prSummary.parse(
-      await nativeRead(connection, "pullRequests.summary", ref, deadline),
-    );
-    return (
-      summary.url === pullRequest.url &&
-      summary.baseBranch === pullRequest.baseBranch &&
-      summary.headSha === pullRequest.head
-    );
-  };
-  if (!(await headMatches())) return "unverified";
-  const checks = prChecks.safeParse(
-    await nativeRead(connection, "pullRequests.checks", ref, deadline),
+  const detail = prDetail.safeParse(
+    await nativeRead(connection, "pullRequests.detail", ref, deadline),
   );
-  if (!checks.success || !(await headMatches())) return "unverified";
-  if ((checks.data.workflowApprovalsRequired ?? 0) > 0) return "pending";
-  if (!checks.data.checks.length) return "not_run";
-  if (checks.data.checks.some((check) => check.placeholder)) return "unverified";
+  if (
+    !detail.success ||
+    detail.data.url !== pullRequest.url ||
+    detail.data.baseBranch !== pullRequest.baseBranch ||
+    detail.data.headSha !== pullRequest.head
+  )
+    return "unverified";
+  if ((detail.data.workflowApprovalsRequired ?? 0) > 0) return "pending";
+  if (!detail.data.checks.length) return "not_run";
+  if (detail.data.checks.some((check) => check.placeholder)) return "unverified";
 
   const workflowPath = `/${project.repository.toLowerCase()}/actions/runs/`;
-  const statuses = checks.data.checks
+  const statuses = detail.data.checks
     .filter((check) => {
       const details = check.url ? URL.parse(check.url) : null;
       return (

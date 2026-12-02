@@ -54,9 +54,26 @@ describe("T3 coding execution", () => {
         projectId: "project",
         clientRequestId: "request",
         workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: true },
-        modelSelection: { provider: "codex", ...receipt.modelSelection },
+        modelSelection: receipt.modelSelection,
         message: expect.stringContaining("pull_request_create"),
         outputSchema: expect.objectContaining({ properties: expect.any(Object) }),
+      }),
+      signal,
+    );
+  });
+
+  it("replays the same launch selection even when the model catalog is unavailable", async () => {
+    const call = vi.fn(async (name: string) => {
+      if (name !== "t3_thread_launch") throw new Error("catalog unavailable");
+      return receipt;
+    });
+    const provider = createT3CodingExecution({ call });
+    await expect(provider.launch({ ...request, replay: true }, signal)).resolves.toEqual(handle);
+    expect(call).toHaveBeenCalledExactlyOnceWith(
+      "t3_thread_launch",
+      expect.objectContaining({
+        clientRequestId: "request",
+        modelSelection: receipt.modelSelection,
       }),
       signal,
     );
@@ -107,12 +124,28 @@ describe("T3 coding execution", () => {
         environmentId: "machine",
         threadId: "thread",
         runId: "run",
-        timeoutMs: 1,
-        untilOutput: false,
+        timeoutMs: 20_000,
+        untilOutput: true,
       },
       signal,
     );
   });
+
+  it.each(["cancelled", "interrupted"])(
+    "retains the stopped state for a %s run",
+    async (status) => {
+      const call = vi.fn(async () => ({
+        threadId: "thread",
+        runId: "run",
+        status,
+        timedOut: false,
+      }));
+      await expect(createT3CodingExecution({ call }).wait(handle, signal)).resolves.toEqual({
+        state: "cancelled",
+        output: undefined,
+      });
+    },
+  );
 
   it("does not accept a different run's output under the wait fallback", async () => {
     const call = vi.fn(async () => ({

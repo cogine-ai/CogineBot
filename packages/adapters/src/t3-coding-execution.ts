@@ -106,13 +106,16 @@ export function createT3CodingExecution({
     selected: CodingExecutionSelection,
     args: Record<string, unknown>,
     signal: AbortSignal,
+    replay = false,
   ): Promise<CodingExecutionHandle> {
-    const { providers } = await capabilitiesFor(machineId, selected.modelId, signal);
-    const provider = providers.find((entry) => entry.providerInstanceId === selected.providerId);
-    const model = provider?.models.find((entry) => entry.id === selected.modelId);
-    const effort = model?.options?.find((option) => option.id === "reasoningEffort");
-    if (!provider || !model || (selected.effort && !effort?.values.includes(selected.effort))) {
-      throw new CloudAgentRequestRejected();
+    if (!replay) {
+      const { providers } = await capabilitiesFor(machineId, selected.modelId, signal);
+      const provider = providers.find((entry) => entry.providerInstanceId === selected.providerId);
+      const model = provider?.models.find((entry) => entry.id === selected.modelId);
+      const effort = model?.options?.find((option) => option.id === "reasoningEffort");
+      if (!model || (selected.effort && !effort?.values.includes(selected.effort))) {
+        throw new CloudAgentRequestRejected();
+      }
     }
     const receipt = launchReceipt.parse(
       await call(
@@ -121,7 +124,6 @@ export function createT3CodingExecution({
           ...args,
           environmentId: machineId,
           modelSelection: {
-            provider: provider.driverKind,
             instanceId: selected.providerId,
             model: selected.modelId,
             ...(selected.effort
@@ -193,6 +195,7 @@ export function createT3CodingExecution({
           outputSchema: codingExecutionOutputSchema(),
         },
         signal,
+        input.replay,
       );
     },
     async wait(handle, signal) {
@@ -206,8 +209,8 @@ export function createT3CodingExecution({
             environmentId: handle.machineId,
             threadId: handle.sessionId,
             runId: handle.runId,
-            timeoutMs: observeTerminalRun ? 1 : 20_000,
-            untilOutput: !observeTerminalRun,
+            timeoutMs: 20_000,
+            untilOutput: true,
           },
           signal,
         ),
@@ -219,8 +222,9 @@ export function createT3CodingExecution({
         case "completed":
           return { state: "completed", output: receipt.output };
         case "interrupted":
-        case "failed":
         case "cancelled":
+          return { state: "cancelled", output: undefined };
+        case "failed":
         case "rolled_back":
           return { state: "failed", output: undefined };
         default:

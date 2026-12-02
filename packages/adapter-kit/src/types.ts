@@ -1331,6 +1331,8 @@ export interface CodingExecutionRequest {
 export interface CloudAgentLaunchRequest {
   /** Repeated launches with this key must resolve to the same remote agent. */
   idempotencyKey: string;
+  /** The worker may already have sent this exact launch. */
+  replay?: boolean;
   prompt: string;
   repository?: string;
   images?: CloudAgentImage[];

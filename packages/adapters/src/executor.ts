@@ -318,7 +318,7 @@ import type { CloudAgentConnection } from "./cloud-agent-factory.js";
 import { cloudAgentsEnabled } from "./cloud-agent-factory.js";
 import { executeCloudAgentTool, executeCodingExecutionTool } from "./cloud-agent-service.js";
 import { validCloudAgentArgs, validCodingExecutionArgs } from "./cloud-agent-tools.js";
-import { CODING_EXECUTION_TOOL_NAMES } from "./cloud-agent-tools-select.js";
+import { allowsCodingDispatch, CODING_EXECUTION_TOOL_NAMES } from "./cloud-agent-tools-select.js";
 import { notifyCollaborationNotices, settlePeerDelivery } from "./collaboration-policy.js";
 import { connectorBatchActionNames, isComposioCodeTool } from "./composio-batch.js";
 import type { PluginConnectionRow } from "./composio-connector.js";
@@ -2584,6 +2584,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const report = botMessageContext(sourceMessage.blocks as MessageBlock[]);
           if (report) peerReports.push(report);
         }
+        const codingDispatchAllowed = allowsCodingDispatch(
+          run.trigger,
+          peerReports.some((report) => report.handoff),
+        );
         const allowSilentPeerStatus =
           run.trigger === "bot_message" &&
           peerReports.length > 0 &&
@@ -3110,11 +3114,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
               Boolean(semanticMemory?.forget) &&
               semanticMemory?.describe().capabilities.forget !== false,
             cloudAgentEnabled: !cloudAgent?.coding && cloudAgentsEnabled(cloudAgent, run.spaceId),
-            codingExecutionEnabled: cloudAgent?.coding?.authorize({
-              spaceId: run.spaceId,
-              userId: run.userId,
-              botId: bot.id,
-            }),
+            codingExecutionEnabled:
+              codingDispatchAllowed &&
+              cloudAgent?.coding?.authorize({
+                spaceId: run.spaceId,
+                userId: run.userId,
+                botId: bot.id,
+              }),
             messagingChannelRun,
             voiceCall,
             appConnectionsEnabled,
@@ -7628,6 +7634,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
 
           if (name.startsWith("cloud_agent_") || CODING_EXECUTION_TOOL_NAMES.has(name)) {
+            if (name === "execution_launch" && !codingDispatchAllowed) {
+              return finish({ error: "Coding execution requires a whole-task handoff." });
+            }
             const execute = CODING_EXECUTION_TOOL_NAMES.has(name)
               ? executeCodingExecutionTool
               : executeCloudAgentTool;

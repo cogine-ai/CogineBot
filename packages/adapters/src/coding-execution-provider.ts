@@ -14,6 +14,7 @@ export interface CodingExecutionSelection {
 
 export interface CodingExecutionLaunch {
   requestId: string;
+  replay?: boolean;
   machineId: string;
   projectId: string;
   selection: CodingExecutionSelection;
@@ -33,7 +34,7 @@ export interface CodingExecutionHandle {
 
 export type CodingExecutionCompletion =
   | { state: "pending" }
-  | { state: "completed" | "failed"; output: unknown };
+  | { state: "completed" | "failed" | "cancelled"; output: unknown };
 
 export interface CodingExecutionMachineStatus {
   diskFreeMiB: number;

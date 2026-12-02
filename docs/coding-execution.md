@@ -66,6 +66,7 @@ API and worker. T3's connected clients controls can revoke the session.
 
 ```sh
 umask 077
+set -C
 t3 auth session issue --scope orchestration:read --label "Coding execution events" --token-only \
   > "$HOME/.config/t3-coding-events.token"
 ```
@@ -97,8 +98,8 @@ provider thread, including commands and logs.
 
 When pull-request delivery is authorized, the coding session uses its own
 repository context to create the PR. On the native path, the platform reads
-checks through T3 and verifies the target branch and current full head before
-and after reading them. It identifies GitHub Actions jobs by their workflow URLs
-on the configured repository. Other check providers and incomplete T3 check
-lists have an unverified CI status. In wait-fallback mode, the provider thread
-retains the evidence for checks the platform cannot verify.
+checks from one T3 pull-request detail response that also supplies the target
+branch and full head the checks describe. It identifies GitHub Actions jobs by
+their workflow URLs on the configured repository. Other check providers and
+incomplete T3 check lists have an unverified CI status. In wait-fallback mode,
+the provider thread retains the evidence for checks the platform cannot verify.

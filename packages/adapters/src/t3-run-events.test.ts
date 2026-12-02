@@ -83,25 +83,21 @@ describe("T3 native reads", () => {
     expect(wire.calls.every(({ payload }) => payload.threadId === handle.sessionId)).toBe(true);
   });
 
-  it("does not report CI for a PR whose head changes during the check read", async () => {
-    wire.replies.push(
-      { ...candidate, headSha: candidate.head },
-      { checks: [{ status: "success" }] },
-      { ...candidate, headSha: "b".repeat(40) },
-    );
+  it("rejects a successful workflow check returned with a different head", async () => {
+    wire.replies.push({
+      ...candidate,
+      headSha: "b".repeat(40),
+      checks: [{ status: "success", url: "https://github.com/example/docs/actions/runs/123" }],
+    });
     await expect(readT3PullRequestCi(connection, project, candidate, signal)).resolves.toBe(
       "unverified",
     );
-    expect(wire.calls.map(({ tag }) => tag)).toEqual([
-      "pullRequests.summary",
-      "pullRequests.checks",
-      "pullRequests.summary",
-    ]);
+    expect(wire.calls.map(({ tag }) => tag)).toEqual(["pullRequests.detail"]);
   });
 
   it("keeps empty checks distinct from a pass and rejects unrelated repositories", async () => {
     const summary = { ...candidate, headSha: candidate.head };
-    wire.replies.push(summary, { checks: [] }, summary);
+    wire.replies.push({ ...summary, checks: [] });
     await expect(readT3PullRequestCi(connection, project, candidate, signal)).resolves.toBe(
       "not_run",
     );
@@ -116,7 +112,7 @@ describe("T3 native reads", () => {
         signal,
       ),
     ).resolves.toBe("unverified");
-    expect(wire.calls).toHaveLength(3);
+    expect(wire.calls).toHaveLength(1);
   });
 
   it("requires a workflow check on the pull request's repository to verify CI", async () => {
@@ -132,15 +128,9 @@ describe("T3 native reads", () => {
     };
     const placeholder = { status: "pending", placeholder: true };
     wire.replies.push(
-      summary,
-      { checks: [review, otherRepository] },
-      summary,
-      summary,
-      { checks: [review, workflow] },
-      summary,
-      summary,
-      { checks: [workflow, placeholder] },
-      summary,
+      { ...summary, checks: [review, otherRepository] },
+      { ...summary, checks: [review, workflow] },
+      { ...summary, checks: [workflow, placeholder] },
     );
 
     await expect(readT3PullRequestCi(connection, project, candidate, signal)).resolves.toBe(

@@ -3,12 +3,18 @@ import { describe, expect, it } from "vitest";
 import { builtinAgentTools } from "./builtin-tools.js";
 import { validCloudAgentArgs } from "./cloud-agent-tools.js";
 import {
+  allowsCodingDispatch,
   CLOUD_AGENT_TOOL_NAMES,
   CODING_EXECUTION_TOOL_NAMES,
   selectCloudAgentTools,
 } from "./cloud-agent-tools-select.js";
 
 describe("cloud agent tool boundary", () => {
+  it("keeps ordinary peer requests on their existing reply path", () => {
+    expect(allowsCodingDispatch("bot_message", false)).toBe(false);
+    expect(allowsCodingDispatch("bot_message", true)).toBe(true);
+    expect(allowsCodingDispatch("user", false)).toBe(true);
+  });
   it("hides every cloud tool when no provider is authorized", () => {
     expect(
       selectCloudAgentTools(builtinAgentTools, false).some((tool) =>
