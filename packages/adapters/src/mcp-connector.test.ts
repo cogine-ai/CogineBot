@@ -2393,6 +2393,92 @@ describe("MCP shared server policy", () => {
   });
 });
 
+describe("MCP tools listed directly by catalog id", () => {
+  const contextFor = (botId: string) => ({
+    operationId: "test",
+    traceId: "test",
+    botId,
+    spaceId: "w1",
+    userId: "u1",
+    signal: new AbortController().signal,
+  });
+
+  async function lazyFixture() {
+    const server = { ...SHARED_SERVER, allowedTools: [] as string[] };
+    const prisma = {
+      mcpServer: {
+        findMany: vi.fn(async () => (server.enabled ? [{ ...server }] : [])),
+        findFirst: vi.fn(async () => (server.enabled ? { ...server } : null)),
+      },
+      botMcpServer: { findMany: vi.fn(), findFirst: vi.fn() },
+    };
+    const state = {
+      failNext: false,
+      initializations: 0,
+      calls: [] as string[],
+      tools: Array.from({ length: 30 }, (_, index) => ({
+        name: `tool_${index}`,
+        description: `Tool ${index}`,
+        inputSchema: { type: "object", properties: {} },
+      })),
+    };
+    vi.stubGlobal("fetch", mcpFetch(state));
+    const connector = new McpConnector(prisma as never, {} as never, { network: TEST_NETWORK });
+    return { connector, server };
+  }
+
+  it("returns the full definition of each authorized tool the ids name", async () => {
+    const { connector } = await lazyFixture();
+    try {
+      const context = contextFor("bot-1");
+      // Past the direct limit the run is offered only the catalog wrappers.
+      expect((await connector.discoverTools(context)).map((tool) => tool.name)).toEqual([
+        "connectors_search_tools",
+        "connectors_load_tool",
+        "connectors_execute_tool",
+      ]);
+      const loaded = await connector.loadTools(
+        ["server-1:tool_3", "server-1:tool_7", "server-1:missing", "other-server:tool_1"],
+        context,
+      );
+      expect(loaded.map((tool) => tool.route)).toEqual([
+        expect.objectContaining({ connectorId: "mcp", resourceId: "server-1", toolName: "tool_3" }),
+        expect.objectContaining({ connectorId: "mcp", resourceId: "server-1", toolName: "tool_7" }),
+      ]);
+      expect(loaded[0]).toMatchObject({ description: "Tool 3", inputSchema: { type: "object" } });
+      expect(await connector.loadTools([], context)).toEqual([]);
+    } finally {
+      await connector.close();
+    }
+  });
+
+  it("leaves out a tool the server no longer allows and anything on a disabled server", async () => {
+    const { connector, server } = await lazyFixture();
+    try {
+      const context = contextFor("bot-1");
+      server.allowAllTools = false;
+      server.allowedTools = ["tool_3"];
+      server.revision++;
+      const loaded = await connector.loadTools(["server-1:tool_3", "server-1:tool_7"], context);
+      expect(loaded.map((tool) => tool.route?.toolName)).toEqual(["tool_3"]);
+      server.enabled = false;
+      expect(await connector.loadTools(["server-1:tool_3"], context)).toEqual([]);
+    } finally {
+      await connector.close();
+    }
+  });
+
+  it("offers nothing without a Bot", async () => {
+    const { connector } = await lazyFixture();
+    try {
+      const { botId: _botId, ...withoutBot } = contextFor("bot-1");
+      expect(await connector.loadTools(["server-1:tool_3"], withoutBot)).toEqual([]);
+    } finally {
+      await connector.close();
+    }
+  });
+});
+
 describe("managed plugin MCP lifecycle", () => {
   it("does not dispatch a queued tool after uninstall wins during session creation", async () => {
     const server = { ...SHARED_SERVER, installId: "plugin-one" };

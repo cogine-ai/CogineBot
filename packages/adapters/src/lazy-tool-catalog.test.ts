@@ -11,6 +11,7 @@ import {
   formatNameIndexText,
   lazyCatalogTools,
   loadCatalogEntry,
+  loadCatalogTools,
   NAME_INDEX_MAX_NAMES,
   rankCatalogEntries,
   resolveCatalogCall,
@@ -563,6 +564,32 @@ describe("lazy tool catalog", () => {
         { group: "hubspot", names: ["get_deal", "list_contacts"] },
       ]),
     ).toBe("gmail:\n  list, read, send\nhubspot:\n  get_deal, list_contacts");
+  });
+});
+
+describe("loading catalog tools by id", () => {
+  it("returns the tools whose exact id is named, in catalog order", () => {
+    const entries = catalogEntries(tools(5));
+    expect(
+      loadCatalogTools(entries, ["source-3:tool-3", "source-1:tool-1", "source-9:tool-9"]).map(
+        (tool) => tool.name,
+      ),
+    ).toEqual(["tool_01", "tool_03"]);
+  });
+
+  it("does not match by name, so only an id the catalog handed out works", () => {
+    expect(loadCatalogTools(catalogEntries(tools(3)), ["tool_01", "source-1"])).toEqual([]);
+  });
+
+  it("leaves out a tool whose schema is too large to load", () => {
+    const [small, large] = tools(2);
+    const oversized = {
+      ...large!,
+      inputSchema: { type: "object", description: "x".repeat(SELECTED_SCHEMA_MAX_BYTES) },
+    };
+    expect(
+      loadCatalogTools(catalogEntries([small!, oversized]), ["source-0:tool-0", "source-1:tool-1"]),
+    ).toEqual([small]);
   });
 });
 
