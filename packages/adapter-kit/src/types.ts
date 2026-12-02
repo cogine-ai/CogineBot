@@ -911,6 +911,8 @@ export interface BackgroundJobPayloads {
   "messaging.deliver": { runId?: string };
   /** Reconcile durable remote-agent intent; scope is loaded from the database. */
   "cloud_agent.poll": { agentId: string };
+  /** Read one watched T3 thread; scope is loaded from the binding. */
+  "t3.thread.watch": { bindingId: string };
 }
 
 export type BackgroundJobName = keyof BackgroundJobPayloads;

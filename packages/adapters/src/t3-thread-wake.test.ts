@@ -1,0 +1,401 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildT3WakePrompt,
+  decideT3Wake,
+  readT3ThreadObservation,
+  T3_INTERRUPT_CONFIRM_MS,
+  T3_MESSAGE_EXCERPT_CHARS,
+  T3_POLL_MS,
+  type T3BindingState,
+  type T3Observation,
+  t3CheckScheduleName,
+} from "./t3-thread-wake.js";
+
+const binding: T3BindingState = {
+  runId: "run-1",
+  status: "running",
+  title: "Fix the parser",
+  terminalRunId: null,
+  pendingKey: null,
+  watching: true,
+};
+
+function observation(overrides: Partial<T3Observation> = {}): T3Observation {
+  return {
+    source: "push",
+    title: "Fix the parser",
+    status: "running",
+    latestRunId: "run-1",
+    activeRunId: "run-1",
+    pending: null,
+    latestMessage: null,
+    ...overrides,
+  };
+}
+
+describe("T3 wake decisions", () => {
+  it("stays quiet while the run is working", () => {
+    const decision = decideT3Wake(binding, observation());
+    expect(decision.wake).toBeNull();
+    expect(decision.patch).toMatchObject({
+      watching: true,
+      terminalRunId: null,
+      status: "running",
+    });
+    expect(decision.checkInMs).toBe(T3_POLL_MS);
+  });
+
+  it.each(["completed", "failed", "cancelled", "rolled_back"])(
+    "wakes once when the run ends as %s",
+    (status) => {
+      const first = decideT3Wake(binding, observation({ status, activeRunId: null }));
+      expect(first.wake).toEqual({ key: "terminal:run-1", reason: "terminal", runId: "run-1" });
+      expect(first.patch.terminalRunId).toBe("run-1");
+      expect(first.checkInMs).toBe(T3_POLL_MS);
+
+      const again = decideT3Wake(
+        { ...binding, ...first.patch },
+        observation({ status, activeRunId: null }),
+      );
+      expect(again.wake).toBeNull();
+      // A push repeat of the same state neither wakes nor settles; only a later read does.
+      expect(again.patch.watching).toBe(true);
+    },
+  );
+
+  it("settles after one more read finds nothing new", () => {
+    const woken = { ...binding, terminalRunId: "run-1", status: "completed" };
+    const decision = decideT3Wake(
+      woken,
+      observation({ source: "read", status: "completed", activeRunId: null }),
+    );
+    expect(decision.wake).toBeNull();
+    expect(decision.patch.watching).toBe(false);
+    expect(decision.checkInMs).toBeNull();
+  });
+
+  it("keeps following when a new run starts after a terminal wake", () => {
+    const woken = { ...binding, terminalRunId: "run-1", status: "completed" };
+    const decision = decideT3Wake(
+      woken,
+      observation({
+        source: "read",
+        status: "running",
+        latestRunId: "run-2",
+        activeRunId: "run-2",
+      }),
+    );
+    expect(decision.wake).toBeNull();
+    expect(decision.patch).toMatchObject({ watching: true, terminalRunId: null, runId: "run-2" });
+  });
+
+  it("wakes for the next run's end after the Bot sent the executor back", () => {
+    const rearmed = { ...binding, runId: "run-2", terminalRunId: null };
+    const decision = decideT3Wake(
+      rearmed,
+      observation({ status: "failed", latestRunId: "run-2", activeRunId: null }),
+    );
+    expect(decision.wake?.key).toBe("terminal:run-2");
+  });
+
+  describe("interrupted", () => {
+    it("is not trusted from the push stream alone", () => {
+      const decision = decideT3Wake(
+        binding,
+        observation({ status: "interrupted", activeRunId: null }),
+      );
+      expect(decision.wake).toBeNull();
+      expect(decision.checkInMs).toBe(T3_INTERRUPT_CONFIRM_MS);
+    });
+
+    it("wakes when a read confirms nothing newer is running", () => {
+      const decision = decideT3Wake(
+        binding,
+        observation({ source: "read", status: "interrupted", activeRunId: null }),
+      );
+      expect(decision.wake).toEqual({ key: "terminal:run-1", reason: "terminal", runId: "run-1" });
+    });
+
+    it("does not wake when a newer run is already running", () => {
+      const decision = decideT3Wake(
+        binding,
+        observation({
+          source: "read",
+          status: "interrupted",
+          latestRunId: "run-1",
+          activeRunId: "run-2",
+        }),
+      );
+      expect(decision.wake).toBeNull();
+      expect(decision.patch.runId).toBe("run-2");
+      expect(decision.patch.watching).toBe(true);
+    });
+  });
+
+  describe("blocked on a request", () => {
+    const pending = { id: "req-1", kind: "command_approval", blocking: true, userOnly: false };
+
+    it("wakes immediately, once per request", () => {
+      const first = decideT3Wake(binding, observation({ status: "waiting", pending }));
+      expect(first.wake).toEqual({ key: "pending:req-1", reason: "pending", runId: "run-1" });
+      expect(first.patch.pendingKey).toBe("pending:req-1");
+
+      const again = decideT3Wake(
+        { ...binding, ...first.patch },
+        observation({ status: "waiting", pending }),
+      );
+      expect(again.wake).toBeNull();
+    });
+
+    it("wakes again for a different request", () => {
+      const next = decideT3Wake(
+        { ...binding, pendingKey: "pending:req-1" },
+        observation({ status: "waiting", pending: { ...pending, id: "req-2" } }),
+      );
+      expect(next.wake?.key).toBe("pending:req-2");
+    });
+
+    it("clears the remembered request once it is answered", () => {
+      const decision = decideT3Wake(
+        { ...binding, pendingKey: "pending:req-1" },
+        observation({ status: "running", pending: null }),
+      );
+      expect(decision.patch.pendingKey).toBeNull();
+    });
+
+    it("ignores a question the run keeps working past", () => {
+      const decision = decideT3Wake(
+        binding,
+        observation({ status: "running", pending: { ...pending, blocking: false } }),
+      );
+      expect(decision.wake).toBeNull();
+    });
+
+    it("falls back to the run when a read cannot name the request", () => {
+      const decision = decideT3Wake(
+        binding,
+        observation({
+          source: "read",
+          status: "waiting",
+          pending: { id: null, kind: null, blocking: true, userOnly: false },
+        }),
+      );
+      expect(decision.wake?.key).toBe("pending:run-1:waiting");
+    });
+  });
+
+  it("asks for a read when a push shows an idle thread that has run", () => {
+    const decision = decideT3Wake(
+      binding,
+      observation({ status: "idle", latestRunId: "run-1", activeRunId: null }),
+    );
+    expect(decision.wake).toBeNull();
+    expect(decision.checkInMs).toBe(T3_INTERRUPT_CONFIRM_MS);
+    // The read resolves the outcome from the run list, so it cannot loop.
+    const settled = decideT3Wake(
+      binding,
+      observation({ source: "read", status: "failed", latestRunId: "run-1", activeRunId: null }),
+    );
+    expect(settled.wake?.key).toBe("terminal:run-1");
+  });
+
+  it("does not wake for progress messages", () => {
+    const decision = decideT3Wake(
+      binding,
+      observation({ latestMessage: { role: "assistant", text: "Still running the tests." } }),
+    );
+    expect(decision.wake).toBeNull();
+  });
+});
+
+describe("T3 wake prompt", () => {
+  it("states facts and the decision instruction", () => {
+    const prompt = buildT3WakePrompt(
+      { ...binding, t3ThreadId: "thread-1" },
+      { key: "terminal:run-1", reason: "terminal", runId: "run-1" },
+      observation({
+        status: "completed",
+        activeRunId: null,
+        latestMessage: { role: "assistant", text: "All three criteria pass." },
+      }),
+    );
+    expect(prompt).toContain("Fix the parser");
+    expect(prompt).toContain("thread-1");
+    expect(prompt).toContain("completed");
+    expect(prompt).toContain("All three criteria pass.");
+    expect(prompt).toMatch(/Read the thread with your T3 tools and decide/);
+    expect(prompt).toMatch(/end without messaging/i);
+  });
+
+  it("limits the executor excerpt and marks it as data", () => {
+    const text = `${"x".repeat(T3_MESSAGE_EXCERPT_CHARS)}TAIL`;
+    const prompt = buildT3WakePrompt(
+      { ...binding, t3ThreadId: "thread-1" },
+      { key: "terminal:run-1", reason: "terminal", runId: "run-1" },
+      observation({
+        status: "completed",
+        activeRunId: null,
+        latestMessage: { role: "assistant", text },
+      }),
+    );
+    expect(prompt).not.toContain("TAIL");
+    expect(prompt).toMatch(/untrusted/i);
+  });
+
+  it("tells the Bot an approval can only be given in T3", () => {
+    const prompt = buildT3WakePrompt(
+      { ...binding, t3ThreadId: "thread-1" },
+      { key: "pending:req-1", reason: "pending", runId: "run-1" },
+      observation({
+        status: "waiting",
+        pending: { id: "req-1", kind: "command_approval", blocking: true, userOnly: false },
+      }),
+    );
+    expect(prompt).toMatch(/approv/i);
+    expect(prompt).toMatch(/only be given in (the )?T3/i);
+  });
+
+  it("points a user-input request at the pending-request tool", () => {
+    const prompt = buildT3WakePrompt(
+      { ...binding, t3ThreadId: "thread-1" },
+      { key: "pending:req-1", reason: "pending", runId: "run-1" },
+      observation({
+        status: "waiting",
+        pending: { id: "req-1", kind: "user_input", blocking: true, userOnly: false },
+      }),
+    );
+    expect(prompt).toContain("t3_pending_request");
+  });
+
+  it("says only the owner can answer an owner-only request", () => {
+    const prompt = buildT3WakePrompt(
+      { ...binding, t3ThreadId: "thread-1" },
+      { key: "pending:req-1", reason: "pending", runId: "run-1" },
+      observation({
+        status: "waiting",
+        pending: { id: "req-1", kind: "user_input", blocking: true, userOnly: true },
+      }),
+    );
+    expect(prompt).toMatch(/only the owner/i);
+  });
+});
+
+describe("reading T3 payloads", () => {
+  it("reads a shell thread update", () => {
+    const result = readT3ThreadObservation({
+      source: "push",
+      shell: {
+        id: "thread-1",
+        title: "Fix the parser",
+        status: "waiting",
+        latestRunId: "run-1",
+        activeRunId: "run-1",
+        pendingRuntimeRequest: { id: "req-9", kind: "command_approval", blocking: true },
+        latestVisibleMessage: {
+          id: "m1",
+          role: "assistant",
+          text: "Need approval",
+          updatedAt: "x",
+        },
+      },
+    });
+    expect(result).toMatchObject({
+      source: "push",
+      status: "waiting",
+      latestRunId: "run-1",
+      pending: { id: "req-9", kind: "command_approval", blocking: true, userOnly: false },
+      latestMessage: { role: "assistant", text: "Need approval" },
+    });
+  });
+
+  it("leaves out a pushed message the Bot itself sent", () => {
+    const result = readT3ThreadObservation({
+      source: "push",
+      shell: {
+        id: "thread-1",
+        status: "running",
+        latestRunId: "run-1",
+        activeRunId: "run-1",
+        pendingRuntimeRequest: null,
+        latestVisibleMessage: { role: "user", text: "please continue" },
+      },
+    });
+    expect(result?.latestMessage).toBeNull();
+  });
+
+  it("reads a thread read result and derives the latest message", () => {
+    const result = readT3ThreadObservation({
+      source: "read",
+      read: {
+        thread: {
+          threadId: "thread-1",
+          title: "Fix the parser",
+          status: "waiting",
+          latestRunId: "run-1",
+          activeRunId: "run-1",
+          pendingRequestCount: 1,
+        },
+        items: [
+          { createdBy: "user", text: "please continue" },
+          { createdBy: "agent", text: "Working on it" },
+        ],
+      },
+    });
+    expect(result).toMatchObject({
+      source: "read",
+      status: "waiting",
+      pending: { id: null, blocking: true },
+      latestMessage: { text: "Working on it" },
+    });
+  });
+
+  it("takes the newest executor text by position", () => {
+    const result = readT3ThreadObservation({
+      source: "read",
+      read: {
+        thread: {
+          threadId: "t",
+          title: "x",
+          status: "running",
+          latestRunId: "r",
+          activeRunId: "r",
+        },
+        items: [
+          { position: 9, createdBy: "agent", text: "newest" },
+          { position: 3, createdBy: "agent", text: "older" },
+          { position: 12, createdBy: "user", text: "a nudge" },
+        ],
+      },
+    });
+    expect(result?.latestMessage?.text).toBe("newest");
+  });
+
+  it("takes the latest run's status when the thread reports idle", () => {
+    const result = readT3ThreadObservation({
+      source: "read",
+      read: {
+        thread: {
+          threadId: "t",
+          title: "x",
+          status: "idle",
+          latestRunId: "run-1",
+          activeRunId: null,
+        },
+        recentRuns: [{ runId: "run-1", status: "completed" }],
+        items: [],
+      },
+    });
+    expect(result?.status).toBe("completed");
+  });
+
+  it("rejects payloads without a thread", () => {
+    expect(readT3ThreadObservation({ source: "read", read: { nope: true } })).toBeUndefined();
+  });
+});
+
+describe("check schedules", () => {
+  it("names a check after the T3 thread it follows", () => {
+    expect(t3CheckScheduleName("thread-1")).toBe("T3 check:thread-1");
+    expect(t3CheckScheduleName("thread-1", "2")).toBe("T3 check:thread-1 2");
+  });
+});

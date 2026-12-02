@@ -1,0 +1,165 @@
+import type {
+  AdapterContext,
+  ConnectorCall,
+  ConnectorEvent,
+  JobPublisher,
+} from "@rakazo/adapter-kit";
+import { t3ThreadWatchJob } from "@rakazo/adapter-kit";
+import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+import { runAsSystem } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
+import { applyT3Observation, t3ToolPayload } from "./t3-thread-binding.js";
+import { readT3ThreadObservation } from "./t3-thread-wake.js";
+
+/** Longest wait between failed reads of one thread. */
+const MAX_BACKOFF_MS = 10 * 60_000;
+const BASE_BACKOFF_MS = 60_000;
+/** About a day and a half of failed reads at the longest wait; then the watch is given up. */
+const MAX_READ_ERRORS = 200;
+const READ_TIMEOUT_MS = 30_000;
+
+export type T3ReadBinding = {
+  id: string;
+  spaceId: string;
+  userId: string;
+  botId: string;
+  serverId: string;
+  t3ThreadId: string;
+  environmentId: string | null;
+};
+
+export type T3ThreadReader = (
+  binding: T3ReadBinding,
+) => Promise<{ ok: true; data: unknown } | { ok: false; reason: string }>;
+
+/** Read a watched thread through the user's own MCP server, the same path the Bot's tools take. */
+export function createT3ThreadReader(deps: {
+  prisma: PrismaClient;
+  connector: {
+    execute(call: ConnectorCall, context: AdapterContext): AsyncIterable<ConnectorEvent>;
+  };
+}): T3ThreadReader {
+  return async (binding) => {
+    const server = await deps.prisma.mcpServer.findFirst({
+      where: {
+        id: binding.serverId,
+        spaceId: binding.spaceId,
+        userId: binding.userId,
+        enabled: true,
+      },
+      select: { id: true, slug: true, revision: true },
+    });
+    if (!server) return { ok: false, reason: "The T3 server is not registered or is disabled." };
+    const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
+    const operation = `t3-watch:${binding.id}:${Date.now()}`;
+    let outcome: { ok: true; data: unknown } | { ok: false; reason: string } = {
+      ok: false,
+      reason: "The T3 server returned nothing.",
+    };
+    try {
+      for await (const event of deps.connector.execute(
+        {
+          tool: `mcp__${server.slug}__t3_thread_read`,
+          args: {
+            threadId: binding.t3ThreadId,
+            ...(binding.environmentId ? { environmentId: binding.environmentId } : {}),
+          },
+          executionId: operation,
+          route: {
+            connectorId: "mcp",
+            toolName: "t3_thread_read",
+            resourceId: server.id,
+            resourceRevision: server.revision,
+          },
+        },
+        {
+          operationId: operation,
+          traceId: operation,
+          spaceId: binding.spaceId,
+          userId: binding.userId,
+          botId: binding.botId,
+          signal,
+        },
+      )) {
+        if (event.type === "error") outcome = { ok: false, reason: event.message };
+        if (event.type === "result") {
+          const data = t3ToolPayload(event.data);
+          outcome =
+            data === undefined
+              ? { ok: false, reason: "The T3 server returned an error." }
+              : { ok: true, data };
+        }
+      }
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : "Read failed." };
+    }
+    return outcome;
+  };
+}
+
+export type T3PollDeps = {
+  prisma: PrismaClient;
+  jobs: JobPublisher;
+  events: Pick<ThreadEvents, "append">;
+  readThread: T3ThreadReader;
+  /** True while the push stream is delivering changes, so reads only reconcile. */
+  pushHealthy?: () => boolean;
+};
+
+/** One scheduled look at a watched thread: read it, apply what it shows, schedule the next. */
+export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise<void> {
+  const binding = await deps.prisma.t3ThreadBinding.findUnique({ where: { id: bindingId } });
+  if (!binding?.watching) return;
+  const now = Date.now();
+  if (binding.nextCheckAt && binding.nextCheckAt.getTime() > now + 1000) {
+    // Woken early, for instance by a replaced job; the row says when the next look is due.
+    await deps.jobs
+      .enqueue(t3ThreadWatchJob({ bindingId }, binding.nextCheckAt))
+      .catch(() => undefined);
+    return;
+  }
+  const read = await deps.readThread(binding);
+  const observation = read.ok
+    ? readT3ThreadObservation({ source: "read", read: read.data })
+    : undefined;
+  if (observation) {
+    await applyT3Observation(deps, bindingId, observation, {
+      pushHealthy: deps.pushHealthy?.() ?? false,
+    });
+    return;
+  }
+  const errorCount = binding.errorCount + 1;
+  const giveUp = errorCount >= MAX_READ_ERRORS;
+  const delay = Math.min(BASE_BACKOFF_MS * 2 ** Math.min(errorCount - 1, 6), MAX_BACKOFF_MS);
+  const nextCheckAt = giveUp ? null : new Date(now + delay);
+  await deps.prisma.t3ThreadBinding.update({
+    where: { id: bindingId },
+    data: { errorCount, watching: !giveUp, nextCheckAt },
+  });
+  getLogger().warn(giveUp ? "T3 thread watch given up" : "T3 thread read failed", {
+    bindingId,
+    errorCount,
+    reason: read.ok ? "The thread payload was not recognized." : read.reason.slice(0, 200),
+  });
+  if (nextCheckAt) {
+    await deps.jobs.enqueue(t3ThreadWatchJob({ bindingId }, nextCheckAt)).catch(() => undefined);
+  }
+}
+
+/** Queue a look for every watched thread that is due and has no job waiting. */
+export async function reconcileT3ThreadWatches(
+  deps: Pick<T3PollDeps, "prisma" | "jobs">,
+): Promise<void> {
+  const due = await runAsSystem("find T3 thread watches that are due", () =>
+    deps.prisma.t3ThreadBinding.findMany({
+      where: { watching: true, nextCheckAt: { lte: new Date(Date.now() - 30_000) } },
+      orderBy: { nextCheckAt: "asc" },
+      take: 100,
+      select: { id: true },
+    }),
+  );
+  for (const binding of due) {
+    // The replace key makes this safe when a job is already waiting.
+    await deps.jobs.enqueue(t3ThreadWatchJob({ bindingId: binding.id })).catch(() => undefined);
+  }
+}

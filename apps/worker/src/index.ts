@@ -31,6 +31,7 @@ import {
   createRunExecutor,
   createRunSandbox,
   createRunSecretWriter,
+  createT3ThreadReader,
   createTicketChangeNotifier,
   createWebProvider,
   databaseCapacityBackoffMs,
@@ -59,12 +60,14 @@ import {
   RunWorkerHost,
   reconcileCloudAgents,
   reconcileComputerUpdates,
+  reconcileT3ThreadWatches,
   resolveDeploymentModel,
   resolvePiSessionRoot,
   resolveSandboxProvider,
   ScriptedAgentRuntime,
   SpaceMemoryProviderResolver,
   sandboxProviderOptionsFromEnv,
+  startT3PushWatcher,
   withRunWorker,
   withSecretPersistence,
 } from "@rakazo/adapters";
@@ -315,6 +318,15 @@ async function main() {
         shutdown.abort();
       },
     );
+  // Watched T3 threads wake their Bot from a push stream when a session token is configured,
+  // and from a scheduled read of the user's own T3 MCP server otherwise.
+  const t3Push = startT3PushWatcher({
+    prisma,
+    jobs,
+    events,
+    tokenFile: process.env.T3_EVENTS_TOKEN_FILE?.trim() || undefined,
+    allowPrivateEndpoint,
+  });
   const jobHandlers = createBackgroundJobHandlers({
     nativeEvents,
     executor,
@@ -334,6 +346,10 @@ async function main() {
     messaging,
     artifacts,
     cloudAgent,
+    t3Watch: {
+      readThread: createT3ThreadReader({ prisma, connector: mcp }),
+      pushHealthy: () => t3Push.healthy(),
+    },
   });
   const reconciler = createJobReconciler({
     prisma,
@@ -342,6 +358,7 @@ async function main() {
     notifications,
     leadership: createPostgresReconciliationLeadership(pool),
     reconcileCloudAgents: () => reconcileCloudAgents({ prisma, jobs, cloudAgent }),
+    reconcileT3Watches: () => reconcileT3ThreadWatches({ prisma, jobs }),
     reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
     reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
     reconcileGroupRunTeardowns: createGroupRunTeardownRecovery({ prisma, sandbox }).reconcile,
@@ -357,6 +374,7 @@ async function main() {
     stopPromise = (async () => {
       try {
         await reconciler.stop();
+        await t3Push.stop();
         await jobHost.stop();
         runDrain.end();
         await executor.closeRemoteMcpSessions();

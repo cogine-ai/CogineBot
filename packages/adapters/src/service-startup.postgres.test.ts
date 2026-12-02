@@ -46,6 +46,7 @@ function handlers(received: string[] = []): BackgroundJobHandlers {
       received.push(runId!);
     },
     "cloud_agent.poll": noop,
+    "t3.thread.watch": noop,
   };
 }
 

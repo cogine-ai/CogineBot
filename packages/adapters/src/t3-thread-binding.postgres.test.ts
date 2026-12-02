@@ -1,0 +1,568 @@
+import { randomUUID } from "node:crypto";
+import type { BackgroundJob, JobPublisher } from "@rakazo/adapter-kit";
+import { createDb, type PrismaClient } from "@rakazo/db";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createScheduleFromTool } from "./schedule-tools.js";
+import {
+  applyT3Observation,
+  applyT3PushObservation,
+  cancelT3CheckSchedules,
+  recordT3ThreadBinding,
+} from "./t3-thread-binding.js";
+import { type T3Observation, t3CheckScheduleName } from "./t3-thread-wake.js";
+
+const describePostgres =
+  process.env.VERIFY_DATABASE && process.env.DATABASE_URL ? describe.sequential : describe.skip;
+
+function observation(overrides: Partial<T3Observation> = {}): T3Observation {
+  return {
+    source: "push",
+    title: "Fix the parser",
+    status: "running",
+    latestRunId: "run-1",
+    activeRunId: "run-1",
+    pending: null,
+    latestMessage: null,
+    ...overrides,
+  };
+}
+
+describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
+  let db: ReturnType<typeof createDb>;
+  let prisma: PrismaClient;
+  const owners: string[] = [];
+
+  beforeAll(() => {
+    db = createDb(process.env.DATABASE_URL!);
+    prisma = db.prisma;
+  });
+  afterAll(async () => {
+    if (!db) return;
+    await prisma.t3ThreadBinding.deleteMany({ where: { userId: { in: owners } } });
+    await prisma.organization.deleteMany({ where: { id: { in: owners } } });
+    await prisma.user.deleteMany({ where: { id: { in: owners } } });
+    await db.prisma.$disconnect();
+    await db.pool.end();
+  });
+
+  async function setup() {
+    const id = randomUUID();
+    owners.push(id);
+    await prisma.user.create({
+      data: { id, name: "T3 test", email: `${id}@example.test`, emailVerified: true },
+    });
+    await prisma.organization.create({
+      data: { id, name: "T3 test", slug: id, createdAt: new Date() },
+    });
+    await prisma.space.create({
+      data: { id, organizationId: id, name: "T3 test", isDefault: true },
+    });
+    await prisma.member.create({
+      data: { id, organizationId: id, userId: id, role: "owner", createdAt: new Date() },
+    });
+    const bot = await prisma.bot.create({
+      data: { spaceId: id, userId: id, name: "Coding", color: "test-color" },
+    });
+    const thread = await prisma.thread.create({ data: { spaceId: id, userId: id, botId: bot.id } });
+    const enqueued: BackgroundJob[] = [];
+    const cancelled: string[] = [];
+    const jobs: JobPublisher = {
+      enqueue: vi.fn(async (job: BackgroundJob) => {
+        enqueued.push(job);
+      }),
+      cancel: vi.fn(async (key: string) => {
+        cancelled.push(key);
+      }),
+      close: async () => undefined,
+    };
+    const deps = { prisma, jobs, events: { append: vi.fn(async () => ({}) as never) } };
+    const serverId = `server-${id}`;
+    const bind = async (t3ThreadId = "t3-thread-1", result: unknown = undefined) =>
+      recordT3ThreadBinding(deps, {
+        spaceId: id,
+        userId: id,
+        botId: bot.id,
+        threadId: thread.id,
+        serverId,
+        toolName: "t3_thread_launch",
+        args: { title: "Fix the parser", environmentId: "mac" },
+        result: result ?? {
+          structuredContent: { threadId: t3ThreadId, runId: "run-1", status: "running" },
+          content: [],
+        },
+      });
+    const wakes = () =>
+      prisma.run.findMany({
+        where: { spaceId: id, trigger: "cloud_agent" },
+        include: { task: true },
+        orderBy: { createdAt: "asc" },
+      });
+    const state = (bindingId: string) =>
+      prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: bindingId } });
+    return { id, bot, thread, deps, jobs, enqueued, cancelled, serverId, bind, wakes, state };
+  }
+
+  describe("recording", () => {
+    it("binds the thread a launch names to the Bot and chat", async () => {
+      const t = await setup();
+      const bindingId = await t.bind();
+      expect(bindingId).toBeDefined();
+      expect(await t.state(bindingId!)).toMatchObject({
+        spaceId: t.id,
+        userId: t.id,
+        botId: t.bot.id,
+        threadId: t.thread.id,
+        serverId: t.serverId,
+        t3ThreadId: "t3-thread-1",
+        environmentId: "mac",
+        title: "Fix the parser",
+        runId: "run-1",
+        watching: true,
+      });
+      expect(t.enqueued.map((job) => job.name)).toContain("t3.thread.watch");
+    });
+
+    it("reads a result delivered as JSON text", async () => {
+      const t = await setup();
+      const bindingId = await t.bind("t3-thread-2", {
+        content: [{ type: "text", text: JSON.stringify({ threadId: "t3-thread-2", runId: "r9" }) }],
+      });
+      expect(await t.state(bindingId!)).toMatchObject({ t3ThreadId: "t3-thread-2", runId: "r9" });
+    });
+
+    it("ignores other tools, failed calls and results without a thread", async () => {
+      const t = await setup();
+      const common = {
+        spaceId: t.id,
+        userId: t.id,
+        botId: t.bot.id,
+        threadId: t.thread.id,
+        serverId: t.serverId,
+        args: {},
+      };
+      expect(
+        await recordT3ThreadBinding(t.deps, {
+          ...common,
+          toolName: "t3_thread_read",
+          result: { structuredContent: { threadId: "x" } },
+        }),
+      ).toBeUndefined();
+      expect(
+        await recordT3ThreadBinding(t.deps, {
+          ...common,
+          toolName: "t3_thread_send",
+          result: { isError: true, content: [{ type: "text", text: "{}" }] },
+        }),
+      ).toBeUndefined();
+      expect(
+        await recordT3ThreadBinding(t.deps, {
+          ...common,
+          toolName: "t3_thread_send",
+          result: { structuredContent: { nothing: true } },
+        }),
+      ).toBeUndefined();
+      expect(
+        await recordT3ThreadBinding(t.deps, {
+          ...common,
+          toolName: "t3_thread_launch",
+          result: { structuredContent: { nothing: true } },
+        }),
+      ).toBeUndefined();
+      expect(await prisma.t3ThreadBinding.count({ where: { spaceId: t.id } })).toBe(0);
+    });
+
+    it("takes the thread of a send from the call when the receipt omits it", async () => {
+      const t = await setup();
+      const bindingId = await recordT3ThreadBinding(t.deps, {
+        spaceId: t.id,
+        userId: t.id,
+        botId: t.bot.id,
+        threadId: t.thread.id,
+        serverId: t.serverId,
+        toolName: "t3_thread_send",
+        args: { threadId: "t3-from-args", message: "continue" },
+        result: { structuredContent: { runId: "run-5", status: "queued" } },
+      });
+      expect(await t.state(bindingId!)).toMatchObject({
+        t3ThreadId: "t3-from-args",
+        runId: "run-5",
+      });
+    });
+
+    it("keeps one binding per thread and re-arms a settled one on send", async () => {
+      const t = await setup();
+      const bindingId = await t.bind();
+      await applyT3Observation(
+        t.deps,
+        bindingId!,
+        observation({ status: "completed", activeRunId: null }),
+      );
+      await applyT3Observation(
+        t.deps,
+        bindingId!,
+        observation({ source: "read", status: "completed", activeRunId: null }),
+      );
+      expect(await t.state(bindingId!)).toMatchObject({ watching: false, terminalRunId: "run-1" });
+
+      const again = await recordT3ThreadBinding(t.deps, {
+        spaceId: t.id,
+        userId: t.id,
+        botId: t.bot.id,
+        threadId: t.thread.id,
+        serverId: t.serverId,
+        toolName: "t3_thread_send",
+        args: { threadId: "t3-thread-1", message: "Fix the failing test" },
+        result: {
+          structuredContent: { threadId: "t3-thread-1", runId: "run-2", status: "queued" },
+        },
+      });
+      expect(again).toBe(bindingId);
+      expect(await t.state(bindingId!)).toMatchObject({
+        watching: true,
+        terminalRunId: null,
+        runId: "run-2",
+        title: "Fix the parser",
+      });
+      expect(await prisma.t3ThreadBinding.count({ where: { spaceId: t.id } })).toBe(1);
+    });
+  });
+
+  describe("waking the Bot", () => {
+    it("wakes once when the run completes, however often it is observed", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      const done = observation({
+        status: "completed",
+        activeRunId: null,
+        latestMessage: { role: "assistant", text: "All criteria pass." },
+      });
+      const first = await applyT3Observation(t.deps, bindingId, done);
+      expect(first?.woke).toBe(true);
+      expect(await applyT3Observation(t.deps, bindingId, done)).toMatchObject({ woke: false });
+      expect(
+        await applyT3Observation(t.deps, bindingId, { ...done, source: "read" }),
+      ).toMatchObject({ woke: false, watching: false });
+
+      const runs = await t.wakes();
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({
+        status: "queued",
+        botId: t.bot.id,
+        threadId: t.thread.id,
+        clientNonce: `t3-wake:${bindingId}:terminal:run-1`,
+      });
+      expect(runs[0]?.task.prompt).toContain("Fix the parser");
+      expect(runs[0]?.task.prompt).toContain("All criteria pass.");
+      const continues = t.enqueued.filter((job) => job.name === "run.continue");
+      expect(continues).toHaveLength(1);
+    });
+
+    it("does not wake again for a thread that settled", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      const done = observation({ status: "failed", activeRunId: null });
+      await applyT3Observation(t.deps, bindingId, done);
+      await applyT3Observation(t.deps, bindingId, { ...done, source: "read" });
+      expect(await applyT3Observation(t.deps, bindingId, done)).toBeUndefined();
+      expect(await t.wakes()).toHaveLength(1);
+    });
+
+    it("never double-wakes when the same event arrives concurrently", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      const done = observation({ status: "completed", activeRunId: null });
+      await Promise.all(
+        Array.from({ length: 6 }, (_, index) =>
+          applyT3Observation(t.deps, bindingId, { ...done, source: index % 2 ? "read" : "push" }),
+        ),
+      );
+      expect(await t.wakes()).toHaveLength(1);
+    });
+
+    it("wakes immediately when blocked, once per request", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      const waiting = (id: string) =>
+        observation({
+          status: "waiting",
+          pending: { id, kind: "command_approval", blocking: true, userOnly: false },
+        });
+      expect(await applyT3Observation(t.deps, bindingId, waiting("req-1"))).toMatchObject({
+        woke: true,
+      });
+      expect(await applyT3Observation(t.deps, bindingId, waiting("req-1"))).toMatchObject({
+        woke: false,
+      });
+      await applyT3Observation(t.deps, bindingId, observation({ status: "running" }));
+      expect(await applyT3Observation(t.deps, bindingId, waiting("req-2"))).toMatchObject({
+        woke: true,
+      });
+      const runs = await t.wakes();
+      expect(runs.map((run) => run.clientNonce)).toEqual([
+        `t3-wake:${bindingId}:pending:req-1`,
+        `t3-wake:${bindingId}:pending:req-2`,
+      ]);
+      expect(runs[0]?.task.prompt).toMatch(/only be given in T3/);
+    });
+
+    it("stays silent for ordinary progress", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      for (const text of ["Reading files", "Running tests", "Tests are green so far"]) {
+        await applyT3Observation(
+          t.deps,
+          bindingId,
+          observation({ latestMessage: { role: "assistant", text } }),
+        );
+      }
+      expect(await t.wakes()).toHaveLength(0);
+    });
+
+    it("waits for a read before reporting an interruption and skips a restart", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      const interrupted = observation({ status: "interrupted", activeRunId: null });
+      expect(await applyT3Observation(t.deps, bindingId, interrupted)).toMatchObject({
+        woke: false,
+      });
+      // The read shows a newer run: the executor was restarted, not stopped.
+      expect(
+        await applyT3Observation(t.deps, bindingId, {
+          ...interrupted,
+          source: "read",
+          activeRunId: "run-2",
+        }),
+      ).toMatchObject({ woke: false, watching: true });
+      expect(await t.state(bindingId)).toMatchObject({ runId: "run-2" });
+      expect(await t.wakes()).toHaveLength(0);
+
+      // A confirmed interruption with nothing newer does wake.
+      await applyT3Observation(t.deps, bindingId, {
+        ...interrupted,
+        source: "read",
+        latestRunId: "run-2",
+      });
+      expect(await t.wakes()).toHaveLength(1);
+    });
+
+    it("follows the next run after the Bot sent the executor back", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      await applyT3Observation(
+        t.deps,
+        bindingId,
+        observation({ status: "failed", activeRunId: null }),
+      );
+      await applyT3Observation(
+        t.deps,
+        bindingId,
+        observation({
+          source: "read",
+          status: "running",
+          latestRunId: "run-2",
+          activeRunId: "run-2",
+        }),
+      );
+      await applyT3Observation(
+        t.deps,
+        bindingId,
+        observation({ status: "completed", latestRunId: "run-2", activeRunId: null }),
+      );
+      expect((await t.wakes()).map((run) => run.clientNonce)).toEqual([
+        `t3-wake:${bindingId}:terminal:run-1`,
+        `t3-wake:${bindingId}:terminal:run-2`,
+      ]);
+    });
+
+    it("stops watching when the Bot or chat is gone", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      await prisma.bot.update({ where: { id: t.bot.id }, data: { archivedAt: new Date() } });
+      const result = await applyT3Observation(
+        t.deps,
+        bindingId,
+        observation({ status: "completed", activeRunId: null }),
+      );
+      expect(result).toMatchObject({ woke: false, watching: false });
+      expect(await t.wakes()).toHaveLength(0);
+    });
+
+    it("applies a push update to the bindings of that thread only", async () => {
+      const t = await setup();
+      const watched = (await t.bind("t3-a"))!;
+      const other = (await t.bind("t3-b"))!;
+      const woken = await applyT3PushObservation(
+        t.deps,
+        [t.serverId],
+        "t3-a",
+        observation({ status: "completed", activeRunId: null }),
+      );
+      expect(woken).toBe(1);
+      expect((await t.state(watched)).terminalRunId).toBe("run-1");
+      expect((await t.state(other)).terminalRunId).toBeNull();
+    });
+  });
+
+  describe("several tasks for one Bot", () => {
+    it("keeps each task's binding, wake and state apart", async () => {
+      const t = await setup();
+      const first = (await t.bind("t3-a"))!;
+      const second = (await t.bind("t3-b", {
+        structuredContent: { threadId: "t3-b", runId: "run-b", status: "running" },
+      }))!;
+      await prisma.t3ThreadBinding.update({
+        where: { id: second },
+        data: { title: "Add the docs" },
+      });
+      expect(second).not.toBe(first);
+
+      await applyT3PushObservation(
+        t.deps,
+        [t.serverId],
+        "t3-a",
+        observation({ status: "completed", activeRunId: null }),
+      );
+      expect(await t.state(first)).toMatchObject({ terminalRunId: "run-1" });
+      expect(await t.state(second)).toMatchObject({ terminalRunId: null, watching: true });
+
+      await applyT3PushObservation(
+        t.deps,
+        [t.serverId],
+        "t3-b",
+        observation({
+          title: "Add the docs",
+          status: "waiting",
+          latestRunId: "run-b",
+          activeRunId: "run-b",
+          pending: { id: "req-b", kind: "user_input", blocking: true, userOnly: false },
+        }),
+      );
+
+      const runs = await t.wakes();
+      expect(runs.map((run) => run.clientNonce)).toEqual([
+        `t3-wake:${first}:terminal:run-1`,
+        `t3-wake:${second}:pending:req-b`,
+      ]);
+      expect(runs[0]?.task.prompt.split("\n")[0]).toBe(
+        'Task "Fix the parser" (T3 thread t3-a) needs a look.',
+      );
+      expect(runs[0]?.task.prompt).not.toContain("t3-b");
+      expect(runs[1]?.task.prompt.split("\n")[0]).toBe(
+        'Task "Add the docs" (T3 thread t3-b) needs a look.',
+      );
+      expect(runs[1]?.task.prompt).not.toContain("t3-a");
+    });
+
+    it("finishing one task cancels only that task's timers", async () => {
+      const t = await setup();
+      const first = (await t.bind("t3-a"))!;
+      await t.bind("t3-ab");
+      await t.bind("t3-b");
+      const create = async (name: string) => {
+        const created = await createScheduleFromTool(t.deps, {
+          spaceId: t.id,
+          botId: t.bot.id,
+          userId: t.id,
+          threadId: t.thread.id,
+          name,
+          prompt: "Look at the thread again.",
+          schedule: { delayMinutes: 10 },
+        });
+        if (!("routineId" in created)) throw new Error("schedule failed");
+        return created.routineId;
+      };
+      const own = await create(t3CheckScheduleName("t3-a", "1"));
+      const sameId = await create(t3CheckScheduleName("t3-a"));
+      const longerId = await create(t3CheckScheduleName("t3-ab", "1"));
+      const sibling = await create(t3CheckScheduleName("t3-b", "1"));
+
+      await applyT3Observation(
+        t.deps,
+        first,
+        observation({ status: "completed", activeRunId: null }),
+      );
+
+      const remaining = (await prisma.routine.findMany({ where: { spaceId: t.id } })).map(
+        (row) => row.id,
+      );
+      expect(remaining).not.toContain(own);
+      expect(remaining).not.toContain(sameId);
+      expect(remaining).toEqual(expect.arrayContaining([longerId, sibling]));
+    });
+  });
+
+  describe("check schedules", () => {
+    async function check(
+      t: Awaited<ReturnType<typeof setup>>,
+      name: string,
+      schedule: Record<string, unknown> = { delayMinutes: 10 },
+    ) {
+      const created = await createScheduleFromTool(t.deps, {
+        spaceId: t.id,
+        botId: t.bot.id,
+        userId: t.id,
+        threadId: t.thread.id,
+        name,
+        prompt: "Look at the thread again.",
+        schedule,
+      });
+      if (!("routineId" in created)) throw new Error(`schedule failed: ${JSON.stringify(created)}`);
+      return created.routineId;
+    }
+
+    it("cancels waiting one-off checks for the thread when it ends", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind("t3-a"))!;
+      const mine = await check(t, t3CheckScheduleName("t3-a", "1"));
+      const mineToo = await check(t, t3CheckScheduleName("t3-a", "2"));
+      const otherThread = await check(t, t3CheckScheduleName("t3-b", "1"));
+      const unrelated = await check(t, "Remind me tomorrow", { delayMinutes: 600 });
+      const repeating = await check(t, t3CheckScheduleName("t3-a", "repeat"), {
+        every: 30,
+        unit: "minutes",
+      });
+
+      await applyT3Observation(
+        t.deps,
+        bindingId,
+        observation({ status: "completed", activeRunId: null }),
+      );
+
+      const left = await prisma.routine.findMany({
+        where: { spaceId: t.id },
+        select: { id: true },
+      });
+      const ids = left.map((row) => row.id);
+      expect(ids).not.toContain(mine);
+      expect(ids).not.toContain(mineToo);
+      expect(ids).toEqual(expect.arrayContaining([otherThread, unrelated, repeating]));
+      expect(t.cancelled).toEqual(
+        expect.arrayContaining([`routine:${mine}`, `routine:${mineToo}`]),
+      );
+    });
+
+    it("leaves checks alone for a wake that is not the end of the work", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind("t3-a"))!;
+      const pending = await check(t, t3CheckScheduleName("t3-a", "1"));
+      await applyT3Observation(
+        t.deps,
+        bindingId,
+        observation({
+          status: "waiting",
+          pending: { id: "req-1", kind: "user_input", blocking: true, userOnly: false },
+        }),
+      );
+      expect(await prisma.routine.findUnique({ where: { id: pending } })).not.toBeNull();
+    });
+
+    it("can be cancelled directly", async () => {
+      const t = await setup();
+      await t.bind("t3-a");
+      await check(t, t3CheckScheduleName("t3-a", "1"));
+      const binding = await prisma.t3ThreadBinding.findFirstOrThrow({ where: { spaceId: t.id } });
+      expect(await cancelT3CheckSchedules(t.deps, binding)).toBe(1);
+      expect(await cancelT3CheckSchedules(t.deps, binding)).toBe(0);
+    });
+  });
+});
