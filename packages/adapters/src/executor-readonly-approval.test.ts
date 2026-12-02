@@ -11318,7 +11318,7 @@ describe("watching T3 threads after a launch or send", () => {
 describe("scheduling from a routine run", () => {
   const scheduleTools = async (routine: { name: string; crons: string[] } | null) => {
     const f = fixture({ trigger: "routine", builtin: true });
-    f.runRecord.routineId = "routine-1";
+    Object.assign(f.runRecord, { routineId: "routine-1" });
     Object.assign(f.prisma, {
       routine: { findUnique: vi.fn(async () => routine) },
     });
