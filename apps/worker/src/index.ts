@@ -247,7 +247,9 @@ async function main() {
     runtime,
     // Live per-account Codex catalog; never refreshes or writes credentials.
     codexCatalog: new CodexCatalogCache(),
-    modelLiveCatalogEnabled: modelLiveCatalogEnabled(process.env),
+    modelLiveCatalogEnabled: modelLiveCatalogEnabled(process.env, (message) =>
+      logger.warn(`${message}. Live model discovery is disabled.`),
+    ),
     sandbox,
     memory: new MarkdownMemoryStore(prisma),
     memoryProviders,

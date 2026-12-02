@@ -16,10 +16,16 @@ import type { StoredModelSecret } from "./pi-oauth.js";
 import type { ModelDirectoryFailure } from "./pi-openai-compatible-provider.js";
 import { ModelDirectoryError } from "./pi-openai-compatible-provider.js";
 
-export function modelLiveCatalogEnabled(source: NodeJS.ProcessEnv) {
+export function modelLiveCatalogEnabled(
+  source: NodeJS.ProcessEnv,
+  onInvalid?: (message: string) => void,
+) {
   const liveCatalog = source.MODEL_LIVE_CATALOG_ENABLED?.trim().toLowerCase();
   if (liveCatalog && !["true", "false", "on", "off", "1", "0", "yes", "no"].includes(liveCatalog)) {
-    throw new Error("MODEL_LIVE_CATALOG_ENABLED must be on or off");
+    const message = "MODEL_LIVE_CATALOG_ENABLED must be on or off";
+    if (!onInvalid) throw new Error(message);
+    onInvalid(message);
+    return false;
   }
   return (
     source.NODE_ENV !== "test" &&

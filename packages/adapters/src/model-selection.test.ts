@@ -1669,10 +1669,11 @@ describe("helper model connections", () => {
     const actor = { userId: "user-1", spaceId: "space-1" };
     const provider = "openai-codex";
     const model = "gpt-fixture-bot-choice";
-    const first = { ...credential(provider, null), preferences: [] };
+    const first = { ...credential(provider, null), label: "First", preferences: [] };
     const second = {
       ...first,
       id: "connection-second",
+      label: "Second",
       secretId: "secret-second",
       connectionRevision: 2,
     };
@@ -1719,16 +1720,36 @@ describe("helper model connections", () => {
         .find(({ modelCredentialId }) => modelCredentialId === second.id)
         ?.thinkingLevels?.get(anchors[0]!),
     ).toEqual(["high"]);
-    const botChoices = await listOwnedModelConnections(prisma, { load }, actor, { read }, "bot");
+    const botChoices = await listOwnedModelConnections(
+      prisma,
+      { load },
+      actor,
+      { read },
+      { bot: true },
+    );
     expect(botChoices.find((choice) => choice.modelCredentialId === first.id)?.modelIds).toContain(
       model,
     );
     expect(
       botChoices.find((choice) => choice.modelCredentialId === second.id)?.modelIds,
     ).not.toContain(model);
+    read.mockClear();
+    const scoped = await listOwnedModelConnections(
+      prisma,
+      { load },
+      actor,
+      { read },
+      {
+        bot: true,
+        connectionLabel: "sEcOnD",
+      },
+    );
+    expect(scoped.map((choice) => choice.modelCredentialId)).toEqual([second.id]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]?.[1].accountId).toBe("fixture-b");
     read.mockResolvedValue(undefined);
     await expect(
-      listOwnedModelConnections(prisma, { load }, actor, { read }, "bot"),
+      listOwnedModelConnections(prisma, { load }, actor, { read }, { bot: true }),
     ).resolves.toEqual([]);
     expect(read).toHaveBeenCalledWith(
       actor.userId,

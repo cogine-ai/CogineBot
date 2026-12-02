@@ -4,6 +4,7 @@ import { parseModelSecret } from "./pi-oauth.js";
 import {
   ApiKeyModelCatalog,
   isLegacyConfiguredOpenRouterModel,
+  modelLiveCatalogEnabled,
   ProviderCatalogSelections,
   retainedProviderCatalogRequirements,
 } from "./pi-provider-catalog.js";
@@ -20,6 +21,12 @@ const bundled = listPiCatalog()
   .filter(({ provider }) => provider === snapshot.provider)
   .map(({ id }) => id);
 const hour = 60 * 60_000;
+
+it("disables discovery and warns a worker when the optional discovery flag is invalid", () => {
+  const warn = vi.fn();
+  expect(modelLiveCatalogEnabled({ MODEL_LIVE_CATALOG_ENABLED: "invalid" }, warn)).toBe(false);
+  expect(warn).toHaveBeenCalledWith("MODEL_LIVE_CATALOG_ENABLED must be on or off");
+});
 
 describe("saved catalog selections", () => {
   it("preserves the distinction between configured and directory models across key changes", () => {

@@ -485,7 +485,7 @@ export async function listOwnedModelConnections(
   actor: Pick<Actor, "userId" | "spaceId">,
   catalog?: CodexLiveCatalog,
   options?:
-    | "bot"
+    | { bot: true; connectionLabel?: string }
     | {
         providerSelections?: ProviderCatalogSelections;
         spaceOnly?: boolean;
@@ -496,9 +496,11 @@ export async function listOwnedModelConnections(
         uncertainProviders?: Map<string, "connection" | "directory">;
       },
 ) {
-  const savedChoices = options === "bot" ? undefined : options;
+  const botDirectory = options !== undefined && "bot" in options;
+  const savedChoices = botDirectory ? undefined : options;
+  const requestedLabel = botDirectory ? options.connectionLabel?.toLowerCase() : undefined;
   const spacePreference = { userId: actor.userId, spaceId: actor.spaceId };
-  const rows = await prisma.userModelCredential.findMany({
+  const owned = await prisma.userModelCredential.findMany({
     where: {
       userId: actor.userId,
       ...(savedChoices?.spaceOnly && { preferences: { some: spacePreference } }),
@@ -512,6 +514,9 @@ export async function listOwnedModelConnections(
     },
     orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
   });
+  const rows = requestedLabel
+    ? owned.filter((row) => row.label.toLowerCase() === requestedLabel)
+    : owned;
   const secrets = rows.length
     ? await prisma.secret.findMany({
         where: {
@@ -592,7 +597,6 @@ export async function listOwnedModelConnections(
         }
         // Bot settings require an exact connection directory; helper and approval
         // pickers keep their existing offline and ambiguity handling.
-        const botDirectory = options === "bot";
         const fetched = await readCodexLiveModels(catalog, actor.userId, parsed, {
           connection: row,
           freshOnly: true,

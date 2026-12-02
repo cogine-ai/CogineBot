@@ -70,7 +70,7 @@ function fixture(
     thinkingLevel: string | null;
   } | null = null,
 ) {
-  mocked.connections.mockResolvedValue([
+  const modelConnections = [
     {
       provider: "fixture",
       modelCredentialId: connection.id,
@@ -85,7 +85,12 @@ function fixture(
       label: other.label,
       modelIds: ["checklist"],
     },
-  ]);
+  ];
+  mocked.connections.mockImplementation((_prisma, _store, _actor, _catalog, { connectionLabel }) =>
+    modelConnections.filter(
+      (row) => !connectionLabel || row.label.toLowerCase() === connectionLabel.toLowerCase(),
+    ),
+  );
   mocked.voices.mockResolvedValue([
     { id: "one", label: "Alex" },
     { id: "two", label: "Alex" },
@@ -156,6 +161,8 @@ describe("owner Bot settings", () => {
     expect("models" in settings && settings.models?.[0]?.models).toHaveLength(15);
     const searched = await readOwnBotSettings(deps, scope, context, fallback, "Extra 15");
     expect(searched).toMatchObject({ models: [{ models: [{ model: "extra-15" }], more: 0 }] });
+    const scoped = await readOwnBotSettings(deps, scope, context, fallback, "Checklist", "TEAM");
+    expect(scoped).toMatchObject({ models: [{ models: [{ connection: "Team" }], more: 0 }] });
     expect(JSON.stringify(searched)).not.toContain("test-voice-secret");
   });
 
