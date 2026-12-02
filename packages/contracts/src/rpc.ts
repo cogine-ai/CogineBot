@@ -459,7 +459,14 @@ export const appContract = {
     updateDefaults: oc.input(UpdateModelDefaultsInput).output(UpdateModelDefaultsResult),
     list: oc.output(z.array(ModelCatalogEntrySchema)),
     credentials: oc
-      .input(z.object({ includeProviderCatalog: z.boolean().optional() }).optional())
+      .input(
+        z
+          .object({
+            includeProviderCatalog: z.boolean().optional(),
+            includeBotModels: z.boolean().optional(),
+          })
+          .optional(),
+      )
       .output(z.array(ModelCredentialSchema)),
     references: oc
       .input(z.object({ credentialId: Id.optional() }))

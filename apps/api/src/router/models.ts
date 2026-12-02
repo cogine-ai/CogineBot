@@ -10,11 +10,13 @@ import {
   buildModelConnectPlaintext,
   CHATGPT_OAUTH_PROVIDER,
   CHATGPT_PLAN_PROVIDER_ID,
+  CODEX_MODEL_CHECK_WAIT_MS,
   codexConnectionDirectory,
   codexDirectoryModel,
   codexLiveCatalogsForSpace,
   codexLiveListsModel,
   compatibleThinkingLevels,
+  confirmedCodexModelIds,
   defaultCatalogModelId,
   enabledOpenAiCompatibleModelIds,
   isCatalogModelChoice,
@@ -533,6 +535,7 @@ export function createModelRoutes({
       const { actor, signal, stillAuthorized } = context;
       const { userId, spaceId } = actor;
       const catalogCache = input?.includeProviderCatalog ? apiKeyCatalog : undefined;
+      const unavailableBotModels = deps.env.modelLiveCatalogEnabled === false ? [] : null;
       const rows = await deps.prisma.userModelCredential.findMany({
         where: { userId },
         include: {
@@ -563,8 +566,13 @@ export function createModelRoutes({
             defaultModel: preference?.modelId ?? null,
             thinkingLevel: preference?.thinkingLevel ?? null,
           };
+          const botDirectory = input?.includeBotModels && row.provider === CHATGPT_OAUTH_PROVIDER;
+          const fallback = () => ({
+            ...modelCredentialDto(selected),
+            ...(botDirectory && { botModelIds: unavailableBotModels }),
+          });
           const ciphertext = ciphertextById.get(row.secretId);
-          if (!ciphertext) return { credential: modelCredentialDto(selected) };
+          if (!ciphertext) return { credential: fallback() };
           let plaintext: string;
           let credential: ReturnType<typeof modelCredentialDto>;
           let legacyOpenRouter = false;
@@ -602,9 +610,18 @@ export function createModelRoutes({
               throw new ORPCError("SERVICE_UNAVAILABLE", {
                 message: "Model connection is unavailable.",
               });
-            return { credential: modelCredentialDto(selected) };
+            return { credential: fallback() };
           }
-          if (!input?.includeProviderCatalog || signal?.aborted) return { credential };
+          if (botDirectory) {
+            credential.botModelIds =
+              credential.authKind === "api_key"
+                ? listAvailablePiCatalog({ [row.provider]: "api_key" })
+                    .filter((entry) => entry.provider === row.provider)
+                    .map((entry) => entry.id)
+                : unavailableBotModels;
+          }
+          if ((!input?.includeProviderCatalog && !botDirectory) || signal?.aborted)
+            return { credential };
           const secret = parseModelSecret(plaintext);
           const snapshot = {
             id: row.id,
@@ -630,6 +647,7 @@ export function createModelRoutes({
                 : await readCodexLiveModels(codexCatalog, userId, secret, {
                     connection: snapshot,
                     freshOnly: true,
+                    ...(botDirectory && { waitMs: CODEX_MODEL_CHECK_WAIT_MS, waitIfMissing: true }),
                     onExpiredToken: () =>
                       refreshExpiredCredential(actor, row.secretId, row.provider),
                   });
@@ -667,6 +685,13 @@ export function createModelRoutes({
         const verified = await Promise.all(
           readback.map(async ({ credential, catalog, codexDirectory }) => {
             if (codexDirectory && (await codexDirectory.current())) {
+              const botModels = input?.includeBotModels
+                ? {
+                    botModelIds:
+                      confirmedCodexModelIds(codexDirectory.models) ?? unavailableBotModels,
+                  }
+                : {};
+              if (!input?.includeProviderCatalog) return { ...credential, ...botModels };
               const directory = codexConnectionDirectory(
                 codexDirectory.models,
                 credential.modelId,
@@ -674,6 +699,7 @@ export function createModelRoutes({
               );
               return {
                 ...credential,
+                ...botModels,
                 ...(directory.models.length ? { connectionCatalogModels: directory.models } : {}),
                 connectionCatalogImages: directory.images,
                 savedModelDirectory: directory.savedModelDirectory,

@@ -160,6 +160,7 @@ export * from "./pi-openai-compatible-provider.js";
 export {
   ApiKeyModelCatalog,
   isLegacyConfiguredOpenRouterModel,
+  modelLiveCatalogEnabled,
   ProviderCatalogSelections,
   retainedProviderCatalogRequirements,
 } from "./pi-provider-catalog.js";

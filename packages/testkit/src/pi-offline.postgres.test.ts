@@ -562,6 +562,73 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           notifyOnFinish: false,
         });
         await discardBotIntroRun(handles, cookie, bot.id);
+        if (codex && modelId === "gpt-6.2-sol" && codexCatalog) {
+          const astra = "gpt-6.2-astra";
+          const listed = vi.spyOn(codexCatalog, "read").mockResolvedValue(
+            [modelId, astra].map((slug) => ({
+              slug,
+              reasoningEfforts: ["low"],
+              supportsImages: false,
+              supportsFastTier: false,
+            })),
+          );
+          try {
+            const options = await rpc<ModelCredential[]>(app, cookie, "models/credentials", {
+              includeBotModels: true,
+            });
+            expect(options.find(({ id }) => id === connection.id)?.botModelIds).toEqual([
+              modelId,
+              astra,
+            ]);
+            const second = await rpc<{ id: string }>(app, cookie, "bots/create", {
+              name: "Second fixture",
+              title: "",
+              description: "",
+              instructions: "",
+              notifyOnFinish: false,
+            });
+            await discardBotIntroRun(handles, cookie, second.id);
+            const actor = await rpc<{ userId: string; spaceId: string }>(app, cookie, "me", null);
+            for (const [botId, id] of [
+              [bot.id, modelId],
+              [second.id, astra],
+            ] as const) {
+              await rpc(app, cookie, "bots/update", {
+                botId,
+                modelProvider: provider,
+                modelId: id,
+                modelCredentialId: connection.id,
+                expectedRevision: connection.connectionRevision,
+              });
+            }
+            const resolve = (botId: string) =>
+              handles.executor.resolveModel({
+                userId: actor.userId,
+                spaceId: actor.spaceId,
+                botId,
+              });
+            await expect(resolve(bot.id)).resolves.toMatchObject({
+              id: modelId,
+              modelCredentialId: connection.id,
+            });
+            await expect(resolve(second.id)).resolves.toMatchObject({
+              id: astra,
+              modelCredentialId: connection.id,
+            });
+            await rpc(app, cookie, "bots/update", {
+              botId: second.id,
+              modelProvider: null,
+              modelId: null,
+              modelCredentialId: null,
+            });
+            await expect(resolve(second.id)).resolves.toMatchObject({
+              id: modelId,
+              modelCredentialId: connection.id,
+            });
+          } finally {
+            listed.mockRestore();
+          }
+        }
         if (discovered) {
           const clearAndUndoThinking = async () => {
             await rpc(app, cookie, "bots/update", { botId: bot.id, thinkingLevel: null });

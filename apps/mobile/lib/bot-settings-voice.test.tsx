@@ -349,6 +349,56 @@ describe("bot settings device voice menu", () => {
     expect(mocks.speak).not.toHaveBeenCalled();
   });
 
+  it("keeps the saved model visible and saves a confirmed replacement on its exact connection", async () => {
+    const normal = mocks.rpc.getMockImplementation();
+    const sol = "gpt-6.2-sol";
+    const astra = "gpt-6.2-astra";
+    mocks.rpc.mockImplementation(async (procedure: string, input?: unknown) => {
+      if (procedure === "models/list")
+        return [
+          { provider: "openai-codex", id: "dated-sol", label: sol },
+          { provider: "openai-codex", id: "dated-astra", label: astra },
+        ];
+      if (procedure === "bots/get")
+        return {
+          ...(await normal?.(procedure, input)),
+          modelProvider: "openai-codex",
+          modelCredentialId: "one",
+          modelId: sol,
+        };
+      if (procedure === "models/credentials") {
+        expect(input).toEqual({ includeBotModels: true });
+        return [
+          {
+            id: "one",
+            provider: "openai-codex",
+            label: "Subscription",
+            connectionRevision: 3,
+            modelId: sol,
+            botModelIds: [astra],
+          },
+        ];
+      }
+      return normal?.(procedure, input);
+    });
+    await render();
+    const button = (text: string) =>
+      [...container.querySelectorAll("button")].find((item) => item.textContent === text)!;
+    await act(async () => button("Advanced").click());
+    expect(container.querySelector('[data-menu="Model"] [data-state="on"]')?.textContent).toBe(sol);
+    await act(async () => button(`Subscription · ${astra}`).click());
+    await act(async () => button("Save").click());
+    expect(mocks.rpc).toHaveBeenCalledWith(
+      "bots/update",
+      expect.objectContaining({
+        modelProvider: "openai-codex",
+        modelCredentialId: "one",
+        modelId: astra,
+        expectedRevision: 3,
+      }),
+    );
+  });
+
   it("captures the displayed Bot connection revision after the same settings route changes", async () => {
     const connection = (id: string, revision: number) => ({
       id,

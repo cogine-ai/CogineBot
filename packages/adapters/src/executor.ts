@@ -917,6 +917,7 @@ export interface ExecutorDeps {
    * can still run for the OAuth account whose backend lists it.
    */
   codexCatalog?: CodexLiveCatalog;
+  modelLiveCatalogEnabled?: boolean;
   /** Aborted when createApp stop() begins so in-flight continueRun boot waits exit promptly. */
   shutdownSignal?: AbortSignal;
   /** Stops new claims immediately while an opted-in worker drains its active turns. */
