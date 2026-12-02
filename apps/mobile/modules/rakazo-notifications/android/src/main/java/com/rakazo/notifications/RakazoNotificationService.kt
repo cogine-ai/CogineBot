@@ -46,7 +46,6 @@ private data class RunRecord(
   val groupName: String?,
   val threadId: String,
   val status: String,
-  val prompt: String,
   val trigger: String,
   val notificationsEnabled: Boolean,
 )
@@ -167,7 +166,7 @@ class RakazoNotificationService : Service() {
                     run.groupName != null -> "${run.botName} replied in ${run.groupName}"
                     else -> "${run.botName} replied"
                   },
-                  body = reply.ifBlank { run.prompt },
+                  body = reply.ifBlank { "Open the conversation to see the reply." },
                   channel = if (scheduled) Channels.SCHEDULED else Channels.MESSAGES,
                 ),
               )
@@ -249,7 +248,7 @@ class RakazoNotificationService : Service() {
       else -> "${primary.botName} and ${active.size - 1} more are working"
     }
     val body = when {
-      active.size == 1 -> primary.prompt
+      active.size == 1 -> "Open the conversation to see progress."
       else -> active.take(3).joinToString(" · ") { it.botName }
     }
     val liveBuilder = builder(Channels.LIVE)
@@ -413,13 +412,21 @@ class RakazoNotificationService : Service() {
 private data class NotificationCopy(val title: String, val body: String, val channel: String)
 
 private fun attentionCopy(run: RunRecord): NotificationCopy = when (run.status) {
-  "failed" -> NotificationCopy("${run.botName} hit a problem", run.prompt, Channels.ATTENTION)
-  "waiting_takeover" -> NotificationCopy(
-    "${run.botName} needs you on screen",
-    run.prompt,
+  "failed" -> NotificationCopy(
+    "${run.botName} hit a problem",
+    "Open the conversation for details.",
     Channels.ATTENTION,
   )
-  else -> NotificationCopy("${run.botName} needs your input", run.prompt, Channels.ATTENTION)
+  "waiting_takeover" -> NotificationCopy(
+    "${run.botName} needs you on screen",
+    "Open the conversation to take over.",
+    Channels.ATTENTION,
+  )
+  else -> NotificationCopy(
+    "${run.botName} needs your input",
+    "Open the conversation to respond.",
+    Channels.ATTENTION,
+  )
 }
 
 private object Channels {
@@ -443,7 +450,6 @@ private fun runs(endpoint: String, token: String, spaceId: String, filter: Strin
       groupName = row.optionalString("groupName"),
       threadId = row.requiredString("threadId"),
       status = row.requiredString("status"),
-      prompt = row.optString("promptSnippet"),
       trigger = row.requiredString("trigger"),
       notificationsEnabled = row.optBoolean("notificationsEnabled", true),
     )
@@ -485,6 +491,7 @@ private val FENCE_OPEN = Regex("^ {0,3}(`{3,}|~{3,})(.*)$")
 private const val PAYLOAD_MARK = ''
 /** A preview is one line. Cap the source so one huge reply cannot stall the poll loop. */
 private const val MAX_PREVIEW_SOURCE = 4_096
+private const val MAX_NOTIFICATION_PREVIEW = 180
 private val ESCAPE_RE =
     Regex("\\\\([!\"#$%&'()*+,\\-./:;<=>?@\\[\\\\\\]^_`{|}~])")
 private val AUTOLINK_URL = Regex("<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\\s]*)>")
@@ -921,7 +928,14 @@ private fun markdownToPreview(markdown: String): String {
     .replace(Regex("\\*\\*(.*?)\\*\\*"), "$1")
     .replace(Regex("\\*([^*\\n]+)\\*"), "$1")
     .replace(Regex("~~(.*?)~~"), "$1")
-  return restore(text).replace(Regex("\\s+"), " ").trim()
+  val preview = restore(text).replace(Regex("\\s+"), " ").trim()
+  if (preview.length <= MAX_NOTIFICATION_PREVIEW) return preview
+  val end = if (preview[MAX_NOTIFICATION_PREVIEW - 1].isHighSurrogate()) {
+    MAX_NOTIFICATION_PREVIEW - 1
+  } else {
+    MAX_NOTIFICATION_PREVIEW
+  }
+  return preview.substring(0, end)
 }
 
 private fun rpc(

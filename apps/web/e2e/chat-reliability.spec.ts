@@ -410,6 +410,155 @@ async function ready(page: Page) {
   await expect(page.getByRole("combobox", { name: "Message Chief", exact: true })).toBeVisible();
 }
 
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`switching bots keeps the chat layout and shows visited transcripts in ${colorScheme} mode`, async ({
+    page,
+  }, testInfo) => {
+    await page.emulateMedia({ colorScheme });
+    const { state, errors } = await mockChat(page);
+    const stream = await controlledStream(page);
+    const withMessage = (snapshot: ThreadSnapshot, text: string): ThreadSnapshot => ({
+      ...snapshot,
+      messages: [
+        {
+          id: `message-${snapshot.botId}`,
+          threadId: snapshot.threadId,
+          botId: snapshot.botId,
+          seq: 0,
+          role: "bot",
+          blocks: [{ kind: "text", text }],
+          createdAt: stamp,
+        },
+      ],
+    });
+    state.bootstrap = (route, data) => {
+      const thread = withMessage(data.thread!, "Chief notes");
+      thread.messages[0]!.blocks.push(
+        { kind: "meta", text: "Conversation checkpoint" },
+        { kind: "handoff", fromBotId: "chief", toBotId: "research-one", text: "Research handoff" },
+        {
+          kind: "subagent",
+          agentId: "lookup",
+          name: "Lookup",
+          task: "Find the workshop notes",
+          status: "completed",
+          result: "Workshop notes found",
+        },
+        {
+          kind: "choice",
+          question: "Choose a topic",
+          options: [{ id: "workshops", letter: "A", label: "Workshops" }],
+        },
+      );
+      thread.messages.push(
+        {
+          id: "cached-voice-turn",
+          threadId: thread.threadId,
+          seq: 1,
+          role: "user",
+          callId: "cached-call",
+          blocks: [{ kind: "text", text: "A recorded voice message" }],
+          createdAt: stamp,
+        },
+        {
+          id: "cached-voice-marker",
+          threadId: thread.threadId,
+          seq: 2,
+          role: "bot",
+          callId: "cached-call",
+          blocks: [
+            { kind: "voice_call", callId: "cached-call", title: "Voice notes", farewell: "" },
+          ],
+          createdAt: stamp,
+        },
+      );
+      return json(route, { ...data, thread });
+    };
+    const cold = deferred();
+    const warm = deferred();
+    const outage = deferred();
+    let failWarmRead = false;
+    state.thread = async (route, data) => {
+      if (data.botId === "research-one") {
+        await cold.promise;
+        return json(route, withMessage(data, "Research notes"));
+      }
+      if (failWarmRead) {
+        await outage.promise;
+        return internalReadFailure(route);
+      }
+      await warm.promise;
+      return json(route, withMessage(data, "Updated Chief notes"));
+    };
+    await ready(page);
+    await expect.poll(stream.activeTargets).toEqual(["bot:chief"]);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
+    const transcript = page.getByTestId("transcript");
+    const sidebar = page.getByTestId("bots-sidebar");
+    const before = await transcript.boundingBox();
+    const bootstraps = state.bootstrapRequests;
+    const loading = page.getByTestId("thread-loading");
+    const connection = page.getByTestId("connection-status");
+
+    try {
+      await sidebar.locator('[data-roster-bot-id="research-one"]').click();
+      await expect(loading).toBeVisible();
+      await expect(transcript.getByText("Chief notes", { exact: true })).toHaveCount(0);
+      await expect(connection).toHaveCount(0);
+      expect(await transcript.boundingBox()).toEqual(before);
+      await captureScreenshot(page, testInfo, `first-bot-visit-${colorScheme}`);
+      cold.resolve();
+      await expect(transcript.getByText("Research notes", { exact: true })).toBeVisible();
+      await expect(loading).toHaveCount(0);
+
+      await sidebar.locator('[data-roster-bot-id="chief"]').click();
+      await expect(transcript.getByText("Chief notes", { exact: true })).toBeVisible();
+      await expect(
+        transcript.getByRole("paragraph").filter({ hasText: "Chief notes" }),
+      ).toHaveCount(1);
+      await expect(transcript.getByRole("button", { name: "Reply", exact: true })).toHaveCount(0);
+      const voice = transcript.getByTestId("voice-chat-card");
+      await voice.getByRole("button", { name: /Show transcript/ }).click();
+      await expect(voice.getByText("A recorded voice message", { exact: true })).toBeVisible();
+      const accessible = await transcript.ariaSnapshot();
+      for (const text of [
+        "Conversation checkpoint",
+        "Research handoff",
+        "Find the workshop notes",
+        "Workshop notes found",
+        "Choose a topic",
+        "A recorded voice message",
+      ]) {
+        expect(accessible).toContain(text);
+      }
+      await expect(transcript.getByRole("button", { name: /Workshops/ })).toBeDisabled();
+      await expect(transcript.getByText("Research notes", { exact: true })).toHaveCount(0);
+      await expect(loading).toHaveCount(0);
+      await expect(connection).toHaveCount(0);
+      expect(await transcript.boundingBox()).toEqual(before);
+      await captureScreenshot(page, testInfo, `cached-bot-visit-${colorScheme}`);
+      warm.resolve();
+      await expect(transcript.getByText("Updated Chief notes", { exact: true })).toBeVisible();
+      await expect(transcript.getByRole("button", { name: "Reply", exact: true })).toHaveCount(1);
+      expect(await transcript.boundingBox()).toEqual(before);
+      expect(state.bootstrapRequests).toBe(bootstraps);
+      await sidebar.locator('[data-roster-bot-id="research-one"]').click();
+      await expect.poll(stream.activeTargets).toEqual(["bot:research-one"]);
+      failWarmRead = true;
+      await sidebar.locator('[data-roster-bot-id="chief"]').click();
+      await expect(transcript.getByText("Updated Chief notes", { exact: true })).toBeVisible();
+      outage.resolve();
+      await expect(connection).toContainText("Waiting for connection");
+      await expect(transcript.getByText("Updated Chief notes", { exact: true })).toHaveCount(0);
+      expect(errors).toEqual([]);
+    } finally {
+      cold.resolve();
+      warm.resolve();
+      outage.resolve();
+    }
+  });
+}
+
 async function readyWithFrozenClock(page: Page) {
   await page.clock.install({ time: new Date(stamp) });
   await page.clock.pauseAt(new Date(Date.parse(stamp) + 86_400_000));
@@ -1899,17 +2048,17 @@ for (const scenario of [
 for (const manual of [false, true]) {
   test(`historical execution frames keep authoritative run state during ${manual ? "manual" : "automatic"} recovery`, async ({
     page,
-  }) => {
+  }, testInfo) => {
     const { state, errors } = await mockChat(page);
     const stream = await controlledStream(page);
     await page.addInitScript(() => {
-      const notifications: string[] = [];
+      const notifications: { title: string; body?: string }[] = [];
       Object.defineProperty(window, "testNotifications", { value: notifications });
       Object.defineProperty(window, "Notification", {
         value: class {
           static permission = "granted";
-          constructor(title: string) {
-            notifications.push(title);
+          constructor(title: string, options?: NotificationOptions) {
+            notifications.push({ title, body: options?.body });
           }
           close() {}
         },
@@ -1995,6 +2144,8 @@ for (const manual of [false, true]) {
     await stream.emit(event); // Duplicate delivery cannot revive the completed run.
     await painted(page);
     await expect(stop).toHaveCount(0);
+    const lead = "Registration is open. Review the schedule in this conversation.";
+    const reply = `${lead} ${"Details for the full reply. ".repeat(25)}End of the full reply.`;
     const live: ProductEvent = {
       ...event,
       id: "live-reply",
@@ -2004,23 +2155,33 @@ for (const manual of [false, true]) {
         messageId: "live-reply",
         messageSeq: 270,
         role: "bot",
-        blocks: [{ kind: "text", text: "One live reply" }],
+        blocks: [{ kind: "text", text: reply }],
       },
     };
     await stream.emit(live);
     await expect(
       page.getByTestId("transcript").locator('[data-message-id="live-reply"]'),
-    ).toHaveCount(1);
+    ).toContainText("End of the full reply.");
     const notifications = () =>
-      page.evaluate(() => (window as unknown as { testNotifications: string[] }).testNotifications);
-    await expect.poll(notifications).toEqual(["Chief"]);
+      page.evaluate(
+        () =>
+          (window as unknown as { testNotifications: { title: string; body?: string }[] })
+            .testNotifications,
+      );
+    const expected = [{ title: "Chief", body: reply.slice(0, 180) }];
+    await expect.poll(notifications).toEqual(expected);
     await stream.emit(live);
     await painted(page);
-    expect(await notifications()).toEqual(["Chief"]);
+    expect(await notifications()).toEqual(expected);
     expect(state.sends).toHaveLength(0);
     expect(state.uploads).toHaveLength(0);
     expect(state.computerReads).toEqual([{ botId: "chief", spaceId: "space-primary" }]);
     expect(errors).toEqual([]);
+    await testInfo.attach("browser-notification", {
+      body: JSON.stringify(await notifications()),
+      contentType: "application/json",
+    });
+    await page.screenshot({ path: testInfo.outputPath("reply-with-notification-preview.png") });
   });
 }
 
@@ -3809,6 +3970,78 @@ test("a clear receipt preserves newer messages and Run at an unchanged history e
   } finally {
     refreshHeld.resolve();
     held.resolve();
+  }
+});
+
+test("a legacy clear keeps pre-clear messages out of the transcript cache", async ({ page }) => {
+  const { state } = await mockChat(page);
+  const stream = await controlledStream(page);
+  const receipt = deferred();
+  const clearStarted = deferred();
+  const freshSnapshot = deferred();
+  const oldMessage: ThreadMessage = {
+    id: "legacy-old",
+    threadId: "thread-chief",
+    seq: 1,
+    role: "user",
+    blocks: [{ kind: "text", text: "Before the clear" }],
+    createdAt: stamp,
+  };
+  const newMessage: ThreadMessage = {
+    ...oldMessage,
+    id: "legacy-new",
+    seq: 2,
+    blocks: [{ kind: "text", text: "After the clear" }],
+  };
+  state.bootstrap = (route, data) =>
+    json(route, { ...data, thread: { ...data.thread!, messages: [oldMessage] } });
+  state.thread = async (route, data) => {
+    if (data.botId !== "chief") return json(route, data);
+    await freshSnapshot.promise;
+    return json(route, { ...data, cursor: 2, messages: [newMessage] });
+  };
+  await page.route("**/rpc/threads/clear", async (route) => {
+    clearStarted.resolve();
+    await receipt.promise;
+    return json(route, { ok: true, memoryCleanupPending: true });
+  });
+  await ready(page);
+  await expect.poll(stream.activeTargets).toContain("bot:chief");
+  const clearing = clearFixtureConversation(page, 1280, "en");
+  void clearing.catch(() => undefined);
+  try {
+    await clearStarted.promise;
+    await stream.emit({
+      id: "legacy-new-event",
+      spaceId: "space-primary",
+      threadId: newMessage.threadId,
+      botId: "chief",
+      seq: 2,
+      type: "thread.message.created",
+      createdAt: stamp,
+      payload: {
+        messageId: newMessage.id,
+        messageSeq: newMessage.seq,
+        role: newMessage.role,
+        blocks: newMessage.blocks,
+      },
+    });
+    const transcript = page.getByTestId("transcript");
+    await expect(transcript.getByText("After the clear", { exact: true })).toBeVisible();
+    receipt.resolve();
+    await clearing;
+
+    const sidebar = page.getByTestId("bots-sidebar");
+    await sidebar.locator('[data-roster-bot-id="research-one"]').click();
+    await expect(page.getByTestId("shell-root")).toHaveAttribute("data-ready", "true");
+    await sidebar.locator('[data-roster-bot-id="chief"]').click();
+    await expect(page.getByTestId("thread-loading")).toBeVisible();
+    await expect(transcript.getByText("Before the clear", { exact: true })).toHaveCount(0);
+    freshSnapshot.resolve();
+    await expect(transcript.getByText("After the clear", { exact: true })).toBeVisible();
+  } finally {
+    receipt.resolve();
+    freshSnapshot.resolve();
   }
 });
 

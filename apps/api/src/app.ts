@@ -600,6 +600,7 @@ async function buildApp(
     prisma,
     runtime,
     codexCatalog,
+    modelLiveCatalogEnabled: env.modelLiveCatalogEnabled,
     sandbox,
     memory,
     memoryProviders,

@@ -2879,6 +2879,7 @@ describe("Shell clear receipt snapshot commits", () => {
       currentSpaceSelectionGeneration: () => generation.selection,
       pendingClearReceipts: { current: new Map() },
       pendingMemoryCleanupEvents: { current: new Map() },
+      botTranscriptCache: { current: null },
       dismissedMemoryCleanupNotices: { current: new Set<string>() },
       draftScopeKey: "scope-B",
       draftScopeKeyRef: { current: "scope-B" },

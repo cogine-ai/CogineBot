@@ -41,6 +41,7 @@ import {
   CODEX_MODEL_CHECK_WAIT_MS,
   codexConnectionDirectory,
   codexLiveModel,
+  confirmedCodexModelIds,
   liveThinkingLevels,
   readCodexLiveModels,
   trustedCodexDirectory,
@@ -483,18 +484,23 @@ export async function listOwnedModelConnections(
   secretStore: Pick<SecretStore, "load">,
   actor: Pick<Actor, "userId" | "spaceId">,
   catalog?: CodexLiveCatalog,
-  savedChoices?: {
-    providerSelections?: ProviderCatalogSelections;
-    spaceOnly?: boolean;
-    providers?: string[];
-    cacheOnly?: boolean;
-    catalogWaitMs?: number;
-    refreshExpired?: (secretId: string, provider: string) => void;
-    uncertainProviders?: Map<string, "connection" | "directory">;
-  },
+  options?:
+    | { bot: true; connectionLabel?: string }
+    | {
+        providerSelections?: ProviderCatalogSelections;
+        spaceOnly?: boolean;
+        providers?: string[];
+        cacheOnly?: boolean;
+        catalogWaitMs?: number;
+        refreshExpired?: (secretId: string, provider: string) => void;
+        uncertainProviders?: Map<string, "connection" | "directory">;
+      },
 ) {
+  const botDirectory = options !== undefined && "bot" in options;
+  const savedChoices = botDirectory ? undefined : options;
+  const requestedLabel = botDirectory ? options.connectionLabel?.toLowerCase() : undefined;
   const spacePreference = { userId: actor.userId, spaceId: actor.spaceId };
-  const rows = await prisma.userModelCredential.findMany({
+  const owned = await prisma.userModelCredential.findMany({
     where: {
       userId: actor.userId,
       ...(savedChoices?.spaceOnly && { preferences: { some: spacePreference } }),
@@ -508,6 +514,9 @@ export async function listOwnedModelConnections(
     },
     orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
   });
+  const rows = requestedLabel
+    ? owned.filter((row) => row.label.toLowerCase() === requestedLabel)
+    : owned;
   const secrets = rows.length
     ? await prisma.secret.findMany({
         where: {
@@ -586,16 +595,21 @@ export async function listOwnedModelConnections(
           savedChoices.uncertainProviders.set(row.provider, "connection");
           return undefined;
         }
+        // Bot settings require an exact connection directory; helper and approval
+        // pickers keep their existing offline and ambiguity handling.
         const fetched = await readCodexLiveModels(catalog, actor.userId, parsed, {
           connection: row,
           freshOnly: true,
           cacheOnly: savedChoices?.cacheOnly,
+          ...(botDirectory && { waitMs: CODEX_MODEL_CHECK_WAIT_MS, waitIfMissing: true }),
           ...(savedChoices?.spaceOnly && {
             waitMs: savedChoices.catalogWaitMs ?? CODEX_MODEL_CHECK_WAIT_MS,
           }),
         });
         const live = savedChoices?.uncertainProviders ? trustedCodexDirectory(fetched) : fetched;
-        if (live) {
+        if (botDirectory) {
+          modelIds = confirmedCodexModelIds(live) ?? [];
+        } else if (live) {
           for (const model of live) accountModels.set(model.slug, model);
           const byProvider = { [row.provider]: "oauth" as const };
           const available = listAvailablePiCatalog(byProvider).filter(

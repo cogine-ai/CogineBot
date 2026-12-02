@@ -228,6 +228,8 @@ export function truncatedPlainText(markdown: string, maxChars: number): string {
   return text.slice(0, end);
 }
 
+export const BOT_NOTIFICATION_PREVIEW_MAX_CHARS = 180;
+
 /** Matching `>` for a tag at `<`, ignoring `>` inside quoted attributes. */
 function htmlTagClose(text: string, open: number): number {
   let quote: '"' | "'" | undefined;

@@ -414,3 +414,62 @@ test("retries an individual bot setting and applies avatar colors to the panel",
     .poll(async () => (await rpc<Bot>(page, "bots/get", { botId })).color)
     .toMatch(/^#FFFFFF/i);
 });
+
+test("Bot settings offer the selected connection's confirmed subscription models", async ({
+  page,
+}, testInfo) => {
+  const sol = "gpt-6.2-sol";
+  const astra = "gpt-6.2-astra";
+  const provider = "openai-codex";
+  const id = "fixture-subscription";
+  let directory: string[] | null = null;
+  await page.route("**/rpc/models/credentials", async (route) => {
+    if (!route.request().postDataJSON()?.json?.includeBotModels) return route.fallback();
+    return route.fulfill({
+      json: {
+        json: [
+          {
+            id,
+            provider,
+            label: "Subscription",
+            authKind: "oauth",
+            hasKey: false,
+            isDefault: true,
+            connectionRevision: 1,
+            modelId: sol,
+            botModelIds: directory,
+          },
+        ],
+      },
+    });
+  });
+  await signup(page, `bot-models-${Date.now()}@example.test`, "password12", "Model Picker");
+  await completeOnboarding(page);
+  await page.locator("main").getByRole("button", { name: "Chief", exact: true }).click();
+  const settings = page.getByTestId("bot-settings");
+  const model = settings.getByRole("combobox", { name: "Model", exact: true });
+  const retry = settings.getByRole("button", { name: "Retry", exact: true });
+  await expect(retry).toBeVisible();
+  await expect(model.locator("option")).toHaveCount(1);
+  directory = [sol, astra];
+  await retry.click();
+  await expect(model.locator("option")).toHaveText([
+    /Space default/,
+    `Subscription · ${sol}`,
+    `Subscription · ${astra}`,
+  ]);
+  // A native popup is outside the browser screenshot. Expand the same select to show its options.
+  const select = settings
+    .locator("select")
+    .filter({ has: page.locator("option", { hasText: astra }) });
+  await select.evaluate((element: HTMLSelectElement) => {
+    element.size = element.options.length;
+    element.style.height = "auto";
+  });
+  await select.scrollIntoViewIfNeeded();
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await captureScreenshot(page, testInfo, `bot-settings-subscription-models-${theme}`);
+  }
+});

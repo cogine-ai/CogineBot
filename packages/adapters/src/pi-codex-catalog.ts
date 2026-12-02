@@ -494,6 +494,16 @@ export function codexConnectionDirectory(
   };
 }
 
+/** Callable Bot choices on this connection. Null means no usable directory was observed. */
+export function confirmedCodexModelIds(models: readonly CodexCatalogModel[] | undefined) {
+  if (!models) return null;
+  const known = knownCodexSlugs();
+  const listed = models.filter(({ slug }) => known.has(slug)).map(({ slug }) => slug);
+  if (models.length && !listed.length) return null;
+  const additional = codexConnectionDirectory(models, undefined).models;
+  return [...new Set([...listed, ...additional.map(({ id }) => id)])];
+}
+
 export async function readCodexLiveModels(
   catalog: CodexLiveCatalog | undefined,
   userId: string,

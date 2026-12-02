@@ -7170,6 +7170,8 @@ describe("saved model catalog checks", () => {
       readDirectory,
       refreshExpiredModelCredential,
       credentials,
+      botChoices: async () =>
+        (await request("credentials", { includeBotModels: true }, actor)).body.json[0],
       findSecret,
       load,
       probe,
@@ -7205,6 +7207,27 @@ describe("saved model catalog checks", () => {
     .filter(({ provider }) => provider === codexProbe.provider)
     .map(({ id }) => catalogRow(id));
   const codexDirectory = [...codexBundled, catalogRow(directoryProbe.modelId)];
+
+  it("returns only models observed on the Bot picker connection, including a replacement for its saved model", async () => {
+    const { botChoices, state, readDirectory, inference } = codexFixture(undefined, true);
+    state.modelId = "gpt-6.2-sol";
+    readDirectory.mockResolvedValue([catalogRow("gpt-6.2-astra")]);
+    expect(await botChoices()).toMatchObject({
+      modelId: state.modelId,
+      botModelIds: ["gpt-6.2-astra"],
+    });
+    readDirectory.mockResolvedValue(undefined);
+    expect(await botChoices()).toMatchObject({ modelId: state.modelId, botModelIds: null });
+    readDirectory.mockResolvedValue([]);
+    expect(await botChoices()).toMatchObject({ botModelIds: [] });
+    expect(inference).not.toHaveBeenCalled();
+  });
+
+  it("offers no new subscription choices or retry when live discovery is disabled", async () => {
+    const { botChoices, state, readDirectory } = codexFixture();
+    expect(await botChoices()).toMatchObject({ modelId: state.modelId, botModelIds: [] });
+    expect(readDirectory).not.toHaveBeenCalled();
+  });
 
   it("offers and checks a new model only on the selected subscription's trusted directory", async () => {
     const { credentials, infer, inference, readDirectory, state } = codexFixture(undefined, true);

@@ -68,6 +68,7 @@ import {
 import { isLegacyConfiguredOpenRouterModel } from "../pi-provider-catalog.js";
 import { platformModelAuthorization } from "../platform-model-access.js";
 import { modelMessageBlocksText } from "../reply-context.js";
+import { HUMAN_REPLY_GUIDANCE } from "../reply-material.js";
 import {
   filterBuiltinToolsForRun,
   filterBuiltinToolsForThread,
@@ -505,6 +506,7 @@ export function userTurnInstructions(parts: {
 }): (string | undefined)[] {
   return [
     BOT_OUTCOME_FORMULA,
+    HUMAN_REPLY_GUIDANCE,
     parts.botInstructions,
     parts.historyRetrievalEnabled &&
     builtinOffered(parts.disabledBuiltinTools, "search_history") &&

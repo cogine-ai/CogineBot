@@ -2,7 +2,13 @@ import { i18n } from "@lingui/core";
 import { t } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ChatMarkdown, LinkifiedText } from "@rakazo/chat-ui/web";
-import type { Bot, MessageReaction, ThreadMessage, WebsiteLoginAnswer } from "@rakazo/contracts";
+import type {
+  Bot,
+  MessageBlock,
+  MessageReaction,
+  ThreadMessage,
+  WebsiteLoginAnswer,
+} from "@rakazo/contracts";
 import { canReactToThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
 import type { ComposerMention } from "@rakazo/core";
 import {
@@ -237,11 +243,35 @@ export function MessagingDeliveryLabel({
   );
 }
 
+function renderMessageBlocks(
+  blocks: readonly MessageBlock[],
+  readOnly: boolean,
+  render: (block: MessageBlock, index: number) => ReactNode,
+) {
+  return blocks.map((block, index) => {
+    const content = render(block, index);
+    const changesState =
+      block.kind === "choice" ||
+      block.kind === "app_connect" ||
+      block.kind === "mcp_approval" ||
+      block.kind === "skill_draft" ||
+      block.kind === "computer";
+    return readOnly && content && changesState ? (
+      <fieldset key={index} className="contents" disabled>
+        {content}
+      </fieldset>
+    ) : (
+      content
+    );
+  });
+}
+
 export const MessageView = memo(function MessageView({
   artifactDescriptions,
   artifactTarget,
   canAnswer,
   message,
+  readOnly,
   singleBot,
   hasBotThreadAccent,
   userContinues,
@@ -270,6 +300,7 @@ export const MessageView = memo(function MessageView({
   artifactTarget: ArtifactTarget;
   canAnswer: boolean;
   message: ThreadMessage;
+  readOnly: boolean;
   singleBot?: Pick<Bot, "id" | "color">;
   hasBotThreadAccent?: boolean;
   userContinues?: boolean;
@@ -372,7 +403,7 @@ export const MessageView = memo(function MessageView({
             memberName?.(replyBotId) ??
             t`Bot`)
       }
-      onJump={onJumpToMessage}
+      onJump={readOnly ? undefined : onJumpToMessage}
       className={alignedBot ? "" : undefined}
     />
   );
@@ -459,6 +490,10 @@ export const MessageView = memo(function MessageView({
     );
   }
   function renderBlocks() {
+    const blocks = messageBlocksForQuestionCards(
+      message.blocks,
+      Boolean("botId" in artifactTarget ? artifactTarget.botId : message.botId),
+    );
     return (
       <div
         className={cn(
@@ -468,10 +503,7 @@ export const MessageView = memo(function MessageView({
           alignedBot && "items-start",
         )}
       >
-        {messageBlocksForQuestionCards(
-          message.blocks,
-          Boolean("botId" in artifactTarget ? artifactTarget.botId : message.botId),
-        ).map((block, i) => {
+        {renderMessageBlocks(blocks, readOnly, (block, i) => {
           if (block.kind === "history_sources")
             return <HistorySourcesCard key={i} block={block} className={cardClass} />;
           if (block.kind === "page")

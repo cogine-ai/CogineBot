@@ -115,6 +115,7 @@ type SettingsDeps = {
   prisma: PrismaClient;
   secretStore: Pick<SecretStore, "load">;
   codexCatalog?: CodexLiveCatalog;
+  modelLiveCatalogEnabled?: boolean;
 };
 type DefaultModel = { provider?: string | null; id?: string | null; thinkingLevel?: string | null };
 type ModelCredential = NonNullable<Awaited<ReturnType<typeof findDefaultModelCredential>>>;
@@ -133,12 +134,13 @@ function matchByName<T>(choices: T[], query: string, keys: (choice: T) => string
   });
 }
 
-async function modelChoices(deps: SettingsDeps, scope: Scope) {
+async function modelChoices(deps: SettingsDeps, scope: Scope, connectionLabel?: string) {
   const connections = await listOwnedModelConnections(
     deps.prisma,
     deps.secretStore,
     scope,
-    deps.codexCatalog,
+    deps.modelLiveCatalogEnabled === false ? undefined : deps.codexCatalog,
+    { bot: true, connectionLabel },
   );
   const catalog = new Map(listPiCatalog().map((row) => [`${row.provider}/${row.id}`, row.label]));
   return connections.flatMap((connection) =>
@@ -305,17 +307,14 @@ export async function readOwnBotSettings(
   if (!bot) return { error: "This Bot is unavailable." };
   const [active, choices, voice, readAloud] = await Promise.all([
     effectiveModel(deps, scope, bot, fallback),
-    modelChoices(deps, scope),
+    modelChoices(deps, scope, connection),
     query || connection
       ? Promise.resolve(null)
       : spaceVoices(deps, scope, context).catch(() => null),
     bot.autoSpeakInherited ? readAloudForBot(deps.prisma, scope, bot.id) : null,
   ]);
-  const selection = connection
-    ? choices.filter((choice) => choice.connection.label.toLowerCase() === connection.toLowerCase())
-    : choices;
   const id = bot.voiceId ?? voice?.credential.effectiveVoice.choice?.voiceId ?? null;
-  const models = limitedModelChoices(query ? matchByName(selection, query, modelKeys) : selection);
+  const models = limitedModelChoices(query ? matchByName(choices, query, modelKeys) : choices);
   if (query || connection) return { models };
   const thinking = await thinkingSettings(
     deps,
@@ -437,13 +436,8 @@ export async function prepareOwnBotSettings(
         fallback,
       );
     } else if (args.model) {
-      const choices = await modelChoices(deps, scope);
-      const selection = args.connection
-        ? choices.filter(
-            (choice) => choice.connection.label.toLowerCase() === args.connection!.toLowerCase(),
-          )
-        : choices;
-      const matches = matchByName(selection, args.model, modelKeys);
+      const choices = await modelChoices(deps, scope, args.connection);
+      const matches = matchByName(choices, args.model, modelKeys);
       const [choice] = matches;
       if (!choice || matches.length !== 1)
         return {

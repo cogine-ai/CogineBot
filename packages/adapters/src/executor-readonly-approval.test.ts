@@ -1929,6 +1929,114 @@ describe("Run progress delivery", () => {
       >);
   }
 
+  function peerStatusFixture() {
+    const f = fixture({ builtin: true, trigger: "bot_message", startedAt: new Date() });
+    Object.assign(f.runRecord, { origin: "bot_peer", sourceMessageId: "peer-message" });
+    f.prisma.message.findUnique.mockResolvedValue({
+      role: "user",
+      authorUserId: null,
+      blocks: [
+        {
+          kind: "bot_message_received",
+          fromBotId: "fixture-peer",
+          fromBotName: "Fixture peer",
+          text: "Checked the venue schedule.",
+          hop: 1,
+          intent: "status",
+        },
+      ],
+    });
+    return f;
+  }
+
+  it.each(["status", "question"] as const)(
+    "keeps both sources and applies status guidance only to a status-only inbox (%s)",
+    async (secondIntent) => {
+      const f = peerStatusFixture();
+      const inbox = [
+        { id: "peer-message", from: "Scheduler", intent: "status", text: "The hall is open." },
+        { id: "peer-next", from: "Coordinator", intent: secondIntent, text: "Check the desk." },
+      ].map(({ id, from, intent, text }) => ({
+        id,
+        blocks: [
+          { kind: "bot_message_received", fromBotId: id, fromBotName: from, intent, text, hop: 1 },
+        ],
+      }));
+      f.prisma.message.findMany.mockImplementation(async (query) =>
+        query?.where?.OR?.some(({ id }) => id === "peer-message") ? inbox : [],
+      );
+      f.runtimeRun.mockImplementation(async function* () {
+        yield { type: "done", text: "Handled." };
+      });
+      await f.run();
+      const prompt = f.runtimeRun.mock.calls[0]![0].prompt;
+      expect(prompt.includes("Relay a material change in a peer status")).toBe(
+        secondIntent === "status",
+      );
+      const evidence = prompt.split("<reply_material>")[1]!.split("</reply_material>")[0]!;
+      expect(JSON.parse(evidence)).toMatchObject([
+        { author: "Scheduler", excerpts: ["The hall is open."] },
+        { author: "Coordinator", excerpts: ["Check the desk."] },
+      ]);
+    },
+  );
+
+  it.each([false, true])(
+    "publishes an explicit peer update only before an input pause (pausing=%s)",
+    async (pausing) => {
+      const published = publication();
+      const update = "The larger room is available at 10:00.";
+      try {
+        const f = peerStatusFixture();
+        f.runtimeRun.mockImplementation(async function* (request) {
+          const result = await request.executeTool!("message_user", { message: update }, "update");
+          expect(result).toMatchObject({ sent: false });
+          expect(published).not.toHaveBeenCalled();
+          if (pausing) {
+            yield {
+              type: "ask",
+              text: "Which room?",
+              actions: [{ id: "larger", label: "Larger room" }],
+            };
+          } else {
+            yield { type: "done", text: "NO_RESPONSE" };
+          }
+        });
+        await f.run();
+        expect(published.mock.calls.map((call) => call[3])).toEqual(
+          pausing ? [[{ kind: "text", text: update }]] : [],
+        );
+        if (pausing) {
+          expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+          expect(published).toHaveBeenCalledBefore(f.pauseRunForInput);
+        }
+      } finally {
+        published.mockRestore();
+      }
+    },
+  );
+
+  it("keeps narration from before owner steering out of the new peer reply", async () => {
+    const published = publication();
+    try {
+      const f = peerStatusFixture();
+      const updated = "The rollback restored the registration page.";
+      f.runtimeRun.mockImplementation(async function* () {
+        yield { type: "text", text: "The deployment failed." };
+        yield { type: "steered", progressResetAt: new Date() };
+        yield { type: "text", text: updated };
+        yield { type: "done", text: updated };
+      });
+      await f.run();
+      expect(published).not.toHaveBeenCalled();
+      expect(f.finalizeRun).toHaveBeenCalledWith(
+        expect.objectContaining({ blocks: [{ kind: "text", text: updated }] }),
+      );
+    } finally {
+      published.mockRestore();
+    }
+  });
+
   it("shares the minute boundary and three-message budget across narration and parallel tools", async () => {
     const startedAt = new Date("2026-01-01T00:00:00Z");
     let now = startedAt.getTime() + 59_999;
@@ -3349,8 +3457,9 @@ describe("bot instructions in actual model requests", () => {
     "preserves the stored instruction bytes in the actual request: %j",
     async (instructions) => {
       const { system, request } = await modelRequest(instructions);
-      expect(request.instructions).toContain(`involving secrets.\n\n${instructions}\n\n`);
-      expect(system).toContain(`involving secrets.\n\n${instructions}\n\n`);
+      const storedInstructionBlock = `\n\n${instructions}\n\n`;
+      expect(request.instructions).toContain(storedInstructionBlock);
+      expect(system).toContain(storedInstructionBlock);
       expect(system).not.toContain("PUBLIC_DESCRIPTION_CANARY");
       expect(system).not.toContain("PUBLIC_NAME_CANARY");
       expect(system).not.toContain("PUBLIC_TITLE_CANARY");
@@ -3362,8 +3471,9 @@ describe("bot instructions in actual model requests", () => {
     async (template) => {
       const instructions = ` \n${template.instructions}\n追加：仅处理本次提供的材料。\n\t `;
       const { system, request, payload } = await modelRequest(instructions);
-      expect(request.instructions).toContain(`involving secrets.\n\n${instructions}\n\n`);
-      expect(system).toContain(`involving secrets.\n\n${instructions}\n\n`);
+      const storedInstructionBlock = `\n\n${instructions}\n\n`;
+      expect(request.instructions).toContain(storedInstructionBlock);
+      expect(system).toContain(storedInstructionBlock);
       expect(system).not.toContain("PUBLIC_DESCRIPTION_CANARY");
       expect(JSON.stringify(payload.messages)).not.toContain(template.examplePrompt);
     },

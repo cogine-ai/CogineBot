@@ -395,6 +395,10 @@ export function ShellPage() {
   const [searchLoading, setSearchLoading] = useState(false);
   const [snapshot, setSnapshot] = useState<ThreadSnapshot | null>(null);
   const snapshotRef = useRef<ThreadSnapshot | null>(null);
+  const botTranscriptCache = useRef<{
+    owner: string;
+    threads: Map<string, Pick<ThreadSnapshot, "threadId" | "messages"> | { invalidated: true }>;
+  } | null>(null);
   const streamResponses = useSyncExternalStore(
     subscribeResponseStreaming,
     getResponseStreamingEnabled,
@@ -597,6 +601,24 @@ export function ShellPage() {
     if (next?.computer) {
       const computer = currentComputerStatus(next.computer);
       if (computer !== next.computer) next = { ...next, computer };
+    }
+    if (next?.botId) {
+      const owner = clearReceiptOwnerKey();
+      if (botTranscriptCache.current?.owner !== owner)
+        botTranscriptCache.current = { owner, threads: new Map() };
+      const { threads } = botTranscriptCache.current;
+      const target = `bot:${next.botId}`;
+      // Retain only the recent transcript. Run state and the subscription cursor
+      // still come from the current reader.
+      const cached = threads.get(target);
+      if (!cached || !("invalidated" in cached)) {
+        threads.delete(target);
+        threads.set(target, { threadId: next.threadId, messages: next.messages.slice(-50) });
+        if (threads.size > 20) {
+          const oldest = threads.keys().next().value;
+          if (oldest !== undefined) threads.delete(oldest);
+        }
+      }
     }
     snapshotRef.current = next;
     setSnapshot(withLiveStreamingProgress(next, streamResponsesRef.current));
@@ -836,6 +858,8 @@ export function ShellPage() {
       (status: "loading" | "recovering" | "ready", error?: unknown) => {
         if (controller.signal.aborted) return;
         if (error !== undefined && !isRecoverableReadError(error)) {
+          if (botTranscriptCache.current?.owner === clearReceiptOwnerKey())
+            botTranscriptCache.current.threads.delete(target);
           setThreadConnection({
             target,
             status: "failed",
@@ -1899,6 +1923,9 @@ export function ShellPage() {
     const epoch = historyEpoch.current;
     const spaceId = selectedSpaceId() ?? groupSettingsActor.current.spaceId;
     const request = ++threadRefreshEpoch.current;
+    const cache = botTranscriptCache.current;
+    const target = `bot:${id}`;
+    const cached = cache?.threads.get(target);
     // Apply threads.get as soon as it returns so stop/takeover status is not held behind
     // routines/skills/screen fetches (progress can advance the cursor meanwhile).
     const client = isCurrent ? createSpaceRpc(spaceId ?? null, isCurrent) : rpc;
@@ -1917,11 +1944,19 @@ export function ShellPage() {
     ) {
       return snap;
     }
+    const previous = snapshotRef.current;
+    const revalidatesClear =
+      cached &&
+      "invalidated" in cached &&
+      cache?.owner === clearReceiptOwnerKey() &&
+      cache.threads.get(target) === cached &&
+      (previous?.threadId !== snap.threadId || previous.cursor <= snap.cursor);
+    if (revalidatesClear) cache.threads.delete(target);
     const reconciled = reconcileRefreshedThread(
-      snapshotRef.current,
+      previous,
       snap,
       computerRef.current,
-      expandedHistoryThread.current === snap.threadId,
+      !revalidatesClear && expandedHistoryThread.current === snap.threadId,
     );
     commitSnapshot(reconciled.snapshot);
     commitComputer(reconciled.computer);
@@ -2660,26 +2695,12 @@ export function ShellPage() {
       setMobileSidebarOpen(false);
       const previousSpaceId = selectedSpaceId();
       const previousEffective = previousSpaceId ?? bootstrapMe?.spaceId;
-      const currentPath = activeGroupId.current
-        ? `/app/g/${activeGroupId.current}`
-        : activeBotId.current
-          ? `/app/${activeBotId.current}`
-          : null;
-      if (previousEffective === spaceId && path === currentPath) {
+      if (previousEffective === spaceId) {
         navigate(path);
         return;
       }
-      // Persist the active space (including primary) so voice/RPC headers match the chat.
-      const selectionStored = selectSpace(spaceId);
-      if (!selectionStored) return;
-      const boundaryChanged = previousEffective !== spaceId;
-      // Soft-navigate within the same space; reload only when the auth boundary changes
-      // so bootstrapped bots/groups match the request header.
-      if (boundaryChanged) {
-        window.location.assign(path);
-        return;
-      }
-      navigate(path);
+      // Changing Spaces reloads the shell under the new authorization scope.
+      if (selectSpace(spaceId)) window.location.assign(path);
     },
     [bootstrapMe?.spaceId, navigate],
   );
@@ -3551,12 +3572,33 @@ export function ShellPage() {
   const handleRunErrorPresented = useCallback((runId: string) => {
     rememberSeenRunErrorId(runId);
   }, []);
+  const threadTarget = inGroup ? `group:${groupId}` : `bot:${active?.id}`;
+  const currentThreadConnection =
+    threadConnection?.target === threadTarget ? threadConnection : null;
+  const threadReadPending =
+    !currentThreadConnection || currentThreadConnection.status === "loading";
+  const transcriptCache = botTranscriptCache.current;
+  const cachedThread =
+    !activeSnapshot &&
+    !messageDeepLink &&
+    active &&
+    bootstrapMe?.userId === userId &&
+    active.spaceId === bootstrapMe?.spaceId &&
+    transcriptCache?.owner === clearReceiptOwnerKey() &&
+    threadReadPending
+      ? transcriptCache.threads.get(threadTarget)
+      : undefined;
+  const cachedTranscript =
+    cachedThread && "threadId" in cachedThread && cachedThread.threadId === active?.threadId
+      ? cachedThread
+      : undefined;
+  const visibleThreadMessages = activeSnapshot?.messages ?? cachedTranscript?.messages;
   const transcriptMessages = useMemo(
     () =>
       conversationMessages(
-        userVisibleMessages(activeSnapshot?.messages ?? [], { includePeerReceipts: true }),
+        userVisibleMessages(visibleThreadMessages ?? [], { includePeerReceipts: true }),
       ),
-    [activeSnapshot?.messages],
+    [visibleThreadMessages],
   );
   const readDelegatedApprovals = useCallback(
     (dispatchMessageIds: string[], signal: AbortSignal) =>
@@ -3622,10 +3664,6 @@ export function ShellPage() {
     },
     [bots, transcriptMembers],
   );
-  const currentThreadConnection =
-    threadConnection?.target === (inGroup ? `group:${groupId}` : `bot:${active?.id}`)
-      ? threadConnection
-      : null;
   const status = selectRunStatus(
     activeSnapshot,
     currentRuns,
@@ -6460,6 +6498,7 @@ export function ShellPage() {
             </div>
           ) : !inNewChat &&
             currentThreadConnection &&
+            (!active || currentThreadConnection.status !== "loading") &&
             currentThreadConnection.status !== "ready" ? (
             <div
               role="status"
@@ -6486,9 +6525,13 @@ export function ShellPage() {
             </div>
           ) : (
             <Transcript
-              key={activeSnapshot?.threadId}
+              key={activeSnapshot?.threadId ?? cachedTranscript?.threadId}
               scrollRef={messageScroll}
               paused={Boolean(peerConversation)}
+              readOnly={Boolean(cachedTranscript)}
+              loading={Boolean(
+                bootstrapMe && active && !activeSnapshot && !cachedTranscript && threadReadPending,
+              )}
               botName={active?.name}
               singleBot={inGroup ? undefined : active}
               scrollRequest={scrollRequest}
@@ -6563,7 +6606,7 @@ export function ShellPage() {
               active={!peerConversation}
               draftState={composerDraft}
               onDraftChange={updateComposerDraft}
-              historyMessages={transcriptMessages}
+              historyMessages={activeSnapshot ? transcriptMessages : undefined}
               onLoadOlderHistory={activeSnapshot?.olderCursor == null ? undefined : loadOlder}
               activeName={
                 inNewChat
@@ -7680,6 +7723,18 @@ export function ShellPage() {
                     ? activeBotId.current === clearTarget.chat.id
                     : activeGroupId.current === clearTarget.chat.id;
                 const sameOwner = owner === clearReceiptOwnerKey();
+                if (
+                  sameOwner &&
+                  clearTarget.kind === "bot" &&
+                  botTranscriptCache.current?.owner === owner
+                ) {
+                  const { threads } = botTranscriptCache.current;
+                  const target = `bot:${clearTarget.chat.id}`;
+                  // A legacy receipt cannot tell us which rows survived a concurrent send.
+                  if (cleared.clearEventSeq === undefined && threads.has(target))
+                    threads.set(target, { invalidated: true });
+                  else threads.delete(target);
+                }
                 if (sameOwner) rememberTerminalRunIds(cleared.cancelledRunIds ?? []);
                 const matches = (snapshot: ThreadSnapshot) =>
                   snapshot.threadId === receiptThreadId &&
