@@ -316,8 +316,9 @@ import {
 import { archiveSpawnedBot, spawnBot } from "./child-bots.js";
 import type { CloudAgentConnection } from "./cloud-agent-factory.js";
 import { cloudAgentsEnabled } from "./cloud-agent-factory.js";
-import { executeCloudAgentTool } from "./cloud-agent-service.js";
-import { validCloudAgentArgs } from "./cloud-agent-tools.js";
+import { executeCloudAgentTool, executeCodingExecutionTool } from "./cloud-agent-service.js";
+import { validCloudAgentArgs, validCodingExecutionArgs } from "./cloud-agent-tools.js";
+import { allowsCodingDispatch, CODING_EXECUTION_TOOL_NAMES } from "./cloud-agent-tools-select.js";
 import { notifyCollaborationNotices, settlePeerDelivery } from "./collaboration-policy.js";
 import { connectorBatchActionNames, isComposioCodeTool } from "./composio-batch.js";
 import type { PluginConnectionRow } from "./composio-connector.js";
@@ -817,6 +818,8 @@ const READ_ONLY_AGENT_TOOLS = new Set([
   "browser_snapshot",
   "list_secrets",
   "cloud_agent_status",
+  "execution_targets",
+  "execution_result",
 ]);
 
 // This is narrower than READ_ONLY_AGENT_TOOLS: external reads can transmit their inputs.
@@ -2581,6 +2584,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const report = botMessageContext(sourceMessage.blocks as MessageBlock[]);
           if (report) peerReports.push(report);
         }
+        const codingDispatchAllowed = allowsCodingDispatch(
+          run.trigger,
+          peerReports.some((report) => report.handoff),
+        );
         const allowSilentPeerStatus =
           run.trigger === "bot_message" &&
           peerReports.length > 0 &&
@@ -3106,7 +3113,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
             semanticMemoryForgets:
               Boolean(semanticMemory?.forget) &&
               semanticMemory?.describe().capabilities.forget !== false,
-            cloudAgentEnabled: cloudAgentsEnabled(cloudAgent, run.spaceId),
+            cloudAgentEnabled: !cloudAgent?.coding && cloudAgentsEnabled(cloudAgent, run.spaceId),
+            codingExecutionEnabled:
+              codingDispatchAllowed &&
+              cloudAgent?.coding?.authorize({
+                spaceId: run.spaceId,
+                userId: run.userId,
+                botId: bot.id,
+              }),
             messagingChannelRun,
             voiceCall,
             appConnectionsEnabled,
@@ -4220,6 +4234,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return {
               error: "Invalid cloud agent arguments. Raw environment variables are not supported.",
             };
+          }
+          if (CODING_EXECUTION_TOOL_NAMES.has(name) && !validCodingExecutionArgs(name, args)) {
+            return { error: "Invalid coding execution arguments." };
           }
           let effectRequest: unknown = args;
           if (connectorCall.route && deps.connector?.resolveCall) {
@@ -7616,9 +7633,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }, finish);
           }
 
-          if (name.startsWith("cloud_agent_")) {
+          if (name.startsWith("cloud_agent_") || CODING_EXECUTION_TOOL_NAMES.has(name)) {
+            if (name === "execution_launch" && !codingDispatchAllowed) {
+              return finish({ error: "Coding execution requires a whole-task handoff." });
+            }
+            const execute = CODING_EXECUTION_TOOL_NAMES.has(name)
+              ? executeCodingExecutionTool
+              : executeCloudAgentTool;
             return finish(
-              await executeCloudAgentTool(
+              await execute(
                 { ...deps, cloudAgent },
                 { ...context, operationId: effectKey, botId: bot.id },
                 run,

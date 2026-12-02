@@ -46,6 +46,7 @@ export interface AppEnv {
   sandboxProvider: string;
   cloudAgentProvider: string;
   cloudAgentSpaceId: string | undefined;
+  codingExecutionConfigFile?: string;
   cursorApiKey: string | undefined;
   agentRuntime: string;
   modelLiveCatalogEnabled: boolean;
@@ -195,6 +196,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
     screenProxySecret: resolveScreenProxySecret(source),
     sandboxProvider,
     cloudAgentProvider,
+    codingExecutionConfigFile: optional(source.CODING_EXECUTION_CONFIG_FILE),
     cloudAgentSpaceId: optional(source.CLOUD_AGENT_SPACE_ID),
     cursorApiKey: optional(source.CURSOR_API_KEY),
     agentRuntime: source.AGENT_RUNTIME ?? "pi",

@@ -8,6 +8,7 @@ export function resolveCloudAgentProvider(source: NodeJS.ProcessEnv = process.en
   const requested = (configured?.trim() || "none").toLowerCase();
   if (requested === "none" || requested === "") return "none";
   if (requested === "emulator" || requested === "fake") return "emulator";
+  if (requested === "t3") return optional(source.CODING_EXECUTION_CONFIG_FILE) ? "t3" : "none";
   if (requested === "cursor") {
     return optional(source.CURSOR_API_KEY) && optional(source.CLOUD_AGENT_SPACE_ID)
       ? "cursor"
