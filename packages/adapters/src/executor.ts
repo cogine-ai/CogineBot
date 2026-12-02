@@ -3350,6 +3350,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         let scriptCompleted = false;
         let narrationStatusShowing = false;
         const pendingConnectionNarration = new Map<string, string>();
+        let pendingPeerStatusMessage = "";
         let progressWrites = Promise.resolve();
         const serializeProgress = <T>(write: () => Promise<T>): Promise<T> => {
           const pending = progressWrites.then(write);
@@ -3471,7 +3472,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
             (allowSilentPeerStatus && !options?.beforeHumanInput)
           )
             return;
-          await publishTakenNarration(takeMidTurnNarration(), options);
+          let narration = takeMidTurnNarration();
+          if (allowSilentPeerStatus && pendingPeerStatusMessage) {
+            const update = clampUserProgressMessage(
+              redactReplyAfterProgress(
+                pendingPeerStatusMessage,
+                [],
+                precedingProgress(),
+                runSecrets,
+              ).text,
+            );
+            pendingPeerStatusMessage = "";
+            if (isExactNoResponse(narration)) narration = "";
+            if (update && !narration.includes(update)) {
+              narration = narration ? `${narration}\n\n${update}` : update;
+            }
+          }
+          await publishTakenNarration(narration, options);
         };
         const flushConnectionNarration = async (executionId: string) => {
           const text = pendingConnectionNarration.get(executionId);
@@ -8938,15 +8955,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
             });
           }
           if (name === "message_user") {
+            const rawMessage = String(args.message ?? "").trim();
+            if (!rawMessage) return finish({ error: "message is required" });
             if (allowSilentPeerStatus) {
+              if (!isExactNoResponse(rawMessage)) {
+                pendingPeerStatusMessage = redactSecrets(rawMessage, runSecrets);
+              }
               return finish({
                 ok: true,
                 sent: false,
                 note: "Use your final reply for a material change, or stay silent if there is none.",
               });
             }
-            const rawMessage = String(args.message ?? "").trim();
-            if (!rawMessage) return finish({ error: "message is required" });
             return serializeProgress(async () => {
               const nonce = `${USER_PROGRESS_CLIENT_NONCE_PREFIX}${runId}:tool:${createHash("sha256").update(executionId).digest("hex")}`;
               const replay = progressNonces.has(nonce);
@@ -10078,10 +10098,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (!scripted && event.progressResetAt) {
                 const startedAt = event.progressResetAt;
                 await serializeProgress(async () => {
-                  // The claim has already anchored the new window. Hold any remaining
-                  // pre-steering prose as a status so it cannot spend that window.
-                  if (historyEvidence === undefined && !allowSilentPeerStatus) {
-                    await showNarrationStatus(takeMidTurnNarration());
+                  // Take the prior narration out of the reply before the new window starts.
+                  if (historyEvidence === undefined) {
+                    const narration = takeMidTurnNarration();
+                    if (allowSilentPeerStatus) pendingPeerStatusMessage = "";
+                    else await showNarrationStatus(narration);
                   }
                   progressStartedAt = startedAt;
                   progressBudgetStart = midTurnUserTexts.length;
