@@ -763,6 +763,7 @@ function toAgentTool(
             }
             if (
               tool.name === "execution_launch" &&
+              (!tool.route || tool.route.connectorId === "builtin") &&
               result &&
               typeof result === "object" &&
               "id" in result &&

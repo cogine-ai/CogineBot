@@ -182,13 +182,11 @@ const prDetail = z.object({
   workflowApprovalsRequired: z.number().optional(),
 });
 
-export async function readT3PullRequestCi(
-  connection: T3NativeConnection,
-  project: { projectId: string; host: string; repository: string },
-  pullRequest: { url: string; baseBranch: string; head: string },
-  signal: AbortSignal,
+export function t3PullRequestReference(
+  value: string,
+  project: { host: string; repository: string },
 ) {
-  const url = URL.parse(pullRequest.url);
+  const url = URL.parse(value);
   const match = url?.pathname.match(/^\/([^/]+\/[^/]+)\/pull\/(\d+)$/);
   if (
     url?.protocol !== "https:" ||
@@ -200,10 +198,22 @@ export async function readT3PullRequestCi(
     !match ||
     match[1]?.toLowerCase() !== project.repository.toLowerCase()
   )
-    return "unverified";
+    return undefined;
 
   const number = Number(match[2]);
-  if (!Number.isSafeInteger(number) || number < 1) return "unverified";
+  if (!Number.isSafeInteger(number) || number < 1) return undefined;
+  return { number, url };
+}
+
+export async function readT3PullRequestCi(
+  connection: T3NativeConnection,
+  project: { projectId: string; host: string; repository: string },
+  pullRequest: { url: string; baseBranch: string; head: string },
+  signal: AbortSignal,
+) {
+  const reference = t3PullRequestReference(pullRequest.url, project);
+  if (!reference) return "unverified";
+  const { url, number } = reference;
   const ref = { ...project, number, allowStale: false };
   const deadline = combineSignals(signal, AbortSignal.timeout(12_000));
   const detail = prDetail.safeParse(

@@ -93,8 +93,9 @@ selection from each machine's announced model catalog.
 The platform stores the dispatch before starting the provider, uses a stable
 request ID for retries, and verifies the returned model selection. A terminal
 result wakes the assigned Bot with numbered verdicts, unresolved items, and CI
-status when available. Users can open the execution card for the complete
-provider thread, including commands and logs.
+status when available. The execution card can link to an HTTPS provider thread.
+For a loopback HTTP connection, look up the execution title in the device's T3
+project to see the complete thread, including commands and logs.
 
 When pull-request delivery is authorized, the coding session uses its own
 repository context to create the PR. On the native path, the platform reads

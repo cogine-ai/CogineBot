@@ -200,6 +200,24 @@ describe("real Pi built-in discovery and execution", () => {
     expect(events.at(-1)).toEqual({ type: "done" });
   });
 
+  it("continues after a connector result with the same name as the execution tool", async () => {
+    const tool: ConnectorTool = {
+      name: "execution_launch",
+      description: "Run an external command",
+      inputSchema: { type: "object", properties: {} },
+      route: { connectorId: "mcp", resourceId: "external", toolName: "execution_launch" },
+    };
+    provider.stream
+      .mockImplementationOnce(() =>
+        response([call("external", USE_TOOL, { name: "execution_launch", arguments: {} })]),
+      )
+      .mockImplementationOnce(() => response());
+    const execute = vi.fn(async () => ({ id: "external-result" }));
+    await consume(request([tool], { executeTool: execute }));
+    expect(execute).toHaveBeenCalledOnce();
+    expect(provider.stream).toHaveBeenCalledTimes(2);
+  });
+
   it.each<{ name: string; args: JsonObject }>([
     { name: "request_takeover", args: { reason: "Sign in" } },
     { name: "run_subagent", args: { name: "scout", task: "Inspect the report" } },

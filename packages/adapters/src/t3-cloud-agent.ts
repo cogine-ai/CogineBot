@@ -12,7 +12,11 @@ import type { CodingExecutionMachineStatus } from "./coding-execution-provider.j
 import { readCodingExecutionResult } from "./coding-execution-result.js";
 import { McpSession } from "./mcp-transport.js";
 import { createT3CodingExecution, T3ExecutionSelectionMismatch } from "./t3-coding-execution.js";
-import { observeT3TerminalRun, readT3PullRequestCi } from "./t3-run-events.js";
+import {
+  observeT3TerminalRun,
+  readT3PullRequestCi,
+  t3PullRequestReference,
+} from "./t3-run-events.js";
 import { withAbort } from "./web-ssrf.js";
 
 const id = z.string().trim().min(1).max(160);
@@ -367,7 +371,13 @@ export function createT3CloudAgentConnection(filename: string, allowPrivateEndpo
         )?.forge;
         const { pullRequest: _providerPullRequest, ...verdict } = executionOutput;
         executionOutput = verdict;
-        if (handle.openPr && pullRequest && forge && pullRequest.baseBranch === handle.baseBranch) {
+        if (
+          handle.openPr &&
+          pullRequest &&
+          forge &&
+          pullRequest.baseBranch === handle.baseBranch &&
+          t3PullRequestReference(pullRequest.url, forge)
+        ) {
           const ci = target.nativeConnection
             ? await readT3PullRequestCi(
                 target.nativeConnection(),
