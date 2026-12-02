@@ -466,6 +466,10 @@ for (const colorScheme of ["light", "dark"] as const) {
 
       await sidebar.locator('[data-roster-bot-id="chief"]').click();
       await expect(transcript.getByText("Chief notes", { exact: true })).toBeVisible();
+      await expect(
+        transcript.getByRole("paragraph").filter({ hasText: "Chief notes" }),
+      ).toHaveCount(1);
+      await expect(transcript.getByRole("button", { name: "Reply", exact: true })).toHaveCount(0);
       await expect(transcript.getByText("Research notes", { exact: true })).toHaveCount(0);
       await expect(loading).toHaveCount(0);
       await expect(connection).toHaveCount(0);
@@ -473,6 +477,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await captureScreenshot(page, testInfo, `cached-bot-visit-${colorScheme}`);
       warm.resolve();
       await expect(transcript.getByText("Updated Chief notes", { exact: true })).toBeVisible();
+      await expect(transcript.getByRole("button", { name: "Reply", exact: true })).toHaveCount(1);
       expect(await transcript.boundingBox()).toEqual(before);
       expect(state.bootstrapRequests).toBe(bootstraps);
       expect(errors).toEqual([]);
@@ -3882,6 +3887,78 @@ test("a clear receipt preserves newer messages and Run at an unchanged history e
   } finally {
     refreshHeld.resolve();
     held.resolve();
+  }
+});
+
+test("a legacy clear keeps pre-clear messages out of the transcript cache", async ({ page }) => {
+  const { state } = await mockChat(page);
+  const stream = await controlledStream(page);
+  const receipt = deferred();
+  const clearStarted = deferred();
+  const freshSnapshot = deferred();
+  const oldMessage: ThreadMessage = {
+    id: "legacy-old",
+    threadId: "thread-chief",
+    seq: 1,
+    role: "user",
+    blocks: [{ kind: "text", text: "Before the clear" }],
+    createdAt: stamp,
+  };
+  const newMessage: ThreadMessage = {
+    ...oldMessage,
+    id: "legacy-new",
+    seq: 2,
+    blocks: [{ kind: "text", text: "After the clear" }],
+  };
+  state.bootstrap = (route, data) =>
+    json(route, { ...data, thread: { ...data.thread!, messages: [oldMessage] } });
+  state.thread = async (route, data) => {
+    if (data.botId !== "chief") return json(route, data);
+    await freshSnapshot.promise;
+    return json(route, { ...data, cursor: 2, messages: [newMessage] });
+  };
+  await page.route("**/rpc/threads/clear", async (route) => {
+    clearStarted.resolve();
+    await receipt.promise;
+    return json(route, { ok: true, memoryCleanupPending: true });
+  });
+  await ready(page);
+  await expect.poll(stream.activeTargets).toContain("bot:chief");
+  const clearing = clearFixtureConversation(page, 1280, "en");
+  void clearing.catch(() => undefined);
+  try {
+    await clearStarted.promise;
+    await stream.emit({
+      id: "legacy-new-event",
+      spaceId: "space-primary",
+      threadId: newMessage.threadId,
+      botId: "chief",
+      seq: 2,
+      type: "thread.message.created",
+      createdAt: stamp,
+      payload: {
+        messageId: newMessage.id,
+        messageSeq: newMessage.seq,
+        role: newMessage.role,
+        blocks: newMessage.blocks,
+      },
+    });
+    const transcript = page.getByTestId("transcript");
+    await expect(transcript.getByText("After the clear", { exact: true })).toBeVisible();
+    receipt.resolve();
+    await clearing;
+
+    const sidebar = page.getByTestId("bots-sidebar");
+    await sidebar.locator('[data-roster-bot-id="research-one"]').click();
+    await expect(page.getByTestId("shell-root")).toHaveAttribute("data-ready", "true");
+    await sidebar.locator('[data-roster-bot-id="chief"]').click();
+    await expect(page.getByTestId("thread-loading")).toBeVisible();
+    await expect(transcript.getByText("Before the clear", { exact: true })).toHaveCount(0);
+    freshSnapshot.resolve();
+    await expect(transcript.getByText("After the clear", { exact: true })).toBeVisible();
+  } finally {
+    receipt.resolve();
+    freshSnapshot.resolve();
   }
 });
 

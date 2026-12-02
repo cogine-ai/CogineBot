@@ -397,7 +397,7 @@ export function ShellPage() {
   const snapshotRef = useRef<ThreadSnapshot | null>(null);
   const botTranscriptCache = useRef<{
     owner: string;
-    threads: Map<string, Pick<ThreadSnapshot, "threadId" | "messages">>;
+    threads: Map<string, Pick<ThreadSnapshot, "threadId" | "messages"> | { invalidated: true }>;
   } | null>(null);
   const streamResponses = useSyncExternalStore(
     subscribeResponseStreaming,
@@ -610,11 +610,14 @@ export function ShellPage() {
       const target = `bot:${next.botId}`;
       // Retain only the recent transcript. Run state and the subscription cursor
       // still come from the current reader.
-      threads.delete(target);
-      threads.set(target, { threadId: next.threadId, messages: next.messages.slice(-50) });
-      if (threads.size > 20) {
-        const oldest = threads.keys().next().value;
-        if (oldest !== undefined) threads.delete(oldest);
+      const cached = threads.get(target);
+      if (!cached || !("invalidated" in cached)) {
+        threads.delete(target);
+        threads.set(target, { threadId: next.threadId, messages: next.messages.slice(-50) });
+        if (threads.size > 20) {
+          const oldest = threads.keys().next().value;
+          if (oldest !== undefined) threads.delete(oldest);
+        }
       }
     }
     snapshotRef.current = next;
@@ -1920,6 +1923,9 @@ export function ShellPage() {
     const epoch = historyEpoch.current;
     const spaceId = selectedSpaceId() ?? groupSettingsActor.current.spaceId;
     const request = ++threadRefreshEpoch.current;
+    const cache = botTranscriptCache.current;
+    const target = `bot:${id}`;
+    const cached = cache?.threads.get(target);
     // Apply threads.get as soon as it returns so stop/takeover status is not held behind
     // routines/skills/screen fetches (progress can advance the cursor meanwhile).
     const client = isCurrent ? createSpaceRpc(spaceId ?? null, isCurrent) : rpc;
@@ -1938,11 +1944,19 @@ export function ShellPage() {
     ) {
       return snap;
     }
+    const previous = snapshotRef.current;
+    const revalidatesClear =
+      cached &&
+      "invalidated" in cached &&
+      cache?.owner === clearReceiptOwnerKey() &&
+      cache.threads.get(target) === cached &&
+      (previous?.threadId !== snap.threadId || previous.cursor <= snap.cursor);
+    if (revalidatesClear) cache.threads.delete(target);
     const reconciled = reconcileRefreshedThread(
-      snapshotRef.current,
+      previous,
       snap,
       computerRef.current,
-      expandedHistoryThread.current === snap.threadId,
+      !revalidatesClear && expandedHistoryThread.current === snap.threadId,
     );
     commitSnapshot(reconciled.snapshot);
     commitComputer(reconciled.computer);
@@ -3572,7 +3586,10 @@ export function ShellPage() {
     currentThreadConnection?.status !== "failed"
       ? transcriptCache.threads.get(threadTarget)
       : undefined;
-  const cachedTranscript = cachedThread?.threadId === active?.threadId ? cachedThread : undefined;
+  const cachedTranscript =
+    cachedThread && "threadId" in cachedThread && cachedThread.threadId === active?.threadId
+      ? cachedThread
+      : undefined;
   const visibleThreadMessages = activeSnapshot?.messages ?? cachedTranscript?.messages;
   const transcriptMessages = useMemo(
     () =>
@@ -7712,8 +7729,14 @@ export function ShellPage() {
                   sameOwner &&
                   clearTarget.kind === "bot" &&
                   botTranscriptCache.current?.owner === owner
-                )
-                  botTranscriptCache.current.threads.delete(`bot:${clearTarget.chat.id}`);
+                ) {
+                  const { threads } = botTranscriptCache.current;
+                  const target = `bot:${clearTarget.chat.id}`;
+                  // A legacy receipt cannot tell us which rows survived a concurrent send.
+                  if (cleared.clearEventSeq === undefined && threads.has(target))
+                    threads.set(target, { invalidated: true });
+                  else threads.delete(target);
+                }
                 if (sameOwner) rememberTerminalRunIds(cleared.cancelledRunIds ?? []);
                 const matches = (snapshot: ThreadSnapshot) =>
                   snapshot.threadId === receiptThreadId &&

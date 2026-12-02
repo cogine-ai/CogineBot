@@ -105,17 +105,18 @@ export function subscribeSubscriptionRequired(listener: () => void): () => void 
 
 export function isRpcRecoveryScopeCurrent(scope: RpcRecoveryScope): boolean {
   const selected = selectedSpaceId();
-  const effective =
-    selected ??
-    (implicitSpace?.sessionGeneration === rpcSessionGeneration &&
-    implicitSpace.selectionGeneration === spaceSelectionGeneration
-      ? implicitSpace.id
-      : null);
   return (
     scope.sessionGeneration === rpcSessionGeneration &&
     scope.selectionGeneration === currentSpaceSelectionGeneration() &&
-    (scope.spaceId === selected || scope.spaceId === effective)
+    (scope.spaceId === selected || (selected === null && scope.spaceId === implicitRpcSpaceId()))
   );
+}
+
+function implicitRpcSpaceId(): string | null {
+  return implicitSpace?.sessionGeneration === rpcSessionGeneration &&
+    implicitSpace.selectionGeneration === spaceSelectionGeneration
+    ? implicitSpace.id
+    : null;
 }
 
 export function noteSubscriptionRequired(scope: RpcRecoveryScope, isCurrent: () => boolean): void {
@@ -222,7 +223,9 @@ const link = new RPCLink<RpcClientContext>({
       });
     }
     const spaceId =
-      options.context.spaceId === undefined ? selectedSpaceId() : options.context.spaceId;
+      options.context.spaceId === undefined
+        ? (selectedSpaceId() ?? implicitRpcSpaceId())
+        : options.context.spaceId;
     const scope = {
       ...captureRpcRecoveryScope(spaceId),
       sessionGeneration: options.context.ownerGeneration ?? rpcSessionGeneration,

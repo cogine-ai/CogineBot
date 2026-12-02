@@ -367,6 +367,28 @@ describe("account and implicit-Space recovery ownership", () => {
       stop();
     }
   });
+  it("pins default RPCs to the verified Space for the current session", async () => {
+    setup(null);
+    synchronizeRpcSession("authenticated", "account-default", "session-pinned");
+    rememberImplicitRpcSpace(
+      "space-default",
+      currentRpcSessionGeneration(),
+      currentSpaceSelectionGeneration(),
+    );
+    const spaces: Array<string | null> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input, init) => {
+        spaces.push(new Headers(init.headers).get("x-rakazo-space-id"));
+        return denied();
+      }),
+    );
+    await expect(rpc.me()).rejects.toMatchObject({ status: 402 });
+    await expect(createSpaceRpc(null).me()).rejects.toMatchObject({ status: 402 });
+    synchronizeRpcSession("authenticated", "account-default", "session-replacement");
+    await expect(rpc.me()).rejects.toMatchObject({ status: 402 });
+    expect(spaces).toEqual(["space-default", null, null]);
+  });
   it("does not treat another explicit target as the default or retain its binding across accounts", async () => {
     setup(null);
     synchronizeRpcSession("authenticated", "account-default", "session-default");
