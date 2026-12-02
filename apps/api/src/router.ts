@@ -1822,13 +1822,14 @@ export function createRouter(deps: RouterDeps) {
         ]);
         const runs = new Set(runGroups.map((row) => row.parentRunId ?? row.runId).filter(Boolean))
           .size;
-        const completeSum = (field: "inputTokens" | "outputTokens" | "totalTokens") =>
+        const completeSum = (field: "inputTokens" | "outputTokens") =>
           result._count[field] === result._count._all ? (result._sum[field] ?? 0) : null;
         return {
           inputTokens: completeSum("inputTokens"),
           outputTokens: completeSum("outputTokens"),
-          totalTokens: completeSum("totalTokens"),
+          totalTokens: result._count._all === 0 ? 0 : result._sum.totalTokens,
           modelCalls: result._count._all,
+          modelCallsMissingTotalTokens: result._count._all - result._count.totalTokens,
           runs,
         };
       }),

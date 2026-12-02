@@ -1,5 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { AccountSecurity } from "@rakazo/contracts";
+import type { AccountSecurity, UsageSummary } from "@rakazo/contracts";
 import {
   Button,
   Field,
@@ -269,14 +269,11 @@ export function UsageSettingsPanel({
   usage,
   panelRef,
 }: {
-  usage?: {
-    runs: number;
-    inputTokens: number | null;
-    outputTokens: number | null;
-    totalTokens?: number | null;
-  } | null;
+  usage?: UsageSummary | null;
   panelRef?: RefObject<HTMLDivElement | null>;
 }) {
+  const missing = usage?.modelCallsMissingTotalTokens ?? 0;
+  const calls = usage?.modelCalls;
   return (
     <div
       ref={panelRef}
@@ -289,8 +286,19 @@ export function UsageSettingsPanel({
       </h3>
       {usage ? (
         <p className="mt-3 text-[14px] text-foreground/75">
+          {usage.totalTokens == null ? (
+            <Trans>{usage.runs} runs</Trans>
+          ) : (
+            <Trans>
+              {usage.runs} runs · {usage.totalTokens} tokens
+            </Trans>
+          )}
+        </p>
+      ) : null}
+      {missing > 0 && calls !== undefined ? (
+        <p className="mt-1 text-[12.5px] text-muted-foreground">
           <Trans>
-            {usage.runs} runs · {usage.totalTokens ?? "—"} tokens
+            Token totals missing for {missing} of {calls} model calls
           </Trans>
         </p>
       ) : null}
