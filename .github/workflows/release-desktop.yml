@@ -156,7 +156,7 @@ jobs:
           RAKAZO_ALLOW_DEV_SECRETS: "1"
 
       - name: Require macOS signing and notarization credentials
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && github.ref_type == 'tag'
         shell: bash
         env:
           CSC_LINK: ${{ secrets.DESKTOP_MAC_CSC_LINK }}
@@ -176,7 +176,7 @@ jobs:
           printf '%s\n' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY"
           chmod 600 "$APPLE_API_KEY"
       - name: Package signed and notarized universal macOS app
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && github.ref_type == 'tag'
         env:
           CSC_LINK: ${{ secrets.DESKTOP_MAC_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.DESKTOP_MAC_CSC_KEY_PASSWORD }}
