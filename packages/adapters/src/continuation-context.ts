@@ -12,6 +12,10 @@ import { skillReadFromTool } from "./skill-tools.js";
  */
 export const MAX_CONTEXT_SKILLS = 4;
 export const MAX_CONTEXT_TOOLS = 32;
+/** Delegated tasks a run that serves a person names, newest first when there are more. */
+export const MAX_CONTEXT_TASKS = 5;
+/** Longest task title the instruction carries; the title comes from the delegated tool's side. */
+const MAX_TASK_TITLE_CHARS = 100;
 /** Longest skill name or tool id kept; the same bounds the skill and tool catalogs enforce. */
 const MAX_SKILL_NAME_CHARS = 200;
 const MAX_TOOL_ID_CHARS = 500;
@@ -34,6 +38,9 @@ export type ContinuationContext = {
 };
 
 export type ContinuationSkill = { name: string; content: string };
+
+/** A delegated task that is still being watched, as the Bot should see it. */
+export type ContinuationTask = { title: string; t3ThreadId: string };
 
 /** What a run recorded before, read back from its stored form. Anything malformed is ignored. */
 export function readRunContextUsage(stored: unknown): RunContextUsage {
@@ -168,15 +175,39 @@ export function fitContinuationSkills(skills: readonly ContinuationSkill[]): Con
   return fitted;
 }
 
-/** The instruction block a continuation run starts with; undefined when nothing was recorded. */
+function describeTask(task: ContinuationTask): string {
+  const title = task.title.replace(/\s+/g, " ").trim().slice(0, MAX_TASK_TITLE_CHARS) || "Untitled";
+  return `${JSON.stringify(title)} (T3 thread ${JSON.stringify(task.t3ThreadId)})`;
+}
+
+const NO_REDISCOVERY =
+  "do not call find_tool, task_catalog, skill_read, or a connector search or load for it.";
+
+/**
+ * The instruction block a continuation run starts with; undefined when there is nothing to carry.
+ * A woken run or check is handed straight to its task. A run that serves a person is told which
+ * tasks are in flight and still gets what they used, but is not told to start with the work.
+ */
 export function formatContinuationInstruction(input: {
   skills: readonly ContinuationSkill[];
   tools: readonly ConnectorTool[];
+  tasks?: readonly ContinuationTask[];
 }): string | undefined {
-  if (!input.skills.length && !input.tools.length) return undefined;
-  const lines = [
-    "This run continues delegated work you started earlier in this chat. What you used for it is already loaded below, so do not call find_tool, task_catalog, skill_read, or a connector search or load for it. Start with the work itself.",
-  ];
+  const tasks = input.tasks ?? [];
+  const hasLoaded = input.skills.length > 0 || input.tools.length > 0;
+  if (!hasLoaded && !tasks.length) return undefined;
+  const lines: string[] = [];
+  if (tasks.length) {
+    lines.push(
+      `Delegated tasks in flight in this chat, which the platform watches and wakes you for when one ends or needs you: ${tasks
+        .map(describeTask)
+        .join("; ")}.${hasLoaded ? ` What you used for this work is already loaded below, so ${NO_REDISCOVERY}` : ""}`,
+    );
+  } else {
+    lines.push(
+      `This run continues delegated work you started earlier in this chat. What you used for it is already loaded below, so ${NO_REDISCOVERY} Start with the work itself.`,
+    );
+  }
   if (input.tools.length) {
     lines.push(
       `Tools from that work are listed with their parameters; call them by name: ${input.tools

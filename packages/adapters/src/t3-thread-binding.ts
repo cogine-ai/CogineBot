@@ -1,13 +1,15 @@
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
-import { ONCE_ROUTINE_CRON } from "@rakazo/core";
+import { isConversationalRun, ONCE_ROUTINE_CRON } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem, runAsTenant } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
 import {
   type ContinuationContext,
+  type ContinuationTask,
   MAX_CONTEXT_SKILLS,
+  MAX_CONTEXT_TASKS,
   MAX_CONTEXT_TOOLS,
   mergeRecent,
   type RunContextUsage,
@@ -207,14 +209,60 @@ type ContinuationRun = {
 };
 
 export type T3ContinuationContext = ContinuationContext & {
-  /** The task the run continues; what the run uses is added to it. */
-  bindingId: string;
+  /**
+   * The one task the run continues; what the run uses is added to it. A run that serves a person
+   * while several tasks are in flight continues none of them in particular, so it has none.
+   */
+  bindingId?: string;
+  /** The tasks in flight, named for a run that serves a person. A wake or check has its own task. */
+  tasks?: ContinuationTask[];
 };
 
 /**
- * What a run that continues a delegated T3 task starts with: the skills and tools the Bot used
- * for that task before. A wake run names its binding in its nonce; a one-off check names the
- * T3 thread in its schedule. Any other run, or any doubt, answers undefined.
+ * The tasks of this Bot that the chat is still watching, merged for a run that serves a person:
+ * the skills and tools the tasks used, capped as for a single task with the newest task's entries
+ * surviving a cap, and each task named with its own thread id.
+ */
+async function loadActiveTasksContext(
+  prisma: Pick<PrismaClient, "t3ThreadBinding">,
+  run: ContinuationRun,
+): Promise<T3ContinuationContext | undefined> {
+  const rows = await prisma.t3ThreadBinding.findMany({
+    where: {
+      botId: run.botId,
+      spaceId: run.spaceId,
+      userId: run.userId,
+      threadId: run.threadId,
+      watching: true,
+      stoppedAt: null,
+    },
+    select: { id: true, title: true, t3ThreadId: true, skillNames: true, toolIds: true },
+    orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+    take: MAX_CONTEXT_TASKS,
+  });
+  if (!rows.length) return undefined;
+  // Oldest first, so the newest task's skills and tools are the ones a cap keeps.
+  const ordered = rows.reverse();
+  return {
+    ...(ordered.length === 1 ? { bindingId: ordered[0]!.id } : {}),
+    skillNames: ordered.reduce<string[]>(
+      (merged, row) => mergeRecent(merged, row.skillNames, MAX_CONTEXT_SKILLS),
+      [],
+    ),
+    toolIds: ordered.reduce<string[]>(
+      (merged, row) => mergeRecent(merged, row.toolIds, MAX_CONTEXT_TOOLS),
+      [],
+    ),
+    tasks: ordered.map((row) => ({ title: row.title, t3ThreadId: row.t3ThreadId })),
+  };
+}
+
+/**
+ * What a run that continues delegated T3 work starts with: the skills and tools the Bot used for
+ * that work before. A wake run names its binding in its nonce and a one-off check names the T3
+ * thread in its schedule; each continues that one task. A run that is part of the conversation,
+ * such as one a person started, gets every task the chat is still watching for this Bot, named so
+ * the Bot knows what is in flight. Any other run, or any doubt, answers undefined.
  */
 export async function loadT3ContinuationContext(
   prisma: Pick<PrismaClient, "t3ThreadBinding" | "routine">,
@@ -233,7 +281,10 @@ export async function loadT3ContinuationContext(
       });
     } else {
       const check = await readT3CheckRoutine(prisma, run);
-      const t3ThreadId = check ? t3CheckScheduleThreadId(check.name) : undefined;
+      if (!check) {
+        return isConversationalRun(run.trigger) ? await loadActiveTasksContext(prisma, run) : undefined;
+      }
+      const t3ThreadId = t3CheckScheduleThreadId(check.name);
       if (t3ThreadId) {
         // The same T3 thread id can be bound through more than one server; this chat's binding wins.
         const rows = await prisma.t3ThreadBinding.findMany({

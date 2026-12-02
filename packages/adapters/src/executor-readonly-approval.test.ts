@@ -11506,7 +11506,12 @@ describe("continuing a delegated task", () => {
   const wakeNonce = "t3-wake:binding-1:terminal:run-1";
 
   function wakeFixture(options: {
-    context?: { bindingId: string; skillNames: string[]; toolIds: string[] };
+    context?: {
+      bindingId?: string;
+      skillNames: string[];
+      toolIds: string[];
+      tasks?: { title: string; t3ThreadId: string }[];
+    };
     loaded?: ConnectorTool[] | Error;
     trigger?: string;
     /** What discovery offers; the default is the lazy catalog wrappers alone. */
@@ -11619,6 +11624,100 @@ describe("continuing a delegated task", () => {
         "binding-1",
         { skills: [], tools: ["server-t3:t3_thread_read"] },
       );
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("gives a run a person started the tasks in flight and what they used", async () => {
+    const { f, loadTools, loadContext } = wakeFixture({
+      trigger: "user",
+      context: {
+        skillNames: ["派活与验收"],
+        toolIds: ["server-t3:t3_thread_read"],
+        tasks: [
+          { title: "Fix the parser", t3ThreadId: "t3-a" },
+          { title: "Add the tests", t3ThreadId: "t3-b" },
+        ],
+      },
+      loaded: [readTool],
+    });
+    const add = vi.spyOn(T3Binding, "addT3BindingUsage").mockResolvedValue(undefined);
+    Object.assign(f.runRecord, { clientNonce: null });
+    f.tool.route = readTool.route;
+    f.setCalls([
+      { name: "mcp__t3__t3_thread_read", args: { threadId: "t3-a" }, executionId: "read" },
+    ]);
+    try {
+      await f.run();
+      expect(loadContext).toHaveBeenCalledWith(
+        f.prisma,
+        expect.objectContaining({ trigger: "user", botId: f.runRecord.botId }),
+      );
+      expect(loadTools).toHaveBeenCalledWith(["server-t3:t3_thread_read"], expect.anything());
+      const sent = request(f);
+      expect(sent.tools.map((tool) => tool.name)).toContain("mcp__t3__t3_thread_read");
+      expect(sent.instructions).toContain(
+        `${JSON.stringify("Fix the parser")} (T3 thread ${JSON.stringify("t3-a")})`,
+      );
+      expect(sent.instructions).toContain(
+        `${JSON.stringify("Add the tests")} (T3 thread ${JSON.stringify("t3-b")})`,
+      );
+      expect(sent.instructions).toContain("do not call find_tool, task_catalog, skill_read");
+      expect(sent.instructions).toContain("你是这件代码工作的负责人");
+      // A person is waiting: the run is not told to start with the work.
+      expect(sent.instructions).not.toContain("Start with the work itself");
+      // Several tasks are in flight, so what the run used belongs to none of them.
+      expect(add).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("adds what a person's run used to the one task in flight", async () => {
+    const { f } = wakeFixture({
+      trigger: "user",
+      context: {
+        bindingId: "binding-1",
+        skillNames: [],
+        toolIds: [],
+        tasks: [{ title: "Fix the parser", t3ThreadId: "t3-a" }],
+      },
+      offered: [readTool],
+    });
+    const add = vi.spyOn(T3Binding, "addT3BindingUsage").mockResolvedValue(undefined);
+    f.tool.route = readTool.route;
+    f.setCalls([
+      { name: "mcp__t3__t3_thread_read", args: { threadId: "t3-a" }, executionId: "read" },
+    ]);
+    try {
+      await f.run();
+      expect(add).toHaveBeenCalledWith(
+        f.prisma,
+        { botId: f.runRecord.botId, spaceId: f.runRecord.spaceId, userId: f.runRecord.userId },
+        "binding-1",
+        { skills: [], tools: ["server-t3:t3_thread_read"] },
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("names the tasks in flight even when nothing was recorded for them", async () => {
+    const { f, loadTools } = wakeFixture({
+      trigger: "user",
+      context: {
+        bindingId: "binding-1",
+        skillNames: [],
+        toolIds: [],
+        tasks: [{ title: "Fix the parser", t3ThreadId: "t3-a" }],
+      },
+    });
+    try {
+      await f.run();
+      expect(loadTools).not.toHaveBeenCalled();
+      expect(request(f).instructions).toContain("Fix the parser");
+      expect(request(f).instructions).not.toContain("do not call find_tool");
     } finally {
       vi.restoreAllMocks();
     }
