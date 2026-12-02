@@ -6674,6 +6674,70 @@ describe("connector read-only metadata and approval enforcement", () => {
   });
 
   it.each([
+    { scope: "owned", botId: "bot-1", spaceId: "space-1", direct: true },
+    { scope: "other bot", botId: "bot-2", spaceId: "space-1", direct: false },
+    { scope: "other space", botId: "bot-1", spaceId: "space-2", direct: false },
+    { scope: "missing", botId: "bot-1", spaceId: "space-1", direct: false },
+    { scope: "unverifiable", botId: "bot-1", spaceId: "space-1", direct: false },
+  ])("only adjusts a verified own schedule directly ($scope)", async (input) => {
+    const f = fixture({ name: "schedule_update", builtin: true, startedAt: new Date(0) });
+    Object.assign(f.runRecord, { origin: "bot_peer" });
+    const current = {
+      id: "routine-fixture",
+      botId: input.botId,
+      spaceId: input.spaceId,
+      userId: "user-1",
+      name: "Review report",
+      active: true,
+      crons: ["0 9 * * *"],
+      timezone: "UTC",
+      startAt: null,
+      nextRunAt: new Date(Date.now() + 86_400_000),
+    };
+    const updateMany = vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      Object.assign(current, data);
+      return { count: 1 };
+    });
+    const findFirst = vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+      if (input.scope === "unverifiable") throw new Error("Ownership lookup unavailable");
+      if (input.scope === "missing") return null;
+      return where.id === current.id &&
+        where.botId === current.botId &&
+        where.spaceId === current.spaceId &&
+        where.userId === current.userId
+        ? current
+        : null;
+    });
+    Object.assign(f.prisma, { routine: { findFirst, updateMany } });
+    const cron = "0 10 * * *";
+    f.setCalls([{ args: { id: current.id, cron }, executionId: "routine-timing" }]);
+    await f.run();
+    if (input.direct) {
+      expect(current.crons).toEqual([cron]);
+      expect(updateMany).toHaveBeenCalledExactlyOnceWith({
+        where: expect.objectContaining({
+          id: current.id,
+          botId: "bot-1",
+          spaceId: "space-1",
+          userId: "user-1",
+        }),
+        data: expect.objectContaining({ crons: [cron] }),
+      });
+      expect(f.pauseRunForInput).not.toHaveBeenCalled();
+      expect(f.effects).not.toContainEqual(
+        expect.objectContaining({ kind: "schedule_update", status: "intended" }),
+      );
+    } else {
+      expect(current.crons).toEqual(["0 9 * * *"]);
+      expect(updateMany).not.toHaveBeenCalled();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(f.effects).toContainEqual(
+        expect.objectContaining({ kind: "schedule_update", status: "intended" }),
+      );
+    }
+  });
+
+  it.each([
     { source: "outside input", outsideSteering: true, origin: "human" },
     { source: "a connected bot", origin: "bot_peer" },
     { source: "an external agent", origin: "external_agent" },
@@ -6703,7 +6767,7 @@ describe("connector read-only metadata and approval enforcement", () => {
     Object.assign(f.prisma, {
       routine: { findFirst: vi.fn(async () => current), updateMany },
     });
-    const args = { id: current.id, cron: "0 10 * * *" };
+    const args = { id: current.id, prompt: "Read the new report" };
     f.setCalls([{ args, executionId: "routine-schedule-review" }]);
     await f.run();
     expect(updateMany).not.toHaveBeenCalled();
@@ -6728,12 +6792,15 @@ describe("connector read-only metadata and approval enforcement", () => {
 
     effect.status = "approved";
     f.setCalls([
-      { args: { ...args, cron: "0 11 * * *" }, executionId: "routine-schedule-approved" },
+      {
+        args: { ...args, prompt: "Read a different report" },
+        executionId: "routine-schedule-approved",
+      },
     ]);
     await f.run();
     expect(updateMany).toHaveBeenCalledExactlyOnceWith({
-      where: expect.objectContaining({ id: current.id, crons: { equals: current.crons } }),
-      data: expect.objectContaining({ crons: [args.cron] }),
+      where: expect.objectContaining({ id: current.id, prompt: current.prompt }),
+      data: expect.objectContaining({ prompt: args.prompt }),
     });
     expect(effect.status).toBe("completed");
   });

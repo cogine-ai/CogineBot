@@ -388,15 +388,45 @@ export async function createScheduleFromTool(
 }
 
 /** Edit a schedule in its owner and conversation scope. Web-created plans belong to the DM. */
+type ScheduleUpdateTarget = {
+  spaceId: string;
+  botId: string;
+  userId: string;
+  threadId: string;
+  directThread?: boolean;
+  routineId: string;
+};
+
+function scheduleUpdateScope(input: ScheduleUpdateTarget): Prisma.RoutineWhereInput {
+  return {
+    id: input.routineId,
+    spaceId: input.spaceId,
+    botId: input.botId,
+    userId: input.userId,
+    bot: { archivedAt: null },
+    ...(input.directThread
+      ? { OR: [{ threadId: input.threadId }, { threadId: null, groupScoped: false }] }
+      : { threadId: input.threadId }),
+  };
+}
+
+export async function ownsScheduleUpdateTarget(
+  prisma: PrismaClient,
+  target: ScheduleUpdateTarget,
+): Promise<boolean> {
+  if (!target.routineId) return false;
+  try {
+    return Boolean(
+      await prisma.routine.findFirst({ where: scheduleUpdateScope(target), select: { id: true } }),
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function updateScheduleFromTool(
   deps: ScheduleToolDeps,
-  input: {
-    spaceId: string;
-    botId: string;
-    userId: string;
-    threadId: string;
-    directThread?: boolean;
-    routineId: string;
+  input: ScheduleUpdateTarget & {
     name?: string;
     prompt?: string;
     authorizedSites?: string[];
@@ -414,16 +444,7 @@ export async function updateScheduleFromTool(
   if (input.timezone !== undefined && !TimeZoneSchema.safeParse(input.timezone).success) {
     return { error: "Unknown timezone." };
   }
-  const scope = {
-    id: input.routineId,
-    spaceId: input.spaceId,
-    botId: input.botId,
-    userId: input.userId,
-    bot: { archivedAt: null },
-    ...(input.directThread
-      ? { OR: [{ threadId: input.threadId }, { threadId: null, groupScoped: false }] }
-      : { threadId: input.threadId }),
-  };
+  const scope = scheduleUpdateScope(input);
   const current = await deps.prisma.routine.findFirst({ where: scope });
   if (!current) return { error: "Schedule not found in this conversation." };
 
