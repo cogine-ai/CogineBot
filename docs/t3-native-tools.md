@@ -32,10 +32,13 @@ user in the Space. Tool access is a property of the server, not of one Bot.
    `list_thread_pull_requests`, `pull_request_read`, `pull_request_list`, and
    `ci_logs`. With 20 or fewer tools the Bot receives them directly rather than
    through the lazy catalog.
-5. The product's own approval policy still applies to tools that change state.
-   Allow `t3_thread_launch` and `t3_thread_send` for the Bot (an always-allow
-   action rule or automatic review) if it should not wait for a person on each
-   call.
+5. The product's own approval policy still applies. A connector tool needs
+   approval unless the server marks it read-only or its name reads as read-only.
+   Judged by name alone, `orchestrator_capabilities`, `t3_thread_launch`,
+   `t3_thread_send`, `t3_thread_wait`, `t3_thread_interrupt`,
+   `t3_pending_request`, and `ci_logs` wait for a person. Add always-allow
+   action rules for the ones the Bot should call unattended, or use automatic
+   review, otherwise a check run pauses on its first such call.
 
 Command and file approvals inside a T3 thread cannot be answered through MCP at
 any grant level; the owner approves them in T3, or the thread runs with
