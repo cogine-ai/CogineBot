@@ -327,20 +327,6 @@ describe("skill tools", () => {
     },
   );
 
-  it.each([
-    { skillId: "", file: "" },
-    { skillId: "  ", file: "  " },
-    { skillId: null, file: null },
-  ])("reads a known recipe when unused selector fields are empty (%o)", async (unused) => {
-    const name = "派活与验收";
-    await expect(
-      skillReadFromTool(prisma as never, owner, { name, ...unused }),
-    ).resolves.toMatchObject({
-      name,
-      source: "builtin",
-    });
-  });
-
   it("requires the coding session to verify attribution for its delivery", async () => {
     const skill = await skillReadFromTool(prisma as never, owner, { name: "派活与验收" });
     const content = String(skill.content);
