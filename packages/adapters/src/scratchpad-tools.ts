@@ -142,7 +142,10 @@ function editsNotesInPlace(edit: ScratchpadNotesEdit) {
 }
 
 /** The notes an in-place edit produces from the stored ones, or the reason it cannot apply. */
-function applyNotesEdit(stored: string, edit: ScratchpadNotesEdit): { notes: string } | { error: string } {
+function applyNotesEdit(
+  stored: string,
+  edit: ScratchpadNotesEdit,
+): { notes: string } | { error: string } {
   let notes = stored;
   const replace = edit.replaceInNotes;
   if (replace !== undefined) {
@@ -178,9 +181,12 @@ function checkNotesEdit(edit: ScratchpadNotesEdit): { error: string } | undefine
   }
   const replace: unknown = edit.replaceInNotes;
   if (replace !== undefined) {
-    const parts = replace && typeof replace === "object" ? (replace as Record<string, unknown>) : {};
+    const parts =
+      replace && typeof replace === "object" ? (replace as Record<string, unknown>) : {};
     if (typeof parts.old !== "string" || !parts.old || typeof parts.new !== "string") {
-      return { error: "replaceInNotes needs a non-empty old text and a new text (empty removes it)." };
+      return {
+        error: "replaceInNotes needs a non-empty old text and a new text (empty removes it).",
+      };
     }
   }
   return undefined;

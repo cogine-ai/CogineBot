@@ -201,7 +201,9 @@ export function formatContinuationInstruction(input: {
     lines.push(
       `Delegated tasks in flight in this chat, which the platform watches and wakes you for when one ends or needs you: ${tasks
         .map(describeTask)
-        .join("; ")}.${hasLoaded ? ` What you used for this work is already loaded below, so ${NO_REDISCOVERY}` : ""}`,
+        .join(
+          "; ",
+        )}.${hasLoaded ? ` What you used for this work is already loaded below, so ${NO_REDISCOVERY}` : ""}`,
     );
   } else {
     lines.push(
