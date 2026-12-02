@@ -1,5 +1,113 @@
 import { expect, test } from "@playwright/test";
-import { captureScreenshot, completeOnboarding, signup } from "./helpers";
+import type { ConnectionCatalogItem } from "@rakazo/contracts";
+import { NATIVE_APPLICATIONS } from "../src/components/integrations/native-application-options";
+import { captureScreenshot, completeOnboarding, openIntegrations, signup } from "./helpers";
+
+test("integration brands render locally in both themes and in MCP discovery", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.route("**/rpc/connections/catalog", async (route) => {
+    const response = await route.fetch();
+    const body: { json: ConnectionCatalogItem[] } = await response.json();
+    await route.fulfill({
+      response,
+      json: { json: body.json.filter((item) => item.connectorId === "native") },
+    });
+  });
+  await page.route("**/rpc/capabilities/catalogSearch", (route) =>
+    route.fulfill({
+      json: {
+        json: {
+          enabled: true,
+          results: [
+            {
+              domain: "github.com",
+              name: "github.com",
+              description: "",
+              pageUrl: null,
+              surfaces: [
+                { kind: "mcp", slug: "github-com", source: "https://example.test/mcp", auth: null },
+              ],
+            },
+            {
+              domain: "example.test",
+              name: "Example",
+              description: "",
+              pageUrl: null,
+              surfaces: [
+                {
+                  kind: "mcp",
+                  slug: "example",
+                  source: "https://example.test/other-mcp",
+                  auth: null,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await signup(
+    page,
+    `integration-brands-${Date.now()}@rakazo.test`,
+    "password12",
+    "Integration Test",
+  );
+  await completeOnboarding(page);
+  await openIntegrations(page);
+
+  const dialog = page.getByRole("dialog", { name: "Integrations" });
+  const catalog = dialog.locator("#integration-list");
+  const github = catalog.getByTestId("connection-tile-github").locator("img");
+  const brandedTiles = NATIVE_APPLICATIONS.filter(({ id }) => id !== "knowai").map(
+    ({ id }) => `[data-testid="connection-tile-${id}"] img`,
+  );
+  const brandedImages = catalog.locator(brandedTiles.join(","));
+  await expect(brandedImages).toHaveCount(brandedTiles.length);
+  await expect
+    .poll(() =>
+      brandedImages.evaluateAll((images: HTMLImageElement[]) =>
+        images.every(
+          (image) =>
+            image.naturalWidth > 0 &&
+            (image.currentSrc.startsWith("data:") ||
+              new URL(image.currentSrc).origin === location.origin),
+        ),
+      ),
+    )
+    .toBe(true);
+  await expect(
+    catalog.getByTestId("connection-tile-knowai").getByText("K", { exact: true }),
+  ).toBeVisible();
+
+  const browse = dialog.getByRole("button", { name: "Browse MCP servers" });
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(github).toHaveCSS("filter", theme === "dark" ? "invert(1)" : "none");
+    for (const section of [0, 1, 2]) {
+      await catalog.evaluate((element, index) => {
+        element.scrollTop = index * (element.clientHeight - 72);
+      }, section);
+      await captureScreenshot(page, testInfo, `integration-brands-${theme}-${section + 1}`);
+    }
+
+    await browse.click();
+    const search = dialog.getByRole("button", { name: "Search integrations.sh" });
+    await dialog.getByRole("textbox", { name: "Search apps", exact: true }).last().fill("github");
+    await search.click();
+    const result = dialog.getByText("github.com", { exact: true }).locator("..").locator("img");
+    await expect(result).toHaveAttribute("src", (await github.getAttribute("src"))!);
+    await expect(result).toHaveCSS("filter", theme === "dark" ? "invert(1)" : "none");
+    const unknown = dialog.getByText("Example", { exact: true }).locator("..");
+    await expect(unknown.getByText("E", { exact: true })).toBeVisible();
+    await result.scrollIntoViewIfNeeded();
+    await captureScreenshot(page, testInfo, `integration-brands-${theme}-mcp`);
+    await browse.click();
+  }
+});
 
 test("setup exposes all integration choices and saves only the selected provider", async ({
   page,
