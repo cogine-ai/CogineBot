@@ -14,6 +14,7 @@ import { useEffect, useId, useState } from "react";
 import type { ModelCatalogEntry } from "../lib/model-auth";
 import { useSpaceRpcCurrent } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
+import { modelSettingsCard, modelSettingsGroupLabel } from "./model-settings-layout";
 
 type Limit = "contextWindow" | "maxTokens" | "maxImagesPerPrompt";
 type Feedback = {
@@ -101,13 +102,13 @@ export function ModelSettingsPanel({
 
   return (
     <section data-testid="model-settings-panel" className="mt-[30px]">
-      <h2 className="mb-1.5 flex items-baseline gap-2 text-[15px] font-semibold">
+      <h2 className={`${modelSettingsGroupLabel} flex items-baseline gap-2`}>
         <Trans>Limits</Trans>
         <span className="text-[13px] font-normal text-muted-foreground">
           <Trans>Per model</Trans>
         </span>
       </h2>
-      <div className="divide-y divide-border border-y border-border py-1">
+      <div className={`${modelSettingsCard} [&>*]:px-4`}>
         {models.length > 0 ? (
           <label
             htmlFor={modelSelectId}
