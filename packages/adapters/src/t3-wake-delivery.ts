@@ -34,6 +34,9 @@ type DeliveryBinding = {
   threadId: string;
 };
 
+/** Run states in which the wake has not yet reached the Bot's model. */
+const IN_FLIGHT: ReadonlySet<string> = new Set(["queued", "leased", "running"]);
+
 /** The wake the binding is delivering, or nothing. */
 export const NO_DELIVERY = { wakeKey: null, wakeRunId: null, wakeAttempts: 0 } as const;
 
@@ -169,12 +172,15 @@ export async function settleT3WakeDelivery(
           },
         })
       : null;
-    if (!carrier || carrier.status === "completed" || carrier.status === "cancelled") {
-      // Delivered, or stopped by the owner, or gone with the chat it was in.
+    if (carrier && IN_FLIGHT.has(carrier.status)) {
+      return wait(new Date(now.getTime() + T3_WAKE_SETTLE_MS));
+    }
+    if (!carrier || carrier.status !== "failed") {
+      // Completed, stopped by the owner, waiting on the owner or a model limit (the run reached the
+      // Bot and the platform resumes it), or gone with the chat it was in.
       await tx.t3ThreadBinding.update({ where: { id: binding.id }, data: NO_DELIVERY });
       return { settled: true };
     }
-    if (carrier.status !== "failed") return wait(new Date(now.getTime() + T3_WAKE_SETTLE_MS));
 
     if (!(await lockReachableBinding(tx, binding))) {
       await tx.t3ThreadBinding.update({ where: { id: binding.id }, data: NO_DELIVERY });

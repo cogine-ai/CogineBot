@@ -171,6 +171,20 @@ describePostgres("delivering a T3 wake to the Bot (PostgreSQL)", () => {
       expect(await settleT3WakeDelivery(t.deps, bindingId)).toBe("settled");
     });
 
+    it.each(["waiting_input", "waiting_takeover", "waiting_limit"])(
+      "is delivered once the run is %s, because the platform resumes it",
+      async (status) => {
+        const t = await setup();
+        const { bindingId, first } = await t.woken();
+        await t.end(first.id, status, new Date(Date.now() - 10 * MINUTE));
+        expect(
+          await settleT3WakeDelivery(t.deps, bindingId, new Date(Date.now() + 99 * MINUTE)),
+        ).toBe("settled");
+        expect(await t.wakes()).toHaveLength(1);
+        expect(await t.messages()).toHaveLength(0);
+      },
+    );
+
     it("is delivered when the owner stopped the run, and never retried", async () => {
       const t = await setup();
       const { bindingId, first } = await t.woken();
