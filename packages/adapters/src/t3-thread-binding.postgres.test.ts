@@ -916,14 +916,13 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
 
     it("hands a user-triggered run the one task in flight, with what it used", async () => {
       const t = await setup();
-      const bindingId = (await launch(t, "t3-a", "Fix the parser", {
+      await launch(t, "t3-a", "Fix the parser", {
         skills: ["Dispatch"],
         tools: ["server-1:t3_thread_read"],
-      }))!;
+      });
       for (const trigger of ["user", "follow_up", "cloud_agent"]) {
         expect(await loadT3ContinuationContext(prisma, run(t, { trigger }))).toEqual({
-          // One task: what the run uses is added to it.
-          bindingId,
+          // A person's run continues no task in particular, so it has no binding to add to.
           skillNames: ["Dispatch"],
           toolIds: ["server-1:t3_thread_read"],
           tasks: [{ title: "Fix the parser", t3ThreadId: "t3-a" }],
@@ -933,9 +932,8 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
 
     it("names the task even before anything was recorded for it", async () => {
       const t = await setup();
-      const bindingId = (await launch(t, "t3-a", "Fix the parser"))!;
+      await launch(t, "t3-a", "Fix the parser");
       expect(await loadT3ContinuationContext(prisma, run(t))).toEqual({
-        bindingId,
         skillNames: [],
         toolIds: [],
         tasks: [{ title: "Fix the parser", t3ThreadId: "t3-a" }],

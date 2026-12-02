@@ -11674,11 +11674,10 @@ describe("continuing a delegated task", () => {
     }
   });
 
-  it("adds what a person's run used to the one task in flight", async () => {
+  it("adds nothing a person's run used to the one task in flight", async () => {
     const { f } = wakeFixture({
       trigger: "user",
       context: {
-        bindingId: "binding-1",
         skillNames: [],
         toolIds: [],
         tasks: [{ title: "Fix the parser", t3ThreadId: "t3-a" }],
@@ -11692,12 +11691,8 @@ describe("continuing a delegated task", () => {
     ]);
     try {
       await f.run();
-      expect(add).toHaveBeenCalledWith(
-        f.prisma,
-        { botId: f.runRecord.botId, spaceId: f.runRecord.spaceId, userId: f.runRecord.userId },
-        "binding-1",
-        { skills: [], tools: ["server-t3:t3_thread_read"] },
-      );
+      // The person may be asking about something else, so the task keeps only what its own work used.
+      expect(add).not.toHaveBeenCalled();
     } finally {
       vi.restoreAllMocks();
     }
@@ -11707,7 +11702,6 @@ describe("continuing a delegated task", () => {
     const { f, loadTools } = wakeFixture({
       trigger: "user",
       context: {
-        bindingId: "binding-1",
         skillNames: [],
         toolIds: [],
         tasks: [{ title: "Fix the parser", t3ThreadId: "t3-a" }],
