@@ -69,8 +69,11 @@ export function routineSiteApprovalDetails(
 export function filterBuiltinToolsForRun<T extends { name: string }>(
   tools: T[],
   runTrigger: string,
+  options: { allowSchedulePrompts?: boolean } = {},
 ): T[] {
-  return runTrigger === "routine" ? tools.filter((tool) => !isRoutinePromptTool(tool.name)) : tools;
+  return runTrigger === "routine" && !options.allowSchedulePrompts
+    ? tools.filter((tool) => !isRoutinePromptTool(tool.name))
+    : tools;
 }
 
 /** Keep cross-bot messaging thread-specific while exposing schedules in DMs and groups. */

@@ -676,6 +676,7 @@ import {
   skillUpdateFromTool,
 } from "./skill-tools.js";
 import { recordT3ThreadBinding, T3_BINDING_TOOLS } from "./t3-thread-binding.js";
+import { isT3CheckRoutine } from "./t3-thread-wake.js";
 import {
   continueRunClaimFence,
   DESKTOP_HELD_FOR_TAKEOVER_MESSAGE,
@@ -3101,8 +3102,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
             !BUILTIN_AGENT_TOOL_NAMES.has(tool.name) &&
             ![CATALOG_SEARCH, CATALOG_LOAD].includes(tool.route.toolName),
         );
+        // A one-off T3 check sets the next one itself; no other routine run schedules.
+        const allowSchedulePrompts =
+          run.trigger === "routine" && run.routineId
+            ? await deps.prisma.routine
+                .findUnique({
+                  where: { id: run.routineId },
+                  select: { name: true, crons: true },
+                })
+                .then((routine) => routine !== null && isT3CheckRoutine(routine))
+            : false;
         const builtins = [
           ...selectBuiltinToolsForRun({
+            allowSchedulePrompts,
             ticketBoardEnabled: deps.ticketBoardEnabled,
             historyRetrievalEnabled: contextStrategy !== "current",
             toolResultHistoryEnabled,
@@ -11193,7 +11205,7 @@ export function completionNotificationPreview(text: string): string {
 
 export function completionMarksUnread(trigger: string, text: string): boolean {
   if (isBackgroundRunTrigger(trigger)) return false;
-  return trigger !== "routine" || Boolean(text);
+  return (trigger !== "routine" && trigger !== "cloud_agent") || Boolean(text);
 }
 
 export function subagentMarksUnread(trigger: string, status: "running" | "completed" | "failed") {

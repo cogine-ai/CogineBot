@@ -11314,3 +11314,29 @@ describe("watching T3 threads after a launch or send", () => {
     expect(f.results).toEqual([receipt]);
   });
 });
+
+describe("scheduling from a routine run", () => {
+  const scheduleTools = async (routine: { name: string; crons: string[] } | null) => {
+    const f = fixture({ trigger: "routine", builtin: true });
+    f.runRecord.routineId = "routine-1";
+    Object.assign(f.prisma, {
+      routine: { findUnique: vi.fn(async () => routine) },
+    });
+    f.setCalls([]);
+    await f.run();
+    return f.runtimeRun.mock.calls[0]![0].tools.map((tool) => tool.name);
+  };
+
+  it("offers schedule_create only to a one-off T3 check", async () => {
+    expect(await scheduleTools({ name: "T3 check:t3-1 2", crons: ["@once"] })).toEqual(
+      expect.arrayContaining(["schedule_create", "schedule_update"]),
+    );
+    expect(await scheduleTools({ name: "Daily report", crons: ["@once"] })).not.toContain(
+      "schedule_create",
+    );
+    expect(await scheduleTools({ name: "T3 check:t3-1", crons: ["0 9 * * *"] })).not.toContain(
+      "schedule_create",
+    );
+    expect(await scheduleTools(null)).not.toContain("schedule_create");
+  });
+});

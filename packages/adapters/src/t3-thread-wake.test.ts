@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildT3WakePrompt,
   decideT3Wake,
+  isT3CheckRoutine,
   readT3ThreadObservation,
   T3_INTERRUPT_CONFIRM_MS,
   T3_MESSAGE_EXCERPT_CHARS,
@@ -397,5 +398,11 @@ describe("check schedules", () => {
   it("names a check after the T3 thread it follows", () => {
     expect(t3CheckScheduleName("thread-1")).toBe("T3 check:thread-1");
     expect(t3CheckScheduleName("thread-1", "2")).toBe("T3 check:thread-1 2");
+  });
+
+  it("recognizes a one-off check by name and schedule", () => {
+    expect(isT3CheckRoutine({ name: "T3 check:thread-1 2", crons: ["@once"] })).toBe(true);
+    expect(isT3CheckRoutine({ name: "T3 check:thread-1", crons: ["*/5 * * * *"] })).toBe(false);
+    expect(isT3CheckRoutine({ name: "Daily report", crons: ["@once"] })).toBe(false);
   });
 });

@@ -123,6 +123,18 @@ describe("completionMarksUnread", () => {
     expect(completionMarksUnread("routine", text)).toBe(false);
   });
 
+  it("lets a woken Bot finish silently without marking the chat unread", () => {
+    expect(runAllowsSilentEmpty("cloud_agent")).toBe(true);
+    const segments = completionMessageSegments([], {
+      allowSilentEmpty: runAllowsSilentEmpty("cloud_agent"),
+    });
+    expect(segments).toEqual([]);
+    expect(completionMarksUnread("cloud_agent", completionNotificationBody("", segments))).toBe(
+      false,
+    );
+    expect(completionMarksUnread("cloud_agent", "Finished and verified.")).toBe(true);
+  });
+
   it("still invents done. for a user-triggered empty run", () => {
     expect(runAllowsSilentEmpty("user")).toBe(false);
     const segments = completionMessageSegments([], {

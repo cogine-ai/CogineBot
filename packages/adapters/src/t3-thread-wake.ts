@@ -1,3 +1,4 @@
+import { isOneShotRoutineCrons } from "@rakazo/core";
 import { z } from "zod";
 
 /** How often a watched thread is read while no push stream is delivering its changes. */
@@ -18,6 +19,11 @@ export function isT3TerminalStatus(status: string): boolean {
 
 export function t3CheckScheduleName(t3ThreadId: string, suffix?: string): string {
   return `${T3_CHECK_SCHEDULE_PREFIX}${t3ThreadId}${suffix ? ` ${suffix}` : ""}`;
+}
+
+/** A one-off schedule a Bot set to look at a T3 thread again. */
+export function isT3CheckRoutine(routine: { name: string; crons: string[] }): boolean {
+  return routine.name.startsWith(T3_CHECK_SCHEDULE_PREFIX) && isOneShotRoutineCrons(routine.crons);
 }
 
 export type T3PendingRequest = {

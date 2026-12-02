@@ -59,6 +59,22 @@ describe("bot tool permissions", () => {
     ).toEqual(baseline.filter((name) => name !== "search_history" && name !== "read_history"));
   });
 
+  it("lets only an allowed routine run schedule", () => {
+    const options = {
+      graphicalToolsAllowed: false,
+      groupId: null,
+      trigger: "routine",
+      semanticMemoryEnabled: false,
+      messagingChannelRun: false,
+    };
+    const names = (extra: { allowSchedulePrompts?: boolean }) =>
+      selectBuiltinToolsForRun({ ...options, ...extra }).map((tool) => tool.name);
+    expect(names({})).not.toContain("schedule_create");
+    expect(names({ allowSchedulePrompts: true })).toEqual(
+      expect.arrayContaining(["schedule_create", "schedule_update", "schedule_cancel"]),
+    );
+  });
+
   it("offers only read_history for connector result references in the current strategy", () => {
     const options = {
       historyRetrievalEnabled: false,

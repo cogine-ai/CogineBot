@@ -125,6 +125,8 @@ export function selectBuiltinToolsForRun(options: {
   appConnectionsEnabled?: boolean;
   /** Built-in names this bot turned off. Unknown names are ignored. */
   disabledBuiltinTools?: readonly string[];
+  /** A one-off check a Bot set for itself may set the next one. */
+  allowSchedulePrompts?: boolean;
 }) {
   const disabled = disabledBuiltinToolSet(options.disabledBuiltinTools);
   const selected = selectCloudAgentTools(
@@ -138,6 +140,7 @@ export function selectBuiltinToolsForRun(options: {
           options.groupId,
         ),
         options.trigger,
+        { allowSchedulePrompts: options.allowSchedulePrompts },
       ),
       options.semanticMemoryEnabled,
       Boolean(options.semanticMemoryForgets),
@@ -633,7 +636,13 @@ export const LONG_WORK_PROGRESS_GUIDANCE =
 export const ROUTINE_SILENT_REPLY_GUIDANCE = `If this routine's prompt says to stay silent when there is nothing to report, the entire final assistant reply must be exactly ${NO_RESPONSE} — no surrounding prose, no variants, no progress updates, no all-clear, and no meta note that you are staying silent. Do not call message_user unless you have something to report.`;
 
 export function runAllowsSilentEmpty(trigger: string): boolean {
-  return trigger === "routine" || trigger === "bot_message" || isBackgroundRunTrigger(trigger);
+  return (
+    trigger === "routine" ||
+    trigger === "bot_message" ||
+    // A woken Bot with nothing to tell the owner ends with the silent token.
+    trigger === "cloud_agent" ||
+    isBackgroundRunTrigger(trigger)
+  );
 }
 
 export function runPromotesMidTurnNarration(trigger: string): boolean {
