@@ -210,8 +210,9 @@ type ContinuationRun = {
 
 export type T3ContinuationContext = ContinuationContext & {
   /**
-   * The one task the run continues; what the run uses is added to it. A run that serves a person
-   * while several tasks are in flight continues none of them in particular, so it has none.
+   * The one task a wake or check continues; what the run uses is added to it. A run that serves a
+   * person continues no task in particular, even when only one is in flight, because the person may
+   * be asking about something else; a task it starts or steers still records what it used.
    */
   bindingId?: string;
   /** The tasks in flight, named for a run that serves a person. A wake or check has its own task. */
@@ -244,7 +245,6 @@ async function loadActiveTasksContext(
   // Oldest first, so the newest task's skills and tools are the ones a cap keeps.
   const ordered = rows.reverse();
   return {
-    ...(ordered.length === 1 ? { bindingId: ordered[0]!.id } : {}),
     skillNames: ordered.reduce<string[]>(
       (merged, row) => mergeRecent(merged, row.skillNames, MAX_CONTEXT_SKILLS),
       [],
