@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { selectSpace, subscribeSubscriptionRequired, synchronizeRpcSession } from "./rpc.js";
+import {
+  currentRpcSessionGeneration,
+  currentSpaceSelectionGeneration,
+  rememberImplicitRpcSpace,
+  selectSpace,
+  subscribeSubscriptionRequired,
+  synchronizeRpcSession,
+} from "./rpc.js";
 import { MAX_VOICE_AUDIO_BYTES, Speaker, VOICE_RESPONSE_TIMEOUT_MS } from "./tts.js";
 
 const target = vi.hoisted(() => ({ prepare: vi.fn() }));
@@ -385,6 +392,28 @@ describe("Speaker", () => {
       "space-b",
     );
     expect(window.localStorage.getItem("rakazo:space-id")).toBe("space-a");
+  });
+  it("sends playback to the verified Space when none is stored", async () => {
+    vi.stubGlobal("window", { localStorage: { getItem: () => null } });
+    synchronizeRpcSession("authenticated", "reader-user", "reader-session");
+    rememberImplicitRpcSpace(
+      "space-current",
+      currentRpcSessionGeneration(),
+      currentSpaceSelectionGeneration(),
+    );
+    target.prepare.mockResolvedValue({ ready: true, utterances: ["Hello."] });
+    const audio = controlledAudio();
+    try {
+      const playback = new Speaker().speak("Hello.");
+      await vi.waitFor(() => expect(audio).toHaveLength(1));
+      audio[0]?.onended?.();
+      await playback;
+      expect(target.prepare.mock.lastCall?.[1].context.spaceId).toBe("space-current");
+      const init = vi.mocked(fetch).mock.calls[0]?.[1];
+      expect(new Headers(init?.headers).get("x-rakazo-space-id")).toBe("space-current");
+    } finally {
+      synchronizeRpcSession("anonymous");
+    }
   });
   it("interrupting before audio arrives leaves the speaker idle", async () => {
     const speaker = new Speaker();

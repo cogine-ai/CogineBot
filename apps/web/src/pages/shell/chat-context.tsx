@@ -173,6 +173,7 @@ export function ReplyLine({
     <button
       type="button"
       data-testid="reply-parent-preview"
+      disabled={!onJump}
       aria-label={t`Jump to replied message: ${excerpt}`}
       onClick={() => {
         if (message.replyToMessageId) onJump?.(message.replyToMessageId);

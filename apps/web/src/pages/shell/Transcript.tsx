@@ -33,6 +33,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { ActiveBotGlyph } from "../../components/ai/CollaborationMarker";
+import { Shimmer } from "../../components/ai/primitives";
 import { VoiceChatCard } from "../../components/call/VoiceChatCard";
 import { DelegatedApprovalCard } from "../../components/DelegatedApprovalCard";
 import type { ArtifactTarget } from "../../lib/artifact-open";
@@ -47,6 +48,8 @@ import { continuesSingleBotGroup } from "./single-bot-message-layout";
 
 export const Transcript = memo(function Transcript({
   paused,
+  readOnly,
+  loading,
   botName,
   singleBot,
   scrollRef,
@@ -87,6 +90,8 @@ export const Transcript = memo(function Transcript({
   onOpenComputer,
 }: {
   paused: boolean;
+  readOnly: boolean;
+  loading: boolean;
   botName?: string;
   singleBot?: Pick<Bot, "id" | "color">;
   scrollRef: RefObject<HTMLDivElement | null>;
@@ -226,7 +231,7 @@ export const Transcript = memo(function Transcript({
   // lifecycle listens on selectionchange; the mouse flag keeps it hidden while
   // a drag is still in flight.
   useEffect(() => {
-    if (paused) {
+    if (paused || readOnly) {
       setQuoteDraft(null);
       return;
     }
@@ -262,7 +267,7 @@ export const Transcript = memo(function Transcript({
       document.removeEventListener("keydown", onKey);
       window.removeEventListener("blur", onWindowBlur);
     };
-  }, [evaluateSelection, paused]);
+  }, [evaluateSelection, paused, readOnly]);
   const snapToEnd = useCallback(() => {
     const element = scrollRef.current;
     if (!element) return;
@@ -395,6 +400,15 @@ export const Transcript = memo(function Transcript({
 
   return (
     <div className="relative flex min-h-0 flex-1">
+      {loading ? (
+        <div
+          role="status"
+          data-testid="thread-loading"
+          className="pointer-events-none absolute inset-0 grid place-items-center text-sm"
+        >
+          <Shimmer>{t`Loading…`}</Shimmer>
+        </div>
+      ) : null}
       <div
         ref={scrollRef}
         data-testid="transcript"
@@ -540,13 +554,15 @@ export const Transcript = memo(function Transcript({
                         artifactDescriptions={artifactDescriptions}
                         artifactTarget={artifactTarget}
                         message={message}
+                        readOnly={readOnly}
                         singleBot={peerReceipt ? undefined : singleBot}
                         hasBotThreadAccent={Boolean(threadAccent)}
                         userContinues={userContinues}
                         canAnswer={
-                          message.blocks.some(isApprovalAskBlock)
+                          !readOnly &&
+                          (message.blocks.some(isApprovalAskBlock)
                             ? answerableApprovalMessageIds.has(message.id)
-                            : message.id === answerableAskMessageId
+                            : message.id === answerableAskMessageId)
                         }
                         onOpenBot={onOpenBot}
                         onOpenPeerMessages={onOpenPeerMessages}
@@ -574,13 +590,16 @@ export const Transcript = memo(function Transcript({
                         onBotChanged={onBotChanged}
                         onConnectionsChanged={onConnectionsChanged}
                         onAddRoutine={onAddRoutine}
-                        voiceReady={speakingMessageId === message.id || canSpeakBot(message.botId)}
+                        voiceReady={
+                          !readOnly &&
+                          (speakingMessageId === message.id || canSpeakBot(message.botId))
+                        }
                         speaking={speakingMessageId === message.id}
                         onSpeak={() => onSpeak(message)}
                         onOpenComputer={onOpenComputer}
                         showToolActivity={showToolActivity}
                         hoverActions={
-                          peerReceipt ? undefined : (
+                          peerReceipt || readOnly ? undefined : (
                             <MessageHoverActions
                               message={message}
                               compact={singleChat}
@@ -678,7 +697,7 @@ export const Transcript = memo(function Transcript({
           ))}
         </div>
       </div>
-      {!paused && quoteDraft ? (
+      {!paused && !readOnly && quoteDraft ? (
         <QuoteSelectionButton
           range={quoteDraft.range}
           onQuote={() => {

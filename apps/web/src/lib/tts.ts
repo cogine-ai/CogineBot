@@ -4,9 +4,9 @@ import type { RpcRecoveryScope } from "./rpc.js";
 import {
   captureRpcRecoveryScope,
   currentRpcSessionGeneration,
+  effectiveRpcSpaceId,
   noteSubscriptionRequired,
   rpc,
-  selectedSpaceId,
   withSpaceHeaders,
 } from "./rpc.js";
 import { errorText } from "./user-error.js";
@@ -120,7 +120,7 @@ export class Speaker {
       if (this.token === mine) this.clearPlayback();
     };
     opts.signal?.addEventListener("abort", stopOwnedSample, { once: true });
-    const spaceId = opts.spaceId ?? selectedSpaceId();
+    const spaceId = opts.spaceId ?? effectiveRpcSpaceId();
     const recoveryScope = captureRpcRecoveryScope(spaceId);
     try {
       this.set({ status: "preparing", botId: opts.botId, messageId: opts.messageId });
