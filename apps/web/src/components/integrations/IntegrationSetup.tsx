@@ -7,6 +7,7 @@ import { newClientId } from "../../lib/client-id";
 import { connectMcpOauth } from "../../lib/mcp-connect";
 import { rpc } from "../../lib/rpc";
 import { errorText } from "../../lib/user-error";
+import { IntegrationAppIcon, integrationCatalogIconId } from "./IntegrationAppIcon";
 import { NativeApplicationSetup } from "./NativeApplicationSetup";
 
 type Choice = "direct" | "composio" | "pipedream" | "executor";
@@ -59,7 +60,14 @@ export function IntegrationSetup({
           .filter((surface) => surface.kind === "mcp" && surface.source?.startsWith("https://"))
           .map(
             (surface) =>
-              [surface.source!, { name: result.name, endpoint: surface.source! }] as const,
+              [
+                surface.source!,
+                {
+                  name: result.name,
+                  endpoint: surface.source!,
+                  appId: integrationCatalogIconId(result, surface.slug),
+                },
+              ] as const,
           ),
       ),
     ).values(),
@@ -283,7 +291,10 @@ export function IntegrationSetup({
           </form>
           {remoteResults.map((result) => (
             <div key={result.endpoint} className="flex items-center justify-between gap-3">
-              <span className="min-w-0 truncate">{result.name}</span>
+              <div className="flex min-w-0 items-center gap-3">
+                <IntegrationAppIcon appId={result.appId} name={result.name} />
+                <span className="min-w-0 truncate">{result.name}</span>
+              </div>
               <Button
                 variant="outline"
                 disabled={busy || connected.includes(result.endpoint)}
