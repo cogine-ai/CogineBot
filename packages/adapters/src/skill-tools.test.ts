@@ -313,6 +313,20 @@ describe("skill tools", () => {
     expect(getBotTemplate(templateId, 1)?.instructions).toContain(`skill_read 读取「${name}」`);
   });
 
+  it.each(["", "SKILL.md", "./SKILL.md"])(
+    "reads the main builtin recipe with file %j",
+    async (file) => {
+      const name = "派活与验收";
+      const skill = await skillReadFromTool(prisma as never, owner, { name });
+      await expect(
+        skillReadFromTool(prisma as never, owner, { name, file }),
+      ).resolves.toMatchObject({
+        name,
+        content: skill.content,
+      });
+    },
+  );
+
   it("requires the coding session to verify attribution for its delivery", async () => {
     const skill = await skillReadFromTool(prisma as never, owner, { name: "派活与验收" });
     const content = String(skill.content);

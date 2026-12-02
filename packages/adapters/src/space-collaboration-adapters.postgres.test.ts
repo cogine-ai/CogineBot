@@ -6,6 +6,7 @@ import type { AgentRunRequest, JobPublisher } from "@rakazo/adapter-kit";
 import { stuckWorkStatusMessages } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
+  absorbQueuedPeerDeliveries,
   authorizeCollaborationRunStart,
   cancelRunsInTransaction,
   claimDelegatedApprovedEffect,
@@ -306,6 +307,24 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
 
     it("hands off a whole task once and leaves the final report in the recipient's chat", async () => {
       const f = await fixture();
+      const scope = {
+        spaceId: f.spaceId,
+        userId: f.spaceId,
+        botId: f.target.bot.id,
+        threadId: f.target.thread.id,
+      };
+      const activeTask = await prisma.task.create({
+        data: { ...scope, prompt: "Existing work", status: "running" },
+      });
+      const busy = await prisma.run.create({
+        data: {
+          ...scope,
+          taskId: activeTask.id,
+          trigger: "user",
+          status: "waiting_input",
+          startedAt: new Date(),
+        },
+      });
       const computer = await prisma.computer.create({
         data: {
           spaceId: f.spaceId,
@@ -332,8 +351,19 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
       await expect(
         messageBot(f.deps, f.run, f.sender.bot, { ...handoff, deliveryKey: "retry-call" }),
       ).resolves.toMatchObject({ ok: true, replayed: true });
-      const [delivery] = await f.recipientRuns();
-      expect(await f.recipientRuns()).toHaveLength(1);
+      await expect(
+        messageBot(f.deps, f.run, f.sender.bot, {
+          bot_id: f.target.bot.id,
+          message: "Can you also send an ordinary reply?",
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      const pending = (await f.recipientRuns()).filter(({ id }) => id !== busy.id);
+      expect(pending).toHaveLength(2);
+      const [delivery, ordinary] = pending;
+      await prisma.run.update({
+        where: { id: busy.id },
+        data: { status: "completed", completedAt: new Date() },
+      });
 
       const report = "The task is complete. No action is required.";
       const runScript = vi.fn(async function* (_request: AgentRunRequest) {
@@ -356,6 +386,10 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
       try {
         await executor.continueRun(delivery!.id, "handoff-worker");
         expect(runScript.mock.calls[0]?.[0].prompt).toContain("Own the task through completion");
+        expect(runScript.mock.calls[0]?.[0].prompt).not.toContain("ordinary reply");
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: ordinary!.id } })).toMatchObject({
+          status: "queued",
+        });
         expect(await prisma.run.count({ where: { parentRunId: delivery!.id } })).toBe(0);
         const recipient = await f.transcript(f.target.thread.id);
         expect(recipient[0]?.blocks).toEqual([
@@ -370,10 +404,41 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
               deliveryStatus: "completed",
             }),
           ],
+          [expect.objectContaining({ kind: "bot_message_sent", deliveryStatus: "waiting_peer" })],
         ]);
       } finally {
         await rm(dataDir, { recursive: true, force: true });
       }
+    });
+
+    it("leaves a queued request for a run that can respond after bot creation", async () => {
+      const f = await fixture();
+      const scope = {
+        spaceId: f.spaceId,
+        userId: f.spaceId,
+        botId: f.target.bot.id,
+        threadId: f.target.thread.id,
+      };
+      const task = await prisma.task.create({
+        data: { ...scope, prompt: "Introduce the bot", status: "running" },
+      });
+      const introduction = await prisma.run.create({
+        data: { ...scope, taskId: task.id, trigger: "created", status: "running" },
+      });
+      await f.send();
+      const delivery = await prisma.run.findFirstOrThrow({
+        where: { ...scope, trigger: "bot_message" },
+      });
+
+      const adoption = await prisma.$transaction((tx) =>
+        absorbQueuedPeerDeliveries(tx, introduction),
+      );
+
+      expect(adoption.absorbed).toBe(false);
+      expect(await prisma.run.findUniqueOrThrow({ where: { id: delivery.id } })).toMatchObject({
+        status: "queued",
+        collaborationStatus: "waiting_peer",
+      });
     });
 
     it("settles a silent peer run without publishing a reply during reconciliation", async () => {

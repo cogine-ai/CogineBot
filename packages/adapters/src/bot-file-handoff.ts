@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import type { AdapterContext, ArtifactStore, ComputerRef } from "@rakazo/adapter-kit";
 import type { BotMessageIntent, ComputerMode, MessageBlock } from "@rakazo/contracts";
@@ -67,7 +68,12 @@ async function saveWorkspaceFile(
 const ZIP_HELPS = new Set(["file not found or unreadable", "unsupported attachment type"]);
 
 /** `recipientId` is the bot the files were prepared for; delivery must go to that same bot. */
-type SentFiles = { files: AttachmentBlock[]; message: string; recipientId?: string };
+type SentFiles = {
+  files: AttachmentBlock[];
+  message: string;
+  recipientId?: string;
+  attachmentFingerprints?: string[];
+};
 
 /**
  * Files a bot passes by path to another bot. A recipient on the same computer reads them
@@ -132,7 +138,18 @@ async function prepareSentFiles(
       return { error: `${file.path}: ${reason}. Nothing was sent.` };
     }
   }
-  return { files, message: delivered.message, recipientId: target.id };
+  return {
+    files,
+    message: delivered.message,
+    recipientId: target.id,
+    ...(call.args.handoff === true
+      ? {
+          attachmentFingerprints: read.map(({ path, bytes }) =>
+            createHash("sha256").update(path).update("\0").update(bytes).digest("hex"),
+          ),
+        }
+      : {}),
+  };
 }
 
 /** The bot a message or handoff names, among the sender's bots or the group's members. */
@@ -253,6 +270,9 @@ export async function messageBotWithFiles(ctx: BotFileContext, call: BotFileCall
       handoff: args.handoff === true,
       deliveryKey: effectKey,
       files: stored.files,
+      ...(stored.attachmentFingerprints
+        ? { attachmentFingerprints: stored.attachmentFingerprints }
+        : {}),
     },
   );
 }

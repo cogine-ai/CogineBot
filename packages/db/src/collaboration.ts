@@ -213,6 +213,7 @@ export async function absorbQueuedPeerDeliveries(
     userId: string;
     trigger: string;
     origin: string;
+    sourceMessageId?: string | null;
   },
 ) {
   const queued = await tx.run.findMany({
@@ -233,11 +234,23 @@ export async function absorbQueuedPeerDeliveries(
   });
   const notices: CollaborationNotice[] = [];
   if (queued.length === 0) return { absorbed: false, notices };
+  const peerContext = (blocks: unknown) => {
+    const parsed = MessageBlock.array().safeParse(blocks);
+    return parsed.success ? botMessageContext(parsed.data) : undefined;
+  };
+  if (isDirectPeerRun(recipient) && recipient.sourceMessageId) {
+    const source = await tx.message.findUnique({
+      where: { id: recipient.sourceMessageId },
+      select: { blocks: true },
+    });
+    if (peerContext(source?.blocks)?.handoff) return { absorbed: false, notices };
+  }
   const target = await tx.bot.findUniqueOrThrow({
     where: { id: recipient.botId },
     select: { disabledBuiltinTools: true },
   });
-  const canReply = !target.disabledBuiltinTools.includes("message_bot");
+  const canReply =
+    recipient.trigger !== "created" && !target.disabledBuiltinTools.includes("message_bot");
   // A restricted direct recipient still needs its standalone reply path.
   if (!canReply && isDirectPeerRun(recipient)) return { absorbed: false, notices };
   const eligible = [];
@@ -247,13 +260,11 @@ export async function absorbQueuedPeerDeliveries(
     if (!gate.allowed) continue;
     const inputs = await loadDirectPeerInputs(tx, delivery);
     if (inputs.length === 0) continue;
+    const contexts = inputs.map(({ blocks }) => peerContext(blocks));
+    if (contexts.some((context) => context?.handoff)) continue;
     if (
       !canReply &&
-      inputs.some(({ blocks }) => {
-        const parsed = MessageBlock.array().safeParse(blocks);
-        const context = parsed.success ? botMessageContext(parsed.data) : undefined;
-        return context && botMessageExpectsReply(context.intent, context.handoff);
-      })
+      contexts.some((context) => context && botMessageExpectsReply(context.intent, context.handoff))
     )
       continue;
     eligible.push({

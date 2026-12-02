@@ -259,6 +259,7 @@ export async function messageBot(
     handoff?: boolean;
     deliveryKey?: string;
     files?: Array<Extract<MessageBlock, { kind: "image" | "file" }>>;
+    attachmentFingerprints?: string[];
   },
   options?: { allowTerminalSource?: boolean },
 ) {
@@ -313,12 +314,20 @@ export async function messageBot(
   }
 
   const targetThreadId = target.thread.id;
+  const files = input.files ?? [];
 
   // A tool call can be re-executed after a lease expiry, so a delivery has to be
   // replayable: without this the recipient is messaged twice and woken twice.
   const dispatchKey = handoff
     ? `handoff:${createHash("sha256")
-        .update(JSON.stringify([run.id, target.id, message]))
+        .update(
+          JSON.stringify([
+            run.id,
+            target.id,
+            message,
+            input.attachmentFingerprints ?? files.map(({ artifactId }) => artifactId),
+          ]),
+        )
         .digest("hex")}`
     : input.deliveryKey;
   const deliveryKey = dispatchKey ? `bot-message:${dispatchKey}` : undefined;
@@ -342,8 +351,6 @@ export async function messageBot(
     ...(handoff ? { handoff } : {}),
     deliveryStatus: "waiting_peer",
   };
-  const files = input.files ?? [];
-
   let committed:
     | {
         ok: true;
@@ -463,30 +470,39 @@ export async function messageBot(
         });
         // The Space lock also fences initial admission. Once a worker claims the
         // batch, later arrivals receive a new queued turn.
-        const pending = await tx.run.findFirst({
-          where: {
-            spaceId: run.spaceId,
-            threadId: targetThreadId,
-            botId: target.id,
-            userId: run.userId,
-            origin: { in: ["bot_peer", "peer_return"] },
-            trigger: "bot_message",
-            status: "queued",
-            leaseFence: 0,
-            collaborationStatus: "waiting_peer",
-            collaborationRevision: policy.targetRevision,
-            bot: {
-              runs: {
-                some: {
-                  status: { in: [...ACTIVE_RUN_STATUSES] },
-                  OR: [{ status: { not: "queued" } }, { startedAt: { not: null } }],
+        const pending = handoff
+          ? null
+          : await tx.run.findFirst({
+              where: {
+                spaceId: run.spaceId,
+                threadId: targetThreadId,
+                botId: target.id,
+                userId: run.userId,
+                origin: { in: ["bot_peer", "peer_return"] },
+                trigger: "bot_message",
+                status: "queued",
+                leaseFence: 0,
+                collaborationStatus: "waiting_peer",
+                collaborationRevision: policy.targetRevision,
+                sourceMessage: {
+                  is: {
+                    NOT: {
+                      blocks: { array_contains: [{ kind: "bot_message_received", handoff: true }] },
+                    },
+                  },
+                },
+                bot: {
+                  runs: {
+                    some: {
+                      status: { in: [...ACTIVE_RUN_STATUSES] },
+                      OR: [{ status: { not: "queued" } }, { startedAt: { not: null } }],
+                    },
+                  },
                 },
               },
-            },
-          },
-          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-          select: { id: true, taskId: true, sourceMessageId: true, origin: true },
-        });
+              orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+              select: { id: true, taskId: true, sourceMessageId: true, origin: true },
+            });
         const scope = {
           spaceId: run.spaceId,
           botId: target.id,
@@ -669,6 +685,8 @@ export async function returnBotMessageOutcome(
   if (!message || current?.origin === "external_agent") return finish();
   const sourceRun = { ...run, origin: current?.origin, trigger: current?.trigger };
   const inbox = await loadPeerSourceContexts(deps.prisma, sourceRun);
+  // A whole-task report belongs to the recipient's conversation.
+  if (inbox.some((context) => context.handoff)) return finish();
   // A single final answer may contain work from several requesters.
   if (new Set(inbox.map((context) => context.fromBotId)).size > 1) return finish();
   const source = inbox.find((context) => botMessageExpectsReply(context.intent, context.handoff));

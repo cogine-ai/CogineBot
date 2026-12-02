@@ -150,6 +150,26 @@ function deps(
 }
 
 describe("messaging another bot", () => {
+  it("includes attachment identity when suppressing repeated handoffs", async () => {
+    const harness = deps();
+    const task = { bot_id: "bot-target", message: "Review the report", handoff: true };
+    for (const artifactId of ["first-copy", "second-copy", "different-file"]) {
+      await messageBot(harness.deps, run, sender, {
+        ...task,
+        files: [{ ...selectedFiles[0]!, artifactId }],
+        attachmentFingerprints: [
+          artifactId === "different-file" ? "different-content" : "same-content",
+        ],
+      });
+    }
+    const keys = harness.tx.message.create.mock.calls.flatMap(([argument]) =>
+      argument?.data.clientNonce ? [argument.data.clientNonce] : [],
+    );
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toBe(keys[1]);
+    expect(keys[0]).not.toBe(keys[2]);
+  });
+
   it("refuses a peer delivery while Space collaboration is disabled", async () => {
     const harness = deps({ collaborationAllowed: false });
     const sent = await messageBot(harness.deps, run, sender, {

@@ -1071,7 +1071,10 @@ export const builtinAgentTools: ConnectorTool[] = [
       properties: {
         skillId: { type: "string", description: "Exact skill id; preferred for ambiguous names." },
         name: { type: "string", description: "Exact skill name from the catalog." },
-        file: { type: "string", description: "Relative reference file path listed by skill_read." },
+        file: {
+          type: "string",
+          description: "Omit to read SKILL.md. Set only to a listed relative reference path.",
+        },
       },
     },
   },
