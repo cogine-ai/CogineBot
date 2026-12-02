@@ -313,7 +313,21 @@ describe("skill tools", () => {
     expect(getBotTemplate(templateId, 1)?.instructions).toContain(`skill_read 读取「${name}」`);
   });
 
-  it("requires attribution when dispatching and accepting code changes", async () => {
+  it.each(["", "SKILL.md", "./SKILL.md"])(
+    "reads the main builtin recipe with file %j",
+    async (file) => {
+      const name = "派活与验收";
+      const skill = await skillReadFromTool(prisma as never, owner, { name });
+      await expect(
+        skillReadFromTool(prisma as never, owner, { name, file }),
+      ).resolves.toMatchObject({
+        name,
+        content: skill.content,
+      });
+    },
+  );
+
+  it("requires the coding session to verify attribution for its delivery", async () => {
     const skill = await skillReadFromTool(prisma as never, owner, { name: "派活与验收" });
     const content = String(skill.content);
     const dispatch = content.match(/^3\..*$/m)?.[0];
@@ -324,21 +338,33 @@ describe("skill tools", () => {
     expect(dispatch).toContain(`每个提交说明的最后一行加 ${trailer}`);
     expect(dispatch).toContain(`PR 描述末尾另起一行写 ${attribution}`);
     expect(dispatch).toContain("接续已有 PR 时先记录其当前 head");
-    expect(acceptance).toContain("依据派活时的基线，逐个核对本任务在 PR 中新增的提交");
-    expect(acceptance).toContain(trailer);
-    expect(acceptance).toContain(attribution);
-    expect(acceptance).toContain("缺少署名就退回原会话");
+    expect(acceptance).toContain("执行层负责核对实际 PR、署名、提交和检查证据");
   });
 
   it.each([
     ["独立验收", "最终回执", "可直接复制的复现命令"],
-    ["派活与验收", "最终回执", "可直接复制的复现命令"],
-    ["任务协调", "最终汇报", "缺少复现命令时先向原交接方补齐"],
-  ])("preserves executable delivery evidence in the %s skill", async (name, stage, evidence) => {
+    ["派活与验收", "最终汇报", "可直接复制的复现命令"],
+    ["任务协调", "确认成功转交后", "由接手 Bot 直接向用户报告"],
+  ])("describes the expected ownership and handback in %s", async (name, stage, evidence) => {
     const skill = await skillReadFromTool(prisma as never, owner, { name });
 
     expect(String(skill.content)).toContain(stage);
     expect(String(skill.content)).toContain(evidence);
+  });
+
+  it("keeps independent review in the coding session and bounds follow-up", async () => {
+    const skill = await skillReadFromTool(prisma as never, owner, { name: "派活与验收" });
+    const content = String(skill.content);
+    expect(content).toContain("t3_thread_launch");
+    expect(content).toContain("t3_thread_wait");
+    expect(content).toContain("clientRequestId");
+    expect(content).toContain("outputSchema");
+    expect(content).toContain("与实际写代码不同");
+    expect(content).toContain("最多两次审查");
+    expect(content).toContain("到上限记录未决问题");
+    const coordinator = await skillReadFromTool(prisma as never, owner, { name: "任务协调" });
+    expect(String(coordinator.content)).toContain("handoff: true");
+    expect(String(coordinator.content)).toContain("然后结束当前工作");
   });
 
   it("ships builtin skills as valid, readable, read-only SKILL.md records", async () => {

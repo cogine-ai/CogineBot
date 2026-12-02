@@ -35,6 +35,8 @@ type ConnectionRun = {
   botId: string;
   userId: string;
   sourceMessageId?: string | null;
+  trigger?: string;
+  origin?: string;
 };
 
 type Result =
@@ -325,9 +327,7 @@ async function deliverToConnectedAgent(
     return { ok: false, error: "no agent can be reached at that address" };
   }
 
-  const hop = nextBotMessageHop(
-    await currentBotMessageHop(deps.prisma, run.sourceMessageId ?? null),
-  );
+  const hop = nextBotMessageHop(await currentBotMessageHop(deps.prisma, run));
   if (botMessageHopExhausted(hop)) {
     return {
       ok: false,
@@ -345,7 +345,11 @@ async function deliverToConnectedAgent(
   }
   const targetThreadId = target.thread.id;
   const deliveryKey = input.deliveryKey ? `agent-message:${input.deliveryKey}` : undefined;
-  const wakePrompt = buildBotMessageWakePrompt({ from: sender, text: message });
+  const wakePrompt = buildBotMessageWakePrompt({
+    from: sender,
+    text: message,
+    connectedAddress: senderIdentity.address,
+  });
 
   let committed!: Awaited<ReturnType<typeof deliverTx>>;
   const deliverTx = () =>
@@ -389,6 +393,7 @@ async function deliverToConnectedAgent(
         currentSender.spaceId !== run.spaceId ||
         currentSender.userId !== run.userId ||
         currentSender.provider !== senderIdentity.provider ||
+        currentSender.address !== senderIdentity.address ||
         currentTarget?.botId !== target.id ||
         currentTarget.spaceId !== targetIdentity.spaceId ||
         currentTarget.userId !== targetIdentity.userId ||

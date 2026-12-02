@@ -72,6 +72,23 @@ export function loadRunHistoryMessages(
   });
 }
 
+/** Inbound teammate messages linked to a delivery, including legacy source links. */
+export function loadDirectPeerInputs(
+  db: Pick<PrismaClient, "message">,
+  run: { id: string; threadId: string; sourceMessageId?: string | null },
+) {
+  return db.message.findMany({
+    where: {
+      threadId: run.threadId,
+      role: "user",
+      authorUserId: null,
+      OR: [{ runId: run.id }, ...(run.sourceMessageId ? [{ id: run.sourceMessageId }] : [])],
+    },
+    orderBy: { seq: "asc" },
+    select: { id: true, blocks: true, clientNonce: true, replyToMessageId: true },
+  });
+}
+
 export interface CreateThreadMessageInput {
   threadId: string;
   role: "user" | "bot" | "system";

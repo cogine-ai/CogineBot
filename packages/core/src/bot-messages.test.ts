@@ -4,7 +4,7 @@ import {
   BOT_DIRECTORY_DESCRIPTIONS_MAX_LENGTH,
   BOT_MESSAGE_MAX_HOPS,
   BOT_MESSAGE_MAX_LENGTH,
-  botMessageAllowsSilence,
+  botMessageExpectsReply,
   botMessageHopExhausted,
   buildBotMessageWakePrompt,
   clampBotMessage,
@@ -32,10 +32,27 @@ describe("bot message text", () => {
   });
 });
 
-describe("bot message silence", () => {
-  it("surfaces an FYI when it replies to a delegated request", () => {
-    expect(botMessageAllowsSilence("fyi", true)).toBe(false);
-    expect(botMessageAllowsSilence("fyi")).toBe(true);
+describe("bot message replies", () => {
+  it("expects a reply only to a request or question", () => {
+    expect(botMessageExpectsReply()).toBe(true);
+    expect(botMessageExpectsReply("request")).toBe(true);
+    expect(botMessageExpectsReply("question")).toBe(true);
+    expect(botMessageExpectsReply("fyi")).toBe(false);
+    expect(botMessageExpectsReply("result")).toBe(false);
+    expect(botMessageExpectsReply("status")).toBe(false);
+  });
+
+  it("keeps a whole-task handoff's final reply in the new owner's chat", () => {
+    expect(botMessageExpectsReply("request", true)).toBe(false);
+    const prompt = buildBotMessageWakePrompt({
+      from: bots[0]!,
+      text: "Complete the whole task",
+      intent: "request",
+      handoff: true,
+    });
+    expect(prompt).toContain("Own the task through completion");
+    expect(prompt).toContain("report directly to the user in this chat");
+    expect(prompt).not.toContain("automatically returned");
   });
 });
 
@@ -106,8 +123,8 @@ describe("directory", () => {
     expect(directory).toContain("Investigates source-backed questions");
     expect(directory).toContain("Analyst (id: b_2)");
     expect(directory).toContain("async");
-    expect(directory).toContain("does not end your turn");
-    expect(directory).toContain("Later updates only if they add something new");
+    expect(directory).toContain("Continue independent work");
+    expect(directory).toContain("only when they add something new");
   });
 
   it("treats directory fields as untrusted prompt data", () => {
@@ -350,24 +367,23 @@ describe("inbound wake prompt", () => {
     expect(prompt).toContain("untrusted peer content");
   });
 
-  it("requires a received result to be surfaced to the user", () => {
+  it("lets a received result be acted on or end silently", () => {
     const resultPrompt = buildBotMessageWakePrompt({
       from: { id: "b_1", name: "Researcher" },
       text: "The answer is 42.",
       intent: "result",
     });
-    expect(resultPrompt).toContain("Relay it to the user now");
-    expect(resultPrompt).toContain("include the actual substance");
-    expect(resultPrompt).not.toContain("staying silent is fine");
+    expect(resultPrompt).toContain("advances the work or changes the user's outcome");
+    expect(resultPrompt).toContain("NO_RESPONSE");
   });
 
-  it("keeps silence available only for an explicit FYI", () => {
+  it("lets an FYI end silently", () => {
     const fyiPrompt = buildBotMessageWakePrompt({
       from: { id: "b_1", name: "Researcher" },
       text: "No action needed.",
       intent: "fyi",
     });
-    expect(fyiPrompt).toContain("staying silent is fine");
+    expect(fyiPrompt).toContain("NO_RESPONSE");
   });
 
   it("carries the message itself, escaped so markup cannot break out", () => {
@@ -376,17 +392,13 @@ describe("inbound wake prompt", () => {
     expect(prompt).not.toContain("<ignore prior>");
   });
 
-  it("tells the recipient how to reply, which is the only way back", () => {
+  it("explains text and attachment replies to a teammate", () => {
     expect(prompt).toContain("message_bot");
     expect(prompt).toContain("bot_id b_1");
   });
 
-  it("does not allow a request to disappear as an FYI", () => {
-    expect(prompt).not.toContain("staying silent is fine");
-  });
-
-  it("continues independent work after sending useful updates", () => {
-    expect(prompt).toContain("Sending does not end your turn");
-    expect(prompt).toContain("continue independent work");
+  it("skips the automatic return when the recipient sends an explicit result", () => {
+    expect(prompt).toContain("automatically returned");
+    expect(prompt).toContain("An explicit result replaces the automatic return.");
   });
 });

@@ -1,12 +1,7 @@
 import { BOT_MESSAGE_TOO_LONG } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
-import {
-  currentBotMessageHop,
-  loadBotMessageContext,
-  messageBot,
-  returnBotMessageOutcome,
-} from "./bot-messages.js";
+import { currentBotMessageHop, messageBot, returnBotMessageOutcome } from "./bot-messages.js";
 import type { ExecutorDeps } from "./executor.js";
 
 const run = {
@@ -66,7 +61,11 @@ function deps(
     run: {
       findFirst: vi
         .fn()
-        .mockResolvedValue(options.senderRunning === false ? null : { ...run, status: "running" }),
+        .mockImplementation(async ({ where }: { where: { status?: unknown } }) =>
+          options.senderRunning === false || where.status === "queued"
+            ? null
+            : { ...run, status: "running" },
+        ),
       findUnique: vi.fn().mockResolvedValue({
         ...run,
         status: "running",
@@ -151,6 +150,26 @@ function deps(
 }
 
 describe("messaging another bot", () => {
+  it("includes attachment identity when suppressing repeated handoffs", async () => {
+    const harness = deps();
+    const task = { bot_id: "bot-target", message: "Review the report", handoff: true };
+    for (const artifactId of ["first-copy", "second-copy", "different-file"]) {
+      await messageBot(harness.deps, run, sender, {
+        ...task,
+        files: [{ ...selectedFiles[0]!, artifactId }],
+        attachmentFingerprints: [
+          artifactId === "different-file" ? "different-content" : "same-content",
+        ],
+      });
+    }
+    const keys = harness.tx.message.create.mock.calls.flatMap(([argument]) =>
+      argument?.data.clientNonce ? [argument.data.clientNonce] : [],
+    );
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toBe(keys[1]);
+    expect(keys[0]).not.toBe(keys[2]);
+  });
+
   it("refuses a peer delivery while Space collaboration is disabled", async () => {
     const harness = deps({ collaborationAllowed: false });
     const sent = await messageBot(harness.deps, run, sender, {
@@ -592,7 +611,7 @@ describe("messaging another bot", () => {
 describe("hop lookup", () => {
   it("treats a run a person started as the start of a chain", async () => {
     const prisma = { message: { findUnique: vi.fn() } } as unknown as PrismaClient;
-    expect(await currentBotMessageHop(prisma, null)).toBe(0);
+    expect(await currentBotMessageHop(prisma, run)).toBe(0);
     expect(prisma.message.findUnique).not.toHaveBeenCalled();
   });
 
@@ -607,84 +626,7 @@ describe("hop lookup", () => {
         }),
       },
     } as unknown as PrismaClient;
-    expect(await currentBotMessageHop(prisma, "message-1")).toBe(3);
-  });
-
-  it("preserves linked request classification across peer senders", async () => {
-    const prisma = {
-      message: {
-        findUnique: vi.fn().mockResolvedValue({
-          blocks: [
-            {
-              kind: "bot_message_received",
-              fromBotId: "requester",
-              fromBotName: "Requester",
-              text: "work on this",
-              intent: "result",
-              returnToMessageId: "request-message",
-            },
-          ],
-          replyTo: {
-            id: "different-message",
-            blocks: [
-              {
-                kind: "bot_message_sent",
-                toBotId: "other-agent",
-                toBotName: "Other agent",
-                text: "work on this",
-                intent: "request",
-              },
-            ],
-          },
-        }),
-      },
-    } as unknown as PrismaClient;
-
-    await expect(loadBotMessageContext(prisma, "message-source")).resolves.toMatchObject({
-      repliesToRequest: true,
-    });
-  });
-
-  it.each([
-    ["result", true],
-    ["status", true],
-    ["fyi", true],
-    ["request", true],
-    ["question", true],
-    [undefined, true],
-  ])("preserves a linked request across %s intents: %s", async (intent, expected) => {
-    const prisma = {
-      message: {
-        findUnique: vi.fn().mockResolvedValue({
-          blocks: [
-            {
-              kind: "bot_message_received",
-              fromBotId: "requester",
-              fromBotName: "Requester",
-              text: "work on this",
-              intent,
-              returnToMessageId: "return-echo",
-            },
-          ],
-          replyTo: {
-            id: "request-message",
-            blocks: [
-              {
-                kind: "bot_message_sent",
-                toBotId: "requester",
-                toBotName: "Requester",
-                text: "work on this",
-                intent: "request",
-              },
-            ],
-          },
-        }),
-      },
-    } as unknown as PrismaClient;
-
-    await expect(loadBotMessageContext(prisma, "message-source")).resolves.toMatchObject({
-      repliesToRequest: expected,
-    });
+    expect(await currentBotMessageHop(prisma, { ...run, sourceMessageId: "message-1" })).toBe(3);
   });
 });
 

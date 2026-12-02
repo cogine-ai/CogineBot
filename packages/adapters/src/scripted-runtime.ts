@@ -922,7 +922,7 @@ function delegatedReport(prompt: string) {
   const message = peerMessage(prompt);
   if (
     !message?.text ||
-    !/^This is a (?:result|status) for work you delegated\./.test(message.instruction)
+    !/^This is a (?:result|status)(?: for work you delegated)?\./.test(message.instruction)
   )
     return undefined;
   return { from: message.from, gist: message.text };

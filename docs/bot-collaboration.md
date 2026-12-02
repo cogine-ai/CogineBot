@@ -29,3 +29,41 @@ Stop new API intake and workers for that maintenance window. Measure the lock
 duration on a representative copy before scheduling a large deployment.
 During rollback, stop policy-controlled work until
 policy-aware workers are restored, and retain the policy and delivery records.
+
+## Developer inventory
+
+Use this inventory when changing how a bot delegates work, receives results, or
+reports progress. A peer message can start a model turn even when it carries no
+new task, so guidance about when to send a message is part of delivery behavior.
+
+### Prompts and delivery
+
+| Surface | Guidance and behavior | Conflict to avoid |
+| --- | --- | --- |
+| Direct `request` and `question` wakes | A useful final reply returns to the requesting teammate. A reply with result files uses `message_bot` with `intent=result`. | Sending a result explicitly and repeating it as an automatic return can wake the requester twice. A reply may be empty when there is nothing useful to send. |
+| Whole-task handoff | `message_bot` with `intent=request` and `handoff=true` starts the recipient's work. Their final report stays in their own chat. Retrying an identical handoff from the same run reuses the original delivery. | The sender transfers ownership and can finish immediately. A request expecting an answer uses the regular request path. |
+| Direct `result`, `status`, and `fyi` wakes | Report information when it changes the user's outcome or advances the work. An FYI conveys information without asking for a reply or an action. | A mandatory status relay or acknowledgement overrides the coordination skill's silence rule. An FYI can still start a turn. |
+| Connected agent wake | The approved connection is the return path via `message_agent`. | The direct teammate promise of automatic return does not apply to connected agents. |
+| Tool and teammate directory | `message_bot` makes a new asynchronous delivery. The direct wake prompt indicates when the platform will instead deliver the final text. | A blanket instruction to always call the tool for replies duplicates the platform return. |
+| Skill catalog | `formatSkillsCatalogInstruction` points the model to load matching skill instructions. One bot owns a coding task, with a bounded independent review inside the coding session. | The coordinating bot hands off the complete task. Standalone verification remains available when a user delegates it explicitly. |
+| Ticket assignment wake | `ticket-wake.ts` queues background work on assignment. It directs the bot to read the ticket, comment there, and update its state. | Ticket comments and status changes do not wake the assignee. The board is opt-in and has no effect on direct messages. |
+
+Direct teammate messages received while a bot is working or waiting for input
+can share one queued turn. Each chat message keeps its attachments and delivery
+receipt. When a new private turn starts, it also takes eligible messages already
+queued for that conversation. A routine keeps its original goal and receives the
+queued messages as teammate context. The routine's final response stays in its
+own conversation. Replies to teammates use the scoped message tool, and queued
+requests that require a restricted recipient's automatic reply keep that path.
+A response for one sender can return automatically in a direct teammate turn. With several
+senders, the wake prompt gives a separate reply route for each request. If the
+recipient cannot use `message_bot`, the worker processes each sender in their
+own turn so automatic replies still reach them.
+Connected-agent messages keep their own approval and conversation context.
+
+### Existing controls
+
+- **FYI intent.** It has no automatic return, but delivery can still wake the recipient. It is appropriate when the recipient needs context and no response is expected.
+- **Hop limits.** Direct delegation and other collaboration paths already have hop limits. A hop limit bounds one delivery chain. It does not deduplicate outcomes or combine concurrent deliveries, and it is not a shared usage budget across routines or independent runs.
+- **Space collaboration switch.** The owner can disable automatic collaboration. Admission checks the policy again before started work, and disabling cancels pending deliveries. This is an emergency stop rather than ordinary coordination.
+- **Ticket board.** A ticket provides durable progress and ownership without a new wake for every update. It only participates when the board is enabled and work is assigned there.

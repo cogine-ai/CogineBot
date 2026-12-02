@@ -1121,6 +1121,8 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           modelProvider: provider,
           ...legacyBinding,
         });
+        // The creation intro can reach the provider before Stop. Measure the owner turn.
+        modelFetch.mockClear();
         const legacyRun = await rpc<{ runId: string }>(app, cookie, "threads/send", {
           botId: legacyBot.id,
           text: "Use the existing model.",
@@ -1268,6 +1270,7 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
         notifyOnFinish: false,
       });
       await discardBotIntroRun(handles, cookie, bot.id);
+      modelFetch.mockClear();
       const sent = await rpc<{ runId: string }>(app, cookie, "threads/send", {
         botId: bot.id,
         text: "Use the saved model.",

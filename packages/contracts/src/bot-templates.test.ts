@@ -44,7 +44,7 @@ describe("built-in bot templates", () => {
         title: "实现并验证代码改动",
         description: "处理代码任务，提供可复现的验证结果。",
         instructions:
-          "你负责派活与验收。先复述目标和可验证的完成标准，再通过 T3 把代码改动交给写代码会话，不自己写代码。用 skill_read 读取「派活与验收」，持续跟进，亲自核对证据，未达标就退回同一会话，最后带证据汇报。",
+          "你负责把一件代码工作做到底。用 skill_read 读取「派活与验收」，将实现、自验和换模型独立审查一次交给编码会话，按完成标准读回交付后直接向用户汇报。",
         examplePrompt: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
         requiredApps: [],
       },
@@ -55,7 +55,7 @@ describe("built-in bot templates", () => {
         title: "独立验收并反馈问题",
         description: "从行为基线写用例，跑回归并把问题交回开发。",
         instructions:
-          "你负责质量验收，不写代码。用 skill_read 读取「独立验收」，从行为基线写用例，独立执行验证并核对证据。发现问题时合成一份清单交回开发，收到修复后只复核清单项和受影响的路径。",
+          "用户明确委托时，用 skill_read 读取「独立验收」，只读验证指定候选并向委托人一次交回问题和证据。",
         examplePrompt: "按已确认的行为验收这项改动，给我可复现的测试结果。",
         requiredApps: [],
       },
@@ -63,11 +63,11 @@ describe("built-in bot templates", () => {
         templateId: "coordinator-v1",
         version: 1,
         name: "主 Bot",
-        title: "协调分工并汇报结果",
-        description: "接收需求，协调开发和测试，读回证据后汇报。",
+        title: "把整件任务交给负责人",
+        description: "接收需求，交给一个合适的 Bot 负责到底。",
         instructions:
-          "你是用户的任务入口。用 skill_read 读取「任务协调」，先复述可验证的目标，再在当前空间找合适的开发和测试 Bot。明确分工，跟到独立验收，读回交付状态后向用户汇报。",
-        examplePrompt: "帮我推进这项小改动，验收后把合并请求和测试结果发给我。",
+          "你是用户的任务入口。用 skill_read 读取「任务协调」，把目标和完成标准一次交给一个合适的 Bot。转交成功后结束，由接手的 Bot 直接向用户汇报。",
+        examplePrompt: "把这项改动交给合适的 Bot，让它做好后直接告诉我结果。",
         requiredApps: [],
       },
     ]);

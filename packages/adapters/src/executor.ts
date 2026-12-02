@@ -94,7 +94,6 @@ import {
   applyJudgeDecision,
   assertTransition,
   BOT_NOTIFICATION_PREVIEW_MAX_CHARS,
-  botMessageAllowsSilence,
   botMessageContext,
   CALL_CLIENT_NONCE_PREFIX,
   COMPUTER_UNAVAILABLE_ERROR,
@@ -154,6 +153,7 @@ import {
 } from "@rakazo/core/node/approval-effect-key";
 import type { PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
 import {
+  absorbQueuedPeerDeliveries,
   appendEventInTransaction,
   authorizeCollaborationRunStart,
   BOT_COLLABORATION_ORIGINS,
@@ -169,17 +169,20 @@ import {
   findEffectiveApprovalModels,
   findEffectiveModelDefault,
   findModelCredential,
+  hasAbsorbedPeerDeliveries,
   hasRunHistoryGrant,
   historyGrantWhere,
   historyMyChatsAllowed,
   InvalidSpaceNameError,
   isDatabaseUnavailable,
+  isDirectPeerRun,
   loadRunHistoryMessages,
   loadRunProgressReset,
   loadRunTurnCheckpoint,
   lockActiveRoutineGroup,
   lockInheritedApprovalConnection,
   lockMemoryWritePolicyRows,
+  lockSpaceLifecycle,
   lockSpaceModelSelection,
   MemoryWriteAuthorizationError,
   mergeHistorySourceReferences,
@@ -264,7 +267,14 @@ import { reviewWithBackups } from "./auto-review-backups.js";
 import { createAutoReviewProvider } from "./auto-review-factory.js";
 import { attachedImageArtifactIds, resolveUpdateBotAvatar } from "./bot-avatar.js";
 import { handoffToBotWithFiles, messageBotWithFiles } from "./bot-file-handoff.js";
-import { loadBotMessageContext, returnBotMessageOutcome } from "./bot-messages.js";
+import {
+  absorbedPeerInboxPrompt,
+  directPeerRunMustWait,
+  loadPeerInbox,
+  peerInboxPrompt,
+  returnBotMessageOutcome,
+  separateRestrictedPeerInbox,
+} from "./bot-messages.js";
 import {
   allowPrivateHttpSecretOrigins,
   BOT_SECRET_HTTP_APPROVAL_CHANGED,
@@ -1469,7 +1479,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
       if (deps.stoppingSignal?.aborted || deps.shutdownSignal?.aborted) return;
       const run = await deps.prisma.run.findUnique({
         where: { id: runId },
-        include: { space: { select: { allowAllWebsites: true } } },
+        include: {
+          space: { select: { allowAllWebsites: true } },
+          thread: { select: { botId: true, groupId: true, externalConversationId: true } },
+        },
       });
       if (!run) return;
       const quotaWait =
@@ -1491,7 +1504,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
       const settleLocalPeerDelivery = async () => {
         if (
           run.trigger !== "bot_message" &&
-          BOT_COLLABORATION_ORIGINS.some((origin) => origin === run.origin)
+          (hasAbsorbedPeerDeliveries(run) ||
+            BOT_COLLABORATION_ORIGINS.some((origin) => origin === run.origin))
         ) {
           await settlePeerDelivery(deps, runId, "completed").catch((error) => {
             getLogger().error("collaboration result settlement", error);
@@ -1576,12 +1590,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
 
       const fence = nextFence(run.leaseFence);
       const now = new Date();
+      const admissionStopped = () => deps.stoppingSignal?.aborted || deps.shutdownSignal?.aborted;
+      const freshPrivateTurn =
+        !run.startedAt &&
+        run.status === "queued" &&
+        run.thread?.botId === run.botId &&
+        !run.thread.groupId &&
+        !run.thread.externalConversationId &&
+        !run.historySourceReferences;
       const claimAndStart = async (db: Pick<PrismaClient, "run">): Promise<boolean> => {
-        if (deps.stoppingSignal?.aborted || deps.shutdownSignal?.aborted) return false;
+        if (admissionStopped()) return false;
         const leased = await db.run.updateMany({
           where: {
             id: runId,
             ...continueRunClaimFence(run),
+            ...(isDirectPeerRun(run) ? { sourceMessageId: run.sourceMessageId } : {}),
             leaseFence: run.leaseFence,
             ...(quotaWait ? { quotaWait: { equals: quotaWait } } : {}),
             ...(isSteeringContinuation
@@ -1651,6 +1674,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
         });
         return started.count === 1;
       };
+      const lockPrivateAdmissionThread = async (tx: Prisma.TransactionClient) => {
+        // Stop and history writes lock the thread before changing its runs.
+        await tx.$queryRaw`SELECT id FROM threads WHERE id = ${run.threadId} FOR NO KEY UPDATE`;
+      };
       let setupFailure: { error: unknown } | undefined;
       let started: boolean;
       try {
@@ -1659,10 +1686,26 @@ export function createRunExecutor(deps: ExecutorDeps) {
             withTransactionRetry(() =>
               deps.prisma.$transaction(async (tx) => {
                 const gate = await authorizeCollaborationRunStart(tx, runId);
-                return {
-                  started: gate.allowed && (await claimAndStart(tx)),
-                  notices: gate.notices,
-                };
+                if (!gate.allowed || admissionStopped())
+                  return { started: false, notices: gate.notices };
+                if (isDirectPeerRun(run) && !run.startedAt) {
+                  if (freshPrivateTurn) await lockPrivateAdmissionThread(tx);
+                  if ((await directPeerRunMustWait(tx, run)) || admissionStopped())
+                    return { started: false, notices: gate.notices };
+                  await separateRestrictedPeerInbox(tx, run);
+                }
+                const started = await claimAndStart(tx);
+                if (!started || !freshPrivateTurn || !isDirectPeerRun(run))
+                  return { started, notices: gate.notices };
+                const adoption = await absorbQueuedPeerDeliveries(tx, run);
+                if (adoption.absorbed) {
+                  const inbox = await loadPeerInbox(tx, run);
+                  await tx.task.update({
+                    where: { id: run.taskId },
+                    data: { prompt: peerInboxPrompt(inbox) },
+                  });
+                }
+                return { started, notices: [...gate.notices, ...adoption.notices] };
               }),
             ),
           );
@@ -1670,6 +1713,44 @@ export function createRunExecutor(deps: ExecutorDeps) {
           started = admission.started;
         } else {
           started = await claimAndStart(deps.prisma);
+          if (
+            started &&
+            run.origin === "human" &&
+            freshPrivateTurn &&
+            ["user", "routine", "resume", "follow_up", "reaction", "skill", "created"].includes(
+              run.trigger,
+            )
+          ) {
+            // Preserve the durable lease across claim or start reply loss. The
+            // inbox is adopted under that lease before the model can start.
+            const admission = await runAsSystem(
+              "admit a local run with queued teammate messages",
+              () =>
+                withTransactionRetry(() =>
+                  deps.prisma.$transaction(async (tx) => {
+                    await lockSpaceLifecycle(tx, run.spaceId);
+                    await lockPrivateAdmissionThread(tx);
+                    const current = await tx.run.findFirst({
+                      where: {
+                        id: runId,
+                        status: "running",
+                        startedAt: null,
+                        leaseOwner: workerId,
+                        leaseFence: fence,
+                      },
+                      select: { id: true },
+                    });
+                    return current ? absorbQueuedPeerDeliveries(tx, run) : null;
+                  }),
+                ),
+            );
+            if (!admission) return;
+            if (admission.absorbed) {
+              run.receivedOutsideMessage = true;
+              run.collaborationStatus = "waiting_peer";
+            }
+            await notifyCollaborationNotices(deps.events, admission.notices);
+          }
         }
       } catch (error) {
         // A claim can commit before its reply or its transition to running fails.
@@ -2127,7 +2208,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           loadedMessages,
           sourceReply,
           waitingAnswer,
-          peerMessage,
+          peerInbox,
           task,
           storedConnections,
           settings,
@@ -2145,9 +2226,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           loadRunHistoryMessages(deps.prisma, run, LEGACY_HISTORY_WINDOW_SIZE, channelId),
           loadReplyContext(deps.prisma, run.threadId, run.sourceMessageId),
           fence > 1 ? loadWaitingAnswer(deps.prisma, run) : undefined,
-          run.trigger === "bot_message"
-            ? loadBotMessageContext(deps.prisma, run.sourceMessageId)
-            : Promise.resolve(undefined),
+          isDirectPeerRun(run) || hasAbsorbedPeerDeliveries(run)
+            ? loadPeerInbox(deps.prisma, run)
+            : Promise.resolve([]),
           deps.prisma.task.findUniqueOrThrow({ where: { id: run.taskId } }),
           deps.prisma.connection.findMany({
             where: { userId: run.userId, spaceId: run.spaceId },
@@ -2483,25 +2564,27 @@ export function createRunExecutor(deps: ExecutorDeps) {
           historyMessages,
           run.sourceMessageId,
         );
-        const turnBlocks = currentTurnMessage?.blocks;
-        const allowSilentPeerMessage = botMessageAllowsSilence(
-          peerMessage?.intent,
-          peerMessage?.repliesToRequest,
-        );
-        const allowSilentPeerStatus = peerMessage?.intent === "status";
-        const allowSilentEmptyRun =
-          allowSilentPeerMessage ||
-          allowSilentPeerStatus ||
-          messagingChannelRun ||
-          runAllowsSilentEmpty(run.trigger);
-        const emptyResponseText = peerMessage
-          ? peerMessage.intent === "result" ||
-            peerMessage.intent === "status" ||
-            peerMessage.intent === "question" ||
-            peerMessage.repliesToRequest
-            ? `Update from ${peerMessage.fromBotName}: ${peerMessage.text}`
-            : DELEGATED_EMPTY_NOTICE
-          : undefined;
+        const turnBlocks =
+          peerInbox.length > 0
+            ? [
+                ...(isDirectPeerRun(run) ? [] : (currentTurnMessage?.blocks ?? [])),
+                ...peerInbox.flatMap(({ blocks }) => blocks),
+              ]
+            : currentTurnMessage?.blocks;
+        const allowSilentEmptyRun = messagingChannelRun || runAllowsSilentEmpty(run.trigger);
+        const peerReports = peerInbox.map(({ context }) => context);
+        if (
+          !peerReports.length &&
+          run.trigger === "bot_message" &&
+          Array.isArray(sourceMessage?.blocks)
+        ) {
+          const report = botMessageContext(sourceMessage.blocks as MessageBlock[]);
+          if (report) peerReports.push(report);
+        }
+        const allowSilentPeerStatus =
+          run.trigger === "bot_message" &&
+          peerReports.length > 0 &&
+          peerReports.every((report) => report.intent === "status");
         const recallPromise =
           threadContext.includeSemanticRecall &&
           semanticMemory &&
@@ -3382,7 +3465,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             historyEvidence !== undefined ||
             !pendingProgress ||
             allowSilentPeerStatus ||
-            !runPromotesMidTurnNarration(run.trigger)
+            !runPromotesMidTurnNarration(run.trigger) ||
+            (run.trigger === "bot_message" &&
+              (NO_RESPONSE.startsWith(assembled.trimStart()) || isExactNoResponse(assembled)))
           )
             return;
           await deps.events.append({
@@ -3631,6 +3716,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           sourcePage: pageSource && !pendingPageSource,
           waitingAnswer,
           ownerStartedRun,
+          outsidePeerInput: hasAbsorbedPeerDeliveries(run) && peerInbox.length > 0,
           messagingChannelRun,
           restored: turnState.stored || scriptedResume.stored !== undefined,
           connectedProviders: connectedPlugins.map((plugin) => plugin.provider),
@@ -9409,12 +9495,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const invokedSkill = savedSkills.find((skill) =>
           promptInvokesSkill(taskPrompt, skill.name || skill.goal),
         );
-        const basePrompt = invokedSkill
+        const initialPrompt = invokedSkill
           ? `${formatSkillRunPrompt(
               invokedSkill.name || invokedSkill.goal.slice(0, 80),
               parsePlaybook(invokedSkill.playbook),
             )}\n\n${taskPrompt}`
           : taskPrompt;
+        const basePrompt =
+          hasAbsorbedPeerDeliveries(run) && peerInbox.length > 0
+            ? `${initialPrompt}\n\n${absorbedPeerInboxPrompt(peerInbox)}`
+            : initialPrompt;
         const approvalContinuation = buildApprovalContinuation(
           approvedEffects,
           (request) => redactSecrets(JSON.stringify(request), runSecrets),
@@ -9478,9 +9568,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
             })
           : history;
         const runtimeHistory = [...historicalContext, ...historyWithImages];
+        const inboxIds = new Set(peerInbox.map(({ id }) => id));
         const replySources = historyWithImages
-          .filter(({ id, role }) => id !== run.sourceMessageId && role !== "system")
-          .slice(peerMessage ? -7 : -8)
+          .filter(
+            ({ id, role }) =>
+              id !== run.sourceMessageId && (!id || !inboxIds.has(id)) && role !== "system",
+          )
+          .slice(-8)
           .flatMap(({ id, role, content }): ReplySource[] => {
             const historical = historyMessages.find((message) => message.id === id);
             const report = historical && botMessageContext(historical.blocks);
@@ -9499,7 +9593,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ? [{ kind: "earlier assistant message", text: redactSecrets(content, runSecrets) }]
               : [];
           });
-        if (peerMessage) {
+        for (const peerMessage of peerReports) {
           replySources.push({
             kind: "peer report",
             author: redactSecrets(peerMessage.fromBotName, runSecrets),
@@ -9916,7 +10010,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   }
                 : {}),
               allowSilentEmpty: allowSilentEmptyRun,
-              emptyResponseText,
               reportActivity: true,
               executeTool: scripted ? undefined : applyTool,
               resolveModel: scripted
@@ -10557,15 +10650,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
           terminalCheckpointComplete = true;
 
           flushPendingTools();
-          // Only routine runs are instructed to emit NO_RESPONSE. Other
-          // allowSilentEmpty wakes (FYI, messaging) may finish truly empty.
           const historyRevoked = historyEvidence !== undefined && !(await canReadMyChats());
           const silentReply = historyRevoked
             ? {
                 assembled: HISTORY_SOURCE_UNAVAILABLE,
                 blocks: [{ kind: "text" as const, text: HISTORY_SOURCE_UNAVAILABLE }],
               }
-            : runAllowsSilentEmpty(run.trigger) || allowSilentPeerStatus
+            : runAllowsSilentEmpty(run.trigger)
               ? stripNoResponseReply(assembled, messageSegments)
               : { assembled, blocks: messageSegments };
           const finalBoundary = redactReplyAfterProgress(
@@ -10583,7 +10674,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
             // NO_RESPONSE finals are treated as empty before this fallback runs.
             completionBlocks = completionMessageSegments(completionBlocks, {
               allowSilentEmpty: allowSilentEmptyRun || publishedMidTurnUserMessage,
-              emptyResponseText,
               suppressOutput: handedOff || isBackgroundRunTrigger(run.trigger),
               skipEmptyFallback: publishedTerminalSubagent || publishedMidTurnUserMessage,
             });
@@ -10592,9 +10682,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ? []
             : finalBlocksAfterMidTurnProgress(
                 redactBlocks(completionBlocks, runSecrets),
-                publishedMidTurnUserMessage ||
-                  allowSilentPeerStatus ||
-                  runAllowsSilentEmpty(run.trigger),
+                publishedMidTurnUserMessage || runAllowsSilentEmpty(run.trigger),
               );
           const references = historyEvidence?.originals.length
             ? historyEvidence.originals
@@ -10611,16 +10699,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
             : redactSecrets(completionNotificationBody(finalBoundary.text, blocks), runSecrets);
           if (containsSecret(text, runSecrets)) {
             throw new RunCompletionValidationError("refusing to persist a secret in the thread");
-          }
-          // Tool steps succeeded and the only completion text is the synthetic
-          // empty notice. That is a missed final answer or a swallowed provider
-          // failure, not a successful delegated summary.
-          if (
-            !handedOff &&
-            !silentReply.assembled.trim() &&
-            emptyDelegatedToolTurnShouldFail(completionBlocks)
-          ) {
-            throw new RunCompletionValidationError(TOOL_STEPS_WITHOUT_RESPONSE);
           }
           if (!(await renewRunLease(deps, runId, workerId, fence))) return;
           const botMessageOutcome =
@@ -10652,7 +10730,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               .enqueue(runContinueJob(completed.continuationRunId))
               .catch((error) => getLogger().error("steering continuation enqueue", error));
           }
-          if (botMessageOutcome) {
+          if (run.trigger === "bot_message") {
             // Prefer the final reply. If the turn only posted mid-turn progress, return that
             // text explicitly as status. Delivery uses a stable auto-outcome key; mark
             // botOutcomeReturnedAt only after a successful (or intentionally skipped) return
@@ -10661,8 +10739,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               deps,
               { ...run, sourceMessageId: run.sourceMessageId },
               { id: bot.id, name: bot.name },
-              botMessageOutcome.text,
-              botMessageOutcome.intent,
+              botMessageOutcome?.text ?? "",
+              botMessageOutcome?.intent,
             ).catch((error) => getLogger().error("bot message result return", error));
           }
           const notifyBody = completionNotificationPreview(
@@ -11034,46 +11112,18 @@ export function runSendsFinishNotification(trigger: string): boolean {
 
 export { isExactNoResponse, NO_RESPONSE, stripNoResponseReply };
 
-export const DELEGATED_EMPTY_NOTICE =
-  "The delegated bot completed its turn without a written summary.";
-
-/** Failure used when a tool-bearing turn would otherwise complete as the empty notice. */
-export const TOOL_STEPS_WITHOUT_RESPONSE =
-  "The model finished its tool steps without a written response.";
-
-/** True when the only written completion is the empty delegated notice after tool steps. */
-export function emptyDelegatedToolTurnShouldFail(blocks: MessageBlock[]): boolean {
-  const text = blocks
-    .filter((block): block is Extract<MessageBlock, { kind: "text" }> => block.kind === "text")
-    .map((block) => block.text)
-    .join("")
-    .trim();
-  return text === DELEGATED_EMPTY_NOTICE && blocks.some((block) => block.kind === "steps");
-}
-
 export function completionMessageSegments(
   segments: MessageBlock[],
   options?: {
     allowSilentEmpty?: boolean;
-    emptyResponseText?: string;
     suppressOutput?: boolean;
     skipEmptyFallback?: boolean;
   },
 ): MessageBlock[] {
   if (options?.suppressOutput) return [];
-  const fallback = options?.emptyResponseText?.trim() || "done.";
-  if (segments.length > 0) {
-    if (
-      !options?.allowSilentEmpty &&
-      options?.emptyResponseText !== undefined &&
-      !segments.some((segment) => segment.kind === "text" && segment.text)
-    ) {
-      return [...segments, { kind: "text", text: fallback }];
-    }
-    return segments;
-  }
+  if (segments.length > 0) return segments;
   if (options?.allowSilentEmpty || options?.skipEmptyFallback) return [];
-  return [{ kind: "text", text: fallback }];
+  return [{ kind: "text", text: "done." }];
 }
 
 /** User-facing text for completion notifications; empty when only tool/step activity remains. */

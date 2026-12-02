@@ -1,16 +1,20 @@
+import { createHash } from "node:crypto";
 import { runContinueJob } from "@rakazo/adapter-kit";
 import type { BotMessageIntent, MessageBlock } from "@rakazo/contracts";
 import {
+  ACTIVE_RUN_STATUSES,
   BOT_MESSAGE_MAX_LENGTH,
   BOT_MESSAGE_TOO_LONG,
   botMessageContext,
+  botMessageExpectsReply,
   botMessageHopExhausted,
+  buildBotMessageBatchWakePrompt,
   buildBotMessageWakePrompt,
   clampBotMessage,
   nextBotMessageHop,
   resolveBotAddress,
 } from "@rakazo/core";
-import type { PrismaClient } from "@rakazo/db";
+import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
   appendEventInTransaction,
   authorizeBotCollaboration,
@@ -18,6 +22,8 @@ import {
   BotCollaborationSourceInactiveError,
   collaborationRunFields,
   createThreadMessageInTransaction,
+  isDirectPeerRun,
+  loadDirectPeerInputs,
   withTransactionRetry,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -27,45 +33,208 @@ import { settlePeerDelivery } from "./collaboration-policy.js";
 // Direct messages within one owner's Space can finish after two repair rounds.
 const DIRECT_BOT_MESSAGE_MAX_HOPS = 8;
 
+export async function directPeerRunMustWait(
+  tx: Prisma.TransactionClient,
+  run: { id: string; botId: string; createdAt: Date },
+): Promise<boolean> {
+  const other = await tx.run.findFirst({
+    where: {
+      botId: run.botId,
+      id: { not: run.id },
+      status: { in: [...ACTIVE_RUN_STATUSES] },
+      OR: [
+        { status: { not: "queued" } },
+        { startedAt: { not: null } },
+        { createdAt: { lt: run.createdAt } },
+        { createdAt: run.createdAt, id: { lt: run.id } },
+      ],
+    },
+    select: { id: true },
+  });
+  return other !== null;
+}
+
+export async function loadPeerInbox(db: Pick<PrismaClient, "message">, run: PeerRun) {
+  const rows = await loadDirectPeerInputs(db, run);
+  return rows.flatMap((row) => {
+    if (!Array.isArray(row.blocks)) return [];
+    const blocks = row.blocks as MessageBlock[];
+    const context = botMessageContext(blocks);
+    return context ? [{ ...row, context, blocks }] : [];
+  });
+}
+
+type PeerInput = Awaited<ReturnType<typeof loadPeerInbox>>[number];
+
+export function peerInboxPrompt(inbox: readonly PeerInput[]): string {
+  const messages = inbox.map(({ context }) => ({
+    from: { id: context.fromBotId, name: context.fromBotName },
+    text: context.text,
+    intent: context.intent,
+    handoff: context.handoff,
+  }));
+  return messages.length === 1
+    ? buildBotMessageWakePrompt(messages[0]!)
+    : buildBotMessageBatchWakePrompt(messages);
+}
+
+export function absorbedPeerInboxPrompt(inbox: readonly PeerInput[]): string {
+  return [
+    "These queued teammate messages accompany your original task. Continue that task using the new evidence. Your final response stays in the original conversation.",
+    buildBotMessageBatchWakePrompt(
+      inbox.map(({ context }) => ({
+        from: { id: context.fromBotId, name: context.fromBotName },
+        text: context.text,
+        intent: context.intent,
+        handoff: context.handoff,
+      })),
+      { repliesViaTool: true },
+    ),
+  ].join("\n\n");
+}
+
+/** Keep automatic replies available when a recipient cannot address separate senders. */
+export async function separateRestrictedPeerInbox(
+  tx: Prisma.TransactionClient,
+  run: PeerRun & {
+    botId: string;
+    spaceId: string;
+    userId: string;
+    taskId: string;
+    leaseFence: number;
+  },
+) {
+  const restricted = await tx.run.findFirst({
+    where: {
+      id: run.id,
+      status: "queued",
+      leaseFence: run.leaseFence,
+      startedAt: null,
+      sourceMessageId: run.sourceMessageId,
+      bot: { disabledBuiltinTools: { has: "message_bot" } },
+    },
+    select: { collaborationRevision: true, collaborationSourceRevision: true },
+  });
+  if (restricted?.collaborationRevision == null || restricted.collaborationSourceRevision == null)
+    return;
+  const inbox = await loadPeerInbox(tx, run);
+  const primary = inbox.find((input) => input.id === run.sourceMessageId);
+  if (!primary) return;
+  const otherSenders = new Map<string, PeerInput[]>();
+  for (const input of inbox) {
+    const senderId = input.context.fromBotId;
+    if (senderId === primary.context.fromBotId) continue;
+    const group = otherSenders.get(senderId);
+    if (group) group.push(input);
+    else otherSenders.set(senderId, [input]);
+  }
+  if (otherSenders.size === 0) return;
+  const scope = {
+    spaceId: run.spaceId,
+    threadId: run.threadId,
+    botId: run.botId,
+    userId: run.userId,
+  };
+  for (const [senderId, inputs] of otherSenders) {
+    const anchor =
+      inputs.find(({ context }) => botMessageExpectsReply(context.intent, context.handoff)) ??
+      inputs[0]!;
+    const outbound = anchor.context.returnToMessageId
+      ? await tx.message.findFirst({
+          where: {
+            id: anchor.context.returnToMessageId,
+            botId: senderId,
+            role: "bot",
+            thread: { spaceId: run.spaceId, userId: run.userId },
+          },
+          select: { id: true, runId: true },
+        })
+      : null;
+    let splitRunId: string | null = null;
+    if (outbound?.runId) {
+      const task = await tx.task.create({
+        data: { ...scope, status: "queued", prompt: peerInboxPrompt(inputs) },
+      });
+      const origin =
+        anchor.replyToMessageId ||
+        anchor.clientNonce === `bot-message:auto-outcome:${outbound.runId}`
+          ? "peer_return"
+          : "bot_peer";
+      const splitRun = await tx.run.create({
+        data: {
+          ...scope,
+          taskId: task.id,
+          status: "queued",
+          trigger: "bot_message",
+          sourceMessageId: anchor.id,
+          ...collaborationRunFields({
+            origin,
+            sourceRunId: outbound.runId,
+            sourceSpaceId: run.spaceId,
+            sourceBotId: senderId,
+            sourceRevision: restricted.collaborationSourceRevision,
+            targetRevision: restricted.collaborationRevision,
+            outboundMessageId: outbound.id,
+          }),
+        },
+        select: { id: true },
+      });
+      splitRunId = splitRun.id;
+    }
+    // If the sender cleared the dispatch meanwhile, there is no receipt to answer.
+    await tx.message.updateMany({
+      where: { runId: run.id, id: { in: inputs.map(({ id }) => id) } },
+      data: { runId: splitRunId },
+    });
+  }
+  await tx.task.update({
+    where: { id: run.taskId },
+    data: {
+      prompt: peerInboxPrompt(
+        inbox.filter(({ context }) => context.fromBotId === primary.context.fromBotId),
+      ),
+    },
+  });
+}
+
+type PeerRun = {
+  id: string;
+  threadId: string;
+  sourceMessageId?: string | null;
+  trigger?: string;
+  origin?: string;
+  receivedOutsideMessage?: boolean | null;
+};
+
 /**
  * The hop the current run sits at, read back from the message that woke this
  * bot. A run a person started carries no bot message, so it starts at 0.
  */
-export async function currentBotMessageHop(
-  prisma: PrismaClient,
-  sourceMessageId: string | null | undefined,
-): Promise<number> {
-  if (!sourceMessageId) return 0;
-  const source = await prisma.message.findUnique({
-    where: { id: sourceMessageId },
-    select: { blocks: true },
-  });
-  const blocks = Array.isArray(source?.blocks) ? (source.blocks as MessageBlock[]) : [];
-  return botMessageContext(blocks)?.hop ?? 0;
+export async function currentBotMessageHop(prisma: PrismaClient, run: PeerRun): Promise<number> {
+  return highestHop(await loadPeerSourceContexts(prisma, run));
 }
 
-export async function loadBotMessageContext(
+function highestHop(contexts: ReadonlyArray<{ hop?: number }>): number {
+  return contexts.reduce((largest, context) => Math.max(largest, context.hop ?? 0), 0);
+}
+
+async function loadPeerSourceContexts(prisma: PrismaClient, run: PeerRun) {
+  if (isDirectPeerRun(run) || run.receivedOutsideMessage)
+    return (await loadPeerInbox(prisma, run)).map(({ context }) => context);
+  const context = await loadBotMessageContext(prisma, run.sourceMessageId);
+  return context ? [context] : [];
+}
+
+async function loadBotMessageContext(
   prisma: PrismaClient,
   sourceMessageId: string | null | undefined,
 ) {
   if (!sourceMessageId) return undefined;
   const source = await prisma.message.findUnique({
     where: { id: sourceMessageId },
-    select: { blocks: true, replyTo: { select: { blocks: true } } },
+    select: { blocks: true },
   });
-  const context = botMessageContext(
-    Array.isArray(source?.blocks) ? (source.blocks as MessageBlock[]) : [],
-  );
-  if (!context) return undefined;
-  const replyBlocks = Array.isArray(source?.replyTo?.blocks)
-    ? (source.replyTo.blocks as MessageBlock[])
-    : [];
-  const repliesToRequest = replyBlocks.some(
-    (block) =>
-      block.kind === "bot_message_sent" &&
-      (block.intent === undefined || block.intent === "request" || block.intent === "question"),
-  );
-  return { ...context, repliesToRequest };
+  return botMessageContext(Array.isArray(source?.blocks) ? (source.blocks as MessageBlock[]) : []);
 }
 
 export async function messageBot(
@@ -77,6 +246,9 @@ export async function messageBot(
     botId: string;
     userId: string;
     sourceMessageId?: string | null;
+    origin?: string;
+    trigger?: string;
+    receivedOutsideMessage?: boolean | null;
   },
   sender: { id: string; name: string },
   input: {
@@ -84,8 +256,10 @@ export async function messageBot(
     confirm_name?: string;
     message: string;
     intent?: BotMessageIntent;
+    handoff?: boolean;
     deliveryKey?: string;
     files?: Array<Extract<MessageBlock, { kind: "image" | "file" }>>;
+    attachmentFingerprints?: string[];
   },
   options?: { allowTerminalSource?: boolean },
 ) {
@@ -99,10 +273,12 @@ export async function messageBot(
       error: BOT_MESSAGE_TOO_LONG,
     };
   }
+  const handoff = input.handoff === true;
+  if (handoff && input.intent !== undefined && input.intent !== "request")
+    return { ok: false as const, error: "a task handoff must use request intent" };
 
-  const sourceContext = await loadBotMessageContext(deps.prisma, run.sourceMessageId);
-  const intent = input.intent ?? "request";
-  const hop = nextBotMessageHop(sourceContext?.hop);
+  const sourceContexts = await loadPeerSourceContexts(deps.prisma, run);
+  const hop = nextBotMessageHop(highestHop(sourceContexts));
 
   const candidates = await deps.prisma.bot.findMany({
     where: { spaceId: run.spaceId, userId: run.userId, archivedAt: null },
@@ -116,13 +292,17 @@ export async function messageBot(
   if (target.id === sender.id) return { ok: false as const, error: "a bot cannot message itself" };
   if (!target.thread)
     return { ok: false as const, error: `${target.name} has no chat to deliver to` };
+  const request = sourceContexts.find(
+    (context) =>
+      context.fromBotId === target.id && botMessageExpectsReply(context.intent, context.handoff),
+  );
+  const sourceContext =
+    request ?? sourceContexts.find((context) => context.fromBotId === target.id);
+  const intent = handoff ? "request" : (input.intent ?? (request ? "result" : "request"));
   const returnsToSender =
     options?.allowTerminalSource === true &&
     (intent === "result" || intent === "status") &&
-    (sourceContext?.intent === undefined ||
-      sourceContext.intent === "request" ||
-      sourceContext.intent === "question") &&
-    sourceContext?.fromBotId === target.id;
+    Boolean(request);
   const returnsToPeer =
     (intent === "result" || intent === "status") && sourceContext?.fromBotId === target.id;
   if (botMessageHopExhausted(hop, DIRECT_BOT_MESSAGE_MAX_HOPS) && !returnsToSender) {
@@ -134,10 +314,23 @@ export async function messageBot(
   }
 
   const targetThreadId = target.thread.id;
+  const files = input.files ?? [];
 
   // A tool call can be re-executed after a lease expiry, so a delivery has to be
   // replayable: without this the recipient is messaged twice and woken twice.
-  const deliveryKey = input.deliveryKey ? `bot-message:${input.deliveryKey}` : undefined;
+  const dispatchKey = handoff
+    ? `handoff:${createHash("sha256")
+        .update(
+          JSON.stringify([
+            run.id,
+            target.id,
+            message,
+            input.attachmentFingerprints ?? files.map(({ artifactId }) => artifactId),
+          ]),
+        )
+        .digest("hex")}`
+    : input.deliveryKey;
+  const deliveryKey = dispatchKey ? `bot-message:${dispatchKey}` : undefined;
   const replayed = () =>
     ({
       ok: true as const,
@@ -148,21 +341,21 @@ export async function messageBot(
       note: `Already sent to ${target.name} in this turn; it was not sent again.`,
     }) as const;
 
-  const wakePrompt = buildBotMessageWakePrompt({ from: sender, text: message, intent });
+  const wakePrompt = buildBotMessageWakePrompt({ from: sender, text: message, intent, handoff });
   const outboundBlock: MessageBlock = {
     kind: "bot_message_sent",
     toBotId: target.id,
     toBotName: target.name,
     text: message,
     intent,
+    ...(handoff ? { handoff } : {}),
     deliveryStatus: "waiting_peer",
   };
-  const files = input.files ?? [];
-
   let committed:
     | {
         ok: true;
         runId: string;
+        enqueue: boolean;
         targetEventSeq: number;
         senderEventSeq: number;
       }
@@ -200,6 +393,7 @@ export async function messageBot(
             where: { threadId_clientNonce: { threadId: targetThreadId, clientNonce: deliveryKey } },
             select: {
               id: true,
+              runId: true,
               sourceRuns: {
                 where: { collaborationStatus: "policy_disabled" },
                 select: { id: true },
@@ -207,7 +401,8 @@ export async function messageBot(
               },
             },
           });
-          if (already?.sourceRuns?.length) return { ok: false as const, error: "policy_disabled" };
+          if (already && (await isCancelledDelivery(tx, already)))
+            return { ok: false as const, error: "policy_disabled" };
           if (already) return { ok: true as const, replayed: true as const };
         }
 
@@ -259,6 +454,7 @@ export async function messageBot(
           text: message,
           hop,
           intent,
+          ...(handoff ? { handoff } : {}),
           returnToMessageId: outbound.id,
         };
         const inbound = await createThreadMessageInTransaction(tx, {
@@ -266,45 +462,97 @@ export async function messageBot(
           role: "user",
           blocks: [inboundBlock, ...files],
           replyToMessageId:
-            sourceContext?.fromBotId === target.id && intent !== "fyi"
+            !handoff && sourceContext?.fromBotId === target.id && intent !== "fyi"
               ? sourceContext.returnToMessageId
               : undefined,
           clientNonce: deliveryKey,
           markUnread: true,
         });
-        const task = await tx.task.create({
-          data: {
-            spaceId: run.spaceId,
-            botId: target.id,
-            threadId: targetThreadId,
-            userId: run.userId,
-            prompt: wakePrompt,
-            status: "queued",
-          },
+        // The Space lock also fences initial admission. Once a worker claims the
+        // batch, later arrivals receive a new queued turn.
+        const pending = handoff
+          ? null
+          : await tx.run.findFirst({
+              where: {
+                spaceId: run.spaceId,
+                threadId: targetThreadId,
+                botId: target.id,
+                userId: run.userId,
+                origin: { in: ["bot_peer", "peer_return"] },
+                trigger: "bot_message",
+                status: "queued",
+                leaseFence: 0,
+                collaborationStatus: "waiting_peer",
+                collaborationRevision: policy.targetRevision,
+                sourceMessage: {
+                  is: {
+                    NOT: {
+                      blocks: { array_contains: [{ kind: "bot_message_received", handoff: true }] },
+                    },
+                  },
+                },
+                bot: {
+                  runs: {
+                    some: {
+                      status: { in: [...ACTIVE_RUN_STATUSES] },
+                      OR: [{ status: { not: "queued" } }, { startedAt: { not: null } }],
+                    },
+                  },
+                },
+              },
+              orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+              select: { id: true, taskId: true, sourceMessageId: true, origin: true },
+            });
+        const scope = {
+          spaceId: run.spaceId,
+          botId: target.id,
+          threadId: targetThreadId,
+          userId: run.userId,
+        };
+        const peerFields = collaborationRunFields({
+          origin: returnsToPeer ? "peer_return" : "bot_peer",
+          sourceRunId: run.id,
+          sourceSpaceId: run.spaceId,
+          sourceBotId: run.botId,
+          sourceRevision: policy.sourceRevision,
+          targetRevision: policy.targetRevision,
+          outboundMessageId: outbound.id,
         });
-        const nextRun = await tx.run.create({
-          data: {
-            spaceId: run.spaceId,
-            botId: target.id,
-            threadId: targetThreadId,
-            taskId: task.id,
-            userId: run.userId,
-            status: "queued",
-            trigger: "bot_message",
-            sourceMessageId: inbound.id,
-            ...collaborationRunFields({
-              origin: returnsToPeer ? "peer_return" : "bot_peer",
-              sourceRunId: run.id,
-              sourceSpaceId: run.spaceId,
-              sourceBotId: run.botId,
-              sourceRevision: policy.sourceRevision,
-              targetRevision: policy.targetRevision,
-              outboundMessageId: outbound.id,
-            }),
-          },
-          select: { id: true },
-        });
+        let nextRun: { id: string };
+        if (pending) {
+          nextRun = pending;
+          // A newly delegated request takes precedence over a queued result so
+          // approval remains attached to the request which starts the work.
+          if (pending.origin === "peer_return" && botMessageExpectsReply(intent)) {
+            await tx.run.update({
+              where: { id: pending.id },
+              data: { ...peerFields, sourceMessageId: inbound.id },
+            });
+          }
+        } else {
+          const task = await tx.task.create({
+            data: { ...scope, prompt: wakePrompt, status: "queued" },
+          });
+          nextRun = await tx.run.create({
+            data: {
+              ...scope,
+              ...peerFields,
+              taskId: task.id,
+              status: "queued",
+              trigger: "bot_message",
+              sourceMessageId: inbound.id,
+            },
+            select: { id: true },
+          });
+        }
         await tx.message.update({ where: { id: inbound.id }, data: { runId: nextRun.id } });
+        if (pending) {
+          const inbox = await loadPeerInbox(tx, { ...pending, threadId: targetThreadId });
+          await tx.task.update({
+            where: { id: pending.taskId },
+            data: { prompt: peerInboxPrompt(inbox) },
+          });
+        }
         const inboundEvent = await appendEventInTransaction(tx, {
           spaceId: run.spaceId,
           threadId: targetThreadId,
@@ -335,6 +583,7 @@ export async function messageBot(
         return {
           ok: true as const,
           runId: nextRun.id,
+          enqueue: !pending,
           targetEventSeq: inboundEvent.seq,
           senderEventSeq: outboundEvent.seq,
         };
@@ -352,6 +601,7 @@ export async function messageBot(
         where: { threadId_clientNonce: { threadId: targetThreadId, clientNonce: deliveryKey } },
         select: {
           id: true,
+          runId: true,
           sourceRuns: {
             where: { collaborationStatus: "policy_disabled" },
             select: { id: true },
@@ -359,7 +609,8 @@ export async function messageBot(
           },
         },
       });
-      if (winner?.sourceRuns?.length) return { ok: false as const, error: "policy_disabled" };
+      if (winner && (await isCancelledDelivery(deps.prisma, winner)))
+        return { ok: false as const, error: "policy_disabled" };
       if (winner) return replayed();
     }
     throw error;
@@ -373,17 +624,33 @@ export async function messageBot(
   await deps.events.notify(run.threadId, committed.senderEventSeq).catch((error) => {
     getLogger().error("bot message sender echo notification", error);
   });
-  await deps.jobs.enqueue(runContinueJob(committed.runId)).catch((error) => {
-    // The queued run is durable; the job reconciler repairs a missed wake.
-    getLogger().error("bot message enqueue", error);
-  });
+  if (committed.enqueue) {
+    await deps.jobs.enqueue(runContinueJob(committed.runId)).catch((error) => {
+      getLogger().error("bot message enqueue", error);
+    });
+  }
   return {
     ok: true as const,
     botId: target.id,
     name: target.name,
     delivered: message,
-    note: `Sent to ${target.name}. Delivery is async; a reply wakes you later as a new message. Continue independent work; send another update later only if it adds something new.`,
+    note: handoff
+      ? `${target.name} now owns the task and will report directly to the user.`
+      : `Sent to ${target.name}. Delivery is asynchronous. Continue independent work and send another update only if it adds something new.`,
   };
+}
+
+async function isCancelledDelivery(
+  db: Pick<PrismaClient, "run">,
+  message: { runId?: string | null; sourceRuns?: Array<{ id: string }> },
+) {
+  if (message.sourceRuns?.length) return true;
+  if (!message.runId) return false;
+  const run = await db.run.findUnique({
+    where: { id: message.runId },
+    select: { collaborationStatus: true },
+  });
+  return run?.collaborationStatus === "policy_disabled";
 }
 
 /** Return a delegated run's terminal outcome unless it already sent one explicitly. */
@@ -403,32 +670,27 @@ export async function returnBotMessageOutcome(
 ) {
   const current = await deps.prisma.run.findUnique({
     where: { id: run.id },
-    select: { origin: true, collaborationStatus: true },
+    select: { origin: true, trigger: true, collaborationStatus: true },
   });
   if (current?.collaborationStatus === "policy_disabled") {
     await settlePeerDelivery(deps, run.id, "policy_disabled");
     return true;
   }
-  // Connected-agent messages have no implicit cross-Space return protocol.
-  // Their recipient may explicitly message the approved connection instead.
-  if (current?.origin === "external_agent") {
+  const finish = async () => {
     await settlePeerDelivery(deps, run.id, "completed");
     await markBotOutcomeReturned(deps.prisma, run.id);
     return true;
-  }
-  const source = await loadBotMessageContext(deps.prisma, run.sourceMessageId);
-  if (!source) {
-    await settlePeerDelivery(deps, run.id, "completed");
-    await markBotOutcomeReturned(deps.prisma, run.id);
-    // Handled: nothing to deliver. Return true so callers do not release a reservation.
-    return true;
-  }
-  const sourceIntent = source.intent ?? "request";
-  if (sourceIntent !== "request" && sourceIntent !== "question") {
-    await settlePeerDelivery(deps, run.id, "completed");
-    await markBotOutcomeReturned(deps.prisma, run.id);
-    return true;
-  }
+  };
+  const message = clampBotMessage(text);
+  if (!message || current?.origin === "external_agent") return finish();
+  const sourceRun = { ...run, origin: current?.origin, trigger: current?.trigger };
+  const inbox = await loadPeerSourceContexts(deps.prisma, sourceRun);
+  // A whole-task report belongs to the recipient's conversation.
+  if (inbox.some((context) => context.handoff)) return finish();
+  // A single final answer may contain work from several requesters.
+  if (new Set(inbox.map((context) => context.fromBotId)).size > 1) return finish();
+  const source = inbox.find((context) => botMessageExpectsReply(context.intent, context.handoff));
+  if (!source) return finish();
   const sent = await deps.prisma.message.findMany({
     where: { threadId: run.threadId, runId: run.id },
     select: { blocks: true },
@@ -444,17 +706,15 @@ export async function returnBotMessageOutcome(
     ),
   );
   if (alreadyReturned) {
-    await settlePeerDelivery(deps, run.id, "completed");
-    await markBotOutcomeReturned(deps.prisma, run.id);
-    return true;
+    return finish();
   }
   const outcome = await messageBot(
     deps,
-    run,
+    sourceRun,
     sender,
     {
       bot_id: source.fromBotId,
-      message: clampBotMessage(text),
+      message,
       intent,
       // One key per run so status vs result (executor vs reconciler) cannot double-deliver.
       deliveryKey: `auto-outcome:${run.id}`,
@@ -462,8 +722,7 @@ export async function returnBotMessageOutcome(
     { allowTerminalSource: true },
   );
   if (outcome.ok) {
-    await settlePeerDelivery(deps, run.id, "completed");
-    await markBotOutcomeReturned(deps.prisma, run.id);
+    return finish();
   } else if (outcome.error === "policy_disabled") {
     await settlePeerDelivery(deps, run.id, "policy_disabled");
     return true;

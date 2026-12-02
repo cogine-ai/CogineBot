@@ -365,16 +365,12 @@ export function createJobReconciler(
               ? (run.error ?? "")
               : run.status === "failed"
                 ? `Could not complete the delegated request: ${run.error === "platform_model_forbidden" ? normalizeRunError(run.error).summary : (run.error ?? "unknown error")}`
-                : transcript.text ||
-                  "The delegated bot completed its turn without a written summary.";
+                : transcript.text;
             // Same stable delivery key as the executor path (auto-outcome:<runId>), so a
             // concurrent or earlier return is replayed instead of double-posted. Progress-only
             // transcripts (all mid-turn user-progress messages) return as status.
             const intent =
-              run.status === "failed" ||
-              stuckCancel ||
-              !transcript.text.trim() ||
-              transcript.progressOnly
+              run.status === "failed" || stuckCancel || transcript.progressOnly
                 ? "status"
                 : ("result" as const);
             const returned = await returnBotMessageOutcome(
@@ -397,14 +393,19 @@ export function createJobReconciler(
         );
         const terminalPeerDeliveries = await deps.prisma.run.findMany({
           where: {
-            origin: { in: [...BOT_COLLABORATION_ORIGINS] },
             OR: [
-              { trigger: { not: "bot_message" } },
               {
-                trigger: "bot_message",
-                status: "cancelled",
-                OR: [{ error: null }, { error: { notIn: [...stuckWorkStatusMessages()] } }],
+                origin: { in: [...BOT_COLLABORATION_ORIGINS] },
+                OR: [
+                  { trigger: { not: "bot_message" } },
+                  {
+                    trigger: "bot_message",
+                    status: "cancelled",
+                    OR: [{ error: null }, { error: { notIn: [...stuckWorkStatusMessages()] } }],
+                  },
+                ],
               },
+              { origin: "human", receivedOutsideMessage: true },
             ],
             collaborationStatus: "waiting_peer",
             status: { in: ["completed", "failed", "cancelled"] },

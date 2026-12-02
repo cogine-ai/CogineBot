@@ -269,6 +269,7 @@ function fixture({
     userId: "user-1",
     status: "queued",
     trigger,
+    createdAt: new Date(0),
     startedAt,
     leaseFence: 0,
   };
@@ -410,17 +411,22 @@ function fixture({
       findUnique: vi.fn(async () => run),
       findUniqueOrThrow: vi.fn(async () => run),
       findFirst: vi.fn(
-        async (_query: {
-          where: { leaseExpiresAt?: { gt: Date } };
+        async ({
+          where,
+        }: {
+          where: { id?: string | { not: string }; leaseExpiresAt?: { gt: Date } };
         }): Promise<{
           id: string;
           bot: { notifyOnFinish: boolean };
           thread: { groupId: string | null };
-        } | null> => ({
-          id: run.id,
-          bot: { notifyOnFinish: true },
-          thread: { groupId },
-        }),
+        } | null> => {
+          if (typeof where.id === "object" && where.id.not === run.id) return null;
+          return {
+            id: run.id,
+            bot: { notifyOnFinish: true },
+            thread: { groupId },
+          };
+        },
       ),
       updateMany: vi.fn(
         async ({
@@ -470,7 +476,10 @@ function fixture({
     },
     message: {
       findMany: vi.fn(
-        async (_query?: { select?: { clientNonce?: boolean } }): Promise<unknown[]> => [],
+        async (_query?: {
+          select?: { clientNonce?: boolean };
+          where?: { OR?: { id?: string }[] };
+        }): Promise<unknown[]> => [],
       ),
       findFirst: vi.fn(async (): Promise<unknown> => null),
       findUnique: vi.fn(async (): Promise<unknown> => null),
@@ -1939,6 +1948,38 @@ describe("Run progress delivery", () => {
     });
     return f;
   }
+
+  it.each(["status", "question"] as const)(
+    "keeps both sources and applies status guidance only to a status-only inbox (%s)",
+    async (secondIntent) => {
+      const f = peerStatusFixture();
+      const inbox = [
+        { id: "peer-message", from: "Scheduler", intent: "status", text: "The hall is open." },
+        { id: "peer-next", from: "Coordinator", intent: secondIntent, text: "Check the desk." },
+      ].map(({ id, from, intent, text }) => ({
+        id,
+        blocks: [
+          { kind: "bot_message_received", fromBotId: id, fromBotName: from, intent, text, hop: 1 },
+        ],
+      }));
+      f.prisma.message.findMany.mockImplementation(async (query) =>
+        query?.where?.OR?.some(({ id }) => id === "peer-message") ? inbox : [],
+      );
+      f.runtimeRun.mockImplementation(async function* () {
+        yield { type: "done", text: "Handled." };
+      });
+      await f.run();
+      const prompt = f.runtimeRun.mock.calls[0]![0].prompt;
+      expect(prompt.includes("Relay a material change in a peer status")).toBe(
+        secondIntent === "status",
+      );
+      const evidence = prompt.split("<reply_material>")[1]!.split("</reply_material>")[0]!;
+      expect(JSON.parse(evidence)).toMatchObject([
+        { author: "Scheduler", excerpts: ["The hall is open."] },
+        { author: "Coordinator", excerpts: ["Check the desk."] },
+      ]);
+    },
+  );
 
   it.each([false, true])(
     "publishes an explicit peer update only before an input pause (pausing=%s)",
@@ -4502,7 +4543,8 @@ describe("generated command credentials in a Run", () => {
         secretStore,
       });
       Object.assign(f.runRecord, { origin: "bot_peer", sourceMessageId: "peer-message" });
-      f.prisma.message.findUnique.mockResolvedValue({
+      const peerMessage = {
+        id: "peer-message",
         role: "user",
         authorUserId: null,
         blocks: [
@@ -4515,7 +4557,11 @@ describe("generated command credentials in a Run", () => {
             intent: "request",
           },
         ],
-      });
+      };
+      f.prisma.message.findUnique.mockResolvedValue(peerMessage);
+      f.prisma.message.findMany.mockImplementation(async (query) =>
+        query?.where?.OR?.some(({ id }) => id === peerMessage.id) ? [peerMessage] : [],
+      );
       Object.assign(f.prisma.botSecret, { count: vi.fn(async () => 0), create });
       Object.assign(f.prisma, { $queryRaw: vi.fn(async () => [{ id: f.runRecord.botId }]) });
 

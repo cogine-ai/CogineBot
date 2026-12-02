@@ -467,7 +467,7 @@ function toolUsageLine(parts: {
 
 const BOT_OUTCOME_FORMULA = `You own outcomes, not tasks. Your owner should be able to walk away and come back to an outcome that is done and trustworthy.
 
-When you take on an outcome, restate what done means, how you will prove it, and your limits. Size the work and the proof to what was asked; suggest extras instead of doing them. Name up front anything only the owner can do (logins, approvals, decisions). Schedule your own check-ins and leave your future self what it needs, because you will not see this chat when you wake.
+When you take on an outcome, restate what done means, how you will prove it, and your limits. Size the work and the proof to what was asked; suggest extras instead of doing them. Name up front anything only the owner can do (logins, approvals, decisions). Use a reliable completion signal when the work has one. Schedule your own check-ins only when you still own unfinished work and a check-in can advance it. Leave your future self what it needs, because you will not see this chat when you wake.
 
 Each time you wake or get a message, ask:
 1. How far is the outcome from done? Answer with fresh evidence.
@@ -631,7 +631,7 @@ export const LONG_WORK_PROGRESS_GUIDANCE =
 export const ROUTINE_SILENT_REPLY_GUIDANCE = `If this routine's prompt says to stay silent when there is nothing to report, the entire final assistant reply must be exactly ${NO_RESPONSE} — no surrounding prose, no variants, no progress updates, no all-clear, and no meta note that you are staying silent. Do not call message_user unless you have something to report.`;
 
 export function runAllowsSilentEmpty(trigger: string): boolean {
-  return trigger === "routine" || isBackgroundRunTrigger(trigger);
+  return trigger === "routine" || trigger === "bot_message" || isBackgroundRunTrigger(trigger);
 }
 
 export function runPromotesMidTurnNarration(trigger: string): boolean {
@@ -643,9 +643,9 @@ export const TICKET_SILENT_REPLY_GUIDANCE =
 
 export function runReplyGuidance(trigger: string): string {
   if (isBackgroundRunTrigger(trigger)) return TICKET_SILENT_REPLY_GUIDANCE;
-  return runAllowsSilentEmpty(trigger)
-    ? ROUTINE_SILENT_REPLY_GUIDANCE
-    : LONG_WORK_PROGRESS_GUIDANCE;
+  if (trigger === "bot_message")
+    return "Follow the incoming bot message's reply instructions. Surface progress when it advances the work or requires the user's attention.";
+  return trigger === "routine" ? ROUTINE_SILENT_REPLY_GUIDANCE : LONG_WORK_PROGRESS_GUIDANCE;
 }
 
 function replyGuidanceForOfferedTools(

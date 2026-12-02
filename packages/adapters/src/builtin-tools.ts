@@ -1065,13 +1065,19 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "skill_read",
     description:
-      "Load an Agent Skill by exact skillId or a unique exact name. The default returns SKILL.md and available reference paths. Call again with a listed path when you need that file.",
+      "Load an Agent Skill recipe. For a unique catalog name, pass only name, exactly as listed. Use skillId only when you have the exact catalog ID. The result includes SKILL.md and any available reference paths.",
     inputSchema: {
       type: "object",
       properties: {
-        skillId: { type: "string", description: "Exact skill id; preferred for ambiguous names." },
-        name: { type: "string", description: "Exact skill name from the catalog." },
-        file: { type: "string", description: "Relative reference file path listed by skill_read." },
+        skillId: {
+          type: ["string", "null"],
+          description: "Exact ID returned by the catalog. Omit when reading by name.",
+        },
+        name: { type: ["string", "null"], description: "Exact displayed name from the catalog." },
+        file: {
+          type: ["string", "null"],
+          description: "Omit on the first read. Use only a returned relative reference path.",
+        },
       },
     },
   },
@@ -1298,7 +1304,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "message_bot",
     description:
-      'Send a useful update, question, or result to another of the user\'s bots. You must call this tool to actually deliver it — writing the message in your own reply text (e.g. "[to Comms] ...") does not send anything and the recipient never sees it. Delivery is async and does not end your turn. Continue independent work; do not poll or send ack-only messages. Later updates only if they add something new.',
+      "Send an asynchronous request, question, or useful update to a teammate. Follow the incoming wake's reply instructions for delegated work. When the final text returns automatically, use this tool only for an interim update or a result that needs attachments. An explicit result replaces the automatic return. Use FYI for useful context that needs no action or reply.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1321,7 +1327,13 @@ export const builtinAgentTools: ConnectorTool[] = [
         intent: {
           type: "string",
           enum: ["request", "result", "question", "status", "fyi"],
-          description: "What the recipient should do with this message. Defaults to request.",
+          description:
+            "What the teammate should do. Defaults to request, or to result when replying to the teammate who requested this work.",
+        },
+        handoff: {
+          type: "boolean",
+          description:
+            "With request intent, transfer ownership of the whole task to the teammate. They report directly to the user in their own chat without returning their final answer to you.",
         },
       },
       required: ["message"],

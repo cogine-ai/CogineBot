@@ -188,6 +188,23 @@ describe("cross-chat history provenance", () => {
     expect(await trust.isOwnSettingsTainted(true)).toBe(true);
   });
 
+  it("keeps queued teammate content outside the owner's authority", async () => {
+    const trust = createRunTrust({} as never, {
+      run: { ...run, id: "run", spaceId: "space" },
+      sourceMessage: source,
+      ownerStartedRun: true,
+      outsidePeerInput: true,
+      messagingChannelRun: false,
+      restored: false,
+      connectedProviders: [],
+      catalogApprovalMarker: "fixture",
+    });
+
+    expect(await trust.receivedOutsideMessage()).toBe(true);
+    expect(await trust.isTainted()).toBe(true);
+    expect(await trust.isOwnSettingsTainted(true)).toBe(true);
+  });
+
   it("separates action taint from receipt of an outside message", async () => {
     const steering = { findFirst: vi.fn().mockResolvedValue(null) };
     const trust = createRunTrust({ steeringMessage: steering } as never, {

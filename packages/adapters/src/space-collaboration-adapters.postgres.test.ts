@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import type { JobPublisher } from "@rakazo/adapter-kit";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AgentRunRequest, JobPublisher } from "@rakazo/adapter-kit";
 import { stuckWorkStatusMessages } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
+  absorbQueuedPeerDeliveries,
   authorizeCollaborationRunStart,
   cancelRunsInTransaction,
   claimDelegatedApprovedEffect,
@@ -14,7 +17,7 @@ import {
   recheckDelegatedApprovalDispatch,
   updateSpaceCollaborationForMember,
 } from "@rakazo/db";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   connectAgent,
   messageConnectedAgent,
@@ -31,10 +34,14 @@ import {
 import { messageBot, returnBotMessageOutcome } from "./bot-messages.js";
 import { spawnBot } from "./child-bots.js";
 import type { ExecutorDeps } from "./executor.js";
-import { createRunExecutor } from "./executor.js";
+import { createRunExecutor, NO_RESPONSE } from "./executor.js";
+import { FakeSandboxProvider } from "./fake-sandbox.js";
 import { handoffToGroupBot } from "./group-handoff.js";
+import { LocalAgentHomeStore } from "./home.js";
 import { createJobReconciler } from "./job-reconciler.js";
 import { InMemoryRealtimeFanout } from "./realtime.js";
+import { ScriptedAgentRuntime } from "./scripted-runtime.js";
+import { EncryptedSecretStore } from "./secrets.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const describePostgres =
@@ -198,6 +205,7 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
       sender,
       target,
       run,
+      addBot,
       deps,
       enqueue,
       notify,
@@ -253,6 +261,519 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
       });
     return { source, target, connection, send };
   }
+
+  describe("Peer wake scripts", () => {
+    let firstSpace: number;
+    beforeEach(() => {
+      firstSpace = spaces.length;
+    });
+    afterEach(async () => {
+      const trialSpaces = spaces.slice(firstSpace);
+      const trialBots = (
+        await prisma.bot.findMany({ where: { spaceId: { in: trialSpaces } }, select: { id: true } })
+      ).map(({ id }) => id);
+      await prisma.agentConnection.deleteMany({
+        where: { OR: [{ requesterBotId: { in: trialBots } }, { targetBotId: { in: trialBots } }] },
+      });
+      await prisma.organization.deleteMany({ where: { id: { in: trialSpaces } } });
+      await prisma.user.deleteMany({ where: { id: { in: trialSpaces } } });
+    });
+
+    it("wakes the requester once when a delegate explicitly replies with the default intent", async () => {
+      const f = await fixture();
+      await f.send();
+      const delivery = await prisma.run.findFirstOrThrow({ where: { botId: f.target.bot.id } });
+      const running = await prisma.run.update({
+        where: { id: delivery.id },
+        data: { status: "running", startedAt: new Date() },
+      });
+      await expect(
+        messageBot(f.deps, running, f.target.bot, {
+          bot_id: f.sender.bot.id,
+          message: "The fixture passed",
+          deliveryKey: "explicit-reply",
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      await prisma.run.update({ where: { id: running.id }, data: { status: "completed" } });
+      await returnBotMessageOutcome(f.deps, running, f.target.bot, "The fixture passed");
+      expect(await prisma.run.count({ where: { parentRunId: running.id } })).toBe(1);
+      const reply = await prisma.run.findFirstOrThrow({ where: { parentRunId: running.id } });
+      expect(reply.origin).toBe("peer_return");
+      const inbound = await prisma.message.findUniqueOrThrow({
+        where: { id: reply.sourceMessageId! },
+      });
+      expect(inbound.blocks).toEqual([expect.objectContaining({ intent: "result" })]);
+    });
+
+    it("hands off a whole task once and leaves the final report in the recipient's chat", async () => {
+      const f = await fixture();
+      const scope = {
+        spaceId: f.spaceId,
+        userId: f.spaceId,
+        botId: f.target.bot.id,
+        threadId: f.target.thread.id,
+      };
+      const activeTask = await prisma.task.create({
+        data: { ...scope, prompt: "Existing work", status: "running" },
+      });
+      const busy = await prisma.run.create({
+        data: {
+          ...scope,
+          taskId: activeTask.id,
+          trigger: "user",
+          status: "waiting_input",
+          startedAt: new Date(),
+        },
+      });
+      const computer = await prisma.computer.create({
+        data: {
+          spaceId: f.spaceId,
+          userId: f.spaceId,
+          scopeKey: f.spaceId,
+          homeKey: f.spaceId,
+          kind: "fake",
+          state: "running",
+        },
+      });
+      await prisma.bot.update({
+        where: { id: f.target.bot.id },
+        data: { computerId: computer.id },
+      });
+      const handoff = {
+        bot_id: f.target.bot.id,
+        message: "Take the whole task and report back to the user",
+        intent: "request" as const,
+        handoff: true,
+      };
+      await expect(
+        messageBot(f.deps, f.run, f.sender.bot, { ...handoff, deliveryKey: "first-call" }),
+      ).resolves.toMatchObject({ ok: true });
+      await expect(
+        messageBot(f.deps, f.run, f.sender.bot, { ...handoff, deliveryKey: "retry-call" }),
+      ).resolves.toMatchObject({ ok: true, replayed: true });
+      const ordinaryRequest = "Can you also send an ordinary reply?";
+      await expect(
+        messageBot(f.deps, f.run, f.sender.bot, {
+          bot_id: f.target.bot.id,
+          message: ordinaryRequest,
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      const queued = { ...scope, trigger: "bot_message", status: "queued" };
+      expect(await prisma.run.count({ where: queued })).toBe(2);
+      const delivery = await prisma.run.findFirstOrThrow({
+        where: {
+          ...queued,
+          sourceMessage: {
+            blocks: { array_contains: [{ kind: "bot_message_received", handoff: true }] },
+          },
+        },
+      });
+      const ordinary = await prisma.run.findFirstOrThrow({
+        where: {
+          ...queued,
+          id: { not: delivery.id },
+          sourceMessage: {
+            blocks: { array_contains: [{ kind: "bot_message_received", text: ordinaryRequest }] },
+          },
+        },
+      });
+      await prisma.run.update({
+        where: { id: busy.id },
+        data: { status: "completed", completedAt: new Date() },
+      });
+
+      const report = "The task is complete. No action is required.";
+      const runScript = vi.fn(async function* (_request: AgentRunRequest) {
+        yield { type: "done" as const, text: report };
+      });
+      const dataDir = await mkdtemp(join(tmpdir(), "whole-task-handoff-"));
+      const executor = createRunExecutor({
+        prisma,
+        events: createThreadEvents(prisma),
+        jobs: f.deps.jobs,
+        runtime: { describe: () => new ScriptedAgentRuntime().describe(), run: runScript },
+        sandbox: new FakeSandboxProvider(),
+        home: new LocalAgentHomeStore(dataDir, prisma),
+        memory: { read: async () => ({ documents: [] }) },
+        memoryProviders: { resolve: async () => null },
+        secretStore: new EncryptedSecretStore("fixture-encryption-key"),
+        secrets: [],
+        dataDir,
+      } as unknown as ExecutorDeps);
+      try {
+        await executor.continueRun(delivery.id, "handoff-worker");
+        expect(runScript.mock.calls[0]?.[0].prompt).toContain("Own the task through completion");
+        expect(runScript.mock.calls[0]?.[0].prompt).not.toContain("ordinary reply");
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: ordinary.id } })).toMatchObject({
+          status: "queued",
+        });
+        expect(await prisma.run.count({ where: { parentRunId: delivery.id } })).toBe(0);
+        const recipient = await f.transcript(f.target.thread.id);
+        expect(recipient[0]?.blocks).toEqual([
+          expect.objectContaining({ kind: "bot_message_received", handoff: true }),
+        ]);
+        expect(recipient.at(-1)?.blocks).toEqual([{ kind: "text", text: report }]);
+        expect((await f.transcript()).map(({ blocks }) => blocks)).toEqual([
+          [
+            expect.objectContaining({
+              kind: "bot_message_sent",
+              handoff: true,
+              deliveryStatus: "completed",
+            }),
+          ],
+          [expect.objectContaining({ kind: "bot_message_sent", deliveryStatus: "waiting_peer" })],
+        ]);
+      } finally {
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    });
+
+    it("leaves a queued request for a run that can respond after bot creation", async () => {
+      const f = await fixture();
+      const scope = {
+        spaceId: f.spaceId,
+        userId: f.spaceId,
+        botId: f.target.bot.id,
+        threadId: f.target.thread.id,
+      };
+      const task = await prisma.task.create({
+        data: { ...scope, prompt: "Introduce the bot", status: "running" },
+      });
+      const introduction = await prisma.run.create({
+        data: { ...scope, taskId: task.id, trigger: "created", status: "running" },
+      });
+      await f.send();
+      const delivery = await prisma.run.findFirstOrThrow({
+        where: { ...scope, trigger: "bot_message" },
+      });
+
+      const adoption = await prisma.$transaction((tx) =>
+        absorbQueuedPeerDeliveries(tx, introduction),
+      );
+
+      expect(adoption.absorbed).toBe(false);
+      expect(await prisma.run.findUniqueOrThrow({ where: { id: delivery.id } })).toMatchObject({
+        status: "queued",
+        collaborationStatus: "waiting_peer",
+      });
+    });
+
+    it("settles a silent peer run without publishing a reply during reconciliation", async () => {
+      const f = await fixture();
+      await f.send();
+      const delivery = await prisma.run.findFirstOrThrow({ where: { botId: f.target.bot.id } });
+      await prisma.run.update({
+        where: { id: delivery.id },
+        data: { status: "completed", startedAt: new Date(), completedAt: new Date() },
+      });
+      const jobs: JobPublisher = {
+        enqueue: f.enqueue,
+        cancel: async () => {},
+        close: async () => {},
+      };
+      const reconciler = createJobReconciler({ prisma, jobs, events: createThreadEvents(prisma) });
+      await reconciler.reconcileOnce();
+      await reconciler.reconcileOnce();
+      expect(await prisma.run.count({ where: { parentRunId: delivery.id } })).toBe(0);
+      expect(await prisma.run.findUniqueOrThrow({ where: { id: delivery.id } })).toMatchObject({
+        collaborationStatus: "completed",
+        botOutcomeReturnedAt: expect.any(Date),
+      });
+    });
+
+    it("brings a queued teammate result into a routine without a second wake or reply", async () => {
+      const f = await fixture();
+      const computer = await prisma.computer.create({
+        data: {
+          spaceId: f.spaceId,
+          userId: f.spaceId,
+          scopeKey: f.spaceId,
+          homeKey: f.spaceId,
+          kind: "fake",
+          state: "running",
+        },
+      });
+      await prisma.bot.update({
+        where: { id: f.target.bot.id },
+        data: { computerId: computer.id },
+      });
+      const scope = {
+        spaceId: f.spaceId,
+        userId: f.spaceId,
+        botId: f.target.bot.id,
+        threadId: f.target.thread.id,
+      };
+      const result = "Independent verification passed for the candidate";
+      const dispatch = await messageBot(f.deps, f.run, f.sender.bot, {
+        bot_id: f.target.bot.id,
+        message: result,
+        intent: "result",
+        deliveryKey: "verification-result",
+      });
+      expect(dispatch.ok).toBe(true);
+      const [pending] = await f.recipientRuns();
+      expect(pending).toMatchObject({ status: "queued", leaseFence: 0 });
+      const task = await prisma.task.create({
+        data: { ...scope, prompt: "Follow up on the candidate", status: "queued" },
+      });
+      const routine = await prisma.routine.create({
+        data: { ...scope, name: "Follow up", prompt: task.prompt, crons: [] },
+      });
+      const followup = await prisma.run.create({
+        data: {
+          ...scope,
+          taskId: task.id,
+          routineId: routine.id,
+          trigger: "routine",
+          leaseFence: 1,
+          status: "queued",
+        },
+      });
+      const scripted = new ScriptedAgentRuntime();
+      const runScript = vi.fn((request: AgentRunRequest) =>
+        scripted.run({
+          ...request,
+          script: [
+            {
+              assistant: "The candidate is ready for the next step.",
+              toolCalls: [
+                {
+                  name: "message_bot",
+                  args: {
+                    bot_id: f.sender.bot.id,
+                    message: "Proceed with the verified candidate",
+                    intent: "result",
+                  },
+                },
+              ],
+              complete: true,
+            },
+          ],
+        }),
+      );
+      const dataDir = await mkdtemp(join(tmpdir(), "routine-peer-inbox-"));
+      const executor = createRunExecutor({
+        prisma,
+        events: createThreadEvents(prisma),
+        jobs: f.deps.jobs,
+        runtime: { describe: () => scripted.describe(), run: runScript },
+        sandbox: new FakeSandboxProvider(),
+        home: new LocalAgentHomeStore(dataDir, prisma),
+        memory: { read: async () => ({ documents: [] }) },
+        memoryProviders: { resolve: async () => null },
+        secretStore: new EncryptedSecretStore("fixture-encryption-key"),
+        secrets: [],
+        dataDir,
+      } as unknown as ExecutorDeps);
+      try {
+        await executor.continueRun(followup.id, "routine-worker");
+        expect(runScript.mock.calls[0]?.[0].prompt).toContain(task.prompt);
+        expect(runScript.mock.calls[0]?.[0].prompt).toContain(result);
+        await executor.continueRun(pending!.id, "stale-peer-worker");
+        expect(runScript).toHaveBeenCalledTimes(1);
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: pending!.id } })).toMatchObject({
+          status: "cancelled",
+          startedAt: null,
+        });
+        expect((await f.transcript()).map(({ blocks }) => blocks)).toEqual([
+          [expect.objectContaining({ kind: "bot_message_sent", deliveryStatus: "completed" })],
+          [
+            expect.objectContaining({
+              kind: "bot_message_received",
+              text: "Proceed with the verified candidate",
+            }),
+          ],
+        ]);
+      } finally {
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    });
+
+    it.each([
+      { restricted: false, label: "batches messages while a recipient is waiting for approval" },
+      { restricted: true, label: "preserves replies when messaging is disabled after batching" },
+    ])("$label", async ({ restricted }) => {
+      const f = await fixture();
+      const computer = await prisma.computer.create({
+        data: {
+          spaceId: f.spaceId,
+          userId: f.spaceId,
+          scopeKey: f.spaceId,
+          homeKey: f.spaceId,
+          kind: "fake",
+          state: "running",
+        },
+      });
+      await prisma.bot.update({
+        where: { id: f.target.bot.id },
+        data: { computerId: computer.id },
+      });
+      const task = await prisma.task.create({
+        data: {
+          spaceId: f.spaceId,
+          userId: f.spaceId,
+          botId: f.target.bot.id,
+          threadId: f.target.thread.id,
+          prompt: "Existing work",
+          status: "running",
+        },
+      });
+      const busy = await prisma.run.create({
+        data: {
+          spaceId: f.spaceId,
+          userId: f.spaceId,
+          botId: f.target.bot.id,
+          threadId: f.target.thread.id,
+          taskId: task.id,
+          trigger: "user",
+          status: "waiting_input",
+          startedAt: new Date(),
+        },
+      });
+      const second = await f.addBot("Reviewer");
+      const secondScope = {
+        spaceId: f.spaceId,
+        userId: f.spaceId,
+        botId: second.bot.id,
+        threadId: second.thread.id,
+      };
+      const secondTask = await prisma.task.create({
+        data: { ...secondScope, prompt: "Ask a teammate", status: "running" },
+      });
+      const secondRun = await prisma.run.create({
+        data: {
+          ...secondScope,
+          taskId: secondTask.id,
+          trigger: "user",
+          status: "running",
+          startedAt: new Date(),
+        },
+      });
+      const send = (run: typeof f.run, sender: typeof f.sender.bot, message: string) =>
+        messageBot(f.deps, run, sender, {
+          bot_id: f.target.bot.id,
+          message,
+          deliveryKey: message,
+        });
+      await Promise.all([
+        send(f.run, f.sender.bot, "First request"),
+        send(secondRun, second.bot, "Second request"),
+        send(secondRun, second.bot, "Second request"),
+      ]);
+      const pending = (await f.recipientRuns()).filter((row) => row.id !== busy.id);
+      expect(pending).toHaveLength(1);
+      const batch = pending[0]!;
+      expect((await f.transcript(f.target.thread.id)).map((row) => row.runId)).toEqual([
+        batch.id,
+        batch.id,
+      ]);
+      const runScript = vi.fn(async function* (request: AgentRunRequest) {
+        const result = request.prompt.includes("First request") ? "First result" : "Second result";
+        yield { type: "done" as const, text: restricted ? result : NO_RESPONSE };
+      });
+      const dataDir = await mkdtemp(join(tmpdir(), "peer-wake-scripts-"));
+      const executor = createRunExecutor({
+        prisma,
+        events: createThreadEvents(prisma),
+        jobs: f.deps.jobs,
+        runtime: { describe: () => new ScriptedAgentRuntime().describe(), run: runScript },
+        sandbox: new FakeSandboxProvider(),
+        home: new LocalAgentHomeStore(dataDir, prisma),
+        memory: { read: async () => ({ documents: [] }) },
+        memoryProviders: { resolve: async () => null },
+        secretStore: new EncryptedSecretStore("fixture-encryption-key"),
+        secrets: [],
+        dataDir,
+      } as unknown as ExecutorDeps);
+      try {
+        await executor.continueRun(batch.id, "busy-recipient-worker");
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: batch.id } })).toMatchObject({
+          status: "queued",
+          leaseFence: 0,
+        });
+        expect(runScript).not.toHaveBeenCalled();
+        if (restricted) {
+          await prisma.bot.update({
+            where: { id: f.target.bot.id },
+            data: { disabledBuiltinTools: ["message_bot"] },
+          });
+        }
+        await prisma.run.update({ where: { id: busy.id }, data: { status: "completed" } });
+        try {
+          await Promise.all([
+            executor.continueRun(batch.id, "recipient-worker-1"),
+            executor.continueRun(batch.id, "recipient-worker-2"),
+          ]);
+        } catch (error) {
+          const attempt = await prisma.attempt.findFirst({
+            where: { runId: batch.id },
+            orderBy: { fence: "desc" },
+          });
+          throw new Error(attempt?.error ?? "The scripted wake did not finish", { cause: error });
+        }
+        expect(runScript).toHaveBeenCalledTimes(1);
+        const firstPrompt = runScript.mock.calls[0]?.[0].prompt;
+        if (restricted) {
+          const separated = await prisma.run.findFirstOrThrow({
+            where: { botId: f.target.bot.id, status: "queued" },
+          });
+          await executor.continueRun(separated.id, "restricted-reply-worker");
+          const prompts = runScript.mock.calls.map(([request]) => request.prompt);
+          expect(prompts).toHaveLength(2);
+          expect(prompts.every((prompt) => prompt.includes("automatically returned"))).toBe(true);
+          expect(prompts.filter((prompt) => prompt.includes("First request"))).toHaveLength(1);
+          expect(prompts.filter((prompt) => prompt.includes("Second request"))).toHaveLength(1);
+          for (const [threadId, result] of [
+            [f.sender.thread.id, "First result"],
+            [second.thread.id, "Second result"],
+          ] as const) {
+            const messages = await f.transcript(threadId);
+            expect(messages).toHaveLength(2);
+            expect(messages[0]?.blocks).toEqual([
+              expect.objectContaining({ deliveryStatus: "completed" }),
+            ]);
+            expect(messages[1]?.blocks).toEqual([
+              expect.objectContaining({ kind: "bot_message_received", text: result }),
+            ]);
+          }
+          return;
+        }
+        expect(firstPrompt).toContain("First request");
+        expect(firstPrompt).toContain("Second request");
+        expect(firstPrompt).not.toContain("automatically returned");
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: batch.id } })).toMatchObject({
+          status: "completed",
+          leaseFence: 1,
+          collaborationStatus: "completed",
+          botOutcomeReturnedAt: expect.any(Date),
+        });
+        expect(await f.transcript(f.target.thread.id)).toHaveLength(2);
+        expect(await prisma.run.count({ where: { parentRunId: batch.id } })).toBe(0);
+        for (const senderThreadId of [f.sender.thread.id, second.thread.id]) {
+          expect((await f.transcript(senderThreadId)).map((row) => row.blocks)).toEqual([
+            [expect.objectContaining({ deliveryStatus: "completed" })],
+          ]);
+        }
+      } finally {
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    });
+
+    it("gives a connected agent its actual reply route and does not return text implicitly", async () => {
+      const left = await fixture();
+      const right = await fixture();
+      const connection = await connect(left, right);
+      await expect(connection.send()).resolves.toMatchObject({ ok: true });
+      const delivery = await prisma.run.findFirstOrThrow({ where: { parentRunId: left.run.id } });
+      const task = await prisma.task.findUniqueOrThrow({ where: { id: delivery.taskId } });
+      expect(task.prompt).toContain("message_agent");
+      expect(task.prompt).toContain(connection.source.address);
+      expect(task.prompt).not.toContain("automatically returned");
+      await prisma.run.update({ where: { id: delivery.id }, data: { status: "completed" } });
+      await returnBotMessageOutcome(right.deps, delivery, right.sender.bot, "The fixture passed");
+      expect(await prisma.run.count({ where: { parentRunId: delivery.id } })).toBe(0);
+    });
+  });
 
   it("keeps a reopened connection pending when an older response was already in flight", async () => {
     const left = await fixture();

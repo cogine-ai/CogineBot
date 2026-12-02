@@ -362,6 +362,14 @@ function toAgentTool(
     parameters: parametersFor(tool),
     prepareArguments: (args: unknown) => {
       const raw = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+      if (tool.name === "skill_read" && (!tool.route || tool.route.connectorId === "builtin")) {
+        // Responses represents omitted optional fields as null on strict tool calls.
+        const prepared = { ...raw };
+        for (const field of ["name", "skillId", "file"]) {
+          if (prepared[field] === null) delete prepared[field];
+        }
+        return prepared;
+      }
       if (tool.name === "destination.write") {
         return {
           collection: String(raw.collection ?? "notes"),

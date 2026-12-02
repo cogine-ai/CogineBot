@@ -300,6 +300,7 @@ export function createRunTrust(
     sourcePage?: boolean;
     waitingAnswer?: WaitingAnswer;
     ownerStartedRun: boolean;
+    outsidePeerInput?: boolean;
     messagingChannelRun: boolean;
     restored: boolean;
     connectedProviders: string[];
@@ -307,14 +308,17 @@ export function createRunTrust(
   },
 ) {
   const { run } = input;
-  const state = { tainted: !input.ownerStartedRun || input.restored, pageInput: false };
+  const state = {
+    tainted: !input.ownerStartedRun || input.restored || Boolean(input.outsidePeerInput),
+    pageInput: false,
+  };
   const recordPageInput = () => {
     state.tainted = true;
     state.pageInput = true;
   };
   if (input.sourcePage || input.waitingAnswer?.includesPage) recordPageInput();
   let earlierAttempt: Promise<boolean> | undefined;
-  let outsideMessageReceived = false;
+  let outsideMessageReceived = Boolean(input.outsidePeerInput);
   const receivedOutsideSteering = async (
     store: Pick<Prisma.TransactionClient, "steeringMessage">,
   ) =>

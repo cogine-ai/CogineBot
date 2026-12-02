@@ -2158,50 +2158,57 @@ describe("Pi connector tool dispatch", () => {
     });
   });
 
-  it("delivers a skill read larger than the tool result bound verbatim", async () => {
-    const skill = {
-      name: "large-skill",
-      description: "Large skill",
-      source: "user",
-      readOnly: false,
-      content: `---\nname: large-skill\n---\n${"1. Step kept for skill_update.\n".repeat(600)}`,
-    };
-    fakeAgentState.invoke = { name: "skill_read", args: { name: skill.name } };
-    const runtime = new PiAgentRuntime();
+  it.each([{}, { skillId: null, file: null }])(
+    "delivers a large skill verbatim when model-supplied optional fields are %o",
+    async (optionalFields) => {
+      const skill = {
+        name: "large-skill",
+        description: "Large skill",
+        source: "user",
+        readOnly: false,
+        content: `---\nname: large-skill\n---\n${"1. Step kept for skill_update.\n".repeat(600)}`,
+      };
+      fakeAgentState.invoke = { name: "skill_read", args: { name: skill.name, ...optionalFields } };
+      const executeTool = vi.fn(async (_name: string, _args: Record<string, unknown>) => skill);
+      const runtime = new PiAgentRuntime();
 
-    for await (const _event of runtime.run(
-      {
-        botId: "b",
-        threadId: "t",
-        runId: "large-skill",
-        prompt: "edit the skill",
-        instructions: "Read the skill before updating it.",
-        history: [],
-        tools: [
-          {
-            name: "skill_read",
-            description: "Load a skill by exact name",
-            inputSchema: { type: "object", properties: { name: { type: "string" } } },
-          },
-        ],
-        model: { provider: "test", id: "dispatch-test-model" },
-        executeTool: vi.fn(async () => skill),
-      },
-      {
-        operationId: "large-skill",
-        traceId: "large-skill",
-        spaceId: "w",
-        userId: "u",
-        signal: new AbortController().signal,
-      },
-    )) {
-      // Exhaust so the fake agent executes the tool.
-    }
+      for await (const _event of runtime.run(
+        {
+          botId: "b",
+          threadId: "t",
+          runId: "large-skill",
+          prompt: "edit the skill",
+          instructions: "Read the skill before updating it.",
+          history: [],
+          tools: [
+            {
+              name: "skill_read",
+              description: "Load a skill by exact name",
+              inputSchema: { type: "object", properties: { name: { type: "string" } } },
+            },
+          ],
+          model: { provider: "test", id: "dispatch-test-model" },
+          executeTool,
+        },
+        {
+          operationId: "large-skill",
+          traceId: "large-skill",
+          spaceId: "w",
+          userId: "u",
+          signal: new AbortController().signal,
+        },
+      )) {
+        // Exhaust so the fake agent executes the tool.
+      }
 
-    const result = fakeAgentState.toolResult as { content: Array<{ type: string; text: string }> };
-    expect(result.content[0]!.text.length).toBeGreaterThan(TOOL_RESULT_TEXT_LIMIT);
-    expect(JSON.parse(result.content[0]!.text)).toEqual(skill);
-  });
+      const result = fakeAgentState.toolResult as {
+        content: Array<{ type: string; text: string }>;
+      };
+      expect(result.content[0]!.text.length).toBeGreaterThan(TOOL_RESULT_TEXT_LIMIT);
+      expect(JSON.parse(result.content[0]!.text)).toEqual(skill);
+      expect(executeTool.mock.calls[0]?.[1]).toEqual({ name: skill.name });
+    },
+  );
 
   it("serialises object content instead of writing [object Object] for write_file", async () => {
     fakeAgentState.invoke = {

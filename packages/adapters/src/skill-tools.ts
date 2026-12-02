@@ -121,7 +121,7 @@ export async function skillReadFromTool(
     return { error: "name must be a string." };
   }
   const file = typeof input.file === "string" ? normalizeSkillFilePath(input.file) : undefined;
-  if (input.file !== undefined && !file) {
+  if (input.file !== undefined && input.file !== "" && !file) {
     return { error: "file must be a relative path within this skill." };
   }
   const name = input.name?.trim().toLowerCase();
@@ -167,7 +167,7 @@ export async function skillReadFromTool(
   }
   const paths = [...files.keys()].sort();
   if (file) {
-    const content = files.get(file);
+    const content = files.get(file) ?? (file === "SKILL.md" ? skill.content : undefined);
     if (content === undefined) return { error: "File not found in this skill.", files: paths };
     return { name: skill.name, file, content };
   }
