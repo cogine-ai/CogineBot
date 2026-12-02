@@ -86,7 +86,13 @@ test("integration brands render locally in both themes and in MCP discovery", as
   for (const theme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: theme });
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    await expect(github).toHaveCSS("filter", theme === "dark" ? "invert(1)" : "none");
+    const githubFilter = theme === "dark" ? "grayscale(1) invert(1)" : "grayscale(1)";
+    await expect(github).toHaveCSS("filter", githubFilter);
+    expect(
+      await brandedImages.evaluateAll((images) =>
+        images.every((image) => getComputedStyle(image).filter.includes("grayscale(1)")),
+      ),
+    ).toBe(true);
     for (const section of [0, 1, 2]) {
       await catalog.evaluate((element, index) => {
         element.scrollTop = index * (element.clientHeight - 72);
@@ -100,7 +106,7 @@ test("integration brands render locally in both themes and in MCP discovery", as
     await search.click();
     const result = dialog.getByText("github.com", { exact: true }).locator("..").locator("img");
     await expect(result).toHaveAttribute("src", (await github.getAttribute("src"))!);
-    await expect(result).toHaveCSS("filter", theme === "dark" ? "invert(1)" : "none");
+    await expect(result).toHaveCSS("filter", githubFilter);
     const unknown = dialog.getByText("Example", { exact: true }).locator("..");
     await expect(unknown.getByText("E", { exact: true })).toBeVisible();
     await result.scrollIntoViewIfNeeded();
