@@ -101,6 +101,51 @@ describePostgres("scoped tool writes (PostgreSQL)", () => {
     });
   });
 
+  it("edits notes in place without losing a write that lands after the read", async () => {
+    const added = await addScratchpadItemFromTool(
+      { prisma },
+      { spaceId, botId, userId, title: "Shared notes", notes: "A: running" },
+    );
+    if (!("item" in added)) throw new Error("Note fixture was not created");
+    const itemId = added.item.id;
+    const appended = await updateScratchpadItemFromTool(
+      { prisma },
+      { spaceId, botId, userId, itemId, appendNotes: "B: queued" },
+    );
+    expect(appended).toEqual({ item: expect.objectContaining({ notes: "A: running\nB: queued" }) });
+    const replaced = await updateScratchpadItemFromTool(
+      { prisma },
+      { spaceId, botId, userId, itemId, replaceInNotes: { old: "A: running", new: "A: done" } },
+    );
+    expect(replaced).toEqual({ item: expect.objectContaining({ notes: "A: done\nB: queued" }) });
+
+    let raced = false;
+    const racing = prisma.$extends({
+      query: {
+        scratchpadItem: {
+          async findFirst({ args, query }) {
+            const found = await query(args);
+            if (found?.id === itemId && !raced) {
+              raced = true;
+              await prisma.scratchpadItem.update({
+                where: { id: itemId },
+                data: { notes: "A: done\nB: queued\nC: queued" },
+              });
+            }
+            return found;
+          },
+        },
+      },
+    });
+    const result = await updateScratchpadItemFromTool(
+      { prisma: racing as unknown as PrismaClient },
+      { spaceId, botId, userId, itemId, appendNotes: "D: queued" },
+    );
+    expect(result).toEqual({
+      item: expect.objectContaining({ notes: "A: done\nB: queued\nC: queued\nD: queued" }),
+    });
+  });
+
   it("does not remove a note whose owner changes after it was read", async () => {
     const added = await addScratchpadItemFromTool(
       { prisma },

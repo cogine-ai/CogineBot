@@ -911,14 +911,28 @@ export const builtinAgentTools: ConnectorTool[] = [
   },
   {
     name: "scratchpad_update",
-    description: "Update a scratchpad item's title, status, or notes.",
+    description:
+      "Update a scratchpad item's title, status, or notes. Change notes with the smallest edit that works: appendNotes adds a line at the end, replaceInNotes swaps one exact piece of the current notes (new may be empty to remove it), and notes replaces everything, so use it only when most of the text changes. appendNotes and replaceInNotes can be sent together; notes cannot be combined with them. Notes hold at most 4000 characters.",
     inputSchema: {
       type: "object",
       properties: {
         itemId: { type: "string" },
         title: { type: "string" },
         status: { type: "string", enum: ["open", "parked", "done"] },
-        notes: { type: "string" },
+        notes: { type: "string", description: "Replaces all of the notes." },
+        appendNotes: {
+          type: "string",
+          description: "Added after the current notes on a new line.",
+        },
+        replaceInNotes: {
+          type: "object",
+          description: "Swaps one exact piece of the current notes. old must match exactly once.",
+          properties: {
+            old: { type: "string", description: "Exact text to replace." },
+            new: { type: "string", description: "Replacement text; empty removes old." },
+          },
+          required: ["old", "new"],
+        },
       },
       required: ["itemId"],
     },

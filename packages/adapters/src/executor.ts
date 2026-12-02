@@ -7762,6 +7762,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
               title: args.title !== undefined ? String(args.title) : undefined,
               status: args.status !== undefined ? String(args.status) : undefined,
               notes: args.notes !== undefined ? String(args.notes) : undefined,
+              appendNotes: args.appendNotes !== undefined ? String(args.appendNotes) : undefined,
+              // The store checks the shape; a model can send anything here.
+              replaceInNotes: args.replaceInNotes as { old: string; new: string } | undefined,
             });
             return finish(updated);
           }
