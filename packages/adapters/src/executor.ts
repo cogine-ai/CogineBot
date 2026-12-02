@@ -3921,6 +3921,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
               connectionApprovalEffectKey,
               sharedPageApproval,
             );
+          if (allowSilentPeerStatus) {
+            await serializeProgress(() => publishMidTurnNarration({ beforeHumanInput: true }));
+          }
           try {
             const paused = await deps.events.pauseRunForInput({
               ...input,
@@ -10107,11 +10110,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (historyEvidence !== undefined && !(await canReadMyChats())) continue;
               const pause = await requestPause(async () => {
                 if (!(await renewRunLease(deps, runId, workerId, fence))) return false;
-                if (allowSilentPeerStatus) {
-                  await serializeProgress(() =>
-                    publishMidTurnNarration({ beforeHumanInput: true }),
-                  );
-                }
                 const safeText = redactSecrets(event.text, runSecrets);
                 const safeDetail = event.detail
                   ? redactSecrets(event.detail, runSecrets)
