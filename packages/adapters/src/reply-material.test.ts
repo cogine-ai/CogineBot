@@ -64,3 +64,29 @@ it("preserves pending actions and the end of long evidence", () => {
   expect(result).toContain("Only 58 rows. Row 59 failed.");
   expect(result).not.toContain("/fixture/roster");
 });
+
+it("retains reported action and its source when competing check results fill the index", () => {
+  const text = [
+    "网页已验证通过。",
+    "文件已验证通过。",
+    "表格已验证通过。",
+    "后台任务已验证通过。",
+    "移动端未验证。",
+    "新权限尚未批准。",
+    "请打开「验证记录」确认能否交付。",
+  ].join("\n");
+  const material = buildReplyMaterial(
+    [{ kind: "peer report", author: "Reviewer", text }],
+    "报名工作进展怎么样？",
+  );
+  const [source] = JSON.parse(material.split("\n")[2]!);
+  expect(source.author).toBe("Reviewer");
+  expect(source.reportedUserActions).toEqual(["请打开「验证记录」确认能否交付。"]);
+  expect(source.excerpts).toContain("移动端未验证。");
+  expect(
+    buildReplyMaterial(
+      [{ kind: "tool result", text: '{"userAction":"none","status":"done"}' }],
+      "Are we done?",
+    ),
+  ).not.toContain("reportedUserActions");
+});

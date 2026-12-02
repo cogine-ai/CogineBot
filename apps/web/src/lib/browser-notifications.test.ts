@@ -120,14 +120,15 @@ describe("browser notifications", () => {
   });
 
   it("keeps the outcome and bounds the preview independently of the full reply", () => {
-    const lead = "Registration is open. Review the schedule in this conversation.";
+    const lead =
+      "The signup fix is ready for review. Open the verification record to decide whether to release it.";
     const text = `${lead}\n\n${"Details for the full reply. ".repeat(100)}TAIL_OF_REPLY`;
     const alert = browserNotificationMessage(
       event({ payload: { role: "bot", blocks: [{ kind: "text", text }] } }),
       "Chief",
     );
     expect(alert.body).toHaveLength(180);
-    expect(alert.body).toMatch(/^Registration is open/);
+    expect(alert.body).toContain(lead);
     expect(alert.body).not.toContain("TAIL_OF_REPLY");
   });
 
