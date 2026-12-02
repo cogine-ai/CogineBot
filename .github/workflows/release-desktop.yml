@@ -3,6 +3,13 @@ name: release-desktop
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/release-desktop.yml"
+      - ".npmrc"
+      - "apps/desktop/package.json"
+      - "pnpm-lock.yaml"
   workflow_dispatch:
 
 permissions:
@@ -11,26 +18,27 @@ permissions:
 concurrency:
   # Stable releases must validate and publish serially. Per-tag concurrency would let an older
   # release validate before a newer one publishes, then overwrite GitHub's "latest" pointer.
-  group: release-desktop-stable
+  group: ${{ github.event_name == 'pull_request' && format('release-desktop-pr-{0}', github.event.pull_request.number) || 'release-desktop-stable' }}
   queue: max
   cancel-in-progress: false
 
 jobs:
   validate:
-    name: Validate stable release
+    name: Select and validate desktop build
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       version: ${{ steps.release.outputs.version }}
-      sha: ${{ steps.release.outputs.sha }}
+      sha: ${{ steps.release.outputs.sha || github.sha }}
       platforms: ${{ steps.platforms.outputs.include }}
-      windows_signing: ${{ steps.windows_signing.outputs.enabled }}
+      windows_signing: ${{ steps.windows_signing.outputs.enabled || 'false' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Validate tag, version, ancestry, and monotonicity
+        if: github.event_name != 'pull_request'
         id: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -89,6 +97,7 @@ jobs:
             echo "sha=$tag_sha"
           } >> "$GITHUB_OUTPUT"
       - name: Resolve Windows signing mode
+        if: github.event_name != 'pull_request'
         id: windows_signing
         env:
           HAS_WINDOWS_CERTIFICATE: ${{ secrets.DESKTOP_WIN_CSC_LINK != '' }}
@@ -104,12 +113,17 @@ jobs:
               exit 1
               ;;
           esac
-      - name: Include every supported desktop platform
+      - name: Select desktop platforms
         id: platforms
         shell: bash
         run: |
           set -euo pipefail
-          include='[{"os":"macos-26","artifact":"macos"},{"os":"ubuntu-24.04","artifact":"linux"},{"os":"windows-2022","artifact":"windows"}]'
+          windows='{"os":"windows-2022","artifact":"windows"}'
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            include="[$windows]"
+          else
+            include='[{"os":"macos-26","artifact":"macos"},{"os":"ubuntu-24.04","artifact":"linux"},'"${windows}"']'
+          fi
           echo "include=$include" >> "$GITHUB_OUTPUT"
 
   build:
@@ -131,6 +145,11 @@ jobs:
         with:
           node-version: 22
       - run: pnpm install --frozen-lockfile
+        if: runner.os != 'Windows'
+      # TypeScript resolves its native executable path before locating lib.d.ts.
+      # On Windows a pnpm hard link can resolve to the store instead of the package.
+      - run: pnpm install --frozen-lockfile --config.package-import-method=copy
+        if: runner.os == 'Windows'
       - name: Build renderer and Electron main process
         run: pnpm --filter @rakazo/web build && pnpm --filter @rakazo/desktop build
         env:
@@ -191,8 +210,8 @@ jobs:
         shell: bash
         env:
           WINDOWS_SIGNING: ${{ needs.validate.outputs.windows_signing }}
-          WIN_CSC_LINK: ${{ secrets.DESKTOP_WIN_CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.DESKTOP_WIN_CSC_KEY_PASSWORD }}
+          WIN_CSC_LINK: ${{ github.ref_type == 'tag' && secrets.DESKTOP_WIN_CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ github.ref_type == 'tag' && secrets.DESKTOP_WIN_CSC_KEY_PASSWORD || '' }}
         run: >-
           pnpm --filter @rakazo/desktop exec electron-builder
           --win --x64 --publish never "-c.forceCodeSigning=$WINDOWS_SIGNING"
@@ -220,6 +239,10 @@ jobs:
           $installerName = $installers[0].Name
           if ($installerName -notmatch '^[A-Za-z0-9._-]+$') { throw "Installer name must be GitHub-safe." }
           $updateFeed = Get-Content -Raw "apps/desktop/out/latest.yml"
+          $version = (Get-Content -Raw "apps/desktop/package.json" | ConvertFrom-Json).version
+          if ($updateFeed -notmatch "(?m)^version: $([regex]::Escape($version))\r?$") {
+            throw "Windows update feed does not match the desktop package version."
+          }
           foreach ($pattern in @("(?m)^path: $([regex]::Escape($installerName))\r?$", "(?m)^  - url: $([regex]::Escape($installerName))\r?$")) {
             if ($updateFeed -notmatch $pattern) { throw "Windows update feed does not name the actual installer." }
           }
@@ -278,6 +301,7 @@ jobs:
 
   publish:
     name: Attest and publish complete release
+    if: github.ref_type == 'tag' && github.event_name != 'pull_request'
     needs: [validate, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
