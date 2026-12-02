@@ -33,6 +33,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { ActiveBotGlyph } from "../../components/ai/CollaborationMarker";
+import { Shimmer } from "../../components/ai/primitives";
 import { VoiceChatCard } from "../../components/call/VoiceChatCard";
 import { DelegatedApprovalCard } from "../../components/DelegatedApprovalCard";
 import type { ArtifactTarget } from "../../lib/artifact-open";
@@ -47,6 +48,8 @@ import { continuesSingleBotGroup } from "./single-bot-message-layout";
 
 export const Transcript = memo(function Transcript({
   paused,
+  readOnly,
+  loading,
   botName,
   singleBot,
   scrollRef,
@@ -87,6 +90,8 @@ export const Transcript = memo(function Transcript({
   onOpenComputer,
 }: {
   paused: boolean;
+  readOnly: boolean;
+  loading: boolean;
   botName?: string;
   singleBot?: Pick<Bot, "id" | "color">;
   scrollRef: RefObject<HTMLDivElement | null>;
@@ -394,7 +399,16 @@ export const Transcript = memo(function Transcript({
   );
 
   return (
-    <div className="relative flex min-h-0 flex-1">
+    <div className="relative flex min-h-0 flex-1" inert={readOnly}>
+      {loading ? (
+        <div
+          role="status"
+          data-testid="thread-loading"
+          className="pointer-events-none absolute inset-0 grid place-items-center text-sm"
+        >
+          <Shimmer>{t`Loading…`}</Shimmer>
+        </div>
+      ) : null}
       <div
         ref={scrollRef}
         data-testid="transcript"

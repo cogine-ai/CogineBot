@@ -410,6 +410,79 @@ async function ready(page: Page) {
   await expect(page.getByRole("combobox", { name: "Message Chief", exact: true })).toBeVisible();
 }
 
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`switching bots keeps the chat layout and shows visited transcripts in ${colorScheme} mode`, async ({
+    page,
+  }, testInfo) => {
+    await page.emulateMedia({ colorScheme });
+    const { state, errors } = await mockChat(page);
+    const stream = await controlledStream(page);
+    const withMessage = (snapshot: ThreadSnapshot, text: string): ThreadSnapshot => ({
+      ...snapshot,
+      messages: [
+        {
+          id: `message-${snapshot.botId}`,
+          threadId: snapshot.threadId,
+          botId: snapshot.botId,
+          seq: 0,
+          role: "bot",
+          blocks: [{ kind: "text", text }],
+          createdAt: stamp,
+        },
+      ],
+    });
+    state.bootstrap = (route, data) =>
+      json(route, { ...data, thread: withMessage(data.thread!, "Chief notes") });
+    const cold = deferred();
+    const warm = deferred();
+    state.thread = async (route, data) => {
+      if (data.botId === "research-one") {
+        await cold.promise;
+        return json(route, withMessage(data, "Research notes"));
+      }
+      await warm.promise;
+      return json(route, withMessage(data, "Updated Chief notes"));
+    };
+    await ready(page);
+    await expect.poll(stream.activeTargets).toEqual(["bot:chief"]);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
+    const transcript = page.getByTestId("transcript");
+    const sidebar = page.getByTestId("bots-sidebar");
+    const before = await transcript.boundingBox();
+    const bootstraps = state.bootstrapRequests;
+    const loading = page.getByTestId("thread-loading");
+    const connection = page.getByTestId("connection-status");
+
+    try {
+      await sidebar.locator('[data-roster-bot-id="research-one"]').click();
+      await expect(loading).toBeVisible();
+      await expect(transcript.getByText("Chief notes", { exact: true })).toHaveCount(0);
+      await expect(connection).toHaveCount(0);
+      expect(await transcript.boundingBox()).toEqual(before);
+      await captureScreenshot(page, testInfo, `first-bot-visit-${colorScheme}`);
+      cold.resolve();
+      await expect(transcript.getByText("Research notes", { exact: true })).toBeVisible();
+      await expect(loading).toHaveCount(0);
+
+      await sidebar.locator('[data-roster-bot-id="chief"]').click();
+      await expect(transcript.getByText("Chief notes", { exact: true })).toBeVisible();
+      await expect(transcript.getByText("Research notes", { exact: true })).toHaveCount(0);
+      await expect(loading).toHaveCount(0);
+      await expect(connection).toHaveCount(0);
+      expect(await transcript.boundingBox()).toEqual(before);
+      await captureScreenshot(page, testInfo, `cached-bot-visit-${colorScheme}`);
+      warm.resolve();
+      await expect(transcript.getByText("Updated Chief notes", { exact: true })).toBeVisible();
+      expect(await transcript.boundingBox()).toEqual(before);
+      expect(state.bootstrapRequests).toBe(bootstraps);
+      expect(errors).toEqual([]);
+    } finally {
+      cold.resolve();
+      warm.resolve();
+    }
+  });
+}
+
 async function readyWithFrozenClock(page: Page) {
   await page.clock.install({ time: new Date(stamp) });
   await page.clock.pauseAt(new Date(Date.parse(stamp) + 86_400_000));
