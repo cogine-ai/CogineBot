@@ -675,8 +675,7 @@ import {
   skillReadFromTool,
   skillUpdateFromTool,
 } from "./skill-tools.js";
-import { recordT3ThreadBinding, T3_BINDING_TOOLS } from "./t3-thread-binding.js";
-import { isT3CheckRoutine } from "./t3-thread-wake.js";
+import { recordT3ThreadBinding, runIsT3Check, T3_BINDING_TOOLS } from "./t3-thread-binding.js";
 import {
   continueRunClaimFence,
   DESKTOP_HELD_FOR_TAKEOVER_MESSAGE,
@@ -3103,15 +3102,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ![CATALOG_SEARCH, CATALOG_LOAD].includes(tool.route.toolName),
         );
         // A one-off T3 check sets the next one itself; no other routine run schedules.
-        const allowSchedulePrompts =
-          run.trigger === "routine" && run.routineId
-            ? await deps.prisma.routine
-                .findUnique({
-                  where: { id: run.routineId },
-                  select: { name: true, crons: true },
-                })
-                .then((routine) => routine !== null && isT3CheckRoutine(routine))
-            : false;
+        const allowSchedulePrompts = await runIsT3Check(deps.prisma, run);
         const builtins = [
           ...selectBuiltinToolsForRun({
             allowSchedulePrompts,

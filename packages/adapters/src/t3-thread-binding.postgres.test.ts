@@ -8,6 +8,7 @@ import {
   applyT3PushObservation,
   cancelT3CheckSchedules,
   recordT3ThreadBinding,
+  runIsT3Check,
 } from "./t3-thread-binding.js";
 import { type T3Observation, t3CheckScheduleName } from "./t3-thread-wake.js";
 
@@ -554,6 +555,18 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         }),
       );
       expect(await prisma.routine.findUnique({ where: { id: pending } })).not.toBeNull();
+    });
+
+    it("recognizes a run started by a one-off check and fails closed otherwise", async () => {
+      const t = await setup();
+      const routineId = await check(t, t3CheckScheduleName("t3-a", "1"));
+      const other = await check(t, "Remind me tomorrow", { delayMinutes: 600 });
+      expect(await runIsT3Check(prisma, { trigger: "routine", routineId })).toBe(true);
+      expect(await runIsT3Check(prisma, { trigger: "user", routineId })).toBe(false);
+      expect(await runIsT3Check(prisma, { trigger: "routine", routineId: other })).toBe(false);
+      expect(await runIsT3Check(prisma, { trigger: "routine", routineId: "missing" })).toBe(false);
+      expect(await runIsT3Check(prisma, { trigger: "routine" })).toBe(false);
+      expect(await runIsT3Check({} as never, { trigger: "routine", routineId })).toBe(false);
     });
 
     it("can be cancelled directly", async () => {

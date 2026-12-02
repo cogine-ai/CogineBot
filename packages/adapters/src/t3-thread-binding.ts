@@ -9,6 +9,7 @@ import { cancelScheduleFromTool } from "./schedule-tools.js";
 import {
   buildT3WakePrompt,
   decideT3Wake,
+  isT3CheckRoutine,
   T3_POLL_MS,
   T3_PUSH_RECONCILE_MS,
   type T3Observation,
@@ -140,6 +141,26 @@ export async function recordT3ThreadBinding(
   });
   await scheduleWatch(deps, binding.id, nextCheckAt);
   return binding.id;
+}
+
+/**
+ * Whether a run was started by a one-off T3 check the Bot set for itself. Any doubt answers no,
+ * which keeps the schedule tools hidden.
+ */
+export async function runIsT3Check(
+  prisma: Pick<PrismaClient, "routine">,
+  run: { trigger: string; routineId?: string | null },
+): Promise<boolean> {
+  if (run.trigger !== "routine" || !run.routineId) return false;
+  try {
+    const routine = await prisma.routine.findUnique({
+      where: { id: run.routineId },
+      select: { name: true, crons: true },
+    });
+    return routine !== null && isT3CheckRoutine(routine);
+  } catch {
+    return false;
+  }
 }
 
 /** Cancel the one-off checks the Bot set for a thread whose work has ended. */
