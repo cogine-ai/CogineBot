@@ -118,4 +118,39 @@ describe("T3 native reads", () => {
     ).resolves.toBe("unverified");
     expect(wire.calls).toHaveLength(3);
   });
+
+  it("requires a workflow check on the pull request's repository to verify CI", async () => {
+    const summary = { ...candidate, headSha: candidate.head };
+    const review = { status: "success", url: "https://review.example.com/checks/123" };
+    const otherRepository = {
+      status: "success",
+      url: "https://github.com/example/other/actions/runs/123/job/456",
+    };
+    const workflow = {
+      status: "success",
+      url: "https://github.com/example/docs/actions/runs/123/job/456",
+    };
+    const placeholder = { status: "pending", placeholder: true };
+    wire.replies.push(
+      summary,
+      { checks: [review, otherRepository] },
+      summary,
+      summary,
+      { checks: [review, workflow] },
+      summary,
+      summary,
+      { checks: [workflow, placeholder] },
+      summary,
+    );
+
+    await expect(readT3PullRequestCi(connection, project, candidate, signal)).resolves.toBe(
+      "unverified",
+    );
+    await expect(readT3PullRequestCi(connection, project, candidate, signal)).resolves.toBe(
+      "passed",
+    );
+    await expect(readT3PullRequestCi(connection, project, candidate, signal)).resolves.toBe(
+      "unverified",
+    );
+  });
 });

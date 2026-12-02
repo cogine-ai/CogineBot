@@ -173,7 +173,16 @@ const prSummary = z.object({
   baseBranch: z.string(),
   headSha: z.string().optional(),
 });
-const prChecks = z.object({ checks: z.array(z.object({ status: z.string() })) });
+const prChecks = z.object({
+  checks: z.array(
+    z.object({
+      status: z.string(),
+      url: z.string().nullish(),
+      placeholder: z.boolean().optional(),
+    }),
+  ),
+  workflowApprovalsRequired: z.number().optional(),
+});
 
 export async function readT3PullRequestCi(
   connection: T3NativeConnection,
@@ -214,8 +223,22 @@ export async function readT3PullRequestCi(
     await nativeRead(connection, "pullRequests.checks", ref, deadline),
   );
   if (!checks.success || !(await headMatches())) return "unverified";
-  const statuses = checks.data.checks.map(({ status }) => status);
-  if (!statuses.length) return "not_run";
+  if ((checks.data.workflowApprovalsRequired ?? 0) > 0) return "pending";
+  if (!checks.data.checks.length) return "not_run";
+  if (checks.data.checks.some((check) => check.placeholder)) return "unverified";
+
+  const workflowPath = `/${project.repository.toLowerCase()}/actions/runs/`;
+  const statuses = checks.data.checks
+    .filter((check) => {
+      const details = check.url ? URL.parse(check.url) : null;
+      return (
+        details?.origin === url.origin &&
+        details.pathname.toLowerCase().startsWith(workflowPath) &&
+        /^\d+(?:\/job\/\d+)?\/?$/.test(details.pathname.slice(workflowPath.length))
+      );
+    })
+    .map(({ status }) => status);
+  if (!statuses.length) return "unverified";
   if (statuses.some((status) => ["failure", "cancelled"].includes(status))) return "failed";
   if (statuses.some((status) => ["pending", "action-required"].includes(status))) return "pending";
   if (statuses.every((status) => status === "skipped")) return "skipped";
