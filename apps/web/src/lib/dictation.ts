@@ -8,9 +8,9 @@ import { getUiLocalePreference } from "./i18n.js";
 import type { RpcRecoveryScope } from "./rpc.js";
 import {
   captureRpcRecoveryScope,
+  effectiveRpcSpaceId,
   isRpcRecoveryScopeCurrent,
   noteSubscriptionRequired,
-  selectedSpaceId,
   withSpaceHeaders,
 } from "./rpc.js";
 import { errorText } from "./user-error.js";
@@ -248,7 +248,7 @@ export class Dictation {
   }): Promise<void> {
     this.stop("replace");
     const mine = this.token;
-    const spaceId = selectedSpaceId();
+    const spaceId = effectiveRpcSpaceId();
     this.recoveryScope = captureRpcRecoveryScope(spaceId);
     this.onFinal = opts.onFinal;
     this.set({ status: "listening", transcript: "" });

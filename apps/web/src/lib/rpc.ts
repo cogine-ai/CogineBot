@@ -160,6 +160,10 @@ export function selectedSpaceId(): string | null {
   }
 }
 
+export function effectiveRpcSpaceId(): string | null {
+  return selectedSpaceId() ?? implicitRpcSpaceId();
+}
+
 export function selectSpace(id: string): boolean {
   try {
     window.localStorage.setItem(SPACE_STORAGE_KEY, id);
@@ -184,10 +188,10 @@ export function clearSpaceSelection(): void {
   }
 }
 
-/** Adds `x-rakazo-space-id` when a space is selected. */
+/** Adds `x-rakazo-space-id` for the request's Space. */
 export function withSpaceHeaders(
   init?: HeadersInit,
-  spaceId: string | null = selectedSpaceId(),
+  spaceId: string | null = effectiveRpcSpaceId(),
 ): Headers {
   const headers = new Headers(init);
   if (spaceId) headers.set("x-rakazo-space-id", spaceId);
@@ -223,9 +227,7 @@ const link = new RPCLink<RpcClientContext>({
       });
     }
     const spaceId =
-      options.context.spaceId === undefined
-        ? (selectedSpaceId() ?? implicitRpcSpaceId())
-        : options.context.spaceId;
+      options.context.spaceId === undefined ? effectiveRpcSpaceId() : options.context.spaceId;
     const scope = {
       ...captureRpcRecoveryScope(spaceId),
       sessionGeneration: options.context.ownerGeneration ?? rpcSessionGeneration,

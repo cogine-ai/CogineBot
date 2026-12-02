@@ -10,7 +10,14 @@ import {
   webSpeechNeedsServerFallback,
 } from "./dictation.js";
 import { bootstrapI18n, getActiveUiLocale, setCatalogLoadersForTests } from "./i18n.js";
-import { selectSpace, subscribeSubscriptionRequired, synchronizeRpcSession } from "./rpc.js";
+import {
+  currentRpcSessionGeneration,
+  currentSpaceSelectionGeneration,
+  rememberImplicitRpcSpace,
+  selectSpace,
+  subscribeSubscriptionRequired,
+  synchronizeRpcSession,
+} from "./rpc.js";
 import { UI_LOCALES } from "./ui-locale.js";
 
 afterEach(() => {
@@ -80,6 +87,32 @@ function stubCatalogs() {
 }
 
 describe("Dictation recorder fallback", () => {
+  it("sends transcription to the verified Space when none is stored", async () => {
+    vi.stubGlobal("window", { localStorage: { getItem: () => null } });
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ text: "Transcript" }),
+    );
+    stubRecorderFallback(fetchMock);
+    synchronizeRpcSession("authenticated", "dictation-user", "dictation-session");
+    rememberImplicitRpcSpace(
+      "space-current",
+      currentRpcSessionGeneration(),
+      currentSpaceSelectionGeneration(),
+    );
+    try {
+      const dictation = new Dictation();
+      const onFinal = vi.fn();
+      await dictation.listen({ mode: "hold", transcribe: true, onFinal });
+      dictation.submitHold();
+      await vi.waitFor(() => expect(onFinal).toHaveBeenCalledWith("Transcript"));
+      expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("x-rakazo-space-id")).toBe(
+        "space-current",
+      );
+    } finally {
+      synchronizeRpcSession("anonymous");
+    }
+  });
+
   it.each(speechPreferenceCases)(
     "sends only the known language hint for preference %s / browser %s",
     async (preference, language, hint) => {

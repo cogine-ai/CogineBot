@@ -482,9 +482,7 @@ export const Transcript = memo(function Transcript({
                       className={singleChat ? "mt-0 mb-[22px]" : undefined}
                     />
                   ) : null}
-                  <div className="contents" inert={readOnly}>
-                    <VoiceChatCard group={item} revealMessageId={scrollRequest?.messageId} />
-                  </div>
+                  <VoiceChatCard group={item} revealMessageId={scrollRequest?.messageId} />
                 </div>
               );
             }

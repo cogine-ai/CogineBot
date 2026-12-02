@@ -431,14 +431,44 @@ for (const colorScheme of ["light", "dark"] as const) {
         },
       ],
     });
-    state.bootstrap = (route, data) =>
-      json(route, { ...data, thread: withMessage(data.thread!, "Chief notes") });
+    state.bootstrap = (route, data) => {
+      const thread = withMessage(data.thread!, "Chief notes");
+      thread.messages.push(
+        {
+          id: "cached-voice-turn",
+          threadId: thread.threadId,
+          seq: 1,
+          role: "user",
+          callId: "cached-call",
+          blocks: [{ kind: "text", text: "A recorded voice message" }],
+          createdAt: stamp,
+        },
+        {
+          id: "cached-voice-marker",
+          threadId: thread.threadId,
+          seq: 2,
+          role: "bot",
+          callId: "cached-call",
+          blocks: [
+            { kind: "voice_call", callId: "cached-call", title: "Voice notes", farewell: "" },
+          ],
+          createdAt: stamp,
+        },
+      );
+      return json(route, { ...data, thread });
+    };
     const cold = deferred();
     const warm = deferred();
+    const outage = deferred();
+    let failWarmRead = false;
     state.thread = async (route, data) => {
       if (data.botId === "research-one") {
         await cold.promise;
         return json(route, withMessage(data, "Research notes"));
+      }
+      if (failWarmRead) {
+        await outage.promise;
+        return internalReadFailure(route);
       }
       await warm.promise;
       return json(route, withMessage(data, "Updated Chief notes"));
@@ -470,6 +500,9 @@ for (const colorScheme of ["light", "dark"] as const) {
         transcript.getByRole("paragraph").filter({ hasText: "Chief notes" }),
       ).toHaveCount(1);
       await expect(transcript.getByRole("button", { name: "Reply", exact: true })).toHaveCount(0);
+      const voice = transcript.getByTestId("voice-chat-card");
+      await voice.getByRole("button", { name: /Show transcript/ }).click();
+      await expect(voice.getByText("A recorded voice message", { exact: true })).toBeVisible();
       await expect(transcript.getByText("Research notes", { exact: true })).toHaveCount(0);
       await expect(loading).toHaveCount(0);
       await expect(connection).toHaveCount(0);
@@ -480,10 +513,19 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(transcript.getByRole("button", { name: "Reply", exact: true })).toHaveCount(1);
       expect(await transcript.boundingBox()).toEqual(before);
       expect(state.bootstrapRequests).toBe(bootstraps);
+      await sidebar.locator('[data-roster-bot-id="research-one"]').click();
+      await expect.poll(stream.activeTargets).toEqual(["bot:research-one"]);
+      failWarmRead = true;
+      await sidebar.locator('[data-roster-bot-id="chief"]').click();
+      await expect(transcript.getByText("Updated Chief notes", { exact: true })).toBeVisible();
+      outage.resolve();
+      await expect(connection).toContainText("Waiting for connection");
+      await expect(transcript.getByText("Updated Chief notes", { exact: true })).toHaveCount(0);
       expect(errors).toEqual([]);
     } finally {
       cold.resolve();
       warm.resolve();
+      outage.resolve();
     }
   });
 }

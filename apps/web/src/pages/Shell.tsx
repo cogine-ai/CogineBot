@@ -3575,6 +3575,8 @@ export function ShellPage() {
   const threadTarget = inGroup ? `group:${groupId}` : `bot:${active?.id}`;
   const currentThreadConnection =
     threadConnection?.target === threadTarget ? threadConnection : null;
+  const threadReadPending =
+    !currentThreadConnection || currentThreadConnection.status === "loading";
   const transcriptCache = botTranscriptCache.current;
   const cachedThread =
     !activeSnapshot &&
@@ -3583,7 +3585,7 @@ export function ShellPage() {
     bootstrapMe?.userId === userId &&
     active.spaceId === bootstrapMe?.spaceId &&
     transcriptCache?.owner === clearReceiptOwnerKey() &&
-    currentThreadConnection?.status !== "failed"
+    threadReadPending
       ? transcriptCache.threads.get(threadTarget)
       : undefined;
   const cachedTranscript =
@@ -6528,11 +6530,7 @@ export function ShellPage() {
               paused={Boolean(peerConversation)}
               readOnly={Boolean(cachedTranscript)}
               loading={Boolean(
-                bootstrapMe &&
-                  active &&
-                  !activeSnapshot &&
-                  !cachedTranscript &&
-                  (!currentThreadConnection || currentThreadConnection.status === "loading"),
+                bootstrapMe && active && !activeSnapshot && !cachedTranscript && threadReadPending,
               )}
               botName={active?.name}
               singleBot={inGroup ? undefined : active}
