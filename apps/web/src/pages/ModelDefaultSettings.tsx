@@ -73,7 +73,8 @@ export function connectedModelChoices(
   });
 }
 
-const row = "flex min-h-[54px] flex-wrap items-center justify-between gap-x-3.5 gap-y-1 py-1.5";
+const row =
+  "flex min-h-[54px] flex-wrap items-center justify-between gap-x-3.5 gap-y-1 px-4 py-1.5";
 
 export function DefaultThinkingSetting({
   levels,
@@ -164,7 +165,7 @@ export function useModelDefaultSettings({
   const rpc = useSpaceRpc();
   const contextCurrent = useSpaceRpcCurrent();
   const isCurrent = useCallback(() => enabled && contextCurrent(), [contextCurrent, enabled]);
-  const { t } = useLingui();
+  const { i18n, t } = useLingui();
   const switchId = useId();
   const modelTransport = useMemo(
     () => ({
@@ -321,7 +322,7 @@ export function useModelDefaultSettings({
         </div>
       ) : null}
       {boundThinking?.effective.unsupported && possibleLevels.length === 0 ? (
-        <p className="py-2 text-[12.5px] text-destructive">
+        <p className="px-4 py-2 text-[12.5px] text-destructive">
           <Trans>Thinking level is unavailable for this model.</Trans>
         </p>
       ) : null}
@@ -379,7 +380,7 @@ export function useModelDefaultSettings({
   );
 
   const problem = scopeProblem ? (
-    <div role="alert" className="flex items-center gap-2 py-2 text-sm text-destructive">
+    <div role="alert" className="flex items-center gap-2 px-4 py-2 text-sm text-destructive">
       {scopeProblem === "conflict"
         ? t`Settings changed elsewhere.`
         : model.problem === "unavailable"
@@ -418,14 +419,14 @@ export function useModelDefaultSettings({
               : t`Change my default model?`}
           </AlertDialogTitle>
           {intent ? (
-            <div className="my-2 flex items-center justify-center gap-2 text-sm">
-              <span className="rounded-xl bg-muted px-3 py-2">
+            <div className="my-2 flex items-center justify-center gap-2 text-[14.5px]">
+              <span className="text-muted-foreground">
                 {intent.kind === "model"
                   ? (modelLabel ?? oldModel?.modelId ?? t`Deployment default`)
                   : levelLabel(intent.snapshot.account.value?.level)}
               </span>
-              <ArrowRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              <span className="rounded-xl bg-accent px-3 py-2 font-medium">
+              <ArrowRight aria-hidden className="size-[18px] shrink-0 text-muted-foreground" />
+              <span className="font-semibold">
                 {intent.kind === "model" ? intent.choice.label : levelLabel(intent.level)}
               </span>
             </div>
@@ -435,19 +436,20 @@ export function useModelDefaultSettings({
               ? t`Spaces that follow this setting use it for new runs.`
               : t`Following Spaces use their own connection for new runs.`}
           </AlertDialogDescription>
-          <div className="flex flex-wrap justify-center gap-1.5">
-            {intent?.snapshot.followingSpaces.map(({ id, name }) => (
-              <span key={id} className="rounded-full bg-muted px-2.5 py-1 text-[13px]">
-                {name}
-              </span>
-            ))}
-          </div>
+          {intent?.snapshot.followingSpaces.length ? (
+            <p className="text-[13.5px] text-muted-foreground">
+              {new Intl.ListFormat(i18n.locale, { type: "conjunction", style: "narrow" }).format(
+                intent.snapshot.followingSpaces.map(({ name }) => name),
+              )}
+            </p>
+          ) : null}
         </AlertDialogHeader>
         <AlertDialogFooter className="grid grid-cols-2 gap-2.5">
-          <AlertDialogCancel>
+          <AlertDialogCancel className="h-[42px]">
             <Trans>Cancel</Trans>
           </AlertDialogCancel>
           <AlertDialogAction
+            className="h-[42px]"
             disabled={disabled}
             onClick={() => {
               if (!intent) return;

@@ -8240,11 +8240,11 @@ msgstr "审批模型来源"
 
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Several connections match. Choose one for this Space."
-msgstr "有多个连接匹配，请为此 Space 选择一个。"
+msgstr "有多个连接匹配，请为此空间选择一个。"
 
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Connect a model in this Space."
-msgstr "请在此 Space 连接模型。"
+msgstr "请在此空间连接模型。"
 
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Temporarily unavailable"
@@ -8265,3 +8265,7 @@ msgstr "已保存值"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Save without unavailable backups?"
 msgstr "省略不可用的备用模型并保存？"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Backups"
+msgstr "备用"

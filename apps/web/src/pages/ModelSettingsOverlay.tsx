@@ -99,6 +99,11 @@ import {
   useModelDefaultSettings,
 } from "./ModelDefaultSettings";
 import { ModelSettingsTitle } from "./ModelSettingsTitle";
+import {
+  modelSettingsGroupLabel as groupLabel,
+  modelSettingsCard as settingsGroup,
+  modelSettingsRow as settingsRow,
+} from "./model-settings-layout";
 import { ModelSettingsPanel } from "./model-settings-panel";
 
 function preferredConnection(connections: ModelCredential[], provider: string, id?: string | null) {
@@ -138,7 +143,7 @@ function ModelListSearch({
   autoFocus?: boolean;
 }) {
   return (
-    <div className="sticky top-0 z-10 border-b border-border bg-background pb-3 pt-4">
+    <div className="sticky top-0 z-10 border-b border-border bg-popover pb-3 pt-4">
       <div className="relative">
         <Search
           className="pointer-events-none absolute start-3 top-3 size-4 text-muted-foreground"
@@ -190,7 +195,9 @@ export function ModelSettingsOverlay({
   const [me, setMe] = useState<Me | null>(null);
   const [defaultsRevision, setDefaultsRevision] = useState(0);
   const [thinkingRevision, setThinkingRevision] = useState(0);
-  const [view, setView] = useState<"main" | "provider" | "add" | "connect" | "backups">("main");
+  const [view, setView] = useState<
+    "main" | "provider" | "add" | "connect" | "backups" | "approval"
+  >("main");
   const mainScrollTop = useRef(0);
   const [replaceKey, setReplaceKey] = useState(false);
   const preferenceWriteOwner = useRef<number | null>(null);
@@ -696,10 +703,13 @@ export function ModelSettingsOverlay({
       ? t`Add provider`
       : view === "backups"
         ? t`Backup models`
-        : view === "provider" || view === "connect"
-          ? (groups.find(({ id }) => canonicalPiProviderId(id) === canonicalPiProviderId(provider))
-              ?.name ?? provider)
-          : null;
+        : view === "approval"
+          ? t`Approval model`
+          : view === "provider" || view === "connect"
+            ? (groups.find(
+                ({ id }) => canonicalPiProviderId(id) === canonicalPiProviderId(provider),
+              )?.name ?? provider)
+            : null;
   useEffect(() => {
     onSubpageChange?.(subpageTitle ? { title: subpageTitle, back } : null);
     return () => onSubpageChange?.(null);
@@ -1304,10 +1314,6 @@ export function ModelSettingsOverlay({
         : {}),
     });
   }
-
-  const settingsRow =
-    "flex min-h-[54px] w-full items-center justify-between gap-3.5 py-1.5 text-start";
-  const settingsGroup = "divide-y divide-border border-y border-border py-1";
 
   function renderProviderRow(group: (typeof groups)[number], connectedSection: boolean) {
     const using =
@@ -1946,7 +1952,7 @@ export function ModelSettingsOverlay({
         ref={detailScrollRef}
         data-testid="model-settings-scroll"
         onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
-        className="rk-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background px-6 pb-6 sm:px-8"
+        className="rk-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain bg-popover px-6 pb-6 sm:px-8"
       >
         <div className="max-w-[640px]">
           {error ? (
@@ -1987,7 +1993,7 @@ export function ModelSettingsOverlay({
             <div className="space-y-[30px] pt-2">
               {!loading ? (
                 <section aria-labelledby="connected-providers-heading">
-                  <h2 id="connected-providers-heading" className="mb-1.5 text-[15px] font-semibold">
+                  <h2 id="connected-providers-heading" className={groupLabel}>
                     <Trans>Providers</Trans>
                   </h2>
                   {me?.defaultModelUnavailable ? (
@@ -2004,7 +2010,7 @@ export function ModelSettingsOverlay({
                       <button
                         type="button"
                         disabled={!groups.length || busy}
-                        className="flex min-h-[54px] w-full items-center gap-2 text-start text-[15px] font-medium hover:bg-accent/50"
+                        className="flex min-h-[54px] w-full items-center gap-2 px-4 text-start text-[15px] font-medium hover:bg-accent/50"
                         onClick={() => openPage("add")}
                       >
                         <Plus className="size-4" aria-hidden="true" />
@@ -2024,7 +2030,7 @@ export function ModelSettingsOverlay({
                 </section>
               ) : null}
               <section aria-labelledby="model-default-heading">
-                <h2 id="model-default-heading" className="mb-1.5 text-[15px] font-semibold">
+                <h2 id="model-default-heading" className={groupLabel}>
                   <Trans>Default settings</Trans>
                 </h2>
                 <div className={settingsGroup}>
@@ -2085,11 +2091,11 @@ export function ModelSettingsOverlay({
                   resetDetailScroll();
                 }}
               />
-              <div className="divide-y divide-border">
+              <div className={`mt-2 ${settingsGroup}`}>
                 {filteredGroups.length ? (
                   filteredGroups.map((group) => renderProviderRow(group, false))
                 ) : (
-                  <p className="py-4 text-sm text-muted-foreground">
+                  <p className="px-4 py-4 text-sm text-muted-foreground">
                     <Trans>No providers found.</Trans>
                   </p>
                 )}
@@ -2098,7 +2104,7 @@ export function ModelSettingsOverlay({
           ) : null}
           {view === "provider" && providerChoices.length > 0 ? (
             <>
-              <h2 id="provider-models-heading" className="pt-2 text-[15px] font-semibold">
+              <h2 id="provider-models-heading" className={`pt-2 ${groupLabel}`}>
                 <Trans>Models</Trans>
                 {searchableModels ? (
                   <span className="ms-2 text-[13px] font-normal text-muted-foreground">
@@ -2118,7 +2124,7 @@ export function ModelSettingsOverlay({
               ) : null}
               <section
                 aria-labelledby="provider-models-heading"
-                className={`mb-[30px] divide-y divide-border border-b border-border ${searchableModels ? "" : "mt-1.5 border-t"}`}
+                className={`mb-6 ${settingsGroup} ${searchableModels ? "mt-2" : ""}`}
               >
                 {visibleChoices.map((choice) => {
                   const current = choice.id === activeChoice?.id;
@@ -2128,7 +2134,7 @@ export function ModelSettingsOverlay({
                       type="button"
                       aria-pressed={current}
                       data-model-id={choice.modelId}
-                      className={`${settingsRow} rounded-[10px] text-[15px] hover:bg-accent/50 ${current ? "font-semibold" : ""}`}
+                      className={`${settingsRow} text-[15px] hover:bg-accent/50 ${current ? "font-semibold" : ""}`}
                       disabled={localOwner ? busy : defaultSettings.disabled}
                       onClick={() => {
                         if (current) return;
@@ -2158,7 +2164,7 @@ export function ModelSettingsOverlay({
                   </p>
                 ) : null}
                 {hiddenChoices > 0 ? (
-                  <p className="py-3 text-[13px] text-muted-foreground">
+                  <p className="px-4 py-3 text-[13px] text-muted-foreground">
                     <Trans>{hiddenChoices} more. Search by name.</Trans>
                   </p>
                 ) : null}
@@ -2169,7 +2175,7 @@ export function ModelSettingsOverlay({
           {(view === "provider" || view === "connect") && selected ? (
             <div className={view === "connect" ? "pt-2" : undefined}>
               {view === "provider" ? (
-                <h2 className="mb-1.5 text-[15px] font-semibold">
+                <h2 className={groupLabel}>
                   <Trans>Connection</Trans>
                 </h2>
               ) : null}
@@ -2211,7 +2217,7 @@ export function ModelSettingsOverlay({
                 </label>
               ) : null}
               {isOpenAiCompatible ? (
-                <div className="block text-[13.5px] text-muted-foreground">
+                <div className={`${settingsGroup} block p-4 text-[13.5px] text-muted-foreground`}>
                   <label className="block" htmlFor="model-base-url">
                     <Trans>Server URL</Trans>
                     <Input
@@ -2454,9 +2460,9 @@ export function ModelSettingsOverlay({
                       ? testModelSelect
                       : null}
                     {connectionControls}
-                    {directoryNotice}
+                    {directoryNotice ? <div className="px-4 pb-2">{directoryNotice}</div> : null}
                     {billingNote && !(subscriptionSignIn && credential?.authKind === "oauth") ? (
-                      <p className="py-2 text-[13px] text-muted-foreground">{billingNote}</p>
+                      <p className="px-4 py-2 text-[13px] text-muted-foreground">{billingNote}</p>
                     ) : null}
                   </div>
                 </>
@@ -2515,15 +2521,17 @@ export function ModelSettingsOverlay({
                 />
               ) : null}
               {credential ? (
-                <button
-                  type="button"
-                  aria-label={t`Disconnect`}
-                  className={`${settingsRow} mt-[30px] border-y border-border text-[15px] text-destructive hover:bg-accent/50`}
-                  disabled={busy}
-                  onClick={() => setConfirmDisconnect(true)}
-                >
-                  <Trans>Disconnect connection</Trans>
-                </button>
+                <div className={`mt-6 ${settingsGroup}`}>
+                  <button
+                    type="button"
+                    aria-label={t`Disconnect`}
+                    className={`${settingsRow} text-[15px] text-destructive hover:bg-accent/50`}
+                    disabled={busy}
+                    onClick={() => setConfirmDisconnect(true)}
+                  >
+                    <Trans>Disconnect connection</Trans>
+                  </button>
+                </div>
               ) : null}
             </div>
           ) : null}
@@ -2542,11 +2550,14 @@ export function ModelSettingsOverlay({
               </ul>
             </details>
           ) : null}
-          {view === "main" && !localOwner && me ? (
+          {(view === "main" || view === "approval") && !localOwner && me && credentials.length ? (
             <ApprovalModelSettings
               key={JSON.stringify([me.userId, me.spaceId])}
               connections={credentials}
               onSaved={refreshReferences}
+              open={view === "approval"}
+              onOpen={() => openPage("approval")}
+              spaceName={spaceName}
             />
           ) : null}
           {me ? (
@@ -2565,8 +2576,16 @@ export function ModelSettingsOverlay({
       </div>
       {defaultSettings.confirmation}
       <AlertDialog open={confirmDisconnect} onOpenChange={setConfirmDisconnect}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
+        <AlertDialogContent className="max-w-[420px] rounded-[20px] p-7">
+          <AlertDialogHeader className="items-center text-center sm:text-center">
+            {disconnectName ? (
+              <span
+                aria-hidden="true"
+                className="grid size-14 place-items-center rounded-2xl border border-border text-[22px] font-semibold"
+              >
+                {Array.from(disconnectName)[0]?.toUpperCase()}
+              </span>
+            ) : null}
             <AlertDialogTitle>
               <Trans>Disconnect {disconnectName}?</Trans>
             </AlertDialogTitle>
@@ -2575,11 +2594,18 @@ export function ModelSettingsOverlay({
             </AlertDialogDescription>
           </AlertDialogHeader>
           {connectionReferences.length ? (
-            <ul className="space-y-1 text-sm text-muted-foreground">
+            <ul className="divide-y divide-border border-y border-border text-sm">
               {connectionReferences.map((entry) => (
-                <li key={`${entry.kind}:${entry.id}:${entry.spaceId}`}>
+                <li
+                  key={`${entry.kind}:${entry.id}:${entry.spaceId}`}
+                  className="flex items-center justify-between gap-2 py-2"
+                >
                   {referenceLabel(entry)}
-                  {entry.modelId ? ` · ${entry.modelId}` : ""}
+                  {entry.modelId ? (
+                    <span className="text-end font-mono text-[12.5px] text-muted-foreground">
+                      {entry.modelId}
+                    </span>
+                  ) : null}
                 </li>
               ))}
             </ul>
@@ -2589,12 +2615,13 @@ export function ModelSettingsOverlay({
               <Trans>Choose another model for these items before disconnecting.</Trans>
             </p>
           ) : null}
-          <AlertDialogFooter>
-            <AlertDialogCancel>
+          <AlertDialogFooter className="grid grid-cols-2 gap-2.5">
+            <AlertDialogCancel className="h-[42px]">
               <Trans>Cancel</Trans>
             </AlertDialogCancel>
             <AlertDialogAction
-              variant="destructive"
+              variant="outline"
+              className="h-[42px] text-destructive"
               disabled={pending === "disconnect" || blockingConnectionReferences.length > 0}
               onClick={() => {
                 setConfirmDisconnect(false);
@@ -2632,7 +2659,7 @@ export function ModelSettingsOverlay({
     >
       <DialogContent
         showCloseButton={false}
-        className="flex h-[760px] max-h-[calc(100%-2rem)] w-[1080px] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-2xl bg-background p-0 sm:max-w-[1080px]"
+        className="flex h-[760px] max-h-[calc(100%-2rem)] w-[1080px] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-2xl bg-popover p-0 sm:max-w-[1080px]"
       >
         {body}
       </DialogContent>

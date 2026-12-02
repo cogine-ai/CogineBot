@@ -8082,3 +8082,7 @@ msgstr "Saved value"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Save without unavailable backups?"
 msgstr "Save without unavailable backups?"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Backups"
+msgstr "Backups"

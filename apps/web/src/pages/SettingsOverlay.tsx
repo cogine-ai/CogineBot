@@ -323,7 +323,7 @@ export function SettingsOverlay({
             <div
               className={`flex justify-between gap-4 px-6 pt-6 sm:px-8 sm:pt-7 ${
                 section === "models"
-                  ? `items-center border-b bg-background pb-4 ${modelScrolled ? "border-border" : "border-transparent"}`
+                  ? `items-center border-b bg-popover pb-4 ${modelScrolled ? "border-border" : "border-transparent"}`
                   : "items-start"
               }`}
             >
