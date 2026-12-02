@@ -1706,35 +1706,46 @@ export function createRunExecutor(deps: ExecutorDeps) {
           );
           await notifyCollaborationNotices(deps.events, admission.notices);
           started = admission.started;
-        } else if (
-          run.origin === "human" &&
-          freshPrivateTurn &&
-          ["user", "routine", "resume", "follow_up", "reaction", "skill", "created"].includes(
-            run.trigger,
-          )
-        ) {
-          const admission = await runAsSystem(
-            "admit a local run with queued teammate messages",
-            () =>
-              withTransactionRetry(() =>
-                deps.prisma.$transaction(async (tx) => {
-                  await lockSpaceLifecycle(tx, run.spaceId);
-                  await lockPrivateAdmissionThread(tx);
-                  if (!(await claimAndStart(tx))) return null;
-                  return absorbQueuedPeerDeliveries(tx, run);
-                }),
-              ),
-          );
-          started = admission !== null;
-          if (admission) {
+        } else {
+          started = await claimAndStart(deps.prisma);
+          if (
+            started &&
+            run.origin === "human" &&
+            freshPrivateTurn &&
+            ["user", "routine", "resume", "follow_up", "reaction", "skill", "created"].includes(
+              run.trigger,
+            )
+          ) {
+            // Preserve the durable lease across claim or start reply loss. The
+            // inbox is adopted under that lease before the model can start.
+            const admission = await runAsSystem(
+              "admit a local run with queued teammate messages",
+              () =>
+                withTransactionRetry(() =>
+                  deps.prisma.$transaction(async (tx) => {
+                    await lockSpaceLifecycle(tx, run.spaceId);
+                    await lockPrivateAdmissionThread(tx);
+                    const current = await tx.run.findFirst({
+                      where: {
+                        id: runId,
+                        status: "running",
+                        startedAt: null,
+                        leaseOwner: workerId,
+                        leaseFence: fence,
+                      },
+                      select: { id: true },
+                    });
+                    return current ? absorbQueuedPeerDeliveries(tx, run) : null;
+                  }),
+                ),
+            );
+            if (!admission) return;
             if (admission.absorbed) {
               run.receivedOutsideMessage = true;
               run.collaborationStatus = "waiting_peer";
             }
             await notifyCollaborationNotices(deps.events, admission.notices);
           }
-        } else {
-          started = await claimAndStart(deps.prisma);
         }
       } catch (error) {
         // A claim can commit before its reply or its transition to running fails.
