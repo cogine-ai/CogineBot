@@ -111,6 +111,14 @@ describe("resolveUiLocale", () => {
     expect(resolveUiLocalePreference(options)).toBeUndefined();
   });
 
+  it.each([
+    { stored: "zh-CN-", envDefault: null, navigatorLanguage: "en-GB" },
+    { stored: null, envDefault: "de--DE", navigatorLanguage: "it-IT" },
+  ])("skips malformed saved or deployment tags ($stored, $envDefault)", (options) => {
+    expect(resolveUiLocale(options)).toBe("en");
+    expect(resolveUiLocalePreference(options)).toBeUndefined();
+  });
+
   it("uses navigator.language next, then English", () => {
     expect(
       resolveUiLocale({

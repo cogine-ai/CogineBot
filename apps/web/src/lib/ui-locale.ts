@@ -52,6 +52,11 @@ export function normalizeUiLocale(raw: string | null | undefined): UiLocale {
 function matchUiLocale(raw: string | null | undefined): UiLocale | undefined {
   if (!raw) return undefined;
   const normalized = raw.trim().toLowerCase().replace(/_/g, "-");
+  try {
+    Intl.getCanonicalLocales(normalized);
+  } catch {
+    return undefined;
+  }
   if (normalized === "pt" || normalized.startsWith("pt-")) return "pt-BR";
   if (normalized === "es" || normalized.startsWith("es-")) return "es";
   // Simplified Chinese only. Do not fold zh-TW / zh-HK / zh-Hant into zh-CN.
