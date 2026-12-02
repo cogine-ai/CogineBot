@@ -1067,6 +1067,12 @@ model T3ThreadBinding {
   toolIds          String[]  @default([])
   /// Set when the Bot stopped the thread itself. A stop it asked for never wakes it; a later send clears this.
   stoppedAt        DateTime?
+  /// Event whose delivery to the Bot is not yet confirmed (`terminal:<run>`, `pending:<request>` or `check:<run>`). Cleared once the run carrying it completes.
+  wakeKey          String?
+  /// Run carrying the latest attempt to deliver `wakeKey`; its outcome settles the delivery.
+  wakeRunId        String?
+  /// Runs created for `wakeKey` so far, the first wake included.
+  wakeAttempts     Int       @default(0)
   nextCheckAt      DateTime? @default(now())
   errorCount       Int       @default(0)
   createdAt        DateTime  @default(now())

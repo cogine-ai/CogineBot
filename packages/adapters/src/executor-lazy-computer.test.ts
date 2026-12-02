@@ -59,6 +59,9 @@ async function runRoutine(
     notifyOnFinish?: boolean;
     secrets?: string[];
     finalizeResult?: { continuationRunId: string | null; routineRetryAt?: Date } | null;
+    /** The routine is the Bot's own one-off check on a watched T3 thread. */
+    t3Check?: boolean;
+    t3BindingUnavailable?: boolean;
     loseClaim?: boolean;
     emulator?: ManagedSandboxEmulator;
     resume?: {
@@ -208,7 +211,23 @@ async function runRoutine(
         return { count: 1 };
       }),
     },
-    routine: { findUnique: vi.fn(async () => ({ notify: false, nextRunAt: null })) },
+    routine: {
+      findUnique: vi.fn(async () => ({ notify: false, nextRunAt: null })),
+      findFirst: vi.fn(async () =>
+        options.t3Check
+          ? { name: "T3 check:t3-1 1", crons: ["@once"] }
+          : { name: "Check the inbox", crons: ["0 9 * * *"] },
+      ),
+    },
+    t3ThreadBinding: {
+      findMany: vi.fn(async () => {
+        if (options.t3BindingUnavailable) throw new Error("connection reset");
+        return options.t3Check
+          ? [{ id: "binding-1", threadId: "thread-1", nextCheckAt: null }]
+          : [];
+      }),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
     event: { count: vi.fn(async () => 0), findMany: vi.fn(async () => []) },
     bot: {
       findUnique: vi.fn(
@@ -584,6 +603,58 @@ describe("run computer provisioning", () => {
       );
     },
   );
+
+  describe("a failed one-off T3 check", () => {
+    const outage = new TransientModelError("Provider unavailable", true);
+
+    it("is delivered again like a wake instead of being lost", async () => {
+      const f = await runRoutine([], { runtimeError: outage, t3Check: true });
+      expect(f.prisma.t3ThreadBinding.updateMany).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: "binding-1", wakeKey: null }),
+          data: expect.objectContaining({
+            wakeKey: "check:run-1",
+            wakeRunId: "run-1",
+            wakeAttempts: 1,
+          }),
+        }),
+      );
+      expect(f.enqueue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "t3.thread.watch",
+          payload: { bindingId: "binding-1" },
+        }),
+      );
+    });
+
+    it("leaves the first failure to the routine's own retry when one is queued", async () => {
+      const f = await runRoutine([], {
+        runtimeError: outage,
+        t3Check: true,
+        finalizeResult: { continuationRunId: null, routineRetryAt: new Date() },
+      });
+      expect(f.prisma.t3ThreadBinding.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("does nothing for any other routine or for a run that is not a routine", async () => {
+      const other = await runRoutine([], { runtimeError: outage });
+      expect(other.prisma.t3ThreadBinding.updateMany).not.toHaveBeenCalled();
+      const chat = await runRoutine([], { runtimeError: outage, t3Check: true, trigger: "user" });
+      expect(chat.prisma.t3ThreadBinding.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("never lets a bookkeeping error change how the run ends", async () => {
+      const f = await runRoutine([], {
+        runtimeError: outage,
+        t3Check: true,
+        t3BindingUnavailable: true,
+      });
+      expect(f.finalizeRun).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ outcome: "failed" }),
+      );
+      expect(f.prisma.t3ThreadBinding.updateMany).not.toHaveBeenCalled();
+    });
+  });
 
   it("keeps rate limits distinct from provider outages", async () => {
     const now = Date.UTC(2026, 10, 3, 12);

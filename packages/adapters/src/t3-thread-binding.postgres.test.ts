@@ -19,6 +19,7 @@ import {
   runIsT3Check,
 } from "./t3-thread-binding.js";
 import { type T3Observation, t3CheckScheduleName } from "./t3-thread-wake.js";
+import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 
 const describePostgres =
   process.env.VERIFY_DATABASE && process.env.DATABASE_URL ? describe.sequential : describe.skip;
@@ -84,7 +85,14 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       }),
       close: async () => undefined,
     };
-    const deps = { prisma, jobs, events: { append: vi.fn(async () => ({}) as never) } };
+    const deps = {
+      prisma,
+      jobs,
+      events: {
+        append: vi.fn(async () => ({}) as never),
+        notify: vi.fn(async () => undefined),
+      },
+    };
     const serverId = `server-${id}`;
     const bind = async (t3ThreadId = "t3-thread-1", result: unknown = undefined) =>
       recordT3ThreadBinding(deps, {
@@ -108,7 +116,28 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       });
     const state = (bindingId: string) =>
       prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: bindingId } });
-    return { id, bot, thread, deps, jobs, enqueued, cancelled, serverId, bind, wakes, state };
+    // The Bot's runs finish, so what the binding owed it has been delivered.
+    const deliverWakes = async (bindingId: string) => {
+      await prisma.run.updateMany({
+        where: { spaceId: id, trigger: "cloud_agent", status: "queued" },
+        data: { status: "completed", completedAt: new Date() },
+      });
+      return settleT3WakeDelivery(deps, bindingId);
+    };
+    return {
+      id,
+      bot,
+      thread,
+      deps,
+      jobs,
+      enqueued,
+      cancelled,
+      serverId,
+      bind,
+      wakes,
+      state,
+      deliverWakes,
+    };
   }
 
   describe("recording", () => {
@@ -206,6 +235,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         bindingId!,
         observation({ status: "completed", activeRunId: null }),
       );
+      await t.deliverWakes(bindingId!);
       await applyT3Observation(
         t.deps,
         bindingId!,
@@ -248,10 +278,10 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       const first = await applyT3Observation(t.deps, bindingId, done);
       expect(first?.woke).toBe(true);
       expect(await applyT3Observation(t.deps, bindingId, done)).toMatchObject({ woke: false });
+      // The watch does not end while the wake is still on its way to the Bot.
       expect(
         await applyT3Observation(t.deps, bindingId, { ...done, source: "read" }),
-      ).toMatchObject({ woke: false, watching: false });
-
+      ).toMatchObject({ woke: false, watching: true });
       const runs = await t.wakes();
       expect(runs).toHaveLength(1);
       expect(runs[0]).toMatchObject({
@@ -264,6 +294,12 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(runs[0]?.task.prompt).toContain("All criteria pass.");
       const continues = t.enqueued.filter((job) => job.name === "run.continue");
       expect(continues).toHaveLength(1);
+
+      await t.deliverWakes(bindingId);
+      expect(
+        await applyT3Observation(t.deps, bindingId, { ...done, source: "read" }),
+      ).toMatchObject({ woke: false, watching: false });
+      expect(await t.wakes()).toHaveLength(1);
     });
 
     it("does not wake again for a thread that settled", async () => {
@@ -271,6 +307,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       const bindingId = (await t.bind())!;
       const done = observation({ status: "failed", activeRunId: null });
       await applyT3Observation(t.deps, bindingId, done);
+      await t.deliverWakes(bindingId);
       await applyT3Observation(t.deps, bindingId, { ...done, source: "read" });
       expect(await applyT3Observation(t.deps, bindingId, done)).toBeUndefined();
       expect(await t.wakes()).toHaveLength(1);
@@ -964,7 +1001,9 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         skillNames: ["L"],
         tasks: [{ title: "Live", t3ThreadId: "t3-live" }],
       });
-      expect(await loadT3ContinuationContext(prisma, run(t, { botId: other.bot.id }))).toBeUndefined();
+      expect(
+        await loadT3ContinuationContext(prisma, run(t, { botId: other.bot.id })),
+      ).toBeUndefined();
     });
 
     it("answers nothing for runs that are not part of the conversation", async () => {

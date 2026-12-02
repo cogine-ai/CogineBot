@@ -7,12 +7,17 @@ import {
   T3_INTERRUPT_CONFIRM_MS,
   T3_MESSAGE_EXCERPT_CHARS,
   T3_POLL_MS,
+  T3_WAKE_MAX_ATTEMPTS,
   type T3BindingState,
   type T3Observation,
   t3CheckScheduleName,
   t3CheckScheduleThreadId,
+  t3CheckWakeKey,
+  t3WakeAttemptNonce,
   t3WakeBindingId,
+  t3WakeEventIsCurrent,
   t3WakeNonce,
+  t3WakeRetryDelayMs,
 } from "./t3-thread-wake.js";
 
 const binding: T3BindingState = {
@@ -440,5 +445,53 @@ describe("wake run nonces", () => {
     expect(t3WakeBindingId("t3-wake:")).toBeUndefined();
     expect(t3WakeBindingId(null)).toBeUndefined();
     expect(t3WakeBindingId(undefined)).toBeUndefined();
+  });
+});
+
+describe("delivering a wake", () => {
+  it("waits longer after each failed attempt and never past the last delay", () => {
+    const waits = Array.from({ length: T3_WAKE_MAX_ATTEMPTS - 1 }, (_unused, index) =>
+      t3WakeRetryDelayMs(index + 1),
+    );
+    expect(waits).toEqual([...waits].sort((a, b) => a - b));
+    expect(new Set(waits).size).toBe(waits.length);
+    expect(t3WakeRetryDelayMs(1)).toBeGreaterThanOrEqual(30_000);
+    expect(t3WakeRetryDelayMs(99)).toBe(waits.at(-1));
+    expect(t3WakeRetryDelayMs(0)).toBe(waits[0]);
+  });
+
+  it("keeps a small attempt cap", () => {
+    expect(T3_WAKE_MAX_ATTEMPTS).toBeGreaterThan(1);
+    expect(T3_WAKE_MAX_ATTEMPTS).toBeLessThanOrEqual(5);
+  });
+
+  it("gives each attempt its own nonce, the first being the event's, and still names the binding", () => {
+    const first = t3WakeNonce("b1", "terminal:run-1");
+    expect(t3WakeAttemptNonce("b1", "terminal:run-1", 1)).toBe(first);
+    const second = t3WakeAttemptNonce("b1", "terminal:run-1", 2);
+    const third = t3WakeAttemptNonce("b1", "terminal:run-1", 3);
+    expect(new Set([first, second, third]).size).toBe(3);
+    expect(t3WakeBindingId(second)).toBe("b1");
+    expect(t3WakeBindingId(third)).toBe("b1");
+    expect(t3WakeBindingId(t3WakeAttemptNonce("b1", t3CheckWakeKey("run-9"), 2))).toBe("b1");
+  });
+
+  it("keeps an undelivered event only while it is still the news", () => {
+    const quiet = { terminalRunId: null, pendingKey: null };
+    expect(t3WakeEventIsCurrent("terminal:run-1", { ...quiet, terminalRunId: "run-1" })).toBe(true);
+    // The Bot sent the executor back, or a newer run ended: the old result is no longer the news.
+    expect(t3WakeEventIsCurrent("terminal:run-1", quiet)).toBe(false);
+    expect(t3WakeEventIsCurrent("terminal:run-1", { ...quiet, terminalRunId: "run-2" })).toBe(
+      false,
+    );
+    expect(t3WakeEventIsCurrent("pending:req-1", { ...quiet, pendingKey: "pending:req-1" })).toBe(
+      true,
+    );
+    expect(t3WakeEventIsCurrent("pending:req-1", quiet)).toBe(false);
+    expect(t3WakeEventIsCurrent("pending:req-1", { ...quiet, pendingKey: "pending:req-2" })).toBe(
+      false,
+    );
+    // A check is the Bot's own timer; only another delivery replaces it.
+    expect(t3WakeEventIsCurrent(t3CheckWakeKey("run-9"), quiet)).toBe(true);
   });
 });
