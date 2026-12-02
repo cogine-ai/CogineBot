@@ -176,6 +176,30 @@ describe("real Pi built-in discovery and execution", () => {
     vi.unstubAllEnvs();
   });
 
+  it("ends the Bot turn after a durable coding dispatch, without a second model request", async () => {
+    const args = {
+      prompt: "Update the guide.",
+      execution: {
+        machineId: "workstation",
+        projectId: "docs",
+        title: "Update the guide",
+        providerId: "provider",
+        modelId: "worker",
+        reason: "The project and requested model are available.",
+        criteria: ["The docs check passes"],
+        baseBranch: "main",
+      },
+    };
+    provider.stream.mockImplementationOnce(() =>
+      response([call("launch", USE_TOOL, { name: "execution_launch", arguments: args })]),
+    );
+    const execute = vi.fn(async () => ({ id: "execution-1", status: "running" }));
+    const events = await consume(request([builtin("execution_launch")], { executeTool: execute }));
+    expect(execute).toHaveBeenCalledOnce();
+    expect(provider.stream).toHaveBeenCalledOnce();
+    expect(events.at(-1)).toEqual({ type: "done" });
+  });
+
   it.each<{ name: string; args: JsonObject }>([
     { name: "request_takeover", args: { reason: "Sign in" } },
     { name: "run_subagent", args: { name: "scout", task: "Inspect the report" } },

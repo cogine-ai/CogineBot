@@ -761,6 +761,22 @@ function toAgentTool(
               }
               return boundAgentToolResult(result, historyReference, true);
             }
+            if (
+              tool.name === "execution_launch" &&
+              result &&
+              typeof result === "object" &&
+              "id" in result &&
+              typeof result.id === "string" &&
+              !("error" in result)
+            ) {
+              // This request is durable. Its result starts a new turn when it arrives.
+              host.pausePending = true;
+              return {
+                content: [],
+                details: result,
+                terminate: true,
+              };
+            }
             const serialized = serializeToolResultView(
               result,
               host.request.contextStrategy,
