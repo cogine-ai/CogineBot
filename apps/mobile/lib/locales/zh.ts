@@ -452,6 +452,9 @@ export const ZH_MESSAGES: Record<string, string> = {
   "{name} is using it": "{name} 正在使用",
   "{name} is working": "{name} 正在工作",
   "{name}’s computer": "{name} 的电脑",
+  "{runs} runs": "{runs} 次运行",
+  "Token totals missing for {missing} of {calls} model calls":
+    "{calls} 次模型调用中有 {missing} 次未记录 token 总数",
   "{runs} runs · {tokens} tokens": "{runs} 次运行 · {tokens} 个 token",
   "{style} avatars": "{style} 头像",
   "@{name}": "@{name}",

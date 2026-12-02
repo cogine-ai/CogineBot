@@ -14,9 +14,12 @@ for (const totalTokens of [201, null]) {
     await signup(page, `usage-total-${stamp}@rakazo.test`, "password12", "Usage totals");
     await completeOnboarding(page);
     await openUserSettings(page, "usage");
-    await expect(page.getByTestId("usage-settings")).toContainText(
-      `2 runs · ${totalTokens ?? "—"} tokens`,
-    );
+    const usage = page.getByTestId("usage-settings");
+    await expect(
+      usage.getByText(totalTokens === null ? "2 runs" : `2 runs · ${totalTokens} tokens`, {
+        exact: true,
+      }),
+    ).toBeVisible();
     await captureScreenshot(
       page,
       testInfo,

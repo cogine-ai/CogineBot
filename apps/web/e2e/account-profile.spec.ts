@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { Bot, Me, Routine } from "@rakazo/contracts";
+import type { Bot, Me, Routine, UsageSummary } from "@rakazo/contracts";
 import {
   activeBotId,
   captureScreenshot,
@@ -11,6 +11,59 @@ import {
 } from "./helpers";
 
 test.use({ timezoneId: "Asia/Taipei" });
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`usage shows recorded token totals and missing call coverage in ${colorScheme} mode`, async ({
+    page,
+  }, testInfo) => {
+    const databaseUrl = process.env.DATABASE_URL;
+    const isolatedDatabase = process.env.VERIFY_ISOLATED_DATABASE;
+    test.skip(
+      !databaseUrl || !isolatedDatabase || process.env.SANDBOX_PROVIDER !== "fake",
+      "Requires the isolated verification database",
+    );
+    const connection = new URL(databaseUrl!);
+    expect(["127.0.0.1", "localhost", "[::1]"]).toContain(connection.hostname);
+    expect(connection.pathname).toBe(`/${isolatedDatabase}`);
+
+    await page.emulateMedia({ colorScheme });
+    await signup(page, `usage-${colorScheme}-${Date.now()}@example.test`, "password12", "Usage QA");
+    await completeOnboarding(page);
+    const { spaceId, userId } = await rpc<Me>(page, "me", {});
+    const { createDb } = await import("../../../packages/db/src/index");
+    const db = createDb(connection.toString(), { poolMax: 1 });
+    const attribution = { spaceId, userId, provider: "fixture", model: "fixture" };
+    try {
+      await db.prisma.usageRecord.createMany({
+        data: [
+          { ...attribution, parentRunId: "sample-run-a", totalTokens: 201 },
+          { ...attribution, parentRunId: "sample-run-a", totalTokens: 0 },
+          { ...attribution, parentRunId: "sample-run-b", totalTokens: null },
+        ],
+      });
+    } finally {
+      await db.prisma.$disconnect();
+      await db.pool.end();
+    }
+
+    await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
+    await openUserSettings(page, "usage");
+    const usage = page.getByTestId("usage-settings");
+    await expect(usage.getByText("2 runs · 201 tokens", { exact: true })).toBeVisible();
+    await expect(
+      usage.getByText("Token totals missing for 1 of 3 model calls", { exact: true }),
+    ).toBeVisible();
+    await captureScreenshot(page, testInfo, `a5-usage-token-coverage-${colorScheme}`);
+
+    const summary = await rpc<UsageSummary>(page, "usage/summary", {});
+    expect(summary).toMatchObject({
+      totalTokens: 201,
+      modelCalls: 3,
+      modelCallsMissingTotalTokens: 1,
+      runs: 2,
+    });
+  });
+}
 
 test("account timezone adopts once, survives reload and Space changes, and retains errors", async ({
   page,

@@ -1,5 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { SpaceMemoryConfig } from "@rakazo/contracts";
+import type { SpaceMemoryConfig, UsageSummary } from "@rakazo/contracts";
 import { Button, Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
 import {
   Brain,
@@ -93,12 +93,7 @@ export function SettingsOverlay({
   name: string;
   timezone?: string | null;
   onTimezoneChange?: (timezone: string) => Promise<void>;
-  usage?: {
-    runs: number;
-    inputTokens: number | null;
-    outputTokens: number | null;
-    totalTokens?: number | null;
-  } | null;
+  usage?: UsageSummary | null;
   onUsageOpen: () => void;
   initialSection?: SettingsSection;
   onSectionChange?: (section: SettingsSection) => void;

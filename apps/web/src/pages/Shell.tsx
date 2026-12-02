@@ -23,6 +23,7 @@ import type {
   TaughtSkill,
   ThreadMessage,
   ThreadSnapshot,
+  UsageSummary,
   VoiceStatus,
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
@@ -989,12 +990,7 @@ export function ShellPage() {
       cancelled = true;
     };
   }, [session.data?.user]);
-  const [usage, setUsage] = useState<{
-    inputTokens: number | null;
-    outputTokens: number | null;
-    totalTokens?: number | null;
-    runs: number;
-  } | null>(null);
+  const [usage, setUsage] = useState<UsageSummary | null>(null);
   const refreshUsage = useCallback(() => {
     void rpc.usage
       .summary()
