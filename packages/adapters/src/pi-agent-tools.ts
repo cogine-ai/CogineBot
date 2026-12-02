@@ -793,7 +793,8 @@ function toAgentTool(
             !host.pausePending &&
             primary?.type === "text" &&
             primary.text.length > 320 &&
-            otherParts.length === 0
+            otherParts.length === 0 &&
+            !isJsonToolText(primary.text)
           ) {
             const secrets = host.request.pageToolSecrets?.() ?? [];
             const evidence = buildReplyMaterial(
@@ -1651,6 +1652,16 @@ function boundAgentToolResult<T>(
       fresh || !toolResultContentProvenance(result.content),
     ),
   };
+}
+
+// Some providers concatenate text parts into a single tool response string.
+function isJsonToolText(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Origin + path only for activity chips; drop userinfo, query, and fragment. */
