@@ -17,6 +17,7 @@ import { observeT3TerminalRun, readT3PullRequestCi } from "./t3-run-events.js";
 
 const id = z.string().trim().min(1).max(160);
 const path = z.string().min(1).max(2048);
+const operationGrantSchema = z.object({ endpoint: z.string().url(), access_token: z.string() });
 const profileSchema = z.strictObject({
   spaceId: id,
   userId: id,
@@ -107,24 +108,33 @@ function readPrivateFile(filename: string, maxBytes: number) {
   }
 }
 
-function token(filename: string) {
+function token(filename: string, endpoint?: string) {
   let value: string;
   try {
     value = readPrivateFile(filename, 16_000).trim();
   } catch {
     throw new Error("An execution authorization could not be read.");
   }
+  if (value.startsWith("{")) {
+    try {
+      const grant = operationGrantSchema.parse(JSON.parse(value));
+      if (!endpoint || new URL(grant.endpoint).href !== new URL(endpoint).href) throw new Error();
+      value = grant.access_token.trim();
+    } catch {
+      throw new Error("An execution authorization is invalid.");
+    }
+  }
   if (!value || /\s/.test(value)) throw new Error("An execution authorization is invalid.");
   return value;
 }
 
-function tokenSource(filename: string) {
+function tokenSource(filename: string, endpoint?: string) {
   const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-  const fingerprint = digest(token(filename));
+  const fingerprint = digest(token(filename, endpoint));
   return {
     fingerprint,
     read() {
-      const value = token(filename);
+      const value = token(filename, endpoint);
       if (digest(value) !== fingerprint) {
         throw new Error("Execution authorization changed. Reload the configuration.");
       }
@@ -216,7 +226,7 @@ export function createT3CloudAgentConnection(filename: string, allowPrivateEndpo
   };
   const machines = new Map(
     profile.machines.map((machine) => {
-      const operationToken = tokenSource(machine.operationTokenFile);
+      const operationToken = tokenSource(machine.operationTokenFile, machine.endpoint);
       const eventToken = machine.eventTokenFile ? tokenSource(machine.eventTokenFile) : undefined;
       const call = mcpCall(machine, operationToken.read, allowPrivateEndpoint);
       const nativeConnection = eventToken

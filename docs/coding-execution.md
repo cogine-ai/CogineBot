@@ -51,14 +51,29 @@ request, subject to Rakazo's action approval and the provider's access.
 Use the coding executor alone for these Bots by removing any direct sharing of
 the same T3 endpoint in MCP tool access.
 
-Issue a scoped T3 MCP grant for the operation token. The native event connection
-uses a separate T3 environment session with the `orchestration:read` scope.
-Keep both grants in their own files. On T3 versions with the relevant CLI, the
-owner can issue the native grant with `t3 auth session issue --scope
-orchestration:read --label "Coding execution events" --token-only`, sending
-output directly into the restricted file. Rotate or revoke grants through T3.
-Each route requires HTTPS, with an exception for owner-enabled loopback HTTP
-through the existing private MCP endpoint setting.
+In the Mac's T3 MCP authorization screen, approve the coding project's access
+and the tools `orchestrator_capabilities`, `t3_thread_launch`,
+`t3_thread_wait`, and `t3_thread_interrupt`. Set `operationTokenFile` to the
+protected grant file from that connection. It can contain a raw access token
+or a JSON object with `endpoint` and `access_token` from the authorization flow.
+The endpoint must match the configured device. Sign in to the coding provider
+and the Git host in T3 itself so the execution session can use that project.
+
+The native event socket requires its own T3 session with `orchestration:read`.
+On the Mac running T3, use the following command in Terminal to write that grant
+directly to a restricted file. Set `eventTokenFile` to the copy available to the
+API and worker. T3's connected clients controls can revoke the session.
+
+```sh
+umask 077
+t3 auth session issue --scope orchestration:read --label "Coding execution events" --token-only \
+  > "$HOME/.config/t3-coding-events.token"
+```
+
+The API and worker need to reach both the device's `/mcp` endpoint and its
+native `/ws` socket. Use HTTPS or enable private MCP endpoints for local
+loopback HTTP. With Compose, pass `CODING_EXECUTION_CONFIG_FILE` into both
+services and mount its directory at the configured paths as read-only.
 
 The default is an authenticated per-thread event subscription. If that route is
 unavailable for a deployment, specify `waitFallbackReason` in place of

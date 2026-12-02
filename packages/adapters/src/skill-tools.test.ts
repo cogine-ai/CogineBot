@@ -355,10 +355,11 @@ describe("skill tools", () => {
   it("keeps independent review in the coding session and bounds follow-up", async () => {
     const skill = await skillReadFromTool(prisma as never, owner, { name: "派活与验收" });
     const content = String(skill.content);
-    expect(content).toContain("t3_thread_launch");
-    expect(content).toContain("t3_thread_wait");
-    expect(content).toContain("clientRequestId");
-    expect(content).toContain("outputSchema");
+    expect(content).toContain("execution_targets");
+    expect(content).toContain("execution_launch");
+    expect(content).toContain("execution_result");
+    expect(content).toContain("平台收到结果后会唤醒你");
+    expect(content).not.toMatch(/t3_thread_|clientRequestId|outputSchema/);
     expect(content).toContain("与实际写代码不同");
     expect(content).toContain("最多两次审查");
     expect(content).toContain("到上限记录未决问题");
