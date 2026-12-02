@@ -11434,6 +11434,52 @@ describe("recording what a run used for a delegated task", () => {
   });
 });
 
+describe("stopping a T3 thread the Bot started", () => {
+  async function interrupt(outcome: "result" | "error" = "result", stopFails = false) {
+    const stop = vi.spyOn(T3Binding, "recordT3ThreadStop");
+    if (stopFails) stop.mockRejectedValue(new Error("database unavailable"));
+    else stop.mockResolvedValue(true);
+    const result = { structuredContent: { threadId: "t3-1", status: "interrupted" }, content: [] };
+    const f = fixture({ name: "mcp__t3__t3_thread_interrupt" });
+    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_interrupt" };
+    f.execute.mockImplementation(async function* () {
+      yield outcome === "result"
+        ? { type: "result" as const, data: result }
+        : { type: "error" as const, message: "denied" };
+    });
+    f.setCalls([{ args: { threadId: "t3-1", runId: "run-1" }, executionId: "stop" }]);
+    try {
+      await f.run();
+      return { calls: [...stop.mock.calls], f, result };
+    } finally {
+      stop.mockRestore();
+    }
+  }
+
+  it("marks the binding as stopped by the Bot after a successful interrupt", async () => {
+    const { calls, f, result } = await interrupt();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toEqual({
+      botId: f.runRecord.botId,
+      serverId: "server-t3",
+      toolName: "t3_thread_interrupt",
+      args: { threadId: "t3-1", runId: "run-1" },
+      result,
+    });
+  });
+
+  it("records nothing when the interrupt failed", async () => {
+    const { calls } = await interrupt("error");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("still returns the result when recording the stop fails", async () => {
+    const { calls, f, result } = await interrupt("result", true);
+    expect(calls).toHaveLength(1);
+    expect(f.results).toEqual([result]);
+  });
+});
+
 describe("continuing a delegated task", () => {
   const readTool: ConnectorTool = {
     name: "mcp__t3__t3_thread_read",

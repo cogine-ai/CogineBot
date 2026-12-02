@@ -39,6 +39,9 @@ export const T3_BINDING_TOOLS: ReadonlySet<string> = new Set([
   "t3_thread_send",
 ]);
 
+/** The T3 tool with which the Bot stops a thread itself. */
+export const T3_STOP_TOOL = "t3_thread_interrupt";
+
 const receiptSchema = z
   .object({
     threadId: z.string().min(1).max(512).optional(),
@@ -134,6 +137,8 @@ export async function recordT3ThreadBinding(
     runId: runId ?? null,
     status: status ?? "running",
     watching: true,
+    // A send re-arms a thread the Bot had stopped.
+    stoppedAt: null,
     terminalRunId: null,
     pendingKey: null,
     errorCount: 0,
@@ -272,6 +277,48 @@ export async function addT3BindingUsage(
   });
 }
 
+/**
+ * Whether a T3 tool call that returned a result also succeeded. A server reports a refused call
+ * as an error result or as an error field, so both are checked.
+ */
+function t3CallSucceeded(result: unknown): boolean {
+  if (!result || typeof result !== "object") return false;
+  if ((result as { isError?: boolean }).isError) return false;
+  const payload = t3ToolPayload(result);
+  return !(payload && typeof payload === "object" && "error" in payload);
+}
+
+export type T3StopInput = {
+  botId: string;
+  serverId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  result: unknown;
+};
+
+/**
+ * Mark a bound thread as stopped by the Bot when its own interrupt succeeded. The watch ends, so
+ * the interrupted state it caused never wakes the Bot. A later send re-arms the binding.
+ */
+export async function recordT3ThreadStop(
+  deps: Pick<T3WatchDeps, "prisma">,
+  input: T3StopInput,
+): Promise<boolean> {
+  if (input.toolName !== T3_STOP_TOOL || !t3CallSucceeded(input.result)) return false;
+  const receipt = receiptSchema.safeParse(t3ToolPayload(input.result) ?? {});
+  const argThread =
+    typeof input.args.threadId === "string" && input.args.threadId.length <= 512
+      ? input.args.threadId
+      : undefined;
+  const t3ThreadId = (receipt.success ? receipt.data.threadId : undefined) ?? argThread;
+  if (!t3ThreadId) return false;
+  const stopped = await deps.prisma.t3ThreadBinding.updateMany({
+    where: { botId: input.botId, serverId: input.serverId, t3ThreadId },
+    data: { watching: false, nextCheckAt: null, stoppedAt: new Date() },
+  });
+  return stopped.count > 0;
+}
+
 /** Cancel the one-off checks the Bot set for a thread whose work has ended. */
 export async function cancelT3CheckSchedules(
   deps: T3WatchDeps,
@@ -333,7 +380,8 @@ export async function applyT3Observation(
     // Push and poll both land here; the row lock orders them.
     await tx.$queryRaw`SELECT id FROM t3_thread_bindings WHERE id = ${bindingId} FOR UPDATE`;
     const binding = await tx.t3ThreadBinding.findUnique({ where: { id: bindingId } });
-    if (!binding?.watching) return undefined;
+    // A thread the Bot stopped itself is not watched; its interrupted state is not news to it.
+    if (!binding?.watching || binding.stoppedAt) return undefined;
     const decision = decideT3Wake(binding, observation);
     const scope = { spaceId: binding.spaceId, userId: binding.userId };
 

@@ -685,8 +685,10 @@ import {
   addT3BindingUsage,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
+  recordT3ThreadStop,
   runIsT3Check,
   T3_BINDING_TOOLS,
+  T3_STOP_TOOL,
 } from "./t3-thread-binding.js";
 import {
   continueRunClaimFence,
@@ -9469,6 +9471,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 },
               ).catch((error) =>
                 getLogger().warn("T3 thread watch was not recorded", {
+                  reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
+                }),
+              );
+            }
+            if (
+              connectorOutcome === "result" &&
+              !blockedAtDispatch &&
+              t3Route?.connectorId === "mcp" &&
+              t3Route.resourceId &&
+              t3Route.toolName === T3_STOP_TOOL
+            ) {
+              // A thread the Bot stopped itself must not wake it; losing this only costs a wake.
+              await recordT3ThreadStop(
+                { prisma: deps.prisma },
+                {
+                  botId: bot.id,
+                  serverId: t3Route.resourceId,
+                  toolName: t3Route.toolName,
+                  args,
+                  result,
+                },
+              ).catch((error) =>
+                getLogger().warn("T3 thread stop was not recorded", {
                   reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
                 }),
               );

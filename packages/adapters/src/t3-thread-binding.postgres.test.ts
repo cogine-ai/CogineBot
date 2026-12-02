@@ -11,6 +11,7 @@ import {
   cancelT3CheckSchedules,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
+  recordT3ThreadStop,
   runIsT3Check,
 } from "./t3-thread-binding.js";
 import { type T3Observation, t3CheckScheduleName } from "./t3-thread-wake.js";
@@ -826,6 +827,133 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(
         await loadT3ContinuationContext(prisma, { ...wake, botId: other.bot.id }),
       ).toBeUndefined();
+    });
+  });
+
+  describe("a thread the Bot stopped itself", () => {
+    const interrupt = (
+      t: Awaited<ReturnType<typeof setup>>,
+      result: unknown = { structuredContent: { threadId: "t3-a", status: "interrupted" } },
+      args: Record<string, unknown> = { threadId: "t3-a", runId: "run-1" },
+      botId = t.bot.id,
+    ) =>
+      recordT3ThreadStop(t.deps, {
+        botId,
+        serverId: t.serverId,
+        toolName: "t3_thread_interrupt",
+        args,
+        result,
+      });
+    const stopped = { status: "interrupted", activeRunId: null };
+
+    it("stops watching the thread and marks who stopped it", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind("t3-a"))!;
+      expect(await interrupt(t)).toBe(true);
+      expect(await t.state(bindingId)).toMatchObject({ watching: false, nextCheckAt: null });
+      expect((await t.state(bindingId)).stoppedAt).toBeInstanceOf(Date);
+    });
+
+    it("does not wake the Bot for the interrupted state it caused", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind("t3-a"))!;
+      await interrupt(t);
+      expect(
+        await applyT3Observation(t.deps, bindingId, observation({ ...stopped, source: "push" })),
+      ).toBeUndefined();
+      expect(
+        await applyT3Observation(t.deps, bindingId, observation({ ...stopped, source: "read" })),
+      ).toBeUndefined();
+      expect(
+        await applyT3PushObservation(
+          t.deps,
+          [t.serverId],
+          "t3-a",
+          observation({ ...stopped, source: "push" }),
+        ),
+      ).toBe(0);
+      expect(await t.wakes()).toHaveLength(0);
+    });
+
+    it("never wakes a binding that is marked stopped, whatever its watching flag says", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind("t3-a"))!;
+      await prisma.t3ThreadBinding.update({
+        where: { id: bindingId },
+        data: { stoppedAt: new Date(), watching: true },
+      });
+      expect(
+        await applyT3Observation(
+          t.deps,
+          bindingId,
+          observation({ status: "completed", activeRunId: null, source: "read" }),
+        ),
+      ).toBeUndefined();
+      expect(await t.wakes()).toHaveLength(0);
+    });
+
+    it("is re-armed by a later send, and the new run wakes the Bot", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind("t3-a"))!;
+      await interrupt(t);
+      await recordT3ThreadBinding(t.deps, {
+        spaceId: t.id,
+        userId: t.id,
+        botId: t.bot.id,
+        threadId: t.thread.id,
+        serverId: t.serverId,
+        toolName: "t3_thread_send",
+        args: { threadId: "t3-a", message: "Try the other approach" },
+        result: { structuredContent: { threadId: "t3-a", runId: "run-2", status: "queued" } },
+      });
+      expect(await t.state(bindingId)).toMatchObject({
+        watching: true,
+        stoppedAt: null,
+        runId: "run-2",
+      });
+      const done = observation({
+        status: "completed",
+        latestRunId: "run-2",
+        activeRunId: null,
+      });
+      expect(await applyT3Observation(t.deps, bindingId, done)).toMatchObject({ woke: true });
+      expect(await t.wakes()).toHaveLength(1);
+    });
+
+    it("leaves the watch alone when the interrupt failed or names no bound thread", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind("t3-a"))!;
+      expect(await interrupt(t, { isError: true, content: [{ type: "text", text: "{}" }] })).toBe(
+        false,
+      );
+      expect(await interrupt(t, { structuredContent: { error: "thread not found" } })).toBe(false);
+      expect(await interrupt(t, { structuredContent: { threadId: "t3-unknown" } })).toBe(false);
+      expect(await interrupt(t, { structuredContent: {} }, {})).toBe(false);
+      await expect(
+        recordT3ThreadStop(t.deps, {
+          botId: t.bot.id,
+          serverId: t.serverId,
+          toolName: "t3_thread_read",
+          args: { threadId: "t3-a" },
+          result: { structuredContent: {} },
+        }),
+      ).resolves.toBe(false);
+      expect(await t.state(bindingId)).toMatchObject({ watching: true, stoppedAt: null });
+    });
+
+    it("takes the thread from the call when the receipt omits it", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind("t3-a"))!;
+      expect(await interrupt(t, { structuredContent: { ok: true } })).toBe(true);
+      expect(await t.state(bindingId)).toMatchObject({ watching: false });
+    });
+
+    it("only stops the Bot's own binding of a thread", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind("t3-a"))!;
+      const other = await setup();
+      expect(await interrupt(t, undefined, undefined, other.bot.id)).toBe(false);
+      expect(await t.state(bindingId)).toMatchObject({ watching: true, stoppedAt: null });
     });
   });
 });

@@ -102,6 +102,13 @@ Only the task's own binding is used, so several T3 tasks of one Bot keep separat
 records. Any failure to look the record up or load a tool leaves the run as it
 would have been. Skills that were renamed or deleted since are skipped.
 
+### A thread the Bot stopped itself
+
+When the Bot's own `t3_thread_interrupt` succeeds on a bound thread, the binding
+is marked `stoppedAt` and the watch ends. The interrupted state it caused does
+not wake the Bot, and a stopped binding is never woken whatever a later read
+shows. A later `t3_thread_send` clears the mark and re-arms the watch.
+
 ### Watching: push with a polling fallback
 
 - Push: the worker holds one subscription to `orchestration.subscribeShell` on

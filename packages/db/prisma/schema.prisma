@@ -1065,6 +1065,8 @@ model T3ThreadBinding {
   skillNames       String[]  @default([])
   /// Catalog ids of the connector tools the Bot loaded or ran for the thread, listed directly in a continuation run.
   toolIds          String[]  @default([])
+  /// Set when the Bot stopped the thread itself. A stop it asked for never wakes it; a later send clears this.
+  stoppedAt        DateTime?
   nextCheckAt      DateTime? @default(now())
   errorCount       Int       @default(0)
   createdAt        DateTime  @default(now())
