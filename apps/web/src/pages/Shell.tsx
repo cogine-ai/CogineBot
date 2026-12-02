@@ -3436,14 +3436,18 @@ export function ShellPage() {
     [activeSnapshot?.answerableApprovalMessageIds],
   );
   const composerRunning = currentRuns.some((run) => isActive(run.status));
+  // A bot can introduce itself before the user sends their first message.
+  const canOfferTemplateExample =
+    !inGroup &&
+    activeSnapshot?.olderCursor === null &&
+    !activeSnapshot.messages.some((message) => message.role === "user");
   const exampleTarget = useMemo(
     () => ({
       scope: creationScope,
       key: draftScopeKey,
       botId: active?.id,
       blocked:
-        inGroup ||
-        inNewChat ||
+        !canOfferTemplateExample ||
         Boolean(peerConversation) ||
         Boolean(recordingSkill) ||
         composerRunning,
@@ -3452,8 +3456,7 @@ export function ShellPage() {
       creationScope,
       draftScopeKey,
       active?.id,
-      inGroup,
-      inNewChat,
+      canOfferTemplateExample,
       peerConversation,
       recordingSkill,
       composerRunning,
@@ -3467,7 +3470,7 @@ export function ShellPage() {
     };
   }, [exampleTarget]);
   const templateExample =
-    active && !inGroup && !inNewChat
+    active && canOfferTemplateExample
       ? creationScope.examples.read(creationScope.scopeKey, active.id)
       : null;
   function insertTemplateExample() {
