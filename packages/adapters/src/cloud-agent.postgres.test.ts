@@ -9,7 +9,11 @@ import { clearThread, createDb, type PrismaClient } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CloudAgentConnection } from "./cloud-agent-factory.js";
 import { pollCloudAgent } from "./cloud-agent-poll.js";
-import { executeCloudAgentTool, reconcileCloudAgents } from "./cloud-agent-service.js";
+import {
+  executeCloudAgentTool,
+  executeCodingExecutionTool,
+  reconcileCloudAgents,
+} from "./cloud-agent-service.js";
 import { CursorCloudAgentProvider } from "./cursor-cloud-agent.js";
 import { createJobReconciler } from "./job-reconciler.js";
 import { CursorCloudAgentEmulator } from "./testing/cursor-cloud-agent-emulator.js";
@@ -198,6 +202,98 @@ describePostgres("cloud agent lifecycle and recovery (PostgreSQL + Cursor emulat
       finish,
     };
   }
+
+  it("wakes the authorized coding bot once with only the structured verdict", async () => {
+    const h = await setup();
+    const launch = vi.fn(async () => ({
+      id: "remote-coding-task",
+      latestRunId: "remote-run",
+      status: "running" as const,
+      title: "Update the guide",
+      url: "https://execution.example.test/tasks/one",
+    }));
+    const get = vi.fn(async () => ({
+      ...(await launch.getMockImplementation()!()),
+      status: "finished" as const,
+      executionOutput: {
+        acceptance: [{ criterion: 1, status: "passed" }],
+        unresolved: [],
+        evidence: "Detailed command output only available in the execution thread.",
+        pullRequest: {
+          url: "https://github.com/example/docs/pull/1",
+          baseBranch: "main",
+          head: "a".repeat(40),
+          ci: "passed",
+        },
+      },
+    }));
+    const deps = {
+      ...h.deps,
+      cloudAgent: {
+        ...h.connection,
+        provider: {
+          describe: () => h.connection.provider.describe(),
+          launch,
+          get,
+          observeRunSuccessor: async () => null,
+          reply: launch,
+          cancel: get,
+        },
+        coding: {
+          authorize: (context: Pick<AdapterContext, "spaceId" | "userId" | "botId">) =>
+            context.spaceId === h.id && context.userId === h.id && context.botId === h.bot.id,
+          targets: async () => [],
+        },
+      },
+    };
+    const args = {
+      prompt: "Fix the formatting in the walkthrough.",
+      openPr: true,
+      execution: {
+        machineId: "developer-machine",
+        projectId: "docs",
+        providerId: "provider",
+        modelId: "general",
+        effort: "low",
+        reason: "The repository is available there and the change is limited in scope.",
+        title: "Update the guide",
+        criteria: ["The documentation check passes"],
+        baseBranch: "main",
+      },
+    };
+    const run = (name: string, input: Record<string, unknown>, botId = h.bot.id) =>
+      executeCodingExecutionTool(deps, { ...h.context, botId }, h.run, name, input);
+    expect(await run("execution_launch", args, "other-bot")).toMatchObject({
+      error: expect.any(String),
+    });
+    const queued = await run("execution_launch", args);
+    if (!("id" in queued) || !queued.id) throw new Error("Execution was not queued.");
+    expect(await run("execution_launch", args)).toEqual(queued);
+    expect(launch).not.toHaveBeenCalled();
+    await pollCloudAgent(deps, { agentId: queued.id });
+    expect(await h.wakes()).toHaveLength(0);
+    await Promise.all([
+      pollCloudAgent(deps, { agentId: queued.id }),
+      pollCloudAgent(deps, { agentId: queued.id }),
+    ]);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(get).toHaveBeenCalledOnce();
+    const wake = await h.wakes();
+    expect(wake).toHaveLength(1);
+    const task = await prisma.task.findUniqueOrThrow({ where: { id: wake[0]!.taskId! } });
+    expect(task.prompt).toContain("The documentation check passes");
+    expect(task.prompt).not.toContain("Detailed command output");
+    expect(task.prompt).not.toContain("a".repeat(40));
+    const record = await h.state(queued.id);
+    expect(record.executionSummary).toMatchObject({ ci: "passed" });
+    expect(
+      await prisma.message.findUniqueOrThrow({
+        where: { id: record.messageId! },
+      }),
+    ).toMatchObject({
+      blocks: [{ url: "https://execution.example.test/tasks/one" }],
+    });
+  });
 
   it("persists before remote I/O, launches once, and wakes exactly once per generation", async () => {
     const h = await setup();

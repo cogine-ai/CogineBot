@@ -1011,6 +1011,9 @@ model CloudAgent {
   branch              String?
   prUrl               String?
   launchRequest       Json
+  executionCriteria   String[] @default([])
+  executionSelection  Json?
+  executionSummary    Json?
   launchReviewEffectId String?
   launchDispatched    Boolean  @default(false)
   followup            Json?

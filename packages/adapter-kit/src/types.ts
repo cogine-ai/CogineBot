@@ -1314,6 +1314,18 @@ export interface CloudAgentCapabilities {
 
 export type CloudAgentImage = { data: string; mimeType: string } | { url: string };
 
+export interface CodingExecutionRequest {
+  machineId: string;
+  projectId: string;
+  title: string;
+  providerId: string;
+  modelId: string;
+  effort?: string;
+  reason: string;
+  criteria: string[];
+  baseBranch: string;
+}
+
 export interface CloudAgentLaunchRequest {
   /** Repeated launches with this key must resolve to the same remote agent. */
   idempotencyKey: string;
@@ -1321,6 +1333,7 @@ export interface CloudAgentLaunchRequest {
   repository?: string;
   images?: CloudAgentImage[];
   openPr?: boolean;
+  execution?: CodingExecutionRequest;
   signal?: AbortSignal;
 }
 
@@ -1341,6 +1354,7 @@ export interface CloudAgentSnapshot {
   branch?: string;
   prUrl?: string;
   latestRunId?: string;
+  executionOutput?: unknown;
 }
 
 export interface CloudAgentReplyRequest {

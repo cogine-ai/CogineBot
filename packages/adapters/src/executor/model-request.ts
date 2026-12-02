@@ -117,6 +117,7 @@ export function selectBuiltinToolsForRun(options: {
   semanticMemoryEnabled: boolean;
   semanticMemoryForgets?: boolean;
   cloudAgentEnabled?: boolean;
+  codingExecutionEnabled?: boolean;
   messagingChannelRun: boolean;
   /** Hanging up is only offered to a turn the caller spoke on a live call. */
   voiceCall?: boolean;
@@ -141,6 +142,7 @@ export function selectBuiltinToolsForRun(options: {
       Boolean(options.semanticMemoryForgets),
     ),
     Boolean(options.cloudAgentEnabled),
+    Boolean(options.codingExecutionEnabled),
   ).filter(
     (tool) =>
       (tool.name === "generate_secret"
