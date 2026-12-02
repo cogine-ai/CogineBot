@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { buildReplyMaterial, type ReplySource } from "./reply-material.js";
+import type { ReplySource } from "./reply-material.js";
+import { buildReplyMaterial } from "./reply-material.js";
 
 it("keeps conflicting results and their authors visible after repeated log lines", () => {
   const sources: ReplySource[] = [

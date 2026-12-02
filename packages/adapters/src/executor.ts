@@ -549,7 +549,8 @@ import {
   resolveReplyContext,
   scriptedSteeringText,
 } from "./reply-context.js";
-import { buildReplyMaterial, type ReplySource } from "./reply-material.js";
+import type { ReplySource } from "./reply-material.js";
+import { buildReplyMaterial } from "./reply-material.js";
 import {
   findPendingRoutineTick,
   routineTimerNonce,
@@ -3433,18 +3434,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
           });
           narrationStatusShowing = true;
         };
-        const publishTakenNarration = async (text: string, allowSteeringReply = true) => {
+        const publishTakenNarration = async (
+          text: string,
+          { allowSteeringReply = true, beforeHumanInput = false } = {},
+        ) => {
+          const pausedPeerStatus = allowSilentPeerStatus && beforeHumanInput;
           if (
             historyEvidence !== undefined ||
             !text ||
-            allowSilentPeerStatus ||
+            (allowSilentPeerStatus && !pausedPeerStatus) ||
             !runPromotesMidTurnNarration(run.trigger) ||
             isExactNoResponse(text)
           )
             return;
           if (
-            text.length > USER_PROGRESS_MESSAGE_MAX_LENGTH ||
-            !canPublishProgress(allowSteeringReply)
+            !pausedPeerStatus &&
+            (text.length > USER_PROGRESS_MESSAGE_MAX_LENGTH ||
+              !canPublishProgress(allowSteeringReply))
           ) {
             await showNarrationStatus(text);
             return;
@@ -3455,9 +3461,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
             recordPublishedProgress(text, nonce);
           }
         };
-        const publishMidTurnNarration = async (allowSteeringReply = true) => {
-          if (!scripted && historyEvidence === undefined)
-            await publishTakenNarration(takeMidTurnNarration(), allowSteeringReply);
+        const publishMidTurnNarration = async (options?: {
+          allowSteeringReply?: boolean;
+          beforeHumanInput?: boolean;
+        }) => {
+          if (
+            scripted ||
+            historyEvidence !== undefined ||
+            (allowSilentPeerStatus && !options?.beforeHumanInput)
+          )
+            return;
+          await publishTakenNarration(takeMidTurnNarration(), options);
         };
         const flushConnectionNarration = async (executionId: string) => {
           const text = pendingConnectionNarration.get(executionId);
@@ -8937,7 +8951,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 context.signal.throwIfAborted();
                 await flushProgress();
                 // Keep the immediate owner reply available for the explicit answer.
-                await publishMidTurnNarration(false);
+                await publishMidTurnNarration({ allowSteeringReply: false });
               }
               const safeMessage = redactSecrets(
                 redactReplyAfterProgress(rawMessage, [], precedingProgress(), runSecrets).text,
@@ -9256,7 +9270,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 ? redactSecrets(reason, runSecrets)
                 : "I need you on the screen.";
             // Scripted output stays with its checkpoint instead of becoming a separate message.
-            await serializeProgress(() => publishMidTurnNarration());
+            await serializeProgress(() => publishMidTurnNarration({ beforeHumanInput: true }));
             if (!(isSteeringContinuation && lastScriptedState) && !effect) {
               await publishMessage(
                 deps,
@@ -9444,20 +9458,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const replySources = historyWithImages
           .filter(({ id, role }) => id !== run.sourceMessageId && role !== "system")
           .slice(peerMessage ? -7 : -8)
-          .map(({ id, role, content }): ReplySource => {
+          .flatMap(({ id, role, content }): ReplySource[] => {
             const historical = historyMessages.find((message) => message.id === id);
             const report = historical && botMessageContext(historical.blocks);
             if (report) {
-              return {
-                kind: "peer report",
-                author: redactSecrets(report.fromBotName, runSecrets),
-                text: redactSecrets(report.text, runSecrets),
-              };
+              return [
+                {
+                  kind: "peer report",
+                  author: redactSecrets(report.fromBotName, runSecrets),
+                  text: redactSecrets(report.text, runSecrets),
+                },
+              ];
             }
-            return {
-              kind: role === "user" ? "earlier user message" : "earlier assistant message",
-              text: redactSecrets(content, runSecrets),
-            };
+            // Full conversation turns retain their original role and order. The index is
+            // useful for long replies, but repeating earlier requests can distort follow-ups.
+            return role === "assistant" && content.length > 320
+              ? [{ kind: "earlier assistant message", text: redactSecrets(content, runSecrets) }]
+              : [];
           });
         if (peerMessage) {
           replySources.push({
@@ -10060,7 +10077,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 await serializeProgress(async () => {
                   // The claim has already anchored the new window. Hold any remaining
                   // pre-steering prose as a status so it cannot spend that window.
-                  if (historyEvidence === undefined) {
+                  if (historyEvidence === undefined && !allowSilentPeerStatus) {
                     await showNarrationStatus(takeMidTurnNarration());
                   }
                   progressStartedAt = startedAt;
@@ -10090,6 +10107,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (historyEvidence !== undefined && !(await canReadMyChats())) continue;
               const pause = await requestPause(async () => {
                 if (!(await renewRunLease(deps, runId, workerId, fence))) return false;
+                if (allowSilentPeerStatus) {
+                  await serializeProgress(() =>
+                    publishMidTurnNarration({ beforeHumanInput: true }),
+                  );
+                }
                 const safeText = redactSecrets(event.text, runSecrets);
                 const safeDetail = event.detail
                   ? redactSecrets(event.detail, runSecrets)
@@ -10152,6 +10174,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   if (
                     !scripted &&
                     historyEvidence === undefined &&
+                    !allowSilentPeerStatus &&
                     runPromotesMidTurnNarration(run.trigger) &&
                     event.name === "add_mcp_server" &&
                     parseMcpServerToolArgs(event.args)?.assignToSelf
