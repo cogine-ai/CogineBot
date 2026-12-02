@@ -11,6 +11,7 @@ Use Node.js 24. The supported range is `^22.22.2 || ^24.0.0 || >=26.0.0` in `pac
 ```sh
 git clone https://github.com/cogine-ai/CogineBot.git
 cd CogineBot
+node --version
 node scripts/check-repository.mjs
 ```
 
