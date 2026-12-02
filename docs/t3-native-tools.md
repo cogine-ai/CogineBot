@@ -102,6 +102,16 @@ Only the task's own binding is used, so several T3 tasks of one Bot keep separat
 records. Any failure to look the record up or load a tool leaves the run as it
 would have been. Skills that were renamed or deleted since are skipped.
 
+A run that is part of the conversation, such as one a person started, gets the
+same start for every task of that Bot the chat is still watching (not finished,
+not stopped by the Bot). Their skills and tools are merged under the same caps,
+the newest task's entries winning, and the instructions name each task with its
+title and T3 thread id so the Bot knows what is in flight. That run is not told
+to start with the work: it answers the person. Only when exactly one task is in
+flight is what the run uses added to that task; with several, it belongs to none
+of them. Routine runs other than T3 checks, webhooks, tickets and messages from
+other Bots are not part of the conversation and get nothing.
+
 ### A thread the Bot stopped itself
 
 When the Bot's own `t3_thread_interrupt` succeeds on a bound thread, the binding

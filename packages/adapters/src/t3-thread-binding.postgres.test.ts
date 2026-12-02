@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { BackgroundJob, JobPublisher } from "@rakazo/adapter-kit";
 import { createDb, type PrismaClient } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { readRunContextUsage } from "./continuation-context.js";
+import {
+  MAX_CONTEXT_TASKS,
+  MAX_CONTEXT_TOOLS,
+  readRunContextUsage,
+} from "./continuation-context.js";
 import { createScheduleFromTool } from "./schedule-tools.js";
 import {
   addT3BindingUsage,
@@ -736,12 +740,20 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           runOf(t, { trigger: "routine", routineId: plain.routineId }),
         ),
       ).toBeUndefined();
+      // A run that serves a person is not a check: it gets every task in flight, not one.
       expect(
         await loadT3ContinuationContext(
           prisma,
           runOf(t, { trigger: "user", routineId: created.routineId }),
         ),
-      ).toBeUndefined();
+      ).toMatchObject({
+        skillNames: ["Dispatch", "Audit"],
+        toolIds: ["server-1:a", "server-1:ab"],
+        tasks: [
+          { title: "Fix the parser", t3ThreadId: "t3-a" },
+          { title: "Fix the parser", t3ThreadId: "t3-ab" },
+        ],
+      });
     });
 
     it("stores what a run used on the run, and reads it back", async () => {
@@ -771,7 +783,11 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       const t = await setup();
       const quiet = (await launch(t, "t3-quiet"))!;
       const wake = await firstWake(t, quiet);
-      expect(await loadT3ContinuationContext(prisma, runOf(t, {}))).toBeUndefined();
+      // A Bot has one direct chat; another chat is only a different thread id here.
+      const otherChat = { id: `other-chat-${t.id}` };
+      expect(
+        await loadT3ContinuationContext(prisma, runOf(t, { threadId: otherChat.id })),
+      ).toBeUndefined();
       expect(
         await loadT3ContinuationContext(
           prisma,
@@ -827,6 +843,150 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(
         await loadT3ContinuationContext(prisma, { ...wake, botId: other.bot.id }),
       ).toBeUndefined();
+    });
+  });
+
+  describe("a run that serves a person while delegated work is in flight", () => {
+    const launch = async (
+      t: Awaited<ReturnType<typeof setup>>,
+      t3ThreadId: string,
+      title: string,
+      used?: { skills: string[]; tools: string[] },
+      threadId = t.thread.id,
+    ) => {
+      // Tasks are ordered by when they last changed; keep their timestamps apart.
+      await new Promise((resolve) => setTimeout(resolve, 3));
+      return recordT3ThreadBinding(t.deps, {
+        spaceId: t.id,
+        userId: t.id,
+        botId: t.bot.id,
+        threadId,
+        serverId: t.serverId,
+        toolName: "t3_thread_launch",
+        args: { title },
+        result: { structuredContent: { threadId: t3ThreadId, runId: "run-1" } },
+        ...(used ? { used } : {}),
+      });
+    };
+    const run = (t: Awaited<ReturnType<typeof setup>>, extra: Record<string, unknown> = {}) => ({
+      trigger: "user",
+      botId: t.bot.id,
+      spaceId: t.id,
+      userId: t.id,
+      threadId: t.thread.id,
+      ...extra,
+    });
+
+    it("hands a user-triggered run the one task in flight, with what it used", async () => {
+      const t = await setup();
+      await launch(t, "t3-a", "Fix the parser", {
+        skills: ["Dispatch"],
+        tools: ["server-1:t3_thread_read"],
+      });
+      for (const trigger of ["user", "follow_up", "cloud_agent"]) {
+        expect(await loadT3ContinuationContext(prisma, run(t, { trigger }))).toEqual({
+          // A person's run continues no task in particular, so it has no binding to add to.
+          skillNames: ["Dispatch"],
+          toolIds: ["server-1:t3_thread_read"],
+          tasks: [{ title: "Fix the parser", t3ThreadId: "t3-a" }],
+        });
+      }
+    });
+
+    it("names the task even before anything was recorded for it", async () => {
+      const t = await setup();
+      await launch(t, "t3-a", "Fix the parser");
+      expect(await loadT3ContinuationContext(prisma, run(t))).toEqual({
+        skillNames: [],
+        toolIds: [],
+        tasks: [{ title: "Fix the parser", t3ThreadId: "t3-a" }],
+      });
+    });
+
+    it("merges several tasks and attributes what the run uses to none of them", async () => {
+      const t = await setup();
+      await launch(t, "t3-a", "Fix the parser", { skills: ["Dispatch"], tools: ["server-1:a"] });
+      await launch(t, "t3-b", "Add the tests", {
+        skills: ["Audit", "Dispatch"],
+        tools: ["server-1:b"],
+      });
+      const context = await loadT3ContinuationContext(prisma, run(t));
+      expect(context).toEqual({
+        skillNames: ["Audit", "Dispatch"],
+        toolIds: ["server-1:a", "server-1:b"],
+        tasks: [
+          { title: "Fix the parser", t3ThreadId: "t3-a" },
+          { title: "Add the tests", t3ThreadId: "t3-b" },
+        ],
+      });
+      expect(context).not.toHaveProperty("bindingId");
+    });
+
+    it("keeps the caps when many tasks are in flight", async () => {
+      const t = await setup();
+      for (let index = 0; index < 7; index += 1) {
+        await launch(t, `t3-${index}`, `Task ${index}`, {
+          skills: [`Skill ${index}`],
+          tools: Array.from({ length: 10 }, (_unused, tool) => `server-1:${index}-${tool}`),
+        });
+      }
+      const context = (await loadT3ContinuationContext(prisma, run(t)))!;
+      // The newest tasks are named and their skills and tools survive the caps.
+      expect(context.tasks).toHaveLength(MAX_CONTEXT_TASKS);
+      expect(context.tasks!.map((task) => task.t3ThreadId)).toEqual([
+        "t3-2",
+        "t3-3",
+        "t3-4",
+        "t3-5",
+        "t3-6",
+      ]);
+      expect(context.skillNames).toEqual(["Skill 3", "Skill 4", "Skill 5", "Skill 6"]);
+      expect(context.toolIds).toHaveLength(MAX_CONTEXT_TOOLS);
+      expect(context.toolIds.at(-1)).toBe("server-1:6-9");
+    });
+
+    it("leaves out tasks that are finished, stopped, elsewhere or another Bot's", async () => {
+      const t = await setup();
+      const other = await setup();
+      // A Bot has one direct chat; another chat is only a different thread id here.
+      const otherChat = { id: `other-chat-${t.id}` };
+      const settled = (await launch(t, "t3-settled", "Settled", { skills: ["S"], tools: [] }))!;
+      const stopped = (await launch(t, "t3-stopped", "Stopped", { skills: ["P"], tools: [] }))!;
+      await launch(t, "t3-elsewhere", "Elsewhere", { skills: ["E"], tools: [] }, otherChat.id);
+      await launch(other, "t3-theirs", "Theirs", { skills: ["T"], tools: [] });
+      await launch(t, "t3-live", "Live", { skills: ["L"], tools: [] });
+      await prisma.t3ThreadBinding.update({ where: { id: settled }, data: { watching: false } });
+      await prisma.t3ThreadBinding.update({
+        where: { id: stopped },
+        data: { stoppedAt: new Date() },
+      });
+      expect(await loadT3ContinuationContext(prisma, run(t))).toMatchObject({
+        skillNames: ["L"],
+        tasks: [{ title: "Live", t3ThreadId: "t3-live" }],
+      });
+      expect(await loadT3ContinuationContext(prisma, run(t, { botId: other.bot.id }))).toBeUndefined();
+    });
+
+    it("answers nothing for runs that are not part of the conversation", async () => {
+      const t = await setup();
+      await launch(t, "t3-a", "Fix the parser", { skills: ["Dispatch"], tools: [] });
+      for (const trigger of ["routine", "webhook", "created", "tickets", "bot_message"]) {
+        expect(await loadT3ContinuationContext(prisma, run(t, { trigger }))).toBeUndefined();
+      }
+    });
+
+    it("answers nothing when the lookup fails", async () => {
+      const t = await setup();
+      await launch(t, "t3-a", "Fix the parser");
+      const broken = {
+        t3ThreadBinding: {
+          findMany: async () => {
+            throw new Error("database offline");
+          },
+        },
+        routine: {},
+      };
+      expect(await loadT3ContinuationContext(broken as never, run(t))).toBeUndefined();
     });
   });
 

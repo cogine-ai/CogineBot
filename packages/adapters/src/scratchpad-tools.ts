@@ -118,6 +118,80 @@ function scratchpadItemScope(
   return { id, spaceId: input.spaceId, botId: input.botId, userId: input.userId };
 }
 
+export type ScratchpadNotesEdit = {
+  /** Replaces the notes wholesale. */
+  notes?: string;
+  /** Text added after the existing notes, on a new line. */
+  appendNotes?: string;
+  /** One exact piece of the existing notes swapped for another; `new` may be empty. */
+  replaceInNotes?: { old: string; new: string };
+};
+
+/** Times an edit is re-applied when another write changed the notes between its read and write. */
+const NOTES_EDIT_ATTEMPTS = 3;
+
+function notesLimitError() {
+  return {
+    error: `notes would pass ${NOTES_MAX} characters. Remove finished lines with replaceInNotes (new: "") or rewrite a shorter version with notes.`,
+  };
+}
+
+/** Whether the call edits the notes relative to what is stored rather than replacing them. */
+function editsNotesInPlace(edit: ScratchpadNotesEdit) {
+  return edit.appendNotes !== undefined || edit.replaceInNotes !== undefined;
+}
+
+/** The notes an in-place edit produces from the stored ones, or the reason it cannot apply. */
+function applyNotesEdit(
+  stored: string,
+  edit: ScratchpadNotesEdit,
+): { notes: string } | { error: string } {
+  let notes = stored;
+  const replace = edit.replaceInNotes;
+  if (replace !== undefined) {
+    const matches = notes.split(replace.old).length - 1;
+    if (matches === 0) {
+      return {
+        error:
+          "replaceInNotes.old was not found in the notes. Copy it exactly from the current notes, or use appendNotes.",
+      };
+    }
+    if (matches > 1) {
+      return {
+        error: `replaceInNotes.old appears ${matches} times. Include more surrounding text so it matches once.`,
+      };
+    }
+    notes = notes.replace(replace.old, () => replace.new);
+  }
+  if (edit.appendNotes !== undefined) {
+    const addition = edit.appendNotes.trim();
+    notes = notes.trim() ? `${notes.trim()}\n${addition}` : addition;
+  }
+  notes = notes.trim();
+  return notes.length > NOTES_MAX ? notesLimitError() : { notes };
+}
+
+/** Rejects a notes edit that is malformed or mixes a whole replacement with an in-place edit. */
+function checkNotesEdit(edit: ScratchpadNotesEdit): { error: string } | undefined {
+  if (edit.notes !== undefined && editsNotesInPlace(edit)) {
+    return { error: "Use either notes, or appendNotes and/or replaceInNotes, not both." };
+  }
+  if (edit.appendNotes !== undefined && !edit.appendNotes.trim()) {
+    return { error: "appendNotes cannot be empty." };
+  }
+  const replace: unknown = edit.replaceInNotes;
+  if (replace !== undefined) {
+    const parts =
+      replace && typeof replace === "object" ? (replace as Record<string, unknown>) : {};
+    if (typeof parts.old !== "string" || !parts.old || typeof parts.new !== "string") {
+      return {
+        error: "replaceInNotes needs a non-empty old text and a new text (empty removes it).",
+      };
+    }
+  }
+  return undefined;
+}
+
 export async function updateScratchpadItemFromTool(
   deps: ScratchpadToolDeps,
   input: {
@@ -127,18 +201,12 @@ export async function updateScratchpadItemFromTool(
     itemId: string;
     title?: string;
     status?: string;
-    notes?: string;
-  },
+  } & ScratchpadNotesEdit,
 ) {
   const itemId = input.itemId.trim();
   if (!itemId) return { error: "itemId is required." };
   const scope = scratchpadItemScope(input, itemId);
   if (!scope) return { error: "Scratchpad item not found." };
-
-  const existing = await deps.prisma.scratchpadItem.findFirst({
-    where: scope,
-  });
-  if (!existing) return { error: "Scratchpad item not found." };
 
   const data: { title?: string; status?: string; notes?: string } = {};
   if (input.title !== undefined) {
@@ -154,22 +222,40 @@ export async function updateScratchpadItemFromTool(
     }
     data.status = input.status;
   }
+  const invalidEdit = checkNotesEdit(input);
+  if (invalidEdit) return invalidEdit;
   if (input.notes !== undefined) {
     const notes = input.notes.trim();
     if (notes.length > NOTES_MAX)
       return { error: `notes must be at most ${NOTES_MAX} characters.` };
     data.notes = notes;
   }
-  if (Object.keys(data).length === 0) {
-    return { error: "Provide title, status, and/or notes to update." };
+  const inPlace = editsNotesInPlace(input);
+  if (Object.keys(data).length === 0 && !inPlace) {
+    return {
+      error: "Provide title, status, notes, appendNotes, and/or replaceInNotes to update.",
+    };
   }
 
-  const [row] = await deps.prisma.scratchpadItem.updateManyAndReturn({
-    where: scope,
-    data,
-  });
-  if (!row) return { error: "Scratchpad item not found." };
-  return { item: mapScratchpadItem(row) };
+  for (let attempt = 0; attempt < NOTES_EDIT_ATTEMPTS; attempt += 1) {
+    const existing = await deps.prisma.scratchpadItem.findFirst({ where: scope });
+    if (!existing) return { error: "Scratchpad item not found." };
+    const next = { ...data };
+    if (inPlace) {
+      const edited = applyNotesEdit(existing.notes, input);
+      if ("error" in edited) return edited;
+      next.notes = edited.notes;
+    }
+    // An in-place edit lands only on the notes it was computed from; otherwise it would erase a
+    // write that arrived in between, so it is re-read and re-applied.
+    const [row] = await deps.prisma.scratchpadItem.updateManyAndReturn({
+      where: inPlace ? { ...scope, notes: existing.notes } : scope,
+      data: next,
+    });
+    if (row) return { item: mapScratchpadItem(row) };
+    if (!inPlace) return { error: "Scratchpad item not found." };
+  }
+  return { error: "The scratchpad item kept changing while it was edited. Try again." };
 }
 
 export async function completeScratchpadItemFromTool(

@@ -3117,7 +3117,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
         );
         // A one-off T3 check sets the next one itself; no other routine run schedules.
         const allowSchedulePrompts = await runIsT3Check(deps.prisma, run);
-        // A run that continues delegated work starts with the skills and tools the Bot used for it.
+        // A run that continues delegated work, or serves a person while some is in flight, starts
+        // with the skills and tools the Bot used for it.
         const continuation = await loadT3ContinuationContext(deps.prisma, run);
         const continuationSkills = continuation
           ? await readContinuationSkills(
@@ -3173,6 +3174,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const continuationInstruction = formatContinuationInstruction({
           skills: continuationSkills,
           tools: preloadedConnectorTools,
+          tasks: continuation?.tasks,
         });
         // What this run reads and calls is recorded on any delegated task it starts or steers. It is
         // stored as it grows, so a run that paused for approval still has it when it resumes.
@@ -3186,8 +3188,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   where: { id: runId },
                   data: { contextUsage: usage },
                 });
-                // A run that continues a task adds what it used to that task, for the next one.
-                if (continuation)
+                // A run that continues one task adds what it used to that task, for the next one.
+                if (continuation?.bindingId)
                   await addT3BindingUsage(
                     deps.prisma,
                     { botId: bot.id, spaceId: run.spaceId, userId: run.userId },
@@ -7762,6 +7764,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
               title: args.title !== undefined ? String(args.title) : undefined,
               status: args.status !== undefined ? String(args.status) : undefined,
               notes: args.notes !== undefined ? String(args.notes) : undefined,
+              appendNotes: args.appendNotes !== undefined ? String(args.appendNotes) : undefined,
+              // The store checks the shape; a model can send anything here.
+              replaceInNotes: args.replaceInNotes as { old: string; new: string } | undefined,
             });
             return finish(updated);
           }

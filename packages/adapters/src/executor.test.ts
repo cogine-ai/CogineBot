@@ -1231,6 +1231,36 @@ describe("userTurnInstructions", () => {
     expect(instructions[0]).toContain("Schedule your own check-ins");
   });
 
+  it("tells the Bot to answer a waiting person first and keep bookkeeping small, in the stable prefix", () => {
+    const context = {
+      ...base,
+      groupContext: undefined,
+      messagingContext: undefined,
+      redactedMemoryContext: undefined,
+      redactedScratchpadContext: undefined,
+      hasHistoricalContext: false,
+      agentEnvironmentInstruction: undefined,
+      botDirectory: undefined,
+      pluginLine: undefined,
+      agentSkillsLine: undefined,
+      taughtSkillsLine: undefined,
+    };
+    const quiet = userTurnInstructions(context).filter(Boolean);
+    const busy = userTurnInstructions({
+      ...context,
+      redactedMemoryContext: "Memory that changes",
+      redactedScratchpadContext: "Scratchpad that changes",
+      continuationInstruction: "Delegated work in flight",
+    }).filter(Boolean);
+
+    const principle = "When a person is waiting on your reply, answer them first.";
+    expect(quiet[1]).toContain(principle);
+    expect(quiet[1]).toContain("do only the bookkeeping that must outlive it before replying");
+    // Volatile context never moves or changes the guidance that precedes it.
+    expect(busy.slice(0, quiet.length)).toEqual(quiet);
+    expect(quiet.filter((block) => block!.includes(principle))).toHaveLength(1);
+  });
+
   it.each(["created", "user", "routine", "follow_up"])(
     "includes the formula once in %s runs and keeps the Bot's supplementary instructions",
     (trigger) => {
