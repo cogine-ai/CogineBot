@@ -41,6 +41,19 @@ describe("bot message replies", () => {
     expect(botMessageExpectsReply("result")).toBe(false);
     expect(botMessageExpectsReply("status")).toBe(false);
   });
+
+  it("keeps a whole-task handoff's final reply in the new owner's chat", () => {
+    expect(botMessageExpectsReply("request", true)).toBe(false);
+    const prompt = buildBotMessageWakePrompt({
+      from: bots[0]!,
+      text: "Complete the whole task",
+      intent: "request",
+      handoff: true,
+    });
+    expect(prompt).toContain("Own the task through completion");
+    expect(prompt).toContain("report directly to the user in this chat");
+    expect(prompt).not.toContain("automatically returned");
+  });
 });
 
 describe("hop bounding", () => {

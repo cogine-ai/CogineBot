@@ -1324,6 +1324,11 @@ export const builtinAgentTools: ConnectorTool[] = [
           description:
             "What the teammate should do. Defaults to request, or to result when replying to the teammate who requested this work.",
         },
+        handoff: {
+          type: "boolean",
+          description:
+            "With request intent, transfer ownership of the whole task to the teammate. They report directly to the user in their own chat without returning their final answer to you.",
+        },
       },
       required: ["message"],
     },

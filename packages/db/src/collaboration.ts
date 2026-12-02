@@ -252,7 +252,7 @@ export async function absorbQueuedPeerDeliveries(
       inputs.some(({ blocks }) => {
         const parsed = MessageBlock.array().safeParse(blocks);
         const context = parsed.success ? botMessageContext(parsed.data) : undefined;
-        return context && botMessageExpectsReply(context.intent);
+        return context && botMessageExpectsReply(context.intent, context.handoff);
       })
     )
       continue;

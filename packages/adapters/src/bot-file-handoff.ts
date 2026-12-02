@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import type { AdapterContext, ArtifactStore, ComputerRef } from "@rakazo/adapter-kit";
-import type { ComputerMode, MessageBlock } from "@rakazo/contracts";
+import type { BotMessageIntent, ComputerMode, MessageBlock } from "@rakazo/contracts";
 import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
 import {
   BOT_MESSAGE_MAX_LENGTH,
@@ -249,7 +249,8 @@ export async function messageBotWithFiles(ctx: BotFileContext, call: BotFileCall
           ? String(args.confirm_name)
           : undefined,
       message: stored.message,
-      intent: args.intent as "request" | "result" | "question" | "status" | "fyi" | undefined,
+      intent: args.intent as BotMessageIntent | undefined,
+      handoff: args.handoff === true,
       deliveryKey: effectKey,
       files: stored.files,
     },

@@ -304,6 +304,78 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
       expect(inbound.blocks).toEqual([expect.objectContaining({ intent: "result" })]);
     });
 
+    it("hands off a whole task once and leaves the final report in the recipient's chat", async () => {
+      const f = await fixture();
+      const computer = await prisma.computer.create({
+        data: {
+          spaceId: f.spaceId,
+          userId: f.spaceId,
+          scopeKey: f.spaceId,
+          homeKey: f.spaceId,
+          kind: "fake",
+          state: "running",
+        },
+      });
+      await prisma.bot.update({
+        where: { id: f.target.bot.id },
+        data: { computerId: computer.id },
+      });
+      const handoff = {
+        bot_id: f.target.bot.id,
+        message: "Take the whole task and report back to the user",
+        intent: "request" as const,
+        handoff: true,
+      };
+      await expect(
+        messageBot(f.deps, f.run, f.sender.bot, { ...handoff, deliveryKey: "first-call" }),
+      ).resolves.toMatchObject({ ok: true });
+      await expect(
+        messageBot(f.deps, f.run, f.sender.bot, { ...handoff, deliveryKey: "retry-call" }),
+      ).resolves.toMatchObject({ ok: true, replayed: true });
+      const [delivery] = await f.recipientRuns();
+      expect(await f.recipientRuns()).toHaveLength(1);
+
+      const report = "The task is complete. No action is required.";
+      const runScript = vi.fn(async function* (_request: AgentRunRequest) {
+        yield { type: "done" as const, text: report };
+      });
+      const dataDir = await mkdtemp(join(tmpdir(), "whole-task-handoff-"));
+      const executor = createRunExecutor({
+        prisma,
+        events: createThreadEvents(prisma),
+        jobs: f.deps.jobs,
+        runtime: { describe: () => new ScriptedAgentRuntime().describe(), run: runScript },
+        sandbox: new FakeSandboxProvider(),
+        home: new LocalAgentHomeStore(dataDir, prisma),
+        memory: { read: async () => ({ documents: [] }) },
+        memoryProviders: { resolve: async () => null },
+        secretStore: new EncryptedSecretStore("fixture-encryption-key"),
+        secrets: [],
+        dataDir,
+      } as unknown as ExecutorDeps);
+      try {
+        await executor.continueRun(delivery!.id, "handoff-worker");
+        expect(runScript.mock.calls[0]?.[0].prompt).toContain("Own the task through completion");
+        expect(await prisma.run.count({ where: { parentRunId: delivery!.id } })).toBe(0);
+        const recipient = await f.transcript(f.target.thread.id);
+        expect(recipient[0]?.blocks).toEqual([
+          expect.objectContaining({ kind: "bot_message_received", handoff: true }),
+        ]);
+        expect(recipient.at(-1)?.blocks).toEqual([{ kind: "text", text: report }]);
+        expect((await f.transcript()).map(({ blocks }) => blocks)).toEqual([
+          [
+            expect.objectContaining({
+              kind: "bot_message_sent",
+              handoff: true,
+              deliveryStatus: "completed",
+            }),
+          ],
+        ]);
+      } finally {
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    });
+
     it("settles a silent peer run without publishing a reply during reconciliation", async () => {
       const f = await fixture();
       await f.send();

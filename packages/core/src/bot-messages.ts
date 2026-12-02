@@ -48,8 +48,8 @@ export function botMessageContext(blocks: readonly MessageBlock[]): BotMessageCo
   return blocks.find((block): block is BotMessageContext => block.kind === "bot_message_received");
 }
 
-export function botMessageExpectsReply(intent?: BotMessageIntent): boolean {
-  return intent === undefined || intent === "request" || intent === "question";
+export function botMessageExpectsReply(intent?: BotMessageIntent, handoff?: boolean): boolean {
+  return !handoff && (intent === undefined || intent === "request" || intent === "question");
 }
 
 /** Resolve a target by id first, then by exact name, then case-insensitively. */
@@ -103,7 +103,7 @@ export function renderBotDirectory(bots: readonly BotAddress[]): string | undefi
     "<teammate_directory>",
     ...formatBotRosterLines(bots),
     "</teammate_directory>",
-    "Use message_bot for an asynchronous request or useful update. Follow the incoming message's reply instructions for work already delegated to you. Use FYI for useful context that needs no action or reply. Continue independent work and send further updates only when they add something new.",
+    "Use message_bot for an asynchronous request or useful update. Set handoff to true only when a teammate should own the whole task and report directly to the user. Follow incoming messages' reply instructions. Use FYI for useful context that needs no action or reply. Continue independent work and send further updates only when they add something new.",
   ].join("\n");
 }
 
@@ -169,6 +169,7 @@ type BotMessageWake = {
   from: BotAddress;
   text: string;
   intent?: BotMessageIntent;
+  handoff?: boolean;
   connectedAddress?: string;
 };
 
@@ -199,6 +200,9 @@ function renderBotMessageWake(args: BotMessageWake, separateReplies = false): st
   if (args.connectedAddress !== undefined) {
     const address = escapeDirectoryField(args.connectedAddress);
     action = `Use the approved connection to respond when useful: call message_agent with address ${JSON.stringify(address)}. Your final text stays in this chat.`;
+  } else if (args.handoff) {
+    action =
+      "This is a whole-task handoff. Own the task through completion and report directly to the user in this chat. The sender has handed over responsibility and does not need acknowledgements, progress updates, or the final result. Ask the user here if their action is required.";
   } else if (botMessageExpectsReply(intent)) {
     const resultTool = `message_bot with bot_id ${safeId} and intent=result`;
     const reply = separateReplies

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { runContinueJob } from "@rakazo/adapter-kit";
 import type { BotMessageIntent, MessageBlock } from "@rakazo/contracts";
 import {
@@ -70,6 +71,7 @@ export function peerInboxPrompt(inbox: readonly PeerInput[]): string {
     from: { id: context.fromBotId, name: context.fromBotName },
     text: context.text,
     intent: context.intent,
+    handoff: context.handoff,
   }));
   return messages.length === 1
     ? buildBotMessageWakePrompt(messages[0]!)
@@ -84,6 +86,7 @@ export function absorbedPeerInboxPrompt(inbox: readonly PeerInput[]): string {
         from: { id: context.fromBotId, name: context.fromBotName },
         text: context.text,
         intent: context.intent,
+        handoff: context.handoff,
       })),
       { repliesViaTool: true },
     ),
@@ -134,7 +137,8 @@ export async function separateRestrictedPeerInbox(
   };
   for (const [senderId, inputs] of otherSenders) {
     const anchor =
-      inputs.find(({ context }) => botMessageExpectsReply(context.intent)) ?? inputs[0]!;
+      inputs.find(({ context }) => botMessageExpectsReply(context.intent, context.handoff)) ??
+      inputs[0]!;
     const outbound = anchor.context.returnToMessageId
       ? await tx.message.findFirst({
           where: {
@@ -252,6 +256,7 @@ export async function messageBot(
     confirm_name?: string;
     message: string;
     intent?: BotMessageIntent;
+    handoff?: boolean;
     deliveryKey?: string;
     files?: Array<Extract<MessageBlock, { kind: "image" | "file" }>>;
   },
@@ -267,6 +272,9 @@ export async function messageBot(
       error: BOT_MESSAGE_TOO_LONG,
     };
   }
+  const handoff = input.handoff === true;
+  if (handoff && input.intent !== undefined && input.intent !== "request")
+    return { ok: false as const, error: "a task handoff must use request intent" };
 
   const sourceContexts = await loadPeerSourceContexts(deps.prisma, run);
   const hop = nextBotMessageHop(highestHop(sourceContexts));
@@ -284,11 +292,12 @@ export async function messageBot(
   if (!target.thread)
     return { ok: false as const, error: `${target.name} has no chat to deliver to` };
   const request = sourceContexts.find(
-    (context) => context.fromBotId === target.id && botMessageExpectsReply(context.intent),
+    (context) =>
+      context.fromBotId === target.id && botMessageExpectsReply(context.intent, context.handoff),
   );
   const sourceContext =
     request ?? sourceContexts.find((context) => context.fromBotId === target.id);
-  const intent = input.intent ?? (request ? "result" : "request");
+  const intent = handoff ? "request" : (input.intent ?? (request ? "result" : "request"));
   const returnsToSender =
     options?.allowTerminalSource === true &&
     (intent === "result" || intent === "status") &&
@@ -307,7 +316,12 @@ export async function messageBot(
 
   // A tool call can be re-executed after a lease expiry, so a delivery has to be
   // replayable: without this the recipient is messaged twice and woken twice.
-  const deliveryKey = input.deliveryKey ? `bot-message:${input.deliveryKey}` : undefined;
+  const dispatchKey = handoff
+    ? `handoff:${createHash("sha256")
+        .update(JSON.stringify([run.id, target.id, message]))
+        .digest("hex")}`
+    : input.deliveryKey;
+  const deliveryKey = dispatchKey ? `bot-message:${dispatchKey}` : undefined;
   const replayed = () =>
     ({
       ok: true as const,
@@ -318,13 +332,14 @@ export async function messageBot(
       note: `Already sent to ${target.name} in this turn; it was not sent again.`,
     }) as const;
 
-  const wakePrompt = buildBotMessageWakePrompt({ from: sender, text: message, intent });
+  const wakePrompt = buildBotMessageWakePrompt({ from: sender, text: message, intent, handoff });
   const outboundBlock: MessageBlock = {
     kind: "bot_message_sent",
     toBotId: target.id,
     toBotName: target.name,
     text: message,
     intent,
+    ...(handoff ? { handoff } : {}),
     deliveryStatus: "waiting_peer",
   };
   const files = input.files ?? [];
@@ -432,6 +447,7 @@ export async function messageBot(
           text: message,
           hop,
           intent,
+          ...(handoff ? { handoff } : {}),
           returnToMessageId: outbound.id,
         };
         const inbound = await createThreadMessageInTransaction(tx, {
@@ -439,7 +455,7 @@ export async function messageBot(
           role: "user",
           blocks: [inboundBlock, ...files],
           replyToMessageId:
-            sourceContext?.fromBotId === target.id && intent !== "fyi"
+            !handoff && sourceContext?.fromBotId === target.id && intent !== "fyi"
               ? sourceContext.returnToMessageId
               : undefined,
           clientNonce: deliveryKey,
@@ -602,7 +618,9 @@ export async function messageBot(
     botId: target.id,
     name: target.name,
     delivered: message,
-    note: `Sent to ${target.name}. Delivery is asynchronous. Continue independent work and send another update only if it adds something new.`,
+    note: handoff
+      ? `${target.name} now owns the task and will report directly to the user.`
+      : `Sent to ${target.name}. Delivery is asynchronous. Continue independent work and send another update only if it adds something new.`,
   };
 }
 
@@ -653,7 +671,7 @@ export async function returnBotMessageOutcome(
   const inbox = await loadPeerSourceContexts(deps.prisma, sourceRun);
   // A single final answer may contain work from several requesters.
   if (new Set(inbox.map((context) => context.fromBotId)).size > 1) return finish();
-  const source = inbox.find((context) => botMessageExpectsReply(context.intent));
+  const source = inbox.find((context) => botMessageExpectsReply(context.intent, context.handoff));
   if (!source) return finish();
   const sent = await deps.prisma.message.findMany({
     where: { threadId: run.threadId, runId: run.id },
