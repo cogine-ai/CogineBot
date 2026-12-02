@@ -27,6 +27,26 @@ export function isT3CheckRoutine(routine: { name: string; crons: string[] }): bo
   return routine.name.startsWith(T3_CHECK_SCHEDULE_PREFIX) && isOneShotRoutineCrons(routine.crons);
 }
 
+/** The T3 thread a check schedule's name points at: the first word after the prefix. */
+export function t3CheckScheduleThreadId(name: string): string | undefined {
+  if (!name.startsWith(T3_CHECK_SCHEDULE_PREFIX)) return undefined;
+  return name.slice(T3_CHECK_SCHEDULE_PREFIX.length).trim().split(/\s+/)[0] || undefined;
+}
+
+const T3_WAKE_NONCE_PREFIX = "t3-wake:";
+
+/** The key of the one wake run an event can create. */
+export function t3WakeNonce(bindingId: string, eventKey: string): string {
+  return `${T3_WAKE_NONCE_PREFIX}${bindingId}:${eventKey}`;
+}
+
+/** The binding a wake run was made for; a binding id has no colon, an event key may. */
+export function t3WakeBindingId(nonce: string | null | undefined): string | undefined {
+  if (!nonce?.startsWith(T3_WAKE_NONCE_PREFIX)) return undefined;
+  const id = nonce.slice(T3_WAKE_NONCE_PREFIX.length).split(":")[0];
+  return id || undefined;
+}
+
 export type T3PendingRequest = {
   /** Null when a read could not name the request. */
   id: string | null;

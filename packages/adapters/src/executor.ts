@@ -369,6 +369,12 @@ import {
 } from "./connector-account-binding.js";
 import { ActionRuleDispatchError, dispatchTransaction } from "./connector-dispatch.js";
 import { redactConnectorPayload, sanitizeConnectorError } from "./connector-safety.js";
+import {
+  createRunContextRecorder,
+  formatContinuationInstruction,
+  preloadableTools,
+  readContinuationSkills,
+} from "./continuation-context.js";
 import { formatCurrentTimeInstruction } from "./current-time.js";
 import { resolveDeploymentModel } from "./deployment-model.js";
 import {
@@ -675,7 +681,13 @@ import {
   skillReadFromTool,
   skillUpdateFromTool,
 } from "./skill-tools.js";
-import { recordT3ThreadBinding, runIsT3Check, T3_BINDING_TOOLS } from "./t3-thread-binding.js";
+import {
+  addT3BindingUsage,
+  loadT3ContinuationContext,
+  recordT3ThreadBinding,
+  runIsT3Check,
+  T3_BINDING_TOOLS,
+} from "./t3-thread-binding.js";
 import {
   continueRunClaimFence,
   DESKTOP_HELD_FOR_TAKEOVER_MESSAGE,
@@ -3103,6 +3115,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
         );
         // A one-off T3 check sets the next one itself; no other routine run schedules.
         const allowSchedulePrompts = await runIsT3Check(deps.prisma, run);
+        // A run that continues delegated work starts with the skills and tools the Bot used for it.
+        const continuation = await loadT3ContinuationContext(deps.prisma, run);
+        const continuationSkills = continuation
+          ? await readContinuationSkills(
+              deps.prisma,
+              { spaceId: run.spaceId, userId: run.userId },
+              continuation.skillNames,
+            ).catch(() => [])
+          : [];
+        const continuationTools =
+          continuation?.toolIds.length && deps.connector?.loadTools
+            ? await deps.connector.loadTools(continuation.toolIds, context).catch(() => [])
+            : [];
         const builtins = [
           ...selectBuiltinToolsForRun({
             allowSchedulePrompts,
@@ -3135,9 +3160,46 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ? agentConnectionTools.filter((tool) => !disabledBuiltinTools.has(tool.name))
             : []),
         ];
-        const exposedConnectorTools = discovered.filter(
+        const discoveredConnectorTools = discovered.filter(
           (tool) => !BUILTIN_AGENT_TOOL_NAMES.has(tool.name),
         );
+        const preloadedConnectorTools = preloadableTools(
+          continuationTools,
+          discoveredConnectorTools,
+        );
+        const exposedConnectorTools = [...discoveredConnectorTools, ...preloadedConnectorTools];
+        const continuationInstruction = formatContinuationInstruction({
+          skills: continuationSkills,
+          tools: preloadedConnectorTools,
+        });
+        // What this run reads and calls is recorded on any delegated task it starts or steers. It is
+        // stored as it grows, so a run that paused for approval still has it when it resumes.
+        let contextUsageWrite: Promise<unknown> = Promise.resolve();
+        const contextUsage = createRunContextRecorder({
+          initial: run.contextUsage,
+          onChange: (usage) => {
+            contextUsageWrite = contextUsageWrite
+              .then(async () => {
+                await deps.prisma.run.updateMany({
+                  where: { id: runId },
+                  data: { contextUsage: usage },
+                });
+                // A run that continues a task adds what it used to that task, for the next one.
+                if (continuation)
+                  await addT3BindingUsage(
+                    deps.prisma,
+                    { botId: bot.id, spaceId: run.spaceId, userId: run.userId },
+                    continuation.bindingId,
+                    usage,
+                  );
+              })
+              .catch((error) =>
+                getLogger().warn("run context usage was not stored", {
+                  reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
+                }),
+              );
+          },
+        });
         const connectorTools = new Map(
           exposedConnectorTools.map((tool) => [tool.name, tool] as const),
         );
@@ -7855,20 +7917,20 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return finish(cancelled);
           }
           if (name === "skill_read") {
-            return finish(
-              await skillReadFromTool(
-                deps.prisma,
-                {
-                  spaceId: run.spaceId,
-                  userId: run.userId,
-                },
-                {
-                  name: args.name,
-                  skillId: args.skillId,
-                  file: args.file,
-                },
-              ),
+            const read = await skillReadFromTool(
+              deps.prisma,
+              {
+                spaceId: run.spaceId,
+                userId: run.userId,
+              },
+              {
+                name: args.name,
+                skillId: args.skillId,
+                file: args.file,
+              },
             );
+            if (read.error === undefined) contextUsage.noteSkill(read.name);
+            return finish(read);
           }
           if (name === "skill_create") {
             return finish(
@@ -9381,6 +9443,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (!(await persistEffectResult(result, connectorOutcome)))
               return uncertainEffectResult(name);
             const t3Route = connectorCall.route;
+            if (!blockedAtDispatch) {
+              contextUsage.noteConnectorCall(t3Route, connectorOutcome, result);
+            }
             if (
               connectorOutcome === "result" &&
               !blockedAtDispatch &&
@@ -9400,6 +9465,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   toolName: t3Route.toolName,
                   args,
                   result,
+                  used: contextUsage.snapshot(),
                 },
               ).catch((error) =>
                 getLogger().warn("T3 thread watch was not recorded", {
@@ -9838,6 +9904,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   : undefined,
                 redactedTicketContext: ticketContext
                   ? redactSecrets(ticketContext, runSecrets)
+                  : undefined,
+                continuationInstruction: continuationInstruction
+                  ? redactSecrets(continuationInstruction, runSecrets)
                   : undefined,
                 hasHistoricalContext: historicalContext.length > 0,
                 historyRetrievalEnabled: contextStrategy !== "current",

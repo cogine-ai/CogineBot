@@ -901,6 +901,8 @@ model Run {
   leaseExpiresAt       DateTime?
   checkpoint           String?
   scriptedState        Json?
+  /// Skills read and connector tools used so far. A paused run resumes with it, so a delegated task it starts still records them.
+  contextUsage         Json?
   selfRecoveries       Int              @default(0)
   clientNonce          String?
   sourceMessageId      String?
@@ -1059,6 +1061,10 @@ model T3ThreadBinding {
   terminalRunId    String?
   /// Blocking request that already woke the Bot.
   pendingKey       String?
+  /// Skills the Bot read while it started or steered the thread. A run that continues the task starts with them.
+  skillNames       String[]  @default([])
+  /// Catalog ids of the connector tools the Bot loaded or ran for the thread, listed directly in a continuation run.
+  toolIds          String[]  @default([])
   nextCheckAt      DateTime? @default(now())
   errorCount       Int       @default(0)
   createdAt        DateTime  @default(now())

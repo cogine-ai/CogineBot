@@ -10,6 +10,9 @@ import {
   type T3BindingState,
   type T3Observation,
   t3CheckScheduleName,
+  t3CheckScheduleThreadId,
+  t3WakeBindingId,
+  t3WakeNonce,
 } from "./t3-thread-wake.js";
 
 const binding: T3BindingState = {
@@ -404,5 +407,38 @@ describe("check schedules", () => {
     expect(isT3CheckRoutine({ name: "T3 check:thread-1 2", crons: ["@once"] })).toBe(true);
     expect(isT3CheckRoutine({ name: "T3 check:thread-1", crons: ["*/5 * * * *"] })).toBe(false);
     expect(isT3CheckRoutine({ name: "Daily report", crons: ["@once"] })).toBe(false);
+  });
+});
+
+describe("check schedule names", () => {
+  it("reads the T3 thread back out of the name the Bot gave", () => {
+    expect(t3CheckScheduleThreadId("T3 check:thread-1")).toBe("thread-1");
+    expect(t3CheckScheduleThreadId("T3 check:thread-1 2")).toBe("thread-1");
+    expect(t3CheckScheduleThreadId("T3 check: thread-1  3")).toBe("thread-1");
+    expect(t3CheckScheduleThreadId(t3CheckScheduleName("thread-1", "last"))).toBe("thread-1");
+  });
+
+  it("gives nothing for a name that is not a check or names no thread", () => {
+    expect(t3CheckScheduleThreadId("Daily report")).toBeUndefined();
+    expect(t3CheckScheduleThreadId("T3 check:")).toBeUndefined();
+    expect(t3CheckScheduleThreadId("T3 check:   ")).toBeUndefined();
+  });
+});
+
+describe("wake run nonces", () => {
+  it("names the binding even when the event key holds colons", () => {
+    expect(t3WakeBindingId(t3WakeNonce("binding-1", "terminal:run-9"))).toBe("binding-1");
+    expect(t3WakeBindingId(t3WakeNonce("binding-2", "pending:req:with:colons"))).toBe("binding-2");
+  });
+
+  it("keeps the format a wake run was always created with", () => {
+    expect(t3WakeNonce("b1", "terminal:run-1")).toBe("t3-wake:b1:terminal:run-1");
+  });
+
+  it("answers nothing for a nonce that is not a wake's", () => {
+    expect(t3WakeBindingId("call-1234")).toBeUndefined();
+    expect(t3WakeBindingId("t3-wake:")).toBeUndefined();
+    expect(t3WakeBindingId(null)).toBeUndefined();
+    expect(t3WakeBindingId(undefined)).toBeUndefined();
   });
 });
