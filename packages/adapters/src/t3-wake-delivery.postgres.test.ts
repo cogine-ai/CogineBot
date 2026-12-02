@@ -230,7 +230,7 @@ describePostgres("delivering a T3 wake to the Bot (PostgreSQL)", () => {
   });
 
   describe("a wake whose run failed", () => {
-    it("is delivered again after a wait, as a new run with the same text", async () => {
+    it("is delivered again after a wait, as a new run with the same facts", async () => {
       const t = await setup();
       const { bindingId, first } = await t.woken();
       const failedAt = new Date();
@@ -261,7 +261,8 @@ describePostgres("delivering a T3 wake to the Bot (PostgreSQL)", () => {
       expect(runs).toHaveLength(2);
       const retry = runs[1]!;
       expect(retry).toMatchObject({ status: "queued", trigger: "cloud_agent", botId: t.bot.id });
-      expect(retry.task.prompt).toBe(first.task.prompt);
+      expect(retry.task.prompt.startsWith(first.task.prompt)).toBe(true);
+      expect(retry.task.prompt).toMatch(/last seen as completed \(run run-1\)/);
       expect(retry.clientNonce).not.toBe(first.clientNonce);
       expect(t3WakeBindingId(retry.clientNonce)).toBe(bindingId);
       expect(await t.state(bindingId)).toMatchObject({
@@ -405,6 +406,121 @@ describePostgres("delivering a T3 wake to the Bot (PostgreSQL)", () => {
     });
   });
 
+  describe("a retry after the failed run already acted", () => {
+    const effect = (
+      t: Awaited<ReturnType<typeof setup>>,
+      runId: string,
+      kind: string,
+      status: string,
+      request: unknown,
+    ) =>
+      prisma.externalEffect.create({
+        data: {
+          spaceId: t.id,
+          runId,
+          kind,
+          idempotencyKey: `${runId}:${kind}:${randomUUID()}`,
+          status,
+          request: request as never,
+        },
+      });
+
+    it("carries what earlier attempts did, so the Bot re-judges instead of repeating it", async () => {
+      const t = await setup();
+      const { bindingId, first } = await t.woken();
+      // The send reached the executor, then the run failed before it finished.
+      await effect(t, first.id, "mcp__t3__t3_thread_send", "completed", {
+        threadId: "t3-a",
+        message: "Fix the failing test",
+      });
+      await effect(t, first.id, "post_update", "uncertain", { text: "Verification started" });
+      await effect(t, first.id, "delete_branch", "denied", { branch: "main" });
+      const failedAt = new Date(Date.now() - 10 * MINUTE);
+      await t.end(first.id, "failed", failedAt);
+
+      expect(await settleT3WakeDelivery(t.deps, bindingId)).toBe("waiting");
+      const second = (await t.wakes())[1]!;
+      const prompt = second.task.prompt;
+      expect(prompt.startsWith(first.task.prompt)).toBe(true);
+      expect(prompt).toMatch(/mcp__t3__t3_thread_send.*Fix the failing test.*done/);
+      expect(prompt).toMatch(/post_update.*Verification started.*outcome unknown/);
+      expect(prompt).not.toContain("delete_branch");
+      expect(prompt).toMatch(/do not repeat/i);
+
+      // The retry fails too, after doing something of its own: the next one carries both.
+      await effect(t, second.id, "create_schedule", "completed", { name: "T3 check:t3-a 1" });
+      await t.end(second.id, "failed", failedAt);
+      const due = new Date(failedAt.getTime() + t3WakeRetryDelayMs(2) + 1000);
+      expect(await settleT3WakeDelivery(t.deps, bindingId, due)).toBe("waiting");
+      const third = (await t.wakes())[2]!.task.prompt;
+      expect(third).toContain("mcp__t3__t3_thread_send");
+      expect(third).toContain("create_schedule");
+      // The original facts appear once; a retry never nests an earlier retry's text.
+      expect(third.split(first.task.prompt)).toHaveLength(2);
+      expect(third.match(/do not repeat/gi)).toHaveLength(1);
+    });
+
+    it("carries what a failed one-off check did before it is delivered again", async () => {
+      const t = await setup();
+      const bindingId = await t.bind();
+      const created = await createScheduleFromTool(t.deps, {
+        spaceId: t.id,
+        botId: t.bot.id,
+        userId: t.id,
+        threadId: t.thread.id,
+        name: t3CheckScheduleName("t3-a", "1"),
+        prompt: "Look at the thread again.",
+        schedule: { delayMinutes: 5 },
+      });
+      if (!("routineId" in created)) throw new Error("schedule failed");
+      const task = await prisma.task.create({
+        data: {
+          spaceId: t.id,
+          botId: t.bot.id,
+          threadId: t.thread.id,
+          userId: t.id,
+          prompt: "Look at the thread again.",
+          status: "failed",
+        },
+      });
+      const run = await prisma.run.create({
+        data: {
+          spaceId: t.id,
+          botId: t.bot.id,
+          threadId: t.thread.id,
+          userId: t.id,
+          taskId: task.id,
+          status: "failed",
+          trigger: "routine",
+          routineId: created.routineId,
+          error: "fetch failed",
+          completedAt: new Date(),
+        },
+      });
+      // The check sent the executor back, then failed before it finished.
+      await effect(t, run.id, "mcp__t3__t3_thread_send", "completed", {
+        threadId: "t3-a",
+        message: "Rerun the suite",
+      });
+      expect(
+        await recordT3CheckFailure(t.deps, {
+          id: run.id,
+          botId: t.bot.id,
+          spaceId: t.id,
+          userId: t.id,
+          threadId: t.thread.id,
+          routineId: run.routineId!,
+          retryOfRunId: null,
+        }),
+      ).toBe(true);
+      const due = new Date(Date.now() + t3WakeRetryDelayMs(1) + 5000);
+      expect(await settleT3WakeDelivery(t.deps, bindingId, due)).toBe("waiting");
+      const [retry] = await t.wakes();
+      expect(retry!.task.prompt.startsWith("Look at the thread again.")).toBe(true);
+      expect(retry!.task.prompt).toMatch(/mcp__t3__t3_thread_send.*Rerun the suite.*done/);
+    });
+  });
+
   describe("a new event while one is undelivered", () => {
     const blocked = (id: string): T3Observation => ({
       source: "push",
@@ -525,7 +641,9 @@ describePostgres("delivering a T3 wake to the Bot (PostgreSQL)", () => {
       expect(await settleT3WakeDelivery(t.deps, bindingId, due)).toBe("waiting");
       const [retry] = await t.wakes();
       expect(retry).toMatchObject({ status: "queued", trigger: "cloud_agent" });
-      expect(retry!.task.prompt).toBe("Look at the thread again and tell me where it stands.");
+      expect(
+        retry!.task.prompt.startsWith("Look at the thread again and tell me where it stands."),
+      ).toBe(true);
       expect(await loadT3ContinuationContext(prisma, retry!)).toMatchObject({ bindingId });
       expect(await t.state(bindingId)).toMatchObject({ wakeAttempts: 2, wakeRunId: retry!.id });
     });

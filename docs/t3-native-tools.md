@@ -84,10 +84,17 @@ until that run completes, and keeps watching the thread until then.
   parked on an approval, a takeover or a model limit has not: it keeps the event
   undelivered, and if it fails after it resumes, the event is retried like any
   other failure.
-- A failed run is retried as a new wake run with the same text, after 1, then 5,
-  then 15 minutes counted from the failure, up to 4 runs per event. Each attempt
-  has its own client nonce (`...#2`, `...#3`), so one event and attempt never
-  produce two runs, and a retry that races a new event creates nothing extra.
+- A failed run is retried as a new wake run after 1, then 5, then 15 minutes
+  counted from the failure, up to 4 runs per event. Each attempt has its own
+  client nonce (`...#2`, `...#3`), so one event and attempt never produce two
+  runs, and a retry that races a new event creates nothing extra.
+- A retry does not replay the old text alone. Every run has its own effect keys,
+  so an operation the failed run already carried out (a send to the executor, a
+  message) would run again. The retry carries the event's original facts, the
+  thread's last known state, and the operations every earlier attempt for the
+  event carried out, from `external_effects`: done, or with an unknown outcome
+  when the run failed mid-call. The Bot reads the thread and re-judges instead of
+  repeating them.
 - After the last failure the Bot is not woken again. The platform posts one plain
   message in the chat, written without a model call, and ends the delivery; the
   owner can ask the Bot to check on the task.
