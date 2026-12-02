@@ -633,6 +633,7 @@ import {
   cancelScheduleFromTool,
   createScheduleFromTool,
   isRoutinePromptTool,
+  isScheduleTimingOnlyUpdate,
   listSchedulesFromTool,
   ownsScheduleUpdateTarget,
   routineSiteApprovalDetails,
@@ -5033,7 +5034,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   routineId: String(args.id ?? "").trim(),
                 }
               : undefined;
-          // Keep instruction edits and independently gated actions on the existing approval path.
+          // Only timing changes can skip this provenance gate.
           const routineUpdateGated =
             scheduleUpdateTarget !== undefined &&
             (BOT_COLLABORATION_ORIGINS.some((origin) => origin === run.origin) ||
@@ -5042,11 +5043,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               (await trust.isTainted())) &&
             !(
               !viaConnector &&
-              typeof args.name !== "string" &&
-              typeof args.prompt !== "string" &&
-              (typeof args.active === "boolean" ||
-                (typeof args.timezone === "string" && args.timezone.trim()) ||
-                Object.keys(scheduleTimingArguments(args)).length > 0) &&
+              isScheduleTimingOnlyUpdate(args) &&
               (await ownsScheduleUpdateTarget(deps.prisma, scheduleUpdateTarget))
             );
           if (SEMANTIC_MEMORY_MUTATION_TOOLS.has(name) && semanticMemoryTarget) {

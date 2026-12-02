@@ -410,6 +410,16 @@ function scheduleUpdateScope(input: ScheduleUpdateTarget): Prisma.RoutineWhereIn
   };
 }
 
+const SCHEDULE_TIMING_UPDATE_KEYS = new Set<string>(["id", "timezone", "startAt", ...TIMING_KEYS]);
+
+export function isScheduleTimingOnlyUpdate(args: Record<string, unknown>): boolean {
+  return (
+    Object.keys(args).every((key) => SCHEDULE_TIMING_UPDATE_KEYS.has(key)) &&
+    (isScheduleValueProvided(args.timezone) ||
+      Object.keys(scheduleTimingArguments(args)).length > 0)
+  );
+}
+
 export async function ownsScheduleUpdateTarget(
   prisma: PrismaClient,
   target: ScheduleUpdateTarget,

@@ -6673,8 +6673,53 @@ describe("connector read-only metadata and approval enforcement", () => {
     expect(effect.status).toBe("completed");
   });
 
-  it.each([
-    { scope: "owned", botId: "bot-1", spaceId: "space-1", direct: true },
+  it.each<{
+    scope: string;
+    botId?: string;
+    spaceId?: string;
+    threadId?: string | null;
+    archived?: boolean;
+    groupScoped?: boolean;
+    active?: boolean;
+    eventOnly?: boolean;
+    changes?: Record<string, unknown>;
+    direct: boolean;
+  }>([
+    { scope: "owned", direct: true },
+    { scope: "other conversation", threadId: "thread-2", direct: false },
+    { scope: "archived bot", archived: true, direct: false },
+    { scope: "unbound private routine", threadId: null, direct: true },
+    { scope: "unbound group routine", threadId: null, groupScoped: true, direct: false },
+    { scope: "pause", changes: { active: false }, direct: false },
+    { scope: "resume", active: false, changes: { active: true }, direct: false },
+    {
+      scope: "pause and reschedule",
+      changes: { active: false, cron: "0 10 * * *" },
+      direct: false,
+    },
+    {
+      scope: "resume and reschedule",
+      active: false,
+      changes: { active: true, cron: "0 10 * * *" },
+      direct: false,
+    },
+    {
+      scope: "resume event routine",
+      active: false,
+      eventOnly: true,
+      changes: { active: true },
+      direct: false,
+    },
+    {
+      scope: "rename and reschedule",
+      changes: { name: "New name", cron: "0 10 * * *" },
+      direct: false,
+    },
+    {
+      scope: "change instructions and reschedule",
+      changes: { prompt: "New instructions", cron: "0 10 * * *" },
+      direct: false,
+    },
     { scope: "other bot", botId: "bot-2", spaceId: "space-1", direct: false },
     { scope: "other space", botId: "bot-1", spaceId: "space-2", direct: false },
     { scope: "missing", botId: "bot-1", spaceId: "space-1", direct: false },
@@ -6682,36 +6727,64 @@ describe("connector read-only metadata and approval enforcement", () => {
   ])("only adjusts a verified own schedule directly ($scope)", async (input) => {
     const f = fixture({ name: "schedule_update", builtin: true, startedAt: new Date(0) });
     Object.assign(f.runRecord, { origin: "bot_peer" });
+    f.prisma.thread.findUniqueOrThrow.mockResolvedValue(
+      Object.assign({ id: "thread-1", groupId: null }, { botId: "bot-1" }),
+    );
     const current = {
       id: "routine-fixture",
-      botId: input.botId,
-      spaceId: input.spaceId,
+      botId: input.botId ?? "bot-1",
+      spaceId: input.spaceId ?? "space-1",
       userId: "user-1",
+      threadId: input.threadId === undefined ? "thread-1" : input.threadId,
+      groupScoped: input.groupScoped ?? false,
+      archived: input.archived ?? false,
       name: "Review report",
-      active: true,
-      crons: ["0 9 * * *"],
+      active: input.active ?? true,
+      crons: input.eventOnly ? [] : ["0 9 * * *"],
       timezone: "UTC",
       startAt: null,
       nextRunAt: new Date(Date.now() + 86_400_000),
+    };
+    const nativeRoutineTrigger = {
+      findMany: vi.fn(async () => [{ id: "event-trigger", version: 1 }]),
     };
     const updateMany = vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
       Object.assign(current, data);
       return { count: 1 };
     });
-    const findFirst = vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
-      if (input.scope === "unverifiable") throw new Error("Ownership lookup unavailable");
-      if (input.scope === "missing") return null;
-      return where.id === current.id &&
-        where.botId === current.botId &&
-        where.spaceId === current.spaceId &&
-        where.userId === current.userId
-        ? current
-        : null;
-    });
-    Object.assign(f.prisma, { routine: { findFirst, updateMany } });
+    const findFirst = vi.fn(
+      async ({ where }: { where: Record<string, unknown>; select?: { id: boolean } }) => {
+        if (input.scope === "unverifiable") throw new Error("Ownership lookup unavailable");
+        if (input.scope === "missing") return null;
+        return where.id === current.id &&
+          where.botId === current.botId &&
+          where.spaceId === current.spaceId &&
+          where.userId === current.userId &&
+          !current.archived &&
+          (current.threadId === "thread-1" || (current.threadId === null && !current.groupScoped))
+          ? current
+          : null;
+      },
+    );
+    Object.assign(f.prisma, { routine: { findFirst, updateMany }, nativeRoutineTrigger });
     const cron = "0 10 * * *";
-    f.setCalls([{ args: { id: current.id, cron }, executionId: "routine-timing" }]);
+    f.setCalls([
+      { args: { id: current.id, ...(input.changes ?? { cron }) }, executionId: "routine-timing" },
+    ]);
     await f.run();
+    if (!input.changes) {
+      expect(findFirst).toHaveBeenCalledWith({
+        where: {
+          id: current.id,
+          botId: "bot-1",
+          spaceId: "space-1",
+          userId: "user-1",
+          bot: { archivedAt: null },
+          OR: [{ threadId: "thread-1" }, { threadId: null, groupScoped: false }],
+        },
+        select: { id: true },
+      });
+    }
     if (input.direct) {
       expect(current.crons).toEqual([cron]);
       expect(updateMany).toHaveBeenCalledExactlyOnceWith({
@@ -6728,8 +6801,9 @@ describe("connector read-only metadata and approval enforcement", () => {
         expect.objectContaining({ kind: "schedule_update", status: "intended" }),
       );
     } else {
-      expect(current.crons).toEqual(["0 9 * * *"]);
+      expect(current.crons).toEqual(input.eventOnly ? [] : ["0 9 * * *"]);
       expect(updateMany).not.toHaveBeenCalled();
+      expect(nativeRoutineTrigger.findMany).not.toHaveBeenCalled();
       expect(f.pauseRunForInput).toHaveBeenCalledOnce();
       expect(f.effects).toContainEqual(
         expect.objectContaining({ kind: "schedule_update", status: "intended" }),
