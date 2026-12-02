@@ -175,7 +175,7 @@ export async function settleT3WakeDelivery(
     if (carrier && IN_FLIGHT.has(carrier.status)) {
       return wait(new Date(now.getTime() + T3_WAKE_SETTLE_MS));
     }
-    if (!carrier || carrier.status !== "failed") {
+    if (carrier?.status !== "failed") {
       // Completed, stopped by the owner, waiting on the owner or a model limit (the run reached the
       // Bot and the platform resumes it), or gone with the chat it was in.
       await tx.t3ThreadBinding.update({ where: { id: binding.id }, data: NO_DELIVERY });
