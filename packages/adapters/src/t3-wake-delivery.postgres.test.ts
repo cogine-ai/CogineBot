@@ -172,15 +172,37 @@ describePostgres("delivering a T3 wake to the Bot (PostgreSQL)", () => {
     });
 
     it.each(["waiting_input", "waiting_takeover", "waiting_limit"])(
-      "is delivered once the run is %s, because the platform resumes it",
+      "stays undelivered while the run is %s, and is retried when the resumed run fails",
       async (status) => {
         const t = await setup();
         const { bindingId, first } = await t.woken();
-        await t.end(first.id, status, new Date(Date.now() - 10 * MINUTE));
+        await prisma.run.update({ where: { id: first.id }, data: { status } });
         expect(
           await settleT3WakeDelivery(t.deps, bindingId, new Date(Date.now() + 99 * MINUTE)),
-        ).toBe("settled");
-        expect(await t.wakes()).toHaveLength(1);
+        ).toBe("waiting");
+        expect(await t.state(bindingId)).toMatchObject({
+          wakeKey: "terminal:run-1",
+          wakeRunId: first.id,
+          watching: true,
+        });
+        // A later read of the settled thread does not end the watch while the run is parked.
+        await applyT3Observation(t.deps, bindingId, finished());
+        expect(await t.state(bindingId)).toMatchObject({ wakeKey: "terminal:run-1" });
+
+        // The owner answered, the run resumed and then failed on the model.
+        await prisma.run.update({ where: { id: first.id }, data: { status: "running" } });
+        expect(await settleT3WakeDelivery(t.deps, bindingId)).toBe("waiting");
+        const failedAt = new Date();
+        await t.end(first.id, "failed", failedAt);
+        const due = new Date(failedAt.getTime() + t3WakeRetryDelayMs(1) + 1000);
+        expect(await settleT3WakeDelivery(t.deps, bindingId, due)).toBe("waiting");
+        const runs = await t.wakes();
+        expect(runs).toHaveLength(2);
+        expect(await t.state(bindingId)).toMatchObject({
+          wakeKey: "terminal:run-1",
+          wakeRunId: runs[1]!.id,
+          wakeAttempts: 2,
+        });
         expect(await t.messages()).toHaveLength(0);
       },
     );

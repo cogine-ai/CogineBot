@@ -34,8 +34,12 @@ type DeliveryBinding = {
   threadId: string;
 };
 
-/** Run states in which the wake has not yet reached the Bot's model. */
-const IN_FLIGHT: ReadonlySet<string> = new Set(["queued", "leased", "running"]);
+/**
+ * Run states that delivered the wake: the run finished, or it was stopped (by the owner, or after
+ * waiting on the owner too long, which tells the owner itself). A run parked on an approval or a
+ * model limit has not: it can still fail after it resumes.
+ */
+const DELIVERED: ReadonlySet<string> = new Set(["completed", "cancelled"]);
 
 /** The wake the binding is delivering, or nothing. */
 export const NO_DELIVERY = { wakeKey: null, wakeRunId: null, wakeAttempts: 0 } as const;
@@ -172,14 +176,14 @@ export async function settleT3WakeDelivery(
           },
         })
       : null;
-    if (carrier && IN_FLIGHT.has(carrier.status)) {
-      return wait(new Date(now.getTime() + T3_WAKE_SETTLE_MS));
-    }
-    if (carrier?.status !== "failed") {
-      // Completed, stopped by the owner, waiting on the owner or a model limit (the run reached the
-      // Bot and the platform resumes it), or gone with the chat it was in.
+    if (!carrier || DELIVERED.has(carrier.status)) {
+      // Delivered, stopped, or gone with the chat it was in.
       await tx.t3ThreadBinding.update({ where: { id: binding.id }, data: NO_DELIVERY });
       return { settled: true };
+    }
+    if (carrier.status !== "failed") {
+      // Not started yet, running, or parked on the owner or a model limit.
+      return wait(new Date(now.getTime() + T3_WAKE_SETTLE_MS));
     }
 
     if (!(await lockReachableBinding(tx, binding))) {

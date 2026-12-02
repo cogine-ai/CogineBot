@@ -80,8 +80,10 @@ the Bot again. The binding therefore keeps an event as undelivered (`wakeKey`,
 the run carrying it in `wakeRunId`, the runs made for it in `wakeAttempts`)
 until that run completes, and keeps watching the thread until then.
 
-- A run that completed, that the owner stopped, or that is waiting on the owner
-  or a model limit (the platform resumes it) has delivered the event.
+- A run that completed, or that was stopped, has delivered the event. A run
+  parked on an approval, a takeover or a model limit has not: it keeps the event
+  undelivered, and if it fails after it resumes, the event is retried like any
+  other failure.
 - A failed run is retried as a new wake run with the same text, after 1, then 5,
   then 15 minutes counted from the failure, up to 4 runs per event. Each attempt
   has its own client nonce (`...#2`, `...#3`), so one event and attempt never
