@@ -351,15 +351,32 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
       await expect(
         messageBot(f.deps, f.run, f.sender.bot, { ...handoff, deliveryKey: "retry-call" }),
       ).resolves.toMatchObject({ ok: true, replayed: true });
+      const ordinaryRequest = "Can you also send an ordinary reply?";
       await expect(
         messageBot(f.deps, f.run, f.sender.bot, {
           bot_id: f.target.bot.id,
-          message: "Can you also send an ordinary reply?",
+          message: ordinaryRequest,
         }),
       ).resolves.toMatchObject({ ok: true });
-      const pending = (await f.recipientRuns()).filter(({ id }) => id !== busy.id);
-      expect(pending).toHaveLength(2);
-      const [delivery, ordinary] = pending;
+      const queued = { ...scope, trigger: "bot_message", status: "queued" };
+      expect(await prisma.run.count({ where: queued })).toBe(2);
+      const delivery = await prisma.run.findFirstOrThrow({
+        where: {
+          ...queued,
+          sourceMessage: {
+            blocks: { array_contains: [{ kind: "bot_message_received", handoff: true }] },
+          },
+        },
+      });
+      const ordinary = await prisma.run.findFirstOrThrow({
+        where: {
+          ...queued,
+          id: { not: delivery.id },
+          sourceMessage: {
+            blocks: { array_contains: [{ kind: "bot_message_received", text: ordinaryRequest }] },
+          },
+        },
+      });
       await prisma.run.update({
         where: { id: busy.id },
         data: { status: "completed", completedAt: new Date() },
@@ -384,13 +401,13 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
         dataDir,
       } as unknown as ExecutorDeps);
       try {
-        await executor.continueRun(delivery!.id, "handoff-worker");
+        await executor.continueRun(delivery.id, "handoff-worker");
         expect(runScript.mock.calls[0]?.[0].prompt).toContain("Own the task through completion");
         expect(runScript.mock.calls[0]?.[0].prompt).not.toContain("ordinary reply");
-        expect(await prisma.run.findUniqueOrThrow({ where: { id: ordinary!.id } })).toMatchObject({
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: ordinary.id } })).toMatchObject({
           status: "queued",
         });
-        expect(await prisma.run.count({ where: { parentRunId: delivery!.id } })).toBe(0);
+        expect(await prisma.run.count({ where: { parentRunId: delivery.id } })).toBe(0);
         const recipient = await f.transcript(f.target.thread.id);
         expect(recipient[0]?.blocks).toEqual([
           expect.objectContaining({ kind: "bot_message_received", handoff: true }),
