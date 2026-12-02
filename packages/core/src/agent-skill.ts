@@ -219,7 +219,7 @@ export function formatSkillsCatalogInstruction(
     )
     .join("\n");
   return [
-    "Available Claude Agent Skills (SKILL.md recipes shared across assistants; generic how-tos, not account-specific routines). The Pi runtime already understands this format; we persist and inject them:",
+    "Available Agent Skills (shared SKILL.md recipes for common work):",
     `Skill catalog: ${entries.length} total; ${preview.length} shown; ${omitted} omitted.`,
     lines,
     ...(omitted > 0 && options.catalogAvailable !== false
@@ -227,7 +227,8 @@ export function formatSkillsCatalogInstruction(
           "Use task_catalog with skillsQuery or skillsOffset/skillsLimit to discover omitted skills.",
         ]
       : []),
-    "When a skill matches the user's request, call skill_read for that name and follow it immediately. Prefer matching skills over improvising multi-step recipes.",
+    'When a skill matches the request, call skill_read with only {"name":"<exact catalog name>"}, replacing the placeholder with the displayed name, then follow the recipe. Prefer matching skills over improvising multi-step recipes.',
+    "Pass file only for a relative reference path returned by skill_read. Skill names are catalog entries rather than filesystem paths.",
     options.catalogAvailable === false
       ? "If names are ambiguous, call skill_read with an exact skillId."
       : "If names are ambiguous, get exact ids from task_catalog and call skill_read with skillId.",

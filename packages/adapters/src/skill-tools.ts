@@ -114,22 +114,23 @@ export async function skillReadFromTool(
   owner: SkillOwner,
   input: { name?: unknown; skillId?: unknown; file?: unknown },
 ): Promise<Record<string, unknown>> {
-  if (input.skillId !== undefined && typeof input.skillId !== "string") {
+  if (input.skillId != null && typeof input.skillId !== "string") {
     return { error: "skillId must be a string." };
   }
-  if (input.name !== undefined && typeof input.name !== "string") {
+  if (input.name != null && typeof input.name !== "string") {
     return { error: "name must be a string." };
   }
-  const file = typeof input.file === "string" ? normalizeSkillFilePath(input.file) : undefined;
-  if (input.file !== undefined && input.file !== "" && !file) {
+  const fileInput = typeof input.file === "string" && !input.file.trim() ? undefined : input.file;
+  const file = typeof fileInput === "string" ? normalizeSkillFilePath(fileInput) : undefined;
+  if (fileInput != null && !file) {
     return { error: "file must be a relative path within this skill." };
   }
   const name = input.name?.trim().toLowerCase();
-  if (input.skillId === undefined && !name) return { error: "Skill not found." };
+  let id = input.skillId?.trim() || undefined;
+  if (id === undefined && !name) return { error: "Skill not found." };
   const where = { spaceId: owner.spaceId, userId: owner.userId, ...activePluginSkillWhere };
   const builtins = builtinRecords();
-  let builtin = builtins.find((skill) => skill.id === input.skillId);
-  let id = input.skillId;
+  let builtin = builtins.find((skill) => skill.id === id);
   // Name matching and legacy builtin shadowing need only the owner's names, not recipe bodies.
   if (id === undefined || builtin) {
     const rows = await prisma.agentSkill.findMany({ where, select: { id: true, name: true } });

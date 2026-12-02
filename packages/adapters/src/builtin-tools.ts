@@ -1065,15 +1065,18 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "skill_read",
     description:
-      "Load an Agent Skill by exact skillId or a unique exact name. The default returns SKILL.md and available reference paths. Call again with a listed path when you need that file.",
+      "Load an Agent Skill recipe. For a unique catalog name, pass only name, exactly as listed. Use skillId only when you have the exact catalog ID. The result includes SKILL.md and any available reference paths.",
     inputSchema: {
       type: "object",
       properties: {
-        skillId: { type: "string", description: "Exact skill id; preferred for ambiguous names." },
-        name: { type: "string", description: "Exact skill name from the catalog." },
+        skillId: {
+          type: ["string", "null"],
+          description: "Exact ID returned by the catalog. Omit when reading by name.",
+        },
+        name: { type: ["string", "null"], description: "Exact displayed name from the catalog." },
         file: {
-          type: "string",
-          description: "Omit to read SKILL.md. Set only to a listed relative reference path.",
+          type: ["string", "null"],
+          description: "Omit on the first read. Use only a returned relative reference path.",
         },
       },
     },
