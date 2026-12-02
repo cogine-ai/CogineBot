@@ -203,7 +203,7 @@ export function buildT3WakePrompt(
     );
   }
   lines.push(
-    `Read the thread with your T3 tools and decide what to do: send the executor back, stop it, or verify the result. Message the owner only when it is worth their attention: a decision or approval is needed, a cause was found or the plan changed, the work finished, or it failed. Otherwise make your entire final reply exactly ${NO_RESPONSE}.`,
+    `Read the thread with your T3 tools and decide what to do: send the executor back, stop it, or verify the result. Tell the owner in one or two plain sentences whenever the task changed in substance since you last told them: the executor finished and verification started, verification found problems and you sent it back, the plan changed or the work stopped, a decision or approval is needed, the work finished, or it failed. Follow any reporting cadence the owner asked for. If nothing changed in substance since your last message to the owner, make your entire final reply exactly ${NO_RESPONSE}.`,
   );
   return lines.join("\n");
 }

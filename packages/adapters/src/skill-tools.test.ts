@@ -344,7 +344,7 @@ describe("skill tools", () => {
 
   it.each([
     ["独立验收", "最终回执", "可直接复制的复现命令"],
-    ["派活与验收", "最终汇报", "可直接复制的复现命令"],
+    ["派活与验收", "任务状态有实质变化就告诉用户", "可直接复制的复现命令"],
     ["任务协调", "确认成功转交后", "由接手 Bot 直接向用户报告"],
   ])("describes the expected ownership and handback in %s", async (name, stage, evidence) => {
     const skill = await skillReadFromTool(prisma as never, owner, { name });
@@ -395,7 +395,8 @@ describe("skill tools", () => {
     const content = String(skill.content);
     expect(content).toContain("同一时间可能有多个 T3 任务");
     expect(content).toContain('"T3 check:<threadId> <序号>"');
-    expect(content).toContain("最终汇报用白话，先说任务名");
+    expect(content).toContain("用白话一两句，先说任务名");
+    expect(content).toContain("没有实质变化，最终回复只写 NO_RESPONSE");
     expect(content).toContain("有多个任务时各说各的");
     expect(content).toContain("这个任务还在等待的检查");
   });
