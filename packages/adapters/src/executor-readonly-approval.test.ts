@@ -77,6 +77,7 @@ import { readConnectionApprovalCheckpoint } from "./run-turn-state.js";
 import { routineSiteApprovalRequest } from "./schedule-tools.js";
 import { ScriptedAgentRuntime } from "./scripted-runtime.js";
 import { EncryptedSecretStore } from "./secrets.js";
+import * as T3Binding from "./t3-thread-binding.js";
 import type { TurnCheckpoint } from "./turn-checkpoint.js";
 import { restoreTurnCheckpoint } from "./turn-checkpoint.js";
 
@@ -11253,5 +11254,63 @@ describe("pause ownership after an IO failure", () => {
     });
     expect(f.execute).not.toHaveBeenCalled();
     expect(f.finalizeRun).not.toHaveBeenCalled();
+  });
+});
+
+describe("watching T3 threads after a launch or send", () => {
+  const receipt = { structuredContent: { threadId: "t3-1", runId: "run-1" }, content: [] };
+  async function call(
+    toolName: string,
+    outcome: "result" | "error" = "result",
+    recordResult: "ok" | "fails" = "ok",
+  ) {
+    const record = vi.spyOn(T3Binding, "recordT3ThreadBinding");
+    if (recordResult === "fails") record.mockRejectedValue(new Error("database unavailable"));
+    else record.mockResolvedValue("binding-1");
+    const f = fixture({ name: `mcp__t3__${toolName}` });
+    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName };
+    f.execute.mockImplementation(async function* () {
+      yield outcome === "result"
+        ? { type: "result" as const, data: receipt }
+        : { type: "error" as const, message: "denied" };
+    });
+    f.setCalls([{ args: { title: "Fix", environmentId: "mac" }, executionId: "call-1" }]);
+    try {
+      await f.run();
+      return { calls: [...record.mock.calls], f };
+    } finally {
+      record.mockRestore();
+    }
+  }
+
+  it.each(["t3_thread_launch", "t3_thread_send"])("records the thread after %s", async (tool) => {
+    const { calls, f } = await call(tool);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toMatchObject({
+      serverId: "server-t3",
+      toolName: tool,
+      spaceId: f.runRecord.spaceId,
+      userId: f.runRecord.userId,
+      botId: f.runRecord.botId,
+      threadId: f.runRecord.threadId,
+      args: { title: "Fix", environmentId: "mac" },
+      result: receipt,
+    });
+  });
+
+  it("leaves reads and other tools alone", async () => {
+    const { calls } = await call("t3_thread_read");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("records nothing when the call failed", async () => {
+    const { calls } = await call("t3_thread_launch", "error");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("still returns the result when recording fails", async () => {
+    const { calls, f } = await call("t3_thread_launch", "result", "fails");
+    expect(calls).toHaveLength(1);
+    expect(f.results).toEqual([receipt]);
   });
 });

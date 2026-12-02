@@ -675,6 +675,7 @@ import {
   skillReadFromTool,
   skillUpdateFromTool,
 } from "./skill-tools.js";
+import { recordT3ThreadBinding, T3_BINDING_TOOLS } from "./t3-thread-binding.js";
 import {
   continueRunClaimFence,
   DESKTOP_HELD_FOR_TAKEOVER_MESSAGE,
@@ -9376,6 +9377,33 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
             if (!(await persistEffectResult(result, connectorOutcome)))
               return uncertainEffectResult(name);
+            const t3Route = connectorCall.route;
+            if (
+              connectorOutcome === "result" &&
+              !blockedAtDispatch &&
+              t3Route?.connectorId === "mcp" &&
+              t3Route.resourceId &&
+              T3_BINDING_TOOLS.has(t3Route.toolName)
+            ) {
+              // Watching is best effort; a failure here must not undo the finished call.
+              await recordT3ThreadBinding(
+                { prisma: deps.prisma, jobs: deps.jobs },
+                {
+                  spaceId: run.spaceId,
+                  userId: run.userId,
+                  botId: bot.id,
+                  threadId: thread.id,
+                  serverId: t3Route.resourceId,
+                  toolName: t3Route.toolName,
+                  args,
+                  result,
+                },
+              ).catch((error) =>
+                getLogger().warn("T3 thread watch was not recorded", {
+                  reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
+                }),
+              );
+            }
             if (
               autoReviewAdmittedAt &&
               !blockedAtDispatch &&
