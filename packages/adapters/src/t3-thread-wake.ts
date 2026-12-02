@@ -1,5 +1,6 @@
 import { isOneShotRoutineCrons } from "@rakazo/core";
 import { z } from "zod";
+import { NO_RESPONSE } from "./silent-reply.js";
 
 /** How often a watched thread is read while no push stream is delivering its changes. */
 export const T3_POLL_MS = 60_000;
@@ -202,7 +203,7 @@ export function buildT3WakePrompt(
     );
   }
   lines.push(
-    "Read the thread with your T3 tools and decide what to do: send the executor back, stop it, or verify the result. Message the owner only when it is worth their attention: a decision or approval is needed, a cause was found or the plan changed, the work finished, or it failed. Otherwise end without messaging.",
+    `Read the thread with your T3 tools and decide what to do: send the executor back, stop it, or verify the result. Message the owner only when it is worth their attention: a decision or approval is needed, a cause was found or the plan changed, the work finished, or it failed. Otherwise make your entire final reply exactly ${NO_RESPONSE}.`,
   );
   return lines.join("\n");
 }

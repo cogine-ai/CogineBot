@@ -225,7 +225,7 @@ describe("T3 wake prompt", () => {
     expect(prompt).toContain("completed");
     expect(prompt).toContain("All three criteria pass.");
     expect(prompt).toMatch(/Read the thread with your T3 tools and decide/);
-    expect(prompt).toMatch(/end without messaging/i);
+    expect(prompt).toContain("final reply exactly NO_RESPONSE");
   });
 
   it("limits the executor excerpt and marks it as data", () => {

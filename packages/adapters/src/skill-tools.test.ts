@@ -331,14 +331,15 @@ describe("skill tools", () => {
     const skill = await skillReadFromTool(prisma as never, owner, { name: "派活与验收" });
     const content = String(skill.content);
     const dispatch = content.match(/^3\..*$/m)?.[0];
-    const acceptance = content.match(/^5\..*$/m)?.[0];
+    const acceptance = content.match(/^6\..*$/m)?.[0];
     const trailer = "Co-Authored-By: CogineBot <noreply@cogine.bot>";
     const attribution = "Dispatched by CogineBot.";
 
     expect(dispatch).toContain(`每个提交说明的最后一行加 ${trailer}`);
     expect(dispatch).toContain(`PR 描述末尾另起一行写 ${attribution}`);
     expect(dispatch).toContain("接续已有 PR 时先记录其当前 head");
-    expect(acceptance).toContain("执行层负责核对实际 PR、署名、提交和检查证据");
+    expect(dispatch).toContain("可直接复制的复现命令和退出状态");
+    expect(acceptance).toContain("核对实际 PR、完整 head、检查和提交");
   });
 
   it.each([
@@ -352,20 +353,51 @@ describe("skill tools", () => {
     expect(String(skill.content)).toContain(evidence);
   });
 
-  it("keeps independent review in the coding session and bounds follow-up", async () => {
+  it("drives the coding session with native T3 tools and bounds follow-up", async () => {
     const skill = await skillReadFromTool(prisma as never, owner, { name: "派活与验收" });
     const content = String(skill.content);
-    expect(content).toContain("execution_targets");
-    expect(content).toContain("execution_launch");
-    expect(content).toContain("execution_result");
-    expect(content).toContain("平台收到结果后会唤醒你");
-    expect(content).not.toMatch(/t3_thread_|clientRequestId|outputSchema/);
+    for (const tool of [
+      "orchestrator_capabilities",
+      "t3_project_list",
+      "t3_thread_launch",
+      "t3_thread_read",
+      "t3_thread_send",
+      "t3_thread_wait",
+      "t3_thread_interrupt",
+      "t3_pending_request",
+      "list_thread_pull_requests",
+      "pull_request_read",
+      "ci_logs",
+      "schedule_create",
+      "schedule_list",
+      "schedule_cancel",
+    ]) {
+      expect(content).toContain(tool);
+    }
+    expect(content).toContain('runtimeMode 设为 "full-access"');
+    expect(content).toContain("untilOutput: true");
+    expect(content).toContain("不要用它阻塞等待");
+    expect(content).toContain("派活后立即结束本轮");
     expect(content).toContain("与实际写代码不同");
     expect(content).toContain("最多两次审查");
     expect(content).toContain("到上限记录未决问题");
+    expect(content).toContain("只有用户能在 T3 里给");
+    expect(content).toContain("NO_RESPONSE");
+    // The wrapper tools are not part of the native flow.
+    expect(content).not.toMatch(/execution_(targets|launch|result)|cloud_agent_/);
     const coordinator = await skillReadFromTool(prisma as never, owner, { name: "任务协调" });
     expect(String(coordinator.content)).toContain("handoff: true");
     expect(String(coordinator.content)).toContain("然后结束当前工作");
+  });
+
+  it("keeps several T3 tasks and their check timers apart", async () => {
+    const skill = await skillReadFromTool(prisma as never, owner, { name: "派活与验收" });
+    const content = String(skill.content);
+    expect(content).toContain("同一时间可能有多个 T3 任务");
+    expect(content).toContain('"T3 check:<threadId> <序号>"');
+    expect(content).toContain("最终汇报用白话，先说任务名");
+    expect(content).toContain("有多个任务时各说各的");
+    expect(content).toContain("这个任务还在等待的检查");
   });
 
   it("ships builtin skills as valid, readable, read-only SKILL.md records", async () => {
