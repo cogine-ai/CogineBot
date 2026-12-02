@@ -247,6 +247,12 @@ export const ROW_SECURITY_POLICIES: readonly PolicyDefinition[] = Object.freeze(
       },
       { model: "CloudAgent", table: "cloud_agents", scope: "tenant", tenantPredicate: local() },
       {
+        model: "T3ThreadBinding",
+        table: "t3_thread_bindings",
+        scope: "tenant",
+        tenantPredicate: local(),
+      },
+      {
         model: "ExternalEffect",
         table: "external_effects",
         scope: "tenant",

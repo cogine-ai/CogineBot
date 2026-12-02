@@ -222,6 +222,7 @@ export const ROW_SECURITY_MODELS: ReadonlySet<string> = new Set([
   "SteeringMessage",
   "Attempt",
   "CloudAgent",
+  "T3ThreadBinding",
   "ExternalEffect",
   "Routine",
   "ScratchpadItem",

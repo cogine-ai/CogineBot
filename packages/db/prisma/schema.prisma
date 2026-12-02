@@ -1038,6 +1038,40 @@ model CloudAgent {
   @@schema("public")
 }
 
+/// A T3 thread a Bot dispatched work to or messaged. The platform watches it so the owning
+/// Bot is woken when the thread finishes or blocks; everything else is the Bot's own reading.
+model T3ThreadBinding {
+  id               String    @id @default(cuid())
+  spaceId          String
+  userId           String
+  botId            String
+  /// The chat thread that receives the wake.
+  threadId         String
+  serverId         String
+  t3ThreadId       String
+  environmentId    String?
+  title            String    @default("")
+  /// Latest run the Bot is following, when the T3 server named one.
+  runId            String?
+  status           String    @default("running")
+  watching         Boolean   @default(true)
+  /// Run whose terminal state already woke the Bot. A later check settles on it.
+  terminalRunId    String?
+  /// Blocking request that already woke the Bot.
+  pendingKey       String?
+  nextCheckAt      DateTime? @default(now())
+  errorCount       Int       @default(0)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@unique([botId, serverId, t3ThreadId])
+  @@index([watching, nextCheckAt])
+  @@index([serverId, t3ThreadId])
+  @@index([spaceId, userId, threadId])
+  @@map("t3_thread_bindings")
+  @@schema("public")
+}
+
 model ExternalEffect {
   id             String   @id @default(cuid())
   spaceId        String
