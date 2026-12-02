@@ -93,7 +93,9 @@ import {
   appendToolCallSegment,
   applyJudgeDecision,
   assertTransition,
+  BOT_NOTIFICATION_PREVIEW_MAX_CHARS,
   botMessageAllowsSilence,
+  botMessageContext,
   CALL_CLIENT_NONCE_PREFIX,
   COMPUTER_UNAVAILABLE_ERROR,
   callIdFromClientNonce,
@@ -547,6 +549,7 @@ import {
   resolveReplyContext,
   scriptedSteeringText,
 } from "./reply-context.js";
+import { buildReplyMaterial, type ReplySource } from "./reply-material.js";
 import {
   findPendingRoutineTick,
   routineTimerNonce,
@@ -2484,8 +2487,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
           peerMessage?.intent,
           peerMessage?.repliesToRequest,
         );
+        const allowSilentPeerStatus = peerMessage?.intent === "status";
         const allowSilentEmptyRun =
-          allowSilentPeerMessage || messagingChannelRun || runAllowsSilentEmpty(run.trigger);
+          allowSilentPeerMessage ||
+          allowSilentPeerStatus ||
+          messagingChannelRun ||
+          runAllowsSilentEmpty(run.trigger);
         const emptyResponseText = peerMessage
           ? peerMessage.intent === "result" ||
             peerMessage.intent === "status" ||
@@ -3372,6 +3379,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             scripted ||
             historyEvidence !== undefined ||
             !pendingProgress ||
+            allowSilentPeerStatus ||
             !runPromotesMidTurnNarration(run.trigger)
           )
             return;
@@ -3429,6 +3437,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (
             historyEvidence !== undefined ||
             !text ||
+            allowSilentPeerStatus ||
             !runPromotesMidTurnNarration(run.trigger) ||
             isExactNoResponse(text)
           )
@@ -8912,6 +8921,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
             });
           }
           if (name === "message_user") {
+            if (allowSilentPeerStatus) {
+              return finish({
+                ok: true,
+                sent: false,
+                note: "Use your final reply for a material change, or stay silent if there is none.",
+              });
+            }
             const rawMessage = String(args.message ?? "").trim();
             if (!rawMessage) return finish({ error: "message is required" });
             return serializeProgress(async () => {
@@ -9386,6 +9402,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           pageRecoveryContinuation,
           !turnState.blob ? memoryRecoveryNote?.error : undefined,
           approvalContinuation,
+          allowSilentPeerStatus
+            ? `Relay a material change in a peer status. If it repeats information already communicated or adds nothing for the recipient, finish with ${NO_RESPONSE} and no progress message.`
+            : undefined,
           // A hang-up turn is read, not heard: no spoken-reply constraint.
           voiceCall && !callEndRun ? voiceCallInstruction(disabledBuiltinTools) : undefined,
           // Per-turn, not in the system prompt: the timestamp changes every call and would break the cacheable prefix.
@@ -9422,6 +9441,32 @@ export function createRunExecutor(deps: ExecutorDeps) {
             })
           : history;
         const runtimeHistory = [...historicalContext, ...historyWithImages];
+        const replySources = historyWithImages
+          .filter(({ id, role }) => id !== run.sourceMessageId && role !== "system")
+          .slice(peerMessage ? -7 : -8)
+          .map(({ id, role, content }): ReplySource => {
+            const historical = historyMessages.find((message) => message.id === id);
+            const report = historical && botMessageContext(historical.blocks);
+            if (report) {
+              return {
+                kind: "peer report",
+                author: redactSecrets(report.fromBotName, runSecrets),
+                text: redactSecrets(report.text, runSecrets),
+              };
+            }
+            return {
+              kind: role === "user" ? "earlier user message" : "earlier assistant message",
+              text: redactSecrets(content, runSecrets),
+            };
+          });
+        if (peerMessage) {
+          replySources.push({
+            kind: "peer report",
+            author: redactSecrets(peerMessage.fromBotName, runSecrets),
+            text: redactSecrets(peerMessage.text, runSecrets),
+          });
+        }
+        const replyMaterial = scripted ? "" : buildReplyMaterial(replySources, ownerTaskPrompt);
         const botGroupDirectory = thread.groupId
           ? undefined
           : await loadBotGroupDirectory(deps.prisma, {
@@ -9586,7 +9631,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   operationId: runId,
                 });
               },
-              prompt,
+              prompt: replyMaterial ? `${prompt}\n\n${replyMaterial}` : prompt,
+              replyEvidence: scripted ? undefined : true,
               userTimezone,
               // Keep an explicit executor override, but let the runtime select
               // cache-aware context for connections declaring a cache window.
@@ -10477,7 +10523,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 assembled: HISTORY_SOURCE_UNAVAILABLE,
                 blocks: [{ kind: "text" as const, text: HISTORY_SOURCE_UNAVAILABLE }],
               }
-            : runAllowsSilentEmpty(run.trigger)
+            : runAllowsSilentEmpty(run.trigger) || allowSilentPeerStatus
               ? stripNoResponseReply(assembled, messageSegments)
               : { assembled, blocks: messageSegments };
           const finalBoundary = redactReplyAfterProgress(
@@ -10504,7 +10550,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ? []
             : finalBlocksAfterMidTurnProgress(
                 redactBlocks(completionBlocks, runSecrets),
-                publishedMidTurnUserMessage || runAllowsSilentEmpty(run.trigger),
+                publishedMidTurnUserMessage ||
+                  allowSilentPeerStatus ||
+                  runAllowsSilentEmpty(run.trigger),
               );
           const references = historyEvidence?.originals.length
             ? historyEvidence.originals
@@ -10995,11 +11043,9 @@ export function completionNotificationBody(assembled: string, blocks: MessageBlo
     .join("");
 }
 
-const COMPLETION_NOTIFICATION_MAX_CHARS = 180;
-
 /** Push body: Markdown stripped, then truncated so a cut cannot land inside a marker. */
 export function completionNotificationPreview(text: string): string {
-  return truncatedPlainText(text, COMPLETION_NOTIFICATION_MAX_CHARS);
+  return truncatedPlainText(text, BOT_NOTIFICATION_PREVIEW_MAX_CHARS);
 }
 
 export function completionMarksUnread(trigger: string, text: string): boolean {

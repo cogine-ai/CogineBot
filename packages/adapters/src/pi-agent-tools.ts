@@ -66,6 +66,7 @@ import type { PiAgentRuntimeOptions } from "./pi-runtime.js";
 import { clipToolResultContent, clipToolResultText } from "./pi-runtime-limits.js";
 import type { PiDispatchBudget } from "./pi-usage.js";
 import { observedPiStream } from "./pi-usage.js";
+import { buildReplyMaterial } from "./reply-material.js";
 import { createRuntimeContextPolicy, VERBATIM_TOOL_RESULTS } from "./runtime-context.js";
 import { SCHEDULE_TOOL_NAMES } from "./schedule-tools.js";
 import type { FinishedShellCommand } from "./shell-command-stream.js";
@@ -780,11 +781,42 @@ function toAgentTool(
             details: { error: "no executor" },
           };
         })();
-        const prepared =
+        const verbatim =
           VERBATIM_TOOL_RESULTS.has(tool.name) ||
-          isVerbatimMcpResult(resolvedRoute, host.request.verbatimMcpServers)
-            ? (result as AgentToolResult<unknown>)
-            : boundAgentToolResult(result as AgentToolResult<unknown>);
+          isVerbatimMcpResult(resolvedRoute, host.request.verbatimMcpServers);
+        let prepared = result as AgentToolResult<unknown>;
+        if (!verbatim) {
+          prepared = boundAgentToolResult(prepared);
+          const [primary, ...otherParts] = prepared.content;
+          if (
+            host.request.replyEvidence &&
+            !host.pausePending &&
+            primary?.type === "text" &&
+            primary.text.length > 320 &&
+            otherParts.length === 0
+          ) {
+            const secrets = host.request.pageToolSecrets?.() ?? [];
+            const evidence = buildReplyMaterial(
+              [
+                {
+                  kind: "tool result",
+                  author: redactSecrets(resolvedRoute?.toolName ?? tool.name, secrets),
+                  text: redactSecrets(primary.text, secrets),
+                },
+              ],
+              host.request.prompt,
+            );
+            if (evidence) {
+              prepared = {
+                ...prepared,
+                content: copyToolResultProvenance(prepared.content, [
+                  primary,
+                  { type: "text", text: evidence },
+                ]),
+              };
+            }
+          }
+        }
         if (resolvedRoute?.connectorId !== "mcp" && !mcpToolResultRoute(prepared.content))
           return prepared;
         // Sessions may reuse a content array; each MCP execution owns a distinct identity.

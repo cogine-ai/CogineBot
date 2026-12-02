@@ -513,6 +513,53 @@ describe("real Pi against an offline model HTTP endpoint", () => {
     expect(events.at(-1)).toEqual({ type: "done", text: "The file could not be saved." });
   });
 
+  it("provides an evidence index beside the original tool result on a reply turn", async () => {
+    const result = {
+      logs: "Checking rows.\n".repeat(45),
+      verifiedRows: 58,
+      failedRow: 59,
+      exitCode: 1,
+    };
+    const server = await startModelEmulator({
+      steps: [
+        {
+          expect() {},
+          response: {
+            type: "tool",
+            id: "verify-result",
+            name: "write_file",
+            arguments: { path: "fixture.txt", content: "fixture" },
+          },
+        },
+        {
+          expect(request) {
+            const message = latestToolResult(request);
+            expect(message?.tool_call_id).toBe("verify-result");
+            const wire = Array.isArray(message?.content)
+              ? JSON.stringify(message.content)
+              : String(message?.content);
+            expect(wire).toContain("Checking rows.");
+            expect(wire).toContain("<reply_material>");
+            expect(wire).toContain("failedRow: 59");
+            expect(wire).toContain("exitCode: 1");
+          },
+          response: { type: "text", text: "Row 59 failed verification." },
+        },
+      ],
+    });
+    cleanups.push(() => server.close());
+    const events = await collect(
+      new PiAgentRuntime().run(
+        runRequest(server.model, {
+          replyEvidence: true,
+          executeTool: async () => result,
+        }),
+      ),
+    );
+    server.assertComplete();
+    expect(events.at(-1)).toEqual({ type: "done", text: "Row 59 failed verification." });
+  });
+
   it("propagates a provider rejection without dispatching tools or emitting done", async () => {
     let calls = 0;
     const server = await startModelEmulator({

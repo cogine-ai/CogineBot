@@ -1899,17 +1899,17 @@ for (const scenario of [
 for (const manual of [false, true]) {
   test(`historical execution frames keep authoritative run state during ${manual ? "manual" : "automatic"} recovery`, async ({
     page,
-  }) => {
+  }, testInfo) => {
     const { state, errors } = await mockChat(page);
     const stream = await controlledStream(page);
     await page.addInitScript(() => {
-      const notifications: string[] = [];
+      const notifications: { title: string; body?: string }[] = [];
       Object.defineProperty(window, "testNotifications", { value: notifications });
       Object.defineProperty(window, "Notification", {
         value: class {
           static permission = "granted";
-          constructor(title: string) {
-            notifications.push(title);
+          constructor(title: string, options?: NotificationOptions) {
+            notifications.push({ title, body: options?.body });
           }
           close() {}
         },
@@ -1995,6 +1995,8 @@ for (const manual of [false, true]) {
     await stream.emit(event); // Duplicate delivery cannot revive the completed run.
     await painted(page);
     await expect(stop).toHaveCount(0);
+    const lead = "Registration is open. Review the schedule in this conversation.";
+    const reply = `${lead} ${"Details for the full reply. ".repeat(25)}End of the full reply.`;
     const live: ProductEvent = {
       ...event,
       id: "live-reply",
@@ -2004,23 +2006,33 @@ for (const manual of [false, true]) {
         messageId: "live-reply",
         messageSeq: 270,
         role: "bot",
-        blocks: [{ kind: "text", text: "One live reply" }],
+        blocks: [{ kind: "text", text: reply }],
       },
     };
     await stream.emit(live);
     await expect(
       page.getByTestId("transcript").locator('[data-message-id="live-reply"]'),
-    ).toHaveCount(1);
+    ).toContainText("End of the full reply.");
     const notifications = () =>
-      page.evaluate(() => (window as unknown as { testNotifications: string[] }).testNotifications);
-    await expect.poll(notifications).toEqual(["Chief"]);
+      page.evaluate(
+        () =>
+          (window as unknown as { testNotifications: { title: string; body?: string }[] })
+            .testNotifications,
+      );
+    const expected = [{ title: "Chief", body: reply.slice(0, 180) }];
+    await expect.poll(notifications).toEqual(expected);
     await stream.emit(live);
     await painted(page);
-    expect(await notifications()).toEqual(["Chief"]);
+    expect(await notifications()).toEqual(expected);
     expect(state.sends).toHaveLength(0);
     expect(state.uploads).toHaveLength(0);
     expect(state.computerReads).toEqual([{ botId: "chief", spaceId: "space-primary" }]);
     expect(errors).toEqual([]);
+    await testInfo.attach("browser-notification", {
+      body: JSON.stringify(await notifications()),
+      contentType: "application/json",
+    });
+    await page.screenshot({ path: testInfo.outputPath("reply-with-notification-preview.png") });
   });
 }
 
