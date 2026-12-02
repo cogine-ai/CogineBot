@@ -559,9 +559,10 @@ export const Transcript = memo(function Transcript({
                         hasBotThreadAccent={Boolean(threadAccent)}
                         userContinues={userContinues}
                         canAnswer={
-                          message.blocks.some(isApprovalAskBlock)
+                          !readOnly &&
+                          (message.blocks.some(isApprovalAskBlock)
                             ? answerableApprovalMessageIds.has(message.id)
-                            : message.id === answerableAskMessageId
+                            : message.id === answerableAskMessageId)
                         }
                         onOpenBot={onOpenBot}
                         onOpenPeerMessages={onOpenPeerMessages}

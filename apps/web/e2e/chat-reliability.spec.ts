@@ -433,6 +433,23 @@ for (const colorScheme of ["light", "dark"] as const) {
     });
     state.bootstrap = (route, data) => {
       const thread = withMessage(data.thread!, "Chief notes");
+      thread.messages[0]!.blocks.push(
+        { kind: "meta", text: "Conversation checkpoint" },
+        { kind: "handoff", fromBotId: "chief", toBotId: "research-one", text: "Research handoff" },
+        {
+          kind: "subagent",
+          agentId: "lookup",
+          name: "Lookup",
+          task: "Find the workshop notes",
+          status: "completed",
+          result: "Workshop notes found",
+        },
+        {
+          kind: "choice",
+          question: "Choose a topic",
+          options: [{ id: "workshops", letter: "A", label: "Workshops" }],
+        },
+      );
       thread.messages.push(
         {
           id: "cached-voice-turn",
@@ -503,6 +520,18 @@ for (const colorScheme of ["light", "dark"] as const) {
       const voice = transcript.getByTestId("voice-chat-card");
       await voice.getByRole("button", { name: /Show transcript/ }).click();
       await expect(voice.getByText("A recorded voice message", { exact: true })).toBeVisible();
+      const accessible = await transcript.ariaSnapshot();
+      for (const text of [
+        "Conversation checkpoint",
+        "Research handoff",
+        "Find the workshop notes",
+        "Workshop notes found",
+        "Choose a topic",
+        "A recorded voice message",
+      ]) {
+        expect(accessible).toContain(text);
+      }
+      await expect(transcript.getByRole("button", { name: /Workshops/ })).toBeDisabled();
       await expect(transcript.getByText("Research notes", { exact: true })).toHaveCount(0);
       await expect(loading).toHaveCount(0);
       await expect(connection).toHaveCount(0);

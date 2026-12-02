@@ -250,10 +250,16 @@ function renderMessageBlocks(
 ) {
   return blocks.map((block, index) => {
     const content = render(block, index);
-    return readOnly && content && block.kind !== "text" && block.kind !== "channel_message" ? (
-      <div key={index} className="contents" inert>
+    const changesState =
+      block.kind === "choice" ||
+      block.kind === "app_connect" ||
+      block.kind === "mcp_approval" ||
+      block.kind === "skill_draft" ||
+      block.kind === "computer";
+    return readOnly && content && changesState ? (
+      <fieldset key={index} className="contents" disabled>
         {content}
-      </div>
+      </fieldset>
     ) : (
       content
     );
