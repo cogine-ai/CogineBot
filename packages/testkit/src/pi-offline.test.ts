@@ -513,6 +513,99 @@ describe("real Pi against an offline model HTTP endpoint", () => {
     expect(events.at(-1)).toEqual({ type: "done", text: "The file could not be saved." });
   });
 
+  it("provides an evidence index beside the original tool result on a reply turn", async () => {
+    const transcript = `${"Checking rows.\n".repeat(45)}Verified 58 rows.\nRow 59 failed.\nExit code: 1`;
+    const server = await startModelEmulator({
+      steps: [
+        {
+          expect() {},
+          response: {
+            type: "tool",
+            id: "verify-result",
+            name: "write_file",
+            arguments: { path: "fixture.txt", content: "fixture" },
+          },
+        },
+        {
+          expect(request) {
+            const message = latestToolResult(request);
+            expect(message?.tool_call_id).toBe("verify-result");
+            const wire = Array.isArray(message?.content)
+              ? JSON.stringify(message.content)
+              : String(message?.content);
+            expect(wire).toContain("Checking rows.");
+            expect(wire).toContain("<reply_material>");
+            expect(wire).toContain("Row 59 failed.");
+            expect(wire).toContain("Exit code: 1");
+          },
+          response: { type: "text", text: "Row 59 failed verification." },
+        },
+      ],
+    });
+    cleanups.push(() => server.close());
+    const events = await collect(
+      new PiAgentRuntime().run(
+        runRequest(server.model, {
+          replyEvidence: true,
+          executeTool: async () => ({
+            kind: "agent_tool_result",
+            content: [{ type: "text", text: transcript }],
+            details: {},
+          }),
+        }),
+      ),
+    ).catch((error) => {
+      server.assertNoFailures();
+      throw error;
+    });
+    server.assertComplete();
+    expect(events.at(-1)).toEqual({ type: "done", text: "Row 59 failed verification." });
+  });
+
+  it("preserves the JSON contract of a long settings result on a reply turn", async () => {
+    const result = {
+      instructions: { source: "bot", value: "Keep the existing checklist. ".repeat(20) },
+      model: { id: "initial-fixture", source: "bot" },
+    };
+    const tool: ConnectorTool = {
+      name: "update_bot",
+      description: "Read the current bot settings",
+      inputSchema: { type: "object", properties: {} },
+    };
+    const server = await startModelEmulator({
+      steps: [
+        {
+          expect() {},
+          response: { type: "tool", id: "read-settings", name: tool.name, arguments: {} },
+        },
+        {
+          expect(request) {
+            const toolResult = latestToolResult(request);
+            expect(toolResult?.tool_call_id).toBe("read-settings");
+            expect(JSON.parse(String(toolResult?.content))).toEqual(result);
+          },
+          response: { type: "text", text: "Read the existing settings." },
+        },
+      ],
+    });
+    cleanups.push(() => server.close());
+    const events = await collect(
+      new PiAgentRuntime().run(
+        runRequest(server.model, {
+          prompt: "Read the current settings.",
+          tools: [tool],
+          replyEvidence: true,
+          executeTool: async () => result,
+        }),
+      ),
+    ).catch((error) => {
+      server.assertNoFailures();
+      throw error;
+    });
+    server.assertComplete();
+    expect(events.at(-1)).toEqual({ type: "done", text: "Read the existing settings." });
+  });
+
   it("propagates a provider rejection without dispatching tools or emitting done", async () => {
     let calls = 0;
     const server = await startModelEmulator({

@@ -384,7 +384,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "ask_user",
     description:
-      "Ask the user one short multiple-choice question with tappable options, then wait for their selection. Use this instead of asking them to type when two to four concise choices are enough.",
+      "Ask the user one short multiple-choice question with two to four distinct tappable options, then wait for their selection. Use it when an answer or next action depends on a choice they still need to make. If they asked you to pick, make the choice yourself and respect any separate instruction to wait before acting.",
     inputSchema: {
       type: "object",
       properties: {

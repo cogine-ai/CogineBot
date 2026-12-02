@@ -93,7 +93,9 @@ import {
   appendToolCallSegment,
   applyJudgeDecision,
   assertTransition,
+  BOT_NOTIFICATION_PREVIEW_MAX_CHARS,
   botMessageAllowsSilence,
+  botMessageContext,
   CALL_CLIENT_NONCE_PREFIX,
   COMPUTER_UNAVAILABLE_ERROR,
   callIdFromClientNonce,
@@ -547,6 +549,8 @@ import {
   resolveReplyContext,
   scriptedSteeringText,
 } from "./reply-context.js";
+import type { ReplySource } from "./reply-material.js";
+import { buildReplyMaterial } from "./reply-material.js";
 import {
   findPendingRoutineTick,
   routineTimerNonce,
@@ -2484,8 +2488,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
           peerMessage?.intent,
           peerMessage?.repliesToRequest,
         );
+        const allowSilentPeerStatus = peerMessage?.intent === "status";
         const allowSilentEmptyRun =
-          allowSilentPeerMessage || messagingChannelRun || runAllowsSilentEmpty(run.trigger);
+          allowSilentPeerMessage ||
+          allowSilentPeerStatus ||
+          messagingChannelRun ||
+          runAllowsSilentEmpty(run.trigger);
         const emptyResponseText = peerMessage
           ? peerMessage.intent === "result" ||
             peerMessage.intent === "status" ||
@@ -3342,6 +3350,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         let scriptCompleted = false;
         let narrationStatusShowing = false;
         const pendingConnectionNarration = new Map<string, string>();
+        let pendingPeerStatusMessage = "";
         let progressWrites = Promise.resolve();
         const serializeProgress = <T>(write: () => Promise<T>): Promise<T> => {
           const pending = progressWrites.then(write);
@@ -3372,6 +3381,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             scripted ||
             historyEvidence !== undefined ||
             !pendingProgress ||
+            allowSilentPeerStatus ||
             !runPromotesMidTurnNarration(run.trigger)
           )
             return;
@@ -3425,17 +3435,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
           });
           narrationStatusShowing = true;
         };
-        const publishTakenNarration = async (text: string, allowSteeringReply = true) => {
+        const publishTakenNarration = async (
+          text: string,
+          { allowSteeringReply = true, beforeHumanInput = false } = {},
+        ) => {
+          const pausedPeerStatus = allowSilentPeerStatus && beforeHumanInput;
           if (
             historyEvidence !== undefined ||
             !text ||
+            (allowSilentPeerStatus && !pausedPeerStatus) ||
             !runPromotesMidTurnNarration(run.trigger) ||
             isExactNoResponse(text)
           )
             return;
           if (
-            text.length > USER_PROGRESS_MESSAGE_MAX_LENGTH ||
-            !canPublishProgress(allowSteeringReply)
+            !pausedPeerStatus &&
+            (text.length > USER_PROGRESS_MESSAGE_MAX_LENGTH ||
+              !canPublishProgress(allowSteeringReply))
           ) {
             await showNarrationStatus(text);
             return;
@@ -3446,9 +3462,33 @@ export function createRunExecutor(deps: ExecutorDeps) {
             recordPublishedProgress(text, nonce);
           }
         };
-        const publishMidTurnNarration = async (allowSteeringReply = true) => {
-          if (!scripted && historyEvidence === undefined)
-            await publishTakenNarration(takeMidTurnNarration(), allowSteeringReply);
+        const publishMidTurnNarration = async (options?: {
+          allowSteeringReply?: boolean;
+          beforeHumanInput?: boolean;
+        }) => {
+          if (
+            scripted ||
+            historyEvidence !== undefined ||
+            (allowSilentPeerStatus && !options?.beforeHumanInput)
+          )
+            return;
+          let narration = takeMidTurnNarration();
+          if (allowSilentPeerStatus && pendingPeerStatusMessage) {
+            const update = clampUserProgressMessage(
+              redactReplyAfterProgress(
+                pendingPeerStatusMessage,
+                [],
+                precedingProgress(),
+                runSecrets,
+              ).text,
+            );
+            pendingPeerStatusMessage = "";
+            if (isExactNoResponse(narration)) narration = "";
+            if (update && !narration.includes(update)) {
+              narration = narration ? `${narration}\n\n${update}` : update;
+            }
+          }
+          await publishTakenNarration(narration, options);
         };
         const flushConnectionNarration = async (executionId: string) => {
           const text = pendingConnectionNarration.get(executionId);
@@ -3898,6 +3938,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
               connectionApprovalEffectKey,
               sharedPageApproval,
             );
+          if (allowSilentPeerStatus) {
+            await serializeProgress(() => publishMidTurnNarration({ beforeHumanInput: true }));
+          }
           try {
             const paused = await deps.events.pauseRunForInput({
               ...input,
@@ -8914,6 +8957,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (name === "message_user") {
             const rawMessage = String(args.message ?? "").trim();
             if (!rawMessage) return finish({ error: "message is required" });
+            if (allowSilentPeerStatus) {
+              if (!isExactNoResponse(rawMessage)) {
+                pendingPeerStatusMessage = redactSecrets(rawMessage, runSecrets);
+              }
+              return finish({
+                ok: true,
+                sent: false,
+                note: "Use your final reply for a material change, or stay silent if there is none.",
+              });
+            }
             return serializeProgress(async () => {
               const nonce = `${USER_PROGRESS_CLIENT_NONCE_PREFIX}${runId}:tool:${createHash("sha256").update(executionId).digest("hex")}`;
               const replay = progressNonces.has(nonce);
@@ -8921,7 +8974,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 context.signal.throwIfAborted();
                 await flushProgress();
                 // Keep the immediate owner reply available for the explicit answer.
-                await publishMidTurnNarration(false);
+                await publishMidTurnNarration({ allowSteeringReply: false });
               }
               const safeMessage = redactSecrets(
                 redactReplyAfterProgress(rawMessage, [], precedingProgress(), runSecrets).text,
@@ -9240,7 +9293,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 ? redactSecrets(reason, runSecrets)
                 : "I need you on the screen.";
             // Scripted output stays with its checkpoint instead of becoming a separate message.
-            await serializeProgress(() => publishMidTurnNarration());
+            await serializeProgress(() => publishMidTurnNarration({ beforeHumanInput: true }));
             if (!(isSteeringContinuation && lastScriptedState) && !effect) {
               await publishMessage(
                 deps,
@@ -9386,6 +9439,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           pageRecoveryContinuation,
           !turnState.blob ? memoryRecoveryNote?.error : undefined,
           approvalContinuation,
+          allowSilentPeerStatus
+            ? `Relay a material change in a peer status. If it repeats information already communicated or adds nothing for the recipient, finish with ${NO_RESPONSE} and no progress message.`
+            : undefined,
           // A hang-up turn is read, not heard: no spoken-reply constraint.
           voiceCall && !callEndRun ? voiceCallInstruction(disabledBuiltinTools) : undefined,
           // Per-turn, not in the system prompt: the timestamp changes every call and would break the cacheable prefix.
@@ -9422,6 +9478,35 @@ export function createRunExecutor(deps: ExecutorDeps) {
             })
           : history;
         const runtimeHistory = [...historicalContext, ...historyWithImages];
+        const replySources = historyWithImages
+          .filter(({ id, role }) => id !== run.sourceMessageId && role !== "system")
+          .slice(peerMessage ? -7 : -8)
+          .flatMap(({ id, role, content }): ReplySource[] => {
+            const historical = historyMessages.find((message) => message.id === id);
+            const report = historical && botMessageContext(historical.blocks);
+            if (report) {
+              return [
+                {
+                  kind: "peer report",
+                  author: redactSecrets(report.fromBotName, runSecrets),
+                  text: redactSecrets(report.text, runSecrets),
+                },
+              ];
+            }
+            // Full conversation turns retain their original role and order. The index is
+            // useful for long replies, but repeating earlier requests can distort follow-ups.
+            return role === "assistant" && content.length > 320
+              ? [{ kind: "earlier assistant message", text: redactSecrets(content, runSecrets) }]
+              : [];
+          });
+        if (peerMessage) {
+          replySources.push({
+            kind: "peer report",
+            author: redactSecrets(peerMessage.fromBotName, runSecrets),
+            text: redactSecrets(peerMessage.text, runSecrets),
+          });
+        }
+        const replyMaterial = scripted ? "" : buildReplyMaterial(replySources, ownerTaskPrompt);
         const botGroupDirectory = thread.groupId
           ? undefined
           : await loadBotGroupDirectory(deps.prisma, {
@@ -9586,7 +9671,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   operationId: runId,
                 });
               },
-              prompt,
+              prompt: replyMaterial ? `${prompt}\n\n${replyMaterial}` : prompt,
+              replyEvidence: scripted ? undefined : true,
               userTimezone,
               // Keep an explicit executor override, but let the runtime select
               // cache-aware context for connections declaring a cache window.
@@ -10012,10 +10098,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (!scripted && event.progressResetAt) {
                 const startedAt = event.progressResetAt;
                 await serializeProgress(async () => {
-                  // The claim has already anchored the new window. Hold any remaining
-                  // pre-steering prose as a status so it cannot spend that window.
+                  // Take the prior narration out of the reply before the new window starts.
                   if (historyEvidence === undefined) {
-                    await showNarrationStatus(takeMidTurnNarration());
+                    const narration = takeMidTurnNarration();
+                    if (allowSilentPeerStatus) pendingPeerStatusMessage = "";
+                    else await showNarrationStatus(narration);
                   }
                   progressStartedAt = startedAt;
                   progressBudgetStart = midTurnUserTexts.length;
@@ -10106,6 +10193,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   if (
                     !scripted &&
                     historyEvidence === undefined &&
+                    !allowSilentPeerStatus &&
                     runPromotesMidTurnNarration(run.trigger) &&
                     event.name === "add_mcp_server" &&
                     parseMcpServerToolArgs(event.args)?.assignToSelf
@@ -10477,7 +10565,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 assembled: HISTORY_SOURCE_UNAVAILABLE,
                 blocks: [{ kind: "text" as const, text: HISTORY_SOURCE_UNAVAILABLE }],
               }
-            : runAllowsSilentEmpty(run.trigger)
+            : runAllowsSilentEmpty(run.trigger) || allowSilentPeerStatus
               ? stripNoResponseReply(assembled, messageSegments)
               : { assembled, blocks: messageSegments };
           const finalBoundary = redactReplyAfterProgress(
@@ -10504,7 +10592,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ? []
             : finalBlocksAfterMidTurnProgress(
                 redactBlocks(completionBlocks, runSecrets),
-                publishedMidTurnUserMessage || runAllowsSilentEmpty(run.trigger),
+                publishedMidTurnUserMessage ||
+                  allowSilentPeerStatus ||
+                  runAllowsSilentEmpty(run.trigger),
               );
           const references = historyEvidence?.originals.length
             ? historyEvidence.originals
@@ -10995,11 +11085,9 @@ export function completionNotificationBody(assembled: string, blocks: MessageBlo
     .join("");
 }
 
-const COMPLETION_NOTIFICATION_MAX_CHARS = 180;
-
 /** Push body: Markdown stripped, then truncated so a cut cannot land inside a marker. */
 export function completionNotificationPreview(text: string): string {
-  return truncatedPlainText(text, COMPLETION_NOTIFICATION_MAX_CHARS);
+  return truncatedPlainText(text, BOT_NOTIFICATION_PREVIEW_MAX_CHARS);
 }
 
 export function completionMarksUnread(trigger: string, text: string): boolean {

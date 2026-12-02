@@ -1193,6 +1193,7 @@ describe("userTurnInstructions", () => {
     replyGuidance,
   };
   const outcomeFormula = expect.stringMatching(/^You own outcomes, not tasks\./);
+  const humanReplyGuidance = expect.stringContaining("Distinguish what you verified");
 
   it("includes the platform outcome formula even when the Bot has no instructions", () => {
     const instructions = userTurnInstructions({
@@ -1265,6 +1266,7 @@ describe("userTurnInstructions", () => {
 
     expect(instructions).toEqual([
       outcomeFormula,
+      humanReplyGuidance,
       "Bot instructions",
       computerLine,
       "This entire computer workspace is your private home.",
@@ -1301,6 +1303,7 @@ describe("userTurnInstructions", () => {
 
     expect(instructions).toEqual([
       outcomeFormula,
+      humanReplyGuidance,
       "Bot instructions",
       computerLine,
       "This entire computer workspace is your private home.",
@@ -1330,6 +1333,7 @@ describe("userTurnInstructions", () => {
 
     expect(instructions).toEqual([
       outcomeFormula,
+      humanReplyGuidance,
       "Bot instructions",
       computerLine,
       "Catalog guidance",

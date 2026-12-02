@@ -1,6 +1,11 @@
 import type { MessageBlock, ProductEvent } from "@rakazo/contracts";
 import { MessageBlock as MessageBlockSchema } from "@rakazo/contracts";
-import { plainTextFromMarkdown, withoutLegacyPageCardFallbacks } from "@rakazo/core";
+import {
+  BOT_NOTIFICATION_PREVIEW_MAX_CHARS,
+  plainTextFromMarkdown,
+  truncatePlainText,
+  withoutLegacyPageCardFallbacks,
+} from "@rakazo/core";
 import { i18n } from "./i18n";
 
 export type BrowserNotificationPermission = "default" | "denied" | "granted";
@@ -86,11 +91,12 @@ export function browserNotificationMessage(
         ? [{ kind: "text", text: block.text }]
         : [];
     });
-    const body = withoutLegacyPageCardFallbacks(textAndPages)
+    const text = withoutLegacyPageCardFallbacks(textAndPages)
       .map((block) => (block.kind === "text" ? plainTextFromMarkdown(block.text) : ""))
       .filter(Boolean)
       .join("\n")
       .trim();
+    const body = truncatePlainText(text, BOT_NOTIFICATION_PREVIEW_MAX_CHARS);
     return { title: name, body: body || i18n._({ id: "Message", message: "Message" }) };
   }
   if (event.type === "run.failed") {
