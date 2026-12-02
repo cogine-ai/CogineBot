@@ -90,8 +90,8 @@ export function ApprovalModelSettings({
     : defaultLabel;
 
   useEffect(() => {
-    if (open && view.draft && !view.preview && !view.blockedSave) view.save();
-  }, [open, view.draft, view.preview, view.blockedSave, view.save]);
+    if (view.draft && !view.preview && !view.blockedSave) view.save();
+  }, [view.draft, view.preview, view.blockedSave, view.save]);
 
   const preferenceSummary = ({ model, backups }: ApprovalModelDefaults["account"]["value"]) =>
     [model, ...backups]
@@ -116,8 +116,19 @@ export function ApprovalModelSettings({
         : "";
   const needsReselection = view.draftNeedsReselection || view.backupNeedsReselection;
   const showRetry = view.failure || view.optionReadFailed || view.problem || needsReselection;
+  const problemMessage =
+    view.problem === "conflict"
+      ? t`Settings changed elsewhere.`
+      : view.problem === "unavailable" || needsReselection
+        ? t`Choose a model connection in this Space.`
+        : view.failure?.action === "save"
+          ? t`Could not save model`
+          : t`Could not load models`;
 
   if (!open) {
+    const status = showRetry ? problemMessage : missing[0] && missingReason(missing[0].reason);
+    const value =
+      view.phase === "saving" ? t`Saving…` : defaults ? currentLabel : t`Loading models…`;
     return (
       <div className={`mt-6 ${modelSettingsCard}`}>
         <button
@@ -127,14 +138,14 @@ export function ApprovalModelSettings({
         >
           <span>
             <Trans>Approval model</Trans>
-            {missing[0] ? (
-              <span className="block text-[12.5px] text-destructive">
-                {missingReason(missing[0].reason)}
-              </span>
-            ) : null}
+            <span aria-live="polite" className="block text-[12.5px] text-destructive">
+              {status}
+            </span>
           </span>
           <span className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
-            <span className="truncate">{defaults ? currentLabel : t`Loading models…`}</span>
+            <span aria-live="polite" className="truncate">
+              {value}
+            </span>
             <ChevronRight aria-hidden="true" className="size-4 shrink-0 rtl:rotate-180" />
           </span>
         </button>
@@ -150,18 +161,9 @@ export function ApprovalModelSettings({
             {showRetry ? (
               <>
                 <p role="alert" className="text-destructive">
-                  {view.problem === "conflict"
-                    ? t`Settings changed elsewhere.`
-                    : view.problem === "unavailable" || needsReselection
-                      ? t`Choose a model connection in this Space.`
-                      : view.failure
-                        ? errorText(
-                            view.failure.error,
-                            view.failure.action === "save"
-                              ? t`Could not save model`
-                              : t`Could not load models`,
-                          )
-                        : t`Could not load models`}
+                  {view.failure && !view.problem && !needsReselection
+                    ? errorText(view.failure.error, problemMessage)
+                    : problemMessage}
                 </p>
                 {view.problem === "conflict" && view.settings ? (
                   <p className="text-muted-foreground">

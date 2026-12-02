@@ -2550,15 +2550,17 @@ export function ModelSettingsOverlay({
               </ul>
             </details>
           ) : null}
-          {(view === "main" || view === "approval") && !localOwner && me && credentials.length ? (
-            <ApprovalModelSettings
-              key={JSON.stringify([me.userId, me.spaceId])}
-              connections={credentials}
-              onSaved={refreshReferences}
-              open={view === "approval"}
-              onOpen={() => openPage("approval")}
-              spaceName={spaceName}
-            />
+          {!localOwner && me && credentials.length ? (
+            <div hidden={view !== "main" && view !== "approval"}>
+              <ApprovalModelSettings
+                key={JSON.stringify([me.userId, me.spaceId])}
+                connections={credentials}
+                onSaved={refreshReferences}
+                open={view === "approval"}
+                onOpen={() => openPage("approval")}
+                spaceName={spaceName}
+              />
+            </div>
           ) : null}
           {me ? (
             <div hidden={view !== "backups"} className="pt-2">
