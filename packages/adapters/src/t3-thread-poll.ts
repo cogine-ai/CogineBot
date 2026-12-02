@@ -10,6 +10,7 @@ import { runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { applyT3Observation, t3ToolPayload } from "./t3-thread-binding.js";
 import { readT3ThreadObservation } from "./t3-thread-wake.js";
+import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 
 /** Longest wait between failed reads of one thread. */
 const MAX_BACKOFF_MS = 10 * 60_000;
@@ -100,13 +101,18 @@ export function createT3ThreadReader(deps: {
 export type T3PollDeps = {
   prisma: PrismaClient;
   jobs: JobPublisher;
-  events: Pick<ThreadEvents, "append">;
+  events: Pick<ThreadEvents, "append" | "notify">;
   readThread: T3ThreadReader;
   /** True while the push stream is delivering changes, so reads only reconcile. */
   pushHealthy?: () => boolean;
 };
 
-/** One scheduled look at a watched thread: read it, apply what it shows, schedule the next. */
+/**
+ * One scheduled look at a watched thread: read it, apply what it shows, then check how the wake
+ * it may owe the Bot is going, and schedule the next look. The two are independent: a thread that
+ * cannot be read still has its wake delivered, and a wake still being delivered does not stop the
+ * thread being read.
+ */
 export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise<void> {
   const binding = await deps.prisma.t3ThreadBinding.findUnique({ where: { id: bindingId } });
   if (!binding?.watching) return;
@@ -126,8 +132,25 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
     await applyT3Observation(deps, bindingId, observation, {
       pushHealthy: deps.pushHealthy?.() ?? false,
     });
-    return;
+  } else {
+    await recordFailedRead(deps, binding, read, now);
   }
+  // After the read, so an event it just found replaces one still undelivered instead of racing it.
+  await settleT3WakeDelivery(deps, bindingId).catch((error) => {
+    getLogger().warn("T3 wake delivery was not settled", {
+      bindingId,
+      reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
+    });
+  });
+}
+
+async function recordFailedRead(
+  deps: T3PollDeps,
+  binding: { id: string; errorCount: number },
+  read: { ok: true; data: unknown } | { ok: false; reason: string },
+  now: number,
+): Promise<void> {
+  const bindingId = binding.id;
   const errorCount = binding.errorCount + 1;
   const giveUp = errorCount >= MAX_READ_ERRORS;
   const delay = Math.min(BASE_BACKOFF_MS * 2 ** Math.min(errorCount - 1, 6), MAX_BACKOFF_MS);

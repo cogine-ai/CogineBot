@@ -690,6 +690,7 @@ import {
   T3_BINDING_TOOLS,
   T3_STOP_TOOL,
 } from "./t3-thread-binding.js";
+import { recordT3CheckFailure } from "./t3-wake-delivery.js";
 import {
   continueRunClaimFence,
   DESKTOP_HELD_FOR_TAKEOVER_MESSAGE,
@@ -2056,6 +2057,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
         (run.retryOfRunId || routineTimerScheduledFor(run.routineId, run.clientNonce))
           ? { ...run, routineId: run.routineId }
           : undefined;
+      // A one-off T3 check is the Bot's own timer for unfinished delegated work. When it fails for
+      // good, that work is delivered again like a wake instead of being lost with the failed run.
+      const redeliverFailedT3Check = async (failed: {
+        routineRetryAt?: Date | null;
+        continuationRunId?: string | null;
+      }) => {
+        if (run.trigger !== "routine" || !run.routineId) return;
+        if (failed.routineRetryAt || failed.continuationRunId) return;
+        await recordT3CheckFailure(deps, {
+          id: run.id,
+          botId: run.botId,
+          spaceId: run.spaceId,
+          userId: run.userId,
+          threadId: run.threadId,
+          routineId: run.routineId,
+          retryOfRunId: run.retryOfRunId,
+        }).catch((error) => {
+          getLogger().warn("T3 check failure was not recorded", {
+            "run.id": runId,
+            reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
+          });
+        });
+      };
       const settleRunFailure = async (
         message: string,
         knownBot?: { id: string; name: string },
@@ -2108,6 +2132,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           !failed.continuationRunId
         )
           await pauseRoutineAfterRepeatedFailures(deps, failurePauseSource);
+        await redeliverFailedT3Check(failed);
         await settleLocalPeerDelivery();
         if (failed.continuationRunId) {
           await deps.jobs
@@ -2710,6 +2735,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           endRunAfterFinalization();
           if (failurePauseSource && failureCause && !failed.continuationRunId)
             await pauseRoutineAfterRepeatedFailures(deps, failurePauseSource);
+          await redeliverFailedT3Check(failed);
           await settleLocalPeerDelivery();
           if (failed.continuationRunId) {
             await deps.jobs

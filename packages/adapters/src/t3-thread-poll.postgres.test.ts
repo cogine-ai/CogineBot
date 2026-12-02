@@ -75,7 +75,10 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     const deps = {
       prisma,
       jobs,
-      events: { append: vi.fn(async () => ({}) as never) },
+      events: {
+        append: vi.fn(async () => ({}) as never),
+        notify: vi.fn(async () => undefined),
+      },
       readThread,
     };
     const bindingId = (await recordT3ThreadBinding(deps, {
@@ -120,10 +123,24 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
       expect.arrayContaining(["run.continue", "t3.thread.watch"]),
     );
 
+    // The Bot's wake run finishes, so the watch can end on the next read.
+    await prisma.run.updateMany({
+      where: { spaceId: t.id, trigger: "cloud_agent" },
+      data: { status: "completed", completedAt: new Date() },
+    });
     await prisma.t3ThreadBinding.update({
       where: { id: t.bindingId },
       data: { nextCheckAt: new Date(Date.now() - 1000) },
     });
+    await pollT3Thread(t.deps, t.bindingId);
+    expect(await wakes(t.id)).toHaveLength(1);
+    // That look still saw the wake open; delivering it is settled right after the read.
+    expect(await state(t.bindingId)).toMatchObject({ watching: true, wakeKey: null });
+    await prisma.t3ThreadBinding.update({
+      where: { id: t.bindingId },
+      data: { nextCheckAt: new Date(Date.now() - 1000) },
+    });
+    reads.push(readResult({ status: "completed", activeRunId: null }));
     await pollT3Thread(t.deps, t.bindingId);
     expect(await wakes(t.id)).toHaveLength(1);
     expect(await state(t.bindingId)).toMatchObject({ watching: false, nextCheckAt: null });

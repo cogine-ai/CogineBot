@@ -341,7 +341,7 @@ export async function listT3ShellTargets(prisma: PrismaClient): Promise<T3ShellT
 export function startT3PushWatcher(deps: {
   prisma: PrismaClient;
   jobs: JobPublisher;
-  events: Pick<ThreadEvents, "append">;
+  events: Pick<ThreadEvents, "append" | "notify">;
   tokenFile: string | undefined;
   allowPrivateEndpoint?: boolean;
 }): T3ShellStream {

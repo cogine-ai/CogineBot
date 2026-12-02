@@ -9,6 +9,18 @@ export const T3_PUSH_RECONCILE_MS = 5 * 60_000;
 /** A push-reported interruption is confirmed by a read, because a restart interrupts first. */
 export const T3_INTERRUPT_CONFIRM_MS = 15_000;
 export const T3_MESSAGE_EXCERPT_CHARS = 600;
+/** How often a wake still being delivered is looked at for its outcome. */
+export const T3_WAKE_SETTLE_MS = 30_000;
+/** Runs made to deliver one event: the first wake and the retries after it. */
+export const T3_WAKE_MAX_ATTEMPTS = 4;
+/** The wait after the first, second and later failed attempts before the next one. */
+const T3_WAKE_RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;
+
+/** The wait before another attempt, once this many attempts have failed. */
+export function t3WakeRetryDelayMs(failedAttempts: number): number {
+  const index = Math.min(Math.max(failedAttempts, 1), T3_WAKE_RETRY_DELAYS_MS.length) - 1;
+  return T3_WAKE_RETRY_DELAYS_MS[index]!;
+}
 /** Name prefix of the one-off schedules a Bot sets to look at a thread again. */
 export const T3_CHECK_SCHEDULE_PREFIX = "T3 check:";
 
@@ -38,6 +50,32 @@ const T3_WAKE_NONCE_PREFIX = "t3-wake:";
 /** The key of the one wake run an event can create. */
 export function t3WakeNonce(bindingId: string, eventKey: string): string {
   return `${T3_WAKE_NONCE_PREFIX}${bindingId}:${eventKey}`;
+}
+
+/** The nonce of the nth run delivering an event. The first is the event's own. */
+export function t3WakeAttemptNonce(bindingId: string, eventKey: string, attempt: number): string {
+  const base = t3WakeNonce(bindingId, eventKey);
+  return attempt <= 1 ? base : `${base}#${attempt}`;
+}
+
+/** The delivery key of a failed one-off check run. */
+export function t3CheckWakeKey(runId: string): string {
+  return `check:${runId}`;
+}
+
+/**
+ * Whether an event that has not reached the Bot is still what the thread's state calls news. A
+ * result the Bot has since acted on, or a request that has been answered, is not worth waking for.
+ */
+export function t3WakeEventIsCurrent(
+  eventKey: string,
+  state: { terminalRunId: string | null; pendingKey: string | null },
+): boolean {
+  if (eventKey.startsWith("terminal:")) {
+    return state.terminalRunId === eventKey.slice("terminal:".length);
+  }
+  if (eventKey.startsWith("pending:")) return state.pendingKey === eventKey;
+  return true;
 }
 
 /** The binding a wake run was made for; a binding id has no colon, an event key may. */

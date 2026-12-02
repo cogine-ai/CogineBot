@@ -21,18 +21,21 @@ import {
   isT3CheckRoutine,
   T3_POLL_MS,
   T3_PUSH_RECONCILE_MS,
+  T3_WAKE_SETTLE_MS,
   type T3Observation,
   type T3WakeEvent,
   t3CheckScheduleName,
   t3CheckScheduleThreadId,
   t3WakeBindingId,
+  t3WakeEventIsCurrent,
   t3WakeNonce,
 } from "./t3-thread-wake.js";
+import { createT3WakeRun, lockReachableBinding, NO_DELIVERY } from "./t3-wake-delivery.js";
 
 export type T3WatchDeps = {
   prisma: PrismaClient;
   jobs: JobPublisher;
-  events: Pick<ThreadEvents, "append">;
+  events: Pick<ThreadEvents, "append" | "notify">;
 };
 
 /** The T3 tools that start or continue work on a thread. A successful call binds the thread. */
@@ -143,6 +146,8 @@ export async function recordT3ThreadBinding(
     stoppedAt: null,
     terminalRunId: null,
     pendingKey: null,
+    // The Bot acted on the thread, so whatever it was last woken for has reached it.
+    ...NO_DELIVERY,
     errorCount: 0,
     nextCheckAt,
     ...(input.used
@@ -282,7 +287,9 @@ export async function loadT3ContinuationContext(
     } else {
       const check = await readT3CheckRoutine(prisma, run);
       if (!check) {
-        return isConversationalRun(run.trigger) ? await loadActiveTasksContext(prisma, run) : undefined;
+        return isConversationalRun(run.trigger)
+          ? await loadActiveTasksContext(prisma, run)
+          : undefined;
       }
       const t3ThreadId = t3CheckScheduleThreadId(check.name);
       if (t3ThreadId) {
@@ -365,7 +372,7 @@ export async function recordT3ThreadStop(
   if (!t3ThreadId) return false;
   const stopped = await deps.prisma.t3ThreadBinding.updateMany({
     where: { botId: input.botId, serverId: input.serverId, t3ThreadId },
-    data: { watching: false, nextCheckAt: null, stoppedAt: new Date() },
+    data: { watching: false, nextCheckAt: null, stoppedAt: new Date(), ...NO_DELIVERY },
   });
   return stopped.count > 0;
 }
@@ -437,27 +444,44 @@ export async function applyT3Observation(
     const scope = { spaceId: binding.spaceId, userId: binding.userId };
 
     // Same lock order as clearing a chat: thread first, then the rows a wake writes.
-    const thread = await tx.thread.updateMany({
-      where: { id: binding.threadId, ...scope },
-      data: { nextEventSeq: { increment: 0 } },
-    });
-    const [member, bot] = await Promise.all([
-      tx.spaceMember.findUnique({
-        where: { spaceId_userId: { spaceId: binding.spaceId, userId: binding.userId } },
-        select: { id: true },
-      }),
-      tx.bot.findFirst({
-        where: { id: binding.botId, ...scope, archivedAt: null },
-        select: { id: true },
-      }),
-    ]);
-    const reachable = thread.count > 0 && member && bot;
-    const watching = Boolean(reachable) && decision.patch.watching;
+    const reachable = await lockReachableBinding(tx, binding);
+    // A wake that has not reached the Bot stays open only while its event is still the news.
+    let delivery: {
+      wakeKey: string | null;
+      wakeRunId: string | null;
+      wakeAttempts: number;
+    } =
+      reachable && binding.wakeKey && t3WakeEventIsCurrent(binding.wakeKey, decision.patch)
+        ? {
+            wakeKey: binding.wakeKey,
+            wakeRunId: binding.wakeRunId,
+            wakeAttempts: binding.wakeAttempts,
+          }
+        : NO_DELIVERY;
+
+    let wakeRunId: string | undefined;
+    if (reachable && decision.wake) {
+      // The nonce is built from the event, so a push repeat, a poll and a retry share it.
+      const clientNonce = t3WakeNonce(binding.id, decision.wake.key);
+      wakeRunId = await createT3WakeRun(
+        tx,
+        binding,
+        clientNonce,
+        buildT3WakePrompt(binding, decision.wake, observation),
+      );
+      // A new event replaces one still undelivered: the Bot reads the thread as it is now.
+      if (wakeRunId) delivery = { wakeKey: decision.wake.key, wakeRunId, wakeAttempts: 1 };
+    }
+    // The thread's own watch may end, but not while a wake is still on its way to the Bot.
+    const watching = reachable && (decision.patch.watching || delivery.wakeKey !== null);
     // A healthy push stream delivers changes; reads then only reconcile what it missed.
-    const interval =
+    let interval =
       options.pushHealthy && decision.checkInMs === T3_POLL_MS
         ? T3_PUSH_RECONCILE_MS
         : decision.checkInMs;
+    if (delivery.wakeKey !== null) {
+      interval = Math.min(interval ?? T3_WAKE_SETTLE_MS, T3_WAKE_SETTLE_MS);
+    }
     const nextCheckAt = watching && interval !== null ? new Date(Date.now() + interval) : null;
     await tx.t3ThreadBinding.update({
       where: { id: binding.id },
@@ -470,42 +494,9 @@ export async function applyT3Observation(
         watching,
         nextCheckAt,
         errorCount: 0,
+        ...delivery,
       },
     });
-
-    let wakeRunId: string | undefined;
-    if (reachable && decision.wake) {
-      const clientNonce = t3WakeNonce(binding.id, decision.wake.key);
-      const existing = await tx.run.findUnique({
-        where: { spaceId_clientNonce: { spaceId: binding.spaceId, clientNonce } },
-        select: { id: true },
-      });
-      if (!existing) {
-        const task = await tx.task.create({
-          data: {
-            spaceId: binding.spaceId,
-            botId: binding.botId,
-            threadId: binding.threadId,
-            userId: binding.userId,
-            prompt: buildT3WakePrompt(binding, decision.wake, observation),
-            status: "queued",
-          },
-        });
-        const run = await tx.run.create({
-          data: {
-            spaceId: binding.spaceId,
-            botId: binding.botId,
-            threadId: binding.threadId,
-            userId: binding.userId,
-            taskId: task.id,
-            status: "queued",
-            trigger: "cloud_agent",
-            clientNonce,
-          },
-        });
-        wakeRunId = run.id;
-      }
-    }
     return { binding, decision, wakeRunId, watching, nextCheckAt };
   });
   if (!committed) return undefined;

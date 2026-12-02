@@ -72,6 +72,32 @@ poll, and a retry cannot wake the Bot twice for one event. The watch stops when
 the latest run is terminal and one more read shows nothing new; a later
 `t3_thread_send` re-arms it.
 
+### A wake that did not reach the Bot
+
+Queueing a wake run is not delivering it: the run can fail on a model outage, and
+the event it carried is already recorded as reported, so nothing would ever tell
+the Bot again. The binding therefore keeps an event as undelivered (`wakeKey`,
+the run carrying it in `wakeRunId`, the runs made for it in `wakeAttempts`)
+until that run completes, and keeps watching the thread until then.
+
+- A completed run, or one the owner stopped, delivers the event.
+- A failed run is retried as a new wake run with the same text, after 1, then 5,
+  then 15 minutes counted from the failure, up to 4 runs per event. Each attempt
+  has its own client nonce (`...#2`, `...#3`), so one event and attempt never
+  produce two runs, and a retry that races a new event creates nothing extra.
+- After the last failure the Bot is not woken again. The platform posts one plain
+  message in the chat, written without a model call, and ends the delivery; the
+  owner can ask the Bot to check on the task.
+- A newer event replaces an undelivered one. An event that is no longer the news
+  (the Bot sent the executor back, the request was answered, the Bot stopped the
+  thread, the Bot or chat is gone) is dropped without a retry.
+- A one-off `T3 check` run that fails for good, after the routine's own single
+  retry, is delivered the same way as a wake, unless another delivery is open.
+
+Routine retries (`routine.retry`) are not used for wakes: they apply to routine
+runs only, run once after a fixed delay, and only when the run did no work, which
+does not describe a wake run.
+
 ### Continuing with the same skill and tools
 
 A wake run and a one-off check run continue work the Bot already started, so they
