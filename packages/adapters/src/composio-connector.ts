@@ -917,6 +917,25 @@ export class ConnectorRegistry implements ConnectorProvider {
     return discovered;
   }
 
+  /** Catalog tools by id from every provider that can list them; one that fails adds none. */
+  async loadTools(ids: readonly string[], context: AdapterContext): Promise<ConnectorTool[]> {
+    const groups = await Promise.all(
+      [...this.providers].map(async ([connectorId, provider]) => {
+        if (!provider.loadTools) return [];
+        try {
+          return await provider.loadTools(ids, context);
+        } catch (error) {
+          getLogger().warn("connector tool load failed", {
+            "connector.id": connectorId,
+            reason: sanitizeComposioError(error),
+          });
+          return [];
+        }
+      }),
+    );
+    return groups.flat();
+  }
+
   async *execute(call: ConnectorCall, context: AdapterContext): AsyncIterable<ConnectorEvent> {
     const connectorId =
       call.route?.connectorId ?? (call.tool === "destination.write" ? "destination" : "composio");

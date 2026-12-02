@@ -72,6 +72,43 @@ poll, and a retry cannot wake the Bot twice for one event. The watch stops when
 the latest run is terminal and one more read shows nothing new; a later
 `t3_thread_send` re-arms it.
 
+### Continuing with the same skill and tools
+
+A wake run and a one-off check run continue work the Bot already started, so they
+begin with what the Bot used for it instead of finding it again. When a launch or
+send succeeds, the binding also records the skills the run read with
+`skill_read` (`skillNames`) and the connector tools it loaded or ran
+(`toolIds`, catalog ids such as `<serverId>:t3_thread_read`). Each send adds to
+the lists; they keep the newest 4 skills and 32 tools.
+
+A run that continues the task, a wake (its client nonce names the binding) or a
+check (its schedule name `T3 check:<T3 thread id> <n>` names the thread), then:
+
+- carries the current body of those skills in its instructions, up to 16,000
+  characters each and 32,000 in all, with a line telling it not to call
+  `find_tool`, `task_catalog`, `skill_read`, or a connector search or load;
+- lists those connector tools directly with their parameters beside the lazy
+  catalog wrappers, through the optional `ConnectorProvider.loadTools`. A tool
+  the server no longer allows, or one that is already offered, is left out.
+
+What a continuing run itself reads and calls is added to the same binding as it
+happens. The launching run rarely touches the tools a check needs, such as
+`t3_thread_read`, so the first check finds them and every later one starts with
+them. A run keeps its own record in `runs.contextUsage` as it grows, so a run
+that paused for approval and resumed still hands the skills and tools it used
+earlier to the task it launches.
+
+Only the task's own binding is used, so several T3 tasks of one Bot keep separate
+records. Any failure to look the record up or load a tool leaves the run as it
+would have been. Skills that were renamed or deleted since are skipped.
+
+### A thread the Bot stopped itself
+
+When the Bot's own `t3_thread_interrupt` succeeds on a bound thread, the binding
+is marked `stoppedAt` and the watch ends. The interrupted state it caused does
+not wake the Bot, and a stopped binding is never woken whatever a later read
+shows. A later `t3_thread_send` clears the mark and re-arms the watch.
+
 ### Watching: push with a polling fallback
 
 - Push: the worker holds one subscription to `orchestration.subscribeShell` on

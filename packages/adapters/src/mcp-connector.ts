@@ -43,6 +43,7 @@ import {
   executeLazyCatalogControl,
   isLazyCatalogControlRoute,
   lazyCatalogTools,
+  loadCatalogTools,
   resolveCatalogCall,
 } from "./lazy-tool-catalog.js";
 import { isCommonMcpConfigValue } from "./mcp-credential-redaction.js";
@@ -268,6 +269,14 @@ export class McpConnector implements ConnectorProvider {
     // misleading "You're out of extra usage" 400, on every model. Direct MCP tools are
     // `mcp__server__tool` (double underscore) and are accepted; keep the wrappers off "mcp_".
     return lazyCatalogTools(catalogToolPrefix("mcp"), "mcp", "MCP", catalogEntries(tools));
+  }
+
+  async loadTools(ids: readonly string[], context: AdapterContext): Promise<ConnectorTool[]> {
+    if (ids.length === 0) return [];
+    return loadCatalogTools(catalogEntries(await this.authorizedTools(context)), ids).filter(
+      // A server that could not be reached stands in as a status tool; it is not a tool to call.
+      (tool) => tool.route?.toolName !== UNAVAILABLE_ROUTE,
+    );
   }
 
   async resolveCall(

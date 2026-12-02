@@ -5,6 +5,13 @@ import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem, runAsTenant } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
+import {
+  type ContinuationContext,
+  MAX_CONTEXT_SKILLS,
+  MAX_CONTEXT_TOOLS,
+  mergeRecent,
+  type RunContextUsage,
+} from "./continuation-context.js";
 import { cancelScheduleFromTool } from "./schedule-tools.js";
 import {
   buildT3WakePrompt,
@@ -15,6 +22,9 @@ import {
   type T3Observation,
   type T3WakeEvent,
   t3CheckScheduleName,
+  t3CheckScheduleThreadId,
+  t3WakeBindingId,
+  t3WakeNonce,
 } from "./t3-thread-wake.js";
 
 export type T3WatchDeps = {
@@ -28,6 +38,9 @@ export const T3_BINDING_TOOLS: ReadonlySet<string> = new Set([
   "t3_thread_launch",
   "t3_thread_send",
 ]);
+
+/** The T3 tool with which the Bot stops a thread itself. */
+export const T3_STOP_TOOL = "t3_thread_interrupt";
 
 const receiptSchema = z
   .object({
@@ -66,6 +79,8 @@ export type T3BindingInput = {
   toolName: string;
   args: Record<string, unknown>;
   result: unknown;
+  /** What the run read and called so far; a continuation run of this task starts with it. */
+  used?: RunContextUsage;
 };
 
 async function scheduleWatch(
@@ -108,25 +123,35 @@ export async function recordT3ThreadBinding(
       ? input.args.title.slice(0, 200)
       : undefined;
   const nextCheckAt = new Date(Date.now() + T3_POLL_MS);
+  const key = { botId: input.botId, serverId: input.serverId, t3ThreadId };
+  // Each send adds to what earlier runs of this task used; none of it is dropped.
+  const earlier = input.used
+    ? await deps.prisma.t3ThreadBinding.findUnique({
+        where: { botId_serverId_t3ThreadId: key },
+        select: { skillNames: true, toolIds: true },
+      })
+    : null;
   const state = {
     threadId: input.threadId,
     environmentId,
     runId: runId ?? null,
     status: status ?? "running",
     watching: true,
+    // A send re-arms a thread the Bot had stopped.
+    stoppedAt: null,
     terminalRunId: null,
     pendingKey: null,
     errorCount: 0,
     nextCheckAt,
+    ...(input.used
+      ? {
+          skillNames: mergeRecent(earlier?.skillNames ?? [], input.used.skills, MAX_CONTEXT_SKILLS),
+          toolIds: mergeRecent(earlier?.toolIds ?? [], input.used.tools, MAX_CONTEXT_TOOLS),
+        }
+      : {}),
   };
   const binding = await deps.prisma.t3ThreadBinding.upsert({
-    where: {
-      botId_serverId_t3ThreadId: {
-        botId: input.botId,
-        serverId: input.serverId,
-        t3ThreadId,
-      },
-    },
+    where: { botId_serverId_t3ThreadId: key },
     create: {
       spaceId: input.spaceId,
       userId: input.userId,
@@ -143,6 +168,23 @@ export async function recordT3ThreadBinding(
   return binding.id;
 }
 
+/** The one-off T3 check a run was started by, when it was. Any doubt answers undefined. */
+async function readT3CheckRoutine(
+  prisma: Pick<PrismaClient, "routine">,
+  run: { trigger: string; routineId?: string | null },
+): Promise<{ name: string } | undefined> {
+  if (run.trigger !== "routine" || !run.routineId) return undefined;
+  try {
+    const routine = await prisma.routine.findUnique({
+      where: { id: run.routineId },
+      select: { name: true, crons: true },
+    });
+    return routine !== null && isT3CheckRoutine(routine) ? routine : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Whether a run was started by a one-off T3 check the Bot set for itself. Any doubt answers no,
  * which keeps the schedule tools hidden.
@@ -151,16 +193,130 @@ export async function runIsT3Check(
   prisma: Pick<PrismaClient, "routine">,
   run: { trigger: string; routineId?: string | null },
 ): Promise<boolean> {
-  if (run.trigger !== "routine" || !run.routineId) return false;
+  return (await readT3CheckRoutine(prisma, run)) !== undefined;
+}
+
+type ContinuationRun = {
+  trigger: string;
+  routineId?: string | null;
+  clientNonce?: string | null;
+  botId: string;
+  spaceId: string;
+  userId: string;
+  threadId: string;
+};
+
+export type T3ContinuationContext = ContinuationContext & {
+  /** The task the run continues; what the run uses is added to it. */
+  bindingId: string;
+};
+
+/**
+ * What a run that continues a delegated T3 task starts with: the skills and tools the Bot used
+ * for that task before. A wake run names its binding in its nonce; a one-off check names the
+ * T3 thread in its schedule. Any other run, or any doubt, answers undefined.
+ */
+export async function loadT3ContinuationContext(
+  prisma: Pick<PrismaClient, "t3ThreadBinding" | "routine">,
+  run: ContinuationRun,
+): Promise<T3ContinuationContext | undefined> {
   try {
-    const routine = await prisma.routine.findUnique({
-      where: { id: run.routineId },
-      select: { name: true, crons: true },
-    });
-    return routine !== null && isT3CheckRoutine(routine);
+    const scope = { botId: run.botId, spaceId: run.spaceId, userId: run.userId };
+    const select = { id: true, skillNames: true, toolIds: true } as const;
+    let binding: { id: string; skillNames: string[]; toolIds: string[] } | null = null;
+    const wakeBindingId =
+      run.trigger === "cloud_agent" ? t3WakeBindingId(run.clientNonce) : undefined;
+    if (wakeBindingId) {
+      binding = await prisma.t3ThreadBinding.findFirst({
+        where: { id: wakeBindingId, ...scope },
+        select,
+      });
+    } else {
+      const check = await readT3CheckRoutine(prisma, run);
+      const t3ThreadId = check ? t3CheckScheduleThreadId(check.name) : undefined;
+      if (t3ThreadId) {
+        // The same T3 thread id can be bound through more than one server; this chat's binding wins.
+        const rows = await prisma.t3ThreadBinding.findMany({
+          where: { ...scope, t3ThreadId },
+          select: { ...select, threadId: true },
+          orderBy: { updatedAt: "desc" },
+          take: 5,
+        });
+        binding = rows.find((row) => row.threadId === run.threadId) ?? rows[0] ?? null;
+      }
+    }
+    if (!binding) return undefined;
+    return { bindingId: binding.id, skillNames: binding.skillNames, toolIds: binding.toolIds };
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+/**
+ * Add what a continuing run used to the task it continues, so the next wake or check starts with
+ * it too. The first check usually reads the thread with tools the launching run never touched.
+ */
+export async function addT3BindingUsage(
+  prisma: Pick<PrismaClient, "t3ThreadBinding">,
+  scope: { botId: string; spaceId: string; userId: string },
+  bindingId: string,
+  used: RunContextUsage,
+): Promise<void> {
+  const where = { id: bindingId, ...scope };
+  const earlier = await prisma.t3ThreadBinding.findFirst({
+    where,
+    select: { skillNames: true, toolIds: true },
+  });
+  if (!earlier) return;
+  await prisma.t3ThreadBinding.updateMany({
+    where,
+    data: {
+      skillNames: mergeRecent(earlier.skillNames, used.skills, MAX_CONTEXT_SKILLS),
+      toolIds: mergeRecent(earlier.toolIds, used.tools, MAX_CONTEXT_TOOLS),
+    },
+  });
+}
+
+/**
+ * Whether a T3 tool call that returned a result also succeeded. A server reports a refused call
+ * as an error result or as an error field, so both are checked.
+ */
+function t3CallSucceeded(result: unknown): boolean {
+  if (!result || typeof result !== "object") return false;
+  if ((result as { isError?: boolean }).isError) return false;
+  const payload = t3ToolPayload(result);
+  return !(payload && typeof payload === "object" && "error" in payload);
+}
+
+export type T3StopInput = {
+  botId: string;
+  serverId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  result: unknown;
+};
+
+/**
+ * Mark a bound thread as stopped by the Bot when its own interrupt succeeded. The watch ends, so
+ * the interrupted state it caused never wakes the Bot. A later send re-arms the binding.
+ */
+export async function recordT3ThreadStop(
+  deps: Pick<T3WatchDeps, "prisma">,
+  input: T3StopInput,
+): Promise<boolean> {
+  if (input.toolName !== T3_STOP_TOOL || !t3CallSucceeded(input.result)) return false;
+  const receipt = receiptSchema.safeParse(t3ToolPayload(input.result) ?? {});
+  const argThread =
+    typeof input.args.threadId === "string" && input.args.threadId.length <= 512
+      ? input.args.threadId
+      : undefined;
+  const t3ThreadId = (receipt.success ? receipt.data.threadId : undefined) ?? argThread;
+  if (!t3ThreadId) return false;
+  const stopped = await deps.prisma.t3ThreadBinding.updateMany({
+    where: { botId: input.botId, serverId: input.serverId, t3ThreadId },
+    data: { watching: false, nextCheckAt: null, stoppedAt: new Date() },
+  });
+  return stopped.count > 0;
 }
 
 /** Cancel the one-off checks the Bot set for a thread whose work has ended. */
@@ -224,7 +380,8 @@ export async function applyT3Observation(
     // Push and poll both land here; the row lock orders them.
     await tx.$queryRaw`SELECT id FROM t3_thread_bindings WHERE id = ${bindingId} FOR UPDATE`;
     const binding = await tx.t3ThreadBinding.findUnique({ where: { id: bindingId } });
-    if (!binding?.watching) return undefined;
+    // A thread the Bot stopped itself is not watched; its interrupted state is not news to it.
+    if (!binding?.watching || binding.stoppedAt) return undefined;
     const decision = decideT3Wake(binding, observation);
     const scope = { spaceId: binding.spaceId, userId: binding.userId };
 
@@ -267,7 +424,7 @@ export async function applyT3Observation(
 
     let wakeRunId: string | undefined;
     if (reachable && decision.wake) {
-      const clientNonce = `t3-wake:${binding.id}:${decision.wake.key}`;
+      const clientNonce = t3WakeNonce(binding.id, decision.wake.key);
       const existing = await tx.run.findUnique({
         where: { spaceId_clientNonce: { spaceId: binding.spaceId, clientNonce } },
         select: { id: true },
