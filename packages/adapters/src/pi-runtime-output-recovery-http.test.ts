@@ -49,6 +49,21 @@ function reply(text: string, finishReason?: "stop" | "length" | "content_filter"
   return new Response(textFrame + terminal, { headers: sseHeaders });
 }
 
+function disconnectedReply(text: string) {
+  const encodedFrame = new TextEncoder().encode(frame({ role: "assistant", content: text }, null));
+  let sent = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (sent) controller.error(new TypeError("terminated"));
+      else {
+        sent = true;
+        controller.enqueue(encodedFrame);
+      }
+    },
+  });
+  return new Response(body, { headers: sseHeaders });
+}
+
 type WirePayload = {
   messages: Array<{ role: string; content: unknown }>;
   tools?: unknown[];
@@ -124,35 +139,32 @@ describe("Pi output recovery through the HTTP provider", () => {
     },
   );
 
-  it("continues a reply after the SDK surfaces a terminated HTTP body", async () => {
-    let sent = false;
-    const body = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        if (sent) {
-          controller.error(new TypeError("terminated"));
-        } else {
-          sent = true;
-          controller.enqueue(
-            new TextEncoder().encode(frame({ role: "assistant", content: cutText }, null)),
-          );
-        }
-      },
-    });
+  it("continues a reply after repeated HTTP body disconnects", async () => {
     const { modelFetch, payloads } = captureRequests([
-      new Response(body, { headers: sseHeaders }),
-      reply(continuation, "stop"),
+      disconnectedReply(cutText),
+      disconnectedReply("The second sentence begins and completes"),
+      reply("begins and completes the answer.", "stop"),
     ]);
     const input = request();
-    input.reserveSelfRecovery = vi.fn(async () => true);
+    input.reserveSelfRecovery = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
 
-    const events = await run(new PiAgentRuntime({ modelFetch }), input);
+    vi.useFakeTimers();
+    let events: AgentRuntimeEvent[];
+    try {
+      const outcome = run(new PiAgentRuntime({ modelFetch }), input);
+      void outcome.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(10_000);
+      events = await outcome;
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(events.at(-1)).toEqual({ type: "done", text: joinedText });
     expect(events.flatMap((event) => (event.type === "text" ? [event.text] : [])).join("")).toBe(
       joinedText,
     );
-    expect(payloads).toHaveLength(2);
-    expect(payloads[1]?.tools ?? []).toEqual([]);
+    expect(payloads).toHaveLength(3);
+    expect(payloads.slice(1).flatMap((payload) => payload.tools ?? [])).toEqual([]);
     expect(input.reserveSelfRecovery).toHaveBeenCalledOnce();
   });
 
