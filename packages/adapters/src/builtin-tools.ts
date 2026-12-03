@@ -317,7 +317,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "write_file",
     description:
-      "Write a UTF-8 file into this bot's home. Use this directly for source files, tests, and documents; independent files can be written in one turn. On a Team Computer, relative paths use the bot folder; use shared/... only for work other bots should share.",
+      "Write a UTF-8 file into this bot's home. On a Team Computer, relative paths use the bot folder; use shared/... only for work other bots should share.",
     inputSchema: {
       type: "object",
       properties: {
@@ -390,7 +390,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "ask_user",
     description:
-      "Ask the user one short multiple-choice question with two to four distinct tappable options, then wait for their selection. Use it when an answer or next action depends on a choice they still need to make. If they asked you to pick, make the choice yourself and respect any separate instruction to wait before acting.",
+      "Ask the user one short multiple-choice question with tappable options, then wait for their selection. Use this instead of asking them to type when two to four concise choices are enough.",
     inputSchema: {
       type: "object",
       properties: {
@@ -438,7 +438,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "connect_app",
     description:
-      "When a requested task needs access to an application and no suitable connection is available, call this proactively with its name or slug, including GitHub for private repositories or CI. Show the connection card directly. Keep private repository access scoped to the requested repository. Explain required administrator setup if reported. Never ask for tokens in chat. While a connection is pending, finish independent local work.",
+      "When the user asks to connect an application, look up its name or slug in the managed catalog. If a connection card is shown, wait for the user to authorize it. If the app is unavailable, report that without asking for tokens or setup values. Keep private repository access scoped to the requested repository. Never ask for tokens in chat.",
     inputSchema: z.toJSONSchema(ConnectAppInput, { io: "input" }),
   },
   {
@@ -616,7 +616,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "web_fetch",
     description:
-      "Fetch readable text from a public HTTP(S) page without JavaScript. A site discovered in a file or an earlier message may pause the run for the user's approval. Deliver independent results before making that call in a separate batch. If truncated, continue with the same URL and returned nextOffset. A truncated page without a nextOffset has reached its read limit.",
+      "Fetch a public http(s) page and return readable text. A site discovered in a file or an earlier message may pause the run for the user's approval. If truncated, pass the returned nextOffset with the same URL to continue. A truncated page without a nextOffset has reached its read limit. Read-only; no JavaScript.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1085,18 +1085,18 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "skill_read",
     description:
-      "Load an Agent Skill recipe. For a unique catalog name, pass only name, exactly as listed. Use skillId only when you have the exact catalog ID. The result includes SKILL.md and any available reference paths.",
+      "Load an Agent Skill by exact skillId or a unique exact name. The default returns SKILL.md and available reference paths. Call again with a listed path when you need that file.",
     inputSchema: {
       type: "object",
       properties: {
         skillId: {
           type: ["string", "null"],
-          description: "Exact ID returned by the catalog. Omit when reading by name.",
+          description: "Exact skill id; preferred for ambiguous names.",
         },
-        name: { type: ["string", "null"], description: "Exact displayed name from the catalog." },
+        name: { type: ["string", "null"], description: "Exact skill name from the catalog." },
         file: {
           type: ["string", "null"],
-          description: "Omit on the first read. Use only a returned relative reference path.",
+          description: "Relative reference file path listed by skill_read.",
         },
       },
     },
@@ -1324,7 +1324,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "message_bot",
     description:
-      "Send an asynchronous request, question, or useful update to a teammate. Follow the incoming wake's reply instructions for delegated work. When the final text returns automatically, use this tool only for an interim update or a result that needs attachments. An explicit result replaces the automatic return. Use FYI for useful context that needs no action or reply.",
+      'Send a useful update, question, or result to another of the user\'s bots. You must call this tool to actually deliver it — writing the message in your own reply text (e.g. "[to Comms] ...") does not send anything and the recipient never sees it. Delivery is async and does not end your turn. Continue independent work; do not poll or send ack-only messages. Later updates only if they add something new. An explicit result replaces the automatic return.',
     inputSchema: {
       type: "object",
       properties: {
@@ -1347,8 +1347,7 @@ export const builtinAgentTools: ConnectorTool[] = [
         intent: {
           type: "string",
           enum: ["request", "result", "question", "status", "fyi"],
-          description:
-            "What the teammate should do. Defaults to request, or to result when replying to the teammate who requested this work.",
+          description: "What the recipient should do with this message. Defaults to request.",
         },
         handoff: {
           type: "boolean",
@@ -1362,13 +1361,13 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "recall_bot_request",
     description:
-      "Withdraw a request you sent a teammate that has not come back, using the request id from your outstanding delegations. It works before the teammate starts, while it waits for the owner, or while its own executor works; then no result comes back. Recalling during executor work only detaches the request: the teammate's executor keeps running in its own chat until the teammate stops it. A request the teammate is working on right now returns its result as usual.",
+      "Withdraw a request you sent a teammate that has not come back, using the request id from the delegations task_catalog returns. It works before the teammate starts, while it waits for the owner, or while its own executor works; then no result comes back. Recalling during executor work only detaches the request: the teammate's executor keeps running in its own chat until the teammate stops it. A request the teammate is working on right now returns its result as usual.",
     inputSchema: {
       type: "object",
       properties: {
         request_id: {
           type: "string",
-          description: "Request id shown in your outstanding delegations.",
+          description: "Request id from the delegations task_catalog returns.",
         },
       },
       required: ["request_id"],
