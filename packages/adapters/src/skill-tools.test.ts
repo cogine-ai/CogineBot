@@ -379,8 +379,12 @@ describe("skill tools", () => {
     expect(content).toContain("不要用它阻塞等待");
     expect(content).toContain("派活后立即结束本轮");
     expect(content).toContain("与实际写代码不同");
-    expect(content).toContain("最多两次审查");
+    expect(content).toContain("最多两轮独立验收或审查");
     expect(content).toContain("到上限记录未决问题");
+    // Independent verification goes to a teammate first, then the Bot's own executor.
+    expect(content).toContain("先找队友");
+    expect(content).toContain("不设 handoff");
+    expect(content).not.toContain("默认不把工作、验收或汇报转交另一个 Bot");
     expect(content).toContain("只有用户能在 T3 里给");
     expect(content).toContain("NO_RESPONSE");
     // The wrapper tools are not part of the native flow.

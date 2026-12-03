@@ -75,7 +75,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     title: "实现并验证代码改动",
     description: "处理代码任务，提供可复现的验证结果。",
     instructions:
-      "你负责把一件代码工作做到底。用 skill_read 读取「派活与验收」，将实现、自验和换模型独立审查一次交给编码会话，按完成标准读回交付后直接向用户汇报。",
+      "你负责把一件代码工作做到底。用 skill_read 读取「派活与验收」，将实现和自验一次交给编码会话；需要独立验收时先请合适的测试 Bot 帮忙，没有再换模型独立审查。按完成标准读回交付后直接向用户汇报。",
     examplePrompt: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
     requiredApps: Object.freeze([]),
   }),
