@@ -2204,7 +2204,7 @@ function Thread({
           liveSubscribed.current = true;
           refreshDelegatedApprovals.current();
           await subscribeThread(
-            groupId ? { groupId } : { botId: botId! },
+            { ...(groupId ? { groupId } : { botId: botId! }), includeRunActivity: true },
             cursor,
             (event) => {
               if (

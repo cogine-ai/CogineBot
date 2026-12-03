@@ -1620,7 +1620,7 @@ type ThreadEvent = {
 export const IDLE_TIMEOUT_MS = 45_000;
 
 export async function subscribeThread(
-  target: { botId: string } | { groupId: string },
+  target: ({ botId: string } | { groupId: string }) & { includeRunActivity?: true },
   cursor: number,
   onEvent: (event: ThreadEvent) => void,
   signal: AbortSignal,
@@ -1642,7 +1642,7 @@ export async function subscribeThread(
       ...context.headers,
       [WEBSITE_LOGIN_CARD_HEADER]: "1",
     },
-    body: JSON.stringify({ json: { ...target, cursor, includeRunActivity: true } }),
+    body: JSON.stringify({ json: { ...target, cursor } }),
     signal,
   }).catch((error: unknown) => {
     if (current() && !signal.aborted && isServerUnreachable(error)) noteServerReachable(false);

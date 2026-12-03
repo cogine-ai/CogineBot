@@ -3705,7 +3705,7 @@ describe("mobile thread subscription", () => {
       "http://127.0.0.1:3100/rpc/threads/subscribe",
       expect.objectContaining({
         headers: expect.objectContaining({ accept: "text/event-stream" }),
-        body: JSON.stringify({ json: { botId: "bot-1", cursor: 3, includeRunActivity: true } }),
+        body: JSON.stringify({ json: { botId: "bot-1", cursor: 3 } }),
       }),
     );
     expect(onEvent).toHaveBeenCalledTimes(2);
