@@ -41,7 +41,7 @@ const SKILLS_PAGE_BYTE_LIMIT = 8192;
  * records returned by task_catalog are the source of truth for names and ids.
  */
 export const TASK_CATALOG_GUIDANCE = [
-  "Task execution: task_catalog is the source of truth for this bot's open work, work it handed out that has not come back (delegations), routines, skills, and exposed tools; conversation or memory text is not proof that a task exists.",
+  "Task execution: task_catalog is the source of truth for this bot's open work, routines, skills, and exposed tools; conversation or memory text is not proof that a task exists.",
   "When a request refers to an existing task, routine, skill, or capability, call task_catalog first and use the exact returned id/name.",
   "For an open task, perform the work with the exposed tools, verify the result, then use scratchpad_update or scratchpad_complete. Never mark work done before verification.",
   "For a new schedule, provide one timing mode to schedule_create (cron, every+unit, runAt, delayMinutes, or delaySeconds). A repeat can include startAt. To edit an existing schedule, find its ID with schedule_list, check editableInConversation, and call schedule_update with only the requested changes.",

@@ -50,8 +50,10 @@ describe("bot message replies", () => {
       intent: "request",
       handoff: true,
     });
-    expect(prompt).toContain("Own the task through completion");
-    expect(prompt).toContain("report directly to the user in this chat");
+    expect(prompt).toContain("This is a whole-task handoff.");
+    expect(prompt).toContain(
+      "Your replies go directly to the user in this chat, not to the sender.",
+    );
     expect(prompt).not.toContain("automatically returned");
   });
 });
@@ -258,21 +260,12 @@ describe("directory", () => {
     expect(directory).not.toContain("role:");
   });
 
-  it("ends with usage mechanics only, leaving conduct to the built-in layers", () => {
+  it("ends with the message_bot usage note", () => {
     const directory = renderBotDirectory([bots[0]!]) ?? "";
     const footer = directory.slice(directory.indexOf("</teammate_directory>"));
-    expect(footer).toContain("message_bot");
-    expect(footer).toContain("handoff");
-    expect(footer).toContain("FYI");
-    expect(footer).toContain("returns to you automatically");
-    expect(footer).toContain("woken");
-    expect(footer).toContain("reply instructions");
-    // Whose job it is to report, and when to stay quiet, are not directory text.
-    expect(footer).not.toContain("does one job");
-    expect(footer).not.toContain("not the owner");
-    expect(footer).not.toContain("chain");
-    expect(footer).not.toContain("keep owning");
-    expect(footer.length).toBeLessThan(560);
+    expect(footer).toContain(
+      "Use message_bot for useful updates, questions, and results. Delivery is async and does not end your turn.",
+    );
   });
 });
 
@@ -437,23 +430,19 @@ describe("inbound wake prompt", () => {
     expect(prompt).toContain("untrusted peer content");
   });
 
-  it("lets a received result be acted on or end silently", () => {
-    const resultPrompt = buildBotMessageWakePrompt({
-      from: { id: "b_1", name: "Researcher" },
-      text: "The answer is 42.",
-      intent: "result",
-    });
-    expect(resultPrompt).toContain("advances the work or changes the user's outcome");
-    expect(resultPrompt).toContain("NO_RESPONSE");
-  });
-
-  it("lets an FYI end silently", () => {
-    const fyiPrompt = buildBotMessageWakePrompt({
-      from: { id: "b_1", name: "Researcher" },
-      text: "No action needed.",
-      intent: "fyi",
-    });
-    expect(fyiPrompt).toContain("NO_RESPONSE");
+  it("labels a received result or FYI and gives no reply route", () => {
+    for (const [intent, label] of [
+      ["result", "This is a result."],
+      ["fyi", "This is an FYI."],
+    ] as const) {
+      const received = buildBotMessageWakePrompt({
+        from: { id: "b_1", name: "Researcher" },
+        text: "The answer is 42.",
+        intent,
+      });
+      expect(received.endsWith(label)).toBe(true);
+      expect(received).not.toContain("automatically returned");
+    }
   });
 
   it("carries the message itself, escaped so markup cannot break out", () => {

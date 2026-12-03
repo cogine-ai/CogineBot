@@ -1952,7 +1952,7 @@ describe("Run progress delivery", () => {
   }
 
   it.each(["status", "question"] as const)(
-    "keeps both sources and applies status guidance only to a status-only inbox (%s)",
+    "keeps both sources of a mixed teammate inbox (%s)",
     async (secondIntent) => {
       const f = peerStatusFixture();
       const inbox = [
@@ -1972,9 +1972,6 @@ describe("Run progress delivery", () => {
       });
       await f.run();
       const prompt = f.runtimeRun.mock.calls[0]![0].prompt;
-      expect(prompt.includes("Relay a material change in a peer status")).toBe(
-        secondIntent === "status",
-      );
       const evidence = prompt.split("<reply_material>")[1]!.split("</reply_material>")[0]!;
       expect(JSON.parse(evidence)).toMatchObject([
         { author: "Scheduler", excerpts: ["The hall is open."] },
@@ -11607,7 +11604,6 @@ describe("continuing a delegated task", () => {
         inputSchema: readTool.inputSchema,
       });
       expect(sent.instructions).toContain("This run continues delegated work");
-      expect(sent.instructions).toContain("do not call find_tool, task_catalog, skill_read");
       expect(sent.instructions).toContain("mcp__t3__t3_thread_read");
       expect(sent.instructions).toContain("T3 工具按它们自带的说明调用");
     } finally {
@@ -11694,10 +11690,7 @@ describe("continuing a delegated task", () => {
       expect(sent.instructions).toContain(
         `${JSON.stringify("Add the tests")} (T3 thread ${JSON.stringify("t3-b")})`,
       );
-      expect(sent.instructions).toContain("do not call find_tool, task_catalog, skill_read");
       expect(sent.instructions).toContain("T3 工具按它们自带的说明调用");
-      // A person is waiting: the run is not told to start with the work.
-      expect(sent.instructions).not.toContain("Start with the work itself");
       // Several tasks are in flight, so what the run used belongs to none of them.
       expect(add).not.toHaveBeenCalled();
     } finally {
@@ -11742,7 +11735,6 @@ describe("continuing a delegated task", () => {
       await f.run();
       expect(loadTools).not.toHaveBeenCalled();
       expect(request(f).instructions).toContain("Fix the parser");
-      expect(request(f).instructions).not.toContain("do not call find_tool");
     } finally {
       vi.restoreAllMocks();
     }

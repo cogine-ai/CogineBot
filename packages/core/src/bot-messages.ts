@@ -124,7 +124,7 @@ export function renderBotDirectory(bots: readonly BotAddress[]): string | undefi
     "<teammate_directory>",
     ...formatBotRosterLines(bots),
     "</teammate_directory>",
-    "message_bot sends an asynchronous request or an FYI. A request's result returns to you automatically, also when the teammate works through its own executor, and you are woken when it finishes, is blocked waiting for the owner, or reports progress. Set handoff to true to give the whole task to a teammate, who then reports directly to the user. Follow incoming messages' reply instructions. An FYI needs no reply.",
+    "Use message_bot for useful updates, questions, and results. Delivery is async and does not end your turn. Continue independent work; do not poll or send ack-only messages. Later updates only if they add something new.",
   ].join("\n");
 }
 
@@ -205,7 +205,7 @@ export function buildBotMessageBatchWakePrompt(
   const separateReplies =
     options.repliesViaTool || new Set(messages.map(({ from }) => from.id)).size > 1;
   return [
-    "These teammate messages arrived while your inbox was waiting. Handle them together in this turn, keeping each sender's work distinct.",
+    "These teammate messages arrived while your inbox was waiting.",
     ...messages.map((message) => renderBotMessageWake(message, separateReplies)),
   ].join("\n\n");
 }
@@ -223,15 +223,15 @@ function renderBotMessageWake(args: BotMessageWake, separateReplies = false): st
     action = `Use the approved connection to respond when useful: call message_agent with address ${JSON.stringify(address)}. Your final text stays in this chat.`;
   } else if (args.handoff) {
     action =
-      "This is a whole-task handoff. Own the task through completion and report directly to the user in this chat. The sender has handed over responsibility and does not need acknowledgements, progress updates, or the final result. Ask the user here if their action is required.";
+      "This is a whole-task handoff. Your replies go directly to the user in this chat, not to the sender.";
   } else if (botMessageExpectsReply(intent)) {
     const resultTool = `message_bot with bot_id ${safeId} and intent=result`;
     const reply = separateReplies
-      ? `Send any useful result for this sender via ${resultTool}. Keep other senders' work out of that reply.`
+      ? `Send any useful result for this sender via ${resultTool}.`
       : `Your useful final text is automatically returned to ${safeName}. Use ${resultTool} only when the result needs attachments. An explicit result replaces the automatic return.`;
-    action = `This is a ${intent}. ${intent === "question" ? "Answer it if you can." : "Complete the requested work."} ${reply} Send a separate interim message only when it helps advance the work.`;
+    action = `This is a ${intent}. ${reply}`;
   } else {
-    action = `This is ${intent === "fyi" ? "an FYI" : `a ${intent}`}. Act or report the relevant substance if it advances the work or changes the user's outcome. Skip acknowledgements.`;
+    action = `This is ${intent === "fyi" ? "an FYI" : `a ${intent}`}.`;
   }
   const source =
     args.connectedAddress === undefined ? "one of the user's teammates" : "a connected agent";
@@ -244,6 +244,5 @@ function renderBotMessageWake(args: BotMessageWake, separateReplies = false): st
     "</bot_message>",
     "",
     action,
-    "If there is nothing useful to do or report, finish with NO_RESPONSE.",
   ].join("\n");
 }

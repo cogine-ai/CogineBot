@@ -9181,11 +9181,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (!isExactNoResponse(rawMessage)) {
                 pendingPeerStatusMessage = redactSecrets(rawMessage, runSecrets);
               }
-              return finish({
-                ok: true,
-                sent: false,
-                note: "Use your final reply for a material change, or stay silent if there is none.",
-              });
+              return finish({ ok: true, sent: false });
             }
             return serializeProgress(async () => {
               const nonce = `${USER_PROGRESS_CLIENT_NONCE_PREFIX}${runId}:tool:${createHash("sha256").update(executionId).digest("hex")}`;
@@ -9736,9 +9732,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
           pageRecoveryContinuation,
           !turnState.blob ? memoryRecoveryNote?.error : undefined,
           approvalContinuation,
-          allowSilentPeerStatus
-            ? `Relay a material change in a peer status. If it repeats information already communicated or adds nothing for the recipient, finish with ${NO_RESPONSE} and no progress message.`
-            : undefined,
           // A hang-up turn is read, not heard: no spoken-reply constraint.
           voiceCall && !callEndRun ? voiceCallInstruction(disabledBuiltinTools) : undefined,
           // Per-turn, not in the system prompt: the timestamp changes every call and would break the cacheable prefix.

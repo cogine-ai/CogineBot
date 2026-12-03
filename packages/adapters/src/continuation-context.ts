@@ -180,9 +180,6 @@ function describeTask(task: ContinuationTask): string {
   return `${JSON.stringify(title)} (T3 thread ${JSON.stringify(task.t3ThreadId)})`;
 }
 
-const NO_REDISCOVERY =
-  "do not call find_tool, task_catalog, skill_read, or a connector search or load for it.";
-
 /**
  * The instruction block a continuation run starts with; undefined when there is nothing to carry.
  * A woken run or check is handed straight to its task. A run that serves a person is told which
@@ -203,14 +200,10 @@ export function formatContinuationInstruction(input: {
     lines.push(
       `Delegated tasks in flight in this chat, which the platform watches and wakes you for when one ends or needs you: ${tasks
         .map(describeTask)
-        .join(
-          "; ",
-        )}.${hasLoaded ? ` What you used for this work is already loaded below, so ${NO_REDISCOVERY}` : ""}`,
+        .join("; ")}.`,
     );
   } else {
-    lines.push(
-      `This run continues delegated work you started earlier in this chat. What you used for it is already loaded below, so ${NO_REDISCOVERY} Start with the work itself.`,
-    );
+    lines.push("This run continues delegated work you started earlier in this chat.");
   }
   if (input.servedRequest) lines.push(input.servedRequest);
   if (input.tools.length) {

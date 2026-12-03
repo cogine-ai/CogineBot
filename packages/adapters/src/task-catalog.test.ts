@@ -253,10 +253,6 @@ describe("task catalog", () => {
     expect(result.skills.length).toBeGreaterThan(0);
   });
 
-  it("points the Bot at the catalog for work that has not come back", () => {
-    expect(TASK_CATALOG_GUIDANCE).toMatch(/delegated work|handed out/);
-  });
-
   it.each([8191, 8192, 8193])(
     "accounts for the complete JSON envelope at %s bytes",
     async (bytes) => {

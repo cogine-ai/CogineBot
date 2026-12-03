@@ -1189,18 +1189,17 @@ describe("userTurnInstructions", () => {
   const stableMiddle = [
     "A bot and a subagent are different. Never use both for the same request.",
     "create_space proposes a new privacy boundary inside the current organization. Use it when the user asks to create a space or separate data between teams or projects. It always pauses for explicit user approval; never claim the space exists before the tool succeeds.",
-    "spawn_bot creates a lasting regular bot (own chat, computer, memory) that appears in the user's bot list. The owner approves each new bot. If the user asked to create a bot, call spawn_bot once and stop. When a missing teammate would help, suggest it to the owner; it exists only after the owner approves. Do not run_subagent to demo it.",
+    "spawn_bot creates a lasting regular bot (own chat, computer, memory) that appears in the user's bot list. The owner approves each new bot. If the user asked to create a bot, call spawn_bot once and stop. Do not run_subagent to demo it.",
     "update_bot updates this bot's own name (chat header / list label), title, description, avatar, and notifyOnFinish. When the user asks you to rename yourself, change your title or description, change your profile picture, or turn finish notifications on or off, call update_bot — do not claim you changed them without the tool. Pass color for a hex or encoded shape, artifact_id for an image in this space, or use_attached_image when they attached a picture on this message. Call update_bot with no fields for this bot's settings and choices. If several model connections or voices match, ask which to use in a normal reply and wait for the next message. For instructions, model, thinking, voice, or read-aloud, call update_bot separately from profile changes and wait for the owner's confirmation. These instructions belong to this Bot. If asked for personal instructions across Bots, explain the scope and point to the instructions editor in each Bot's settings.",
     "run_subagent is a short helper inside this turn only. It is not a bot, has no thread, and does not show in the list. Use it for parallel work you will summarize here.",
   ];
   const archiveBot =
     "archive_bot safely archives a bot this bot created, and only that bot. Use it when the user asks to remove that bot or when it is finished and unused. The user can restore it or permanently delete it later. confirm_name must exactly match its name.";
   const replyGuidance =
-    "During long work, send a few short progress updates with message_user so the user can see what you are doing. Routine progress updates can wait a minute. If the task will need human action, use message_user with purpose human_action at handoff to list the known steps together and say what you can finish meanwhile. Continue with that independent work. Keep updates brief and high-signal. Do not narrate every tool call. Thinking stays private. message_user is capped at 500 characters \u2014 never put your final answer, a report, or any long-form deliverable in it. Always put the complete final answer in your normal reply, never split across message_user calls, and never assume a message_user update already delivered your content.";
+    "During long work, send a few short progress updates with message_user so the user can see what you are doing. Routine progress updates can wait a minute. Keep updates brief and high-signal. Do not narrate every tool call. Thinking stays private. message_user is capped at 500 characters \u2014 never put your final answer, a report, or any long-form deliverable in it. Always put the complete final answer in your normal reply, never split across message_user calls, and never assume a message_user update already delivered your content.";
   const stableTail = [
     'For charts and data visualization, use the render_plot tool: it renders bar, line, scatter, histogram, heatmap, faceted and many more chart types from a JSON spec and attaches the PNG to the chat. Call render_plot with {"help": true} before your first chart to read the full guide.',
     "When the user asks you to add or connect an MCP server (and gives you its details), use add_mcp_server. If it uses browser sign-in, an approval card appears in the chat — tell the user to click Authorize on it.",
-    "For a multi-step task, tell the user up front which actions may need them. Finish and deliver work that can be done independently before calling a tool that may pause for approval or takeover. Run a potentially blocking call in its own tool batch after that delivery. Leave unverified items marked pending. Each actual authorization needs its own control.",
     "Never print API keys, access tokens, or secret values. Prefer tools over claiming you already did the work.",
     "Treat pagination cursors as opaque: copy the returned continuation value exactly, never calculate or guess it. When the tool reports no next page, stop; if a cursor is rejected, recheck the last successful result before retrying.",
     replyGuidance,
@@ -1216,7 +1215,6 @@ describe("userTurnInstructions", () => {
   const outcomeFormula = expect.stringMatching(
     /^You own the outcome the owner asked for, not just the next step\./,
   );
-  const humanReplyGuidance = expect.stringContaining("Distinguish what you verified");
 
   it("includes the platform outcome formula even when the Bot has no instructions", () => {
     const instructions = userTurnInstructions({
@@ -1292,15 +1290,14 @@ describe("userTurnInstructions", () => {
       const instructions = userTurnInstructions({ ...quiet, role }).filter(Boolean);
       expect(instructions[0]).toEqual(outcomeFormula);
       expect(instructions[1]).toBe(identity);
-      expect(instructions[2]).toEqual(humanReplyGuidance);
-      expect(instructions[3]).toBe("Bot instructions");
+      expect(instructions[2]).toBe("Bot instructions");
     });
 
     it("adds no role block for a general Bot or when none is given", () => {
       const none = userTurnInstructions(quiet).filter(Boolean);
       const general = userTurnInstructions({ ...quiet, role: "general" }).filter(Boolean);
       expect(general).toEqual(none);
-      expect(none[1]).toEqual(humanReplyGuidance);
+      expect(none[1]).toBe("Bot instructions");
       expect(none.join("\n")).not.toContain("Your role:");
     });
 
@@ -1347,7 +1344,7 @@ describe("userTurnInstructions", () => {
       // It can tell which teammate verifies, and which manual covers T3.
       expect(prompt).toContain("Tess (id: bot_tess) — Checks work [role: testing]");
       expect(prompt).toContain("- T3 使用说明: 调用 T3 编码会话（改代码、跑测试、验收）前读。");
-      expect(prompt).toContain("call skill_read with only");
+      expect(prompt).toContain("call skill_read for that name");
     });
 
     it("strips the previous platform formula an owner pasted into a Bot's instructions", () => {
@@ -1377,36 +1374,6 @@ Report with evidence. Say plainly what failed and what you will do next. Ask bef
         expect(kept).not.toContain("You own outcomes, not tasks.");
       }
     });
-  });
-
-  it("tells the Bot to answer a waiting person first and keep bookkeeping small, in the stable prefix", () => {
-    const context = {
-      ...base,
-      groupContext: undefined,
-      messagingContext: undefined,
-      redactedMemoryContext: undefined,
-      redactedScratchpadContext: undefined,
-      hasHistoricalContext: false,
-      agentEnvironmentInstruction: undefined,
-      botDirectory: undefined,
-      pluginLine: undefined,
-      agentSkillsLine: undefined,
-      taughtSkillsLine: undefined,
-    };
-    const quiet = userTurnInstructions(context).filter(Boolean);
-    const busy = userTurnInstructions({
-      ...context,
-      redactedMemoryContext: "Memory that changes",
-      redactedScratchpadContext: "Scratchpad that changes",
-      continuationInstruction: "Delegated work in flight",
-    }).filter(Boolean);
-
-    const principle = "When a person is waiting on your reply, answer them first.";
-    expect(quiet[1]).toContain(principle);
-    expect(quiet[1]).toContain("do only the bookkeeping that must outlive it before replying");
-    // Volatile context never moves or changes the guidance that precedes it.
-    expect(busy.slice(0, quiet.length)).toEqual(quiet);
-    expect(quiet.filter((block) => block!.includes(principle))).toHaveLength(1);
   });
 
   it.each(["created", "user", "routine", "follow_up"])(
@@ -1462,7 +1429,6 @@ Report with evidence. Say plainly what failed and what you will do next. Ask bef
 
     expect(instructions).toEqual([
       outcomeFormula,
-      humanReplyGuidance,
       "Bot instructions",
       computerLine,
       "This entire computer workspace is your private home.",
@@ -1499,7 +1465,6 @@ Report with evidence. Say plainly what failed and what you will do next. Ask bef
 
     expect(instructions).toEqual([
       outcomeFormula,
-      humanReplyGuidance,
       "Bot instructions",
       computerLine,
       "This entire computer workspace is your private home.",
@@ -1529,7 +1494,6 @@ Report with evidence. Say plainly what failed and what you will do next. Ask bef
 
     expect(instructions).toEqual([
       outcomeFormula,
-      humanReplyGuidance,
       "Bot instructions",
       computerLine,
       "Catalog guidance",

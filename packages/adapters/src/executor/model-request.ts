@@ -69,7 +69,6 @@ import {
 import { isLegacyConfiguredOpenRouterModel } from "../pi-provider-catalog.js";
 import { platformModelAuthorization } from "../platform-model-access.js";
 import { modelMessageBlocksText } from "../reply-context.js";
-import { HUMAN_REPLY_GUIDANCE } from "../reply-material.js";
 import {
   filterBuiltinToolsForRun,
   filterBuiltinToolsForThread,
@@ -347,7 +346,7 @@ export function dockerComputerToolInstruction(
     "Project shells have the installed Python and Git tools and run offline. For a local Python distribution, install into a virtual environment under /workspace. In the interactive desktop terminal, `uv tool install <package>` installs tools without sudo in the desktop home. `pdftotext`, `pandoc`, and `openpyxl` are available to extract text from PDFs, documents, and spreadsheets.",
   ];
   parts.push(
-    "For private repositories and CI, offer the GitHub application connection as soon as access is needed. It does not grant repository push access. Prepare the local commit, workflow and tests before waiting. Do not suggest account-wide sign-in or ask permission to use it. When repository-scoped push access is unavailable, report the prepared commit and the outstanding repository permission. A separate fallback exists only when the user explicitly requests account login on their own initiative: explain the scope and persistence of its credential before proceeding.",
+    "The GitHub application connection does not grant repository push access. Do not suggest account-wide sign-in or ask permission to use it. A separate fallback exists only when the user explicitly requests account login on their own initiative: explain the scope and persistence of its credential before proceeding.",
   );
   if (navigate && act && takeover) {
     parts.push(
@@ -442,7 +441,7 @@ function scratchpadClause(disabled?: ReadonlySet<string>): string | undefined {
 function spawnBotClause(disabled?: ReadonlySet<string>): string | undefined {
   if (!builtinOffered(disabled, "spawn_bot")) return undefined;
   const demo = builtinOffered(disabled, "run_subagent") ? " Do not run_subagent to demo it." : "";
-  return `spawn_bot creates a lasting regular bot (own chat, computer, memory) that appears in the user's bot list. The owner approves each new bot. If the user asked to create a bot, call spawn_bot once and stop. When a missing teammate would help, suggest it to the owner; it exists only after the owner approves.${demo}`;
+  return `spawn_bot creates a lasting regular bot (own chat, computer, memory) that appears in the user's bot list. The owner approves each new bot. If the user asked to create a bot, call spawn_bot once and stop.${demo}`;
 }
 
 function offeredBuiltinClause(
@@ -559,7 +558,6 @@ export function userTurnInstructions(parts: {
   return [
     BOT_CONDUCT,
     BOT_ROLE_IDENTITY[parts.role ?? "general"],
-    HUMAN_REPLY_GUIDANCE,
     parts.botInstructions,
     parts.historyRetrievalEnabled &&
     builtinOffered(parts.disabledBuiltinTools, "search_history") &&
@@ -615,7 +613,6 @@ export function userTurnInstructions(parts: {
       "add_mcp_server",
       "When the user asks you to add or connect an MCP server (and gives you its details), use add_mcp_server. If it uses browser sign-in, an approval card appears in the chat — tell the user to click Authorize on it.",
     ),
-    "For a multi-step task, tell the user up front which actions may need them. Finish and deliver work that can be done independently before calling a tool that may pause for approval or takeover. Run a potentially blocking call in its own tool batch after that delivery. Leave unverified items marked pending. Each actual authorization needs its own control.",
     "Never print API keys, access tokens, or secret values. Prefer tools over claiming you already did the work.",
     "Treat pagination cursors as opaque: copy the returned continuation value exactly, never calculate or guess it. When the tool reports no next page, stop; if a cursor is rejected, recheck the last successful result before retrying.",
     replyGuidanceForOfferedTools(parts.replyGuidance, parts.disabledBuiltinTools),
@@ -681,7 +678,7 @@ export function runIdentityInstruction(
 }
 
 export const LONG_WORK_PROGRESS_GUIDANCE =
-  "During long work, send a few short progress updates with message_user so the user can see what you are doing. Routine progress updates can wait a minute. If the task will need human action, use message_user with purpose human_action at handoff to list the known steps together and say what you can finish meanwhile. Continue with that independent work. Keep updates brief and high-signal. Do not narrate every tool call. Thinking stays private. message_user is capped at 500 characters \u2014 never put your final answer, a report, or any long-form deliverable in it. Always put the complete final answer in your normal reply, never split across message_user calls, and never assume a message_user update already delivered your content.";
+  "During long work, send a few short progress updates with message_user so the user can see what you are doing. Routine progress updates can wait a minute. Keep updates brief and high-signal. Do not narrate every tool call. Thinking stays private. message_user is capped at 500 characters \u2014 never put your final answer, a report, or any long-form deliverable in it. Always put the complete final answer in your normal reply, never split across message_user calls, and never assume a message_user update already delivered your content.";
 
 export const ROUTINE_SILENT_REPLY_GUIDANCE = `If this routine's prompt says to stay silent when there is nothing to report, the entire final assistant reply must be exactly ${NO_RESPONSE} — no surrounding prose, no variants, no progress updates, no all-clear, and no meta note that you are staying silent. Do not call message_user unless you have something to report.`;
 
@@ -704,8 +701,6 @@ export const TICKET_SILENT_REPLY_GUIDANCE =
 
 export function runReplyGuidance(trigger: string): string {
   if (isBackgroundRunTrigger(trigger)) return TICKET_SILENT_REPLY_GUIDANCE;
-  if (trigger === "bot_message")
-    return "Follow the incoming bot message's reply instructions. Surface progress when it advances the work or requires the user's attention.";
   return trigger === "routine" ? ROUTINE_SILENT_REPLY_GUIDANCE : LONG_WORK_PROGRESS_GUIDANCE;
 }
 
