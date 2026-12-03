@@ -52,9 +52,16 @@ test("the dispatch chat approves the executing Bot's original action", async ({
   await expect(receipt).toHaveAttribute("href", /^https:\/\/example\.test\/records\/rec-\d+$/, {
     timeout: 35_000,
   });
-  await expect(page.getByTestId("transcript").getByText(/Here's what Reviewer found:/)).toBeVisible(
-    { timeout: 30_000 },
-  );
+  await expect(
+    page
+      .getByTestId("transcript")
+      .getByText(
+        "Here's what Reviewer found: writing the record through the connected destination.",
+        {
+          exact: true,
+        },
+      ),
+  ).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("button", { name: "Allow once" })).toHaveCount(0);
   expect(activeBotId(page)).toBe(source);
   await expect(
