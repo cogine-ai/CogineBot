@@ -914,6 +914,7 @@ export interface ExecutorDeps {
   home: AgentHomeStore;
   artifacts?: ArtifactStore;
   connector?: ConnectorProvider;
+  t3ModelContext?(context: AdapterContext): string | undefined;
   connectors?: {
     managed(id: string): ManagedConnectorProvider | undefined;
     managedProviders?(): ManagedConnectorProvider[];
@@ -3243,6 +3244,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   : tool,
               );
         const pageToolOffered = tools.some((tool) => tool.name === SAVE_PAGE_TOOL);
+        const t3ModelContext = tools.length ? deps.t3ModelContext?.(context) : undefined;
         const taskCatalogInstruction = tools.some((tool) => tool.name === "task_catalog")
           ? TASK_CATALOG_GUIDANCE
           : undefined;
@@ -9877,6 +9879,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   : undefined,
                 continuationInstruction: continuationInstruction
                   ? redactSecrets(continuationInstruction, runSecrets)
+                  : undefined,
+                t3ModelContext: t3ModelContext
+                  ? redactSecrets(t3ModelContext, runSecrets)
                   : undefined,
                 hasHistoricalContext: historicalContext.length > 0,
                 historyRetrievalEnabled: contextStrategy !== "current",

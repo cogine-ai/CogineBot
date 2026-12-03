@@ -5,6 +5,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { T3ShellStreamDeps } from "./t3-shell-stream.js";
 import { startT3ShellStream, type T3ShellTarget } from "./t3-shell-stream.js";
 import type { T3Observation } from "./t3-thread-wake.js";
 
@@ -84,7 +85,10 @@ describe("T3 push stream", () => {
 
   async function setup(
     script: (send: (items: unknown[]) => void, request: Record<string, unknown>, n: number) => void,
-    options: { mode?: number } = {},
+    options: Pick<T3ShellStreamDeps, "readModelContext"> & {
+      mode?: number;
+      catalogOnly?: boolean;
+    } = {},
   ) {
     dir = await mkdtemp(join(tmpdir(), "t3-stream-"));
     const tokenFile = join(dir, "events.token");
@@ -111,7 +115,7 @@ describe("T3 push stream", () => {
           requests.push(message);
           script(
             (values) =>
-              socket.write(frame(JSON.stringify({ _tag: "Chunk", requestId: "1", values }))),
+              socket.write(frame(JSON.stringify({ _tag: "Chunk", requestId: message.id, values }))),
             message,
             n,
           );
@@ -121,12 +125,16 @@ describe("T3 push stream", () => {
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const seen: Array<{ serverIds: string[]; threadId: string; observation: T3Observation }> = [];
-    const targets: T3ShellTarget[] = [{ origin, serverIds: ["s1"], threadIds: ["t-a"] }];
+    const targets: T3ShellTarget[] = options.catalogOnly
+      ? []
+      : [{ origin, serverIds: ["s1"], threadIds: ["t-a"] }];
     stream = startT3ShellStream({
       tokenFile,
       allowPrivateEndpoint: true,
       refreshMs: 50,
       listTargets: async () => targets,
+      ...(options.catalogOnly ? { catalogOrigin: origin } : {}),
+      ...(options.readModelContext ? { readModelContext: options.readModelContext } : {}),
       onThread: async (target, threadId, observation) => {
         seen.push({ serverIds: target.serverIds, threadId, observation });
       },
@@ -207,6 +215,61 @@ describe("T3 push stream", () => {
     });
     expect(t.upgrades.length).toBeGreaterThanOrEqual(2);
     expect(t.requests[1]?.payload).toEqual({ afterSequence: 6 });
+  });
+
+  it("refreshes the in-memory catalog on the same socket for connect, changes, and reconnect", async () => {
+    const readModelContext = vi
+      .fn<NonNullable<T3ShellStreamDeps["readModelContext"]>>()
+      .mockResolvedValueOnce("initial")
+      .mockResolvedValueOnce("models changed")
+      .mockRejectedValueOnce(new Error("catalog unavailable"))
+      .mockResolvedValueOnce("reconnected");
+    const provider = { instanceId: "test", models: ["one"] };
+    const sendConfig = vi.fn<(values: unknown[]) => void>();
+    const t = await setup(
+      (send, request) => {
+        if (request.tag === "subscribeServerConfig") {
+          sendConfig.mockImplementation(send);
+          send([{ version: 1, type: "snapshot", config: { providers: [provider] } }]);
+        }
+      },
+      { catalogOnly: true, readModelContext },
+    );
+    const origins = new Set([t.origin]);
+    const context = () => stream?.modelContext(origins);
+    await vi.waitFor(() => expect(context()).toBe("initial"));
+    expect(stream?.modelContext(new Set(["https://other.example"]))).toBeUndefined();
+    expect(readModelContext).toHaveBeenCalledTimes(1);
+    expect(t.requests.map(({ tag }) => tag)).toEqual([
+      "orchestration.subscribeShell",
+      "subscribeServerConfig",
+    ]);
+    expect(t.upgrades).toHaveLength(1);
+
+    sendConfig([
+      { version: 1, type: "keybindingsUpdated" },
+      {
+        version: 1,
+        type: "providerStatuses",
+        payload: { providers: [{ ...provider, checkedAt: "later" }] },
+      },
+      {
+        version: 1,
+        type: "providerStatuses",
+        payload: { providers: [{ ...provider, models: ["two"] }] },
+      },
+    ]);
+    await vi.waitFor(() => expect(context()).toBe("models changed"));
+    expect(readModelContext).toHaveBeenCalledTimes(2);
+
+    sendConfig([{ version: 1, type: "settingsUpdated", payload: { settings: {} } }]);
+    await vi.waitFor(() => expect(context()).toBeUndefined());
+    expect(readModelContext).toHaveBeenCalledTimes(3);
+
+    for (const socket of sockets) socket.destroy();
+    await vi.waitFor(() => expect(context()).toBe("reconnected"), { timeout: 5_000 });
+    expect(readModelContext).toHaveBeenCalledTimes(4);
+    expect(t.upgrades).toHaveLength(2);
   });
 
   it("reports unhealthy until the server has synchronized", async () => {

@@ -3,6 +3,7 @@ import type {
   ConnectorCall,
   ConnectorEvent,
   ConnectorProvider,
+  ConnectorRoute,
   ConnectorTool,
   SecretStore,
 } from "@rakazo/adapter-kit";
@@ -20,6 +21,7 @@ import {
   lockPluginInstall,
   PluginInstallInactiveError,
   runAsSystem,
+  runAsTenant,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { catalogToolPrefix } from "./approval-effect.js";
@@ -69,6 +71,7 @@ import {
 import { McpSession } from "./mcp-transport.js";
 import { actorMayUsePrivateEndpoint } from "./private-endpoint.js";
 import type { RemoteTransportDependencies } from "./remote-mcp.js";
+import { T3_CAPABILITIES_TOOL, t3McpOrigin } from "./t3-model-catalog.js";
 import { withAbort } from "./web-ssrf.js";
 
 const STDIO_STARTUP_MS = 30_000;
@@ -219,6 +222,7 @@ export class McpConnector implements ConnectorProvider {
   private readonly sessions = new Map<string, SessionEntry>();
   private readonly connecting = new Map<string, PendingSession>();
   private readonly discoveries = new Map<string, DiscoveryState>();
+  private readonly offeredOrigins = new WeakMap<AdapterContext, Set<string>>();
   private readonly probes = new Map<string, Promise<McpServerHealth>>();
   private readonly shutdown = new AbortController();
   private readonly retired = new Set<SessionEntry>();
@@ -262,13 +266,19 @@ export class McpConnector implements ConnectorProvider {
   }
 
   async discoverTools(context: AdapterContext): Promise<ConnectorTool[]> {
-    const tools = await this.authorizedTools(context);
+    const origins = new Set<string>();
+    const tools = await this.authorizedTools(context, origins);
+    this.offeredOrigins.set(context, origins);
     if (tools.length <= DIRECT_TOOL_LIMIT) return tools;
     // The catalog wrappers must not be named `mcp_*`: Anthropic rejects Claude Code OAuth
     // requests that carry a tool whose name starts with "mcp_" (single underscore) with a
     // misleading "You're out of extra usage" 400, on every model. Direct MCP tools are
     // `mcp__server__tool` (double underscore) and are accepted; keep the wrappers off "mcp_".
     return lazyCatalogTools(catalogToolPrefix("mcp"), "mcp", "MCP", catalogEntries(tools));
+  }
+
+  offeredMcpOrigins(context: AdapterContext): ReadonlySet<string> | undefined {
+    return this.offeredOrigins.get(context);
   }
 
   async loadTools(ids: readonly string[], context: AdapterContext): Promise<ConnectorTool[]> {
@@ -288,7 +298,10 @@ export class McpConnector implements ConnectorProvider {
     return resolveCatalogCall(call, catalogEntries(await this.authorizedTools(context)));
   }
 
-  private async authorizedTools(context: AdapterContext): Promise<ConnectorTool[]> {
+  private async authorizedTools(
+    context: AdapterContext,
+    origins?: Set<string>,
+  ): Promise<ConnectorTool[]> {
     if (!context.botId) return [];
     const servers = await this.prisma.mcpServer.findMany({
       where: {
@@ -300,7 +313,12 @@ export class McpConnector implements ConnectorProvider {
     const groups = await Promise.all(
       servers.filter(hasAllowedTools).map(async (server) => {
         try {
-          return (await this.discoverServer(server, context)).tools;
+          const { tools } = await this.discoverServer(server, context);
+          if (origins && tools.some(({ route }) => route && route.toolName !== UNAVAILABLE_ROUTE)) {
+            const origin = t3McpOrigin(server.endpoint);
+            if (origin) origins.add(origin);
+          }
+          return tools;
         } catch (error) {
           // A removed or inactive installation does not expose a stand-in.
           getLogger().warn("MCP discovery was not available", {
@@ -599,6 +617,49 @@ export class McpConnector implements ConnectorProvider {
       yield { type: "error", message: "MCP tools require a bot context" };
       return;
     }
+    yield* this.executeRegistered({ ...call, route: call.route }, context);
+  }
+
+  /** Background catalog discovery is a single read using the registered user grant. */
+  async readT3Capabilities(
+    server: Pick<McpServer, "id" | "slug" | "revision" | "spaceId" | "userId">,
+    origin: string,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    const operation = `t3-model-catalog:${server.id}`;
+    return runAsTenant(server, async () => {
+      for await (const event of this.executeRegistered(
+        {
+          tool: mcpToolName(server.slug, T3_CAPABILITIES_TOOL),
+          args: {},
+          executionId: operation,
+          route: {
+            connectorId: "mcp",
+            toolName: T3_CAPABILITIES_TOOL,
+            resourceId: server.id,
+            resourceRevision: server.revision,
+          },
+        },
+        {
+          operationId: operation,
+          traceId: operation,
+          spaceId: server.spaceId,
+          userId: server.userId,
+          signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+        },
+        origin,
+      )) {
+        if (event.type === "result") return event.data;
+      }
+      return undefined;
+    });
+  }
+
+  private async *executeRegistered(
+    call: ConnectorCall & { route: ConnectorRoute },
+    context: AdapterContext,
+    t3Origin?: string,
+  ): AsyncIterable<ConnectorEvent> {
     const server = await this.prisma.mcpServer.findFirst({
       where: {
         id: call.route.resourceId,
@@ -610,6 +671,8 @@ export class McpConnector implements ConnectorProvider {
     const statusOnly = call.route.toolName === UNAVAILABLE_ROUTE;
     if (
       !server ||
+      (t3Origin !== undefined &&
+        (server.transport !== "streamable_http" || t3McpOrigin(server.endpoint) !== t3Origin)) ||
       (statusOnly
         ? !hasAllowedTools(server)
         : !server.allowAllTools &&

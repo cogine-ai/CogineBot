@@ -5,11 +5,14 @@ import { runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { Agent, WebSocket } from "undici";
 import { z } from "zod";
+import type { McpConnector } from "./mcp-connector.js";
 import { assertSafeRemoteUrl, createSafeLookup } from "./remote-mcp.js";
+import { createT3ModelContextReader } from "./t3-model-catalog.js";
 import { applyT3PushObservation } from "./t3-thread-binding.js";
 import { readT3ThreadObservation, type T3Observation } from "./t3-thread-wake.js";
 
 const REQUEST_ID = "1";
+const CONFIG_REQUEST_ID = "2";
 const MAX_FRAME_BYTES = 64_000_000;
 const MAX_BACKOFF_MS = 30_000;
 const REFRESH_MS = 15_000;
@@ -30,14 +33,33 @@ export type T3ShellStreamDeps = {
   ): Promise<void>;
   allowPrivateEndpoint?: boolean;
   refreshMs?: number;
+  catalogOrigin?: string;
+  readModelContext?(origin: string, signal: AbortSignal): Promise<string | undefined>;
 };
 
 const chunk = z.object({
   _tag: z.literal("Chunk"),
-  requestId: z.literal(REQUEST_ID),
+  requestId: z.enum([REQUEST_ID, CONFIG_REQUEST_ID]),
   values: z.array(z.unknown()),
 });
-const exit = z.object({ _tag: z.literal("Exit"), requestId: z.literal(REQUEST_ID) });
+const exit = z.object({
+  _tag: z.literal("Exit"),
+  requestId: z.enum([REQUEST_ID, CONFIG_REQUEST_ID]),
+});
+const configEvent = z.object({ version: z.literal(1), type: z.string() });
+const configProviders = z.object({
+  providers: z.array(
+    z.object({
+      instanceId: z.string(),
+      enabled: z.boolean().optional(),
+      installed: z.boolean().optional(),
+      availability: z.string().optional(),
+      status: z.string().optional(),
+      auth: z.object({ status: z.string() }).optional(),
+      models: z.array(z.unknown()),
+    }),
+  ),
+});
 const item = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("synchronized") }),
   z.object({
@@ -75,6 +97,7 @@ class ShellConnection {
   private queue: Promise<void> = Promise.resolve();
   private socket: WebSocket | undefined;
   private synced = false;
+  modelContext: string | undefined;
   private readonly abort = new AbortController();
   readonly done: Promise<void>;
 
@@ -94,6 +117,10 @@ class ShellConnection {
 
   get healthy(): boolean {
     return this.synced && this.socket?.readyState === WebSocket.OPEN;
+  }
+
+  get watchingThreads(): boolean {
+    return this.watched.size > 0;
   }
 
   async close() {
@@ -143,6 +170,36 @@ class ShellConnection {
     url.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("orchestrationProtocol", "2");
     const dispatcher = new Agent({ connect: { lookup: createSafeLookup(undefined, policy) } });
+    const readModelContext =
+      !this.deps.catalogOrigin || this.origin === this.deps.catalogOrigin
+        ? this.deps.readModelContext
+        : undefined;
+    const catalog = new AbortController();
+    let modelRevision = 0;
+    let providerSignature: string | undefined;
+    const refreshModelContext = async () => {
+      if (!readModelContext || catalog.signal.aborted) return;
+      const revision = ++modelRevision;
+      this.modelContext = undefined;
+      const line = await readModelContext(this.origin, catalog.signal).catch(() => undefined);
+      if (!catalog.signal.aborted && revision === modelRevision) this.modelContext = line;
+    };
+    const handleConfig = (value: unknown) => {
+      const event = configEvent.safeParse(value);
+      if (!event.success) return;
+      if (event.data.type === "settingsUpdated") {
+        void refreshModelContext();
+        return;
+      }
+      const snapshot = event.data.type === "snapshot";
+      if (!snapshot && event.data.type !== "providerStatuses") return;
+      const key = snapshot ? "config" : "payload";
+      const providers = configProviders.safeParse((value as Record<string, unknown>)[key]);
+      if (!providers.success) return;
+      const next = JSON.stringify(providers.data.providers);
+      if (!snapshot && next !== providerSignature) void refreshModelContext();
+      providerSignature = next;
+    };
     try {
       const socket = new WebSocket(url.href, {
         headers: { Authorization: `Bearer ${token}` },
@@ -166,6 +223,18 @@ class ShellConnection {
                 headers: [],
               }),
             );
+            if (readModelContext) {
+              socket.send(
+                JSON.stringify({
+                  _tag: "Request",
+                  id: CONFIG_REQUEST_ID,
+                  tag: "subscribeServerConfig",
+                  payload: {},
+                  headers: [],
+                }),
+              );
+              void refreshModelContext();
+            }
           },
           { once: true },
         );
@@ -183,11 +252,22 @@ class ShellConnection {
           }
           const values = chunk.safeParse(frame);
           if (values.success) {
-            socket.send(JSON.stringify({ _tag: "Ack", requestId: REQUEST_ID }));
-            for (const value of values.data.values) this.handle(value);
+            const { requestId } = values.data;
+            socket.send(JSON.stringify({ _tag: "Ack", requestId }));
+            for (const value of values.data.values) {
+              if (requestId === REQUEST_ID) this.handle(value);
+              else if (readModelContext) handleConfig(value);
+            }
             return;
           }
-          if (exit.safeParse(frame).success) socket.close();
+          const ended = exit.safeParse(frame);
+          if (ended.success) {
+            if (ended.data.requestId === REQUEST_ID) socket.close();
+            else {
+              catalog.abort();
+              this.modelContext = undefined;
+            }
+          }
         });
         // A server that never answers the closing handshake must not hold up shutdown.
         this.abort.signal.addEventListener(
@@ -200,6 +280,8 @@ class ShellConnection {
         );
       });
     } finally {
+      catalog.abort();
+      this.modelContext = undefined;
       this.socket = undefined;
       this.synced = false;
       await dispatcher.destroy().catch(() => undefined);
@@ -246,7 +328,11 @@ class ShellConnection {
   }
 }
 
-export type T3ShellStream = { healthy(): boolean; stop(): Promise<void> };
+export type T3ShellStream = {
+  healthy(): boolean;
+  modelContext(origins: ReadonlySet<string> | undefined): string | undefined;
+  stop(): Promise<void>;
+};
 
 /** Keep one push subscription per T3 server that has watched threads. */
 export function startT3ShellStream(deps: T3ShellStreamDeps): T3ShellStream {
@@ -254,8 +340,11 @@ export function startT3ShellStream(deps: T3ShellStreamDeps): T3ShellStream {
   const stopping = new AbortController();
   let refreshing: Promise<void> | undefined;
   const refresh = async () => {
-    const targets = await deps.listTargets();
+    const targets = [...(await deps.listTargets())];
     if (stopping.signal.aborted) return;
+    const catalogOrigin = deps.tokenFile && deps.catalogOrigin;
+    if (catalogOrigin && !targets.some(({ origin }) => origin === catalogOrigin))
+      targets.push({ origin: catalogOrigin, serverIds: [], threadIds: [] });
     const wanted = new Set(targets.map((target) => target.origin));
     for (const target of targets) {
       let connection = connections.get(target.origin);
@@ -286,7 +375,19 @@ export function startT3ShellStream(deps: T3ShellStreamDeps): T3ShellStream {
   const timer = setInterval(tick, deps.refreshMs ?? REFRESH_MS);
   timer.unref();
   return {
-    healthy: () => connections.size > 0 && [...connections.values()].every((c) => c.healthy),
+    healthy: () => {
+      const watchers = [...connections.values()].filter((connection) => connection.watchingThreads);
+      return watchers.length > 0 && watchers.every((connection) => connection.healthy);
+    },
+    modelContext: (origins) => {
+      if (!origins) return undefined;
+      if (deps.catalogOrigin)
+        return origins.has(deps.catalogOrigin)
+          ? connections.get(deps.catalogOrigin)?.modelContext
+          : undefined;
+      const lines = [...origins].flatMap((origin) => connections.get(origin)?.modelContext ?? []);
+      return lines.length === 1 ? lines[0] : undefined;
+    },
     stop: async () => {
       stopping.abort();
       clearInterval(timer);
@@ -344,10 +445,19 @@ export function startT3PushWatcher(deps: {
   events: Pick<ThreadEvents, "append" | "notify">;
   tokenFile: string | undefined;
   allowPrivateEndpoint?: boolean;
+  catalogOrigin?: string | undefined;
+  defaultEffort?: string | undefined;
+  connector: Pick<McpConnector, "readT3Capabilities">;
 }): T3ShellStream {
+  const origin = URL.parse(deps.catalogOrigin ?? "");
   const stream: T3ShellStream = startT3ShellStream({
     tokenFile: deps.tokenFile,
     allowPrivateEndpoint: deps.allowPrivateEndpoint,
+    catalogOrigin:
+      origin && /^https?:$/.test(origin.protocol) && origin.href === `${origin.origin}/`
+        ? origin.origin
+        : undefined,
+    readModelContext: createT3ModelContextReader(deps),
     listTargets: () => listT3ShellTargets(deps.prisma),
     onThread: async (target, threadId, observation) => {
       await applyT3PushObservation(deps, target.serverIds, threadId, observation, {

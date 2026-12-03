@@ -245,6 +245,17 @@ async function main() {
   const notifications = new ExpoPushProvider(dataDir, (sessionId) =>
     pushSessionExpiresAt(prisma, sessionId),
   );
+  // Watched T3 threads use push when an events session is configured.
+  const t3Push = startT3PushWatcher({
+    prisma,
+    jobs,
+    events,
+    tokenFile: process.env.T3_EVENTS_TOKEN_FILE?.trim() || undefined,
+    catalogOrigin: process.env.T3_EVENTS_ORIGIN?.trim(),
+    defaultEffort: process.env.T3_DEFAULT_THINKING_EFFORT,
+    connector: mcp,
+    allowPrivateEndpoint,
+  });
   const executor = createRunExecutor({
     prisma,
     runtime,
@@ -259,6 +270,7 @@ async function main() {
     home,
     artifacts,
     connector: stack.connector,
+    t3ModelContext: (context) => t3Push.modelContext(mcp.offeredMcpOrigins(context)),
     connectors: stack.connector,
     listConnectedPluginSlugs: async (userId) => {
       const provider = await integrationSettings.resolve("composio");
@@ -318,15 +330,6 @@ async function main() {
         shutdown.abort();
       },
     );
-  // Watched T3 threads wake their Bot from a push stream when a session token is configured,
-  // and from a scheduled read of the user's own T3 MCP server otherwise.
-  const t3Push = startT3PushWatcher({
-    prisma,
-    jobs,
-    events,
-    tokenFile: process.env.T3_EVENTS_TOKEN_FILE?.trim() || undefined,
-    allowPrivateEndpoint,
-  });
   const jobHandlers = createBackgroundJobHandlers({
     nativeEvents,
     executor,
