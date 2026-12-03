@@ -1324,15 +1324,20 @@ describe("userTurnInstructions", () => {
       expect(none.join("\n")).not.toContain("Your role:");
     });
 
-    it.each(["general", "coding", "testing"] as const)(
-      "adds one model catalog line to the %s Bot when available",
+    it.each(["general", "coding", "testing", "product"] as const)(
+      "adds one model catalog line before the %s Bot's tool guidance",
       (role) => {
         const line = "T3 models: test-model[low/high].";
         const baseline = userTurnInstructions({ ...quiet, role }).filter(Boolean);
         const withCatalog = userTurnInstructions({ ...quiet, role, t3ModelContext: line }).filter(
           Boolean,
         );
-        expect(withCatalog).toEqual([...baseline, line]);
+        const afterBotInstructions = baseline.indexOf("Bot instructions") + 1;
+        expect(withCatalog).toEqual([
+          ...baseline.slice(0, afterBotInstructions),
+          line,
+          ...baseline.slice(afterBotInstructions),
+        ]);
       },
     );
 

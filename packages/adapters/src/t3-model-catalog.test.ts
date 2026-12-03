@@ -4,6 +4,7 @@ import { formatT3ModelContext } from "./t3-model-catalog.js";
 describe("T3 model context", () => {
   const provider = {
     driverKind: "test",
+    providerInstanceId: "test:instance",
     canRunChildTask: true,
     models: [
       {
@@ -20,9 +21,12 @@ describe("T3 model context", () => {
   };
 
   it("puts runnable models, their thinking choices and the configured default on one line", () => {
-    const providers = [provider, { ...provider, driverKind: "disabled", canRunChildTask: false }];
+    const providers = [
+      provider,
+      { ...provider, providerInstanceId: "test:disabled", canRunChildTask: false },
+    ];
     expect(formatT3ModelContext({ providers }, "medium")).toBe(
-      "T3 models (thinking options in brackets): test: model-one[low/high], model-two[medium/high], model-default. Default to medium when thinking effort is unspecified. Adjust to the task using the available options.",
+      "T3 launches from this Bot have no inherited model. Projects without a default require an explicit model selection. T3 models by provider instance: test:instance: model-one[reasoningEffort=low/high], model-two[effort=medium/high], model-default. The platform default thinking effort is medium.",
     );
   });
 
