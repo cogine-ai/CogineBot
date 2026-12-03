@@ -414,6 +414,7 @@ import {
   protectedComputerLifecycleRefusal,
 } from "./executor/command-guard.js";
 import {
+  botRoleOf,
   builtinOffered,
   cloudflareRunFields,
   credentialGenerationAvailable,
@@ -9992,6 +9993,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               // cache-aware context for connections declaring a cache window.
               contextStrategy: deps.contextStrategy,
               instructions: userTurnInstructions({
+                role: botRoleOf(bot.role),
                 botInstructions: runIdentityInstruction(
                   { ...bot, instructions: settingsBaseline?.instructions ?? bot.instructions },
                   run.trigger,

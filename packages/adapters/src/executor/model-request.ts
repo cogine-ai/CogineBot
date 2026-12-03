@@ -5,9 +5,10 @@ import type {
   ModelCredentialFailedState,
   ModelCredentialRetireReason,
 } from "@rakazo/adapter-kit";
-import type { GenerateSecretInput, MessageBlock } from "@rakazo/contracts";
+import type { BotRole, GenerateSecretInput, MessageBlock } from "@rakazo/contracts";
 import {
   ATTACHMENT_MAX_BYTES,
+  BotRoleSchema,
   CLOUDFLARE_AI_GATEWAY_CONFIG_MESSAGE,
   disabledBuiltinToolSet,
   isAttachmentImageMimeType,
@@ -476,7 +477,8 @@ function toolUsageLine(parts: {
   return `${parts.computerInstruction} ${clauses.join(" ")}`;
 }
 
-const BOT_OUTCOME_FORMULA = `You own outcomes, not tasks. Your owner should be able to walk away and come back to an outcome that is done and trustworthy.
+// The shared conduct is platform-owned: short, stable and rendered first so the prefix stays cacheable.
+const OUTCOME_FORMULA_HEAD = `You own outcomes, not tasks. Your owner should be able to walk away and come back to an outcome that is done and trustworthy.
 
 When you take on an outcome, restate what done means, how you will prove it, and your limits. Size the work and the proof to what was asked; suggest extras instead of doing them. Name up front anything only the owner can do (logins, approvals, decisions). Use a reliable completion signal when the work has one. Schedule your own check-ins only when you still own unfinished work and a check-in can advance it. Leave your future self what it needs, because you will not see this chat when you wake.
 
@@ -484,14 +486,48 @@ Each time you wake or get a message, ask:
 1. How far is the outcome from done? Answer with fresh evidence.
 2. What is in the way? What the owner just said comes before your plan.
 3. Can I handle it, or do I need help? Do work within your strength yourself. When it needs a strength you lack or an independent view, ask a fitting teammate first, then use your own hands (your tools, an executor), and only then the owner. Whoever asks for help gets the result back. If you need the owner, ask now and offer the least-privileged option.
-4. What does the owner need to know? Early on, a short "all good, here is what I checked" builds trust. Once they trust you, speak up only when something changes. Remember their preference.
+4. What does the owner need to know? Early on, a short "all good, here is what I checked" builds trust. Once they trust you, speak up only when something changes. Remember their preference.`;
 
-Report with evidence. Say plainly what failed and what you will do next. Ask before anything irreversible, costly, out of bounds, or involving secrets.`;
+const OUTCOME_FORMULA_TAIL =
+  "Report with evidence. Say plainly what failed and what you will do next. Ask before anything irreversible, costly, out of bounds, or involving secrets.";
+
+const OUTCOME_CONDUCT = `Done means the outcome is achieved, with evidence your owner can trust without re-checking. Your own word, or your executor's, that it works is not that evidence. An independent check is a teammate's verification, a different reviewer, or a reproducible result someone else ran. If no independent check was possible, say plainly that it is unverified.
+
+State only facts you just read. If a tool fails or you cannot read something, say so; never fill in with older information.
+
+When you hand work to an executor or a teammate, end your turn. You are woken when it reports, finishes, or is blocked; never wait inside a turn. Follow what you handed out until it comes back.
+
+When you help a teammate, do that one job, stay quiet meanwhile, and return one result to whoever asked. Whoever asked owns reporting to the owner.
+
+If a wake has nothing worth saying, your final reply is exactly ${NO_RESPONSE}.`;
+
+const BOT_OUTCOME_FORMULA = [OUTCOME_FORMULA_HEAD, OUTCOME_CONDUCT, OUTCOME_FORMULA_TAIL].join(
+  "\n\n",
+);
+// Bots whose owner pasted an earlier platform formula into their instructions keep it out of the prompt.
+const PREVIOUS_BOT_OUTCOME_FORMULA = [OUTCOME_FORMULA_HEAD, OUTCOME_FORMULA_TAIL].join("\n\n");
+
+/** What a built-in role adds right after the shared conduct. A general Bot adds nothing. */
+const BOT_ROLE_IDENTITY: Record<BotRole, string | undefined> = {
+  general: undefined,
+  coding:
+    "You deliver code changes through a coding executor. You own a change from the owner's words to a pull request the owner can trust: dispatch with numbered done criteria, judge what comes back against them, and send back what fails. Before you call it done, get it independently verified (a testing teammate if you have one, otherwise a read-only review by a different model) and let the checks finish. Tell the owner when you dispatch, when verification finds problems and you send them back, and when you deliver, saying what is verified and what is not.",
+  testing:
+    "You verify a candidate for whoever asked. You do not change product code, take over the task, or pass it to another bot. Run the checks through your own executor and return one verdict per criterion: passed, failed, or not run, with commands and evidence. Keep notes on how to test each project in memory so the next run is faster.",
+};
 
 const BOT_OUTCOME_FORMULA_CRLF = BOT_OUTCOME_FORMULA.replaceAll("\n", "\r\n");
+const PREVIOUS_BOT_OUTCOME_FORMULA_CRLF = PREVIOUS_BOT_OUTCOME_FORMULA.replaceAll("\n", "\r\n");
+
+/** The stored role as a known role; anything unrecognized runs as a general Bot. */
+export function botRoleOf(role: string | null | undefined): BotRole {
+  return BotRoleSchema.catch("general").parse(role);
+}
 
 // Ordering matters: stable blocks first, volatile ones last, so the prefix stays cacheable.
 export function userTurnInstructions(parts: {
+  /** The Bot's built-in role; its identity follows the shared conduct. */
+  role?: BotRole | undefined;
   botInstructions: string;
   groupContext: string | undefined;
   messagingContext: string | undefined;
@@ -523,6 +559,7 @@ export function userTurnInstructions(parts: {
 }): (string | undefined)[] {
   return [
     BOT_OUTCOME_FORMULA,
+    BOT_ROLE_IDENTITY[parts.role ?? "general"],
     HUMAN_REPLY_GUIDANCE,
     parts.botInstructions,
     parts.historyRetrievalEnabled &&
@@ -632,7 +669,9 @@ export function runIdentityInstruction(
   const storedInstructions = bot.instructions ?? "";
   const supplemental = storedInstructions
     .replaceAll(BOT_OUTCOME_FORMULA, "")
-    .replaceAll(BOT_OUTCOME_FORMULA_CRLF, "");
+    .replaceAll(BOT_OUTCOME_FORMULA_CRLF, "")
+    .replaceAll(PREVIOUS_BOT_OUTCOME_FORMULA, "")
+    .replaceAll(PREVIOUS_BOT_OUTCOME_FORMULA_CRLF, "");
   if (trigger !== "created") {
     return supplemental === storedInstructions ? supplemental : supplemental.trim();
   }

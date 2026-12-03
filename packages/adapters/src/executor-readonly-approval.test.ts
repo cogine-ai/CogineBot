@@ -200,7 +200,7 @@ function fixture({
   prompt?: string;
   routineInstructions?: string;
   steering?: ClaimedSteeringMessage[];
-  bot?: { name: string; title: string; description: string; instructions?: string };
+  bot?: { name: string; title: string; description: string; instructions?: string; role?: string };
   shutdownSignal?: AbortSignal;
   codexCatalog?: ExecutorDeps["codexCatalog"];
   connections?: TestConnection[];
@@ -458,6 +458,7 @@ function fixture({
         title: bot.title,
         description: bot.description,
         instructions: bot.instructions ?? "",
+        role: bot.role ?? "general",
         disabledBuiltinTools,
         computerId: "computer-1",
         computer: { id: "computer-1", scope: "dedicated" },
@@ -3366,7 +3367,7 @@ describe("real Pi runtime control approval", () => {
 });
 
 describe("bot instructions in actual model requests", () => {
-  async function modelRequest(instructions: string, trigger = "user") {
+  async function modelRequest(instructions: string, trigger = "user", role?: string) {
     const provider = "openrouter";
     const modelId = "openai/gpt-5.6-luna";
     const payloads: Array<{
@@ -3403,6 +3404,7 @@ describe("bot instructions in actual model requests", () => {
           title: "PUBLIC_TITLE_CANARY",
           description: "PUBLIC_DESCRIPTION_CANARY",
           instructions,
+          role,
         },
       });
       f.prisma.deploymentSettings.findUnique.mockResolvedValue({
@@ -3479,6 +3481,34 @@ describe("bot instructions in actual model requests", () => {
       expect(JSON.stringify(payload.messages)).not.toContain(template.examplePrompt);
     },
   );
+
+  it.each([
+    ["coding", "You deliver code changes through a coding executor."],
+    ["testing", "You verify a candidate for whoever asked."],
+  ])(
+    "renders a %s Bot's role identity after the shared conduct in the actual request",
+    async (role, opening) => {
+      const { system, request } = await modelRequest("PRIVATE_RULE_CANARY", "user", role);
+      for (const text of [request.instructions, system]) {
+        const conduct = text.indexOf("Done means the outcome is achieved");
+        const identity = text.indexOf(opening);
+        const owner = text.indexOf("PRIVATE_RULE_CANARY");
+        expect(conduct).toBeGreaterThan(-1);
+        expect(identity).toBeGreaterThan(conduct);
+        expect(owner).toBeGreaterThan(identity);
+        expect(text.indexOf(opening, identity + 1)).toBe(-1);
+      }
+    },
+  );
+
+  it("gives a general Bot the shared conduct and no role identity", async () => {
+    const { system, request } = await modelRequest("PRIVATE_RULE_CANARY", "user", "general");
+    for (const text of [request.instructions, system]) {
+      expect(text).toContain("Done means the outcome is achieved");
+      expect(text).not.toContain("You deliver code changes through a coding executor.");
+      expect(text).not.toContain("You verify a candidate for whoever asked.");
+    }
+  });
 
   it("retains the creation intro profile with no executor or model tools", async () => {
     const { system, request, payload } = await modelRequest("", "created");

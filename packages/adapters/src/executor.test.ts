@@ -1231,6 +1231,155 @@ describe("userTurnInstructions", () => {
     expect(instructions[0]).toContain("Schedule your own check-ins");
   });
 
+  describe("conduct and role identity", () => {
+    const quiet = {
+      ...base,
+      groupContext: undefined,
+      messagingContext: undefined,
+      redactedMemoryContext: undefined,
+      redactedScratchpadContext: undefined,
+      hasHistoricalContext: false,
+      agentEnvironmentInstruction: undefined,
+      botDirectory: undefined,
+      pluginLine: undefined,
+      agentSkillsLine: undefined,
+      taughtSkillsLine: undefined,
+    };
+
+    it("states what done means, in the conduct every Bot gets", () => {
+      const formula = userTurnInstructions(quiet)[0]!;
+      expect(formula).toContain("Done means the outcome is achieved");
+      expect(formula).toContain("evidence your owner can trust without re-checking");
+      expect(formula).toContain(
+        "Your own word, or your executor's, that it works is not that evidence",
+      );
+      expect(formula).toContain(
+        "a teammate's verification, a different reviewer, or a reproducible result someone else ran",
+      );
+      expect(formula).toContain(
+        "If no independent check was possible, say plainly that it is unverified",
+      );
+    });
+
+    it("keeps statements to facts just read", () => {
+      const formula = userTurnInstructions(quiet)[0]!;
+      expect(formula).toContain("State only facts you just read");
+      expect(formula).toContain("If a tool fails or you cannot read something, say so");
+      expect(formula).toContain("never fill in with older information");
+    });
+
+    it("ends the turn after a handoff and follows it until it returns", () => {
+      const formula = userTurnInstructions(quiet)[0]!;
+      expect(formula).toContain("When you hand work to an executor or a teammate, end your turn");
+      expect(formula).toContain("You are woken when it reports, finishes, or is blocked");
+      expect(formula).toContain("never wait inside a turn");
+      expect(formula).toContain("Follow what you handed out until it comes back");
+    });
+
+    it("makes a helper do one job quietly and leave reporting to whoever asked", () => {
+      const formula = userTurnInstructions(quiet)[0]!;
+      expect(formula).toContain("When you help a teammate, do that one job, stay quiet meanwhile");
+      expect(formula).toContain("return one result to whoever asked");
+      expect(formula).toContain("Whoever asked owns reporting to the owner");
+    });
+
+    it("names the silent reply once, as a usage fact", () => {
+      const formula = userTurnInstructions(quiet)[0]!;
+      expect(formula).toContain(
+        "If a wake has nothing worth saying, your final reply is exactly NO_RESPONSE",
+      );
+      expect(formula.match(/NO_RESPONSE/g)).toHaveLength(1);
+    });
+
+    it("keeps the earlier formula content", () => {
+      const formula = userTurnInstructions(quiet)[0]!;
+      expect(formula).toMatch(/^You own outcomes, not tasks\./);
+      expect(formula).toContain("Schedule your own check-ins");
+      expect(formula).toContain("Report with evidence.");
+    });
+
+    it.each([
+      ["coding", "You deliver code changes through a coding executor.", "numbered done criteria"],
+      ["testing", "You verify a candidate for whoever asked.", "one verdict per criterion"],
+    ] as const)("renders the %s role identity right after the conduct", (role, opening, detail) => {
+      const instructions = userTurnInstructions({ ...quiet, role }).filter(Boolean);
+      expect(instructions[0]).toEqual(outcomeFormula);
+      expect(instructions[1]).toMatch(new RegExp(`^${opening}`));
+      expect(instructions[1]).toContain(detail);
+      expect(instructions[2]).toEqual(humanReplyGuidance);
+      expect(instructions[3]).toBe("Bot instructions");
+    });
+
+    it("tells a coding Bot to dispatch, judge, verify independently and say what is verified", () => {
+      const text = userTurnInstructions({ ...quiet, role: "coding" })[1]!;
+      expect(text).toContain(
+        "dispatch with numbered done criteria, judge what comes back against them, and send back what fails",
+      );
+      expect(text).toContain(
+        "get it independently verified (a testing teammate if you have one, otherwise a read-only review by a different model) and let the checks finish",
+      );
+      expect(text).toContain("when you deliver, saying what is verified and what is not");
+    });
+
+    it("tells a testing Bot to verify only, one verdict per criterion, and keep test notes", () => {
+      const text = userTurnInstructions({ ...quiet, role: "testing" })[1]!;
+      expect(text).toContain(
+        "You do not change product code, take over the task, or pass it to another bot",
+      );
+      expect(text).toContain("passed, failed, or not run, with commands and evidence");
+      expect(text).toContain("Keep notes on how to test each project in memory");
+    });
+
+    it("adds no role block for a general Bot or when none is given", () => {
+      const none = userTurnInstructions(quiet).filter(Boolean);
+      const general = userTurnInstructions({ ...quiet, role: "general" }).filter(Boolean);
+      expect(general).toEqual(none);
+      expect(none[1]).toEqual(humanReplyGuidance);
+      expect(none.join("\n")).not.toContain("coding executor");
+      expect(none.join("\n")).not.toContain("verify a candidate");
+    });
+
+    it("keeps the role in the stable prefix, ahead of every volatile block", () => {
+      const stable = userTurnInstructions({ ...quiet, role: "coding" }).filter(Boolean);
+      const busy = userTurnInstructions({
+        ...quiet,
+        role: "coding",
+        redactedMemoryContext: "Memory that changes",
+        continuationInstruction: "Delegated work in flight",
+      }).filter(Boolean);
+      expect(busy.slice(0, stable.length)).toEqual(stable);
+      expect(busy.filter((block) => block!.startsWith("You deliver code changes"))).toHaveLength(1);
+    });
+
+    it("strips the previous platform formula an owner pasted into a Bot's instructions", () => {
+      const previous = `You own outcomes, not tasks. Your owner should be able to walk away and come back to an outcome that is done and trustworthy.
+
+When you take on an outcome, restate what done means, how you will prove it, and your limits. Size the work and the proof to what was asked; suggest extras instead of doing them. Name up front anything only the owner can do (logins, approvals, decisions). Use a reliable completion signal when the work has one. Schedule your own check-ins only when you still own unfinished work and a check-in can advance it. Leave your future self what it needs, because you will not see this chat when you wake.
+
+Each time you wake or get a message, ask:
+1. How far is the outcome from done? Answer with fresh evidence.
+2. What is in the way? What the owner just said comes before your plan.
+3. Can I handle it, or do I need help? Do work within your strength yourself. When it needs a strength you lack or an independent view, ask a fitting teammate first, then use your own hands (your tools, an executor), and only then the owner. Whoever asks for help gets the result back. If you need the owner, ask now and offer the least-privileged option.
+4. What does the owner need to know? Early on, a short "all good, here is what I checked" builds trust. Once they trust you, speak up only when something changes. Remember their preference.
+
+Report with evidence. Say plainly what failed and what you will do next. Ask before anything irreversible, costly, out of bounds, or involving secrets.`;
+      const bot = {
+        name: "Ada",
+        title: "",
+        description: "",
+        instructions: `${previous}\n\nKeep project-specific rules.`,
+      };
+      for (const pasted of [
+        bot,
+        { ...bot, instructions: bot.instructions.replaceAll("\n", "\r\n") },
+      ]) {
+        const kept = runIdentityInstruction(pasted, "user");
+        expect(kept).toContain("Keep project-specific rules.");
+        expect(kept).not.toContain("You own outcomes, not tasks.");
+      }
+    });
+  });
+
   it("tells the Bot to answer a waiting person first and keep bookkeeping small, in the stable prefix", () => {
     const context = {
       ...base,
