@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const fakeAgentState = vi.hoisted(() => ({
   options: ["Berlin", "Seoul", "Toronto"],
+  multiple: undefined as boolean | undefined,
   tools: [] as Array<{
     name: string;
     execute: (toolCallId: string, params: Record<string, unknown>) => Promise<unknown>;
@@ -27,6 +28,7 @@ vi.mock("@earendil-works/pi-agent-core", () => ({
       await askUser.execute("call-choice-1", {
         question: "Which city should I use?",
         options: fakeAgentState.options,
+        ...(fakeAgentState.multiple === undefined ? {} : { multiple: fakeAgentState.multiple }),
       });
     }
 
@@ -70,6 +72,7 @@ const choiceTool: ConnectorTool = {
     properties: {
       question: { type: "string" },
       options: { type: "array", items: { type: "string" } },
+      multiple: { type: "boolean" },
     },
     required: ["question", "options"],
   },
@@ -98,6 +101,24 @@ describe("Pi choice asks", () => {
   beforeEach(() => {
     fakeAgentState.tools = [];
     fakeAgentState.options = ["Berlin", "Seoul", "Toronto"];
+    fakeAgentState.multiple = undefined;
+  });
+
+  it("emits a multi-select ask only when the tool enables it", async () => {
+    fakeAgentState.multiple = true;
+    const runtime = new PiAgentRuntime();
+    const events: AgentRuntimeEvent[] = [];
+    for await (const event of runtime.run(runRequest, runContext)) events.push(event);
+
+    expect(events).toContainEqual({
+      type: "ask",
+      text: "Which city should I use?",
+      actions: [
+        { id: "choice-multiple-1", label: "Berlin" },
+        { id: "choice-multiple-2", label: "Seoul" },
+        { id: "choice-multiple-3", label: "Toronto" },
+      ],
+    });
   });
 
   it("emits a tappable ask and stops without a finished-work fallback", async () => {

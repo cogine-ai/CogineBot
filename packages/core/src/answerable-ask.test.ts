@@ -1,11 +1,40 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  askUserActions,
+  customAskChoiceAnswer,
   latestAnswerableAskMessageId,
   reconcileWebsiteLoginAnswer,
   resolveAskChoice,
+  resolveAskUserCardAnswer,
   selectedAskActionLabel,
   WebsiteLoginAnswerUnconfirmed,
 } from "./answerable-ask.js";
+
+it("validates every selected ID against its card and keeps the offered order", () => {
+  const actions = askUserActions(["Berlin", "Seoul"], true);
+  expect(resolveAskUserCardAnswer("choice-multiple-2,choice-multiple-1", actions)).toEqual({
+    kind: "multiple",
+    selected: actions,
+  });
+  for (const invalid of [
+    "choice-multiple-1,choice-multiple-1",
+    "choice-multiple-1,choice-multiple-3",
+    "choice-multiple-1,",
+  ]) {
+    expect(resolveAskUserCardAnswer(invalid, actions)).toEqual({ kind: "invalid" });
+  }
+  expect(selectedAskActionLabel("choice-multiple-1,choice-multiple-2", actions)).toBe(
+    "Berlin, Seoul",
+  );
+});
+
+it("keeps a custom answer verbatim even when it equals an offered choice ID", () => {
+  const actions = askUserActions(["Berlin", "Seoul"], false);
+  const answer = customAskChoiceAnswer(" choice-2 ");
+  expect(resolveAskUserCardAnswer(answer, actions)).toEqual({ kind: "text", text: "choice-2" });
+  expect(selectedAskActionLabel(answer, actions)).toBe("choice-2");
+  expect(resolveAskUserCardAnswer(answer, [{ id: "allow", label: "Allow once" }])).toBeUndefined();
+});
 
 it("checks the same card again without resubmitting when the first read fails", async () => {
   const original = {

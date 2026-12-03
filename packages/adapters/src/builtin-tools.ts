@@ -390,7 +390,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "ask_user",
     description:
-      "Ask the user one short multiple-choice question with tappable options, then wait for their selection. Use this instead of asking them to type when two to four concise choices are enough.",
+      "Ask the user one short question with two to four concise choices. They can pick one or write their own answer. Set multiple to true when they can pick more than one; their confirmed selections are returned together.",
     inputSchema: {
       type: "object",
       properties: {
@@ -402,6 +402,7 @@ export const builtinAgentTools: ConnectorTool[] = [
           maxItems: 4,
           uniqueItems: true,
         },
+        multiple: { type: "boolean" },
       },
       required: ["question", "options"],
     },

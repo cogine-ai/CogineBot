@@ -1,11 +1,19 @@
+import { Checkbox, Column, Host } from "@expo/ui";
 import type { MessageBlock, WebsiteLoginAnswer } from "@rakazo/contracts";
 import type { WebsiteLoginAnswerUnconfirmed } from "@rakazo/core";
-import { isApprovalAskBlock, isSecretAskBlock, selectedAskActionLabel } from "@rakazo/core";
-import { useState } from "react";
-import { StyleSheet, Text, TextInput, View } from "react-native";
+import {
+  askUserSelectionMode,
+  customAskChoiceAnswer,
+  isApprovalAskBlock,
+  isSecretAskBlock,
+  multipleAskChoiceAnswer,
+  selectedAskActionLabel,
+} from "@rakazo/core";
+import { useRef, useState } from "react";
+import { Alert, StyleSheet, Text, TextInput, View } from "react-native";
 import type { MobileMessage } from "../../lib/api";
 import { t, useI18n } from "../../lib/i18n";
-import { useMobileTokens } from "../../lib/native";
+import { useMobileTokens, useResolvedAppearance } from "../../lib/native";
 import { secretDestinationLabel } from "../../lib/secret-destination";
 import { errorText } from "../../lib/user-error";
 import { AskActions } from "../AskActions";
@@ -15,6 +23,134 @@ import { WebsiteLoginSheet } from "../website-login-sheet";
 import type { MessageActionProps } from "./MessageRow";
 
 type AskAction = NonNullable<Extract<MessageBlock, { kind: "ask" }>["actions"]>[number];
+
+function ChoiceAnswerControls({
+  actions,
+  multiple,
+  onAnswer,
+}: {
+  actions: AskAction[];
+  multiple: boolean;
+  onAnswer: (answer: string) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const tokens = useMobileTokens();
+  const scheme = useResolvedAppearance();
+  const input = useRef<TextInput>(null);
+  const [editing, setEditing] = useState(false);
+  const [answer, setAnswer] = useState("");
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const [pending, setPending] = useState<string | null>(null);
+  const submitting = pending !== null;
+  const selection = multipleAskChoiceAnswer(actions, selected);
+  const custom = customAskChoiceAnswer(answer);
+
+  async function submit(value: string) {
+    if (!value || submitting) return;
+    setPending(value);
+    try {
+      await onAnswer(value);
+    } catch (error) {
+      Alert.alert(t("Could not submit answer"), errorText(error, t("Please try again.")));
+    } finally {
+      setPending(null);
+    }
+  }
+
+  return (
+    <View style={{ marginTop: 12, gap: 6 }}>
+      {multiple ? (
+        <>
+          <Host colorScheme={scheme} seedColor={tokens.primary} matchContents={{ vertical: true }}>
+            <Column spacing={6}>
+              {actions.map((action) => (
+                <Checkbox
+                  key={action.id}
+                  label={action.label}
+                  value={selected.has(action.id)}
+                  disabled={submitting}
+                  onValueChange={(checked) =>
+                    setSelected((previous) => {
+                      const next = new Set(previous);
+                      if (checked) next.add(action.id);
+                      else next.delete(action.id);
+                      return next;
+                    })
+                  }
+                />
+              ))}
+            </Column>
+          </Host>
+          <NativeActionButton
+            label={t("Confirm")}
+            disabled={!selection || submitting}
+            busy={pending === selection}
+            fill={false}
+            onPress={() => void submit(selection)}
+          />
+        </>
+      ) : (
+        actions.map((action) => (
+          <NativeActionButton
+            key={action.id}
+            label={action.label}
+            prominence="secondary"
+            fill
+            disabled={submitting}
+            busy={pending === action.id}
+            onPress={() => void submit(action.id)}
+          />
+        ))
+      )}
+      <NativeActionButton
+        label={t("Other, I’ll answer")}
+        prominence="quiet"
+        disabled={submitting}
+        onPress={() => {
+          setEditing(true);
+          input.current?.focus();
+        }}
+      />
+      {editing ? (
+        <>
+          <TextInput
+            ref={input}
+            autoFocus
+            accessibilityLabel={t("Answer")}
+            value={answer}
+            onChangeText={setAnswer}
+            placeholder={t("Type your answer")}
+            placeholderTextColor={tokens.mutedForeground}
+            editable={!submitting}
+            returnKeyType="send"
+            onSubmitEditing={() => {
+              if (answer.trim()) void submit(custom);
+            }}
+            style={[askInputStyles.field, { borderColor: tokens.border, color: tokens.foreground }]}
+          />
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <NativeActionButton
+              label={t("Send answer")}
+              fill={false}
+              disabled={!answer.trim() || submitting}
+              busy={pending === custom}
+              onPress={() => void submit(custom)}
+            />
+            <NativeActionButton
+              label={t("Cancel")}
+              prominence="secondary"
+              disabled={submitting}
+              onPress={() => {
+                setAnswer("");
+                setEditing(false);
+              }}
+            />
+          </View>
+        </>
+      ) : null}
+    </View>
+  );
+}
 
 function formatApprovalAnswer(
   answer: string | undefined,
@@ -47,6 +183,10 @@ export function ChoiceAskCard({
   const { t } = useI18n();
   const actions = ask.actions ?? [];
   const approval = isApprovalAskBlock(ask);
+  const choiceMode =
+    approval || isSecretAskBlock(ask) || ask.approvalEffectId || ask.botSettings || ask.reviewMode
+      ? null
+      : askUserSelectionMode(actions);
   return (
     <View
       style={{
@@ -92,14 +232,22 @@ export function ChoiceAskCard({
           {formatApprovalAnswer(ask.answer, ask.actions, approval)}
         </Text>
       ) : canAnswer ? (
-        <AskActions
-          site={ask.site}
-          approvalScope={ask.approvalScope}
-          actions={actions}
-          accessibilityActions={actionProps?.accessibilityActions}
-          onAccessibilityAction={actionProps?.onAccessibilityAction}
-          onAnswer={onAnswer}
-        />
+        choiceMode ? (
+          <ChoiceAnswerControls
+            actions={actions}
+            multiple={choiceMode === "multiple"}
+            onAnswer={onAnswer}
+          />
+        ) : (
+          <AskActions
+            site={ask.site}
+            approvalScope={ask.approvalScope}
+            actions={actions}
+            accessibilityActions={actionProps?.accessibilityActions}
+            onAccessibilityAction={actionProps?.onAccessibilityAction}
+            onAnswer={onAnswer}
+          />
+        )
       ) : (
         <Text
           {...actionProps}

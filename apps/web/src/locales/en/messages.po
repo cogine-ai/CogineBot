@@ -2607,6 +2607,10 @@ msgid "Edit application"
 msgstr "Edit application"
 
 #: src/components/AskCard.tsx
+msgid "Other, I’ll answer"
+msgstr "Other, I’ll answer"
+
+#: src/components/AskCard.tsx
 msgid "Edit first"
 msgstr "Edit first"
 

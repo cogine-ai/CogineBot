@@ -19,6 +19,7 @@ import {
   ACTIVE_RUN_STATUSES,
   callIdFromClientNonce,
   canonicalApprovalSite,
+  customAskChoiceAnswer,
   displayedBatchApprovalRuleNames,
   formatBotSecretHttpApprovalDetail,
   isApprovalAskBlock,
@@ -28,6 +29,7 @@ import {
   readBotSecretHttpEffect,
   releasedTakeoverComputerBlocks,
   resolveAskChoice,
+  resolveAskUserCardAnswer,
   SITE_SENDING_TOOLS,
 } from "@rakazo/core";
 import { urlSite } from "@rakazo/core/egress";
@@ -254,9 +256,15 @@ async function commitAnswerRunInput(
   if ((pendingAsk.approvalEffectId || pendingAsk.reviewMode) && !approvalAsk) return null;
   const secretAsk = isSecretAskBlock(pendingAsk);
   const choiceAsk = !approvalAsk && !secretAsk && Boolean(pendingAsk.actions?.length);
-  const selectedChoice = choiceAsk
-    ? resolveAskChoice(input.choiceAnswer ?? input.answer, pendingAsk.actions)
-    : undefined;
+  const cardAnswer =
+    choiceAsk && !input.answerSourceMessageId && !isCallClientNonce(input.clientNonce)
+      ? resolveAskUserCardAnswer(input.answer, pendingAsk.actions)
+      : undefined;
+  if (cardAnswer?.kind === "invalid") return null;
+  const selectedChoice =
+    choiceAsk && !cardAnswer
+      ? resolveAskChoice(input.choiceAnswer ?? input.answer, pendingAsk.actions)
+      : undefined;
   if (secretAsk && !runSecretWriter) return null;
   if (secretAsk && pendingAsk.credential && run.userId !== input.answeredByUserId) return null;
   const loginAsk = secretAsk && pendingAsk.credential?.auth.type === "login";
@@ -410,7 +418,13 @@ async function commitAnswerRunInput(
   });
   if (queued.count !== 1) return null;
 
-  const recordedAnswer = secretAsk ? "" : (selectedChoice?.id ?? input.answer);
+  const recordedAnswer = secretAsk
+    ? ""
+    : cardAnswer?.kind === "multiple"
+      ? cardAnswer.selected.map(({ id }) => id).join(",")
+      : cardAnswer?.kind === "text"
+        ? customAskChoiceAnswer(cardAnswer.text)
+        : (selectedChoice?.id ?? input.answer);
   const callId = callIdFromClientNonce(input.clientNonce);
   const recordsCallUtterance = Boolean(callId && !secretAsk);
 
@@ -553,7 +567,12 @@ async function commitAnswerRunInput(
       throw new Error("Protected input request changed; retry");
   } else {
     let prompt = input.taskPrompt ?? input.answer;
-    if (selectedChoice) {
+    if (cardAnswer?.kind === "text") {
+      prompt = cardAnswer.text;
+    } else if (cardAnswer?.kind === "multiple") {
+      const labels = cardAnswer.selected.map((action) => resumeChoiceLabel(action, run.checkpoint));
+      prompt = `Selected choices: ${JSON.stringify(labels)}`;
+    } else if (selectedChoice) {
       prompt = `Selected choice ${selectedChoice.id}: ${resumeChoiceLabel(selectedChoice, run.checkpoint)}`;
       if (input.choiceAnswer !== undefined && input.taskPrompt !== undefined)
         prompt += `\n\n${input.taskPrompt}`;

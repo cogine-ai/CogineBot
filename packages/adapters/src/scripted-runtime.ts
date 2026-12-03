@@ -6,7 +6,12 @@ import type {
   ScriptedRuntimeState,
   ScriptedTurn,
 } from "@rakazo/adapter-kit";
-import { abortableDelay, BOT_MESSAGE_WAKE_CUE, inferHandoffTargetName } from "@rakazo/core";
+import {
+  abortableDelay,
+  askUserActions,
+  BOT_MESSAGE_WAKE_CUE,
+  inferHandoffTargetName,
+} from "@rakazo/core";
 import { composeScriptedTurns, parseScriptedState, scriptedStateDigest } from "./scripted-state.js";
 
 const running = new Map<string, AbortController>();
@@ -619,20 +624,16 @@ code-b
   if (
     lower.includes("tappable choices") ||
     lower.includes("choice buttons") ||
-    lower.includes("pick from these cities")
+    lower.includes("pick from these cities") ||
+    lower.includes("pick multiple cities")
   ) {
+    const multiple = lower.includes("pick multiple cities");
     return [
       {
-        assistant: "pick one to continue.",
+        assistant: multiple ? "pick the cities to continue." : "pick one to continue.",
         ask: {
-          text: "Which city should I use?",
-          detail: "Tap one option.",
-          actions: [
-            { id: "choice-1", label: "Berlin" },
-            { id: "choice-2", label: "Seoul" },
-            { id: "choice-3", label: "Toronto" },
-            { id: "choice-4", label: "Lisbon" },
-          ],
+          text: multiple ? "Which cities should I use?" : "Which city should I use?",
+          actions: askUserActions(["Berlin", "Seoul", "Toronto", "Lisbon"], multiple),
         },
       },
     ];

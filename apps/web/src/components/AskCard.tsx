@@ -9,14 +9,17 @@ import {
   NamedLoginSecretValue,
 } from "@rakazo/contracts";
 import {
+  askUserSelectionMode,
+  customAskChoiceAnswer,
   isApprovalAskBlock,
   isSecretAskBlock,
+  multipleAskChoiceAnswer,
   selectedAskActionLabel,
   WebsiteLoginAnswerUnconfirmed,
 } from "@rakazo/core";
-import { Button, Input, Switch } from "@rakazo/ui-web";
+import { Button, Checkbox, Input, Switch } from "@rakazo/ui-web";
 import { cn } from "@rakazo/ui-web/lib/utils";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { errorText } from "../lib/user-error";
 import { BotSettingsCardDetails } from "./BotSettingsCardDetails";
 
@@ -213,6 +216,9 @@ export function AskCard({
   );
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [answer, setAnswer] = useState("");
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const customAnswerInput = useRef<HTMLInputElement>(null);
+  const checkboxId = useId();
   const [username, setUsername] = useState("");
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -220,9 +226,21 @@ export function AskCard({
   const approvalActions = isApprovalAskBlock(block) ? block.actions : undefined;
   const askActions = block.actions;
   const secretInput = isSecretAskBlock(block);
+  const choiceMode =
+    approvalActions ||
+    secretInput ||
+    block.approvalEffectId ||
+    block.botSettings ||
+    block.reviewMode
+      ? null
+      : askUserSelectionMode(askActions);
   const loginInput = secretInput && block.credential?.auth.type === "login";
   const namedFields = loginInput ? block.loginFields : undefined;
   const secretLabel = loginInput ? t`Password` : secretFieldLabel(block.purpose);
+
+  useEffect(() => {
+    if (editing && choiceMode) customAnswerInput.current?.focus();
+  }, [editing, choiceMode]);
 
   async function submitAnswer(value: string) {
     if (submitting) return;
@@ -249,6 +267,40 @@ export function AskCard({
       setPendingAction(null);
     }
   }
+
+  const answerForm = editing ? (
+    <form
+      className="mt-3.5 flex flex-col gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (answer.trim()) void submitAnswer(choiceMode ? customAskChoiceAnswer(answer) : answer);
+      }}
+    >
+      <Input
+        ref={choiceMode ? customAnswerInput : undefined}
+        aria-label={t`Answer`}
+        value={answer}
+        disabled={Boolean(choiceMode) && submitting}
+        onChange={(event) => setAnswer(event.target.value)}
+        placeholder={t`Type your answer`}
+      />
+      <div className="flex gap-2">
+        <Button type="submit" disabled={!answer.trim() || submitting}>
+          {submitting ? <Trans>Sending…</Trans> : <Trans>Send answer</Trans>}
+        </Button>
+        <Button
+          variant="outline"
+          disabled={submitting}
+          onClick={() => {
+            setAnswer("");
+            setEditing(false);
+          }}
+        >
+          <Trans>Cancel</Trans>
+        </Button>
+      </div>
+    </form>
+  ) : null;
 
   return (
     <div
@@ -340,35 +392,92 @@ export function AskCard({
         </div>
       ) : askActions?.length ? (
         <div className="mt-3.5 space-y-1.5">
-          {askActions.map((action) => (
-            <Button
-              key={action.id}
-              variant={approvalActions && action.id === "allow" ? "default" : "outline"}
-              className="h-auto w-full justify-start whitespace-normal px-3.5 py-3 text-start font-normal"
-              disabled={submitting}
-              onClick={() => void submitAnswer(action.id)}
-            >
-              {pendingAction === action.id ? (
-                <Trans>Sending…</Trans>
-              ) : block.botSettings ? (
-                action.id === "allow" ? (
-                  t`Confirm`
+          {choiceMode === "multiple" ? (
+            <>
+              {askActions.map((action) => (
+                <label
+                  key={action.id}
+                  htmlFor={`${checkboxId}-${action.id}`}
+                  className="flex cursor-pointer items-center gap-3 rounded-lg border border-border px-3.5 py-3 text-sm"
+                >
+                  <Checkbox
+                    id={`${checkboxId}-${action.id}`}
+                    className="border-muted-foreground/70"
+                    checked={selected.has(action.id)}
+                    disabled={submitting}
+                    onCheckedChange={(checked) =>
+                      setSelected((previous) => {
+                        const next = new Set(previous);
+                        if (checked) next.add(action.id);
+                        else next.delete(action.id);
+                        return next;
+                      })
+                    }
+                  />
+                  <span>{action.label}</span>
+                </label>
+              ))}
+              <Button
+                type="button"
+                disabled={selected.size === 0 || submitting}
+                onClick={() => void submitAnswer(multipleAskChoiceAnswer(askActions, selected))}
+              >
+                {submitting && pendingAction !== customAskChoiceAnswer(answer) ? (
+                  <Trans>Sending…</Trans>
                 ) : (
-                  t`Cancel`
-                )
-              ) : approvalActions ? (
-                approvalActionLabel(
-                  action.id,
-                  action.label,
-                  action.outcome,
-                  block.site,
-                  block.approvalScope,
-                )
-              ) : (
-                action.label
-              )}
-            </Button>
-          ))}
+                  <Trans>Confirm</Trans>
+                )}
+              </Button>
+            </>
+          ) : (
+            askActions.map((action) => (
+              <Button
+                key={action.id}
+                variant={approvalActions && action.id === "allow" ? "default" : "outline"}
+                className="h-auto w-full justify-start whitespace-normal px-3.5 py-3 text-start font-normal"
+                disabled={submitting}
+                onClick={() => void submitAnswer(action.id)}
+              >
+                {pendingAction === action.id ? (
+                  <Trans>Sending…</Trans>
+                ) : block.botSettings ? (
+                  action.id === "allow" ? (
+                    t`Confirm`
+                  ) : (
+                    t`Cancel`
+                  )
+                ) : approvalActions ? (
+                  approvalActionLabel(
+                    action.id,
+                    action.label,
+                    action.outcome,
+                    block.site,
+                    block.approvalScope,
+                  )
+                ) : (
+                  action.label
+                )}
+              </Button>
+            ))
+          )}
+          {choiceMode ? (
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                className="h-auto min-h-9 w-full justify-start whitespace-normal text-start"
+                disabled={submitting}
+                aria-expanded={editing}
+                onClick={() => {
+                  setEditing(true);
+                  customAnswerInput.current?.focus();
+                }}
+              >
+                <Trans>Other, I’ll answer</Trans>
+              </Button>
+              {answerForm}
+            </>
+          ) : null}
         </div>
       ) : namedFields && loginUnconfirmed ? (
         <div className="mt-3.5 flex flex-col items-start gap-2 text-sm">
@@ -444,35 +553,7 @@ export function AskCard({
           </Button>
         </form>
       ) : editing ? (
-        <form
-          className="mt-3.5 flex flex-col gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submitAnswer(answer);
-          }}
-        >
-          <Input
-            aria-label={t`Answer`}
-            value={answer}
-            onChange={(event) => setAnswer(event.target.value)}
-            placeholder={t`Type your answer`}
-          />
-          <div className="flex gap-2">
-            <Button type="submit" disabled={!answer.trim() || submitting}>
-              {submitting ? <Trans>Sending…</Trans> : <Trans>Send answer</Trans>}
-            </Button>
-            <Button
-              variant="outline"
-              disabled={submitting}
-              onClick={() => {
-                setAnswer("");
-                setEditing(false);
-              }}
-            >
-              <Trans>Cancel</Trans>
-            </Button>
-          </div>
-        </form>
+        answerForm
       ) : (
         <div className="mt-3.5 flex gap-2">
           <Button disabled={submitting} onClick={() => void submitAnswer("approved")}>

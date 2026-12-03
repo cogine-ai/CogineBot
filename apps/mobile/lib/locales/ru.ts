@@ -978,6 +978,7 @@ export const RU_MESSAGES: Record<string, string> = {
   Title: "Заголовок",
   "Try again.": "Попробуйте еще раз.",
   "Treg token": "Токен Treg",
+  "Other, I’ll answer": "Другое, отвечу сам",
   "Type your answer": "Введите ответ",
   Unassigned: "Без раздела",
   Unpin: "Открепить",

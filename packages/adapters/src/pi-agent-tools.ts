@@ -15,6 +15,7 @@ import type {
 } from "@rakazo/adapter-kit";
 import {
   abortableDelay,
+  askUserActions,
   createStreamingRedactor,
   MODEL_OUTPUT_CUT_ERROR,
   redactSecrets,
@@ -394,6 +395,7 @@ function toAgentTool(
           // Keep a missing/invalid options value as-is so schema minItems can reject it;
           // do not coerce to [] (that used to look like a valid empty list upstream).
           options,
+          ...(raw.multiple === undefined ? {} : { multiple: raw.multiple }),
         };
       }
       if (tool.name === "request_secret") {
@@ -612,10 +614,7 @@ function toAgentTool(
               type: "ask",
               ...(host.request.onCheckpoint ? { executionId } : {}),
               text: String(args.question ?? "What should I use?"),
-              actions: options.map((label, index) => ({
-                id: `choice-${index + 1}`,
-                label,
-              })),
+              actions: askUserActions(options, args.multiple === true),
             });
             return {
               content: [{ type: "text", text: "Waiting for the user's choice." }],
@@ -1312,6 +1311,7 @@ function builtinParameters(tool: ConnectorTool) {
         maxItems: 4,
         uniqueItems: true,
       }),
+      multiple: Type.Optional(Type.Boolean()),
     });
   }
   if (tool.name === "shell") {
