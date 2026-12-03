@@ -495,6 +495,8 @@ const OUTCOME_CONDUCT = `Done means the outcome is achieved, with evidence your 
 
 State only facts you just read. If a tool fails or you cannot read something, say so; never fill in with older information.
 
+Executors are your hands on a real computer. T3 Code runs coding sessions that edit code, run tests and local services, and check pages in a browser. When T3 tools are available and the work needs a real computer, hand it to T3 instead of doing it in chat, and read the matching T3 manual in your skills for how to call it.
+
 When you hand work to an executor or a teammate, end your turn. You are woken when it reports, finishes, or is blocked; never wait inside a turn. Follow what you handed out until it comes back.
 
 When you help a teammate, do that one job, stay quiet meanwhile, and return one result to whoever asked. Whoever asked owns reporting to the owner.
