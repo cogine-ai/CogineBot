@@ -169,6 +169,14 @@ shows. A later `t3_thread_send` clears the mark and re-arms the watch.
   minutes. Failed reads back off to ten minutes and the watch is given up after
   about a day and a half of failures.
 
+### Executor models
+
+The worker refreshes the model catalog through an enabled T3 MCP registration
+with access to `orchestrator_capabilities`. It uses the existing push socket
+for config changes and keeps the catalog in memory. Set `T3_EVENTS_ORIGIN`
+to the trusted T3 origin to connect before there are any watched threads.
+`T3_DEFAULT_THINKING_EFFORT` defaults to `high`.
+
 ### Check timers
 
 Checks are a fallback for long executor silence; the end of a run and blocking

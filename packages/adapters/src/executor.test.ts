@@ -1264,6 +1264,9 @@ describe("userTurnInstructions", () => {
         "Tell the owner briefly whenever something material changes, and when it stops making progress.",
       );
       expect(formula).toContain(
+        "If the executor's available models are missing from your context, confirm them with the executor before choosing.",
+      );
+      expect(formula).toContain(
         "When a teammate asks you for help, return one result to them, unless they handed you the whole task.",
       );
       expect(formula).toContain(
@@ -1303,6 +1306,18 @@ describe("userTurnInstructions", () => {
       expect(none[1]).toBe("Bot instructions");
       expect(none.join("\n")).not.toContain("Your role:");
     });
+
+    it.each(["general", "coding", "testing"] as const)(
+      "adds one model catalog line to the %s Bot when available",
+      (role) => {
+        const line = "T3 models: test-model[low/high].";
+        const baseline = userTurnInstructions({ ...quiet, role }).filter(Boolean);
+        const withCatalog = userTurnInstructions({ ...quiet, role, t3ModelContext: line }).filter(
+          Boolean,
+        );
+        expect(withCatalog).toEqual([...baseline, line]);
+      },
+    );
 
     it("keeps the role in the stable prefix, ahead of every volatile block", () => {
       const stable = userTurnInstructions({ ...quiet, role: "coding" }).filter(Boolean);
