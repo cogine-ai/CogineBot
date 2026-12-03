@@ -123,8 +123,6 @@ describe("directory", () => {
     expect(directory).toContain("Investigates source-backed questions");
     expect(directory).toContain("Analyst (id: b_2)");
     expect(directory).toContain("async");
-    expect(directory).toContain("Continue independent work");
-    expect(directory).toContain("only when they add something new");
   });
 
   it("treats directory fields as untrusted prompt data", () => {
@@ -227,12 +225,21 @@ describe("directory", () => {
     expect(directory.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(2);
   });
 
-  it("asks a helper for one result back and keeps the requester as the owner", () => {
+  it("ends with usage mechanics only, leaving conduct to the built-in layers", () => {
     const directory = renderBotDirectory([bots[0]!]) ?? "";
-    expect(directory).toContain("returns to you automatically");
-    expect(directory).toContain("does one job");
-    expect(directory).toContain("report to that teammate, not the owner");
-    expect(directory).toContain("chain");
+    const footer = directory.slice(directory.indexOf("</teammate_directory>"));
+    expect(footer).toContain("message_bot");
+    expect(footer).toContain("handoff");
+    expect(footer).toContain("FYI");
+    expect(footer).toContain("returns to you automatically");
+    expect(footer).toContain("woken");
+    expect(footer).toContain("reply instructions");
+    // Whose job it is to report, and when to stay quiet, are not directory text.
+    expect(footer).not.toContain("does one job");
+    expect(footer).not.toContain("not the owner");
+    expect(footer).not.toContain("chain");
+    expect(footer).not.toContain("keep owning");
+    expect(footer.length).toBeLessThan(560);
   });
 });
 

@@ -1,6 +1,5 @@
 import { isOneShotRoutineCrons, ONCE_ROUTINE_CRON } from "@rakazo/core";
 import { z } from "zod";
-import { NO_RESPONSE } from "./silent-reply.js";
 
 /** How often a watched thread is read while no push stream is delivering its changes. */
 export const T3_POLL_MS = 60_000;
@@ -449,8 +448,6 @@ function excerpt(text: string, truncated = false): string {
       : flat;
 }
 
-const REPORTING_RULE = `Tell the owner in one or two plain sentences whenever the task changed in substance since you last told them: the executor reported progress worth knowing, such as finding the cause or reaching a milestone like tests passing or a PR opened; the executor finished and verification started; verification found problems and you sent it back; the plan changed or the work stopped; a decision or approval is needed; the work finished; or it failed. Follow any reporting cadence the owner asked for. If nothing changed in substance since your last message to the owner, make your entire final reply exactly ${NO_RESPONSE}.`;
-
 /** Executor text is untrusted data: each message is quoted and cut to a bounded excerpt. */
 function messageLines(delivered: T3MessageDelivery): string[] {
   const texts = delivered.messages
@@ -470,11 +467,10 @@ function messageLines(delivered: T3MessageDelivery): string[] {
 
 function pendingText(pending: T3PendingRequest): string {
   if (pending.userOnly) return "It is waiting for an answer that only the owner can give.";
-  if (pending.kind === "user_input")
-    return "It is asking a question. Read it with t3_pending_request; answer it yourself only if the task already settles the answer, otherwise ask the owner.";
+  if (pending.kind === "user_input") return "It is asking a question; t3_pending_request shows it.";
   if (pending.kind === null)
-    return "It is blocked on a request. Use t3_pending_request to see whether it is a question; an approval can only be given in T3.";
-  return `It is waiting for an approval (${pending.kind.replaceAll("_", " ")}). An approval can only be given in T3, not through your tools; tell the owner plainly.`;
+    return "It is blocked on a request; t3_pending_request shows whether it is a question. An approval can only be given in T3.";
+  return `It is waiting for an approval (${pending.kind.replaceAll("_", " ")}). An approval can only be given in T3, not through your tools.`;
 }
 
 /**
@@ -510,7 +506,6 @@ export function buildT3WakePrompt(
     return [
       `Task "${title}" (T3 thread ${binding.t3ThreadId}) is still working, and the executor wrote since your last update${wake.runId ? ` (run ${wake.runId})` : ""}.`,
       ...messageLines(messages),
-      `Judge from these whether the owner should hear anything now; read the thread with your T3 tools only if they are not enough. Let the executor keep working unless it is off course or stuck. ${REPORTING_RULE}`,
     ].join("\n");
   }
   const lines = [
@@ -521,7 +516,6 @@ export function buildT3WakePrompt(
           observation.pending ? pendingText(observation.pending) : ""
         }`.trim(),
     ...messageLines(messages),
-    `Read the thread with your T3 tools and decide what to do: send the executor back, stop it, or verify the result. ${REPORTING_RULE}`,
   ];
   return lines.join("\n");
 }

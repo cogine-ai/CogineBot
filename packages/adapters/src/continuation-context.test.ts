@@ -250,6 +250,29 @@ describe("the instruction a continuation run carries", () => {
     expect(text).toContain("Start with the work itself");
   });
 
+  it("states whose request a continued task works on, as one line", () => {
+    const fact =
+      "This task works on a request from Coder (bot id bot-1); your final reply returns to them.";
+    const text = formatContinuationInstruction({
+      skills: [],
+      tools: [tool("t3_thread_read")],
+      tasks: [{ title: "Fix the parser", t3ThreadId: "t3-a" }],
+      servedRequest: fact,
+    })!;
+    expect(text.split("\n").filter((line) => line === fact)).toHaveLength(1);
+    // Behavior stays in the built-in conduct, never in the fact.
+    expect(text).not.toContain("not the owner");
+    expect(text).not.toContain("NO_RESPONSE");
+  });
+
+  it("still carries the served request when nothing else was recorded", () => {
+    const fact =
+      "This task works on a request from Coder (bot id bot-1); your final reply returns to them.";
+    expect(formatContinuationInstruction({ skills: [], tools: [], servedRequest: fact })).toBe(
+      fact,
+    );
+  });
+
   it("fits skills to the budget and shortens one that is too long", () => {
     const long = "x".repeat(MAX_CONTEXT_SKILL_CHARS + 100);
     const [first] = fitContinuationSkills([{ name: "Long", content: long }]);

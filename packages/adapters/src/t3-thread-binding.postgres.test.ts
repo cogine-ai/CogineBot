@@ -1371,7 +1371,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(wakes[0]!.clientNonce).toBe(t3WakeNonce(bindingId, "messages:m-4"));
       expect(wakes[0]!.task.prompt).toContain("Opened PR #7");
       expect(wakes[0]!.task.prompt).toContain("CI is running");
-      expect(wakes[0]!.task.prompt).toContain("NO_RESPONSE");
+      expect(wakes[0]!.task.prompt).not.toContain("NO_RESPONSE");
       expect(await t.state(bindingId)).toMatchObject({
         status: "running",
         messagePosition: 4,

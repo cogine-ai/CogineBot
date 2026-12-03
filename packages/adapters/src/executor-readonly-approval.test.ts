@@ -11608,7 +11608,7 @@ describe("continuing a delegated task", () => {
       expect(sent.instructions).toContain("This run continues delegated work");
       expect(sent.instructions).toContain("do not call find_tool, task_catalog, skill_read");
       expect(sent.instructions).toContain("mcp__t3__t3_thread_read");
-      expect(sent.instructions).toContain("你是这件代码工作的负责人");
+      expect(sent.instructions).toContain("这是使用 T3 原生工具的手册");
     } finally {
       vi.restoreAllMocks();
     }
@@ -11694,7 +11694,7 @@ describe("continuing a delegated task", () => {
         `${JSON.stringify("Add the tests")} (T3 thread ${JSON.stringify("t3-b")})`,
       );
       expect(sent.instructions).toContain("do not call find_tool, task_catalog, skill_read");
-      expect(sent.instructions).toContain("你是这件代码工作的负责人");
+      expect(sent.instructions).toContain("这是使用 T3 原生工具的手册");
       // A person is waiting: the run is not told to start with the work.
       expect(sent.instructions).not.toContain("Start with the work itself");
       // Several tasks are in flight, so what the run used belongs to none of them.
@@ -11788,7 +11788,7 @@ describe("continuing a delegated task", () => {
       await f.run();
       expect(request(f).tools.map((tool) => tool.name)).not.toContain("mcp__t3__t3_thread_read");
       // The skill still arrives, and the run is not failed for it.
-      expect(request(f).instructions).toContain("你是这件代码工作的负责人");
+      expect(request(f).instructions).toContain("这是使用 T3 原生工具的手册");
     } finally {
       vi.restoreAllMocks();
     }

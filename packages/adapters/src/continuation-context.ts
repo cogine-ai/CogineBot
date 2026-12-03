@@ -192,10 +192,12 @@ export function formatContinuationInstruction(input: {
   skills: readonly ContinuationSkill[];
   tools: readonly ConnectorTool[];
   tasks?: readonly ContinuationTask[];
+  /** One line saying whose teammate request the continued task works on. */
+  servedRequest?: string | undefined;
 }): string | undefined {
   const tasks = input.tasks ?? [];
   const hasLoaded = input.skills.length > 0 || input.tools.length > 0;
-  if (!hasLoaded && !tasks.length) return undefined;
+  if (!hasLoaded && !tasks.length) return input.servedRequest;
   const lines: string[] = [];
   if (tasks.length) {
     lines.push(
@@ -210,6 +212,7 @@ export function formatContinuationInstruction(input: {
       `This run continues delegated work you started earlier in this chat. What you used for it is already loaded below, so ${NO_REDISCOVERY} Start with the work itself.`,
     );
   }
+  if (input.servedRequest) lines.push(input.servedRequest);
   if (input.tools.length) {
     lines.push(
       `Tools from that work are listed with their parameters; call them by name: ${input.tools

@@ -119,7 +119,7 @@ export function renderBotDirectory(bots: readonly BotAddress[]): string | undefi
     "<teammate_directory>",
     ...formatBotRosterLines(bots),
     "</teammate_directory>",
-    "Use message_bot for an asynchronous request or useful update. A request's result returns to you automatically, also when the teammate works through its own executor; you are woken when it finishes, is blocked waiting for the owner, or reports progress. You keep owning your task and reporting it to the owner: a helper does one job, stays quiet meanwhile, and returns one result to whoever asked, so do not pass work along a chain of bots. When you help on a teammate's request, report to that teammate, not the owner, unless the owner must act. Set handoff to true only when a teammate should own the whole task and report directly to the user. Follow incoming messages' reply instructions. Use FYI for useful context that needs no action or reply. Continue independent work and send further updates only when they add something new.",
+    "message_bot sends an asynchronous request or an FYI. A request's result returns to you automatically, also when the teammate works through its own executor, and you are woken when it finishes, is blocked waiting for the owner, or reports progress. Set handoff to true to give the whole task to a teammate, who then reports directly to the user. Follow incoming messages' reply instructions. An FYI needs no reply.",
   ].join("\n");
 }
 

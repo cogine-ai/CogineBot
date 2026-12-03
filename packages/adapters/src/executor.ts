@@ -277,10 +277,8 @@ import {
 } from "./bot-messages.js";
 import {
   blockedDetail,
-  formatOutstandingDelegations,
-  formatServedRequestInstruction,
+  formatServedRequestFact,
   linkT3BindingToPeerRequest,
-  loadOutstandingDelegations,
   loadTeammateDirectory,
   recallBotRequest,
   reportPeerRunBlocked,
@@ -3210,30 +3208,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
           discoveredConnectorTools,
         );
         const exposedConnectorTools = [...discoveredConnectorTools, ...preloadedConnectorTools];
-        const continuationInstruction = formatContinuationInstruction({
-          skills: continuationSkills,
-          tools: preloadedConnectorTools,
-          tasks: continuation?.tasks,
-        });
-        // Work this Bot handed out that has not come back, so it can judge without polling.
-        const outstandingDelegations = await loadOutstandingDelegations(deps.prisma, {
-          spaceId: run.spaceId,
-          userId: run.userId,
-          botId: bot.id,
-        })
-          .then(formatOutstandingDelegations)
-          .catch(() => undefined);
         // The teammate request this run works on, if any; a T3 task it starts works on it too.
         let servedRequest: ReturnType<typeof servedPeerRequest> | undefined;
         const servedRequestOnce = () =>
           (servedRequest ??= servedPeerRequest(deps.prisma, run, continuation?.bindingId).catch(
             () => undefined,
           ));
-        const servedRequestInstruction = continuation?.bindingId
+        const servedRequestFact = continuation?.bindingId
           ? await servedRequestOnce()
-              .then((served) => formatServedRequestInstruction(deps.prisma, served))
+              .then((served) => formatServedRequestFact(deps.prisma, served))
               .catch(() => undefined)
           : undefined;
+        const continuationInstruction = formatContinuationInstruction({
+          skills: continuationSkills,
+          tools: preloadedConnectorTools,
+          tasks: continuation?.tasks,
+          servedRequest: servedRequestFact,
+        });
         const reportBlockedToRequester = (blocks: readonly MessageBlock[]) =>
           reportPeerRunBlocked(deps, run, bot, {
             pauseKey: String(fence),
@@ -10009,12 +10000,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   : undefined,
                 continuationInstruction: continuationInstruction
                   ? redactSecrets(continuationInstruction, runSecrets)
-                  : undefined,
-                outstandingDelegations: outstandingDelegations
-                  ? redactSecrets(outstandingDelegations, runSecrets)
-                  : undefined,
-                servedRequestInstruction: servedRequestInstruction
-                  ? redactSecrets(servedRequestInstruction, runSecrets)
                   : undefined,
                 hasHistoricalContext: historicalContext.length > 0,
                 historyRetrievalEnabled: contextStrategy !== "current",

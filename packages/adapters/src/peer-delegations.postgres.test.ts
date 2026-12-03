@@ -12,11 +12,8 @@ import type { ExecutorDeps } from "./executor.js";
 import { createRunExecutor } from "./executor.js";
 import { FakeSandboxProvider } from "./fake-sandbox.js";
 import { LocalAgentHomeStore } from "./home.js";
-import { ScriptedAgentRuntime } from "./scripted-runtime.js";
-import { EncryptedSecretStore } from "./secrets.js";
-import { t3WakeNonce } from "./t3-thread-wake.js";
 import {
-  formatOutstandingDelegations,
+  describeOutstandingDelegations,
   linkT3BindingToPeerRequest,
   loadOutstandingDelegations,
   loadTeammateDirectory,
@@ -25,6 +22,10 @@ import {
   returnDeferredPeerOutcome,
   servedPeerRequest,
 } from "./peer-delegations.js";
+import { ScriptedAgentRuntime } from "./scripted-runtime.js";
+import { EncryptedSecretStore } from "./secrets.js";
+import { t3WakeNonce } from "./t3-thread-wake.js";
+import { taskCatalogFromTool } from "./task-catalog.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const describePostgres =
@@ -239,7 +240,10 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       },
     });
     await f.finish(wake.id);
-    const verdict = { text: "Verdict: 3 checks passed, 1 failed (login redirect).", intent: "result" as const };
+    const verdict = {
+      text: "Verdict: 3 checks passed, 1 failed (login redirect).",
+      intent: "result" as const,
+    };
     await returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
       continuationBindingId: t3.id,
       outcome: verdict,
@@ -254,9 +258,9 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     expect(inbox[0]!.run.origin).toBe("peer_return");
     expect(inbox[0]!.received).toMatchObject({ intent: "result", text: verdict.text });
     expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
-    expect(
-      await prisma.run.findUniqueOrThrow({ where: { id: delivery.id } }),
-    ).toMatchObject({ collaborationStatus: "completed" });
+    expect(await prisma.run.findUniqueOrThrow({ where: { id: delivery.id } })).toMatchObject({
+      collaborationStatus: "completed",
+    });
   });
 
   it("returns progress while the executor still works and stays quiet on a silent wake", async () => {
@@ -329,7 +333,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     ).toEqual(["status", "result"]);
   });
 
-  it("lists T3 tasks and teammate requests in one block", async () => {
+  it("lists T3 tasks and teammate requests as bounded data", async () => {
     const f = await fixture();
     await f.request("Check the release notes");
     await f.binding(f.coder, { title: "Fix the login redirect" });
@@ -339,12 +343,19 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       botId: f.coder.bot.id,
     });
     expect(items.map((item) => item.kind).sort()).toEqual(["t3", "teammate"]);
-    const block = formatOutstandingDelegations(items) ?? "";
-    expect(block).toContain('T3 task "Fix the login redirect"');
-    expect(block).toContain("Request to Tester");
-    expect(block).toContain("waiting to start");
-    expect(block).toContain("recall_bot_request");
-    expect(formatOutstandingDelegations([])).toBeUndefined();
+    const described = describeOutstandingDelegations(items);
+    expect(described).toContainEqual(
+      expect.objectContaining({ kind: "t3", title: "Fix the login redirect" }),
+    );
+    expect(described).toContainEqual(
+      expect.objectContaining({
+        kind: "teammate",
+        botName: "Tester",
+        status: "waiting to start",
+        text: expect.stringContaining("Check the release notes"),
+      }),
+    );
+    expect(describeOutstandingDelegations([])).toEqual([]);
   });
 
   it("recalls a request before it starts and refuses one being worked on", async () => {
@@ -430,7 +441,10 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
   describe("through the executor", () => {
     async function executorWith(
       f: Awaited<ReturnType<typeof fixture>>,
-      turns: Array<{ assistant?: string; toolCalls?: Array<{ name: string; args: Record<string, unknown> }> }>,
+      turns: Array<{
+        assistant?: string;
+        toolCalls?: Array<{ name: string; args: Record<string, unknown> }>;
+      }>,
     ) {
       const scripted = new ScriptedAgentRuntime();
       const queue = [...turns];
@@ -521,11 +535,13 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
           },
         });
         await h.executor.continueRun(wake.id, "worker");
-        // The helper knows whose request it serves and that it reports there, not to the owner.
+        // The wake states whose request it serves as one fact; how to behave is built-in conduct.
         const wakeRequest = JSON.stringify(h.runScript.mock.calls[1]?.[0]);
-        expect(wakeRequest).toContain("request from your teammate Coder");
-        expect(wakeRequest).toContain("not the owner");
-        expect(wakeRequest).toContain("NO_RESPONSE");
+        expect(wakeRequest).toContain(
+          `This task works on a request from Coder (bot id ${f.coder.bot.id}); your final reply returns to them.`,
+        );
+        expect(wakeRequest).not.toContain("report to the requester, not the owner");
+        expect(wakeRequest).not.toContain("Your final text in this turn goes back to them");
         const inbox = await f.coderInbox();
         expect(inbox).toHaveLength(1);
         expect(inbox[0]!.received).toMatchObject({
@@ -545,7 +561,10 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       const h = await executorWith(f, [
         {
           toolCalls: [
-            { name: "spawn_bot", args: { name: "Helper", prompt: "Assist", computer_mode: "team" } },
+            {
+              name: "spawn_bot",
+              args: { name: "Helper", prompt: "Assist", computer_mode: "team" },
+            },
           ],
         },
       ]);
@@ -569,7 +588,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       }
     });
 
-    it("shows the requester its outstanding delegations in the turn", async () => {
+    it("keeps outstanding delegations out of the turn and reachable through task_catalog", async () => {
       const f = await fixture();
       await f.request("Check the release notes");
       await f.finish(f.coderRun.id);
@@ -599,9 +618,27 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       try {
         await h.executor.continueRun(next.id, "worker");
         const request = JSON.stringify(h.runScript.mock.calls[0]?.[0]);
-        expect(request).toContain("outstanding_delegations");
-        expect(request).toContain("Request to Tester");
+        expect(request).not.toContain("outstanding_delegations");
+        expect(request).not.toContain("Work you delegated that has not come back yet");
         expect(request).toContain("[model: gpt-test; in progress: 1]");
+
+        const catalog = await taskCatalogFromTool(
+          { prisma },
+          {
+            spaceId: f.spaceId,
+            userId: f.spaceId,
+            botId: f.coder.bot.id,
+            tools: [],
+          },
+        );
+        expect(catalog.delegations).toEqual([
+          expect.objectContaining({
+            kind: "teammate",
+            botName: "Tester",
+            text: expect.stringContaining("Check the release notes"),
+          }),
+        ]);
+        expect(catalog.delegationsNote).toContain("recall_bot_request");
       } finally {
         await h.cleanup();
       }

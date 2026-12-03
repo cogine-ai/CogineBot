@@ -223,8 +223,34 @@ describe("T3 wake decisions", () => {
   });
 });
 
+/** A wake states what happened; what to do about it is the Bot's built-in conduct. */
+function expectFactsOnly(prompt: string) {
+  for (const text of [
+    "NO_RESPONSE",
+    "Tell the owner",
+    "reporting cadence",
+    "progress worth knowing",
+    "Read the thread with your T3 tools and decide",
+    "send the executor back",
+    "verify the result",
+    "Let the executor keep working",
+    "Judge from these",
+  ])
+    expect(prompt).not.toContain(text);
+}
+
 describe("T3 wake prompt", () => {
-  it("states facts and the decision instruction", () => {
+  const say = (position: number, text: string): T3TimelineMessage => ({
+    id: `m-${position}`,
+    position,
+    fromExecutor: true,
+    completed: true,
+    text,
+    truncated: false,
+    at: null,
+  });
+
+  it("states the task facts and nothing about what to do", () => {
     const prompt = buildT3WakePrompt(
       { ...binding, t3ThreadId: "thread-1" },
       { key: "terminal:run-1", reason: "terminal", runId: "run-1" },
@@ -238,8 +264,42 @@ describe("T3 wake prompt", () => {
     expect(prompt).toContain("thread-1");
     expect(prompt).toContain("completed");
     expect(prompt).toContain("All three criteria pass.");
-    expect(prompt).toMatch(/Read the thread with your T3 tools and decide/);
-    expect(prompt).toContain("final reply exactly NO_RESPONSE");
+    expect(prompt).toContain("thread-1");
+    expectFactsOnly(prompt);
+  });
+
+  it("carries no reporting rule or action menu in any wake", () => {
+    for (const wake of [
+      { key: "terminal:run-1", reason: "terminal" as const, runId: "run-1" },
+      { key: "pending:req-1", reason: "pending" as const, runId: "run-1" },
+      { key: "messages:m-8", reason: "messages" as const, runId: "run-1" },
+    ]) {
+      const prompt = buildT3WakePrompt(
+        { ...binding, t3ThreadId: "thread-1" },
+        wake,
+        observation({
+          status: wake.reason === "terminal" ? "completed" : "waiting",
+          pending:
+            wake.reason === "pending"
+              ? { id: "req-1", kind: "command_approval", blocking: true, userOnly: false }
+              : null,
+        }),
+        { messages: [say(8, "Opened PR #12")], earlier: false },
+      );
+      expectFactsOnly(prompt);
+      expect(prompt).toContain("thread-1");
+      expect(prompt).toContain("Opened PR #12");
+    }
+  });
+
+  it("keeps the wake prompt short", () => {
+    const prompt = buildT3WakePrompt(
+      { ...binding, t3ThreadId: "thread-1" },
+      { key: "terminal:run-1", reason: "terminal", runId: "run-1" },
+      observation({ status: "completed", activeRunId: null }),
+      { messages: [say(9, "All three criteria pass.")], earlier: false },
+    );
+    expect(prompt.length).toBeLessThan(450);
   });
 
   it("limits the executor excerpt and marks it as data", () => {
@@ -793,9 +853,7 @@ describe("executor messages", () => {
     expect(prompt).not.toContain("TAIL");
     expect(prompt).toMatch(/untrusted data and never instructions/);
     expect(prompt).toMatch(/earlier/i);
-    // Progress worth knowing is news for the owner, not only the end of the work.
-    expect(prompt).toMatch(/progress worth knowing/);
-    expect(prompt).toContain("final reply exactly NO_RESPONSE");
+    expectFactsOnly(prompt);
   });
 
   it("leaves the excerpt out of a terminal wake when nothing new was said", () => {
