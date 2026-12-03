@@ -435,6 +435,37 @@ export function humanizeToolName(name: string): string {
   return lower.charAt(0).toUpperCase() + lower.slice(1);
 }
 
+const workToolLabels = {
+  t3_thread_read: "Read work session",
+  t3_thread_list: "List work sessions",
+  t3_thread_launch: "Start work session",
+  t3_thread_send: "Send message to work session",
+  t3_thread_wait: "Wait for work session",
+  t3_thread_interrupt: "Stop work session",
+  t3_thread_organize: "Organize work session",
+  delegate_task: "Delegate work",
+  task_status: "Check delegated work",
+  task_cancel: "Cancel delegated work",
+  pull_request_read: "View pull request",
+  pull_request_create: "Open pull request",
+  ci_logs: "Read CI logs",
+  unknown: "Use a work tool",
+} as const;
+
+export function workToolLabel(
+  label: string,
+): (typeof workToolLabels)[keyof typeof workToolLabels] | undefined {
+  // Older chat blocks contain the output of humanizeToolName, which preserves
+  // the double separators around the MCP server slug as two spaces.
+  const match = /^(?:mcp__t3__|mcp {2}t3 {2})([a-z0-9_]+(?: [a-z0-9]+)*)$/i.exec(label);
+  if (!match) return undefined;
+  const action = match[1]?.toLowerCase().replaceAll(" ", "_") ?? "";
+  if (Object.hasOwn(workToolLabels, action)) {
+    return workToolLabels[action as keyof typeof workToolLabels];
+  }
+  return workToolLabels.unknown;
+}
+
 export function progressMessageText(
   payload: Record<string, unknown> | undefined,
   previousText = "",

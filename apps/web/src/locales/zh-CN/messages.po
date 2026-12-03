@@ -8278,3 +8278,59 @@ msgstr "省略不可用的备用模型并保存？"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Backups"
 msgstr "备用"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Cancel delegated work"
+msgstr "取消委派工作"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Check delegated work"
+msgstr "查看委派工作进度"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Delegate work"
+msgstr "委派工作"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "List work sessions"
+msgstr "列出工作会话"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Open pull request"
+msgstr "创建拉取请求"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Organize work session"
+msgstr "整理工作会话"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Read CI logs"
+msgstr "查看 CI 日志"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Read work session"
+msgstr "查看工作会话"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Send message to work session"
+msgstr "向工作会话发送消息"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Start work session"
+msgstr "启动工作会话"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Stop work session"
+msgstr "停止工作会话"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Use a work tool"
+msgstr "使用工作工具"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "View pull request"
+msgstr "查看拉取请求"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Wait for work session"
+msgstr "等待工作会话"
