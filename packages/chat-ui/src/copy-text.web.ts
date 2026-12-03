@@ -28,16 +28,16 @@ function copyBySelection(text: string): boolean {
     return false;
   } finally {
     field.remove();
-    active?.focus({ preventScroll: true });
-    if (anchor?.isConnected && focus?.isConnected) {
-      try {
+    try {
+      active?.focus({ preventScroll: true });
+      if (anchor?.isConnected && focus?.isConnected) {
         selection?.setBaseAndExtent(anchor, anchorOffset, focus, focusOffset);
-      } catch {
-        // A copy or focus handler can edit the selected content and invalidate these offsets.
       }
-    }
-    if (input && start != null && end != null) {
-      input.setSelectionRange(start, end, direction ?? undefined);
+      if (input && start != null && end != null) {
+        input.setSelectionRange(start, end, direction ?? undefined);
+      }
+    } catch {
+      // Copy and focus handlers can invalidate the saved selection. Keep the copy result.
     }
   }
 }

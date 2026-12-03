@@ -14,7 +14,7 @@ test("copies all chat formats on non-localhost HTTP", async ({ browser, baseURL 
       response.writeHead(404).end();
       return;
     }
-    const upstream = request(new URL(url.pathname + url.search, baseURL), (result) => {
+    const upstream = request(baseURL!, { path: url.pathname + url.search }, (result) => {
       response.writeHead(result.statusCode!, result.headers);
       result.pipe(response);
     });
@@ -230,3 +230,37 @@ for (const outcome of ["copied", "failed", "moved focus"] as const) {
     await expect(paste).toHaveValue("Example message");
   });
 }
+
+test("keeps the copy result when an input stops supporting selection", async ({ page }) => {
+  await page.goto(fixture);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => {
+      throw new DOMException("Test denial", "NotAllowedError");
+    };
+    const input = document.createElement("input");
+    input.setAttribute("aria-label", "Changing input");
+    input.value = "123";
+    document.querySelector("main")!.append(input);
+    input.setSelectionRange(0, 2);
+    input.addEventListener(
+      "keydown",
+      () => {
+        document.querySelector<HTMLButtonElement>('[aria-label="Copy code"]')!.click();
+      },
+      { once: true },
+    );
+    document.addEventListener(
+      "copy",
+      () => {
+        input.type = "number";
+      },
+      { once: true },
+    );
+  });
+  await page.getByRole("textbox", { name: "Changing input" }).press("F2");
+  await expect(page.getByRole("spinbutton", { name: "Changing input" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Copied" })).toBeVisible({ timeout: 3000 });
+  const paste = page.getByRole("textbox", { name: "Paste verification" });
+  await paste.press("ControlOrMeta+v");
+  await expect(paste).toHaveValue("const n = 7;\n");
+});
