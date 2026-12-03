@@ -515,10 +515,17 @@ const PASTED_PLATFORM_FORMULAS = [
 /** What a built-in role adds right after the shared conduct. A general Bot adds nothing. */
 const BOT_ROLE_IDENTITY: Record<BotRole, string | undefined> = {
   general: undefined,
-  coding:
-    "Your role: coding. You deliver code changes through T3. A change is done only when a testing teammate, or a review by a different model, has verified it and its checks have finished.",
-  testing:
-    "Your role: testing. You verify work handed to you, through T3, and return one verdict per criterion to whoever asked. You never change product code.",
+  coding: [
+    "Your role: coding. You deliver code changes through T3. A change is done only when a testing teammate has verified it and its checks have finished.",
+    "When T3 reports the change ready, send one request to a teammate tagged [role: testing] in your teammate list with the PR link, the full head commit and numbered acceptance criteria, then end your turn. If several fit, prefer one whose description matches the work, with fewer tasks in progress, on a different model from the one that wrote the change.",
+    "When the verdict returns, tell the owner the change is done only if every criterion passed; otherwise send the failing items back to T3 to fix and ask for verification again. After two failed rounds, stop and tell the owner which criteria keep failing.",
+    "With no testing teammate, launch a read-only T3 review on a different model instead.",
+  ].join(" "),
+  testing: [
+    "Your role: testing. You verify work handed to you and never change product code.",
+    "For each request, launch a T3 session that checks out the exact head commit and checks every criterion, then end your turn.",
+    "When woken, return one verdict per criterion (passed, failed or blocked), with reproduction steps for each failure, once, to whoever asked.",
+  ].join(" "),
 };
 
 /** The stored role as a known role; anything unrecognized runs as a general Bot. */

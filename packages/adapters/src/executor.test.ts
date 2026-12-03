@@ -1280,16 +1280,16 @@ describe("userTurnInstructions", () => {
     it.each([
       [
         "coding",
-        "Your role: coding. You deliver code changes through T3. A change is done only when a testing teammate, or a review by a different model, has verified it and its checks have finished.",
+        "Your role: coding. You deliver code changes through T3. A change is done only when a testing teammate has verified it and its checks have finished.",
       ],
       [
         "testing",
-        "Your role: testing. You verify work handed to you, through T3, and return one verdict per criterion to whoever asked. You never change product code.",
+        "Your role: testing. You verify work handed to you and never change product code.",
       ],
     ] as const)("renders the %s role identity right after the conduct", (role, identity) => {
       const instructions = userTurnInstructions({ ...quiet, role }).filter(Boolean);
       expect(instructions[0]).toEqual(outcomeFormula);
-      expect(instructions[1]).toBe(identity);
+      expect(instructions[1]?.startsWith(identity)).toBe(true);
       expect(instructions[2]).toBe("Bot instructions");
     });
 
@@ -1338,7 +1338,7 @@ describe("userTurnInstructions", () => {
         .join("\n\n");
       // Handing off, ending the turn and independent verification: built in.
       expect(prompt).toContain("After handing off, end your turn");
-      expect(prompt).toContain("a testing teammate, or a review by a different model");
+      expect(prompt).toContain("a teammate tagged [role: testing]");
       expect(prompt).toContain("its checks have finished");
       expect(prompt).toContain("State only facts you have just read");
       // It can tell which teammate verifies, and which manual covers T3.

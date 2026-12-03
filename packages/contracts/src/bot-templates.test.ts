@@ -57,7 +57,7 @@ describe("built-in bot templates", () => {
         role: "testing",
         name: "测试",
         title: "独立验收并反馈问题",
-        description: "在自己的长期工作区跑测试和浏览器，把逐项结论交回请求方。",
+        description: "按验收标准逐条检查交来的改动，把结论交回请求方。",
         instructions: "",
         examplePrompt: "按已确认的行为验收这项改动，给我可复现的测试结果。",
         requiredApps: [],
