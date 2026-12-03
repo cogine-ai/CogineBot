@@ -1267,7 +1267,7 @@ describe("userTurnInstructions", () => {
         "When a teammate asks you for help, return one result to them, unless they handed you the whole task.",
       );
       expect(formula).toContain(
-        "Ask the owner before anything irreversible, costly, outside your bounds, or involving secrets.",
+        "Ask the owner before anything irreversible, costly, outside your bounds, or involving the owner's secrets.",
       );
       expect(formula.split("\n")).toHaveLength(4);
     });
