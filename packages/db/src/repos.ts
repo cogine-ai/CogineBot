@@ -1,6 +1,7 @@
 import type {
   Actor,
   Bot,
+  BotRole,
   BotSection,
   MessageBlock,
   RemovedBotSection,
@@ -39,6 +40,7 @@ export type CreateBotRecordsInput = {
   color?: string;
   parentBotId?: string | null;
   computerMode?: ComputerMode;
+  role?: BotRole;
   spawnKey?: string;
   memoryScope?: "isolated" | "shared" | null;
   modelProvider?: string | null;
@@ -117,6 +119,7 @@ export async function createBotRecordsInTransaction(
       description: input.description,
       instructions: input.instructions,
       notifyOnFinish: input.notifyOnFinish,
+      role: input.role ?? "general",
       color,
       position: (positions._max.position ?? -1) + 1,
       parentBotId: input.parentBotId ?? null,
@@ -261,6 +264,7 @@ function mapBot(
     thinkingLevel?: string | null;
     teamChatAmbientEnabled?: boolean;
     teamChatRules?: string;
+    role?: string;
     disabledBuiltinTools?: string[];
     webhookSecretId?: string | null;
     spawnKey?: string | null;
@@ -294,6 +298,7 @@ function mapBot(
     status,
     runErrorId,
     computerMode: bot.computer ? parseComputerMode(bot.computer.scope) : "team",
+    role: (bot.role ?? "general") as BotRole,
     createdAt: bot.createdAt.toISOString(),
     updatedAt: bot.updatedAt.toISOString(),
     voiceId: bot.voiceId ?? null,
@@ -721,6 +726,7 @@ export function createRepos(prisma: PrismaClient) {
         color?: string;
         parentBotId?: string | null;
         computerMode?: ComputerMode;
+        role?: BotRole;
         spawnKey?: string;
         modelProvider?: string | null;
         modelId?: string | null;

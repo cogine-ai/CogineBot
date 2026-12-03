@@ -102,6 +102,7 @@ const bot = {
   preview: "",
   status: "idle",
   computerMode: "dedicated",
+  role: "general",
   updatedAt: "2026-09-01T00:00:00.000Z",
   createdAt: "2026-09-01T00:00:00.000Z",
   voiceId: null,
@@ -174,6 +175,64 @@ async function renderSettings(onSave: (patch: SavePatch) => Promise<void>, curre
   const tools = container.querySelector<HTMLButtonElement>('[data-page="tools"]')!;
   if (!container.querySelector('[id$="-disabled-tools"]')) await act(async () => tools.click());
 }
+
+async function renderMainSettings(
+  onSave: (patch: SavePatch & { role?: string }) => Promise<void>,
+  currentBot: Bot,
+) {
+  await act(async () => {
+    root.render(
+      <BotSettings
+        bot={currentBot}
+        memoryProviderConfigured={false}
+        onSkillsChange={() => undefined}
+        onSave={async (patch) => {
+          await onSave(patch);
+          return undefined;
+        }}
+        onExport={async () => undefined}
+        onClear={() => undefined}
+      />,
+    );
+  });
+  await flush();
+}
+
+describe("BotSettings role", () => {
+  const select = () => container.querySelector<HTMLSelectElement>('select[id$="-role"]')!;
+
+  it("shows the Bot's role and offers the three built-in roles", async () => {
+    await renderMainSettings(async () => undefined, { ...bot, role: "coding" });
+
+    expect(select().value).toBe("coding");
+    expect([...select().options].map((option) => option.value)).toEqual([
+      "general",
+      "coding",
+      "testing",
+    ]);
+  });
+
+  it("saves only the role when it is changed", async () => {
+    const onSave = vi.fn<(patch: SavePatch & { role?: string }) => Promise<void>>(
+      async () => undefined,
+    );
+    await renderMainSettings(onSave, { ...bot, role: "general" });
+
+    await act(async () => {
+      const element = select();
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(
+        element,
+        "testing",
+      );
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledWith({ role: "testing" });
+    expect(select().value).toBe("testing");
+  });
+});
 
 describe("BotSettings disabled tools", () => {
   it("omits the disabled-tool list from an unrelated save", async () => {

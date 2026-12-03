@@ -1401,6 +1401,10 @@ msgstr "Cloud"
 msgid "Code"
 msgstr "Code"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Coding"
+msgstr ""
+
 #. placeholder {0}: item.chat.name
 #: src/pages/Shell.tsx
 msgid "Collapse {0}"
@@ -2861,6 +2865,7 @@ msgid "Gateway ID"
 msgstr "ID de passerelle"
 
 #: src/pages/SettingsOverlay.tsx
+#: src/pages/shell/bot-settings.tsx
 msgid "General"
 msgstr "Général"
 
@@ -4560,6 +4565,10 @@ msgstr "Vérifier l’accès aux outils"
 msgid "Revoke"
 msgstr "Révoquer"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Role"
+msgstr ""
+
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Room guidance"
 msgstr "Guide de la salle"
@@ -5251,6 +5260,10 @@ msgstr "Exécution de test"
 #: src/components/ModelConnectionPreflightNotice.tsx
 msgid "Test sign-in"
 msgstr "Tester la connexion"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Testing"
+msgstr ""
 
 #: src/components/ModelConnectionPreflightNotice.tsx
 msgid "Testing…"

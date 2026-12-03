@@ -8,6 +8,7 @@ const draft = (): BotCreationDraft => ({
   name: "Private editor",
   description: "Public role",
   instructions: "  Private rules\nKeep whitespace.  ",
+  role: "coding",
 });
 const submission = (version = 1) => ({
   draft: draft(),
@@ -35,6 +36,7 @@ const bot = (spawnKey: string, values: Partial<Bot> = {}): Bot => ({
   status: "idle",
   runErrorId: null,
   computerMode: "team",
+  role: "coding",
   updatedAt: "2026-10-24T00:00:00Z",
   createdAt: "2026-10-24T00:00:00Z",
   voiceId: null,
@@ -95,6 +97,7 @@ describe("bot creation intent", () => {
     wait.resolve(bot("bot-create:nonce-1"));
     const receipt = await first;
     expect(receipt.submitted.draft.instructions).toBe("  Private rules\nKeep whitespace.  ");
+    expect(receipt.submitted.draft.role).toBe("coding");
     expect(receipt.submitted.draftVersion).toBe(1);
     expect(receipt.exampleNonce).toBe("bot-example:nonce-2");
     expect(receipt.spawnKey).toBe("bot-create:nonce-1");

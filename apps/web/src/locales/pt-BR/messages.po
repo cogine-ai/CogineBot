@@ -1401,6 +1401,10 @@ msgstr "Nuvem"
 msgid "Code"
 msgstr "Código"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Coding"
+msgstr ""
+
 #. placeholder {0}: item.chat.name
 #: src/pages/Shell.tsx
 msgid "Collapse {0}"
@@ -2861,6 +2865,7 @@ msgid "Gateway ID"
 msgstr "ID do gateway"
 
 #: src/pages/SettingsOverlay.tsx
+#: src/pages/shell/bot-settings.tsx
 msgid "General"
 msgstr "Geral"
 
@@ -4560,6 +4565,10 @@ msgstr "Revisar acesso às ferramentas"
 msgid "Revoke"
 msgstr ""
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Role"
+msgstr ""
+
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Room guidance"
 msgstr ""
@@ -5251,6 +5260,10 @@ msgstr ""
 #: src/components/ModelConnectionPreflightNotice.tsx
 msgid "Test sign-in"
 msgstr "Testar login"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Testing"
+msgstr ""
 
 #: src/components/ModelConnectionPreflightNotice.tsx
 msgid "Testing…"

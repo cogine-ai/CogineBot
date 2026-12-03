@@ -25,6 +25,7 @@ import type { Actor, Bot, ProductEvent } from "@rakazo/contracts";
 import {
   BOT_CREATION_NOT_WRITTEN_REASON,
   BOT_INSTRUCTIONS_CONFLICT_REASON,
+  BotRoleSchema,
   DelegatedApprovalAction,
   isBotCreationSpawnKey,
   normalizeCreateBotProfile,
@@ -436,6 +437,7 @@ export function createBotAndThreadRoutes({
             notifyOnFinish: source.notifyOnFinish,
             color: source.color,
             computerMode: source.computer?.scope === "dedicated" ? "dedicated" : "team",
+            role: BotRoleSchema.catch("general").parse(source.role),
             modelProvider: source.modelProvider,
             modelId: source.modelId,
             modelCredentialId: source.modelCredentialId,
@@ -844,6 +846,7 @@ export function createBotAndThreadRoutes({
               ? { teamChatAmbientEnabled: input.teamChatAmbientEnabled }
               : {}),
             ...(input.teamChatRules !== undefined ? { teamChatRules: input.teamChatRules } : {}),
+            ...(input.role !== undefined ? { role: input.role } : {}),
             ...(input.disabledBuiltinTools !== undefined
               ? { disabledBuiltinTools: input.disabledBuiltinTools }
               : {}),

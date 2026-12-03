@@ -123,6 +123,7 @@ const chief: Bot = {
   status: "idle",
   runErrorId: null,
   computerMode: "team",
+  role: "general",
   updatedAt: "2026-01-01T00:00:00Z",
   createdAt: "2026-01-01T00:00:00Z",
   voiceId: null,

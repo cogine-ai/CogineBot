@@ -59,7 +59,7 @@ const scenarios = [
     title: "实现并验证代码改动",
     description: "处理代码任务，提供可复现的验证结果。",
     instructions:
-      "你负责把一件代码工作做到底。用 skill_read 读取「派活与验收」，将实现和自验一次交给编码会话；需要独立验收时先请合适的测试 Bot 帮忙，没有再换模型独立审查。按完成标准读回交付后直接向用户汇报。",
+      "做代码工作前，先用 skill_read 读取「派活与验收」，了解怎么用 T3 派活、读回进展和核对交付。",
     example: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
   },
   {
@@ -68,7 +68,7 @@ const scenarios = [
     title: "独立验收并反馈问题",
     description: "在自己的长期工作区跑测试和浏览器，把逐项结论交回请求方。",
     instructions:
-      "你负责独立验收。收到验收请求时，用 skill_read 读取「独立验收」：在每个项目固定的长期 T3 工作区切到要测的版本、准备好依赖后跑测试和浏览器检查，不改产品代码，最后逐项写明通过、失败或未执行，一次交回请求方。把这个项目怎么测记在记忆里。",
+      "验收前，先用 skill_read 读取「独立验收」，了解怎么用自己的 T3 工作区跑测试和浏览器检查。",
     example: "按已确认的行为验收这项改动，给我可复现的测试结果。",
   },
   {
@@ -142,6 +142,8 @@ for (const scenario of scenarios) {
     let form = await choose(page, scenario);
     const computerMode = scenario.id === "testing-v1" ? "dedicated" : "team";
     const computerOption = computerMode === "dedicated" ? "private" : "team";
+    const role =
+      scenario.id === "coding-v1" ? "coding" : scenario.id === "testing-v1" ? "testing" : "general";
     await expect(form.getByTestId(`create-bot-${computerOption}`)).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -208,6 +210,7 @@ for (const scenario of scenarios) {
       instructions: rules,
       notifyOnFinish: true,
       computerMode,
+      role,
       spawnKey: expect.stringMatching(/^bot-create:.+/),
     });
     const botId = activeBotId(page);
@@ -216,6 +219,7 @@ for (const scenario of scenarios) {
       description: "Public team role",
       instructions: rules,
       computerMode,
+      role,
     });
     const example = page.getByRole("button", { name: "Try example", exact: true });
     await expect(example).toBeEnabled();

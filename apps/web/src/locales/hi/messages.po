@@ -1401,6 +1401,10 @@ msgstr "क्लाउड"
 msgid "Code"
 msgstr "कोड"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Coding"
+msgstr ""
+
 #. placeholder {0}: item.chat.name
 #: src/pages/Shell.tsx
 msgid "Collapse {0}"
@@ -2861,6 +2865,7 @@ msgid "Gateway ID"
 msgstr "गेटवे आईडी"
 
 #: src/pages/SettingsOverlay.tsx
+#: src/pages/shell/bot-settings.tsx
 msgid "General"
 msgstr "सामान्य"
 
@@ -4560,6 +4565,10 @@ msgstr "टूल की अनुमति जाँचें"
 msgid "Revoke"
 msgstr ""
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Role"
+msgstr ""
+
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Room guidance"
 msgstr ""
@@ -5251,6 +5260,10 @@ msgstr ""
 #: src/components/ModelConnectionPreflightNotice.tsx
 msgid "Test sign-in"
 msgstr "साइन-इन का परीक्षण करें"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Testing"
+msgstr ""
 
 #: src/components/ModelConnectionPreflightNotice.tsx
 msgid "Testing…"

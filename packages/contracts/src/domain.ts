@@ -25,6 +25,14 @@ import { RunTriggerSchema } from "./runs.js";
 export const ComputerModeSchema = z.enum(["team", "dedicated"]);
 export type ComputerMode = z.infer<typeof ComputerModeSchema>;
 
+/**
+ * The built-in job a Bot does. The platform renders the matching role identity right after its
+ * shared conduct; `general` adds nothing.
+ */
+export const BOT_ROLES = ["general", "coding", "testing"] as const;
+export const BotRoleSchema = z.enum(BOT_ROLES);
+export type BotRole = z.infer<typeof BotRoleSchema>;
+
 export const MemoryScopeSchema = z.enum(["isolated", "shared"]);
 export type MemoryScopeValue = z.infer<typeof MemoryScopeSchema>;
 
@@ -88,6 +96,7 @@ export const BotSchema = z.object({
   status: z.string(),
   runErrorId: Id.nullable().default(null),
   computerMode: ComputerModeSchema,
+  role: BotRoleSchema.default("general"),
   updatedAt: z.string(),
   createdAt: z.string(),
   voiceId: z.string().nullable(),
@@ -420,6 +429,7 @@ export const CreateBotInput = z.object({
   notifyOnFinish: z.boolean().default(true),
   color: BotAvatarValueSchema.optional(),
   computerMode: ComputerModeSchema.default("team"),
+  role: BotRoleSchema.default("general"),
   /** Idempotency key within a space (unique with spaceId). */
   spawnKey: z.string().trim().min(1).max(120).optional(),
 });
@@ -497,6 +507,7 @@ export const UpdateBotInput = z
     instructions: z.string().max(BOT_INSTRUCTIONS_MAX_LENGTH).optional(),
     expectedInstructions: z.string().max(BOT_INSTRUCTIONS_MAX_LENGTH).optional(),
     notifyOnFinish: z.boolean().optional(),
+    role: BotRoleSchema.optional(),
     color: BotAvatarValueSchema.optional(),
     pinned: z.boolean().optional(),
     memoryScope: MemoryScopeSchema.nullable().optional(),

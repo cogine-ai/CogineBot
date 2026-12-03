@@ -175,6 +175,7 @@ export function createBotCreation(options: {
             instructions: input.draft.instructions,
             notifyOnFinish: input.draft.notifyOnFinish,
             computerMode: input.draft.computerMode,
+            role: input.draft.role,
           }),
           draftVersion: input.draftVersion,
           template: input.template

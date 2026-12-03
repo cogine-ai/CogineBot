@@ -7,6 +7,7 @@ describe("built-in bot templates", () => {
       {
         templateId: "research-v1",
         version: 1,
+        role: "general",
         name: "资料研究",
         title: "查证资料并给出来源",
         description: "围绕问题检索资料、核对关键事实，整理有出处的结论。",
@@ -18,6 +19,7 @@ describe("built-in bot templates", () => {
       {
         templateId: "documents-v1",
         version: 1,
+        role: "general",
         name: "文档整理",
         title: "把材料整理成可交付文档",
         description: "整理用户提供的材料，保留原意、出处和待确认项。",
@@ -29,6 +31,7 @@ describe("built-in bot templates", () => {
       {
         templateId: "email-draft-v1",
         version: 1,
+        role: "general",
         name: "邮件草稿",
         title: "整理邮件并准备回复",
         description: "归纳邮件上下文，起草供用户审阅的回复。",
@@ -40,28 +43,31 @@ describe("built-in bot templates", () => {
       {
         templateId: "coding-v1",
         version: 1,
+        role: "coding",
         name: "编程",
         title: "实现并验证代码改动",
         description: "处理代码任务，提供可复现的验证结果。",
         instructions:
-          "你负责把一件代码工作做到底。用 skill_read 读取「派活与验收」，将实现和自验一次交给编码会话；需要独立验收时先请合适的测试 Bot 帮忙，没有再换模型独立审查。按完成标准读回交付后直接向用户汇报。",
+          "做代码工作前，先用 skill_read 读取「派活与验收」，了解怎么用 T3 派活、读回进展和核对交付。",
         examplePrompt: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
         requiredApps: [],
       },
       {
         templateId: "testing-v1",
         version: 1,
+        role: "testing",
         name: "测试",
         title: "独立验收并反馈问题",
         description: "在自己的长期工作区跑测试和浏览器，把逐项结论交回请求方。",
         instructions:
-          "你负责独立验收。收到验收请求时，用 skill_read 读取「独立验收」：在每个项目固定的长期 T3 工作区切到要测的版本、准备好依赖后跑测试和浏览器检查，不改产品代码，最后逐项写明通过、失败或未执行，一次交回请求方。把这个项目怎么测记在记忆里。",
+          "验收前，先用 skill_read 读取「独立验收」，了解怎么用自己的 T3 工作区跑测试和浏览器检查。",
         examplePrompt: "按已确认的行为验收这项改动，给我可复现的测试结果。",
         requiredApps: [],
       },
       {
         templateId: "coordinator-v1",
         version: 1,
+        role: "general",
         name: "主 Bot",
         title: "把整件任务交给负责人",
         description: "接收需求，交给一个合适的 Bot 负责到底。",
@@ -83,6 +89,13 @@ describe("template creation drafts", () => {
     expect(botTemplateDraft(template).computerMode).toBe("dedicated");
   });
 
+  it("carries the template's role into the draft", () => {
+    expect(botTemplateDraft(getBotTemplate("coding-v1", 1)!).role).toBe("coding");
+    expect(botTemplateDraft(getBotTemplate("testing-v1", 1)!).role).toBe("testing");
+    expect(botTemplateDraft(getBotTemplate("coordinator-v1", 1)!).role).toBe("general");
+    expect(botTemplateDraft(null).role).toBe("general");
+  });
+
   it("keeps edits independent from immutable templates and blank defaults", () => {
     const template = getBotTemplate("research-v1", 1)!;
     const draft = botTemplateDraft(template);
@@ -94,6 +107,7 @@ describe("template creation drafts", () => {
         "先明确研究问题和时间范围。优先一手资料，区分事实、推断和未知；关键结论附来源与日期。需要账号或付费资源时沿产品确认流程，不自行发布。",
       notifyOnFinish: true,
       computerMode: "team",
+      role: "general",
     });
     draft.instructions = "  My edited rules.  ";
     expect(botTemplateDraft(template).instructions).toBe(
@@ -106,6 +120,7 @@ describe("template creation drafts", () => {
       instructions: "",
       notifyOnFinish: true,
       computerMode: "team",
+      role: "general",
     });
     expect(() => {
       (template as { name: string }).name = "Changed";

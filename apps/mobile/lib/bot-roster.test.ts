@@ -21,6 +21,7 @@ function bot(id = "bot-1"): Bot {
     unread: false,
     updatedAt: "2026-01-01T00:00:00.000Z",
     computerMode: "team",
+    role: "general",
     modelProvider: null,
     modelId: null,
     thinkingLevel: null,

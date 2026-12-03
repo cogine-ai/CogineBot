@@ -107,6 +107,7 @@ function bot(description = "Billing"): Bot {
     status: "idle",
     runErrorId: null,
     computerMode: "team",
+    role: "general",
     updatedAt: "2026-09-01T00:00:00.000Z",
     createdAt: "2026-09-01T00:00:00.000Z",
     voiceId: null,

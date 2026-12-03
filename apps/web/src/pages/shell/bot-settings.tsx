@@ -81,6 +81,7 @@ type Field =
   | "model"
   | "thinking"
   | "computer"
+  | "role"
   | "memory"
   | "notifications"
   | "readAloud"
@@ -303,6 +304,7 @@ function SettingsContent({
   const instructions = useSettingValue(bot.instructions);
   const color = useSettingValue(bot.color);
   const computer = useSettingValue(bot.computerMode);
+  const role = useSettingValue(bot.role);
   const memory = useSettingValue(bot.memoryScope);
   const notifications = useSettingValue(bot.notifyOnFinish ?? true, bot);
   const voice = useSettingValue(bot.voiceId);
@@ -955,6 +957,24 @@ function SettingsContent({
             {fieldError("instructions")}
           </div>
           <div className={sectionClass}>
+            <SettingRow label={t`Role`} htmlFor={`${ids}-role`}>
+              <NativeSelect
+                id={`${ids}-role`}
+                className={selectClass}
+                {...invalid("role")}
+                disabled={pending.has("role")}
+                value={role.value}
+                onChange={(event) => {
+                  const value = event.target.value as Bot["role"];
+                  storeValue("role", role, value, { role: value });
+                }}
+              >
+                <NativeSelectOption value="general">{t`General`}</NativeSelectOption>
+                <NativeSelectOption value="coding">{t`Coding`}</NativeSelectOption>
+                <NativeSelectOption value="testing">{t`Testing`}</NativeSelectOption>
+              </NativeSelect>
+            </SettingRow>
+            {fieldError("role")}
             <SettingRow label={t`Model`} htmlFor={`${ids}-model`}>
               <NativeSelect
                 id={`${ids}-model`}
