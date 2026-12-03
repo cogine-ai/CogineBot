@@ -1,9 +1,14 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import { CLOUDFLARE_AI_GATEWAY_CONFIG_MESSAGE } from "@rakazo/contracts";
-import { ONCE_ROUTINE_CRON } from "@rakazo/core";
+import {
+  formatSkillsCatalogInstruction,
+  ONCE_ROUTINE_CRON,
+  renderBotDirectory,
+} from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { describe, expect, it, vi } from "vitest";
+import { BUILTIN_AGENT_SKILLS } from "./builtin-skills.js";
 import { builtinAgentTools } from "./builtin-tools.js";
 import {
   appendToolCompletionAudit,
@@ -1349,6 +1354,42 @@ describe("userTurnInstructions", () => {
       }).filter(Boolean);
       expect(busy.slice(0, stable.length)).toEqual(stable);
       expect(busy.filter((block) => block!.startsWith("You deliver code changes"))).toHaveLength(1);
+    });
+
+    it("equips a new coding Bot with no owner instructions without anyone reminding it", () => {
+      const catalog = formatSkillsCatalogInstruction(
+        BUILTIN_AGENT_SKILLS.map(({ name, description }) => ({
+          name,
+          description,
+          source: "builtin" as const,
+          readOnly: true,
+        })) as never,
+        { catalogAvailable: true },
+      );
+      const directory = renderBotDirectory([
+        { id: "bot_tess", name: "Tess", title: "Checks work", role: "testing" },
+        { id: "bot_gina", name: "Gina", role: "general" },
+      ]);
+      const prompt = userTurnInstructions({
+        ...quiet,
+        role: "coding",
+        botInstructions: "",
+        botDirectory: directory,
+        agentSkillsLine: catalog,
+      })
+        .filter(Boolean)
+        .join("\n\n");
+      // Dispatch, judge, ask for independent verification and wait for the checks: built in.
+      expect(prompt).toContain("When you hand work to an executor or a teammate, end your turn");
+      expect(prompt).toContain("dispatch with numbered done criteria, judge what comes back");
+      expect(prompt).toContain("a testing teammate if you have one");
+      expect(prompt).toContain("let the checks finish");
+      expect(prompt).toContain("State only facts you just read");
+      // It can tell which teammate verifies, and which manual covers the tools it will need.
+      expect(prompt).toContain("Tess (id: bot_tess) — Checks work [role: testing]");
+      expect(prompt).toMatch(/- 派活与验收:.*(改代码|修 bug|开 PR)/);
+      expect(prompt).toMatch(/- 独立验收:.*验证/);
+      expect(prompt).toContain("call skill_read with only");
     });
 
     it("strips the previous platform formula an owner pasted into a Bot's instructions", () => {

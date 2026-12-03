@@ -863,6 +863,7 @@ describe("independent execution rules", () => {
       instructions: " \nExact private rules\n\n",
       computerMode: "team",
       notifyOnFinish: true,
+      role: "general",
       spawnKey: "bot-create:test-1",
     });
   });

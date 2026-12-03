@@ -425,9 +425,10 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     expect(await servedPeerRequest(prisma, entry!.run)).toBeUndefined();
   });
 
-  it("shows each teammate's model and load in the directory", async () => {
+  it("shows each teammate's model, load and role in the directory", async () => {
     const f = await fixture();
     await f.request();
+    await prisma.bot.update({ where: { id: f.tester.bot.id }, data: { role: "testing" } });
     const directory = await loadTeammateDirectory(prisma, {
       spaceId: f.spaceId,
       userId: f.spaceId,
@@ -435,7 +436,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       limit: 40,
     });
     expect(directory).toEqual([
-      expect.objectContaining({ name: "Tester", model: "gpt-test", load: 1 }),
+      expect.objectContaining({ name: "Tester", model: "gpt-test", load: 1, role: "testing" }),
     ]);
   });
   describe("through the executor", () => {

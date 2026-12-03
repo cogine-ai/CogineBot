@@ -344,6 +344,15 @@ describe("skill tools", () => {
     expect(content).toContain("核对实际 PR、完整 head、检查和提交");
   });
 
+  it("names the work each manual is for, so a Bot with no owner instructions finds it", async () => {
+    const records = await listAgentSkillRecords(prisma as never, owner);
+    const describe = (name: string) => records.find((row) => row.name === name)?.description ?? "";
+    expect(describe("派活与验收")).toMatch(/改代码|修 bug|开 PR/);
+    expect(describe("派活与验收")).toContain("T3");
+    expect(describe("独立验收")).toMatch(/验证|验收/);
+    expect(describe("独立验收")).toContain("T3");
+  });
+
   it("gives the model selection and workspace shapes the launch tool takes", async () => {
     for (const name of ["派活与验收", "独立验收"]) {
       const content = await manual(name);

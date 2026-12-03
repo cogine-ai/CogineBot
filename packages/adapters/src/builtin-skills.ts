@@ -23,7 +23,8 @@ const SKILLS: Array<{ name: string; description: string; body: string }> = [
   },
   {
     name: "派活与验收",
-    description: "T3 原生工具手册：怎么派编码会话、读 PR 与检查、设定时检查、请队友验收。",
+    description:
+      "改代码、修 bug、开 PR 时派给 T3 编码会话的工具手册：派活、读进展与 PR、请队友验收。",
     body: `这是使用 T3 原生工具的手册，只讲工具怎么调；什么时候派活、何时算完成、什么时候告诉用户，按你自己的职责判断。同一时间可能有多个 T3 任务：每个任务用名称和 T3 threadId 区分，读线程、定时检查、验收各自按任务分开，不混在一起。
 
 1. 选机器和模型：orchestrator_capabilities 返回可用机器（environmentId）、provider（providerInstanceId）、模型 id 和各模型可选的 reasoningEffort；t3_project_list 返回项目（projectId）。按任务和可用性选，记下选择理由。
@@ -46,7 +47,7 @@ const SKILLS: Array<{ name: string; description: string; body: string }> = [
   },
   {
     name: "独立验收",
-    description: "T3 原生工具手册：怎么在一个固定工作区验证候选，写请求，交回逐项结论。",
+    description: "验证别人交来的 PR 或候选时的 T3 工具手册：固定工作区、跑检查、逐项结论。",
     body: `这是做独立验收时使用工具的手册，只讲怎么调；验证什么、不做什么、向谁交回，按你的职责判断。
 
 1. 读请求：从请求里确定候选 PR、完整 head、编号的完成标准和范围。缺少会改变结论的信息时，先在结论里写明卡在哪，不要猜。先读自己记忆里「这个项目怎么测」的笔记：测试命令、环境、端口、账号入口和踩过的坑，以及已记下的工作区路径。

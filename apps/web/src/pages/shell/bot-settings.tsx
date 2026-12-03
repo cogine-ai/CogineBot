@@ -957,24 +957,6 @@ function SettingsContent({
             {fieldError("instructions")}
           </div>
           <div className={sectionClass}>
-            <SettingRow label={t`Role`} htmlFor={`${ids}-role`}>
-              <NativeSelect
-                id={`${ids}-role`}
-                className={selectClass}
-                {...invalid("role")}
-                disabled={pending.has("role")}
-                value={role.value}
-                onChange={(event) => {
-                  const value = event.target.value as Bot["role"];
-                  storeValue("role", role, value, { role: value });
-                }}
-              >
-                <NativeSelectOption value="general">{t`General`}</NativeSelectOption>
-                <NativeSelectOption value="coding">{t`Coding`}</NativeSelectOption>
-                <NativeSelectOption value="testing">{t`Testing`}</NativeSelectOption>
-              </NativeSelect>
-            </SettingRow>
-            {fieldError("role")}
             <SettingRow label={t`Model`} htmlFor={`${ids}-model`}>
               <NativeSelect
                 id={`${ids}-model`}
@@ -1050,6 +1032,24 @@ function SettingsContent({
                 {fieldError("thinking")}
               </>
             ) : null}
+            <SettingRow label={t`Role`} htmlFor={`${ids}-role`}>
+              <NativeSelect
+                id={`${ids}-role`}
+                className={selectClass}
+                {...invalid("role")}
+                disabled={pending.has("role")}
+                value={role.value}
+                onChange={(event) => {
+                  const value = event.target.value as Bot["role"];
+                  storeValue("role", role, value, { role: value });
+                }}
+              >
+                <NativeSelectOption value="general">{t`General`}</NativeSelectOption>
+                <NativeSelectOption value="coding">{t`Coding`}</NativeSelectOption>
+                <NativeSelectOption value="testing">{t`Testing`}</NativeSelectOption>
+              </NativeSelect>
+            </SettingRow>
+            {fieldError("role")}
           </div>
           <div className={sectionClass}>
             <SettingRow

@@ -1,6 +1,7 @@
 import {
   BOT_DESCRIPTION_MAX_LENGTH,
   type BotMessageIntent,
+  BotRoleSchema,
   type MessageBlock,
 } from "@rakazo/contracts";
 
@@ -24,6 +25,8 @@ export interface BotAddress {
   name: string;
   title?: string;
   description?: string;
+  /** The teammate's built-in role; only a coding or testing role is shown. */
+  role?: string;
   /** Model the teammate runs on; `undefined` with `load` set means the Space default. */
   model?: string;
   /** Runs and delegated requests the teammate is working on now. */
@@ -104,7 +107,9 @@ export function formatBotRosterLines(bots: readonly BotAddress[]): string[] {
         description = escaped;
       }
     }
-    return `- ${name} (id: ${bot.id})${title ? ` — ${title}` : ""}${routing}${description ? `: ${description}` : ""}`;
+    const role = BotRoleSchema.safeParse(bot.role);
+    const roleTag = role.success && role.data !== "general" ? ` [role: ${role.data}]` : "";
+    return `- ${name} (id: ${bot.id})${title ? ` — ${title}` : ""}${roleTag}${routing}${description ? `: ${description}` : ""}`;
   });
 }
 

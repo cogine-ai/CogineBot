@@ -41,7 +41,7 @@ export async function loadTeammateDirectory(
       id: { not: input.botId },
       thread: { isNot: null },
     },
-    select: { id: true, name: true, title: true, description: true, modelId: true },
+    select: { id: true, name: true, title: true, description: true, modelId: true, role: true },
     orderBy: { createdAt: "asc" },
     take: input.limit,
   });
@@ -61,6 +61,7 @@ export async function loadTeammateDirectory(
     name: peer.name,
     title: peer.title,
     description: peer.description,
+    role: peer.role,
     model: peer.modelId ?? undefined,
     load: loadByBot.get(peer.id) ?? 0,
   }));
