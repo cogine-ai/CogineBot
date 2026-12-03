@@ -70,6 +70,9 @@ for a in "$@"; do
 done
 
 echo "VERB=${verb:-none}" >> "$log"
+if [[ "$verb" == up && "$help" == false ]]; then
+  echo "COMPUTER_IMAGE_POLICY=${RAKAZO_COMPUTER_IMAGE_POLICY:-}" >> "$log"
+fi
 
 if [[ "$verb" == config ]]; then
   cat >/dev/null || true
@@ -215,6 +218,7 @@ set -e
 [[ ! -s "$tmp/offline/curl.log" ]] || fail "--offline should not curl when files are local: $(cat "$tmp/offline/curl.log")"
 has_compose_pull "$tmp/offline" && fail "--offline should not run compose pull"
 has_up_pull_never "$tmp/offline" || fail "--offline should pass --pull never to compose up: $(cat "$tmp/offline/docker.log")"
+grep -qx 'COMPUTER_IMAGE_POLICY=never' "$tmp/offline/docker.log" || fail "--offline should prohibit on-demand pulls"
 
 # --pull-never is accepted and skips pull (may still download Compose files).
 setup_work "$tmp/pull-never"

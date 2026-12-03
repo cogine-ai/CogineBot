@@ -154,3 +154,34 @@ The desktop workflow refuses tags that do not match the desktop version, are not
 on `main`, or are not newer than the latest published release. The two workflows
 have independent triggers; do not rely on canceling a desktop run quickly enough
 to establish release order.
+
+## Apple Silicon offline build
+
+The local full edition bundles a Linux guest, its Docker Engine, the host CLI and Compose,
+and the four images used by the local stack. It has a separate application identifier,
+profile and VM. Its first launch imports the bundled images. Stopping the local stack
+stops its VM and keeps its data disk. This build uses an ad-hoc signature and manual updates.
+
+On an Apple Silicon build machine, install the workspace dependencies and the Homebrew
+`colima`, `lima`, `docker` and `docker-compose` tools. The tested host versions are
+0.10.3, 2.3.0, 29.10.0 and 5.7.1, respectively. Prepare the pristine arm64 Docker guest
+from colima-core v0.10.4 and four OCI layout directories named `app`, `computer`,
+`postgres` and `busybox`. Use matching application and computer builds and the database
+and init images configured for that release. An OCI layout contains `index.json` and
+`blobs/sha256`. Buildx can export the application with `--platform linux/arm64
+--provenance=false --output type=oci,tar=false,dest=/path/to/layouts/app`.
+The staging script checks the guest checksum, the Linux architecture, and every image
+blob before writing the bundle. [Colima guest and checksums](https://github.com/abiosoft/colima/blob/v0.10.3/embedded/images/images.txt)
+
+```sh
+python3 apps/desktop/scripts/prepare-macos-full.py \
+  --layouts /path/to/layouts \
+  --guest /path/to/ubuntu-24.04-minimal-cloudimg-arm64-docker.raw.gz \
+  --output /path/to/new-offline-resources
+COGINEBOT_OFFLINE_RESOURCES=/path/to/new-offline-resources \
+  pnpm --filter @rakazo/desktop pack:mac-full
+```
+
+The build leaves a DMG in `apps/desktop/out`. A user needs an Apple Silicon Mac with
+hardware virtualization, and can open the app from Applications. The private runtime
+lives under `~/.coginebot-full`. Model providers use the app's connection settings.

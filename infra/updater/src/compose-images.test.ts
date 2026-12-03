@@ -7,6 +7,8 @@ interface ComposeService {
   image?: string;
   build?: unknown;
   command?: unknown;
+  profiles?: string[];
+  depends_on?: Record<string, unknown>;
   env_file?: unknown;
   /** YAML may parse unquoted scalars as null/number/boolean. */
   environment?: Record<string, unknown>;
@@ -133,6 +135,17 @@ describe("the images compose file", () => {
     for (const service of Object.values(compose.services)) {
       expect(service.build).toBeUndefined();
     }
+  });
+
+  it("starts without fetching a computer and lets operators prefetch it explicitly", () => {
+    expect(compose.services.computer?.profiles).toEqual(["computer"]);
+    for (const service of Object.values(compose.services)) {
+      expect(service.depends_on ?? {}).not.toHaveProperty("computer");
+    }
+    expect(compose.services.supervisor?.environment?.RAKAZO_COMPUTER_IMAGE_POLICY).toBe(
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Compose owns this interpolation.
+      "${RAKAZO_COMPUTER_IMAGE_POLICY:-pull}",
+    );
   });
 
   it("limits runtime settings while the migration service alone receives the administrator URL", () => {

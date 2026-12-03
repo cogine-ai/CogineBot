@@ -11,6 +11,7 @@
     "dev:unregister": "pnpm build && node scripts/development.mjs unregister",
     "build": "tsc -p tsconfig.json && node scripts/copy-static.mjs",
     "pack": "pnpm --filter @rakazo/web build && pnpm build && electron-builder --mac --win --linux",
+    "pack:mac-full": "pnpm --filter @rakazo/web build && pnpm build && electron-builder --config scripts/macos-full.cjs --mac dmg --arm64 --publish never",
     "pack:dir": "pnpm --filter @rakazo/web build && pnpm build && electron-builder --dir",
     "check": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run --root ../.. apps/desktop/src",

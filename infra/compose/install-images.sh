@@ -383,6 +383,7 @@ pull_images() {
 }
 
 if [[ "$pull_never" == true ]]; then
+  export RAKAZO_COMPUTER_IMAGE_POLICY=never
   echo "Skipping image pull (--pull-never / --offline); images must already be on this Docker host."
 else
   if ! pull_images; then

@@ -4,7 +4,24 @@ import path from "node:path";
 import { MAX_DESKTOP_DISPLAY, screenPorts } from "@rakazo/core/node/desktop-runtime";
 import type Docker from "dockerode";
 
-export const COMPUTER_IMAGE = process.env.RAKAZO_COMPUTER_IMAGE ?? "rakazo/computer:local";
+/** A delayed pull of a moving first-party tag must match the application that requested it. */
+export function resolveComputerImage(image: string, policy?: string, revision?: string): string {
+  if (
+    policy === "pull" &&
+    /^ghcr\.io\/cogine-ai\/coginebot\/computer:(edge|latest)$/.test(image) &&
+    revision &&
+    /^[a-f0-9]{40}$/.test(revision)
+  ) {
+    return image.replace(/:[^:]+$/, `:sha-${revision}`);
+  }
+  return image;
+}
+
+export const COMPUTER_IMAGE = resolveComputerImage(
+  process.env.RAKAZO_COMPUTER_IMAGE ?? "rakazo/computer:local",
+  process.env.RAKAZO_COMPUTER_IMAGE_POLICY,
+  process.env.GIT_SHA,
+);
 /** The actual local image build must include every copied browser runtime module. */
 export const COMPUTER_IMAGE_CONTEXT_FILES = [
   "Dockerfile",

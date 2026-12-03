@@ -27,10 +27,14 @@ import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import {
+  computerImageLoader,
+  computerImagePolicy,
+  computerImageReadyWithin,
+} from "./computer-image.js";
+import {
   assertVolumeSubpathSupport,
   COMPUTER_GID,
   COMPUTER_IMAGE,
-  COMPUTER_IMAGE_CONTEXT_FILES,
   COMPUTER_UID,
   COMPUTER_USER,
   computerBridgeNameFor,
@@ -117,7 +121,12 @@ const computerContext =
   path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../computer");
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const dataDir = path.resolve(repositoryRoot, process.env.DATA_DIR ?? "./data");
-let imageReady: Promise<void> | undefined;
+const ensureComputerImage = computerImageLoader(
+  docker,
+  COMPUTER_IMAGE,
+  computerContext,
+  computerImagePolicy(process.env.RAKAZO_COMPUTER_IMAGE_POLICY),
+);
 let supervisorInfo: Docker.ContainerInspectInfo | undefined;
 let dockerApiVersion: string | undefined;
 const supervisorToken = resolveSupervisorToken(process.env);
@@ -199,13 +208,21 @@ app.post("/computers", async (c) => {
       botId: body.botId,
       spaceId: body.spaceId,
     });
+    const serviceHomePath = path.resolve(body.homePath);
+    assertBotHomePath(serviceHomePath, body.botId);
+    const imageReady = ensureComputerImage();
+    if (c.req.header("prefer") === "respond-async") {
+      if (!(await computerImageReadyWithin(imageReady, 15_000))) {
+        return c.body(null, 202, { "Preference-Applied": "respond-async", "Retry-After": "1" });
+      }
+    } else {
+      await imageReady;
+    }
     return await withBotLifecycleLock(body.botId, async () => {
-      await ensureComputerImage();
+      c.req.raw.signal.throwIfAborted();
       const runtimeInfo = await inspectSupervisorContainer();
       const networkMode = computerNetworkName(body.botId, runtimeInfo);
       const networkOwner = computerNetworkOwnerFor(dataDir, runtimeInfo);
-      const serviceHomePath = path.resolve(body.homePath);
-      assertBotHomePath(serviceHomePath, body.botId);
       const hostUid = process.getuid?.();
       const hostGid = process.getgid?.();
       // The API normally creates the home. A non-root standalone supervisor may
@@ -1395,37 +1412,6 @@ function closeListeningServer(server: {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   startSupervisor();
-}
-
-async function ensureComputerImage() {
-  if (!imageReady) {
-    imageReady = (async () => {
-      try {
-        await docker.getImage(COMPUTER_IMAGE).inspect();
-        return;
-      } catch {
-        // build below
-      }
-      const dockerfile = path.join(computerContext, "Dockerfile");
-      if (!existsSync(dockerfile)) {
-        throw new Error(
-          `Missing ${COMPUTER_IMAGE}. Build it with: docker build -t ${COMPUTER_IMAGE} infra/sandboxes/computer`,
-        );
-      }
-      const stream = await docker.buildImage(
-        {
-          context: computerContext,
-          src: [...COMPUTER_IMAGE_CONTEXT_FILES],
-        },
-        { t: COMPUTER_IMAGE },
-      );
-      await new Promise<void>((resolve, reject) => {
-        docker.modem.followProgress(stream, (err) => (err ? reject(err) : resolve()));
-      });
-      await docker.getImage(COMPUTER_IMAGE).inspect();
-    })();
-  }
-  await imageReady;
 }
 
 async function findBotContainer(botId: string, spaceId: string) {

@@ -18,18 +18,18 @@
     "test": "vitest run --root ../.. packages/db/src"
   },
   "dependencies": {
-    "@rakazo/adapter-kit": "workspace:*",
     "@prisma/adapter-pg": "7.10.0",
     "@prisma/client": "7.10.0",
+    "@rakazo/adapter-kit": "workspace:*",
     "@rakazo/contracts": "workspace:*",
     "@rakazo/core": "workspace:*",
     "@rakazo/logging": "workspace:*",
+    "dotenv": "17.4.2",
     "pg": "8.23.0",
-    "dotenv": "17.4.2"
+    "prisma": "7.10.0"
   },
   "devDependencies": {
     "@types/pg": "8.23.1",
-    "prisma": "7.10.0",
     "typescript": "7.0.2",
     "vitest": "4.1.11"
   }

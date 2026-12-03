@@ -215,8 +215,11 @@ the installer secret list, non-reuse rules, and recovery, see
 optional providers before startup, run `bash install-images.sh --prepare-only`, edit `.env`, then
 run `bash install-images.sh`. Flags may be combined in either order: `--prepare-only`, `--local`.
 
-`SANDBOX_PROVIDER` defaults to `docker`. The images Compose file runs a sandbox supervisor
-(from the app image, on the internal network only) and pulls `ghcr.io/cogine-ai/coginebot/computer`.
+`SANDBOX_PROVIDER` defaults to `docker`. First startup pulls the app, Postgres, and BusyBox.
+The internal supervisor downloads the computer image on the first request for a local Bot computer
+and reuses it for subsequent computers. For the official `edge` and `latest` images it requests the
+computer built from the app's commit. For offline installs, preload the configured app and computer
+tags from the same build and use `bash install-images.sh --offline`.
 Signup and local Docker computers work without an E2B account. Optional remote providers: set
 `SANDBOX_PROVIDER` to `e2b`, `daytona`, `createos`, or `box` and add the matching API key. The published-images
 Compose stack requires `SANDBOX_SUPERVISOR_TOKEN` for every provider; leave it empty and `compose up` fails closed.
@@ -1377,6 +1380,28 @@ does: build each architecture on a native runner (GitHub Actions provides `ubunt
 public repositories) and merge the digests into one manifest. QEMU emulation
 (`docker/setup-qemu-action`, `binfmt`) still works if you have no native arm64 machine, but it is
 many times slower, hours rather than minutes for the `computer` image.
+
+### Compact application image for a cold pull
+
+A single-platform Linux build host can export the service image as one compressed OCI
+layer. Use Python 3.11 or newer, GNU tar, umoci and zstd 1.5.5 or newer, with permission to unpack the
+image's Linux ownership and extended attributes. Use a fresh output directory and a
+trusted local build. The packer runs offline and needs temporary space for the unpacked
+filesystem and a tar archive.
+
+```sh
+image_dir=$(mktemp -d)
+docker buildx build --platform linux/arm64 --provenance=false --sbom=false \
+  --build-arg GIT_SHA="$(git rev-parse HEAD)" -f infra/compose/Dockerfile \
+  --output "type=oci,tar=false,dest=$image_dir/source" .
+sudo python3 infra/compose/compact-image.py "$image_dir/source" "$image_dir/compact"
+```
+
+Use `linux/amd64` for an x86-64 build. Packing keeps the image's entrypoint, environment,
+user and working directory, compares file orderings and zstd settings, and reports the
+smallest tested layer in bytes. The resulting layout requires an OCI runtime that accepts
+zstd layers with a window of up to 512 MiB. A change anywhere in this single layer requires a new download on
+update. Database, initialization and computer images are distributed separately.
 
 The updater resolves the newest stable `vX.Y.Z` source tag but deploys its `sha-<full-commit>` image,
 not `latest` or a moving minor tag. A registry tag is not an OCI digest and GHCR package writers can

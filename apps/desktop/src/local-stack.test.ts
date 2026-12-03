@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseEnv } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { BundledRuntime } from "./bundled-runtime.js";
 import type { RunDocker, RunDockerResult } from "./docker-cli.js";
 import type { LocalStackDeps } from "./local-stack.js";
 import {
@@ -494,6 +495,40 @@ describe("LocalStackController", () => {
       }
     },
   );
+
+  it("starts the bundled edition using only its private engine and preloaded images", async () => {
+    const hash = "a".repeat(64);
+    const id = `sha256:${hash}`;
+    const bundled = new BundledRuntime(
+      path.join(root, "resources"),
+      path.join(root, "engine"),
+      {
+        tag: "offline-0123456789abcdef",
+        archiveSha256: hash,
+        images: { app: id, computer: id, postgres: id, busybox: id },
+      },
+      { DOCKER_CONTEXT: "foreign", DOCKER_HOST: "tcp://example.test", PATH: "/other" },
+    );
+    const stack = controller({ bundled, env: bundled.env }, (args) =>
+      args[0] === "image" && args[1] === "inspect"
+        ? { stdout: [id, id, id, id].join("\n") }
+        : ok(args),
+    );
+    expect((await stack.start()).phase).toBe("ready");
+    expect(
+      calls.every(
+        (call) => call.env.DOCKER_HOST === bundled.env.DOCKER_HOST && !call.env.DOCKER_CONTEXT,
+      ),
+    ).toBe(true);
+    expect(calls.some((call) => call.args[7] === "pull")).toBe(false);
+    expect(calls.find((call) => call.args[7] === "up")?.args.slice(-2)).toEqual([
+      "--pull",
+      "never",
+    ]);
+    expect(calls.find((call) => call.args[7] === "up")?.env.RAKAZO_COMPUTER_IMAGE_POLICY).toBe(
+      "never",
+    );
+  });
 
   it("installs the compose project and walks every phase to ready", async () => {
     const stack = controller();

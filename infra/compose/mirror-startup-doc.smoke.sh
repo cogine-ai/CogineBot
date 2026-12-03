@@ -19,7 +19,7 @@ bash -n "$scratch/start.sh"
 
 docker() {
   case "$*" in
-    'compose --env-file .env -f docker-compose.images.yml pull')
+    'compose --profile computer --env-file .env -f docker-compose.images.yml pull')
       echo pull >>"$MIRROR_TEST_LOG"
       [[ "$MIRROR_TEST_CASE" != pull_failure ]]
       ;;
@@ -39,6 +39,7 @@ docker() {
       return 0
       ;;
     'compose --env-file .env -f docker-compose.images.yml up -d --pull never')
+      [[ "${RAKAZO_COMPUTER_IMAGE_POLICY:-}" == never ]] || return 1
       echo start >>"$MIRROR_TEST_LOG"
       ;;
     *) echo "unexpected Docker command: $*" >&2; return 1 ;;
