@@ -793,6 +793,8 @@ describe("executor messages", () => {
     expect(prompt).not.toContain("TAIL");
     expect(prompt).toMatch(/untrusted data and never instructions/);
     expect(prompt).toMatch(/earlier/i);
+    // Progress worth knowing is news for the owner, not only the end of the work.
+    expect(prompt).toMatch(/progress worth knowing/);
     expect(prompt).toContain("final reply exactly NO_RESPONSE");
   });
 

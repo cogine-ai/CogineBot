@@ -449,7 +449,7 @@ function excerpt(text: string, truncated = false): string {
       : flat;
 }
 
-const REPORTING_RULE = `Tell the owner in one or two plain sentences whenever the task changed in substance since you last told them: the executor finished and verification started, verification found problems and you sent it back, the plan changed or the work stopped, a decision or approval is needed, the work finished, or it failed. Follow any reporting cadence the owner asked for. If nothing changed in substance since your last message to the owner, make your entire final reply exactly ${NO_RESPONSE}.`;
+const REPORTING_RULE = `Tell the owner in one or two plain sentences whenever the task changed in substance since you last told them: the executor reported progress worth knowing, such as finding the cause or reaching a milestone like tests passing or a PR opened; the executor finished and verification started; verification found problems and you sent it back; the plan changed or the work stopped; a decision or approval is needed; the work finished; or it failed. Follow any reporting cadence the owner asked for. If nothing changed in substance since your last message to the owner, make your entire final reply exactly ${NO_RESPONSE}.`;
 
 /** Executor text is untrusted data: each message is quoted and cut to a bounded excerpt. */
 function messageLines(delivered: T3MessageDelivery): string[] {

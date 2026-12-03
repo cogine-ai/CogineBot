@@ -27,6 +27,9 @@ import { waitingT3ChecksWhere } from "./t3-thread-wake.js";
 
 export { isOneShotRoutineCron, ONCE_ROUTINE_CRON };
 
+/** Rolls back a schedule transaction that already replaced checks when the new one is refused. */
+class ScheduleRejected extends Error {}
+
 export const SCHEDULE_TOOL_NAMES = new Set([
   "schedule_create",
   "schedule_list",
@@ -366,7 +369,11 @@ export async function createScheduleFromTool(
           name,
           directThreadId: input.directThreadId,
         });
-        if (error) return { error };
+        // A rejected check must not take away the checks it would have replaced.
+        if (error) {
+          if (replaced.length) throw new ScheduleRejected(error);
+          return { error };
+        }
         return {
           row: await tx.routine.create({
             data: {
@@ -393,8 +400,11 @@ export async function createScheduleFromTool(
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     ),
-  );
-  if (!result.row) return { error: result.error };
+  ).catch((error: unknown) => {
+    if (error instanceof ScheduleRejected) return { error: error.message };
+    throw error;
+  });
+  if (!("row" in result) || !result.row) return { error: result.error };
   const { row } = result;
   await syncRoutineWakeup(deps.jobs, row);
   for (const old of result.replaced) {

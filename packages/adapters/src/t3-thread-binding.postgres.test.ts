@@ -730,6 +730,27 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(await prisma.routine.count({ where: { spaceId: t.id } })).toBe(0);
     });
 
+    it("keeps the waiting check when its replacement is refused", async () => {
+      const t = await setup();
+      await t.bind("t3-a");
+      const waiting = idOf(await linked(t, "t3-a", "Parser fix: look again"));
+      await createScheduleFromTool(t.deps, {
+        spaceId: t.id,
+        botId: t.bot.id,
+        userId: t.id,
+        threadId: t.thread.id,
+        name: "Taken name",
+        prompt: "Something else.",
+        schedule: { delayMinutes: 600 },
+      });
+
+      expect(await linked(t, "t3-a", "Taken name", { delayMinutes: 30 })).toMatchObject({
+        error: expect.stringMatching(/already has that name/i),
+      });
+      expect(await prisma.routine.findUnique({ where: { id: waiting } })).not.toBeNull();
+      expect(t.cancelled).not.toContain(`routine:${waiting}`);
+    });
+
     it("cancels the task's check when the task ends, whatever its name", async () => {
       const t = await setup();
       const bindingId = (await t.bind("t3-a"))!;
