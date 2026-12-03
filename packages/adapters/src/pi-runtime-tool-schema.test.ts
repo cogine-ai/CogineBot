@@ -357,7 +357,9 @@ describe("untyped connector fields", () => {
 
   it("accepts an array or object for an untyped field", () => {
     const wire = JSON.parse(JSON.stringify(parametersFor(tool as never)));
-    const asArray = { modelSelection: { model: "m", options: [{ id: "reasoningEffort", value: "high" }] } };
+    const asArray = {
+      modelSelection: { model: "m", options: [{ id: "reasoningEffort", value: "high" }] },
+    };
     const asObject = { modelSelection: { model: "m", options: { reasoningEffort: "high" } } };
     expect(parseConnectorToolArgs(wire, asArray)).toEqual(asArray);
     expect(parseConnectorToolArgs(wire, asObject)).toEqual(asObject);
