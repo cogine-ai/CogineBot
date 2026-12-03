@@ -84,6 +84,7 @@ export const Composer = memo(function Composer({
   onRunErrorPresented,
   onDismissError,
   sending,
+  sendPending,
   fileInputRef,
   onAttachmentPick,
   onRemoveAttachment,
@@ -123,6 +124,7 @@ export const Composer = memo(function Composer({
   onRunErrorPresented: (runId: string) => void;
   onDismissError: () => void;
   sending: boolean;
+  sendPending?: boolean;
   fileInputRef: RefObject<HTMLInputElement | null>;
   onAttachmentPick: (files: FileList | null) => void | Promise<void>;
   onRemoveAttachment: (attachment: PendingAttachment) => void;
@@ -607,6 +609,11 @@ export const Composer = memo(function Composer({
       <div role="status" data-testid="composer-announcement" className="sr-only">
         {replyAnnouncement}
       </div>
+      {sendPending ? (
+        <p role="status" className="mb-2 text-sm text-muted-foreground">
+          {t`Sending…`}
+        </p>
+      ) : null}
       {sendError || draftState.deliveryNotice || runError ? (
         <div
           ref={runErrorRef}

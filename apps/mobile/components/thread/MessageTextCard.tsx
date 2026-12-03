@@ -1,4 +1,4 @@
-import { Pressable, Text } from "react-native";
+import { Pressable } from "react-native";
 import type { MobileMessage } from "../../lib/api";
 import { blockText } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
@@ -8,13 +8,9 @@ import type { MessageActionProps } from "./MessageRow";
 
 export function MessageTextCard({
   message,
-  speaker,
-  speakerColor,
   actionProps,
 }: {
   message: MobileMessage;
-  speaker?: string;
-  speakerColor?: string;
   actionProps: MessageActionProps;
 }) {
   const colorScheme = useResolvedAppearance();
@@ -33,18 +29,6 @@ export function MessageTextCard({
         borderRadius: 20,
       }}
     >
-      {speaker ? (
-        <Text
-          style={{
-            color: speakerColor ?? tokens.mutedForeground,
-            fontSize: 12.5,
-            fontWeight: "600",
-            marginBottom: 4,
-          }}
-        >
-          {speaker}
-        </Text>
-      ) : null}
       <MessageCaption
         role={message.role}
         text={contentText}

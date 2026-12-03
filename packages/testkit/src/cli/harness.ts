@@ -1,5 +1,6 @@
 import { execSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { loadRootEnv } from "@rakazo/core/node/load-root-env";
 import type { runAsSystem as RunAsSystem } from "@rakazo/db";
@@ -182,15 +183,32 @@ async function main() {
     "apps/api/src/slack-workspace-messaging.postgres.test.ts",
     "packages/testkit/src/history-fresh-check.postgres.test.ts",
     "apps/api/src/model-oauth.postgres.test.ts",
+    "apps/api/src/search.postgres.test.ts",
   ];
   const selectedSuites = integration ? selectIntegrationSuites(suites, e2eSpec, shard) : [];
   const mode = integration ? "integration" : "e2e";
   const reportDir = path.resolve("test-report", mode);
   await mkdir(reportDir, { recursive: true });
   execSync("pnpm --filter @rakazo/db generate", { stdio: "inherit", env: process.env });
-  const database = await startHarnessDatabase(e2e, ci, process.env);
-  const { container, migrationUrl, runtimeUrl: databaseUrl } = database;
+  const shutdown =
+    e2e && !ci && process.env.E2E_POSTGRES !== "container" ? new AbortController() : undefined;
+  const signal = shutdown?.signal;
+  const interrupt = (exitCode: number) => {
+    if (!shutdown || shutdown.signal.aborted) return;
+    process.exitCode = exitCode;
+    shutdown.abort(new Error("Browser E2E interrupted"));
+  };
+  const onInterrupt = () => interrupt(130);
+  const onTerminate = () => interrupt(143);
+  if (shutdown) {
+    process.on("SIGINT", onInterrupt);
+    process.on("SIGTERM", onTerminate);
+  }
+  let database: Awaited<ReturnType<typeof startHarnessDatabase>> | undefined;
   try {
+    database = await startHarnessDatabase(e2e, ci, process.env, signal);
+    signal?.throwIfAborted();
+    const { container, migrationUrl, runtimeUrl: databaseUrl } = database;
     const apiPort = Number(process.env.API_PORT ?? 3110);
     const webPort = Number(process.env.WEB_PORT ?? 5180);
     const webOrigin = `http://127.0.0.1:${webPort}`;
@@ -222,15 +240,19 @@ async function main() {
     process.env.SIGNUP_ALLOWLIST = "";
     process.env.CI = "1";
 
-    execSync(
-      integration ? "pnpm --filter @rakazo/db exec prisma migrate deploy" : "pnpm db:migrate",
-      {
-        // Prisma prints the datasource address during migrations.
-        stdio: container ? "inherit" : "ignore",
-        env: process.env,
-        cwd: integration ? path.resolve("packages/db") : undefined,
-      },
-    );
+    if (container) {
+      execSync(
+        integration ? "pnpm --filter @rakazo/db exec prisma migrate deploy" : "pnpm db:migrate",
+        {
+          stdio: "inherit",
+          env: process.env,
+          cwd: integration ? path.resolve("packages/db") : undefined,
+        },
+      );
+    } else {
+      // Prisma prints the datasource address during migrations.
+      await runProcess("pnpm", ["db:migrate"], process.env, { signal, quiet: true });
+    }
 
     if (integration && container) {
       // Each app reconciles all durable work in its database, including intentionally
@@ -315,6 +337,7 @@ async function main() {
       "@rakazo/db"
     );
     const rowSecurity = await applyRowSecurityPolicies(migrationUrl, databaseUrl);
+    signal?.throwIfAborted();
     const [
       { ComposioEmulator, EmailEmulator, PipedreamConnector, ThirdPartyConnectorEmulator },
       { createApp },
@@ -374,31 +397,39 @@ async function main() {
     let failed = false;
     let cleanupFailure: AggregateError | undefined;
     try {
+      signal?.throwIfAborted();
       await waitForHealth(`http://127.0.0.1:${apiPort}/health`, 15_000);
       try {
-        await runProcess(
-          "pnpm",
-          [
-            "--filter",
-            "@rakazo/web",
-            "exec",
-            "playwright",
-            "test",
-            ...(e2eSpec ? [e2eSpec] : []),
-            ...(e2eGrep ? ["--grep", e2eGrep] : []),
-            ...(shard ? [`--shard=${shard.current}/${shard.total}`] : []),
-          ],
-          {
-            ...process.env,
-            CI: "1",
-            // Browser fixtures seed and inspect rows as the owner; the API keeps its runtime pool.
-            DATABASE_URL: migrationUrl,
-            VERIFY_ISOLATED_DATABASE: database.name,
-            // Pin English so e2e selectors match source messages regardless of runner locale.
-            VITE_DEFAULT_UI_LOCALE: "en",
-          },
-        );
+        const args = [
+          "test",
+          ...(e2eSpec ? [e2eSpec] : []),
+          ...(e2eGrep ? ["--grep", e2eGrep] : []),
+          ...(shard ? [`--shard=${shard.current}/${shard.total}`] : []),
+        ];
+        const playwrightEnv = {
+          ...process.env,
+          CI: "1",
+          // Browser fixtures seed and inspect rows as the owner; the API keeps its runtime pool.
+          DATABASE_URL: migrationUrl,
+          VERIFY_ISOLATED_DATABASE: database.name,
+          // Pin English so e2e selectors match source messages regardless of runner locale.
+          VITE_DEFAULT_UI_LOCALE: "en",
+        };
+        if (container) {
+          await runProcess(
+            "pnpm",
+            ["--filter", "@rakazo/web", "exec", "playwright", ...args],
+            playwrightEnv,
+            { signal },
+          );
+        } else {
+          // Wait for Playwright itself to tear down its server before dropping the database.
+          const cwd = path.resolve("apps/web");
+          const cli = createRequire(path.join(cwd, "package.json")).resolve("@playwright/test/cli");
+          await runProcess(process.execPath, [cli, ...args], playwrightEnv, { cwd, signal });
+        }
       } catch (error) {
+        if (signal?.aborted) throw error;
         const failedRuns = await runAsSystem("inspect failed end-to-end test runs", () =>
           handles.prisma.run.findMany({
             where: { status: "failed" },
@@ -463,6 +494,7 @@ async function main() {
       }
     }
     if (cleanupFailure) throw cleanupFailure;
+    signal?.throwIfAborted();
     await writeSummary(reportDir, {
       ok: true,
       mode,
@@ -475,7 +507,12 @@ async function main() {
       webPort,
     });
   } finally {
-    await database.stop();
+    try {
+      await database?.stop();
+    } finally {
+      process.off("SIGINT", onInterrupt);
+      process.off("SIGTERM", onTerminate);
+    }
   }
 }
 
@@ -518,6 +555,6 @@ main().then(
   () => process.exit(process.exitCode ?? 0),
   (error) => {
     console.error(error);
-    process.exit(1);
+    process.exit(process.exitCode ?? 1);
   },
 );

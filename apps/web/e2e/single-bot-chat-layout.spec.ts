@@ -114,9 +114,9 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   await expect(row(6)).toBeVisible();
   await expect(column).toHaveAttribute("data-single-bot-thread", "");
   await expect(row(2).getByTestId("message-speaker")).toHaveText(/Coding-1/);
-  await expect(row(3).getByTestId("message-speaker")).toHaveCount(0);
-  await expect(row(4).getByTestId("message-speaker")).toHaveCount(0);
-  await expect(row(5).getByTestId("message-speaker")).toHaveCount(0);
+  await expect(row(3).getByTestId("message-speaker")).toHaveText(/Coding-1/);
+  await expect(row(4).getByTestId("message-speaker")).toHaveText(/Coding-1/);
+  await expect(row(5).getByTestId("message-speaker")).toHaveText(/Coding-1/);
   await expect(row(6).getByTestId("message-speaker")).toHaveCount(1);
   const content = [
     row(2).getByTestId("message-bot-bubble"),

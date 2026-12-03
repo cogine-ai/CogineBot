@@ -568,7 +568,7 @@ export const Transcript = memo(function Transcript({
                         onOpenPeerMessages={onOpenPeerMessages}
                         onAnswer={onAnswer}
                         speakerName={
-                          peerReceipt || continues
+                          peerReceipt
                             ? undefined
                             : message.role === "bot"
                               ? (memberName?.(message.botId) ??

@@ -239,26 +239,14 @@ describe("Android mobile platform contract", () => {
     expect(scroll).toContain('this.contentReady && !this.currentState.detached ? "jump" : null');
   });
 
-  it("stacks every currently working agent in a group footer", () => {
+  it("attributes the group work phase to the selected active run", () => {
     const thread = readFileSync(resolve(mobileRoot, "app/thread.tsx"), "utf8");
-    expect(thread).toContain("workingGroupBots.map");
-    expect(thread).toContain("inGroup && workingGroupBots.length > 0 ?");
-    expect(thread).toContain("workingGroupBots.length - index");
-    // A quota wait must not take the avatar slot from a running turn of the same agent.
-    const groupBots = thread.slice(
-      thread.indexOf("const workingGroupBots"),
-      thread.indexOf("const quotaWaits"),
-    );
-    expect(groupBots).toMatch(/run\.status === "waiting_limit"[\s\S]*seen\.add\(run\.botId\)/);
-    expect(thread).toContain("agents working");
-    // Keep the generic working copy accessible and show only an explicit narration note.
-    expect(thread).toMatch(
-      /accessibilityLabel=\{\s*workingNarrationStatus \?\?\s*\(workingGroupBots\.length === 1[\s\S]*agents working/,
-    );
-    expect(thread).toContain("<WorkingIndicator label={workingNarrationStatus} />");
-    expect(thread).not.toMatch(
-      /workingGroupBots\.length === 1\s*\?[\s\S]*<Text[^>]*>\s*\{t\("\{name\} is working"/,
-    );
+    expect(thread).toContain("selectRunStatus(snap ?? null, runs, false)");
+    expect(thread).toContain("member.botId === workStatus?.run.botId");
+    expect(thread).toContain("identity={workStatus.run.botId}");
+    expect(thread).toContain("accessibilityLabel={workLabel}");
+    expect(thread).toContain("<WorkingIndicator label={workLabel} />");
+    expect(thread).toContain('run.status !== "waiting_limit"');
   });
 
   it("keeps send and stop separate while steering active work", () => {
@@ -270,7 +258,7 @@ describe("Android mobile platform contract", () => {
     expect(composer).toContain('accessibilityLabel={t("Send")}');
     expect(composer).toContain('accessibilityLabel={t("Stop")}');
     expect(thread).toMatch(
-      /const working =\s*\(inGroup \? workingGroupBots\.length > 0 : isWorkingStatus\(currentBotStatus\)\) \|\|\s*quotaWaits\.length > 0/,
+      /const working =\s*\(inGroup\s*\? runs\.some\(\(run\) => isWorkingStatus\(run\.status\)\)\s*: isWorkingStatus\(currentBotStatus\)\) \|\|\s*quotaWaits\.length > 0/,
     );
     expect(thread).not.toContain("Messages sent now guide the next turn.");
     expect(thread).not.toContain("Steer ");

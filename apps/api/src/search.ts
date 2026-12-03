@@ -45,6 +45,7 @@ export async function querySpaceSearch(
   const query = q.trim();
   if (!query) return [];
 
+  const literalQuery = query.replace(/[\\%_]/g, "\\$&");
   const conversationHits: SearchHit[] = [];
   const contentHits: SearchHit[] = [];
   const seen = new Set<string>();
@@ -70,9 +71,9 @@ export async function querySpaceSearch(
       userId: actor.userId,
       archivedAt: null,
       OR: [
-        { name: { contains: query, mode: "insensitive" } },
-        { title: { contains: query, mode: "insensitive" } },
-        { description: { contains: query, mode: "insensitive" } },
+        { name: { contains: literalQuery, mode: "insensitive" } },
+        { title: { contains: literalQuery, mode: "insensitive" } },
+        { description: { contains: literalQuery, mode: "insensitive" } },
       ],
     },
     take: CONVERSATION_HIT_LIMIT,
@@ -95,7 +96,7 @@ export async function querySpaceSearch(
     where: {
       spaceId: actor.spaceId,
       userId: actor.userId,
-      name: { contains: query, mode: "insensitive" },
+      name: { contains: literalQuery, mode: "insensitive" },
     },
     take: CONVERSATION_HIT_LIMIT,
   });
@@ -121,7 +122,7 @@ export async function querySpaceSearch(
       userId: actor.userId,
       groupId: null,
       botId: { not: null },
-      name: { contains: query, mode: "insensitive" },
+      name: { contains: literalQuery, mode: "insensitive" },
       bot: { archivedAt: null },
     },
     include: { bot: { select: { name: true } } },
@@ -160,7 +161,7 @@ export async function querySpaceSearch(
       spaceId: actor.spaceId,
       userId: actor.userId,
       groupId: { not: null },
-      name: { contains: query, mode: "insensitive" },
+      name: { contains: literalQuery, mode: "insensitive" },
     },
     include: { group: { select: { name: true } } },
     take: SEARCH_LIMIT,
@@ -198,8 +199,8 @@ export async function querySpaceSearch(
       spaceId: actor.spaceId,
       userId: actor.userId,
       OR: [
-        { name: { contains: query, mode: "insensitive" } },
-        { prompt: { contains: query, mode: "insensitive" } },
+        { name: { contains: literalQuery, mode: "insensitive" } },
+        { prompt: { contains: literalQuery, mode: "insensitive" } },
       ],
       bot: { archivedAt: null },
     },
@@ -221,7 +222,19 @@ export async function querySpaceSearch(
     );
   }
 
-  const pattern = `%${query}%`;
+  // Filter decoded text before applying the result limit so metadata cannot crowd out matches.
+  const pattern = `%${literalQuery}%`;
+  const matchesMessage = Prisma.sql`
+    EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements(
+        CASE WHEN jsonb_typeof(m.blocks) = 'array' THEN m.blocks ELSE '[]'::jsonb END
+      ) AS block(value)
+      WHERE block.value->>'kind' = 'text'
+        AND jsonb_typeof(block.value->'text') = 'string'
+        AND block.value->>'text' ILIKE ${pattern}
+    )
+  `;
   const messageRows = await prisma.$queryRaw<
     Array<{
       id: string;
@@ -239,7 +252,7 @@ export async function querySpaceSearch(
     WHERE t."spaceId" = ${actor.spaceId}
       AND t."userId" = ${actor.userId}
       AND b."archivedAt" IS NULL
-      AND m.blocks::text ILIKE ${pattern}
+      AND ${matchesMessage}
     ORDER BY m."createdAt" DESC
     LIMIT ${SEARCH_LIMIT}
   `;
@@ -272,7 +285,7 @@ export async function querySpaceSearch(
     WHERE t."spaceId" = ${actor.spaceId}
       AND t."userId" = ${actor.userId}
       AND t."groupId" IS NOT NULL
-      AND m.blocks::text ILIKE ${pattern}
+      AND ${matchesMessage}
     ORDER BY m."createdAt" DESC
     LIMIT ${SEARCH_LIMIT}
   `;
@@ -309,9 +322,8 @@ function pushMessageHits(
     ? { groupId: ctx.groupId, groupName: ctx.groupName ?? "" }
     : { botId: ctx.botId!, botName: ctx.botName! };
   const title = ctx.groupId ? (ctx.groupName ?? "") : (ctx.botName ?? "");
-  let messageHit = false;
   for (const block of blocks) {
-    if (block.kind !== "text") continue;
+    if (block?.kind !== "text" || typeof block.text !== "string") continue;
     const text = block.text;
     if (matchesSearchQuery(ctx.query, text)) {
       ctx.push({
@@ -322,7 +334,6 @@ function pushMessageHits(
         messageId: ctx.messageId,
         seq: ctx.seq,
       });
-      messageHit = true;
     }
     for (const url of extractLinksFromText(text)) {
       if (matchesSearchQuery(ctx.query, url)) {
@@ -337,15 +348,5 @@ function pushMessageHits(
         });
       }
     }
-  }
-  if (!messageHit && matchesSearchQuery(ctx.query, JSON.stringify(blocks))) {
-    ctx.push({
-      kind: "message",
-      ...destination,
-      title,
-      snippet: ctx.query,
-      messageId: ctx.messageId,
-      seq: ctx.seq,
-    });
   }
 }

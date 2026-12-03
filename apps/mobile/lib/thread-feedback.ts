@@ -103,7 +103,7 @@ export async function deliverSend(
     }
     artifactIds.push(id);
   }
-  const sent = await request<{ seq: number }>(
+  const sent = await request<{ seq: number } | null>(
     sendWithRoutines ? "threads/sendWithRoutines" : "threads/send",
     {
       ...(groupTarget ? { groupId: groupTarget } : { botId: botTarget! }),
@@ -119,6 +119,9 @@ export async function deliverSend(
       pageContext: reroutedToGroup ? undefined : payload.pageContext,
     },
   );
+  if (typeof sent?.seq !== "number" || !Number.isSafeInteger(sent.seq) || sent.seq < 0) {
+    throw new Error(t("Send not confirmed. Try again."));
+  }
   return sent.seq;
 }
 

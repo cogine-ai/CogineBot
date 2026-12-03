@@ -165,7 +165,11 @@ vi.mock("react-native-safe-area-context", () => ({
 vi.mock("./native", () => ({
   native: {},
   useResolvedAppearance: () => "light",
-  useMobileTokens: () => ({ background: "#ffffff", foreground: "#000000" }),
+  useMobileTokens: () => ({
+    background: "#ffffff",
+    foreground: "#000000",
+    mutedForeground: "#777777",
+  }),
   useThemedStyles: <T,>(factory: () => T) => factory(),
 }));
 vi.mock("./appearance", () => ({
@@ -410,7 +414,10 @@ it("keeps the second bot's rows in inverted list order when the first snapshot r
   });
 
   await act(async () => root.render(<ThreadRoute />));
-  expect(state.rpc).toHaveBeenCalledWith("threads/get", { botId: "bot-a" });
+  expect(state.rpc).toHaveBeenCalledWith("threads/get", {
+    botId: "bot-a",
+    includeRunActivity: true,
+  });
   state.params.botId = "bot-b";
   await act(async () => root.render(<ThreadRoute />));
   const rows = () => container.textContent?.match(/row bot-[ab] [12]/g);

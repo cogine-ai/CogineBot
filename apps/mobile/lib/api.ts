@@ -12,6 +12,7 @@ import type {
   ModelCatalogEntry,
   ModelCredential,
   ReplyPreview,
+  RunActivity,
   RunStatus,
   Space,
   SpaceNavigation,
@@ -45,6 +46,7 @@ import {
   protectObservedThreadPage,
   readBoundedJsonResponse,
   reduceLiveMessageBlocks,
+  reduceRunActivities,
   replyMetadata,
   runFailureError,
   sanitizeRunErrorDetails,
@@ -1387,6 +1389,7 @@ export type MobileSnapshot = {
   olderCursor: number | null;
   run: MobileRun | null;
   activeRuns?: MobileRun[];
+  runActivities?: RunActivity[];
   members?: MobileGroup["members"];
   computer?: {
     state: string;
@@ -1617,7 +1620,7 @@ type ThreadEvent = {
 export const IDLE_TIMEOUT_MS = 45_000;
 
 export async function subscribeThread(
-  target: { botId: string } | { groupId: string },
+  target: ({ botId: string } | { groupId: string }) & { includeRunActivity?: true },
   cursor: number,
   onEvent: (event: ThreadEvent) => void,
   signal: AbortSignal,
@@ -1720,6 +1723,10 @@ export function applyMobileThreadEvent(
     if (cleared === prev && cleanup === prev && event.seq <= (prev.cursor ?? -1)) return prev;
     return {
       ...cleared,
+      runActivities: cleared.runActivities?.filter(
+        ({ runId }) =>
+          cleared.run?.id === runId || cleared.activeRuns?.some((run) => run.id === runId),
+      ),
       cursor: Math.max(prev.cursor ?? -1, event.seq),
       memoryCleanupCursor: cleanup.memoryCleanupCursor,
       memoryCleanupPending: cleanup.memoryCleanupPending,
@@ -1779,10 +1786,22 @@ export function applyMobileThreadEvent(
   const cursor = event.seq === undefined ? prev.cursor : Math.max(prev.cursor ?? -1, event.seq);
   prev = observeMobileActivity(
     observeMobileClear(
-      { ...prev, memoryCleanupCursor: prev.memoryCleanupCursor ?? prev.cursor ?? -1 },
+      {
+        ...prev,
+        memoryCleanupCursor: prev.memoryCleanupCursor ?? prev.cursor ?? -1,
+        runActivities:
+          event.seq === undefined || event.seq <= (prev.cursor ?? -1)
+            ? prev.runActivities
+            : reduceRunActivities(prev.runActivities ?? [], {
+                ...event,
+                seq: event.seq,
+                payload: event.payload,
+              }),
+      },
       clearSeq,
     ),
   );
+  if (event.type === "run.activity") return { ...prev, cursor };
   if (event.type === "thread.cleared") {
     return observeMobileClear(
       {
@@ -1836,11 +1855,31 @@ export function applyMobileThreadEvent(
     };
   }
   if (event.type === "run.started" && event.runId) {
-    // Other starts are still reconciled through the existing snapshot flow.
     const runId = event.runId;
+    const pendingRuns = prev.activeRuns ?? (prev.run ? [prev.run] : []);
+    if (prev.run?.id !== runId && !pendingRuns.some((run) => run.id === runId)) {
+      const run: MobileRun = {
+        id: runId,
+        botId: event.botId,
+        status: "running",
+        observedEventSeq: event.seq,
+      };
+      return {
+        ...prev,
+        cursor,
+        run: prev.groupId && prev.run?.status === "failed" ? prev.run : run,
+        activeRuns: prev.groupId
+          ? [...pendingRuns, run]
+          : [run, ...pendingRuns.filter((candidate) => candidate.status === "waiting_limit")],
+      };
+    }
     const isResuming = (run: MobileRun | null): boolean =>
       run?.id === runId && run.status === "waiting_limit";
-    if (!isResuming(prev.run) && !prev.activeRuns?.some(isResuming)) return original;
+    if (!isResuming(prev.run) && !prev.activeRuns?.some(isResuming)) {
+      return prev.runActivities === original.runActivities
+        ? original
+        : { ...original, cursor, runActivities: prev.runActivities };
+    }
     const resume = (run: MobileRun): MobileRun =>
       isResuming(run)
         ? { ...run, status: "running", quotaWaitUntil: undefined, quotaWaitForComputer: undefined }
@@ -1967,6 +2006,7 @@ export function applyMobileThreadEvent(
     const { previous, remaining } = takeLiveMessage(prev.messages, progressId);
     const streaming: MobileMessage = {
       id: progressId,
+      seq: event.seq,
       role: "bot",
       blocks: reduceLiveMessageBlocks((previous?.blocks ?? []) as MessageBlock[], {
         type: "progress",
@@ -1986,6 +2026,7 @@ export function applyMobileThreadEvent(
     const { previous, remaining } = takeLiveMessage(prev.messages, progressId);
     const streaming: MobileMessage = {
       id: progressId,
+      seq: previous?.seq,
       role: "bot",
       blocks: reduceLiveMessageBlocks((previous?.blocks ?? []) as MessageBlock[], {
         type: "tool",
