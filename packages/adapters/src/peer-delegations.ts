@@ -124,6 +124,28 @@ export async function servedPeerRequest(
   return requesterId ? { request, requesterId, deferred: true } : undefined;
 }
 
+/**
+ * For a wake or check of a T3 task started for a teammate's request: whose request it is and
+ * where this turn's final text goes, so the helper reports to the requester rather than the owner.
+ */
+export async function formatServedRequestInstruction(
+  prisma: Pick<PrismaClient, "bot">,
+  served: { requesterId: string; deferred: boolean } | undefined,
+): Promise<string | undefined> {
+  if (!served?.deferred) return undefined;
+  const requester = await prisma.bot.findUnique({
+    where: { id: served.requesterId },
+    select: { name: true },
+  });
+  const name = clip(requester?.name ?? "", 60) || "a teammate";
+  return [
+    `This T3 task works on a request from your teammate ${name} (bot id ${served.requesterId}).`,
+    "Your final text in this turn goes back to them automatically: as progress while the task is still running, and as their one result once it has ended.",
+    "The requester owns reporting to the owner, so report to the requester, not the owner, unless the owner must act (an approval or decision only they can give).",
+    "If nothing material changed, finish with NO_RESPONSE so nothing is forwarded.",
+  ].join(" ");
+}
+
 /** Record that a T3 thread the Bot started or steered works on this teammate request. */
 export async function linkT3BindingToPeerRequest(
   prisma: Pick<PrismaClient, "t3ThreadBinding">,
@@ -478,7 +500,7 @@ export async function recallBotRequest(
     return {
       ok: true,
       recalled: "detached",
-      note: `${block.toBotName}'s executor work may continue in its own chat, but no result will come back to you.`,
+      note: `Detached. ${block.toBotName}'s executor keeps running in its own chat until ${block.toBotName} stops it; no result will come back to you. Tell ${block.toBotName} with message_bot if that work should stop.`,
     };
   }
   const unstarted = !run.startedAt && (run.status === "queued" || run.status === "leased");

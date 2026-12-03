@@ -278,6 +278,7 @@ import {
 import {
   blockedDetail,
   formatOutstandingDelegations,
+  formatServedRequestInstruction,
   linkT3BindingToPeerRequest,
   loadOutstandingDelegations,
   loadTeammateDirectory,
@@ -3227,6 +3228,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
           (servedRequest ??= servedPeerRequest(deps.prisma, run, continuation?.bindingId).catch(
             () => undefined,
           ));
+        const servedRequestInstruction = continuation?.bindingId
+          ? await servedRequestOnce()
+              .then((served) => formatServedRequestInstruction(deps.prisma, served))
+              .catch(() => undefined)
+          : undefined;
         const reportBlockedToRequester = (blocks: readonly MessageBlock[]) =>
           reportPeerRunBlocked(deps, run, bot, {
             pauseKey: String(fence),
@@ -10000,6 +10006,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   : undefined,
                 outstandingDelegations: outstandingDelegations
                   ? redactSecrets(outstandingDelegations, runSecrets)
+                  : undefined,
+                servedRequestInstruction: servedRequestInstruction
+                  ? redactSecrets(servedRequestInstruction, runSecrets)
                   : undefined,
                 hasHistoricalContext: historicalContext.length > 0,
                 historyRetrievalEnabled: contextStrategy !== "current",

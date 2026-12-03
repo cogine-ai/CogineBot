@@ -231,6 +231,7 @@ describe("directory", () => {
     const directory = renderBotDirectory([bots[0]!]) ?? "";
     expect(directory).toContain("returns to you automatically");
     expect(directory).toContain("does one job");
+    expect(directory).toContain("report to that teammate, not the owner");
     expect(directory).toContain("chain");
   });
 });

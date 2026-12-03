@@ -388,10 +388,9 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "Dispatched.");
     const { id: requestId } = await f.receipt();
 
-    await expect(recallBotRequest(f.deps, f.coder.bot, requestId)).resolves.toMatchObject({
-      ok: true,
-      recalled: "detached",
-    });
+    const detached = await recallBotRequest(f.deps, f.coder.bot, requestId);
+    expect(detached).toMatchObject({ ok: true, recalled: "detached" });
+    expect(detached.ok && detached.note).toContain("executor keeps running");
     const wake = await f.startRun(f.tester, { trigger: "cloud_agent" });
     await prisma.t3ThreadBinding.update({
       where: { id: t3.id },
@@ -522,6 +521,11 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
           },
         });
         await h.executor.continueRun(wake.id, "worker");
+        // The helper knows whose request it serves and that it reports there, not to the owner.
+        const wakeRequest = JSON.stringify(h.runScript.mock.calls[1]?.[0]);
+        expect(wakeRequest).toContain("request from your teammate Coder");
+        expect(wakeRequest).toContain("not the owner");
+        expect(wakeRequest).toContain("NO_RESPONSE");
         const inbox = await f.coderInbox();
         expect(inbox).toHaveLength(1);
         expect(inbox[0]!.received).toMatchObject({
