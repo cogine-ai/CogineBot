@@ -4307,6 +4307,20 @@ describe("mobile thread event reduction", () => {
     );
   });
 
+  it("formats stored work steps without altering ordinary labels or counts", () => {
+    const message = mobileMessage("work-steps", [
+      {
+        kind: "steps",
+        steps: [
+          { label: "Mcp  t3  t3 thread read", count: 2 },
+          { label: "mcp__t3__future_operation", count: 1 },
+          { label: "Open calendar", count: 1 },
+        ],
+      },
+    ]);
+    expect(blockText(message)).toBe("Read work session ×2 · Use a work tool · Open calendar");
+  });
+
   it("formats channel messages with their platform attribution", () => {
     expect(
       blockText(

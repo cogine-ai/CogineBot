@@ -55,6 +55,7 @@ import {
   threadClearCancelledRunIds,
   updateCloudAgentMessages,
   upsertMessageById,
+  workToolLabel,
 } from "@rakazo/core";
 import * as SecureStore from "expo-secure-store";
 import { promptAiConsent } from "./ai-consent";
@@ -1589,7 +1590,10 @@ export function blockText(message: MobileMessage) {
       }
       if (block.kind === "steps") {
         return (block.steps ?? [])
-          .map((step) => `${step.label}${step.count > 1 ? ` ×${step.count}` : ""}`)
+          .map((step) => {
+            const label = workToolLabel(step.label);
+            return `${label ? t(label) : step.label}${step.count > 1 ? ` ×${step.count}` : ""}`;
+          })
           .join(" · ");
       }
       return ("text" in block ? block.text : "state" in block ? block.state : "") ?? "";

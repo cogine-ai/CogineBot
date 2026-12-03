@@ -8095,3 +8095,59 @@ msgstr "Save without unavailable backups?"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Backups"
 msgstr "Backups"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Cancel delegated work"
+msgstr "Cancel delegated work"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Check delegated work"
+msgstr "Check delegated work"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Delegate work"
+msgstr "Delegate work"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "List work sessions"
+msgstr "List work sessions"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Open pull request"
+msgstr "Open pull request"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Organize work session"
+msgstr "Organize work session"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Read CI logs"
+msgstr "Read CI logs"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Read work session"
+msgstr "Read work session"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Send message to work session"
+msgstr "Send message to work session"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Start work session"
+msgstr "Start work session"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Stop work session"
+msgstr "Stop work session"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Use a work tool"
+msgstr "Use a work tool"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "View pull request"
+msgstr "View pull request"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Wait for work session"
+msgstr "Wait for work session"

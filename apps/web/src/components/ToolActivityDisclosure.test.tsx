@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { appendToolStep } from "@rakazo/core";
 import type { ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -9,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 // The macro compiles away in the app build; tests run the source, so expand the
 // plural by hand to assert the singular vs plural English forms.
 vi.mock("@lingui/react/macro", () => ({
+  useLingui: () => ({ t: ([message]: TemplateStringsArray) => message }),
   Trans: ({ children }: { children: ReactNode }) => children,
   Plural: ({ value, one, other }: { value: number; one: string; other: string }) =>
     (value === 1 ? one : other).replace("#", String(value)),
@@ -223,6 +225,23 @@ describe("ToolSteps", () => {
 });
 
 describe("StandaloneToolActivity", () => {
+  it.each([true, false])("renders readable work actions (live=%s)", (live) => {
+    const steps = [
+      ...appendToolStep([], "mcp__t3__t3_thread_read"),
+      { label: "Mcp  t3  pull request read", count: 1 },
+      { label: "mcp__t3__future_operation", count: 1 },
+      { label: "Open calendar", count: 1 },
+    ];
+    const html = renderToStaticMarkup(
+      <StandaloneToolActivity live={live} steps={steps} stepCount={steps.length} />,
+    );
+    expect(html).toContain('title="Read work session"');
+    expect(html).toContain('title="View pull request"');
+    expect(html).toContain('title="Use a work tool"');
+    expect(html).toContain('title="Open calendar"');
+    expect(html).not.toContain("Mcp  t3");
+  });
+
   it("renders as a plain line, not a chat bubble", () => {
     const html = renderToStaticMarkup(
       <StandaloneToolActivity live={false} steps={stepsOf(2)} stepCount={2} durationMs={4000} />,
