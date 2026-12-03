@@ -54,21 +54,53 @@ of one Bot are independent: each has its own binding, wake state, and
 check-schedule names.
 
 A worker job watches bound threads and wakes the Bot through the existing
-run-queue path (the same one cloud agents use) on exactly two events:
+run-queue path (the same one cloud agents use) on three events:
 
 - the latest run reaches a terminal state: completed, failed, cancelled,
   rolled back, or interrupted with no newer run active;
-- the thread blocks on a request: an approval or a question.
+- the thread blocks on a request: an approval or a question;
+- the executor wrote messages while it works (see below).
 
-Progress messages never wake the Bot. The wake text is short facts (task title
-first, the T3 thread id, state, what is pending, and an excerpt of the latest
-executor message, at most 600 characters, marked as untrusted data) and one
-instruction to read the thread with the T3 tools and decide. A wake run that has
-nothing to report ends with the silent token and posts nothing.
+The wake text is short facts (task title first, the T3 thread id, state, what is
+pending, and the executor messages the Bot has not been given yet, each at most
+600 characters and marked as untrusted data) and one instruction to read the
+thread with the T3 tools and decide. A wake run that has nothing to report ends
+with the silent token and posts nothing.
 
 Wakes are idempotent. Each wake run has a client nonce built from the binding
-and the event (`terminal:<runId>` or `pending:<requestId>`), so a push repeat, a
-poll, and a retry cannot wake the Bot twice for one event. The watch stops when
+and the event (`terminal:<runId>`, `pending:<requestId>` or
+`messages:<messageId>`), so a push repeat, a poll, and a retry cannot wake the
+Bot twice for one event.
+
+### Executor messages while the work runs
+
+A completed assistant message of the executor is news; a message still being
+written, tool calls, commands and file edits are not. Only a `t3_thread_read`
+lists messages (its default `messages` view, newest first, with each item's
+`type`, `status`, `position` and `messageId`); a pushed new message id only asks
+for a read when its window ends.
+
+- The binding keeps a cursor: `messagePosition`, the timeline position of the
+  newest message the Bot was given, and `messageId`, that message's id. A launch
+  starts it before the first message. A send places it at the Bot's own message,
+  so what the executor said before the send is not news. A binding without a
+  position (one watched before this existed) is placed at the newest message by
+  its next read, without a wake.
+- After a new message, the platform waits about 90 seconds (`messagesDueAt`,
+  counted from when T3 finished the message and never more than 90 seconds from
+  when it was seen), so consecutive messages arrive as one wake. There is no
+  rate cap beyond that window.
+- While the Bot has a run in progress in that chat (queued, running, or parked on
+  an approval, a takeover or a limit), the messages wait; the next look after
+  that run ends delivers all of them in one wake.
+- A terminal or blocked wake carries the messages not yet delivered and moves
+  the cursor past them, so the final message reaches the Bot once. A terminal
+  wake after everything was delivered quotes no message.
+- One wake quotes at most the newest 5 messages and says when earlier ones are
+  left to the thread. The Bot decides whether the owner hears anything; the
+  usual reporting rule applies.
+- A message wake is delivered and re-delivered like any other wake. A thread the
+  Bot stopped is never woken for messages. The watch stops when
 the latest run is terminal and one more read shows nothing new; a later
 `t3_thread_send` re-arms it.
 

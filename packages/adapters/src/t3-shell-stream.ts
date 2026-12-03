@@ -61,9 +61,17 @@ async function readToken(file: string): Promise<string> {
   return token;
 }
 
+/** A new executor message counts; more text of the same message does not. */
 function signature(observation: T3Observation): string {
-  const { status, latestRunId, activeRunId, pending } = observation;
-  return JSON.stringify([status, latestRunId, activeRunId, pending?.id ?? null, pending?.blocking]);
+  const { status, latestRunId, activeRunId, pending, latestMessage } = observation;
+  return JSON.stringify([
+    status,
+    latestRunId,
+    activeRunId,
+    pending?.id ?? null,
+    pending?.blocking,
+    latestMessage?.id ?? null,
+  ]);
 }
 
 /** One long-lived subscription to a T3 server's thread list, re-established when it drops. */
@@ -229,7 +237,7 @@ class ShellConnection {
     const observation = readT3ThreadObservation({ source: "push", shell: thread });
     const id = z.object({ id: z.string() }).safeParse(thread);
     if (!observation || !id.success || !this.watched.has(id.data.id)) return;
-    // Message-only updates change nothing the Bot is woken for.
+    // Updates that only stream more text of a message change nothing the Bot is woken for.
     const next = signature(observation);
     if (this.lastSignature.get(id.data.id) === next) return;
     this.lastSignature.set(id.data.id, next);
