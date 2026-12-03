@@ -223,7 +223,15 @@ async function runRoutine(
       findMany: vi.fn(async () => {
         if (options.t3BindingUnavailable) throw new Error("connection reset");
         return options.t3Check
-          ? [{ id: "binding-1", threadId: "thread-1", nextCheckAt: null }]
+          ? [
+              {
+                id: "binding-1",
+                threadId: "thread-1",
+                t3ThreadId: "t3-1",
+                title: "",
+                nextCheckAt: null,
+              },
+            ]
           : [];
       }),
       updateMany: vi.fn(async () => ({ count: 1 })),
