@@ -106,6 +106,20 @@ export class BundledRuntime {
       JSON.stringify({ cliPluginsExtraDirs: [this.bin] }),
       { mode: 0o600 },
     );
+    const status = await this.colima(run, ["status", "full"], signal);
+    signal.throwIfAborted();
+    if (status.code === 0) return this.ensureImages(run, signal);
+    try {
+      await this.startVm(run, signal);
+      await this.ensureImages(run, signal);
+    } catch (error) {
+      // Use a fresh command even if first launch was cancelled after starting the guest.
+      await this.stop(run).catch(() => false);
+      throw error;
+    }
+  }
+
+  private async startVm(run: RunDocker, signal: AbortSignal) {
     const engine = await this.colima(
       run,
       [
@@ -131,6 +145,9 @@ export class BundledRuntime {
       signal,
     );
     if (engine.code !== 0) throw new Error("Could not start the bundled virtual machine.");
+  }
+
+  private async ensureImages(run: RunDocker, signal: AbortSignal) {
     const options = {
       cwd: this.home,
       env: dockerSpawnEnv("darwin", this.env, this.binary),

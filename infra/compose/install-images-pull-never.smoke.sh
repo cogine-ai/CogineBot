@@ -205,6 +205,8 @@ has_up_pull_never() {
 
 # Flags accepted: --offline takes the local/pull-never path (no curl, no compose pull).
 setup_work "$tmp/offline"
+printf '%s\n' 'RAKAZO_COMPUTER_IMAGE_POLICY=pull' >>"$tmp/offline/cwd/.env"
+cp "$tmp/offline/cwd/.env" "$tmp/offline/before.env"
 set +e
 offline_out="$(run_install "$tmp/offline" --offline 2>&1)"
 offline_code=$?
@@ -219,6 +221,10 @@ set -e
 has_compose_pull "$tmp/offline" && fail "--offline should not run compose pull"
 has_up_pull_never "$tmp/offline" || fail "--offline should pass --pull never to compose up: $(cat "$tmp/offline/docker.log")"
 grep -qx 'COMPUTER_IMAGE_POLICY=never' "$tmp/offline/docker.log" || fail "--offline should prohibit on-demand pulls"
+printf '\nRAKAZO_COMPUTER_IMAGE_POLICY=never\n' >>"$tmp/offline/before.env"
+cmp -s "$tmp/offline/before.env" "$tmp/offline/cwd/.env" || fail "--offline should preserve settings and persist the final no-pull policy"
+run_install "$tmp/offline" --offline --prepare-only >/dev/null
+cmp -s "$tmp/offline/before.env" "$tmp/offline/cwd/.env" || fail "repeated offline preparation changed .env"
 
 # --pull-never is accepted and skips pull (may still download Compose files).
 setup_work "$tmp/pull-never"
@@ -231,6 +237,9 @@ set -e
 [[ "$pull_never_out" == *"Skipping image pull"* ]] || fail "--pull-never did not skip image pull"
 has_compose_pull "$tmp/pull-never" && fail "--pull-never should not run compose pull"
 has_up_pull_never "$tmp/pull-never" || fail "--pull-never should pass --pull never to compose up"
+if grep -q '^RAKAZO_COMPUTER_IMAGE_POLICY=' "$tmp/pull-never/cwd/.env"; then
+  fail "one-time --pull-never should preserve the configured policy"
+fi
 
 # Old Compose without up --pull: warn and continue instead of hard-fail.
 setup_work "$tmp/old"

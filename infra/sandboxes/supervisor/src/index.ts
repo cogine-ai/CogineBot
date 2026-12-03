@@ -27,6 +27,7 @@ import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import {
+  COMPUTER_IMAGE_IDLE_TIMEOUT_MS,
   computerImageLoader,
   computerImagePolicy,
   computerImageReadyWithin,
@@ -50,6 +51,7 @@ import {
   controlPortPublicationMatches,
   homeVolumeMatches,
   hostComputerUser,
+  isManagedComputer,
   legacyNetworkOwnedSolelyBy,
   publishedLoopbackControlHostPort,
   resolveComputerControlEndpoint,
@@ -115,14 +117,16 @@ import {
 loadRootEnv();
 
 const dockerSocketPath = resolveDockerSocketPath();
-const docker = dockerSocketPath ? new Docker({ socketPath: dockerSocketPath }) : new Docker();
+const dockerOptions = dockerSocketPath ? { socketPath: dockerSocketPath } : {};
+const docker = new Docker(dockerOptions);
 const computerContext =
   process.env.RAKAZO_COMPUTER_CONTEXT ??
   path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../computer");
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const dataDir = path.resolve(repositoryRoot, process.env.DATA_DIR ?? "./data");
 const ensureComputerImage = computerImageLoader(
-  docker,
+  // Dockerode image inspections lack per-request cancellation. Bound their sockets too.
+  new Docker({ ...dockerOptions, timeout: COMPUTER_IMAGE_IDLE_TIMEOUT_MS }),
   COMPUTER_IMAGE,
   computerContext,
   computerImagePolicy(process.env.RAKAZO_COMPUTER_IMAGE_POLICY),
@@ -1433,8 +1437,7 @@ async function findBotContainer(botId: string, spaceId: string) {
 
 /** Count managed computers for a space, including legacy workspaceId / unlabeled-managed. */
 export async function countSpaceContainers(spaceId: string): Promise<number> {
-  // Do not filter by rakazo.managed=true: legacy computers are still managed via
-  // COMPUTER_IMAGE + rakazo.workspaceId (same rule as isRakazoContainer).
+  // Legacy containers may carry only a workspace label and the configured image tag.
   const listed = await docker.listContainers({ all: true });
   let count = 0;
   for (const item of listed) {
@@ -1452,17 +1455,15 @@ async function isManagedSpaceContainer(
     const listedSpaceId = labels["rakazo.spaceId"] ?? labels["rakazo.workspaceId"];
     // Labeled for another space (or no space identity) cannot count toward this cap.
     if (listedSpaceId !== spaceId) return false;
-    if (labels["rakazo.managed"] === "true" || item.Image === COMPUTER_IMAGE) return true;
+    if (isManagedComputer(labels, item.Image)) return true;
     // Space matches but Image may be an ID after the tag moved — confirm via inspect.
   }
   // Missing list Labels: inspect with the same managed rule as isRakazoContainer.
   try {
     const info = await docker.getContainer(item.Id).inspect();
     const infoLabels = info.Config?.Labels ?? {};
-    const managed =
-      infoLabels["rakazo.managed"] === "true" || info.Config?.Image === COMPUTER_IMAGE;
     const infoSpaceId = infoLabels["rakazo.spaceId"] ?? infoLabels["rakazo.workspaceId"];
-    return managed && infoSpaceId === spaceId;
+    return infoSpaceId === spaceId && isManagedComputer(infoLabels, info.Config?.Image);
   } catch {
     // Container might have been removed concurrently
     return false;
@@ -1667,8 +1668,9 @@ async function ensureManagedScreenAttempt(
 
 function isRakazoContainer(info: Docker.ContainerInspectInfo, botId: string, spaceId: string) {
   const labels = info.Config.Labels ?? {};
-  const managed = labels["rakazo.managed"] === "true" || info.Config.Image === COMPUTER_IMAGE;
-  return managed && hasComputerIdentity(labels, botId, spaceId);
+  return (
+    isManagedComputer(labels, info.Config.Image) && hasComputerIdentity(labels, botId, spaceId)
+  );
 }
 
 function assertBotHomePath(homePath: string, botId: string) {

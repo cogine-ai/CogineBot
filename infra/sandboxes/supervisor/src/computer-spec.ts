@@ -17,11 +17,25 @@ export function resolveComputerImage(image: string, policy?: string, revision?: 
   return image;
 }
 
+const configuredComputerImage = process.env.RAKAZO_COMPUTER_IMAGE ?? "rakazo/computer:local";
 export const COMPUTER_IMAGE = resolveComputerImage(
-  process.env.RAKAZO_COMPUTER_IMAGE ?? "rakazo/computer:local",
+  configuredComputerImage,
   process.env.RAKAZO_COMPUTER_IMAGE_POLICY,
   process.env.GIT_SHA,
 );
+
+/** Older containers can retain the configured tag and predate the managed label. */
+export function isManagedComputer(
+  labels: Record<string, string>,
+  image: string | undefined,
+): boolean {
+  return (
+    labels["rakazo.managed"] === "true" ||
+    image === configuredComputerImage ||
+    image === COMPUTER_IMAGE
+  );
+}
+
 /** The actual local image build must include every copied browser runtime module. */
 export const COMPUTER_IMAGE_CONTEXT_FILES = [
   "Dockerfile",

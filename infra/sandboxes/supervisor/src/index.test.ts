@@ -4,7 +4,7 @@ import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { resolveSupervisorToken } from "@rakazo/core";
@@ -95,7 +95,70 @@ describe("on-demand computer images", () => {
     await Promise.all([ensureImage(), ensureImage()]);
     await ensureImage();
     expect(pull).toHaveBeenCalledTimes(2);
-    expect(pull).toHaveBeenCalledWith(image);
+    expect(pull).toHaveBeenCalledWith(image, { abortSignal: expect.any(AbortSignal) });
+  });
+
+  it("aborts a stalled shared pull, keeps active transfers alive, and allows retry", async () => {
+    const docker = new Docker({ socketPath: "/unused-test.sock" });
+    const handle = docker.getImage(image);
+    vi.spyOn(docker, "getImage").mockReturnValue(handle);
+    vi.spyOn(handle, "inspect")
+      .mockRejectedValueOnce(missing)
+      .mockRejectedValueOnce(missing)
+      .mockResolvedValue({} as Docker.ImageInspectInfo);
+    const stream = new PassThrough();
+    const pull = vi
+      .spyOn(docker, "pull")
+      .mockResolvedValueOnce(stream)
+      .mockResolvedValueOnce(Readable.from([]));
+    const ensureImage = computerImageLoader(docker, image, "", "pull", 1000);
+    vi.useFakeTimers();
+    try {
+      const first = ensureImage();
+      expect(ensureImage()).toBe(first);
+      const failure = expect(first).rejects.toThrow("timed out");
+      await vi.advanceTimersByTimeAsync(750);
+      stream.write('{"status":"Downloading"}\n');
+      await vi.advanceTimersByTimeAsync(750);
+      expect(stream.destroyed).toBe(false);
+      expect(ensureImage()).toBe(first);
+      await vi.advanceTimersByTimeAsync(250);
+      await failure;
+      expect(stream.destroyed).toBe(true);
+      await ensureImage();
+      expect(pull).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      stream.destroy();
+    }
+  });
+
+  it("does not begin a late pull after an unresponsive inspection times out", async () => {
+    const docker = new Docker({ socketPath: "/unused-test.sock" });
+    const handle = docker.getImage(image);
+    vi.spyOn(docker, "getImage").mockReturnValue(handle);
+    let finish!: (error: Error) => void;
+    vi.spyOn(handle, "inspect")
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            finish = reject;
+          }),
+      )
+      .mockResolvedValue({} as Docker.ImageInspectInfo);
+    const pull = vi.spyOn(docker, "pull");
+    const ensureImage = computerImageLoader(docker, image, "", "pull", 1000);
+    vi.useFakeTimers();
+    try {
+      const failure = expect(ensureImage()).rejects.toThrow("timed out");
+      await vi.advanceTimersByTimeAsync(1000);
+      await failure;
+      finish(missing);
+      await ensureImage();
+      expect(pull).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps an offline cache miss and an engine access failure local", async () => {
@@ -180,7 +243,7 @@ describe("computer image build context", () => {
       await computerImageLoader(docker, COMPUTER_IMAGE, context, "build")();
       expect(build).toHaveBeenCalledWith(
         { context, src: [...COMPUTER_IMAGE_CONTEXT_FILES] },
-        { t: COMPUTER_IMAGE },
+        { t: COMPUTER_IMAGE, abortSignal: expect.any(AbortSignal) },
       );
       expect(inspect).toHaveBeenCalledTimes(2);
       expect(dial).toHaveBeenCalledOnce();

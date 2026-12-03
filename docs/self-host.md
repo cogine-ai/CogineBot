@@ -218,8 +218,11 @@ run `bash install-images.sh`. Flags may be combined in either order: `--prepare-
 `SANDBOX_PROVIDER` defaults to `docker`. First startup pulls the app, Postgres, and BusyBox.
 The internal supervisor downloads the computer image on the first request for a local Bot computer
 and reuses it for subsequent computers. For the official `edge` and `latest` images it requests the
-computer built from the app's commit. For offline installs, preload the configured app and computer
-tags from the same build and use `bash install-images.sh --offline`.
+computer built from the app's commit. For offline installs, preload the app and computer images
+from the same build, plus the configured PostgreSQL (`POSTGRES_IMAGE`) and BusyBox (`BUSYBOX_IMAGE`)
+images. Then run `bash install-images.sh --offline`. It saves `RAKAZO_COMPUTER_IMAGE_POLICY=never`
+in the installation's `.env` so recreating the supervisor keeps it offline. To enable on-demand
+downloads later, change the final assignment to `pull` and recreate the supervisor.
 Signup and local Docker computers work without an E2B account. Optional remote providers: set
 `SANDBOX_PROVIDER` to `e2b`, `daytona`, `createos`, or `box` and add the matching API key. The published-images
 Compose stack requires `SANDBOX_SUPERVISOR_TOKEN` for every provider; leave it empty and `compose up` fails closed.

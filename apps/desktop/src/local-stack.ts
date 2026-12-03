@@ -405,12 +405,19 @@ export class LocalStackController {
   }
 
   private async runStop(): Promise<DesktopLocalStackState> {
+    const { bundled } = this.deps;
     const binary =
-      this.deps.bundled?.binary ??
-      resolveDockerBinary(this.deps.platform, this.deps.env, this.deps.exists);
-    const stopped = binary === null ? null : await this.compose(binary, ["stop"], STOP_TIMEOUT_MS);
+      bundled?.binary ?? resolveDockerBinary(this.deps.platform, this.deps.env, this.deps.exists);
+    const compose =
+      binary === null
+        ? null
+        : await this.compose(binary, ["stop"], STOP_TIMEOUT_MS).catch(() => null);
+    // The private VM can be running even if setup never wrote the Compose files.
+    const stopped = bundled
+      ? await bundled.stop(this.deps.run).catch(() => false)
+      : compose?.code === 0;
     this.setState(
-      stopped?.code === 0 && (!this.deps.bundled || (await this.deps.bundled.stop(this.deps.run)))
+      stopped
         ? initialStackState(this.deps.imageTag)
         : { ...this.current, phase: "failed", message: STOP_FAILED },
     );

@@ -205,8 +205,6 @@ function startPreview(env: NodeJS.ProcessEnv) {
     [
       "--filter",
       "@rakazo/web",
-      "exec",
-      "vite",
       "preview",
       "--host",
       "127.0.0.1",
