@@ -115,6 +115,7 @@ async function main() {
     "apps/api/src/tenant-database-context.postgres.test.ts",
     "apps/api/src/model-bindings.postgres.test.ts",
     "apps/api/src/platform-model-app.postgres.test.ts",
+    "apps/api/src/t3-model-context.postgres.test.ts",
     "apps/api/src/space-collaboration.postgres.test.ts",
     "packages/db/src/space-collaboration.postgres.test.ts",
     "packages/db/src/space-collaboration-migration.postgres.test.ts",

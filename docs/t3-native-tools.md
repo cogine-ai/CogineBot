@@ -171,11 +171,11 @@ shows. A later `t3_thread_send` clears the mark and re-arms the watch.
 
 ### Executor models
 
-The worker refreshes the model catalog through an enabled T3 MCP registration
-with access to `orchestrator_capabilities`. It uses the existing push socket
-for config changes and keeps the catalog in memory. Set `T3_EVENTS_ORIGIN`
-to the trusted T3 origin to connect before there are any watched threads.
-`T3_DEFAULT_THINKING_EFFORT` defaults to `high`.
+The API and worker refresh their in-memory model catalogs through an enabled T3
+MCP registration with access to `orchestrator_capabilities`. Both subscribe to
+T3 config changes. Set `T3_EVENTS_TOKEN_FILE` and `T3_EVENTS_ORIGIN` in both
+processes to provide the catalog to API runs and to worker runs before there are
+any watched threads. `T3_DEFAULT_THINKING_EFFORT` defaults to `high`.
 
 ### Check timers
 
