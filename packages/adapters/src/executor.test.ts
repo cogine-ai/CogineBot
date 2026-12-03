@@ -1258,7 +1258,10 @@ describe("userTurnInstructions", () => {
       expect(formula).toContain("State only facts you have just read.");
       expect(formula).toContain("A later wake does not show you this chat.");
       expect(formula).toContain(
-        "hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn; you are woken when the task finishes or is blocked.",
+        "hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn. You are woken when the executor finishes or is blocked; for longer work, also check on it at a pace you judge.",
+      );
+      expect(formula).toContain(
+        "Tell the owner briefly whenever something material changes, and when it stops making progress.",
       );
       expect(formula).toContain(
         "When a teammate asks you for help, return one result to them, unless they handed you the whole task.",
