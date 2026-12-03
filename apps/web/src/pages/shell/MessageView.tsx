@@ -50,6 +50,7 @@ import {
 } from "../../components/ToolActivityDisclosure";
 import { SkillDraftCard } from "../../components/teach/SkillDraftCard";
 import type { ArtifactTarget } from "../../lib/artifact-open";
+import { writeClipboard } from "../../lib/copy-text";
 import { copyableMessageText } from "../../lib/message-text";
 import { messageProviderLabel } from "../../lib/messaging";
 import type { PageBlock } from "../../lib/page-cards";
@@ -111,6 +112,7 @@ export function MessageHoverActions({
   onReact: (message: ThreadMessage, reaction: MessageReaction) => Promise<void>;
 }) {
   const { t } = useLingui();
+  const [copyFailed, setCopyFailed] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [reactionsOpen, setReactionsOpen] = useState(false);
 
@@ -119,15 +121,19 @@ export function MessageHoverActions({
 
   function copyMessage() {
     const text = copyableMessageText(message);
-    if (!text || !navigator.clipboard) return;
-    void navigator.clipboard.writeText(text).catch(() => undefined);
+    setCopyFailed(!text);
+    if (text) void writeClipboard(text).then((ok) => setCopyFailed(!ok));
   }
 
   const iconButtonClass =
     "grid h-7 w-7 place-items-center text-muted-foreground transition-colors hover:text-foreground";
 
   return (
-    <MessageHoverMetadata pinned={moreOpen || reactionsOpen} side={side} compact={compact}>
+    <MessageHoverMetadata
+      pinned={moreOpen || reactionsOpen || copyFailed}
+      side={side}
+      compact={compact}
+    >
       <div data-testid="message-hover-actions" className="flex items-center gap-0.5">
         {canReactToThreadMessage(message) ? (
           <Popover open={reactionsOpen} onOpenChange={setReactionsOpen}>
@@ -199,6 +205,12 @@ export function MessageHoverActions({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        <span
+          role="status"
+          className={copyFailed ? "whitespace-nowrap text-xs text-destructive" : "sr-only"}
+        >
+          {copyFailed ? <Trans>Copy failed</Trans> : null}
+        </span>
       </div>
     </MessageHoverMetadata>
   );

@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { writeClipboard } from "./copy-text.web";
 import { CheckIcon, CopyIcon } from "./icons";
 import type { ExtractedTable, HastNode, TableAlign, TableSortDirection } from "./table-utils";
 import {
@@ -137,16 +138,12 @@ export const TableCard = memo(function TableCard({
   };
 
   const copyRows = () => {
-    if (!navigator.clipboard) return;
-    navigator.clipboard
-      .writeText(tableToTsv(columns, sortedRows))
-      .then(() => {
-        setCopiedSignature(dataSignature);
-        announce("Copied");
-        window.clearTimeout(copiedTimer.current);
-        copiedTimer.current = window.setTimeout(() => setCopiedSignature(null), 1500);
-      })
-      .catch(() => {});
+    void writeClipboard(tableToTsv(columns, sortedRows)).then((ok) => {
+      setCopiedSignature(ok ? dataSignature : null);
+      announce(ok ? "Copied" : "Copy failed");
+      window.clearTimeout(copiedTimer.current);
+      if (ok) copiedTimer.current = window.setTimeout(() => setCopiedSignature(null), 1500);
+    });
   };
 
   const downloadCsv = () => {
@@ -259,7 +256,7 @@ export const TableCard = memo(function TableCard({
   );
 
   const status = (
-    <div role="status" className="rk-sr-only">
+    <div role="status" className={announcement === "Copy failed" ? undefined : "rk-sr-only"}>
       {announcement}
     </div>
   );

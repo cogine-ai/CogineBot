@@ -13,6 +13,7 @@ import {
 import type { Components } from "react-markdown";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { writeClipboard } from "./copy-text.web";
 import type { HastNode } from "./table-utils";
 import "./markdown.web.css";
 import "./markdown-table.css";
@@ -172,6 +173,7 @@ function CopyButton({ read, label }: { read: () => string; label: string }) {
   const resetTimerRef = useRef<number | undefined>(undefined);
   const mounted = useRef(true);
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -181,27 +183,30 @@ function CopyButton({ read, label }: { read: () => string; label: string }) {
   }, []);
 
   const handleCopy = useCallback(() => {
-    if (!navigator.clipboard) return;
-    navigator.clipboard
-      .writeText(read())
-      .then(() => {
-        if (!mounted.current) return;
-        setCopied(true);
-        window.clearTimeout(resetTimerRef.current);
-        resetTimerRef.current = window.setTimeout(() => setCopied(false), 1500);
-      })
-      .catch(() => {});
+    void writeClipboard(read(), () => mounted.current).then((ok) => {
+      if (!mounted.current) return;
+      setCopied(ok);
+      setCopyFailed(!ok);
+      window.clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        setCopyFailed(false);
+      }, 1500);
+    });
   }, [read]);
 
   return (
-    <button
-      type="button"
-      className="rk-chat-markdown-copy"
-      onClick={handleCopy}
-      aria-label={copied ? "Copied" : label}
-    >
-      {copied ? <CheckIcon /> : <CopyIcon />}
-    </button>
+    <>
+      <button
+        type="button"
+        className="rk-chat-markdown-copy"
+        onClick={handleCopy}
+        aria-label={copied ? "Copied" : label}
+      >
+        {copied ? <CheckIcon /> : <CopyIcon />}
+      </button>
+      <span role="status">{copyFailed ? "Copy failed" : ""}</span>
+    </>
   );
 }
 
