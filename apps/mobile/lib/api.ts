@@ -1855,8 +1855,24 @@ export function applyMobileThreadEvent(
     };
   }
   if (event.type === "run.started" && event.runId) {
-    // Other starts are still reconciled through the existing snapshot flow.
     const runId = event.runId;
+    const pendingRuns = prev.activeRuns ?? (prev.run ? [prev.run] : []);
+    if (prev.run?.id !== runId && !pendingRuns.some((run) => run.id === runId)) {
+      const run: MobileRun = {
+        id: runId,
+        botId: event.botId,
+        status: "running",
+        observedEventSeq: event.seq,
+      };
+      return {
+        ...prev,
+        cursor,
+        run: prev.groupId && prev.run?.status === "failed" ? prev.run : run,
+        activeRuns: prev.groupId
+          ? [...pendingRuns, run]
+          : [run, ...pendingRuns.filter((candidate) => candidate.status === "waiting_limit")],
+      };
+    }
     const isResuming = (run: MobileRun | null): boolean =>
       run?.id === runId && run.status === "waiting_limit";
     if (!isResuming(prev.run) && !prev.activeRuns?.some(isResuming)) {

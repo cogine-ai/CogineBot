@@ -146,6 +146,7 @@ function thread(count: number, botId = "bot-a"): MobileSnapshot {
     olderCursor: 7,
     run: { id: "run-a", status: "running" },
     activeRuns: [{ id: "run-a", status: "running" }],
+    runActivities: [{ runId: "run-a", attempt: 1, steps: [] }],
     messages: Array.from({ length: count }, (_, index) => ({
       id: `m-${index}`,
       role: index % 2 ? "bot" : "user",
@@ -213,6 +214,7 @@ it("round trips only what the inbox shows", () => {
   const saved = readSavedThread(scope, "bot:bot-a")!;
   expect(saved.messages).toHaveLength(SAVED_CHAT_MESSAGES);
   expect(saved.run).toBeNull();
+  expect(saved.runActivities).toBeUndefined();
   expect(saved).not.toHaveProperty("cursor");
 });
 

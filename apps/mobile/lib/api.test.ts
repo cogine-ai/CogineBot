@@ -4181,6 +4181,22 @@ describe("mobile thread event reduction", () => {
     expect(restarted?.runActivities).toEqual([]);
   });
 
+  it("shows the live phase for a run absent from the original snapshot", () => {
+    const started = applyMobileThreadEvent(snapshot(), {
+      type: "run.started",
+      seq: 4,
+      runId: "new-run",
+      botId: "bot-1",
+    });
+    const working = applyMobileThreadEvent(started, {
+      type: "run.activity",
+      seq: 5,
+      runId: "new-run",
+      payload: { attempt: 1, phase: "start", stepId: 1, kind: "shell" },
+    });
+    expect(selectRunStatus(working, working?.activeRuns ?? [], false)?.kind).toBe("shell");
+  });
+
   it("tracks mobile run activity and stops showing it when the run completes", () => {
     const run = { id: "run-1", botId: "bot-1", status: "running" };
     const initial = { ...snapshot(), run };
