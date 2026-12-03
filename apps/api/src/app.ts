@@ -753,6 +753,7 @@ async function buildApp(
     env: {
       ticketBoardEnabled,
       agentRuntime: env.agentRuntime,
+      desktopManaged: Boolean(env.desktopStackToken),
       modelLiveCatalogEnabled: env.modelLiveCatalogEnabled,
       platformModelAllowlist: env.platformModelAllowlist,
       defaultProvider: env.defaultProvider,

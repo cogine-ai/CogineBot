@@ -58,7 +58,43 @@ import { rethrowNativeRoutineError } from "../native-routine-errors.js";
 import { markAppConnected } from "../onboarding.js";
 import type { RouterBindings } from "./context.js";
 import type { RouterDeps } from "./shared.js";
-import { assertMcpRemoteEndpoint, computerContext, connectionContext } from "./shared.js";
+import {
+  assertMcpRemoteEndpoint,
+  computerContext,
+  connectionContext,
+  mayUsePrivateEndpoint,
+} from "./shared.js";
+
+const localT3Endpoints = [
+  "http://127.0.0.1:3773/mcp",
+  "http://localhost:3773/mcp",
+  "http://[::1]:3773/mcp",
+] as const;
+const localT3Endpoint = localT3Endpoints[0];
+
+function localT3Available(actor: Actor, deps: RouterDeps) {
+  const origin = new URL(deps.env.webOrigin);
+  // The desktop-managed API runs in Docker, where loopback cannot reach host apps.
+  return (
+    !deps.env.desktopManaged &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname) &&
+    mayUsePrivateEndpoint(actor, deps)
+  );
+}
+
+function findLocalT3(prisma: Pick<PrismaClient, "mcpServer">, actor: Actor) {
+  return prisma.mcpServer.findFirst({
+    where: {
+      spaceId: actor.spaceId,
+      userId: actor.userId,
+      transport: "streamable_http",
+      installId: null,
+      nativeAppId: null,
+      endpoint: { in: [...localT3Endpoints] },
+    },
+    orderBy: [{ enabled: "desc" }, { createdAt: "asc" }, { id: "asc" }],
+  });
+}
 
 async function reconcilePendingConnections(
   prisma: PrismaClient,
@@ -327,6 +363,54 @@ export function createMcpRoutes({
 }: RouterBindings) {
   return {
     servers: {
+      localT3: authed.mcp.servers.localT3.handler(async ({ context }) => {
+        const { actor } = context;
+        if (!localT3Available(actor, deps)) return null;
+        const row = await findLocalT3(deps.prisma, actor);
+        if (!row) return "ready";
+        if (!row.enabled) return "manage";
+        try {
+          const status = await mcpOAuth.statusFor(row, actor);
+          if (status === "connected" || (status === "none" && row.secretId)) return "connected";
+          return "ready";
+        } catch {
+          return "manage";
+        }
+      }),
+      prepareLocalT3: authed.mcp.servers.prepareLocalT3.handler(async ({ context }) => {
+        const { actor } = context;
+        if (!localT3Available(actor, deps)) throw new ORPCError("FORBIDDEN");
+        const owner = { spaceId: actor.spaceId, userId: actor.userId };
+        return withTransactionRetry(() =>
+          deps.prisma.$transaction(
+            async (tx) => {
+              await lockActiveMembership(tx, actor, context.sessionId);
+              const existing = await findLocalT3(tx, actor);
+              if (existing) return { id: existing.id };
+              const taken = await tx.mcpServer.findUnique({
+                where: { spaceId_userId_slug: { ...owner, slug: "t3" } },
+                select: { id: true },
+              });
+              const created = await tx.mcpServer.createManyAndReturn({
+                data: {
+                  ...owner,
+                  slug: taken ? `t3-local-${randomUUID().slice(0, 8)}` : "t3",
+                  name: "T3",
+                  transport: "streamable_http",
+                  endpoint: localT3Endpoint,
+                },
+                skipDuplicates: true,
+                select: { id: true },
+              });
+              if (created[0]) return created[0];
+              const concurrent = await findLocalT3(tx, actor);
+              if (concurrent) return { id: concurrent.id };
+              throw new ORPCError("CONFLICT", { message: "MCP servers changed. Try again." });
+            },
+            { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+          ),
+        );
+      }),
       list: authed.mcp.servers.list.handler(async ({ context }) => {
         const rows = await deps.prisma.mcpServer.findMany({
           where: { spaceId: context.actor.spaceId, userId: context.actor.userId },
