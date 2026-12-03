@@ -141,11 +141,29 @@ Real agent execution uses `AGENT_RUNTIME=pi`. Choose the test model, allowed too
 | Offline units and contracts | `NODE_ENV=test corepack pnpm run test --maxWorkers=2` | Locked dependencies, generated clients; some helpers need Python/shell |
 | Pi protocol against model fixtures | `corepack pnpm test:pi` | Loopback fixture model; no paid inference |
 | PostgreSQL product behavior | `corepack pnpm test:integration` | Docker/Testcontainers |
-| Browser behavior | `corepack pnpm test:e2e` | Docker and Playwright Chromium; fake providers by default |
+| Browser behavior | `corepack pnpm test:e2e` | Playwright Chromium and local PostgreSQL or Docker; fake providers by default |
 | Local computer replay | `corepack pnpm test:computer-replay` | Docker and a reviewed local computer image; no model key by default |
 | List model-quality scenarios | `corepack pnpm test:evals --list` | Lists cases without live inference |
 
 Follow [agent verification](agent-verification.md) for the exact scope of each harness.
+
+### PostgreSQL for browser E2E
+
+By default, `pnpm test:e2e` tries the `postgres` database at `127.0.0.1:5432` with
+your OS username. The probe requires a writable PostgreSQL 16 or later and a
+login with `CREATEDB` and `CREATEROLE` (or superuser). Each run creates an empty
+database from `template0` and a restricted runtime login for it. The harness
+removes both after success or failure. If the probe fails, Testcontainers starts
+the usual PostgreSQL container. Once local setup starts, setup failures are
+reported without falling back.
+
+Use `E2E_POSTGRES=local` to require local PostgreSQL or `E2E_POSTGRES=container`
+to skip the probe. The default is `E2E_POSTGRES=auto`. For another local login,
+port, or maintenance database, supply `E2E_POSTGRES_URL` through the environment
+or an ignored local `.env` file. Use a PostgreSQL URI with an explicit username,
+a database, and a loopback address (`127.0.0.1` or `[::1]`). URL options are
+unsupported. Keep credentials out of shell commands and tracked files.
+CI and `pnpm test:integration` always use Testcontainers.
 
 Live canaries, real-model evals, and hosted-computer tests can incur costs and affect external systems. They require an explicit opt-in and a defined scope and budget; they are not a prerequisite for the quick check or the read-only source-check lanes in [Repository CI](automation.md). Its separate trusted-`main` mobile OTA job and the release workflows are publishing operations, not offline source checks.
 

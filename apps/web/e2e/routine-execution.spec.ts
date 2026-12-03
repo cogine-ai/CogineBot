@@ -10,8 +10,6 @@ test("an automatically paused routine explains recovery in its chat", async ({ p
   expect(database).toBeTruthy();
   const url = new URL(process.env.DATABASE_URL!);
   expect(["127.0.0.1", "localhost", "[::1]"]).toContain(url.hostname);
-  expect(Number(url.port)).toBeGreaterThan(1024);
-  expect(url.port).not.toBe("5432");
   expect(url.pathname).toBe(`/${database}`);
   expect(url.search).toBe("");
 

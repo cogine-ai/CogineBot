@@ -1,16 +1,16 @@
 import { execSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { loadRootEnv } from "@rakazo/core/node/load-root-env";
 import type { runAsSystem as RunAsSystem } from "@rakazo/db";
-import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import type { createApp } from "../../../../apps/api/src/app.ts";
+import { startHarnessDatabase } from "./harness-database.js";
 import { runProcess } from "./process.js";
 import { parseShard, selectIntegrationSuites } from "./shard.js";
 
 // Validate sharding before loading the environment or starting test services.
 const shard = parseShard(process.argv.slice(2));
+const ci = Boolean(process.env.CI);
 loadRootEnv();
 
 const integration = process.argv.includes("--integration");
@@ -187,16 +187,10 @@ async function main() {
   const mode = integration ? "integration" : "e2e";
   const reportDir = path.resolve("test-report", mode);
   await mkdir(reportDir, { recursive: true });
-  const container = await new PostgreSqlContainer("postgres:16-alpine").start();
+  execSync("pnpm --filter @rakazo/db generate", { stdio: "inherit", env: process.env });
+  const database = await startHarnessDatabase(e2e, ci, process.env);
+  const { container, migrationUrl, runtimeUrl: databaseUrl } = database;
   try {
-    const migrationUrl = container.getConnectionUri();
-    let databaseUrl = migrationUrl;
-    if (e2e) {
-      const runtimeUrl = new URL(migrationUrl);
-      runtimeUrl.username = "coginebot_test_runtime";
-      runtimeUrl.password = randomBytes(24).toString("hex");
-      databaseUrl = runtimeUrl.toString();
-    }
     const apiPort = Number(process.env.API_PORT ?? 3110);
     const webPort = Number(process.env.WEB_PORT ?? 5180);
     const webOrigin = `http://127.0.0.1:${webPort}`;
@@ -228,17 +222,17 @@ async function main() {
     process.env.SIGNUP_ALLOWLIST = "";
     process.env.CI = "1";
 
-    execSync("pnpm --filter @rakazo/db generate", { stdio: "inherit", env: process.env });
     execSync(
       integration ? "pnpm --filter @rakazo/db exec prisma migrate deploy" : "pnpm db:migrate",
       {
-        stdio: "inherit",
+        // Prisma prints the datasource address during migrations.
+        stdio: container ? "inherit" : "ignore",
         env: process.env,
         cwd: integration ? path.resolve("packages/db") : undefined,
       },
     );
 
-    if (integration) {
+    if (integration && container) {
       // Each app reconciles all durable work in its database, including intentionally
       // unfinished fixture runs. Clone the pristine migrated schema so one suite
       // cannot execute another suite's backlog or wait for it during shutdown.
@@ -399,7 +393,7 @@ async function main() {
             CI: "1",
             // Browser fixtures seed and inspect rows as the owner; the API keeps its runtime pool.
             DATABASE_URL: migrationUrl,
-            VERIFY_ISOLATED_DATABASE: container.getDatabase(),
+            VERIFY_ISOLATED_DATABASE: database.name,
             // Pin English so e2e selectors match source messages regardless of runner locale.
             VITE_DEFAULT_UI_LOCALE: "en",
           },
@@ -474,13 +468,14 @@ async function main() {
       mode,
       sandbox: process.env.SANDBOX_PROVIDER,
       runtime: process.env.AGENT_RUNTIME,
+      databaseSource: container ? "container" : "local",
       databaseRole: "runtime",
       connectionEnforced: rowSecurity.connectionEnforced,
       apiPort,
       webPort,
     });
   } finally {
-    await container.stop().catch(() => undefined);
+    await database.stop();
   }
 }
 
