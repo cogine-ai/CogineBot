@@ -20,7 +20,6 @@ const APPROVAL_EXEMPT_TOOLS = new Set([
   "request_takeover",
   "request_secret",
   "run_subagent",
-  "spawn_bot",
   "schedule_create",
   "schedule_list",
   "schedule_update",
@@ -40,7 +39,12 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
   "execution_launch",
 ]);
 export const AGENT_CONNECTION_RESPONSE_TOOL = "respond_agent_connection";
-const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set(["create_space", AGENT_CONNECTION_RESPONSE_TOOL]);
+// A Bot may suggest a new teammate; only the owner decides that it is created.
+const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set([
+  "create_space",
+  "spawn_bot",
+  AGENT_CONNECTION_RESPONSE_TOOL,
+]);
 
 const UNATTENDED_SAFE_BUILTIN_TOOLS = new Set([
   "browser_snapshot",

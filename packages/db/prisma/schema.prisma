@@ -1079,6 +1079,8 @@ model T3ThreadBinding {
   messageId        String?
   /// When the thread is next read for executor messages the Bot has not been given. Null when none wait.
   messagesDueAt    DateTime?
+  /// Teammate request (the recipient's bot_message run) this thread works on. Its result returns to the requester when the work ends.
+  requestRunId     String?
   nextCheckAt      DateTime? @default(now())
   errorCount       Int       @default(0)
   createdAt        DateTime  @default(now())
@@ -1088,6 +1090,7 @@ model T3ThreadBinding {
   @@index([watching, nextCheckAt])
   @@index([serverId, t3ThreadId])
   @@index([spaceId, userId, threadId])
+  @@index([requestRunId])
   @@map("t3_thread_bindings")
   @@schema("public")
 }

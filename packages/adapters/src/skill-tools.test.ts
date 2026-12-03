@@ -343,10 +343,24 @@ describe("skill tools", () => {
   });
 
   it.each([
-    ["独立验收", "最终回执", "可直接复制的复现命令"],
+    ["独立验收", "结论只发一次", "可直接复制的复现命令"],
     ["派活与验收", "任务状态有实质变化就告诉用户", "可直接复制的复现命令"],
     ["任务协调", "确认成功转交后", "由接手 Bot 直接向用户报告"],
   ])("describes the expected ownership and handback in %s", async (name, stage, evidence) => {
+    if (name === "独立验收") {
+      const content = String((await skillReadFromTool(prisma as never, owner, { name })).content);
+      for (const part of [
+        "长期工作区",
+        "切到要测的那个 head",
+        "安装或刷新依赖",
+        "这个项目怎么测",
+        "通过、失败或未执行",
+        "不把活再转给别的 Bot",
+        "不直接告诉用户，除非需要用户亲自操作",
+        "最终回复只写 NO_RESPONSE",
+      ])
+        expect(content).toContain(part);
+    }
     const skill = await skillReadFromTool(prisma as never, owner, { name });
 
     expect(String(skill.content)).toContain(stage);
@@ -383,8 +397,12 @@ describe("skill tools", () => {
     expect(content).toContain("编码会话写出消息");
     expect(content).toContain("兜底");
     expect(content).toContain("与实际写代码不同");
-    expect(content).toContain("最多两次审查");
+    expect(content).toContain("最多两轮独立验收或审查");
     expect(content).toContain("到上限记录未决问题");
+    // Independent verification goes to a teammate first, then the Bot's own executor.
+    expect(content).toContain("先找队友");
+    expect(content).toContain("不设 handoff");
+    expect(content).not.toContain("默认不把工作、验收或汇报转交另一个 Bot");
     expect(content).toContain("只有用户能在 T3 里给");
     expect(content).toContain("NO_RESPONSE");
     // The wrapper tools are not part of the native flow.

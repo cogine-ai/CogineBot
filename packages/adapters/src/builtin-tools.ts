@@ -94,6 +94,7 @@ export const DELEGATION_TOOL_NAMES = new Set([
   "delete_bot",
   "handoff_to_bot",
   "message_bot",
+  "recall_bot_request",
 ]);
 
 const scheduleCreateProperties = {
@@ -1381,6 +1382,21 @@ export const builtinAgentTools: ConnectorTool[] = [
         },
       },
       required: ["message"],
+    },
+  },
+  {
+    name: "recall_bot_request",
+    description:
+      "Withdraw a request you sent a teammate that has not come back, using the request id from your outstanding delegations. It works before the teammate starts, while it waits for the owner, or while its own executor works; then no result comes back. Recalling during executor work only detaches the request: the teammate's executor keeps running in its own chat until the teammate stops it. A request the teammate is working on right now returns its result as usual.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        request_id: {
+          type: "string",
+          description: "Request id shown in your outstanding delegations.",
+        },
+      },
+      required: ["request_id"],
     },
   },
   {

@@ -1925,7 +1925,18 @@ describeJourneys("required product journeys", () => {
       instructions: "",
       notifyOnFinish: true,
     });
-    await sendAndWait(app, cookie, parent.id, "spawn a bot named Scout to research venues");
+    // Creating a Bot always waits for the owner's approval.
+    const spawnApproved = async (botId: string, text: string) => {
+      const { runId } = await rpc<{ runId: string }>(app, cookie, "threads/send", { botId, text });
+      await answerPendingApproval(app, cookie, botId, runId, "allow");
+      await waitFor(
+        app,
+        cookie,
+        botId,
+        (s) => s.run?.id === runId && s.run.status === "completed",
+      );
+    };
+    await spawnApproved(parent.id, "spawn a bot named Scout to research venues");
     const listed = await rpc<Bot[]>(app, cookie, "bots/list");
     const scout = listed.find((bot) => bot.name === "Scout");
     expect(scout).toBeTruthy();
@@ -1939,7 +1950,7 @@ describeJourneys("required product journeys", () => {
     const snap = await rpc<Snap>(app, cookie, "threads/get", { botId: parent.id });
     expect(JSON.stringify(snap.messages)).toMatch(/child_bot|Scout/);
 
-    await sendAndWait(app, cookie, scout!.id, "spawn a bot named Nested");
+    await spawnApproved(scout!.id, "spawn a bot named Nested");
     const afterNested = await rpc<Bot[]>(app, cookie, "bots/list");
     const nested = afterNested.find((bot) => bot.name === "Nested");
     expect(nested).toBeTruthy();

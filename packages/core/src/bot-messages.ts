@@ -24,7 +24,13 @@ export interface BotAddress {
   name: string;
   title?: string;
   description?: string;
+  /** Model the teammate runs on; `undefined` with `load` set means the Space default. */
+  model?: string;
+  /** Runs and delegated requests the teammate is working on now. */
+  load?: number;
 }
+
+const BOT_DIRECTORY_MODEL_MAX_LENGTH = 80;
 
 export function clampBotMessage(text: string): string {
   const trimmed = text.trim();
@@ -77,6 +83,16 @@ export function formatBotRosterLines(bots: readonly BotAddress[]): string[] {
   return bots.map((bot) => {
     const name = escapeDirectoryField(bot.name.trim());
     const title = bot.title?.trim() ? escapeDirectoryField(bot.title.trim()) : undefined;
+    let routing = "";
+    if (bot.load !== undefined) {
+      const model =
+        escapeDirectoryField(bot.model?.trim() || "Space default")
+          .replaceAll("]", ")")
+          .slice(0, BOT_DIRECTORY_MODEL_MAX_LENGTH) || "Space default";
+      routing = ` [model: ${model}; in progress: ${Math.max(0, Math.trunc(bot.load))}]`;
+      // Routing details share the description budget, so the directory does not grow.
+      descriptionBudget = Math.max(0, descriptionBudget - routing.length);
+    }
     const rawDescription = bot.description?.trim();
     let description: string | undefined;
     if (rawDescription && descriptionBudget > 0) {
@@ -88,7 +104,7 @@ export function formatBotRosterLines(bots: readonly BotAddress[]): string[] {
         description = escaped;
       }
     }
-    return `- ${name} (id: ${bot.id})${title ? ` — ${title}` : ""}${description ? `: ${description}` : ""}`;
+    return `- ${name} (id: ${bot.id})${title ? ` — ${title}` : ""}${routing}${description ? `: ${description}` : ""}`;
   });
 }
 
@@ -103,7 +119,7 @@ export function renderBotDirectory(bots: readonly BotAddress[]): string | undefi
     "<teammate_directory>",
     ...formatBotRosterLines(bots),
     "</teammate_directory>",
-    "Use message_bot for an asynchronous request or useful update. Set handoff to true only when a teammate should own the whole task and report directly to the user. Follow incoming messages' reply instructions. Use FYI for useful context that needs no action or reply. Continue independent work and send further updates only when they add something new.",
+    "Use message_bot for an asynchronous request or useful update. A request's result returns to you automatically, also when the teammate works through its own executor; you are woken when it finishes, is blocked waiting for the owner, or reports progress. You keep owning your task and reporting it to the owner: a helper does one job, stays quiet meanwhile, and returns one result to whoever asked, so do not pass work along a chain of bots. When you help on a teammate's request, report to that teammate, not the owner, unless the owner must act. Set handoff to true only when a teammate should own the whole task and report directly to the user. Follow incoming messages' reply instructions. Use FYI for useful context that needs no action or reply. Continue independent work and send further updates only when they add something new.",
   ].join("\n");
 }
 
