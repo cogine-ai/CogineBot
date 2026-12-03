@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type { BackgroundJob, ConnectorCall, JobPublisher } from "@rakazo/adapter-kit";
-import { createDb, type PrismaClient } from "@rakazo/db";
+import type { PrismaClient } from "@rakazo/db";
+import { createDb } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyT3PushObservation, recordT3ThreadBinding } from "./t3-thread-binding.js";
+import type { T3ThreadReader } from "./t3-thread-poll.js";
 import {
   createT3ThreadReader,
   normalizeT3Read,
   pollT3Thread,
   reconcileT3ThreadWatches,
-  type T3ThreadReader,
 } from "./t3-thread-poll.js";
 import { readT3ThreadObservation } from "./t3-thread-wake.js";
 
@@ -148,9 +149,12 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     expect(await state(t.bindingId)).toMatchObject({ watching: false, nextCheckAt: null });
   });
 
-  it.each(["push", "poll"] as const)(
-    "wakes on the finished turn and independently on CI completion when %s sees each first",
-    async (first) => {
+  it.each([
+    { first: "push", allowAllTools: false },
+    { first: "poll", allowAllTools: true },
+  ] as const)(
+    "wakes on the finished turn and independently on CI completion with $first first and allowAllTools=$allowAllTools",
+    async ({ first, allowAllTools }) => {
       const pr = {
         number: 42,
         repository: "example/parser",
@@ -190,7 +194,8 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
           name: "T3",
           transport: "streamable_http",
           endpoint: "http://127.0.0.1:3773/mcp",
-          allowedTools: ["t3_thread_read", "pull_request_read"],
+          allowAllTools,
+          allowedTools: allowAllTools ? [] : ["t3_thread_read", "pull_request_read"],
         },
       });
       const readThread = createT3ThreadReader({

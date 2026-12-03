@@ -9,16 +9,17 @@ import { t3ThreadWatchJob } from "@rakazo/adapter-kit";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import type { T3PullRequestFact } from "./t3-pull-request-facts.js";
 import {
   mergeT3PullRequestFacts,
   readT3PullRequestDetail,
   storedT3PullRequests,
   T3_MAX_PULL_REQUESTS,
-  type T3PullRequestFact,
   t3PullRequestKey,
 } from "./t3-pull-request-facts.js";
 import { applyT3Observation, t3ToolPayload } from "./t3-thread-binding.js";
-import { readT3ThreadObservation, type T3Observation } from "./t3-thread-wake.js";
+import type { T3Observation } from "./t3-thread-wake.js";
+import { readT3ThreadObservation } from "./t3-thread-wake.js";
 import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 
 /** Longest wait between failed reads of one thread. */
@@ -84,7 +85,7 @@ export function createT3ThreadReader(deps: {
         userId: binding.userId,
         enabled: true,
       },
-      select: { id: true, slug: true, revision: true, allowedTools: true },
+      select: { id: true, slug: true, revision: true, allowAllTools: true, allowedTools: true },
     });
     if (!server) return { ok: false, reason: "The T3 server is not registered or is disabled." };
     const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
@@ -134,12 +135,10 @@ export function createT3ThreadReader(deps: {
     const read = await callTool("t3_thread_read", { threadId: binding.t3ThreadId });
     if (!read.ok) return read;
     const observation = normalizeT3Read(read, push);
-    if (
-      !observation ||
-      !Array.isArray(server.allowedTools) ||
-      !server.allowedTools.includes("pull_request_read")
-    )
-      return read;
+    const canReadPullRequests =
+      server.allowAllTools ||
+      (Array.isArray(server.allowedTools) && server.allowedTools.includes("pull_request_read"));
+    if (!observation || !canReadPullRequests) return read;
 
     const linked = observation.pullRequests ?? [];
     // The MCP thread read lists only open PRs. Revisit known open links once they go

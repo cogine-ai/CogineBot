@@ -1,9 +1,9 @@
 import { isOneShotRoutineCrons, ONCE_ROUTINE_CRON } from "@rakazo/core";
 import { z } from "zod";
+import type { T3PullRequestFact } from "./t3-pull-request-facts.js";
 import {
   decideT3PullRequests,
   readT3PullRequestLinks,
-  type T3PullRequestFact,
   t3PullRequestLines,
 } from "./t3-pull-request-facts.js";
 

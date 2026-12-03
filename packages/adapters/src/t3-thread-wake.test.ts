@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest";
+import type {
+  T3BindingState,
+  T3MessageCursor,
+  T3Observation,
+  T3TimelineMessage,
+} from "./t3-thread-wake.js";
 import {
   buildT3WakePrompt,
   decideT3Messages,
@@ -10,10 +16,6 @@ import {
   T3_MESSAGE_PROMPT_COUNT,
   T3_POLL_MS,
   T3_WAKE_MAX_ATTEMPTS,
-  type T3BindingState,
-  type T3MessageCursor,
-  type T3Observation,
-  type T3TimelineMessage,
   t3CheckRoutineThreadId,
   t3CheckScheduleName,
   t3CheckScheduleThreadId,

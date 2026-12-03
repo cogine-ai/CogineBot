@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { BackgroundJob, JobPublisher } from "@rakazo/adapter-kit";
-import { createDb, type PrismaClient } from "@rakazo/db";
+import type { PrismaClient } from "@rakazo/db";
+import { createDb } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MAX_CONTEXT_TASKS } from "./continuation-context.js";
 import { createScheduleFromTool } from "./schedule-tools.js";
@@ -13,13 +14,8 @@ import {
   recordT3ThreadStop,
   runIsT3Check,
 } from "./t3-thread-binding.js";
-import {
-  T3_POLL_MS,
-  type T3Observation,
-  type T3TimelineMessage,
-  t3CheckScheduleName,
-  t3WakeNonce,
-} from "./t3-thread-wake.js";
+import type { T3Observation, T3TimelineMessage } from "./t3-thread-wake.js";
+import { T3_POLL_MS, t3CheckScheduleName, t3WakeNonce } from "./t3-thread-wake.js";
 import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 
 const describePostgres =

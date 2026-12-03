@@ -5,9 +5,11 @@ import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem, runAsTenant } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
-import { type ContinuationTask, MAX_CONTEXT_TASKS } from "./continuation-context.js";
+import type { ContinuationTask } from "./continuation-context.js";
+import { MAX_CONTEXT_TASKS } from "./continuation-context.js";
 import { cancelScheduleFromTool } from "./schedule-tools.js";
 import type { T3ReadBinding } from "./t3-thread-poll.js";
+import type { T3Observation, T3WakeEvent } from "./t3-thread-wake.js";
 import {
   buildT3WakePrompt,
   decideT3Messages,
@@ -16,8 +18,6 @@ import {
   T3_POLL_MS,
   T3_PUSH_RECONCILE_MS,
   T3_WAKE_SETTLE_MS,
-  type T3Observation,
-  type T3WakeEvent,
   t3CheckRoutineThreadId,
   t3WakeBindingId,
   t3WakeEventIsCurrent,

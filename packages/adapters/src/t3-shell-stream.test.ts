@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { IncomingMessage, Server } from "node:http";
+import { createServer } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { startT3ShellStream, type T3ShellTarget } from "./t3-shell-stream.js";
+import type { T3ShellTarget } from "./t3-shell-stream.js";
+import { startT3ShellStream } from "./t3-shell-stream.js";
 import type { T3Observation } from "./t3-thread-wake.js";
 
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";

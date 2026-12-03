@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  decideT3PullRequests,
-  readT3PullRequestDetail,
-  type T3PullRequestFact,
-} from "./t3-pull-request-facts.js";
+import type { T3PullRequestFact } from "./t3-pull-request-facts.js";
+import { decideT3PullRequests, readT3PullRequestDetail } from "./t3-pull-request-facts.js";
 
 const pr: T3PullRequestFact = {
   host: "github.com",

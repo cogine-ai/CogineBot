@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { BackgroundJob, JobPublisher } from "@rakazo/adapter-kit";
-import { createDb, type PrismaClient } from "@rakazo/db";
+import type { PrismaClient } from "@rakazo/db";
+import { createDb } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createScheduleFromTool } from "./schedule-tools.js";
 import {
@@ -9,11 +10,12 @@ import {
   recordT3ThreadBinding,
   recordT3ThreadStop,
 } from "./t3-thread-binding.js";
-import { pollT3Thread, type T3ThreadReader } from "./t3-thread-poll.js";
+import type { T3ThreadReader } from "./t3-thread-poll.js";
+import { pollT3Thread } from "./t3-thread-poll.js";
+import type { T3Observation } from "./t3-thread-wake.js";
 import {
   T3_WAKE_MAX_ATTEMPTS,
   T3_WAKE_SETTLE_MS,
-  type T3Observation,
   t3CheckScheduleName,
   t3CheckWakeKey,
   t3WakeBindingId,

@@ -7,8 +7,10 @@ import { Agent, WebSocket } from "undici";
 import { z } from "zod";
 import { assertSafeRemoteUrl, createSafeLookup } from "./remote-mcp.js";
 import { applyT3PushObservation } from "./t3-thread-binding.js";
-import { normalizeT3Read, type T3ThreadReader } from "./t3-thread-poll.js";
-import { readT3ThreadObservation, type T3Observation } from "./t3-thread-wake.js";
+import type { T3ThreadReader } from "./t3-thread-poll.js";
+import { normalizeT3Read } from "./t3-thread-poll.js";
+import type { T3Observation } from "./t3-thread-wake.js";
+import { readT3ThreadObservation } from "./t3-thread-wake.js";
 
 const REQUEST_ID = "1";
 const MAX_FRAME_BYTES = 64_000_000;
