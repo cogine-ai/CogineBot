@@ -4157,6 +4157,30 @@ describe("mobile thread event reduction", () => {
     ]);
   });
 
+  it("clears the previous phase on a new start and leaves live activity intact on history replay", () => {
+    const run = { id: "run-1", status: "running" };
+    const initial: MobileSnapshot = {
+      ...snapshot([], 1),
+      run,
+      cursor: 8,
+      runActivities: [{ runId: run.id, attempt: 1, steps: [], lastReplySeq: 8 }],
+    };
+    const replayed = applyMobileThreadEvent(initial, {
+      type: "thread.message.created",
+      seq: 7,
+      runId: run.id,
+      payload: { messageId: "older", role: "bot", blocks: [{ kind: "text", text: "Older" }] },
+    });
+    expect(replayed?.messages.map((message) => message.id)).toContain("older");
+    expect(replayed?.runActivities).toBe(initial.runActivities);
+    const restarted = applyMobileThreadEvent(replayed, {
+      type: "run.started",
+      seq: 9,
+      runId: run.id,
+    });
+    expect(restarted?.runActivities).toEqual([]);
+  });
+
   it("tracks mobile run activity and stops showing it when the run completes", () => {
     const run = { id: "run-1", botId: "bot-1", status: "running" };
     const initial = { ...snapshot(), run };

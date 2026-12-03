@@ -1790,7 +1790,7 @@ export function applyMobileThreadEvent(
         ...prev,
         memoryCleanupCursor: prev.memoryCleanupCursor ?? prev.cursor ?? -1,
         runActivities:
-          event.seq === undefined
+          event.seq === undefined || event.seq <= (prev.cursor ?? -1)
             ? prev.runActivities
             : reduceRunActivities(prev.runActivities ?? [], {
                 ...event,
@@ -1859,7 +1859,11 @@ export function applyMobileThreadEvent(
     const runId = event.runId;
     const isResuming = (run: MobileRun | null): boolean =>
       run?.id === runId && run.status === "waiting_limit";
-    if (!isResuming(prev.run) && !prev.activeRuns?.some(isResuming)) return original;
+    if (!isResuming(prev.run) && !prev.activeRuns?.some(isResuming)) {
+      return prev.runActivities === original.runActivities
+        ? original
+        : { ...original, cursor, runActivities: prev.runActivities };
+    }
     const resume = (run: MobileRun): MobileRun =>
       isResuming(run)
         ? { ...run, status: "running", quotaWaitUntil: undefined, quotaWaitForComputer: undefined }
