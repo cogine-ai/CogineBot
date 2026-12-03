@@ -378,6 +378,10 @@ describe("skill tools", () => {
     expect(content).toContain("untilOutput: true");
     expect(content).toContain("不要用它阻塞等待");
     expect(content).toContain("派活后立即结束本轮");
+    expect(content).toContain("大约多久完成");
+    expect(content).toContain("下次什么时候");
+    expect(content).toContain("编码会话写出消息");
+    expect(content).toContain("兜底");
     expect(content).toContain("与实际写代码不同");
     expect(content).toContain("最多两次审查");
     expect(content).toContain("到上限记录未决问题");
@@ -394,7 +398,9 @@ describe("skill tools", () => {
     const skill = await skillReadFromTool(prisma as never, owner, { name: "派活与验收" });
     const content = String(skill.content);
     expect(content).toContain("同一时间可能有多个 T3 任务");
-    expect(content).toContain('"T3 check:<threadId> <序号>"');
+    expect(content).toContain("t3ThreadId");
+    expect(content).toContain("每个任务只保留一个检查");
+    expect(content).not.toContain("T3 check:<threadId>");
     expect(content).toContain("用白话一两句，先说任务名");
     expect(content).toContain("没有实质变化，最终回复只写 NO_RESPONSE");
     expect(content).toContain("有多个任务时各说各的");
