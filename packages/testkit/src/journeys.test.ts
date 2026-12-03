@@ -1929,12 +1929,7 @@ describeJourneys("required product journeys", () => {
     const spawnApproved = async (botId: string, text: string) => {
       const { runId } = await rpc<{ runId: string }>(app, cookie, "threads/send", { botId, text });
       await answerPendingApproval(app, cookie, botId, runId, "allow");
-      await waitFor(
-        app,
-        cookie,
-        botId,
-        (s) => s.run?.id === runId && s.run.status === "completed",
-      );
+      await waitFor(app, cookie, botId, (s) => s.run?.id === runId && s.run.status === "completed");
     };
     await spawnApproved(parent.id, "spawn a bot named Scout to research venues");
     const listed = await rpc<Bot[]>(app, cookie, "bots/list");
