@@ -17,9 +17,16 @@ awk '
 [[ -s "$scratch/start.sh" ]] || fail "missing documented startup"
 bash -n "$scratch/start.sh"
 
+# The installer smoke suite exercises the offline startup itself.
+cat >"$scratch/install-images.sh" <<'STUB'
+set -eu
+[[ "$#" == 1 && "$1" == --offline ]]
+echo start >>"$MIRROR_TEST_LOG"
+STUB
+
 docker() {
   case "$*" in
-    'compose --env-file .env -f docker-compose.images.yml pull')
+    'compose --profile computer --env-file .env -f docker-compose.images.yml pull')
       echo pull >>"$MIRROR_TEST_LOG"
       [[ "$MIRROR_TEST_CASE" != pull_failure ]]
       ;;
@@ -38,9 +45,6 @@ docker() {
       [[ "$MIRROR_TEST_CASE" == unsupported ]] || echo '--pull policy'
       return 0
       ;;
-    'compose --env-file .env -f docker-compose.images.yml up -d --pull never')
-      echo start >>"$MIRROR_TEST_LOG"
-      ;;
     *) echo "unexpected Docker command: $*" >&2; return 1 ;;
   esac
 }
@@ -50,7 +54,7 @@ for MIRROR_TEST_CASE in success pull_failure mismatch missing_digest inspect_fai
   export MIRROR_TEST_CASE
   : >"$MIRROR_TEST_LOG"
   status=0
-  bash "$scratch/start.sh" >"$scratch/output" 2>&1 || status=$?
+  (cd "$scratch" && bash start.sh) >"$scratch/output" 2>&1 || status=$?
   if [[ "$MIRROR_TEST_CASE" == success ]]; then
     [[ "$status" == 0 ]] || fail "valid digests rejected"
     [[ "$(cat "$MIRROR_TEST_LOG")" == $'pull\ninspect\ninspect\nstart' ]] || fail "wrong startup order"

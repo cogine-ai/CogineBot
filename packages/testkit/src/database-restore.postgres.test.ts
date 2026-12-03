@@ -383,6 +383,16 @@ postgres("custom archive recovery into a different cluster and database identity
         )
         .withUsername("restore_owner")
         .withPassword(randomBytes(24).toString("hex"))
+        // The restore fence requires exclusive access to the target database.
+        .withHealthCheck({
+          test: [
+            "CMD-SHELL",
+            'PGPASSWORD="$POSTGRES_PASSWORD" pg_isready -h localhost -U "$POSTGRES_USER" -d postgres',
+          ],
+          interval: 250,
+          timeout: 1000,
+          retries: 1000,
+        })
         .start();
       originalTargetUrl = targetContainer.getConnectionUri();
       isolatedTarget(originalTargetUrl);

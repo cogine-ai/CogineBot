@@ -230,6 +230,21 @@ describe("Docker sandbox", () => {
     await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
   });
 
+  it("keeps provisioning while a first-use image download is in progress", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, { status: 202, headers: { "Preference-Applied": "respond-async" } }),
+      )
+      .mockResolvedValueOnce(Response.json({ id: "computer" }));
+    vi.stubGlobal("fetch", fetch);
+    const provider = new DockerSandboxProvider("http://supervisor.test", "test-token");
+    const result = await provider.provision({ botId: "bot", homePath: "/tmp/bot" }, context);
+    expect(result.id).toBe("computer");
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[0]?.[1]?.headers.prefer).toBe("respond-async");
+  });
+
   it.each([
     [
       { id: "computer", resumed: true, started: true },

@@ -68,6 +68,11 @@ Mirror both app and computer images and pair their tags to the same published ve
 hosts need multi-architecture tags; see [published images and tags](./self-host.md#published-images-and-tags).
 Image overrides are defined in [docker-compose.images.yml](../infra/compose/docker-compose.images.yml).
 
+For a private computer registry, run
+`docker compose --env-file .env -f docker-compose.images.yml pull computer` with the host's
+registry login before requesting a Bot computer. Repeat when updating the mirror tag. The
+supervisor uses the locally cached image and does not need the host's credentials.
+
 For Docker Hub images, you can instead merge `registry-mirrors` into the Docker daemon's existing
 JSON configuration, then restart Docker:
 
@@ -98,7 +103,7 @@ set -euo pipefail
 export POSTGRES_IMAGE='registry.example.com/library/postgres@sha256:<trusted-postgres-digest>'
 export BUSYBOX_IMAGE='registry.example.com/library/busybox@sha256:<trusted-busybox-digest>'
 
-docker compose --env-file .env -f docker-compose.images.yml pull
+docker compose --profile computer --env-file .env -f docker-compose.images.yml pull
 
 for image_ref in "$POSTGRES_IMAGE" "$BUSYBOX_IMAGE"; do
   expected_digest="${image_ref##*@}"
@@ -113,14 +118,14 @@ docker compose up --help | grep -- '--pull' >/dev/null || {
   echo 'Docker Compose with up --pull is required for verified no-repull startup.' >&2
   exit 1
 }
-docker compose --env-file .env -f docker-compose.images.yml up -d --pull never
+bash install-images.sh --offline
 )
 ```
 
-This sequence fails before startup if pulling or inspection fails, or either image lacks the expected
-digest. Save the same `POSTGRES_IMAGE` and `BUSYBOX_IMAGE` references in the installation's `.env`
-for later restarts; the exports above apply only to this startup. Do not replace them with mutable
-mirror tags. After startup, follow the health checks in [the setup prompt](../SETUP_PROMPT.md).
+This sequence stops before startup if pulling or inspection fails, or either image lacks the expected
+digest. The offline installer saves `RAKAZO_COMPUTER_IMAGE_POLICY=never` in `.env` for future
+supervisor recreations. Save the same pinned `POSTGRES_IMAGE` and `BUSYBOX_IMAGE` references there
+for later restarts. After startup, follow the health checks in [the setup prompt](../SETUP_PROMPT.md).
 
 Once downloads work, continue with [published-image setup](./self-host.md#published-images-no-checkout).
 For hosts without external provider access, use local Docker computers and an operator-controlled

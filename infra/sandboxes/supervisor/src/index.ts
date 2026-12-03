@@ -27,10 +27,15 @@ import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import {
+  COMPUTER_IMAGE_IDLE_TIMEOUT_MS,
+  computerImageLoader,
+  computerImagePolicy,
+  computerImageReadyWithin,
+} from "./computer-image.js";
+import {
   assertVolumeSubpathSupport,
   COMPUTER_GID,
   COMPUTER_IMAGE,
-  COMPUTER_IMAGE_CONTEXT_FILES,
   COMPUTER_UID,
   COMPUTER_USER,
   computerBridgeNameFor,
@@ -46,6 +51,7 @@ import {
   controlPortPublicationMatches,
   homeVolumeMatches,
   hostComputerUser,
+  isManagedComputer,
   legacyNetworkOwnedSolelyBy,
   publishedLoopbackControlHostPort,
   resolveComputerControlEndpoint,
@@ -111,13 +117,20 @@ import {
 loadRootEnv();
 
 const dockerSocketPath = resolveDockerSocketPath();
-const docker = dockerSocketPath ? new Docker({ socketPath: dockerSocketPath }) : new Docker();
+const dockerOptions = dockerSocketPath ? { socketPath: dockerSocketPath } : {};
+const docker = new Docker(dockerOptions);
 const computerContext =
   process.env.RAKAZO_COMPUTER_CONTEXT ??
   path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../computer");
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const dataDir = path.resolve(repositoryRoot, process.env.DATA_DIR ?? "./data");
-let imageReady: Promise<void> | undefined;
+const ensureComputerImage = computerImageLoader(
+  // Dockerode image inspections lack per-request cancellation. Bound their sockets too.
+  new Docker({ ...dockerOptions, timeout: COMPUTER_IMAGE_IDLE_TIMEOUT_MS }),
+  COMPUTER_IMAGE,
+  computerContext,
+  computerImagePolicy(process.env.RAKAZO_COMPUTER_IMAGE_POLICY),
+);
 let supervisorInfo: Docker.ContainerInspectInfo | undefined;
 let dockerApiVersion: string | undefined;
 const supervisorToken = resolveSupervisorToken(process.env);
@@ -199,13 +212,21 @@ app.post("/computers", async (c) => {
       botId: body.botId,
       spaceId: body.spaceId,
     });
+    const serviceHomePath = path.resolve(body.homePath);
+    assertBotHomePath(serviceHomePath, body.botId);
+    const imageReady = ensureComputerImage();
+    if (c.req.header("prefer") === "respond-async") {
+      if (!(await computerImageReadyWithin(imageReady, 15_000))) {
+        return c.body(null, 202, { "Preference-Applied": "respond-async", "Retry-After": "1" });
+      }
+    } else {
+      await imageReady;
+    }
     return await withBotLifecycleLock(body.botId, async () => {
-      await ensureComputerImage();
+      c.req.raw.signal.throwIfAborted();
       const runtimeInfo = await inspectSupervisorContainer();
       const networkMode = computerNetworkName(body.botId, runtimeInfo);
       const networkOwner = computerNetworkOwnerFor(dataDir, runtimeInfo);
-      const serviceHomePath = path.resolve(body.homePath);
-      assertBotHomePath(serviceHomePath, body.botId);
       const hostUid = process.getuid?.();
       const hostGid = process.getgid?.();
       // The API normally creates the home. A non-root standalone supervisor may
@@ -1397,37 +1418,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   startSupervisor();
 }
 
-async function ensureComputerImage() {
-  if (!imageReady) {
-    imageReady = (async () => {
-      try {
-        await docker.getImage(COMPUTER_IMAGE).inspect();
-        return;
-      } catch {
-        // build below
-      }
-      const dockerfile = path.join(computerContext, "Dockerfile");
-      if (!existsSync(dockerfile)) {
-        throw new Error(
-          `Missing ${COMPUTER_IMAGE}. Build it with: docker build -t ${COMPUTER_IMAGE} infra/sandboxes/computer`,
-        );
-      }
-      const stream = await docker.buildImage(
-        {
-          context: computerContext,
-          src: [...COMPUTER_IMAGE_CONTEXT_FILES],
-        },
-        { t: COMPUTER_IMAGE },
-      );
-      await new Promise<void>((resolve, reject) => {
-        docker.modem.followProgress(stream, (err) => (err ? reject(err) : resolve()));
-      });
-      await docker.getImage(COMPUTER_IMAGE).inspect();
-    })();
-  }
-  await imageReady;
-}
-
 async function findBotContainer(botId: string, spaceId: string) {
   const listed = await docker.listContainers({
     all: true,
@@ -1447,8 +1437,7 @@ async function findBotContainer(botId: string, spaceId: string) {
 
 /** Count managed computers for a space, including legacy workspaceId / unlabeled-managed. */
 export async function countSpaceContainers(spaceId: string): Promise<number> {
-  // Do not filter by rakazo.managed=true: legacy computers are still managed via
-  // COMPUTER_IMAGE + rakazo.workspaceId (same rule as isRakazoContainer).
+  // Legacy containers may carry only a workspace label and the configured image tag.
   const listed = await docker.listContainers({ all: true });
   let count = 0;
   for (const item of listed) {
@@ -1466,17 +1455,15 @@ async function isManagedSpaceContainer(
     const listedSpaceId = labels["rakazo.spaceId"] ?? labels["rakazo.workspaceId"];
     // Labeled for another space (or no space identity) cannot count toward this cap.
     if (listedSpaceId !== spaceId) return false;
-    if (labels["rakazo.managed"] === "true" || item.Image === COMPUTER_IMAGE) return true;
+    if (isManagedComputer(labels, item.Image)) return true;
     // Space matches but Image may be an ID after the tag moved — confirm via inspect.
   }
   // Missing list Labels: inspect with the same managed rule as isRakazoContainer.
   try {
     const info = await docker.getContainer(item.Id).inspect();
     const infoLabels = info.Config?.Labels ?? {};
-    const managed =
-      infoLabels["rakazo.managed"] === "true" || info.Config?.Image === COMPUTER_IMAGE;
     const infoSpaceId = infoLabels["rakazo.spaceId"] ?? infoLabels["rakazo.workspaceId"];
-    return managed && infoSpaceId === spaceId;
+    return infoSpaceId === spaceId && isManagedComputer(infoLabels, info.Config?.Image);
   } catch {
     // Container might have been removed concurrently
     return false;
@@ -1681,8 +1668,9 @@ async function ensureManagedScreenAttempt(
 
 function isRakazoContainer(info: Docker.ContainerInspectInfo, botId: string, spaceId: string) {
   const labels = info.Config.Labels ?? {};
-  const managed = labels["rakazo.managed"] === "true" || info.Config.Image === COMPUTER_IMAGE;
-  return managed && hasComputerIdentity(labels, botId, spaceId);
+  return (
+    isManagedComputer(labels, info.Config.Image) && hasComputerIdentity(labels, botId, spaceId)
+  );
 }
 
 function assertBotHomePath(homePath: string, botId: string) {

@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseEnv } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { BundledRuntime } from "./bundled-runtime.js";
 import type { RunDocker, RunDockerResult } from "./docker-cli.js";
 import type { LocalStackDeps } from "./local-stack.js";
 import {
@@ -492,6 +494,114 @@ describe("LocalStackController", () => {
         expect(up).toBeGreaterThan(stop);
         expect(result.phase).toBe("ready");
       }
+    },
+  );
+
+  function bundledStackDeps() {
+    const digest = (digit: string) => `sha256:${digit.repeat(64)}`;
+    const bundled = new BundledRuntime(
+      path.join(root, "resources"),
+      path.join(root, "engine"),
+      {
+        tag: "offline-0123456789abcdef",
+        archiveSha256: createHash("sha256").update("image archive").digest("hex"),
+        images: {
+          app: digest("1"),
+          computer: digest("2"),
+          postgres: digest("3"),
+          busybox: digest("4"),
+        },
+      },
+      { DOCKER_CONTEXT: "foreign", DOCKER_HOST: "tcp://example.test", PATH: "/other" },
+    );
+    const imageTag = bundled.manifest.tag;
+    return { bundled, env: bundled.env, imageTag, probe: async () => imageTag };
+  }
+
+  it("starts the bundled edition using only its private engine and preloaded images", async () => {
+    const deps = bundledStackDeps();
+    const { bundled, imageTag } = deps;
+    const refs = ["app", "computer", "postgres", "busybox"].map(
+      (role) => `coginebot-bundled/${role}:${imageTag}`,
+    );
+    const stack = controller(deps, (args) => {
+      if (args[0] === "status") return { code: 1 };
+      if (args[0] === "image" && args[1] === "inspect") {
+        expect(args.slice(4)).toEqual(refs);
+        return { stdout: Object.values(bundled.manifest.images).join("\n") };
+      }
+      return ok(args);
+    });
+    expect((await stack.start()).phase).toBe("ready");
+    expect(
+      calls.every(
+        (call) => call.env.DOCKER_HOST === bundled.env.DOCKER_HOST && !call.env.DOCKER_CONTEXT,
+      ),
+    ).toBe(true);
+    expect(calls.some((call) => call.args[7] === "pull")).toBe(false);
+    expect(calls.some((call) => call.args[1] === "inspect" && call.args[0] === "image")).toBe(true);
+    const up = calls.find((call) => call.args[7] === "up");
+    expect(up?.args.slice(-2)).toEqual(["--pull", "never"]);
+    expect(up?.env).toMatchObject({
+      RAKAZO_IMAGE_TAG: imageTag,
+      RAKAZO_COMPUTER_IMAGE_TAG: imageTag,
+      RAKAZO_COMPUTER_IMAGE_POLICY: "never",
+      POSTGRES_IMAGE: refs[2],
+      BUSYBOX_IMAGE: refs[3],
+    });
+  });
+
+  it.each([
+    {
+      wasRunning: false,
+      archive: "damaged",
+      message: "The bundled image archive failed verification.",
+    },
+    {
+      wasRunning: false,
+      archive: "image archive",
+      message: "Could not import the bundled images.",
+    },
+    {
+      wasRunning: true,
+      archive: "damaged",
+      message: "The bundled image archive failed verification.",
+    },
+  ])(
+    "unwinds image preparation only for a newly started VM (running=$wasRunning, $message)",
+    async ({ wasRunning, archive, message }) => {
+      await mkdir(path.join(root, "resources"));
+      await writeFile(path.join(root, "resources", "images.tar"), archive);
+      const stack = controller(bundledStackDeps(), (args) => {
+        if (args[0] === "status") return { code: wasRunning ? 0 : 1 };
+        if (args[0] === "image") return { code: 1 };
+        return ok(args);
+      });
+      expect(await stack.start()).toMatchObject({ phase: "failed", message });
+      expect(calls.some((call) => call.args[1] === "load")).toBe(archive === "image archive");
+      const vm = calls.filter((call) => path.basename(call.binary) === "colima");
+      expect(vm.map((call) => call.args[0])).toEqual(
+        wasRunning ? ["status"] : ["status", "start", "stop"],
+      );
+      expect(calls.some((call) => call.args[0] === "compose")).toBe(false);
+    },
+  );
+
+  it.each([
+    { compose: 1, vm: 0, phase: "idle" },
+    { compose: 124, vm: 0, phase: "idle" },
+    { compose: 0, vm: 1, phase: "failed" },
+  ])(
+    "reports the private VM stop outcome (Compose $compose, VM $vm)",
+    async ({ compose, vm, phase }) => {
+      const stack = controller(bundledStackDeps(), (args) => ({
+        code: args[0] === "compose" ? compose : vm,
+      }));
+      expect((await stack.stop()).phase).toBe(phase);
+      expect(calls.map((call) => [path.basename(call.binary), call.args.at(-1)])).toEqual([
+        ["docker", "stop"],
+        ["colima", "full"],
+      ]);
     },
   );
 

@@ -23,10 +23,11 @@
     "@rakazo/core": "workspace:*",
     "@rakazo/db": "workspace:*",
     "@rakazo/logging": "workspace:*",
-    "@rakazo/page-kit": "workspace:*",
     "@rakazo/memory": "workspace:*",
+    "@rakazo/page-kit": "workspace:*",
     "hono": "4.13.18",
     "mermaid": "11.17.2",
+    "tsx": "4.23.13",
     "zod": "4.6.2"
   },
   "devDependencies": {

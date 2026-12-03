@@ -22,6 +22,7 @@ readonly ENV_FILE=".env"
 prepare_only=false
 skip_existing=false
 pull_never=false
+offline=false
 if [[ "${RAKAZO_DOWNLOAD_SKIP_EXISTING:-}" == "1" ]]; then
   skip_existing=true
 fi
@@ -42,6 +43,7 @@ for arg in "$@"; do
       ;;
     --offline)
       # Air-gap bootstrap: keep local Compose/env files and do not pull images.
+      offline=true
       skip_existing=true
       pull_never=true
       ;;
@@ -331,6 +333,17 @@ fi
 ensure_runtime_secret
 validate_required_secrets
 
+# Compose uses the last assignment. Preserve existing settings, including quoted multiline values.
+if [[ "$offline" == true ]] && ! tail -n 1 "$ENV_FILE" | grep -Fxq 'RAKAZO_COMPUTER_IMAGE_POLICY=never'; then
+  temporary_file=$(mktemp "./${ENV_FILE}.tmp.XXXXXX")
+  {
+    cat -- "$ENV_FILE"
+    printf '\nRAKAZO_COMPUTER_IMAGE_POLICY=never\n'
+  } > "$temporary_file"
+  mv -- "$temporary_file" "$ENV_FILE"
+  temporary_file=""
+fi
+
 if [[ "$prepare_only" == true ]]; then
   echo "CogineBot files are ready. Edit .env, then run: bash install-images.sh"
   exit 0
@@ -383,6 +396,7 @@ pull_images() {
 }
 
 if [[ "$pull_never" == true ]]; then
+  export RAKAZO_COMPUTER_IMAGE_POLICY=never
   echo "Skipping image pull (--pull-never / --offline); images must already be on this Docker host."
 else
   if ! pull_images; then
