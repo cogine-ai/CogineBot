@@ -13,6 +13,8 @@ export const MODEL_IMAGE_INPUT_ERROR =
 
 export const MODEL_OUTPUT_CUT_ERROR = "The model hit its output limit before finishing its reply.";
 export const MODEL_OUTPUT_LIMIT_ERROR = "The model hit its output limit before writing a response.";
+export const MODEL_NETWORK_RETRY_EXHAUSTED_ERROR =
+  "The connection to the model failed after repeated attempts. Try again.";
 
 export const MODEL_CONTEXT_TOO_SMALL_ERROR =
   "This model's context window is too small. Choose another model.";
@@ -140,6 +142,9 @@ export function normalizeRunError(
   }
   if (details === MODEL_OUTPUT_CUT_ERROR || details === MODEL_OUTPUT_LIMIT_ERROR) {
     return { summary: safeSummary(translate(details)), details, kind: "output" };
+  }
+  if (details === MODEL_NETWORK_RETRY_EXHAUSTED_ERROR) {
+    return { summary: safeSummary(translate(details)), details };
   }
   if (
     details === MODEL_CONTEXT_TOO_SMALL_ERROR ||

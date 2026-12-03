@@ -48,6 +48,10 @@ const postgres =
 // The integration harness gives this file its own database. These are the
 // production policies, without the permissive canary policies used elsewhere.
 postgres("complete database policies (isolated PostgreSQL)", () => {
+  const expectedPolicyCount = ROW_SECURITY_POLICIES.reduce(
+    (count, policy) => count + (policy.tenantPredicate ? 2 : 1),
+    0,
+  );
   const suffix = randomBytes(10).toString("hex");
   const role = `policy_runtime_${suffix}`;
   const password = randomBytes(24).toString("hex");
@@ -3017,7 +3021,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     );
     expect(actualRole).toEqual([{ superuser: false, bypass: false, owns: false }]);
     const snapshot = await catalog();
-    expect(snapshot).toHaveLength(166);
+    expect(snapshot).toHaveLength(expectedPolicyCount);
     expect(
       snapshot.every(
         (policy) => policy.polpermissive && policy.polcmd === "*" && policy.polroles === "{0}",
@@ -4031,7 +4035,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       try {
         await owner.pool.query(change);
         const state = await describeRowSecurityPolicies(runtime!.prisma);
-        expect((await catalog()).length).toBe(166);
+        expect(await catalog()).toHaveLength(expectedPolicyCount);
         expect(state.policyInstalled).toBe(false);
         expect(state.connectionEnforced).toBe(false);
         expect(state.tables.find((candidate) => candidate.table === table)?.policyMatch).toBe(
@@ -4324,7 +4328,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
         else expect((failure as Error).cause).toBe(closeFailure);
         const committed = await catalog();
         expect(committed.every((table) => table.relrowsecurity)).toBe(true);
-        expect(committed).toHaveLength(166);
+        expect(committed).toHaveLength(expectedPolicyCount);
       } finally {
         query.mockRestore();
         close.mockRestore();
@@ -4370,7 +4374,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       );
       const committed = await catalog();
       expect(committed.every((table) => table.relrowsecurity)).toBe(true);
-      expect(committed).toHaveLength(166);
+      expect(committed).toHaveLength(expectedPolicyCount);
     } finally {
       await owner.pool.query(`DROP EVENT TRIGGER IF EXISTS ${escapeIdentifier(trigger)}`);
       await owner.pool.query(`DROP FUNCTION IF EXISTS public.${escapeIdentifier(fn)}()`);

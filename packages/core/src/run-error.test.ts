@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   MISSING_TOOL_FINAL_RESPONSE_ERROR,
   MODEL_CONTEXT_TOO_SMALL_ERROR,
+  MODEL_NETWORK_RETRY_EXHAUSTED_ERROR,
   MODEL_OUTPUT_CUT_ERROR,
   MODEL_OUTPUT_LIMIT_ERROR,
   normalizeRunError,
@@ -46,6 +47,14 @@ it.each([MODEL_OUTPUT_CUT_ERROR, MODEL_OUTPUT_LIMIT_ERROR])(
     expect(normalizeRunError("503: Service unavailable").kind).toBeUndefined();
   },
 );
+
+it("shows the model network failure after retries are exhausted", () => {
+  const details = MODEL_NETWORK_RETRY_EXHAUSTED_ERROR;
+  expect(normalizeRunError(details, (text) => `localized:${text}`)).toEqual({
+    summary: `localized:${details}`,
+    details,
+  });
+});
 
 it.each([
   "503: The model is temporarily unavailable",

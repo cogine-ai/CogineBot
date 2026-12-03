@@ -43,8 +43,7 @@ describeJourneys("required product journeys", () => {
   const stamp = Date.now();
   const dataDir = mkdtempSync(path.join(tmpdir(), "rakazo-journey-"));
 
-  async function sendAndWait(app: App, cookie: string, botId: string, text: string) {
-    const { runId } = await rpc<{ runId: string }>(app, cookie, "threads/send", { botId, text });
+  async function waitForCompletedRun(runId: string) {
     let terminal: { status: string; error: string | null } | null = null;
     await waitForDatabase(async () => {
       terminal = await prisma.run.findUnique({
@@ -59,9 +58,15 @@ describeJourneys("required product journeys", () => {
         `run ${runId} ended ${terminal.status}: ${terminal.error ?? "unknown error"}`,
       );
     }
+    return terminal.status;
+  }
+
+  async function sendAndWait(app: App, cookie: string, botId: string, text: string) {
+    const { runId } = await rpc<{ runId: string }>(app, cookie, "threads/send", { botId, text });
+    const status = await waitForCompletedRun(runId);
     return {
       ...(await rpc<Snap>(app, cookie, "threads/get", { botId })),
-      run: { id: runId, status: terminal.status },
+      run: { id: runId, status },
     };
   }
 
@@ -93,20 +98,7 @@ describeJourneys("required product journeys", () => {
       }
     }
     for (const runId of targets) {
-      let terminal: { status: string; error: string | null } | null = null;
-      await waitForDatabase(async () => {
-        terminal = await prisma.run.findUnique({
-          where: { id: runId },
-          select: { status: true, error: true },
-        });
-        return Boolean(terminal && ["completed", "failed", "cancelled"].includes(terminal.status));
-      });
-      if (!terminal) throw new Error(`run ${runId} was not found after completion`);
-      if (terminal.status !== "completed") {
-        throw new Error(
-          `run ${runId} ended ${terminal.status}: ${terminal.error ?? "unknown error"}`,
-        );
-      }
+      await waitForCompletedRun(runId);
     }
     return rpc<Snap>(app, cookie, "threads/get", { groupId });
   }
@@ -1929,12 +1921,7 @@ describeJourneys("required product journeys", () => {
     const spawnApproved = async (botId: string, text: string) => {
       const { runId } = await rpc<{ runId: string }>(app, cookie, "threads/send", { botId, text });
       await answerPendingApproval(app, cookie, botId, runId, "allow");
-      await waitFor(
-        app,
-        cookie,
-        botId,
-        (s) => s.run?.id === runId && s.run.status === "completed",
-      );
+      await waitForCompletedRun(runId);
     };
     await spawnApproved(parent.id, "spawn a bot named Scout to research venues");
     const listed = await rpc<Bot[]>(app, cookie, "bots/list");
