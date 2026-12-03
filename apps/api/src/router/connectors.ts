@@ -74,9 +74,9 @@ const localT3Endpoint = localT3Endpoints[0];
 
 function localT3Available(actor: Actor, deps: RouterDeps) {
   const origin = new URL(deps.env.webOrigin);
-  // The desktop-managed API runs in Docker, where loopback cannot reach host apps.
+  // A container's loopback cannot reach applications running on the host.
   return (
-    !deps.env.desktopManaged &&
+    !deps.env.containerized &&
     ["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname) &&
     mayUsePrivateEndpoint(actor, deps)
   );

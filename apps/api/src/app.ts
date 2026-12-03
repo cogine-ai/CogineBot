@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { ORPCError, onError } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/fetch";
@@ -753,7 +754,10 @@ async function buildApp(
     env: {
       ticketBoardEnabled,
       agentRuntime: env.agentRuntime,
-      desktopManaged: Boolean(env.desktopStackToken),
+      containerized:
+        Boolean(env.desktopStackToken) ||
+        existsSync("/.dockerenv") ||
+        existsSync("/run/.containerenv"),
       modelLiveCatalogEnabled: env.modelLiveCatalogEnabled,
       platformModelAllowlist: env.platformModelAllowlist,
       defaultProvider: env.defaultProvider,
