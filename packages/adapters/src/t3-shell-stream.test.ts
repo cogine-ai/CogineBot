@@ -157,21 +157,46 @@ describe("T3 push stream", () => {
           kind: "thread.updated",
           sequence: 13,
           location: "active",
-          thread: thread("t-a", { status: "completed", activeRunId: null }),
+          thread: thread("t-a", {
+            latestVisibleMessage: {
+              id: "m2",
+              role: "assistant",
+              text: "more and more",
+              updatedAt: "y",
+            },
+          }),
+        },
+        {
+          kind: "thread.updated",
+          sequence: 14,
+          location: "active",
+          thread: thread("t-a", {
+            status: "completed",
+            activeRunId: null,
+            latestVisibleMessage: { id: "m2", role: "assistant", text: "done", updatedAt: "z" },
+          }),
         },
       ]);
     });
-    await vi.waitFor(() => expect(t.seen).toHaveLength(2));
+    await vi.waitFor(() => expect(t.seen).toHaveLength(3));
     expect(t.upgrades[0]?.headers.authorization).toBe("Bearer test-events-token");
     expect(t.upgrades[0]?.url).toBe("/ws?orchestrationProtocol=2");
     expect(t.requests[0]).toMatchObject({ tag: "orchestration.subscribeShell", id: "1" });
-    // The snapshot's running state, then the completion; the message-only update and t-b are skipped.
-    expect(t.seen.map((entry) => [entry.threadId, entry.observation.status])).toEqual([
-      ["t-a", "running"],
-      ["t-a", "completed"],
+    // The snapshot's running state, a new executor message, then the completion. More text of the
+    // same message and t-b are skipped.
+    expect(
+      t.seen.map((entry) => [
+        entry.threadId,
+        entry.observation.status,
+        entry.observation.latestMessage?.id,
+      ]),
+    ).toEqual([
+      ["t-a", "running", "m"],
+      ["t-a", "running", "m2"],
+      ["t-a", "completed", "m2"],
     ]);
     expect(t.seen[0]).toMatchObject({ serverIds: ["s1"] });
-    expect(t.seen[1]?.observation).toMatchObject({
+    expect(t.seen[2]?.observation).toMatchObject({
       source: "push",
       latestRunId: "run-t-a",
       activeRunId: null,

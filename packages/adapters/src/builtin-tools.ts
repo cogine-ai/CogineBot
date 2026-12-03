@@ -152,6 +152,11 @@ function scheduleCreateBranch(active: readonly (keyof typeof scheduleTimingSpecs
   const activeNames = new Set<string>(active);
   const properties: Record<string, unknown> = {
     ...scheduleCreateProperties,
+    t3ThreadId: {
+      type: "string",
+      description:
+        "For a check on a T3 task you delegated: that task's T3 threadId. One-time only. The check run continues that task, the platform keeps one waiting check per task (this one replaces an earlier one) and cancels it when the task ends.",
+    },
     startAt:
       activeNames.has("cron") || activeNames.has("every") ? startAtSpec : blankScheduleTiming,
   };

@@ -1073,6 +1073,12 @@ model T3ThreadBinding {
   wakeRunId        String?
   /// Runs created for `wakeKey` so far, the first wake included.
   wakeAttempts     Int       @default(0)
+  /// Timeline position of the newest executor message the Bot was given. Null: placed by the next read, at `messageId` when that read shows it, otherwise at the newest message without a wake.
+  messagePosition  Int?
+  /// T3 message at `messagePosition`: the newest one delivered, or the Bot's own message after a send.
+  messageId        String?
+  /// When the thread is next read for executor messages the Bot has not been given. Null when none wait.
+  messagesDueAt    DateTime?
   nextCheckAt      DateTime? @default(now())
   errorCount       Int       @default(0)
   createdAt        DateTime  @default(now())
@@ -1155,6 +1161,8 @@ model Routine {
   latestRunId    String?
   /// Exact timer Run whose completion consumes this one-shot, including through its retry.
   autoCompletedRunId String?
+  /// T3 thread of the delegated task this one-off check follows, set by the Bot when it creates the check. One waiting check per task.
+  t3ThreadId     String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
   runs           Run[]

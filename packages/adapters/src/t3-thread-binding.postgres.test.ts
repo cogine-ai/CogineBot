@@ -18,7 +18,14 @@ import {
   recordT3ThreadStop,
   runIsT3Check,
 } from "./t3-thread-binding.js";
-import { type T3Observation, t3CheckScheduleName } from "./t3-thread-wake.js";
+import {
+  T3_MESSAGE_COALESCE_MS,
+  T3_POLL_MS,
+  type T3Observation,
+  type T3TimelineMessage,
+  t3CheckScheduleName,
+  t3WakeNonce,
+} from "./t3-thread-wake.js";
 import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 
 const describePostgres =
@@ -623,6 +630,122 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(await cancelT3CheckSchedules(t.deps, binding)).toBe(0);
     });
   });
+  describe("check timers linked to their task", () => {
+    async function linked(
+      t: Awaited<ReturnType<typeof setup>>,
+      t3ThreadId: string,
+      name: string,
+      schedule: Record<string, unknown> = { delayMinutes: 10 },
+    ) {
+      return createScheduleFromTool(t.deps, {
+        spaceId: t.id,
+        botId: t.bot.id,
+        userId: t.id,
+        threadId: t.thread.id,
+        name,
+        prompt: "Look at the thread again.",
+        schedule,
+        t3ThreadId,
+      });
+    }
+    const idOf = (created: Awaited<ReturnType<typeof linked>>) => {
+      if (!("routineId" in created)) throw new Error(`schedule failed: ${JSON.stringify(created)}`);
+      return created.routineId;
+    };
+
+    it("records the task on the check, whatever the Bot named it", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind("t3-a"))!;
+      const routineId = idOf(await linked(t, "t3-a", "Parser fix: look again"));
+      expect(await prisma.routine.findUnique({ where: { id: routineId } })).toMatchObject({
+        t3ThreadId: "t3-a",
+      });
+      const run = { trigger: "routine", routineId };
+      expect(await runIsT3Check(prisma, run)).toBe(true);
+      expect(
+        await loadT3ContinuationContext(prisma, {
+          ...run,
+          botId: t.bot.id,
+          spaceId: t.id,
+          userId: t.id,
+          threadId: t.thread.id,
+        }),
+      ).toMatchObject({ bindingId });
+    });
+
+    it("keeps one waiting check per task, replacing the earlier ones", async () => {
+      const t = await setup();
+      await t.bind("t3-a");
+      await t.bind("t3-b");
+      const first = idOf(await linked(t, "t3-a", "Parser fix: look again"));
+      const legacy = await createScheduleFromTool(t.deps, {
+        spaceId: t.id,
+        botId: t.bot.id,
+        userId: t.id,
+        threadId: t.thread.id,
+        name: t3CheckScheduleName("t3-a", "2"),
+        prompt: "Look at the thread again.",
+        schedule: { delayMinutes: 20 },
+      });
+      const otherTask = idOf(await linked(t, "t3-b", "Docs: look again"));
+      const unrelated = await createScheduleFromTool(t.deps, {
+        spaceId: t.id,
+        botId: t.bot.id,
+        userId: t.id,
+        threadId: t.thread.id,
+        name: "Remind me tomorrow",
+        prompt: "Remind me.",
+        schedule: { delayMinutes: 600 },
+      });
+
+      // The same name again is a replacement, not a clash.
+      const next = await linked(t, "t3-a", "Parser fix: look again", { delayMinutes: 30 });
+      const nextId = idOf(next);
+      expect(next).toMatchObject({ replaced: expect.arrayContaining([first]) });
+
+      const ids = (
+        await prisma.routine.findMany({ where: { spaceId: t.id }, select: { id: true } })
+      ).map((row) => row.id);
+      expect(ids).not.toContain(first);
+      expect(ids).not.toContain("routineId" in legacy ? legacy.routineId : "none");
+      expect(ids).toEqual(
+        expect.arrayContaining([
+          nextId,
+          otherTask,
+          "routineId" in unrelated ? unrelated.routineId : "none",
+        ]),
+      );
+      expect(t.cancelled).toEqual(expect.arrayContaining([`routine:${first}`]));
+    });
+
+    it("refuses a link to a repeating schedule or to a task this chat does not have", async () => {
+      const t = await setup();
+      await t.bind("t3-a");
+      expect(
+        await linked(t, "t3-a", "Parser fix: every half hour", { every: 30, unit: "minutes" }),
+      ).toMatchObject({ error: expect.stringMatching(/one-time/i) });
+      expect(await linked(t, "t3-unknown", "Unknown task")).toMatchObject({
+        error: expect.stringMatching(/T3 task/i),
+      });
+      expect(await prisma.routine.count({ where: { spaceId: t.id } })).toBe(0);
+    });
+
+    it("cancels the task's check when the task ends, whatever its name", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind("t3-a"))!;
+      await t.bind("t3-b");
+      const mine = idOf(await linked(t, "t3-a", "Parser fix: look again"));
+      const other = idOf(await linked(t, "t3-b", "Docs: look again"));
+      await applyT3Observation(
+        t.deps,
+        bindingId,
+        observation({ status: "completed", activeRunId: null }),
+      );
+      expect(await prisma.routine.findUnique({ where: { id: mine } })).toBeNull();
+      expect(await prisma.routine.findUnique({ where: { id: other } })).not.toBeNull();
+    });
+  });
+
   describe("continuing a delegated task", () => {
     const send = (
       t: Awaited<ReturnType<typeof setup>>,
@@ -1153,6 +1276,270 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       const other = await setup();
       expect(await interrupt(t, undefined, undefined, other.bot.id)).toBe(false);
       expect(await t.state(bindingId)).toMatchObject({ watching: true, stoppedAt: null });
+    });
+  });
+  describe("executor messages while the work runs", () => {
+    const long = T3_MESSAGE_COALESCE_MS + 60_000;
+    const said = (
+      position: number,
+      text: string,
+      overrides: Partial<T3TimelineMessage> = {},
+    ): T3TimelineMessage => ({
+      id: `m-${position}`,
+      position,
+      fromExecutor: true,
+      completed: true,
+      text,
+      truncated: false,
+      at: new Date(Date.now() - long),
+      ...overrides,
+    });
+    const read = (messages: T3TimelineMessage[], overrides: Partial<T3Observation> = {}) =>
+      observation({ source: "read", messages, ...overrides });
+    const dueNow = (bindingId: string) =>
+      prisma.t3ThreadBinding.update({
+        where: { id: bindingId },
+        data: { messagesDueAt: new Date(Date.now() - 1000) },
+      });
+    const busyRun = async (t: Awaited<ReturnType<typeof setup>>, status: string) => {
+      const task = await prisma.task.create({
+        data: {
+          spaceId: t.id,
+          botId: t.bot.id,
+          threadId: t.thread.id,
+          userId: t.id,
+          prompt: "Something else",
+          status: "running",
+        },
+      });
+      return prisma.run.create({
+        data: {
+          spaceId: t.id,
+          botId: t.bot.id,
+          threadId: t.thread.id,
+          userId: t.id,
+          taskId: task.id,
+          status,
+          trigger: "user",
+        },
+      });
+    };
+
+    it("waits a short window after a new message, then wakes once with every message since", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      const before = Date.now();
+      await applyT3Observation(
+        t.deps,
+        bindingId,
+        read([said(2, "Opened PR #7", { at: new Date() })]),
+      );
+      expect(await t.wakes()).toHaveLength(0);
+      const waiting = await t.state(bindingId);
+      expect(waiting.messagesDueAt!.getTime()).toBeGreaterThanOrEqual(
+        before + T3_MESSAGE_COALESCE_MS - 1000,
+      );
+      expect(waiting.nextCheckAt!.getTime()).toBeLessThanOrEqual(waiting.messagesDueAt!.getTime());
+
+      await dueNow(bindingId);
+      const both = read([said(2, "Opened PR #7"), said(4, "CI is running")]);
+      await applyT3Observation(t.deps, bindingId, both);
+      await applyT3Observation(t.deps, bindingId, both);
+      const wakes = await t.wakes();
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]!.clientNonce).toBe(t3WakeNonce(bindingId, "messages:m-4"));
+      expect(wakes[0]!.task.prompt).toContain("Opened PR #7");
+      expect(wakes[0]!.task.prompt).toContain("CI is running");
+      expect(wakes[0]!.task.prompt).toContain("NO_RESPONSE");
+      expect(await t.state(bindingId)).toMatchObject({
+        status: "running",
+        messagePosition: 4,
+        messageId: "m-4",
+        messagesDueAt: null,
+        wakeKey: "messages:m-4",
+        watching: true,
+      });
+    });
+
+    it("holds messages while the Bot has a run in progress in the chat, then hands them over", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      const run = await busyRun(t, "waiting_input");
+      await applyT3Observation(t.deps, bindingId, read([said(2, "first")]));
+      expect(await t.wakes()).toHaveLength(0);
+      const held = await t.state(bindingId);
+      expect(held.messagesDueAt).not.toBeNull();
+      expect(held.nextCheckAt!.getTime()).toBeLessThanOrEqual(Date.now() + T3_POLL_MS);
+
+      await prisma.run.update({ where: { id: run.id }, data: { status: "completed" } });
+      await applyT3Observation(t.deps, bindingId, read([said(2, "first"), said(3, "second")]));
+      const wakes = await t.wakes();
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]!.task.prompt).toContain("first");
+      expect(wakes[0]!.task.prompt).toContain("second");
+    });
+
+    it("delivers the final message with the terminal wake, once", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      await applyT3Observation(
+        t.deps,
+        bindingId,
+        read([said(2, "Tests pass", { at: new Date() })]),
+      );
+      const finished = read([said(2, "Tests pass"), said(5, "Opened PR #9, all criteria met")], {
+        status: "completed",
+        activeRunId: null,
+      });
+      await applyT3Observation(t.deps, bindingId, finished);
+      const wakes = await t.wakes();
+      expect(wakes.map((wake) => wake.clientNonce)).toEqual([
+        t3WakeNonce(bindingId, "terminal:run-1"),
+      ]);
+      expect(wakes[0]!.task.prompt).toContain("Tests pass");
+      expect(wakes[0]!.task.prompt).toContain("Opened PR #9");
+
+      await t.deliverWakes(bindingId);
+      await applyT3Observation(t.deps, bindingId, finished);
+      expect(await t.wakes()).toHaveLength(1);
+      expect(await t.state(bindingId)).toMatchObject({ watching: false, messagesDueAt: null });
+    });
+
+    it("does not repeat in the terminal wake what a message wake already delivered", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      await applyT3Observation(t.deps, bindingId, read([said(2, "Opened PR #9")]));
+      await t.deliverWakes(bindingId);
+      await applyT3Observation(
+        t.deps,
+        bindingId,
+        observation({
+          status: "completed",
+          activeRunId: null,
+          latestMessage: { id: "m-2", role: "assistant", text: "Opened PR #9" },
+        }),
+      );
+      const wakes = await t.wakes();
+      expect(wakes).toHaveLength(2);
+      expect(wakes[1]!.task.prompt).toContain("finished");
+      expect(wakes[1]!.task.prompt).not.toContain("Opened PR #9");
+    });
+
+    it("counts only what follows the Bot's own message after it sent the executor back", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      await recordT3ThreadBinding(t.deps, {
+        spaceId: t.id,
+        userId: t.id,
+        botId: t.bot.id,
+        threadId: t.thread.id,
+        serverId: t.serverId,
+        toolName: "t3_thread_send",
+        args: { threadId: "t3-thread-1", message: "Fix the failing test" },
+        result: {
+          structuredContent: {
+            threadId: "t3-thread-1",
+            runId: "run-2",
+            messageId: "m-sent",
+            status: "queued",
+          },
+        },
+      });
+      expect(await t.state(bindingId)).toMatchObject({
+        messagePosition: null,
+        messageId: "m-sent",
+      });
+      await applyT3Observation(
+        t.deps,
+        bindingId,
+        read([
+          said(2, "Old news"),
+          said(3, "Fix the failing test", { id: "m-sent", fromExecutor: false }),
+          said(6, "Fixed it"),
+        ]),
+      );
+      const wakes = await t.wakes();
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]!.task.prompt).toContain("Fixed it");
+      expect(wakes[0]!.task.prompt).not.toContain("Old news");
+    });
+
+    it("starts silently on a thread watched before messages were tracked", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      await prisma.t3ThreadBinding.update({
+        where: { id: bindingId },
+        data: { messagePosition: null, messageId: null },
+      });
+      await applyT3Observation(t.deps, bindingId, read([said(2, "a"), said(3, "b")]));
+      expect(await t.wakes()).toHaveLength(0);
+      expect(await t.state(bindingId)).toMatchObject({ messagePosition: 3, messageId: "m-3" });
+      await applyT3Observation(t.deps, bindingId, read([said(3, "b"), said(4, "c")]));
+      expect(await t.wakes()).toHaveLength(1);
+    });
+
+    it("never wakes for messages on a thread the Bot stopped", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind("t3-a"))!;
+      await recordT3ThreadStop(t.deps, {
+        botId: t.bot.id,
+        serverId: t.serverId,
+        toolName: "t3_thread_interrupt",
+        args: { threadId: "t3-a" },
+        result: { structuredContent: { threadId: "t3-a", status: "interrupted" } },
+      });
+      await prisma.t3ThreadBinding.update({ where: { id: bindingId }, data: { watching: true } });
+      await applyT3Observation(t.deps, bindingId, read([said(2, "still here")]));
+      expect(await t.wakes()).toHaveLength(0);
+    });
+
+    it("keeps each task's message wake its own, one run at a time in the chat", async () => {
+      const t = await setup();
+      const bindingA = (await t.bind("t3-a"))!;
+      const bindingB = (await t.bind("t3-b"))!;
+      await applyT3Observation(t.deps, bindingA, read([said(2, "A news")]));
+      await applyT3Observation(t.deps, bindingB, read([said(2, "B news")]));
+      expect((await t.wakes()).map((wake) => wake.clientNonce)).toEqual([
+        t3WakeNonce(bindingA, "messages:m-2"),
+      ]);
+      await t.deliverWakes(bindingA);
+      await applyT3Observation(t.deps, bindingB, read([said(2, "B news")]));
+      const wakes = await t.wakes();
+      expect(wakes.map((wake) => wake.clientNonce)).toEqual([
+        t3WakeNonce(bindingA, "messages:m-2"),
+        t3WakeNonce(bindingB, "messages:m-2"),
+      ]);
+      expect(wakes[1]!.task.prompt).toContain("B news");
+      expect(wakes[1]!.task.prompt).not.toContain("A news");
+    });
+
+    it("re-delivers a message wake whose run failed", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      await applyT3Observation(t.deps, bindingId, read([said(2, "Opened PR #7")]));
+      const [first] = await t.wakes();
+      await prisma.run.update({
+        where: { id: first!.id },
+        data: { status: "failed", completedAt: new Date(Date.now() - 2 * 60_000) },
+      });
+      expect(await settleT3WakeDelivery(t.deps, bindingId)).toBe("waiting");
+      const wakes = await t.wakes();
+      expect(wakes).toHaveLength(2);
+      expect(wakes[1]!.task.prompt).toContain("Opened PR #7");
+    });
+
+    it("asks for a read when a push shows a new executor message, even with a healthy stream", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind())!;
+      await applyT3Observation(
+        t.deps,
+        bindingId,
+        observation({ latestMessage: { id: "m-2", role: "assistant", text: "Openi" } }),
+        { pushHealthy: true },
+      );
+      const state = await t.state(bindingId);
+      expect(await t.wakes()).toHaveLength(0);
+      expect(state.nextCheckAt!.getTime()).toBeLessThanOrEqual(Date.now() + T3_MESSAGE_COALESCE_MS);
     });
   });
 });

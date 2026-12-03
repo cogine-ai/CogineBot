@@ -1,7 +1,7 @@
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
-import { isConversationalRun, ONCE_ROUTINE_CRON } from "@rakazo/core";
-import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+import { ACTIVE_RUN_STATUSES, isConversationalRun } from "@rakazo/core";
+import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem, runAsTenant } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
@@ -17,6 +17,7 @@ import {
 import { cancelScheduleFromTool } from "./schedule-tools.js";
 import {
   buildT3WakePrompt,
+  decideT3Messages,
   decideT3Wake,
   isT3CheckRoutine,
   T3_POLL_MS,
@@ -24,11 +25,11 @@ import {
   T3_WAKE_SETTLE_MS,
   type T3Observation,
   type T3WakeEvent,
-  t3CheckScheduleName,
-  t3CheckScheduleThreadId,
+  t3CheckRoutineThreadId,
   t3WakeBindingId,
   t3WakeEventIsCurrent,
   t3WakeNonce,
+  waitingT3ChecksWhere,
 } from "./t3-thread-wake.js";
 import { createT3WakeRun, lockReachableBinding, NO_DELIVERY } from "./t3-wake-delivery.js";
 
@@ -52,6 +53,7 @@ const receiptSchema = z
     threadId: z.string().min(1).max(512).optional(),
     runId: z.string().min(1).max(512).nullish(),
     status: z.string().max(64).optional(),
+    messageId: z.string().min(1).max(512).optional(),
   })
   .passthrough();
 
@@ -118,7 +120,7 @@ export async function recordT3ThreadBinding(
       : undefined;
   const t3ThreadId = receipt.data.threadId ?? argThread;
   if (!t3ThreadId) return undefined;
-  const { runId, status } = receipt.data;
+  const { runId, status, messageId } = receipt.data;
   const environmentId =
     typeof input.args.environmentId === "string" && input.args.environmentId
       ? input.args.environmentId.slice(0, 200)
@@ -148,6 +150,14 @@ export async function recordT3ThreadBinding(
     pendingKey: null,
     // The Bot acted on the thread, so whatever it was last woken for has reached it.
     ...NO_DELIVERY,
+    // The executor's messages before this call are not news: a launch starts the thread, and a send
+    // counts from the Bot's own message. A send without a message id keeps the old position.
+    ...(input.toolName === "t3_thread_launch"
+      ? { messagePosition: -1, messageId: null }
+      : messageId
+        ? { messagePosition: null, messageId }
+        : {}),
+    messagesDueAt: null,
     errorCount: 0,
     nextCheckAt,
     ...(input.used
@@ -179,12 +189,12 @@ export async function recordT3ThreadBinding(
 async function readT3CheckRoutine(
   prisma: Pick<PrismaClient, "routine">,
   run: { trigger: string; routineId?: string | null },
-): Promise<{ name: string } | undefined> {
+): Promise<{ name: string; t3ThreadId: string | null } | undefined> {
   if (run.trigger !== "routine" || !run.routineId) return undefined;
   try {
     const routine = await prisma.routine.findUnique({
       where: { id: run.routineId },
-      select: { name: true, crons: true },
+      select: { name: true, crons: true, t3ThreadId: true },
     });
     return routine !== null && isT3CheckRoutine(routine) ? routine : undefined;
   } catch {
@@ -291,7 +301,7 @@ export async function loadT3ContinuationContext(
           ? await loadActiveTasksContext(prisma, run)
           : undefined;
       }
-      const t3ThreadId = t3CheckScheduleThreadId(check.name);
+      const t3ThreadId = t3CheckRoutineThreadId(check);
       if (t3ThreadId) {
         // The same T3 thread id can be bound through more than one server; this chat's binding wins.
         const rows = await prisma.t3ThreadBinding.findMany({
@@ -383,21 +393,7 @@ export async function cancelT3CheckSchedules(
   binding: { spaceId: string; userId: string; botId: string; threadId: string; t3ThreadId: string },
 ): Promise<number> {
   const rows = await deps.prisma.routine.findMany({
-    where: {
-      spaceId: binding.spaceId,
-      userId: binding.userId,
-      botId: binding.botId,
-      threadId: binding.threadId,
-      active: true,
-      // A check that already fired is running or finished; only waiting ones are leftovers.
-      nextRunAt: { not: null },
-      crons: { equals: [ONCE_ROUTINE_CRON] },
-      // Exactly this thread's name or its numbered variants; another thread's id may share a prefix.
-      OR: [
-        { name: t3CheckScheduleName(binding.t3ThreadId) },
-        { name: { startsWith: `${t3CheckScheduleName(binding.t3ThreadId)} ` } },
-      ],
-    },
+    where: waitingT3ChecksWhere(binding),
     select: { id: true },
     take: 50,
   });
@@ -413,6 +409,23 @@ export async function cancelT3CheckSchedules(
     if ("ok" in result) cancelled += 1;
   }
   return cancelled;
+}
+
+/** Whether the Bot already has a run in progress in the chat; a message wake then waits for it. */
+async function botBusyInChat(
+  tx: Prisma.TransactionClient,
+  binding: { spaceId: string; botId: string; threadId: string },
+): Promise<boolean> {
+  const active = await tx.run.findFirst({
+    where: {
+      spaceId: binding.spaceId,
+      botId: binding.botId,
+      threadId: binding.threadId,
+      status: { in: [...ACTIVE_RUN_STATUSES] },
+    },
+    select: { id: true },
+  });
+  return active !== null;
 }
 
 export type T3ApplyResult = {
@@ -441,7 +454,7 @@ export async function applyT3Observation(
     // A thread the Bot stopped itself is not watched; its interrupted state is not news to it.
     if (!binding?.watching || binding.stoppedAt) return undefined;
     const decision = decideT3Wake(binding, observation);
-    const scope = { spaceId: binding.spaceId, userId: binding.userId };
+    const now = new Date();
 
     // Same lock order as clearing a chat: thread first, then the rows a wake writes.
     const reachable = await lockReachableBinding(tx, binding);
@@ -459,18 +472,29 @@ export async function applyT3Observation(
           }
         : NO_DELIVERY;
 
+    // Executor messages ride with a terminal or blocked wake, or wake the Bot on their own.
+    let messages = decideT3Messages(binding, observation, {
+      now,
+      wake: decision.wake,
+      busy: false,
+    });
+    if (reachable && messages.wake && (await botBusyInChat(tx, binding))) {
+      messages = decideT3Messages(binding, observation, { now, wake: null, busy: true });
+    }
+    const wake = decision.wake ?? messages.wake;
+
     let wakeRunId: string | undefined;
-    if (reachable && decision.wake) {
+    if (reachable && wake) {
       // The nonce is built from the event, so a push repeat, a poll and a retry share it.
-      const clientNonce = t3WakeNonce(binding.id, decision.wake.key);
+      const clientNonce = t3WakeNonce(binding.id, wake.key);
       wakeRunId = await createT3WakeRun(
         tx,
         binding,
         clientNonce,
-        buildT3WakePrompt(binding, decision.wake, observation),
+        buildT3WakePrompt(binding, wake, observation, messages.deliver),
       );
       // A new event replaces one still undelivered: the Bot reads the thread as it is now.
-      if (wakeRunId) delivery = { wakeKey: decision.wake.key, wakeRunId, wakeAttempts: 1 };
+      if (wakeRunId) delivery = { wakeKey: wake.key, wakeRunId, wakeAttempts: 1 };
     }
     // The thread's own watch may end, but not while a wake is still on its way to the Bot.
     const watching = reachable && (decision.patch.watching || delivery.wakeKey !== null);
@@ -482,7 +506,12 @@ export async function applyT3Observation(
     if (delivery.wakeKey !== null) {
       interval = Math.min(interval ?? T3_WAKE_SETTLE_MS, T3_WAKE_SETTLE_MS);
     }
-    const nextCheckAt = watching && interval !== null ? new Date(Date.now() + interval) : null;
+    if (messages.lookAt) {
+      // Messages waiting for their window, or for the Bot's run to end, are read again then.
+      const untilLook = Math.max(messages.lookAt.getTime() - now.getTime(), 1000);
+      interval = Math.min(interval ?? untilLook, untilLook);
+    }
+    const nextCheckAt = watching && interval !== null ? new Date(now.getTime() + interval) : null;
     await tx.t3ThreadBinding.update({
       where: { id: binding.id },
       data: {
@@ -495,6 +524,7 @@ export async function applyT3Observation(
         nextCheckAt,
         errorCount: 0,
         ...delivery,
+        ...messages.patch,
       },
     });
     return { binding, decision, wakeRunId, watching, nextCheckAt };
