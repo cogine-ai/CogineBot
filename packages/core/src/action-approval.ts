@@ -36,7 +36,6 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
   "cloud_agent_launch",
   "cloud_agent_reply",
   "cloud_agent_cancel",
-  "execution_launch",
 ]);
 export const AGENT_CONNECTION_RESPONSE_TOOL = "respond_agent_connection";
 // A Bot may suggest a new teammate; only the owner decides that it is created.
@@ -49,8 +48,6 @@ const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set([
 const UNATTENDED_SAFE_BUILTIN_TOOLS = new Set([
   "browser_snapshot",
   "cloud_agent_status",
-  "execution_result",
-  "execution_targets",
   "computer_observe",
   "list_files",
   "list_secrets",

@@ -17,11 +17,6 @@ import {
 import { z } from "zod";
 import { allowPrivateHttpSecretOrigins } from "./bot-secrets.js";
 import { BROWSER_ACT_KINDS } from "./browser-tools.js";
-import {
-  codingExecutionLaunchSchema,
-  codingExecutionResultSchema,
-  codingExecutionTargetsSchema,
-} from "./cloud-agent-tools.js";
 import { ConnectAppInput } from "./connect-app.js";
 import { MemoryCorrection } from "./memory-tools.js";
 import {
@@ -638,26 +633,6 @@ export const builtinAgentTools: ConnectorTool[] = [
       },
       required: ["url"],
     },
-    readOnly: true,
-  },
-  {
-    name: "execution_targets",
-    description:
-      "Find connected coding machines and their projects, models, and reasoning options. Search for a model if needed.",
-    inputSchema: z.toJSONSchema(codingExecutionTargetsSchema),
-    readOnly: true,
-  },
-  {
-    name: "execution_launch",
-    description:
-      "Dispatch a coding task to a listed machine and model with numbered acceptance criteria and a reason for the choice. Set openPr when authorized to open a pull request and read its checks. The platform follows the run and wakes you with the verdict. End the turn after dispatch.",
-    inputSchema: z.toJSONSchema(codingExecutionLaunchSchema, { io: "input" }),
-  },
-  {
-    name: "execution_result",
-    description:
-      "Read a dispatched coding task's verdict, unresolved items, and observed PR and CI status. Evidence is available from the task card.",
-    inputSchema: z.toJSONSchema(codingExecutionResultSchema),
     readOnly: true,
   },
   {

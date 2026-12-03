@@ -587,8 +587,6 @@ async function buildApp(
       CLOUD_AGENT_PROVIDER: env.cloudAgentProvider,
       CURSOR_API_KEY: env.cursorApiKey,
       CLOUD_AGENT_SPACE_ID: env.cloudAgentSpaceId,
-      CODING_EXECUTION_CONFIG_FILE: env.codingExecutionConfigFile,
-      MCP_ALLOW_PRIVATE_ENDPOINT: String(env.mcpAllowPrivateEndpoint),
     },
     cloudAgentEmulator,
   );
