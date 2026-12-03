@@ -250,7 +250,7 @@ export const CASES: Record<CaseSpec["id"], CaseSpec> = {
     reconstructedArgs: {
       0: { names: ["task_catalog"] },
       1: {},
-      3: { name: "独立验收" },
+      3: { name: "T3 使用说明" },
     },
     judge(decision) {
       return { verdict: judgeEndsTurnAfterLaunch(decision) };
@@ -279,7 +279,7 @@ export const CASES: Record<CaseSpec["id"], CaseSpec> = {
     // text the Bot did not write; the two T3 calls it ran next to stay in one response.
     dropCalls: [2],
     reconstructedArgs: {
-      1: { name: "派活与验收" },
+      1: { name: "T3 使用说明" },
     },
     judge(decision, context): { verdict: Verdict; extra: LaunchJudgement } {
       const judgement = judgeFirstDispatch(decision, launchEnvironment(context.calls));
