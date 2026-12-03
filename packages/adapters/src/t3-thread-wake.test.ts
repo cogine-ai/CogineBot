@@ -422,6 +422,48 @@ describe("reading T3 payloads", () => {
     });
   });
 
+  it("reads a finished turn from the run list while T3 still watches the PR checks", () => {
+    // T3 reports the thread as waiting while it watches a PR's pending checks, even though
+    // no run is active and the latest run completed.
+    const result = readT3ThreadObservation({
+      source: "read",
+      read: {
+        thread: {
+          threadId: "thread-1",
+          status: "waiting",
+          latestRunId: "run-2",
+          activeRunId: null,
+          pendingRequestCount: 0,
+        },
+        recentRuns: [
+          { runId: "run-2", status: "completed" },
+          { runId: "run-1", status: "completed" },
+        ],
+      },
+    });
+    expect(result).toMatchObject({ status: "completed", latestRunId: "run-2", activeRunId: null });
+    expect(decideT3Wake(binding, result!).wake).toMatchObject({
+      reason: "terminal",
+      runId: "run-2",
+    });
+  });
+
+  it("keeps the thread status while a run is still active", () => {
+    const result = readT3ThreadObservation({
+      source: "read",
+      read: {
+        thread: {
+          threadId: "thread-1",
+          status: "running",
+          latestRunId: "run-2",
+          activeRunId: "run-2",
+        },
+        recentRuns: [{ runId: "run-2", status: "running" }],
+      },
+    });
+    expect(result?.status).toBe("running");
+  });
+
   it("takes the newest executor text by position", () => {
     const result = readT3ThreadObservation({
       source: "read",

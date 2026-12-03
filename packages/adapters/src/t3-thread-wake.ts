@@ -561,9 +561,11 @@ export function readT3ThreadObservation(payload: T3ThreadPayload): T3Observation
   const { thread, recentRuns = [], items = [] } = parsed.data;
   const latestRunId = thread.latestRunId ?? null;
   const latestRun = recentRuns.find((run) => run.runId === latestRunId) ?? recentRuns[0];
-  // An idle thread keeps its last run's outcome in the run list.
+  // With no active run, the executor's turn outcome is the latest run's own status. The thread
+  // status also reflects work T3 keeps watching after the turn, such as a PR's pending checks,
+  // and an idle thread keeps its last run's outcome only in the run list.
   const status =
-    thread.status === "idle" && latestRunId !== null && latestRun
+    (thread.activeRunId ?? null) === null && latestRunId !== null && latestRun
       ? latestRun.status
       : thread.status;
   // Items arrive in thread order; the newest executor text is the one with the highest position.
