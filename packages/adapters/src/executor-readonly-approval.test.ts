@@ -6673,6 +6673,154 @@ describe("connector read-only metadata and approval enforcement", () => {
     expect(effect.status).toBe("completed");
   });
 
+  it.each<{
+    scope: string;
+    botId?: string;
+    spaceId?: string;
+    threadId?: string | null;
+    archived?: boolean;
+    groupScoped?: boolean;
+    active?: boolean;
+    eventOnly?: boolean;
+    oneShot?: boolean;
+    changes?: Record<string, unknown>;
+    direct: boolean;
+  }>([
+    { scope: "owned", direct: true },
+    {
+      scope: "claimed one-shot timezone edit",
+      oneShot: true,
+      changes: { timezone: "Europe/Paris" },
+      direct: false,
+    },
+    { scope: "one-shot to recurring", oneShot: true, direct: false },
+    { scope: "recurring to one-shot", changes: { delayMinutes: 60 }, direct: false },
+    { scope: "other conversation", threadId: "thread-2", direct: false },
+    { scope: "archived bot", archived: true, direct: false },
+    { scope: "unbound private routine", threadId: null, direct: true },
+    { scope: "unbound group routine", threadId: null, groupScoped: true, direct: false },
+    { scope: "pause", changes: { active: false }, direct: false },
+    { scope: "resume", active: false, changes: { active: true }, direct: false },
+    {
+      scope: "pause and reschedule",
+      changes: { active: false, cron: "0 10 * * *" },
+      direct: false,
+    },
+    {
+      scope: "resume and reschedule",
+      active: false,
+      changes: { active: true, cron: "0 10 * * *" },
+      direct: false,
+    },
+    {
+      scope: "resume event routine",
+      active: false,
+      eventOnly: true,
+      changes: { active: true },
+      direct: false,
+    },
+    {
+      scope: "rename and reschedule",
+      changes: { name: "New name", cron: "0 10 * * *" },
+      direct: false,
+    },
+    {
+      scope: "change instructions and reschedule",
+      changes: { prompt: "New instructions", cron: "0 10 * * *" },
+      direct: false,
+    },
+    { scope: "other bot", botId: "bot-2", spaceId: "space-1", direct: false },
+    { scope: "other space", botId: "bot-1", spaceId: "space-2", direct: false },
+    { scope: "missing", botId: "bot-1", spaceId: "space-1", direct: false },
+    { scope: "unverifiable", botId: "bot-1", spaceId: "space-1", direct: false },
+  ])("only adjusts a verified own schedule directly ($scope)", async (input) => {
+    const f = fixture({ name: "schedule_update", builtin: true, startedAt: new Date(0) });
+    Object.assign(f.runRecord, { origin: "bot_peer" });
+    f.prisma.thread.findUniqueOrThrow.mockResolvedValue(
+      Object.assign({ id: "thread-1", groupId: null }, { botId: "bot-1" }),
+    );
+    const originalCrons = input.eventOnly ? [] : [input.oneShot ? "@once" : "0 9 * * *"];
+    const current = {
+      id: "routine-fixture",
+      botId: input.botId ?? "bot-1",
+      spaceId: input.spaceId ?? "space-1",
+      userId: "user-1",
+      threadId: input.threadId === undefined ? "thread-1" : input.threadId,
+      groupScoped: input.groupScoped ?? false,
+      archived: input.archived ?? false,
+      name: "Review report",
+      active: input.active ?? true,
+      crons: originalCrons,
+      timezone: "UTC",
+      startAt: null,
+      nextRunAt: input.oneShot ? null : new Date(Date.now() + 86_400_000),
+    };
+    const nativeRoutineTrigger = {
+      findMany: vi.fn(async () => [{ id: "event-trigger", version: 1 }]),
+    };
+    const updateMany = vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      Object.assign(current, data);
+      return { count: 1 };
+    });
+    const findFirst = vi.fn(
+      async ({ where }: { where: Record<string, unknown>; select?: { crons: boolean } }) => {
+        if (input.scope === "unverifiable") throw new Error("Ownership lookup unavailable");
+        if (input.scope === "missing") return null;
+        return where.id === current.id &&
+          where.botId === current.botId &&
+          where.spaceId === current.spaceId &&
+          where.userId === current.userId &&
+          !current.archived &&
+          (current.threadId === "thread-1" || (current.threadId === null && !current.groupScoped))
+          ? current
+          : null;
+      },
+    );
+    Object.assign(f.prisma, { routine: { findFirst, updateMany }, nativeRoutineTrigger });
+    const cron = "0 10 * * *";
+    f.setCalls([
+      { args: { id: current.id, ...(input.changes ?? { cron }) }, executionId: "routine-timing" },
+    ]);
+    await f.run();
+    if (!input.changes) {
+      expect(findFirst).toHaveBeenCalledWith({
+        where: {
+          id: current.id,
+          botId: "bot-1",
+          spaceId: "space-1",
+          userId: "user-1",
+          bot: { archivedAt: null },
+          OR: [{ threadId: "thread-1" }, { threadId: null, groupScoped: false }],
+        },
+        select: { crons: true },
+      });
+    }
+    if (input.direct) {
+      expect(current.crons).toEqual([cron]);
+      expect(updateMany).toHaveBeenCalledExactlyOnceWith({
+        where: expect.objectContaining({
+          id: current.id,
+          botId: "bot-1",
+          spaceId: "space-1",
+          userId: "user-1",
+        }),
+        data: expect.objectContaining({ crons: [cron] }),
+      });
+      expect(f.pauseRunForInput).not.toHaveBeenCalled();
+      expect(f.effects).not.toContainEqual(
+        expect.objectContaining({ kind: "schedule_update", status: "intended" }),
+      );
+    } else {
+      expect(current.crons).toEqual(originalCrons);
+      expect(updateMany).not.toHaveBeenCalled();
+      expect(nativeRoutineTrigger.findMany).not.toHaveBeenCalled();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(f.effects).toContainEqual(
+        expect.objectContaining({ kind: "schedule_update", status: "intended" }),
+      );
+    }
+  });
+
   it.each([
     { source: "outside input", outsideSteering: true, origin: "human" },
     { source: "a connected bot", origin: "bot_peer" },
@@ -6703,7 +6851,7 @@ describe("connector read-only metadata and approval enforcement", () => {
     Object.assign(f.prisma, {
       routine: { findFirst: vi.fn(async () => current), updateMany },
     });
-    const args = { id: current.id, cron: "0 10 * * *" };
+    const args = { id: current.id, prompt: "Read the new report" };
     f.setCalls([{ args, executionId: "routine-schedule-review" }]);
     await f.run();
     expect(updateMany).not.toHaveBeenCalled();
@@ -6728,12 +6876,15 @@ describe("connector read-only metadata and approval enforcement", () => {
 
     effect.status = "approved";
     f.setCalls([
-      { args: { ...args, cron: "0 11 * * *" }, executionId: "routine-schedule-approved" },
+      {
+        args: { ...args, prompt: "Read a different report" },
+        executionId: "routine-schedule-approved",
+      },
     ]);
     await f.run();
     expect(updateMany).toHaveBeenCalledExactlyOnceWith({
-      where: expect.objectContaining({ id: current.id, crons: { equals: current.crons } }),
-      data: expect.objectContaining({ crons: [args.cron] }),
+      where: expect.objectContaining({ id: current.id, prompt: current.prompt }),
+      data: expect.objectContaining({ prompt: args.prompt }),
     });
     expect(effect.status).toBe("completed");
   });

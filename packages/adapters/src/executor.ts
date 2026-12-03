@@ -633,7 +633,9 @@ import {
   cancelScheduleFromTool,
   createScheduleFromTool,
   isRoutinePromptTool,
+  isScheduleTimingOnlyUpdate,
   listSchedulesFromTool,
+  ownsRecurringScheduleUpdateTarget,
   routineSiteApprovalDetails,
   routineSiteApprovalRequest,
   scheduleTimingArguments,
@@ -5021,12 +5023,31 @@ export function createRunExecutor(deps: ExecutorDeps) {
             );
           const memoryWriteGated =
             !viaConnector && (await memoryWriteNeedsApproval(name, () => trust.isTainted()));
-          const routineUpdateGated =
-            name === "schedule_update" &&
+          const scheduleUpdateTarget =
+            name === "schedule_update"
+              ? {
+                  spaceId: run.spaceId,
+                  botId: bot.id,
+                  userId: run.userId,
+                  threadId: thread.id,
+                  directThread: thread.botId === bot.id,
+                  routineId: String(args.id ?? "").trim(),
+                }
+              : undefined;
+          // Only timing changes can skip this provenance gate.
+          const routineUpdateNeedsProvenanceApproval =
+            scheduleUpdateTarget !== undefined &&
             (BOT_COLLABORATION_ORIGINS.some((origin) => origin === run.origin) ||
               messagingChannelRun ||
               Boolean(thread.externalConversationId) ||
               (await trust.isTainted()));
+          const recurringScheduleUpdateAuthorized =
+            routineUpdateNeedsProvenanceApproval &&
+            !viaConnector &&
+            isScheduleTimingOnlyUpdate(args) &&
+            (await ownsRecurringScheduleUpdateTarget(deps.prisma, scheduleUpdateTarget));
+          const routineUpdateGated =
+            routineUpdateNeedsProvenanceApproval && !recurringScheduleUpdateAuthorized;
           if (SEMANTIC_MEMORY_MUTATION_TOOLS.has(name) && semanticMemoryTarget) {
             effectRequest = { memoryWrite: 1, args, target: semanticMemoryTarget };
           }
@@ -7799,15 +7820,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
             });
             return finish(created);
           }
-          if (name === "schedule_update") {
+          if (scheduleUpdateTarget) {
             return finish(
               await updateScheduleFromTool(deps, {
-                spaceId: run.spaceId,
-                botId: bot.id,
-                userId: run.userId,
-                threadId: thread.id,
-                directThread: thread.botId === bot.id,
-                routineId: String(args.id ?? "").trim(),
+                ...scheduleUpdateTarget,
+                requireRecurring: recurringScheduleUpdateAuthorized,
                 name: typeof args.name === "string" ? args.name : undefined,
                 prompt: typeof args.prompt === "string" ? args.prompt : undefined,
                 active: typeof args.active === "boolean" ? args.active : undefined,

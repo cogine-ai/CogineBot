@@ -388,20 +388,68 @@ export async function createScheduleFromTool(
 }
 
 /** Edit a schedule in its owner and conversation scope. Web-created plans belong to the DM. */
+type ScheduleUpdateTarget = {
+  spaceId: string;
+  botId: string;
+  userId: string;
+  threadId: string;
+  directThread?: boolean;
+  routineId: string;
+};
+
+function scheduleUpdateScope(input: ScheduleUpdateTarget): Prisma.RoutineWhereInput {
+  return {
+    id: input.routineId,
+    spaceId: input.spaceId,
+    botId: input.botId,
+    userId: input.userId,
+    bot: { archivedAt: null },
+    ...(input.directThread
+      ? { OR: [{ threadId: input.threadId }, { threadId: null, groupScoped: false }] }
+      : { threadId: input.threadId }),
+  };
+}
+
+const SCHEDULE_TIMING_UPDATE_KEYS = new Set<string>(["id", "timezone", "startAt", ...TIMING_KEYS]);
+
+export function isScheduleTimingOnlyUpdate(args: Record<string, unknown>): boolean {
+  return (
+    Object.keys(args).every((key) => SCHEDULE_TIMING_UPDATE_KEYS.has(key)) &&
+    ![args.runAt, args.delayMinutes, args.delaySeconds].some(isScheduleValueProvided) &&
+    (isScheduleValueProvided(args.timezone) ||
+      Object.keys(scheduleTimingArguments(args)).length > 0)
+  );
+}
+
+function isRecurringSchedule(crons: string[]): boolean {
+  return crons.length > 0 && !crons.some(isOneShotRoutineCron);
+}
+
+export async function ownsRecurringScheduleUpdateTarget(
+  prisma: PrismaClient,
+  target: ScheduleUpdateTarget,
+): Promise<boolean> {
+  if (!target.routineId) return false;
+  try {
+    const routine = await prisma.routine.findFirst({
+      where: scheduleUpdateScope(target),
+      select: { crons: true },
+    });
+    return routine !== null && isRecurringSchedule(routine.crons);
+  } catch {
+    return false;
+  }
+}
+
 export async function updateScheduleFromTool(
   deps: ScheduleToolDeps,
-  input: {
-    spaceId: string;
-    botId: string;
-    userId: string;
-    threadId: string;
-    directThread?: boolean;
-    routineId: string;
+  input: ScheduleUpdateTarget & {
     name?: string;
     prompt?: string;
     authorizedSites?: string[];
     timezone?: string;
     active?: boolean;
+    requireRecurring?: boolean;
     schedule: Record<string, unknown>;
   },
 ) {
@@ -414,18 +462,11 @@ export async function updateScheduleFromTool(
   if (input.timezone !== undefined && !TimeZoneSchema.safeParse(input.timezone).success) {
     return { error: "Unknown timezone." };
   }
-  const scope = {
-    id: input.routineId,
-    spaceId: input.spaceId,
-    botId: input.botId,
-    userId: input.userId,
-    bot: { archivedAt: null },
-    ...(input.directThread
-      ? { OR: [{ threadId: input.threadId }, { threadId: null, groupScoped: false }] }
-      : { threadId: input.threadId }),
-  };
+  const scope = scheduleUpdateScope(input);
   const current = await deps.prisma.routine.findFirst({ where: scope });
   if (!current) return { error: "Schedule not found in this conversation." };
+  if (input.requireRecurring && !isRecurringSchedule(current.crons))
+    return { error: "The schedule type changed. Call schedule_list and try again." };
 
   const now = new Date();
   const timezone = input.timezone ?? current.timezone;
