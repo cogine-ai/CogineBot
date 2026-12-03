@@ -153,9 +153,9 @@ By default, `pnpm test:e2e` tries the `postgres` database at `127.0.0.1:5432` wi
 your OS username. The probe requires a writable PostgreSQL 16 or later and a
 login with `CREATEDB` and `CREATEROLE` (or superuser). Each run creates an empty
 database from `template0` and a restricted runtime login for it. The harness
-removes both after success or failure. If the probe fails, Testcontainers starts
-the usual PostgreSQL container. Once local setup starts, setup failures are
-reported without falling back.
+removes both after success, failure, or interruption with SIGINT or SIGTERM.
+If the probe fails, Testcontainers starts the usual PostgreSQL container.
+Once local setup starts, a setup failure ends the run.
 
 Use `E2E_POSTGRES=local` to require local PostgreSQL or `E2E_POSTGRES=container`
 to skip the probe. The default is `E2E_POSTGRES=auto`. For another local login,
