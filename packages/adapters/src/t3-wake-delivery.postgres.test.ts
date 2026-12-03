@@ -648,6 +648,47 @@ describePostgres("delivering a T3 wake to the Bot (PostgreSQL)", () => {
       expect(await t.state(bindingId)).toMatchObject({ wakeAttempts: 2, wakeRunId: retry!.id });
     });
 
+    it("finds the task of a check linked to it by field, whatever its name", async () => {
+      const t = await setup();
+      const bindingId = await t.bind();
+      const created = await createScheduleFromTool(t.deps, {
+        spaceId: t.id,
+        botId: t.bot.id,
+        userId: t.id,
+        threadId: t.thread.id,
+        name: "Parser fix: look again",
+        prompt: "Look at the thread again and tell me where it stands.",
+        schedule: { delayMinutes: 10 },
+        t3ThreadId: "t3-a",
+      });
+      if (!("routineId" in created)) throw new Error("schedule failed");
+      const task = await prisma.task.create({
+        data: {
+          spaceId: t.id,
+          botId: t.bot.id,
+          threadId: t.thread.id,
+          userId: t.id,
+          prompt: "Look at the thread again and tell me where it stands.",
+          status: "failed",
+        },
+      });
+      const run = await prisma.run.create({
+        data: {
+          spaceId: t.id,
+          botId: t.bot.id,
+          threadId: t.thread.id,
+          userId: t.id,
+          taskId: task.id,
+          status: "failed",
+          trigger: "routine",
+          routineId: created.routineId,
+          completedAt: new Date(),
+        },
+      });
+      expect(await recordT3CheckFailure(t.deps, asFailed(t, run))).toBe(true);
+      expect(await t.state(bindingId)).toMatchObject({ wakeKey: t3CheckWakeKey(run.id) });
+    });
+
     it("counts the routine's own retry as an attempt already made", async () => {
       const t = await setup();
       const bindingId = await t.bind();

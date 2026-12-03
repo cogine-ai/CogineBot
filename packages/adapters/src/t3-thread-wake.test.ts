@@ -15,6 +15,7 @@ import {
   type T3MessageCursor,
   type T3Observation,
   type T3TimelineMessage,
+  t3CheckRoutineThreadId,
   t3CheckScheduleName,
   t3CheckScheduleThreadId,
   t3CheckWakeKey,
@@ -417,6 +418,26 @@ describe("check schedules", () => {
     expect(isT3CheckRoutine({ name: "T3 check:thread-1 2", crons: ["@once"] })).toBe(true);
     expect(isT3CheckRoutine({ name: "T3 check:thread-1", crons: ["*/5 * * * *"] })).toBe(false);
     expect(isT3CheckRoutine({ name: "Daily report", crons: ["@once"] })).toBe(false);
+  });
+});
+
+describe("check schedules linked to a task", () => {
+  it("recognizes a one-off check by its task link, whatever its name", () => {
+    expect(
+      isT3CheckRoutine({ name: "Parser fix: look again", crons: ["@once"], t3ThreadId: "t-1" }),
+    ).toBe(true);
+    expect(
+      isT3CheckRoutine({ name: "Parser fix", crons: ["*/5 * * * *"], t3ThreadId: "t-1" }),
+    ).toBe(false);
+    expect(isT3CheckRoutine({ name: "Parser fix", crons: ["@once"], t3ThreadId: null })).toBe(
+      false,
+    );
+  });
+
+  it("reads the task from the link first and from an old-style name otherwise", () => {
+    expect(t3CheckRoutineThreadId({ name: "T3 check:other 1", t3ThreadId: "t-1" })).toBe("t-1");
+    expect(t3CheckRoutineThreadId({ name: "T3 check:t-2 1", t3ThreadId: null })).toBe("t-2");
+    expect(t3CheckRoutineThreadId({ name: "Look again" })).toBeUndefined();
   });
 });
 

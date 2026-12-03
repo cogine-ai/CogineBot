@@ -23,6 +23,7 @@ import {
   routineNextRepeat,
   syncRoutineWakeup,
 } from "./routine-timing.js";
+import { waitingT3ChecksWhere } from "./t3-thread-wake.js";
 
 export { isOneShotRoutineCron, ONCE_ROUTINE_CRON };
 
@@ -306,6 +307,8 @@ export async function createScheduleFromTool(
     authorizedSites?: string[];
     timezone?: string;
     schedule: Record<string, unknown>;
+    /** The T3 thread of the delegated task this check follows; one waiting check per task. */
+    t3ThreadId?: string;
   },
 ) {
   const name = input.name.trim();
@@ -313,10 +316,18 @@ export async function createScheduleFromTool(
   if (!name) return { error: "name is required." };
   if (!prompt) return { error: "prompt is required." };
   if (name.length > 80) return { error: "name must be 80 characters or fewer." };
+  const t3ThreadId = input.t3ThreadId?.trim() || undefined;
+  if (t3ThreadId && t3ThreadId.length > 512) return { error: "t3ThreadId is too long." };
 
   const timezone = String(input.timezone ?? "UTC");
   const resolved = resolveScheduleTiming(input.schedule, timezone);
   if (!resolved.ok) return { error: resolved.error };
+  if (t3ThreadId && !resolved.oneShot) {
+    return {
+      error:
+        "A check on a T3 task must be one-time. Set the next check from the check run when it fires.",
+    };
+  }
   const intervalBased = isScheduleValueProvided(input.schedule.every);
 
   const scope = {
@@ -330,6 +341,25 @@ export async function createScheduleFromTool(
       async (tx) => {
         if (input.groupScoped && !(await lockActiveRoutineGroup(tx, scope))) {
           return { error: "The original conversation is no longer available." };
+        }
+        let replaced: Array<{ id: string; name: string }> = [];
+        if (t3ThreadId) {
+          const task = await tx.t3ThreadBinding.findFirst({
+            where: { ...scope, t3ThreadId },
+            select: { id: true },
+          });
+          if (!task) {
+            return { error: "No T3 task with that thread id was started in this conversation." };
+          }
+          // One waiting check per task: this one replaces any earlier check still waiting.
+          replaced = await tx.routine.findMany({
+            where: waitingT3ChecksWhere({ ...scope, t3ThreadId }),
+            select: { id: true, name: true },
+            take: 50,
+          });
+          if (replaced.length) {
+            await tx.routine.deleteMany({ where: { id: { in: replaced.map((row) => row.id) } } });
+          }
         }
         const error = await routineAdmissionError(tx, {
           ...scope,
@@ -355,8 +385,10 @@ export async function createScheduleFromTool(
                 ? resolved.nextRunAt
                 : null,
               groupScoped: input.groupScoped,
+              ...(t3ThreadId ? { t3ThreadId } : {}),
             },
           }),
+          replaced,
         };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
@@ -365,6 +397,9 @@ export async function createScheduleFromTool(
   if (!result.row) return { error: result.error };
   const { row } = result;
   await syncRoutineWakeup(deps.jobs, row);
+  for (const old of result.replaced) {
+    await deps.jobs.cancel(routineJobKey(old.id)).catch(() => undefined);
+  }
 
   try {
     await deps.events.append({
@@ -387,6 +422,8 @@ export async function createScheduleFromTool(
     nextRunAt: row.nextRunAt?.toISOString() ?? null,
     timezone: row.timezone,
     oneShot: resolved.oneShot,
+    ...(row.t3ThreadId ? { t3ThreadId: row.t3ThreadId } : {}),
+    ...(result.replaced.length ? { replaced: result.replaced.map((old) => old.id) } : {}),
   };
 }
 
@@ -645,6 +682,7 @@ export async function listSchedulesFromTool(
       nextRunAt: row.nextRunAt?.toISOString() ?? null,
       timezone: row.timezone,
       oneShot: isOneShotRoutineCrons(row.crons),
+      ...(row.t3ThreadId ? { t3ThreadId: row.t3ThreadId } : {}),
     })),
   };
 }

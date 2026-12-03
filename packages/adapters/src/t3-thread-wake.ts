@@ -1,4 +1,4 @@
-import { isOneShotRoutineCrons } from "@rakazo/core";
+import { isOneShotRoutineCrons, ONCE_ROUTINE_CRON } from "@rakazo/core";
 import { z } from "zod";
 import { NO_RESPONSE } from "./silent-reply.js";
 
@@ -38,15 +38,58 @@ export function t3CheckScheduleName(t3ThreadId: string, suffix?: string): string
   return `${T3_CHECK_SCHEDULE_PREFIX}${t3ThreadId}${suffix ? ` ${suffix}` : ""}`;
 }
 
-/** A one-off schedule a Bot set to look at a T3 thread again. */
-export function isT3CheckRoutine(routine: { name: string; crons: string[] }): boolean {
-  return routine.name.startsWith(T3_CHECK_SCHEDULE_PREFIX) && isOneShotRoutineCrons(routine.crons);
+type CheckRoutine = { name: string; crons: string[]; t3ThreadId?: string | null };
+
+/**
+ * A one-off schedule a Bot set to look at a T3 task again: linked to the task by its `t3ThreadId`,
+ * or, for checks made before the link existed, named with the check prefix.
+ */
+export function isT3CheckRoutine(routine: CheckRoutine): boolean {
+  return (
+    (Boolean(routine.t3ThreadId) || routine.name.startsWith(T3_CHECK_SCHEDULE_PREFIX)) &&
+    isOneShotRoutineCrons(routine.crons)
+  );
+}
+
+/** The T3 thread a check follows: its link, or else the thread its old-style name points at. */
+export function t3CheckRoutineThreadId(
+  routine: Pick<CheckRoutine, "name" | "t3ThreadId">,
+): string | undefined {
+  return routine.t3ThreadId || t3CheckScheduleThreadId(routine.name);
 }
 
 /** The T3 thread a check schedule's name points at: the first word after the prefix. */
 export function t3CheckScheduleThreadId(name: string): string | undefined {
   if (!name.startsWith(T3_CHECK_SCHEDULE_PREFIX)) return undefined;
   return name.slice(T3_CHECK_SCHEDULE_PREFIX.length).trim().split(/\s+/)[0] || undefined;
+}
+
+/**
+ * The still-waiting one-off checks of a task in its chat: linked to the task, or named for its
+ * thread the old way. A check that already fired is running or finished and is never included.
+ */
+export function waitingT3ChecksWhere(binding: {
+  spaceId: string;
+  userId: string;
+  botId: string;
+  threadId: string;
+  t3ThreadId: string;
+}) {
+  return {
+    spaceId: binding.spaceId,
+    userId: binding.userId,
+    botId: binding.botId,
+    threadId: binding.threadId,
+    active: true,
+    nextRunAt: { not: null },
+    crons: { equals: [ONCE_ROUTINE_CRON] },
+    // Exactly this thread's name or its numbered variants; another thread's id may share a prefix.
+    OR: [
+      { t3ThreadId: binding.t3ThreadId },
+      { name: t3CheckScheduleName(binding.t3ThreadId) },
+      { name: { startsWith: `${t3CheckScheduleName(binding.t3ThreadId)} ` } },
+    ],
+  };
 }
 
 const T3_WAKE_NONCE_PREFIX = "t3-wake:";

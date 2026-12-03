@@ -630,6 +630,122 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(await cancelT3CheckSchedules(t.deps, binding)).toBe(0);
     });
   });
+  describe("check timers linked to their task", () => {
+    async function linked(
+      t: Awaited<ReturnType<typeof setup>>,
+      t3ThreadId: string,
+      name: string,
+      schedule: Record<string, unknown> = { delayMinutes: 10 },
+    ) {
+      return createScheduleFromTool(t.deps, {
+        spaceId: t.id,
+        botId: t.bot.id,
+        userId: t.id,
+        threadId: t.thread.id,
+        name,
+        prompt: "Look at the thread again.",
+        schedule,
+        t3ThreadId,
+      });
+    }
+    const idOf = (created: Awaited<ReturnType<typeof linked>>) => {
+      if (!("routineId" in created)) throw new Error(`schedule failed: ${JSON.stringify(created)}`);
+      return created.routineId;
+    };
+
+    it("records the task on the check, whatever the Bot named it", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind("t3-a"))!;
+      const routineId = idOf(await linked(t, "t3-a", "Parser fix: look again"));
+      expect(await prisma.routine.findUnique({ where: { id: routineId } })).toMatchObject({
+        t3ThreadId: "t3-a",
+      });
+      const run = { trigger: "routine", routineId };
+      expect(await runIsT3Check(prisma, run)).toBe(true);
+      expect(
+        await loadT3ContinuationContext(prisma, {
+          ...run,
+          botId: t.bot.id,
+          spaceId: t.id,
+          userId: t.id,
+          threadId: t.thread.id,
+        }),
+      ).toMatchObject({ bindingId });
+    });
+
+    it("keeps one waiting check per task, replacing the earlier ones", async () => {
+      const t = await setup();
+      await t.bind("t3-a");
+      await t.bind("t3-b");
+      const first = idOf(await linked(t, "t3-a", "Parser fix: look again"));
+      const legacy = await createScheduleFromTool(t.deps, {
+        spaceId: t.id,
+        botId: t.bot.id,
+        userId: t.id,
+        threadId: t.thread.id,
+        name: t3CheckScheduleName("t3-a", "2"),
+        prompt: "Look at the thread again.",
+        schedule: { delayMinutes: 20 },
+      });
+      const otherTask = idOf(await linked(t, "t3-b", "Docs: look again"));
+      const unrelated = await createScheduleFromTool(t.deps, {
+        spaceId: t.id,
+        botId: t.bot.id,
+        userId: t.id,
+        threadId: t.thread.id,
+        name: "Remind me tomorrow",
+        prompt: "Remind me.",
+        schedule: { delayMinutes: 600 },
+      });
+
+      // The same name again is a replacement, not a clash.
+      const next = await linked(t, "t3-a", "Parser fix: look again", { delayMinutes: 30 });
+      const nextId = idOf(next);
+      expect(next).toMatchObject({ replaced: expect.arrayContaining([first]) });
+
+      const ids = (
+        await prisma.routine.findMany({ where: { spaceId: t.id }, select: { id: true } })
+      ).map((row) => row.id);
+      expect(ids).not.toContain(first);
+      expect(ids).not.toContain("routineId" in legacy ? legacy.routineId : "none");
+      expect(ids).toEqual(
+        expect.arrayContaining([
+          nextId,
+          otherTask,
+          "routineId" in unrelated ? unrelated.routineId : "none",
+        ]),
+      );
+      expect(t.cancelled).toEqual(expect.arrayContaining([`routine:${first}`]));
+    });
+
+    it("refuses a link to a repeating schedule or to a task this chat does not have", async () => {
+      const t = await setup();
+      await t.bind("t3-a");
+      expect(
+        await linked(t, "t3-a", "Parser fix: every half hour", { every: 30, unit: "minutes" }),
+      ).toMatchObject({ error: expect.stringMatching(/one-time/i) });
+      expect(await linked(t, "t3-unknown", "Unknown task")).toMatchObject({
+        error: expect.stringMatching(/T3 task/i),
+      });
+      expect(await prisma.routine.count({ where: { spaceId: t.id } })).toBe(0);
+    });
+
+    it("cancels the task's check when the task ends, whatever its name", async () => {
+      const t = await setup();
+      const bindingId = (await t.bind("t3-a"))!;
+      await t.bind("t3-b");
+      const mine = idOf(await linked(t, "t3-a", "Parser fix: look again"));
+      const other = idOf(await linked(t, "t3-b", "Docs: look again"));
+      await applyT3Observation(
+        t.deps,
+        bindingId,
+        observation({ status: "completed", activeRunId: null }),
+      );
+      expect(await prisma.routine.findUnique({ where: { id: mine } })).toBeNull();
+      expect(await prisma.routine.findUnique({ where: { id: other } })).not.toBeNull();
+    });
+  });
+
   describe("continuing a delegated task", () => {
     const send = (
       t: Awaited<ReturnType<typeof setup>>,

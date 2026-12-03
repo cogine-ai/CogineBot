@@ -7895,6 +7895,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ],
               timezone: scheduleTimezone ?? undefined,
               schedule: scheduleTimingArguments(args),
+              t3ThreadId:
+                typeof args.t3ThreadId === "string" && args.t3ThreadId.trim()
+                  ? args.t3ThreadId
+                  : undefined,
             });
             return finish(created);
           }

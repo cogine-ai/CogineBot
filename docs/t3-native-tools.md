@@ -150,7 +150,8 @@ send succeeds, the binding also records the skills the run read with
 the lists; they keep the newest 4 skills and 32 tools.
 
 A run that continues the task, a wake (its client nonce names the binding) or a
-check (its schedule name `T3 check:<T3 thread id> <n>` names the thread), then:
+check (its routine's `t3ThreadId` names the thread; for a check made before that
+field existed, its name `T3 check:<T3 thread id> <n>` does), then:
 
 - carries the current body of those skills in its instructions, up to 16,000
   characters each and 32,000 in all, with a line telling it not to call
@@ -213,11 +214,24 @@ shows. A later `t3_thread_send` clears the mark and re-arms the watch.
 
 ### Check timers
 
-The Bot sets its own one-off checks with `schedule_create`, named
-`T3 check:<T3 thread id> <n>`, in the same chat. A check run may set the next
-check; no other routine run can create schedules. When a thread ends, the
-platform cancels the still-waiting one-off checks whose name belongs to that
-thread and no other. The Bot is also taught to cancel them itself.
+Checks are a fallback for long executor silence; messages, the end of a run and
+blocking requests already wake the Bot. The Bot sets a one-off check with
+`schedule_create`, passing the task's T3 thread id as `t3ThreadId`, in the same
+chat; its name is free. The field is stored on the routine
+(`routines.t3ThreadId`) and is the link between the check and its task:
+
+- only a one-time schedule can carry it, and only for a T3 task the Bot started
+  in that chat;
+- a check run continues that task (same skills and tools) and may set the next
+  check; no other routine run can create schedules;
+- one waiting check per task: a new linked check deletes the task's earlier
+  checks that are still waiting (linked, or named the old way), and the result
+  lists them in `replaced`. A check that already fired is left alone;
+- when a thread ends, the platform cancels the task's still-waiting checks,
+  linked or named for that thread, and no other.
+
+Checks created before the field existed are still recognized by the name
+`T3 check:<T3 thread id> <n>`. The Bot is also taught to cancel checks itself.
 
 ## Limits
 

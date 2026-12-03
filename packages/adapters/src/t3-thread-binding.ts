@@ -1,6 +1,6 @@
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
-import { ACTIVE_RUN_STATUSES, isConversationalRun, ONCE_ROUTINE_CRON } from "@rakazo/core";
+import { ACTIVE_RUN_STATUSES, isConversationalRun } from "@rakazo/core";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem, runAsTenant } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -25,11 +25,11 @@ import {
   T3_WAKE_SETTLE_MS,
   type T3Observation,
   type T3WakeEvent,
-  t3CheckScheduleName,
-  t3CheckScheduleThreadId,
+  t3CheckRoutineThreadId,
   t3WakeBindingId,
   t3WakeEventIsCurrent,
   t3WakeNonce,
+  waitingT3ChecksWhere,
 } from "./t3-thread-wake.js";
 import { createT3WakeRun, lockReachableBinding, NO_DELIVERY } from "./t3-wake-delivery.js";
 
@@ -189,12 +189,12 @@ export async function recordT3ThreadBinding(
 async function readT3CheckRoutine(
   prisma: Pick<PrismaClient, "routine">,
   run: { trigger: string; routineId?: string | null },
-): Promise<{ name: string } | undefined> {
+): Promise<{ name: string; t3ThreadId: string | null } | undefined> {
   if (run.trigger !== "routine" || !run.routineId) return undefined;
   try {
     const routine = await prisma.routine.findUnique({
       where: { id: run.routineId },
-      select: { name: true, crons: true },
+      select: { name: true, crons: true, t3ThreadId: true },
     });
     return routine !== null && isT3CheckRoutine(routine) ? routine : undefined;
   } catch {
@@ -301,7 +301,7 @@ export async function loadT3ContinuationContext(
           ? await loadActiveTasksContext(prisma, run)
           : undefined;
       }
-      const t3ThreadId = t3CheckScheduleThreadId(check.name);
+      const t3ThreadId = t3CheckRoutineThreadId(check);
       if (t3ThreadId) {
         // The same T3 thread id can be bound through more than one server; this chat's binding wins.
         const rows = await prisma.t3ThreadBinding.findMany({
@@ -393,21 +393,7 @@ export async function cancelT3CheckSchedules(
   binding: { spaceId: string; userId: string; botId: string; threadId: string; t3ThreadId: string },
 ): Promise<number> {
   const rows = await deps.prisma.routine.findMany({
-    where: {
-      spaceId: binding.spaceId,
-      userId: binding.userId,
-      botId: binding.botId,
-      threadId: binding.threadId,
-      active: true,
-      // A check that already fired is running or finished; only waiting ones are leftovers.
-      nextRunAt: { not: null },
-      crons: { equals: [ONCE_ROUTINE_CRON] },
-      // Exactly this thread's name or its numbered variants; another thread's id may share a prefix.
-      OR: [
-        { name: t3CheckScheduleName(binding.t3ThreadId) },
-        { name: { startsWith: `${t3CheckScheduleName(binding.t3ThreadId)} ` } },
-      ],
-    },
+    where: waitingT3ChecksWhere(binding),
     select: { id: true },
     take: 50,
   });

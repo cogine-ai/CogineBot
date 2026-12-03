@@ -7,7 +7,7 @@ import {
   isT3CheckRoutine,
   T3_WAKE_MAX_ATTEMPTS,
   T3_WAKE_SETTLE_MS,
-  t3CheckScheduleThreadId,
+  t3CheckRoutineThreadId,
   t3CheckWakeKey,
   t3WakeAttemptNonce,
   t3WakeRetryDelayMs,
@@ -361,10 +361,10 @@ export async function recordT3CheckFailure(
 ): Promise<boolean> {
   const routine = await deps.prisma.routine.findFirst({
     where: { id: run.routineId, spaceId: run.spaceId, userId: run.userId, botId: run.botId },
-    select: { name: true, crons: true },
+    select: { name: true, crons: true, t3ThreadId: true },
   });
   const t3ThreadId =
-    routine && isT3CheckRoutine(routine) ? t3CheckScheduleThreadId(routine.name) : undefined;
+    routine && isT3CheckRoutine(routine) ? t3CheckRoutineThreadId(routine) : undefined;
   if (!t3ThreadId) return false;
   const rows = await deps.prisma.t3ThreadBinding.findMany({
     where: {

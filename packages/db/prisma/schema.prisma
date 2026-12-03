@@ -1161,6 +1161,8 @@ model Routine {
   latestRunId    String?
   /// Exact timer Run whose completion consumes this one-shot, including through its retry.
   autoCompletedRunId String?
+  /// T3 thread of the delegated task this one-off check follows, set by the Bot when it creates the check. One waiting check per task.
+  t3ThreadId     String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
   runs           Run[]
