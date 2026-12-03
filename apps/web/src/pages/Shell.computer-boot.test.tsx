@@ -413,7 +413,9 @@ it("restores a tool already running when switching to another Bot's chat", async
   await render();
   await act(async () => navigate("/app/worker"));
 
-  expect(container.querySelector('[data-testid="run-status"]')?.textContent).toBe("Running echo");
+  expect(container.querySelector('[data-testid="run-status"]')?.textContent).toBe(
+    "Running a command",
+  );
 });
 
 it.each(["stopped", "error", undefined] as const)(
