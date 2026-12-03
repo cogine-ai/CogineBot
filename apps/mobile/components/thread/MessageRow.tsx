@@ -27,6 +27,7 @@ import { ReplyLine } from "../reply-line";
 import { TimeSeparator } from "../time-separator";
 import { ChoiceAskCard } from "./AskBlock";
 import { MessageBubble } from "./MessageBubble";
+import { speakerColorFor } from "./message-speaker";
 
 export type MessageActionProps = Pick<
   TextProps,
@@ -378,7 +379,7 @@ export const MessageRow = memo(function MessageRow({
         }}
       >
         {activityBotId ? (
-          <View style={{ paddingTop: 22 }}>
+          <View>
             <BotAvatar
               color={activityColor ?? tokens.mutedForeground}
               identity={activityBotId}
@@ -399,6 +400,18 @@ export const MessageRow = memo(function MessageRow({
             flexShrink: 1,
           }}
         >
+          {activityBotId && botName ? (
+            <Text
+              style={{
+                color: speakerColorFor(bots, members, activityBotId) ?? tokens.mutedForeground,
+                fontSize: 12.5,
+                fontWeight: "600",
+                marginBottom: 4,
+              }}
+            >
+              {botName}
+            </Text>
+          ) : null}
           {isPeerReceiptBlocks(message.blocks) ? null : (
             <ReplyLine
               threadTarget={artifactTarget}

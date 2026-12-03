@@ -233,7 +233,13 @@ export function saveInbox(
 }
 
 export function savedThreadSnapshot(snapshot: MobileSnapshot): MobileSnapshot {
-  const { cursor: _cursor, activeRuns: _activeRuns, computer: _computer, ...rest } = snapshot;
+  const {
+    cursor: _cursor,
+    activeRuns: _activeRuns,
+    runActivities: _runActivities,
+    computer: _computer,
+    ...rest
+  } = snapshot;
   return {
     ...rest,
     messages: snapshot.messages.slice(-SAVED_CHAT_MESSAGES).map((message) => ({

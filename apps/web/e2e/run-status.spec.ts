@@ -8,8 +8,8 @@ test.skip(
 );
 
 for (const scenario of [
-  { locale: "zh-CN", shell: "正在运行命令 echo", file: "正在写入 export.py" },
-  { locale: "en", shell: "Running echo", file: "Writing export.py" },
+  { locale: "zh-CN", shell: "正在运行命令", file: "正在写入文件" },
+  { locale: "en", shell: "Running a command", file: "Writing a file" },
 ]) {
   test(`shows actual chat activity in ${scenario.locale} and removes it on reply`, async ({
     page,

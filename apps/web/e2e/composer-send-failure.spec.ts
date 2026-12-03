@@ -365,7 +365,7 @@ test("mixed routine failure retains the draft and retries only the unfinished ac
 for (const target of ["bot", "group"] as const) {
   test(`an unchanged ${target} retry after a lost response creates only one message`, async ({
     page,
-  }) => {
+  }, testInfo) => {
     const composer = await openComposer(page, `send-lost-${target}`);
     const botId = activeBotId(page);
     const threadTarget =
@@ -385,8 +385,13 @@ for (const target of ["bot", "group"] as const) {
     }
     const nonces: string[] = [];
     const receipts: unknown[] = [];
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     await page.route("**/rpc/threads/send", async (route) => {
       nonces.push(route.request().postDataJSON().json.clientNonce);
+      if (nonces.length === 1) await ready;
       const response = await route.fetch();
       expect(response.ok()).toBe(true);
       receipts.push((await response.json()).json);
@@ -395,6 +400,13 @@ for (const target of ["bot", "group"] as const) {
     });
     await composer.fill("retry after a lost response");
     await composer.press("Enter");
+    try {
+      await expect(page.getByText("Sending…", { exact: true })).toBeVisible();
+      await expect(composer).toHaveValue("retry after a lost response");
+      await captureScreenshot(page, testInfo, `chat-send-pending-${target}`);
+    } finally {
+      release();
+    }
     await expect(page.getByTestId("composer-error")).toBeVisible();
     await expect(composer).toHaveValue("retry after a lost response");
     const retryResponse = page.waitForResponse(

@@ -67,6 +67,7 @@ import {
   routineCronPresets,
   runThreadSubscription,
   searchHitThreadTarget,
+  selectRunStatus,
   shouldResetHistoryAfterClear,
   speechFromBlocks,
   threadClearCancelledRunIds,
@@ -221,7 +222,6 @@ import {
   selectSpace,
 } from "../lib/rpc";
 import { readSeenRunErrorIds, rememberSeenRunErrorId } from "../lib/run-error-storage";
-import { selectRunStatus } from "../lib/run-status";
 import { useRunStatusLabel } from "../lib/run-status-label";
 import { sharedInflight } from "../lib/shared-inflight";
 import {
@@ -412,6 +412,7 @@ export function ShellPage() {
     getToolActivityEnabled,
     () => true,
   );
+  const [pendingSendScope, setPendingSendScope] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -4119,6 +4120,7 @@ export function ShellPage() {
         if (permissionRequest) void permissionRequest.then(flushPendingBrowserNotifications);
       }
       sendingRef.current = true;
+      setPendingSendScope(originThreadKey);
       setSending(true);
       setSendError(null);
       let succeeded = false;
@@ -4226,7 +4228,9 @@ export function ShellPage() {
             throw error;
           });
           if (!isCurrentAttempt()) return false;
-          if (!sent?.runId || !sent?.taskId) throw new Error(t`Failed to send message`);
+          if (!sent?.runId || !sent?.taskId || !Number.isSafeInteger(sent.seq) || sent.seq < 0) {
+            throw new Error(t`Send not confirmed. Your draft is kept.`);
+          }
           if (!newChat && !reroutedToGroup && stillHere()) {
             setSentMessageScroll({ scope: originThreadKey, seq: sent.seq });
           }
@@ -4298,6 +4302,7 @@ export function ShellPage() {
         return false;
       } finally {
         composerSendAttempts.finish(originThreadKey, attempt, succeeded);
+        setPendingSendScope(null);
         sendingRef.current = false;
         setSending(false);
       }
@@ -6661,6 +6666,7 @@ export function ShellPage() {
               onRunErrorPresented={handleRunErrorPresented}
               onDismissError={dismissComposerError}
               sending={sending}
+              sendPending={pendingSendScope !== null && pendingSendScope === draftScopeKey}
               fileInputRef={fileInputRef}
               onAttachmentPick={onAttachmentPick}
               onRemoveAttachment={removeAttachment}

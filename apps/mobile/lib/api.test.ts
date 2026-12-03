@@ -6,6 +6,7 @@ import {
   isServerUnreachable,
   observeMemoryCleanup,
   ReplyAnnouncements,
+  selectRunStatus,
   threadClearCancelledRunIds,
   withLiveStreamingProgress,
 } from "@rakazo/core";
@@ -4156,6 +4157,65 @@ describe("mobile thread event reduction", () => {
     ]);
   });
 
+  it("clears the previous phase on a new start and leaves live activity intact on history replay", () => {
+    const run = { id: "run-1", status: "running" };
+    const initial: MobileSnapshot = {
+      ...snapshot([], 1),
+      run,
+      cursor: 8,
+      runActivities: [{ runId: run.id, attempt: 1, steps: [], lastReplySeq: 8 }],
+    };
+    const replayed = applyMobileThreadEvent(initial, {
+      type: "thread.message.created",
+      seq: 7,
+      runId: run.id,
+      payload: { messageId: "older", role: "bot", blocks: [{ kind: "text", text: "Older" }] },
+    });
+    expect(replayed?.messages.map((message) => message.id)).toContain("older");
+    expect(replayed?.runActivities).toBe(initial.runActivities);
+    const restarted = applyMobileThreadEvent(replayed, {
+      type: "run.started",
+      seq: 9,
+      runId: run.id,
+    });
+    expect(restarted?.runActivities).toEqual([]);
+  });
+
+  it("shows the live phase for a run absent from the original snapshot", () => {
+    const started = applyMobileThreadEvent(snapshot(), {
+      type: "run.started",
+      seq: 4,
+      runId: "new-run",
+      botId: "bot-1",
+    });
+    const working = applyMobileThreadEvent(started, {
+      type: "run.activity",
+      seq: 5,
+      runId: "new-run",
+      payload: { attempt: 1, phase: "start", stepId: 1, kind: "shell" },
+    });
+    expect(selectRunStatus(working, working?.activeRuns ?? [], false)?.kind).toBe("shell");
+  });
+
+  it("tracks mobile run activity and stops showing it when the run completes", () => {
+    const run = { id: "run-1", botId: "bot-1", status: "running" };
+    const initial = { ...snapshot(), run };
+    const waiting = applyMobileThreadEvent(initial, {
+      type: "run.activity",
+      seq: 4,
+      runId: run.id,
+      payload: { phase: "start", kind: "model", attempt: 1, stepId: 1 },
+    });
+    expect(selectRunStatus(waiting, [run], false)?.kind).toBe("model");
+    const finished = applyMobileThreadEvent(waiting, {
+      type: "run.completed",
+      seq: 5,
+      runId: run.id,
+    });
+    expect(finished?.runActivities).toEqual([]);
+    expect(selectRunStatus(finished, finished?.run ? [finished.run] : [], false)).toBeUndefined();
+  });
+
   it("keeps hidden token progress so re-enabling streaming stays continuous", () => {
     const afterTokens = applyMobileThreadEvent(snapshot(), {
       type: "thread.progress",
@@ -4174,6 +4234,7 @@ describe("mobile thread event reduction", () => {
     expect(afterDelta?.messages).toEqual([
       {
         id: "progress:run-1",
+        seq: 5,
         role: "bot",
         runId: "run-1",
         blocks: [{ kind: "progress", text: "Lisbon" }],
@@ -4217,6 +4278,7 @@ describe("mobile thread event reduction", () => {
     expect(withLiveStreamingProgress(afterResume, true)?.messages).toEqual([
       {
         id: "progress:run-1",
+        seq: 5,
         role: "bot",
         runId: "run-1",
         blocks: [{ kind: "progress", text: "Lisbon" }],
@@ -5853,6 +5915,10 @@ describe("canonical clear cancellation metadata", () => {
       cursor: 15,
       run,
       activeRuns: [run],
+      runActivities: [
+        { runId: run.id, attempt: 1, steps: [{ stepId: 1, kind: "shell" as const, seq: 29 }] },
+        { runId: "old-run", attempt: 1, steps: [] },
+      ],
     };
     const next = applyMobileThreadEvent(before, {
       type: "thread.cleared",
@@ -5863,6 +5929,7 @@ describe("canonical clear cancellation metadata", () => {
     expect(next?.messages).toEqual([]);
     expect(next?.run).toBe(run);
     expect(next?.activeRuns).toEqual([run]);
+    expect(next?.runActivities).toEqual([before.runActivities[0]]);
   });
   it("applies IDs at an already observed boundary without dropping its admitted page", () => {
     const cancelled = { id: "cancelled", botId: "bot-1", status: "queued" };

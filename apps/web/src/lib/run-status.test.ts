@@ -1,6 +1,6 @@
 import type { ProductEvent, Run, ThreadSnapshot } from "@rakazo/contracts";
+import { selectRunStatus } from "@rakazo/core";
 import { describe, expect, it } from "vitest";
-import { selectRunStatus } from "./run-status";
 import { activeThreadRuns, mergeThreadSnapshot, reduceThreadSnapshot } from "./thread-events";
 
 const now = "2026-01-01T00:00:00.000Z";
@@ -57,7 +57,7 @@ function status(snapshot: ThreadSnapshot, recovering = false) {
 }
 
 describe("conversation run status", () => {
-  it("keeps parallel calls matched by step and immediately hides on the first visible text", () => {
+  it("keeps parallel calls matched by step and reports streaming replies", () => {
     const tools = apply(
       initial,
       frame(1, "run.activity", {
@@ -75,18 +75,18 @@ describe("conversation run status", () => {
         object: "export.py",
       }),
     );
-    expect(status(tools)).toMatchObject({ kind: "write_file", object: "export.py" });
+    expect(status(tools)).toMatchObject({ kind: "write_file" });
     const finished = apply(
       tools,
       frame(3, "run.activity", { attempt: 1, stepId: 2, phase: "end" }),
       frame(4, "run.activity", { attempt: 1, stepId: 2, phase: "start", kind: "tool" }),
     );
-    expect(status(finished)).toMatchObject({ kind: "shell", object: "echo" });
+    expect(status(finished)).toMatchObject({ kind: "shell" });
     const streaming = apply(
       finished,
       frame(5, "thread.progress", { streaming: true, text: "Here is the result." }),
     );
-    expect(status(streaming)).toBeUndefined();
+    expect(status(streaming)?.kind).toBe("replying");
     const newStep = apply(
       streaming,
       frame(6, "run.activity", {
@@ -97,6 +97,24 @@ describe("conversation run status", () => {
       }),
     );
     expect(status(newStep)?.kind).toBe("subagent");
+  });
+
+  it("keeps work status hidden when replaying a reply older than the latest phase", () => {
+    const reply = (seq: number) =>
+      frame(seq, "thread.message.created", {
+        role: "bot",
+        messageId: `reply-${seq}`,
+        messageSeq: seq,
+        blocks: [{ kind: "text", text: "Reply" }],
+      });
+    const latest = apply(
+      { ...initial, olderCursor: 1 },
+      frame(2, "run.activity", { attempt: 1, stepId: 1, phase: "start", kind: "shell" }),
+      reply(3),
+    );
+    const replayed = apply(latest, reply(1));
+    expect(replayed.messages.some((message) => message.id === "reply-1")).toBe(true);
+    expect(status(replayed)).toBeUndefined();
   });
 
   it("clears activity across pause, resume, and failure", () => {
@@ -131,8 +149,8 @@ describe("conversation run status", () => {
       }),
     );
     const restored = mergeThreadSnapshot(null, snapshot);
-    expect(status(restored)).toMatchObject({ kind: "shell", object: "echo" });
-    expect(status(restored, true)).toMatchObject({ kind: "working", object: undefined });
+    expect(status(restored)).toMatchObject({ kind: "shell" });
+    expect(status(restored, true)).toMatchObject({ kind: "working" });
     const ended = apply(
       restored,
       frame(2, "run.activity", { attempt: 1, stepId: 1, phase: "end" }),
