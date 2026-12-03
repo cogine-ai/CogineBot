@@ -7,6 +7,7 @@ import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
 import { type ContinuationTask, MAX_CONTEXT_TASKS } from "./continuation-context.js";
 import { cancelScheduleFromTool } from "./schedule-tools.js";
+import type { T3ReadBinding } from "./t3-thread-poll.js";
 import {
   buildT3WakePrompt,
   decideT3Messages,
@@ -131,6 +132,7 @@ export async function recordT3ThreadBinding(
     stoppedAt: null,
     terminalRunId: null,
     pendingKey: null,
+    pendingRequestId: null,
     // The Bot acted on the thread, so whatever it was last woken for has reached it.
     ...NO_DELIVERY,
     // The executor's messages before this call are not news: a launch starts the thread, and a send
@@ -365,7 +367,7 @@ export async function applyT3Observation(
   deps: T3WatchDeps,
   bindingId: string,
   observation: T3Observation,
-  options: { pushHealthy?: boolean } = {},
+  options: { pushHealthy?: boolean; expectedUpdatedAt?: Date } = {},
 ): Promise<T3ApplyResult | undefined> {
   const committed = await deps.prisma.$transaction(async (tx) => {
     // Push and poll both land here; the row lock orders them.
@@ -373,6 +375,11 @@ export async function applyT3Observation(
     const binding = await tx.t3ThreadBinding.findUnique({ where: { id: bindingId } });
     // A thread the Bot stopped itself is not watched; its interrupted state is not news to it.
     if (!binding?.watching || binding.stoppedAt) return undefined;
+    if (
+      options.expectedUpdatedAt &&
+      binding.updatedAt.getTime() !== options.expectedUpdatedAt.getTime()
+    )
+      return undefined;
     const decision = decideT3Wake(binding, observation);
 
     // Same lock order as clearing a chat: thread first, then the rows a wake writes.
@@ -403,7 +410,13 @@ export async function applyT3Observation(
         tx,
         binding,
         clientNonce,
-        buildT3WakePrompt(binding, wake, observation, messages.deliver),
+        buildT3WakePrompt(
+          binding,
+          wake,
+          observation,
+          messages.deliver,
+          decision.changedPullRequests,
+        ),
       );
       // A new event replaces one still undelivered: the Bot reads the thread as it is now.
       if (wakeRunId) delivery = { wakeKey: wake.key, wakeRunId, wakeAttempts: 1 };
@@ -427,6 +440,8 @@ export async function applyT3Observation(
         ...(decision.patch.title ? { title: decision.patch.title.slice(0, 200) } : {}),
         terminalRunId: decision.patch.terminalRunId,
         pendingKey: decision.patch.pendingKey,
+        pendingRequestId: decision.patch.pendingRequestId ?? null,
+        pullRequests: decision.pullRequests,
         watching,
         nextCheckAt,
         errorCount: 0,
@@ -459,19 +474,46 @@ export async function applyT3PushObservation(
   serverIds: readonly string[],
   t3ThreadId: string,
   observation: T3Observation,
-  options: { pushHealthy?: boolean } = {},
+  options: {
+    pushHealthy?: boolean;
+    readObservation?: (binding: T3ReadBinding, push: T3Observation) => Promise<T3Observation>;
+  } = {},
 ): Promise<number> {
   const bindings = await runAsSystem("find the Bots watching a T3 thread", () =>
     deps.prisma.t3ThreadBinding.findMany({
       where: { serverId: { in: [...serverIds] }, t3ThreadId, watching: true },
-      select: { id: true, spaceId: true, userId: true },
+      select: {
+        id: true,
+        spaceId: true,
+        userId: true,
+        botId: true,
+        serverId: true,
+        t3ThreadId: true,
+        environmentId: true,
+        pullRequests: true,
+        updatedAt: true,
+      },
     }),
   );
   let woken = 0;
   for (const binding of bindings) {
-    const result = await runAsTenant(binding, () =>
-      applyT3Observation(deps, binding.id, observation, options),
-    );
+    const result = await runAsTenant(binding, async () => {
+      const apply = async (current: typeof binding) => {
+        const detail = options.readObservation
+          ? await options.readObservation(current, observation)
+          : observation;
+        return applyT3Observation(deps, current.id, detail, {
+          pushHealthy: options.pushHealthy,
+          expectedUpdatedAt: options.readObservation ? current.updatedAt : undefined,
+        });
+      };
+      const first = await apply(binding);
+      if (first || !options.readObservation) return first;
+      // A concurrent poll can commit while the push's read is in flight. Read again against
+      // the new binding so the push can deliver newer facts without reverting the poll.
+      const current = await deps.prisma.t3ThreadBinding.findUnique({ where: { id: binding.id } });
+      return current?.watching && !current.stoppedAt ? apply(current) : undefined;
+    });
     if (result?.woke) woken += 1;
   }
   return woken;

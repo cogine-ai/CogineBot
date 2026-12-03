@@ -54,27 +54,22 @@ of one Bot are independent: each has its own binding, wake state, and
 check-schedule names.
 
 A worker job watches bound threads and wakes the Bot through the existing
-run-queue path (the same one cloud agents use) on exactly two events:
+run-queue path used by cloud agents. A wake carries the run outcome, completed
+executor messages, a blocking request, or a PR update. Opening, changing the
+draft state of, closing, or merging a linked PR can wake the Bot. CI wakes when
+the checks finish for the PR head, including failures. A partial read, an
+empty check list, or checks that are still pending do not establish completion.
 
-- the latest run reaches a terminal state: completed, failed, cancelled,
-  rolled back, or interrupted with no newer run active;
-- the thread blocks on a request: an approval or a question.
-
-Progress messages never wake the Bot. The wake text is short facts (task title
-first, the T3 thread id, state, what is pending, and the executor messages the Bot has not been given yet, each at most
-600 characters and marked as untrusted data) and one instruction to read the
-thread with the T3 tools and decide. A wake run that has nothing to report ends
-with the silent token and posts nothing.
-
-Wakes are idempotent. Each wake run has a client nonce built from the binding
-and the event (`terminal:<runId>` or `pending:<requestId>`), so a push repeat, a
-poll, and a retry cannot wake the Bot twice for one event.
+Facts discovered in the same observation go into one wake. Wakes use a durable
+binding and event key, shared by push and poll. Executor excerpts are bounded
+and quoted as untrusted data. A wake run that has nothing to report can end
+with the silent token.
 
 ### Executor messages in a wake
 
-Only a `t3_thread_read` lists messages (its default `messages` view, with each
-item's `type`, `status`, `position` and `messageId`); a push carries only the
-latest message.
+The worker reads `t3_thread_read` for the run outcome and completed executor
+messages. A shell update can carry the latest message and PR watcher facts,
+and prompts a read when they change after a turn finishes.
 
 - The binding keeps a cursor: `messagePosition`, the timeline position of the
   newest message the Bot was given, and `messageId`, that message's id. A launch
@@ -88,8 +83,10 @@ latest message.
 - One wake quotes at most the newest 5 messages and says when earlier ones are
   left to the thread.
 
-The watch stops when the latest run is terminal and one more read shows nothing
-new; a later `t3_thread_send` re-arms it.
+A final reply that arrives after the turn outcome can wake the Bot on its own.
+The watch follows open PRs after the turn finishes. Without an open PR,
+background work, or a wake in delivery, one more unchanged read of a terminal
+turn settles the watch. A later `t3_thread_send` re-arms it.
 
 ### A wake that did not reach the Bot
 
@@ -167,7 +164,10 @@ shows. A later `t3_thread_send` clears the mark and re-arms the watch.
   watched thread with `t3_thread_read` through the user's own MCP server every
   60 seconds. While the socket is healthy, reads only reconcile every five
   minutes. Failed reads back off to ten minutes and the watch is given up after
-  about a day and a half of failures.
+  about a day and a half of failures. The worker also reads the checks of the
+  thread's linked PRs when `pull_request_read` is available on that MCP grant.
+  If the grant cannot read checks, polling reports known links and run facts.
+  The shell stream can still supply CI completion for a watched PR.
 
 ### Check timers
 

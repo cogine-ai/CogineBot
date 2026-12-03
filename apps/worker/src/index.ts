@@ -320,7 +320,9 @@ async function main() {
     );
   // Watched T3 threads wake their Bot from a push stream when a session token is configured,
   // and from a scheduled read of the user's own T3 MCP server otherwise.
+  const readT3Thread = createT3ThreadReader({ prisma, connector: mcp });
   const t3Push = startT3PushWatcher({
+    readThread: readT3Thread,
     prisma,
     jobs,
     events,
@@ -347,7 +349,7 @@ async function main() {
     artifacts,
     cloudAgent,
     t3Watch: {
-      readThread: createT3ThreadReader({ prisma, connector: mcp }),
+      readThread: readT3Thread,
       pushHealthy: () => t3Push.healthy(),
     },
   });

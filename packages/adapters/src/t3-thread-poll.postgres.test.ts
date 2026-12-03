@@ -2,13 +2,15 @@ import { randomUUID } from "node:crypto";
 import type { BackgroundJob, ConnectorCall, JobPublisher } from "@rakazo/adapter-kit";
 import { createDb, type PrismaClient } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { recordT3ThreadBinding } from "./t3-thread-binding.js";
+import { applyT3PushObservation, recordT3ThreadBinding } from "./t3-thread-binding.js";
 import {
   createT3ThreadReader,
+  normalizeT3Read,
   pollT3Thread,
   reconcileT3ThreadWatches,
   type T3ThreadReader,
 } from "./t3-thread-poll.js";
+import { readT3ThreadObservation } from "./t3-thread-wake.js";
 
 const describePostgres =
   process.env.VERIFY_DATABASE && process.env.DATABASE_URL ? describe.sequential : describe.skip;
@@ -145,6 +147,131 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     expect(await wakes(t.id)).toHaveLength(1);
     expect(await state(t.bindingId)).toMatchObject({ watching: false, nextCheckAt: null });
   });
+
+  it.each(["push", "poll"] as const)(
+    "wakes on the finished turn and independently on CI completion when %s sees each first",
+    async (first) => {
+      const pr = {
+        number: 42,
+        repository: "example/parser",
+        host: "github.com",
+        url: "https://github.com/example/parser/pull/42",
+        state: "open",
+      };
+      const headSha = "abc123";
+      let pending = true;
+      const read = () => ({
+        ...readResult({
+          status: pending ? "waiting" : "idle",
+          activeRunId: null,
+          pullRequests: [pr],
+        }),
+        recentRuns: [{ runId: "run-1", status: "completed" }],
+        items: [
+          {
+            runId: "run-1",
+            messageId: "final-1",
+            position: 4,
+            type: "assistant_message",
+            createdBy: "agent",
+            status: "completed",
+            text: "The parser fix is in the PR.",
+          },
+        ],
+      });
+      const t = await setup(async () => ({ ok: false, reason: "unused" }));
+      const binding = await state(t.bindingId);
+      await prisma.mcpServer.create({
+        data: {
+          id: binding.serverId,
+          spaceId: t.id,
+          userId: t.id,
+          slug: "t3",
+          name: "T3",
+          transport: "streamable_http",
+          endpoint: "http://127.0.0.1:3773/mcp",
+          allowedTools: ["t3_thread_read", "pull_request_read"],
+        },
+      });
+      const readThread = createT3ThreadReader({
+        prisma,
+        connector: {
+          async *execute(call) {
+            const data =
+              call.route?.toolName === "t3_thread_read"
+                ? read()
+                : {
+                    ...pr,
+                    headSha,
+                    isDraft: false,
+                    checks: {
+                      passed: pending ? 9 : 20,
+                      pending: pending ? 11 : 0,
+                      failed: ["lint"],
+                    },
+                  };
+            yield { type: "result", data: { structuredContent: data } };
+          },
+        },
+      });
+      const push = async () => {
+        const observation = readT3ThreadObservation({
+          source: "push",
+          shell: {
+            id: "t3-a",
+            status: pending ? "waiting" : "idle",
+            activeRunId: null,
+            latestRunId: "run-1",
+            pullRequests: [
+              {
+                ...pr,
+                snapshot: { state: "open", isDraft: false },
+                watch: { headSha, checksPending: pending, passed: false, failedChecks: ["lint"] },
+              },
+            ],
+          },
+        })!;
+        await applyT3PushObservation(t.deps, [binding.serverId], "t3-a", observation, {
+          pushHealthy: true,
+          readObservation: async (current, shell) =>
+            normalizeT3Read(await readThread(current, shell), shell)!,
+        });
+      };
+      const poll = async () => {
+        await prisma.t3ThreadBinding.update({
+          where: { id: t.bindingId },
+          data: { nextCheckAt: new Date(0) },
+        });
+        await pollT3Thread({ ...t.deps, readThread }, t.bindingId);
+      };
+      const visit = first === "push" ? push : poll;
+      const repeat = first === "push" ? poll : push;
+      const prompts = () =>
+        prisma.run.findMany({
+          where: { spaceId: t.id, trigger: "cloud_agent" },
+          orderBy: { createdAt: "asc" },
+          include: { task: true },
+        });
+
+      await visit();
+      await repeat();
+      const firstWakes = await prompts();
+      expect(firstWakes).toHaveLength(1);
+      expect(firstWakes[0]?.task.prompt).toContain('state: "completed"');
+      expect(firstWakes[0]?.task.prompt).toContain("The parser fix is in the PR.");
+      expect(firstWakes[0]?.task.prompt).toContain("CI pending");
+      expect((await state(t.bindingId)).watching).toBe(true);
+
+      pending = false;
+      await visit();
+      await repeat();
+      const allWakes = await prompts();
+      expect(allWakes).toHaveLength(2);
+      expect(allWakes[1]?.task.prompt).toContain("CI finished (failed)");
+      expect(allWakes[1]?.task.prompt).not.toContain("The parser fix is in the PR.");
+      expect(t.enqueued.filter((job) => job.name === "run.continue")).toHaveLength(2);
+    },
+  );
 
   it("schedules a quiet poll while the run is still going", async () => {
     const t = await setup(async () => ({ ok: true, data: readResult() }));

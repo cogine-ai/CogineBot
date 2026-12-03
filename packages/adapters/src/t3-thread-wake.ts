@@ -1,5 +1,11 @@
 import { isOneShotRoutineCrons, ONCE_ROUTINE_CRON } from "@rakazo/core";
 import { z } from "zod";
+import {
+  decideT3PullRequests,
+  readT3PullRequestLinks,
+  type T3PullRequestFact,
+  t3PullRequestLines,
+} from "./t3-pull-request-facts.js";
 
 /** How often a watched thread is read while no push stream is delivering its changes. */
 export const T3_POLL_MS = 60_000;
@@ -149,6 +155,7 @@ export type T3TimelineMessage = {
   completed: boolean;
   text: string;
   truncated: boolean;
+  runId?: string;
   /** When T3 last changed it: for a completed message, when it was finished. */
   at: Date | null;
 };
@@ -164,6 +171,9 @@ export type T3Observation = {
   latestMessage: { id?: string | null; role: string; text: string } | null;
   /** The newest messages a read returned, oldest first. Absent when the source cannot list them. */
   messages?: T3TimelineMessage[];
+  pullRequests?: T3PullRequestFact[];
+  /** The shell or read explicitly reports work holding the thread open. */
+  backgroundWork?: boolean;
 };
 
 export type T3BindingState = {
@@ -172,13 +182,17 @@ export type T3BindingState = {
   title: string;
   terminalRunId: string | null;
   pendingKey: string | null;
+  pendingRequestId?: string | null;
   watching: boolean;
+  pullRequests?: unknown;
+  messagePosition?: number | null;
+  messageId?: string | null;
 };
 
 export type T3WakeEvent = {
   /** Stable for one event; the wake run is created at most once per key. */
   key: string;
-  reason: "terminal" | "pending";
+  reason: "terminal" | "pending" | "reply" | "pull-request";
   runId: string | null;
 };
 
@@ -188,21 +202,62 @@ export type T3BindingPatch = {
   title?: string;
   terminalRunId: string | null;
   pendingKey: string | null;
+  pendingRequestId?: string | null;
   watching: boolean;
 };
 
-export type T3Decision = {
+type T3TurnDecision = {
   wake: T3WakeEvent | null;
   patch: T3BindingPatch;
   /** When to look again; null once the thread is settled. */
   checkInMs: number | null;
 };
 
-/**
- * Decide whether an observation wakes the Bot. Only two things do: the latest run reaching a
- * terminal state, and the thread blocking on a request. Ordinary progress never does.
- */
+export type T3Decision = T3TurnDecision & {
+  pullRequests: T3PullRequestFact[];
+  changedPullRequests: T3PullRequestFact[];
+};
+
+/** Decide wakes from the same facts, whether the observation came from push or polling. */
 export function decideT3Wake(binding: T3BindingState, observation: T3Observation): T3Decision {
+  const decision = decideT3Turn(binding, observation);
+  const prs = decideT3PullRequests(binding.pullRequests, observation.pullRequests ?? []);
+  const reply =
+    observation.latestRunId !== null &&
+    binding.terminalRunId === observation.latestRunId &&
+    observation.activeRunId === null &&
+    isT3TerminalStatus(observation.status) &&
+    binding.messagePosition != null &&
+    observation.messages?.findLast(
+      (message) =>
+        message.fromExecutor &&
+        message.completed &&
+        message.id &&
+        message.id !== binding.messageId &&
+        message.text.trim() &&
+        (!message.runId || message.runId === observation.latestRunId) &&
+        message.position > binding.messagePosition!,
+    );
+  const wake =
+    decision.wake ??
+    (reply
+      ? { key: `reply:${reply.id}`, reason: "reply", runId: observation.latestRunId }
+      : prs.changes.length
+        ? { key: `pull-request:${prs.key}`, reason: "pull-request", runId: observation.latestRunId }
+        : null);
+  const watching =
+    decision.patch.watching || Boolean(wake) || prs.watching || observation.backgroundWork === true;
+  return {
+    ...decision,
+    wake,
+    patch: { ...decision.patch, watching },
+    checkInMs: decision.checkInMs ?? (watching ? T3_POLL_MS : null),
+    pullRequests: prs.pullRequests,
+    changedPullRequests: prs.changes,
+  };
+}
+
+function decideT3Turn(binding: T3BindingState, observation: T3Observation): T3TurnDecision {
   const { status, latestRunId, activeRunId } = observation;
   const followed = activeRunId ?? latestRunId ?? binding.runId;
   const base = {
@@ -215,13 +270,26 @@ export function decideT3Wake(binding: T3BindingState, observation: T3Observation
 
   if (blocked) {
     const request = observation.pending!;
-    const key = `pending:${request.id ?? `${latestRunId ?? "run"}:waiting`}`;
+    const previous = binding.runId === followed ? binding.pendingKey : null;
+    const knownId = previous ? binding.pendingRequestId : null;
+    const anonymous = `pending:${followed ?? "run"}:waiting`;
+    const candidate = request.id ? `pending:${request.id}` : anonymous;
+    // The first richer observation of a block names the same request as the count-only read.
+    const same =
+      previous &&
+      (!request.id ||
+        candidate === previous ||
+        (previous === anonymous && (!knownId || knownId === request.id)));
+    const key = same ? previous : candidate;
     return {
-      wake:
-        key === binding.pendingKey
-          ? null
-          : { key, reason: "pending", runId: latestRunId ?? followed },
-      patch: { ...base, terminalRunId: null, pendingKey: key, watching: true },
+      wake: same ? null : { key, reason: "pending", runId: latestRunId ?? followed },
+      patch: {
+        ...base,
+        terminalRunId: null,
+        pendingKey: key,
+        pendingRequestId: request.id ?? knownId ?? null,
+        watching: true,
+      },
       checkInMs: T3_POLL_MS,
     };
   }
@@ -235,7 +303,7 @@ export function decideT3Wake(binding: T3BindingState, observation: T3Observation
     // A pushed "idle" with a finished run cannot tell how the run ended; a read can.
     const unresolved =
       observation.source === "push" &&
-      status === "idle" &&
+      (status === "idle" || status === "waiting") &&
       latestRunId !== null &&
       activeRunId === null &&
       terminalRunId === null;
@@ -325,6 +393,9 @@ export function decideT3Messages(
   const terminal = isT3TerminalStatus(observation.status);
   const messages = observation.messages;
 
+  if (context.wake?.reason === "pull-request") {
+    return { deliver: delivery([]), patch: cursor };
+  }
   if (!messages) {
     if (!context.wake) return { patch: cursor };
     const latest = observation.latestMessage;
@@ -332,7 +403,7 @@ export function decideT3Messages(
     return {
       deliver: {
         messages:
-          latest && !known
+          latest?.role === "assistant" && !known
             ? [
                 {
                   id: latest.id ?? null,
@@ -347,7 +418,10 @@ export function decideT3Messages(
             : [],
         earlier: false,
       },
-      patch: { ...cursor, messageId: latest?.id || cursor.messageId },
+      patch:
+        latest?.role === "assistant" && latest.id && !known
+          ? { messagePosition: null, messageId: latest.id }
+          : cursor,
     };
   }
 
@@ -361,7 +435,12 @@ export function decideT3Messages(
     position = anchor?.position ?? Math.max(-1, ...messages.map((message) => message.position));
   }
   const since = position;
-  const executor = messages.filter((message) => message.fromExecutor);
+  const executor = messages.filter(
+    (message) =>
+      message.fromExecutor &&
+      message.text.trim() &&
+      (!message.runId || message.runId === observation.latestRunId),
+  );
   const fresh = executor.filter((message) => message.completed && message.position > since);
   const newestKnown = baseline ? executor.filter((message) => message.completed).at(-1) : undefined;
   const newest = fresh.at(-1) ?? newestKnown;
@@ -419,10 +498,10 @@ function messageLines(delivered: T3MessageDelivery): string[] {
 
 function pendingText(pending: T3PendingRequest): string {
   if (pending.userOnly) return "It is waiting for an answer that only the owner can give.";
-  if (pending.kind === "user_input") return "It is asking a question; t3_pending_request shows it.";
-  if (pending.kind === null)
-    return "It is blocked on a request; t3_pending_request shows whether it is a question. An approval can only be given in T3.";
-  return `It is waiting for an approval (${pending.kind.replaceAll("_", " ")}). An approval can only be given in T3, not through your tools.`;
+  if (pending.kind === "user_input") return "It is waiting for an answer to a question.";
+  if (pending.kind === "thread_wait") return "It is waiting for another T3 thread.";
+  if (pending.kind === null) return "It is waiting for a runtime request.";
+  return `It is waiting for an approval in T3 (${JSON.stringify(pending.kind)}).`;
 }
 
 /**
@@ -434,6 +513,7 @@ export function buildT3WakePrompt(
   wake: T3WakeEvent,
   observation: T3Observation,
   delivered?: T3MessageDelivery,
+  pullRequests: T3PullRequestFact[] = [],
 ): string {
   const title = observation.title || binding.title || "Untitled";
   const messages =
@@ -454,15 +534,16 @@ export function buildT3WakePrompt(
           earlier: false,
         }
       : { messages: [], earlier: false });
-  const lines = [
-    `Task "${title}" (T3 thread ${binding.t3ThreadId}) needs a look.`,
-    wake.reason === "terminal"
-      ? `The run ${STATE_TEXT[observation.status] ?? observation.status} (state: ${observation.status}${wake.runId ? `, run ${wake.runId}` : ""}).`
-      : `The run is blocked${wake.runId ? ` (run ${wake.runId})` : ""}. ${
-          observation.pending ? pendingText(observation.pending) : ""
-        }`.trim(),
-    ...messageLines(messages),
-  ];
+  const run = wake.runId ? ` (run ${JSON.stringify(wake.runId)})` : "";
+  const label = `T3 task ${JSON.stringify(excerpt(title))} (thread ${JSON.stringify(binding.t3ThreadId)}).`;
+  const status = `The run ${STATE_TEXT[observation.status] ?? "changed state"} (state: ${JSON.stringify(observation.status)}${wake.runId ? `, run ${JSON.stringify(wake.runId)}` : ""}).`;
+  const lines = [label];
+  if (wake.reason === "terminal" || wake.reason === "reply") lines.push(status);
+  if (wake.reason === "pending") {
+    lines.push(`The run is blocked${run}.`);
+    if (observation.pending) lines.push(pendingText(observation.pending));
+  }
+  lines.push(...messageLines(messages), ...t3PullRequestLines(pullRequests));
   return lines.join("\n");
 }
 
@@ -474,6 +555,9 @@ const shellThread = z
     status: z.string(),
     latestRunId: nullableText,
     activeRunId: nullableText,
+    blockedOnThreadWait: z.boolean().nullish(),
+    pullRequests: z.unknown().optional(),
+    pendingBackgroundTasks: z.array(z.unknown()).nullish(),
     pendingRuntimeRequest: z
       .object({
         id: z.string(),
@@ -497,6 +581,9 @@ const readResult = z
         latestRunId: nullableText,
         activeRunId: nullableText,
         pendingRequestCount: z.number().optional(),
+        blockedOnThreadWait: z.boolean().nullish(),
+        pullRequests: z.unknown().optional(),
+        pendingBackgroundTasks: z.array(z.unknown()).nullish(),
       })
       .passthrough(),
     recentRuns: z
@@ -508,6 +595,7 @@ const readResult = z
           .object({
             position: z.number().optional(),
             createdBy: z.string().nullish(),
+            runId: nullableText,
             text: z.string().nullish(),
             type: z.string().optional(),
             status: z.string().optional(),
@@ -520,6 +608,8 @@ const readResult = z
       .optional(),
   })
   .passthrough();
+
+const threadWait = { id: "thread-wait", kind: "thread_wait", blocking: true, userOnly: false };
 
 export type T3ThreadPayload =
   | { source: "push"; shell: unknown }
@@ -545,9 +635,13 @@ export function readT3ThreadObservation(payload: T3ThreadPayload): T3Observation
             blocking: request.blocking !== false,
             userOnly: request.userOnly === true,
           }
-        : null,
+        : thread.blockedOnThreadWait
+          ? { ...threadWait, id: `thread-wait:${thread.activeRunId}` }
+          : null,
+      pullRequests: readT3PullRequestLinks(thread.pullRequests),
+      backgroundWork: Boolean(thread.pendingBackgroundTasks?.length),
       latestMessage:
-        thread.latestVisibleMessage && thread.latestVisibleMessage.role !== "user"
+        thread.latestVisibleMessage?.role === "assistant"
           ? {
               ...(thread.latestVisibleMessage.id ? { id: thread.latestVisibleMessage.id } : {}),
               role: thread.latestVisibleMessage.role,
@@ -560,7 +654,7 @@ export function readT3ThreadObservation(payload: T3ThreadPayload): T3Observation
   if (!parsed.success) return undefined;
   const { thread, recentRuns = [], items = [] } = parsed.data;
   const latestRunId = thread.latestRunId ?? null;
-  const latestRun = recentRuns.find((run) => run.runId === latestRunId) ?? recentRuns[0];
+  const latestRun = recentRuns.find((run) => run.runId === latestRunId);
   // With no active run, the executor's turn outcome is the latest run's own status. The thread
   // status also reflects work T3 keeps watching after the turn, such as a PR's pending checks,
   // and an idle thread keeps its last run's outcome only in the run list.
@@ -572,7 +666,15 @@ export function readT3ThreadObservation(payload: T3ThreadPayload): T3Observation
   const messages = timelineMessages(items);
   const latest = items
     .map((item, index) => ({ item, order: item.position ?? index }))
-    .filter(({ item }) => item.createdBy !== "user" && item.text?.trim())
+    .filter(
+      ({ item }) =>
+        item.createdBy !== "user" &&
+        item.createdBy !== "system" &&
+        (!item.type || item.type === "assistant_message") &&
+        (!item.status || item.status === "completed") &&
+        (!item.runId || item.runId === latestRunId) &&
+        item.text?.trim(),
+    )
     .sort((a, b) => b.order - a.order)[0]?.item;
   return {
     source: "read",
@@ -581,16 +683,20 @@ export function readT3ThreadObservation(payload: T3ThreadPayload): T3Observation
     latestRunId,
     activeRunId: thread.activeRunId ?? null,
     pending:
-      (thread.pendingRequestCount ?? 0) > 0
+      thread.status === "waiting" && (thread.pendingRequestCount ?? 0) > 0
         ? {
             id: payload.pendingRequestIds?.[0] ?? null,
             kind: null,
             blocking: true,
             userOnly: false,
           }
-        : null,
+        : thread.blockedOnThreadWait
+          ? { ...threadWait, id: `thread-wait:${thread.activeRunId}` }
+          : null,
+    pullRequests: readT3PullRequestLinks(thread.pullRequests),
+    backgroundWork: Boolean(thread.pendingBackgroundTasks?.length),
     latestMessage: latest?.text
-      ? { role: latest.createdBy ?? "assistant", text: latest.text }
+      ? { id: latest.messageId, role: "assistant", text: latest.text }
       : null,
     ...(messages ? { messages } : {}),
   };
@@ -599,6 +705,7 @@ export function readT3ThreadObservation(payload: T3ThreadPayload): T3Observation
 type ReadItem = {
   position?: number;
   createdBy?: string | null;
+  runId?: string | null;
   text?: string | null;
   type?: string;
   status?: string;
@@ -623,7 +730,11 @@ function timelineMessages(items: ReadItem[]): T3TimelineMessage[] | undefined {
       return {
         id: item.messageId ?? null,
         position: item.position!,
-        fromExecutor: item.type === "assistant_message" && item.createdBy !== "user",
+        fromExecutor:
+          item.type === "assistant_message" &&
+          item.createdBy !== "user" &&
+          item.createdBy !== "system",
+        ...(item.runId ? { runId: item.runId } : {}),
         completed: item.status === "completed",
         text: item.text ?? "",
         truncated: item.textTruncated === true,

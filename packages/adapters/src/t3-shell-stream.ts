@@ -7,6 +7,7 @@ import { Agent, WebSocket } from "undici";
 import { z } from "zod";
 import { assertSafeRemoteUrl, createSafeLookup } from "./remote-mcp.js";
 import { applyT3PushObservation } from "./t3-thread-binding.js";
+import { normalizeT3Read, type T3ThreadReader } from "./t3-thread-poll.js";
 import { readT3ThreadObservation, type T3Observation } from "./t3-thread-wake.js";
 
 const REQUEST_ID = "1";
@@ -62,8 +63,17 @@ async function readToken(file: string): Promise<string> {
 }
 
 function signature(observation: T3Observation): string {
-  const { status, latestRunId, activeRunId, pending } = observation;
-  return JSON.stringify([status, latestRunId, activeRunId, pending?.id ?? null, pending?.blocking]);
+  const { status, latestRunId, activeRunId, pending, pullRequests, latestMessage, backgroundWork } =
+    observation;
+  return JSON.stringify([
+    status,
+    latestRunId,
+    activeRunId,
+    pending,
+    pullRequests,
+    backgroundWork,
+    activeRunId === null ? latestMessage : null,
+  ]);
 }
 
 /** One long-lived subscription to a T3 server's thread list, re-established when it drops. */
@@ -229,7 +239,7 @@ class ShellConnection {
     const observation = readT3ThreadObservation({ source: "push", shell: thread });
     const id = z.object({ id: z.string() }).safeParse(thread);
     if (!observation || !id.success || !this.watched.has(id.data.id)) return;
-    // Message-only updates change nothing the Bot is woken for.
+    // Ignore streaming messages, but re-read when a finished run's final reply or PR facts change.
     const next = signature(observation);
     if (this.lastSignature.get(id.data.id) === next) return;
     this.lastSignature.set(id.data.id, next);
@@ -344,6 +354,7 @@ export function startT3PushWatcher(deps: {
   events: Pick<ThreadEvents, "append" | "notify">;
   tokenFile: string | undefined;
   allowPrivateEndpoint?: boolean;
+  readThread: T3ThreadReader;
 }): T3ShellStream {
   const stream: T3ShellStream = startT3ShellStream({
     tokenFile: deps.tokenFile,
@@ -352,6 +363,15 @@ export function startT3PushWatcher(deps: {
     onThread: async (target, threadId, observation) => {
       await applyT3PushObservation(deps, target.serverIds, threadId, observation, {
         pushHealthy: stream.healthy(),
+        readObservation: async (binding, push) => {
+          // A restart can briefly publish an interruption before starting the next run.
+          if (
+            push.status === "interrupted" ||
+            (push.activeRunId && !push.pending && !push.pullRequests?.length)
+          )
+            return push;
+          return normalizeT3Read(await deps.readThread(binding, push), push) ?? push;
+        },
       });
     },
   });

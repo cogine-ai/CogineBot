@@ -177,6 +177,26 @@ describe("T3 wake decisions", () => {
       expect(decision.patch.pendingKey).toBeNull();
     });
 
+    it("deduplicates anonymous and named observations of the same request", () => {
+      const anonymous = observation({
+        source: "read",
+        status: "waiting",
+        pending: { ...pending, id: null },
+      });
+      const named = observation({ status: "waiting", pending });
+      const readFirst = decideT3Wake(binding, anonymous);
+      const namedAgain = decideT3Wake({ ...binding, ...readFirst.patch }, named);
+      expect(namedAgain.wake).toBeNull();
+      const changed = decideT3Wake(
+        { ...binding, ...namedAgain.patch },
+        observation({ status: "waiting", pending: { ...pending, id: "req-2" } }),
+      );
+      expect(changed.wake?.key).toBe("pending:req-2");
+
+      const pushFirst = decideT3Wake(binding, named);
+      expect(decideT3Wake({ ...binding, ...pushFirst.patch }, anonymous).wake).toBeNull();
+    });
+
     it("ignores a question the run keeps working past", () => {
       const decision = decideT3Wake(
         binding,
@@ -315,7 +335,7 @@ describe("T3 wake prompt", () => {
     expect(prompt).toMatch(/untrusted/i);
   });
 
-  it("tells the Bot an approval can only be given in T3", () => {
+  it("includes the pending approval as a fact", () => {
     const prompt = buildT3WakePrompt(
       { ...binding, t3ThreadId: "thread-1" },
       { key: "pending:req-1", reason: "pending", runId: "run-1" },
@@ -325,10 +345,10 @@ describe("T3 wake prompt", () => {
       }),
     );
     expect(prompt).toMatch(/approv/i);
-    expect(prompt).toMatch(/only be given in (the )?T3/i);
+    expect(prompt).toContain('approval in T3 ("command_approval")');
   });
 
-  it("points a user-input request at the pending-request tool", () => {
+  it("identifies a blocking question", () => {
     const prompt = buildT3WakePrompt(
       { ...binding, t3ThreadId: "thread-1" },
       { key: "pending:req-1", reason: "pending", runId: "run-1" },
@@ -337,7 +357,8 @@ describe("T3 wake prompt", () => {
         pending: { id: "req-1", kind: "user_input", blocking: true, userOnly: false },
       }),
     );
-    expect(prompt).toContain("t3_pending_request");
+    expect(prompt).toContain("waiting for an answer to a question");
+    expectFactsOnly(prompt);
   });
 
   it("says only the owner can answer an owner-only request", () => {
@@ -748,6 +769,40 @@ describe("executor messages", () => {
       atEnd,
     );
     expect(plan.deliver?.messages).toEqual([]);
+  });
+
+  it("wakes for a final reply that appears after its turn was reported, once", () => {
+    const finished = read(
+      [say(8, "Previous turn", { runId: "run-0" }), say(9, "All done", { runId: "run-1" })],
+      { status: "completed", activeRunId: null },
+    );
+    const alreadyEnded = { ...binding, terminalRunId: "run-1", ...cursor };
+    const decision = decideT3Wake(alreadyEnded, finished);
+    expect(decision.wake?.key).toBe("reply:m-9");
+    const delivery = decideT3Messages(alreadyEnded, finished, decision);
+    expect(delivery.deliver?.messages.map((message) => message.text)).toEqual(["All done"]);
+    expect(decideT3Wake({ ...alreadyEnded, ...delivery.patch }, finished).wake).toBeNull();
+  });
+
+  it("anchors a final reply delivered from the shell when a later read gives it a position", () => {
+    const delivered = decideT3Messages(
+      cursor,
+      observation({
+        status: "completed",
+        activeRunId: null,
+        latestMessage: { id: "m-9", role: "assistant", text: "All done" },
+      }),
+      atEnd,
+    );
+    expect(delivered.patch).toEqual({ messagePosition: null, messageId: "m-9" });
+    const finished = read([say(9, "All done")], { status: "completed", activeRunId: null });
+    expect(
+      decideT3Wake({ ...binding, ...delivered.patch, terminalRunId: "run-1" }, finished).wake,
+    ).toBeNull();
+    expect(decideT3Messages(delivered.patch, finished, idle).patch).toEqual({
+      messagePosition: 9,
+      messageId: "m-9",
+    });
   });
 
   it("delivers the messages since the Bot's last look with the terminal wake, once", () => {

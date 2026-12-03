@@ -150,10 +150,7 @@ function receiptLine(effect: { kind: string; status: string; request: unknown })
   }
   const flat = request.replace(/\s+/g, " ");
   const shown = flat.length > RECEIPT_CHARS ? `${flat.slice(0, RECEIPT_CHARS)}...` : flat;
-  const outcome =
-    effect.status === "completed"
-      ? "done"
-      : "outcome unknown, check its destination before doing it again";
+  const outcome = effect.status === "completed" ? "done" : "outcome unknown";
   return `- ${effect.kind.slice(0, 100)} ${JSON.stringify(shown)}: ${outcome}`;
 }
 
@@ -200,7 +197,7 @@ async function redeliveryPrompt(
   });
   const state = `The T3 thread was last seen as ${binding.status}${
     binding.runId ? ` (run ${binding.runId})` : ""
-  }${binding.pendingKey ? ", blocked on a request" : ""}. Read it again before acting; it may have moved on.`;
+  }${binding.pendingKey ? ", blocked on a request" : ""}.`;
   const lines = [REDELIVERY_NOTE, state];
   if (effects.length === 0) {
     lines.push("The earlier runs carried out no operations.");

@@ -1062,6 +1062,8 @@ model T3ThreadBinding {
   terminalRunId    String?
   /// Blocking request that already woke the Bot.
   pendingKey       String?
+  /// Identity of a block when a later observation can name the request.
+  pendingRequestId String?
   /// Skills the Bot read while it started or steered the thread. A run that continues the task starts with them.
   skillNames       String[]  @default([])
   /// Catalog ids of the connector tools the Bot loaded or ran for the thread, listed directly in a continuation run.
@@ -1082,6 +1084,8 @@ model T3ThreadBinding {
   messagesDueAt    DateTime?
   /// Teammate request (the recipient's bot_message run) this thread works on. Its result returns to the requester when the work ends.
   requestRunId     String?
+  /// Last observed pull request and CI facts for this executor thread.
+  pullRequests     Json      @default("[]")
   nextCheckAt      DateTime? @default(now())
   errorCount       Int       @default(0)
   createdAt        DateTime  @default(now())

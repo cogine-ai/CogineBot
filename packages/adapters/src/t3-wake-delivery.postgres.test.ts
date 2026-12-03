@@ -445,7 +445,7 @@ describePostgres("delivering a T3 wake to the Bot (PostgreSQL)", () => {
       expect(prompt).toMatch(/mcp__t3__t3_thread_send.*Fix the failing test.*done/);
       expect(prompt).toMatch(/post_update.*Verification started.*outcome unknown/);
       expect(prompt).not.toContain("delete_branch");
-      expect(prompt).toMatch(/do not repeat/i);
+      expect(prompt).not.toMatch(/do not repeat|read it again before acting/i);
 
       // The retry fails too, after doing something of its own: the next one carries both.
       await effect(t, second.id, "create_schedule", "completed", { name: "T3 check:t3-a 1" });
@@ -457,7 +457,8 @@ describePostgres("delivering a T3 wake to the Bot (PostgreSQL)", () => {
       expect(third).toContain("create_schedule");
       // The original facts appear once; a retry never nests an earlier retry's text.
       expect(third.split(first.task.prompt)).toHaveLength(2);
-      expect(third.match(/do not repeat/gi)).toHaveLength(1);
+      expect(third.split("This update is being delivered again")).toHaveLength(2);
+      expect(third).not.toMatch(/do not repeat|read it again before acting/i);
     });
 
     it("carries what a failed one-off check did before it is delivered again", async () => {

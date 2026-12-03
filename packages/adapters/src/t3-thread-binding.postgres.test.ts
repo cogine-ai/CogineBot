@@ -349,7 +349,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         `t3-wake:${bindingId}:pending:req-1`,
         `t3-wake:${bindingId}:pending:req-2`,
       ]);
-      expect(runs[0]?.task.prompt).toMatch(/only be given in T3/);
+      expect(runs[0]?.task.prompt).toContain('approval in T3 ("command_approval")');
     });
 
     it("stays silent for ordinary progress", async () => {
@@ -490,13 +490,9 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         `t3-wake:${first}:terminal:run-1`,
         `t3-wake:${second}:pending:req-b`,
       ]);
-      expect(runs[0]?.task.prompt.split("\n")[0]).toBe(
-        'Task "Fix the parser" (T3 thread t3-a) needs a look.',
-      );
+      expect(runs[0]?.task.prompt.split("\n")[0]).toBe('T3 task "Fix the parser" (thread "t3-a").');
       expect(runs[0]?.task.prompt).not.toContain("t3-b");
-      expect(runs[1]?.task.prompt.split("\n")[0]).toBe(
-        'Task "Add the docs" (T3 thread t3-b) needs a look.',
-      );
+      expect(runs[1]?.task.prompt.split("\n")[0]).toBe('T3 task "Add the docs" (thread "t3-b").');
       expect(runs[1]?.task.prompt).not.toContain("t3-a");
     });
 

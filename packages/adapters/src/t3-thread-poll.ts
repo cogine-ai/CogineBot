@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   AdapterContext,
   ConnectorCall,
@@ -8,8 +9,16 @@ import { t3ThreadWatchJob } from "@rakazo/adapter-kit";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import {
+  mergeT3PullRequestFacts,
+  readT3PullRequestDetail,
+  storedT3PullRequests,
+  T3_MAX_PULL_REQUESTS,
+  type T3PullRequestFact,
+  t3PullRequestKey,
+} from "./t3-pull-request-facts.js";
 import { applyT3Observation, t3ToolPayload } from "./t3-thread-binding.js";
-import { readT3ThreadObservation } from "./t3-thread-wake.js";
+import { readT3ThreadObservation, type T3Observation } from "./t3-thread-wake.js";
 import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 
 /** Longest wait between failed reads of one thread. */
@@ -27,11 +36,38 @@ export type T3ReadBinding = {
   serverId: string;
   t3ThreadId: string;
   environmentId: string | null;
+  pullRequests?: unknown;
 };
+
+type T3ReadResult =
+  | { ok: true; data: unknown; pullRequests?: T3PullRequestFact[] }
+  | { ok: false; reason: string };
 
 export type T3ThreadReader = (
   binding: T3ReadBinding,
-) => Promise<{ ok: true; data: unknown } | { ok: false; reason: string }>;
+  push?: T3Observation,
+) => Promise<T3ReadResult>;
+
+export function normalizeT3Read(
+  read: T3ReadResult,
+  push?: T3Observation,
+): T3Observation | undefined {
+  if (!read.ok) return push;
+  const detail = readT3ThreadObservation({ source: "read", read: read.data });
+  if (!detail) return push;
+  const sameRun =
+    push?.activeRunId === detail.activeRunId && push?.latestRunId === detail.latestRunId;
+  const pending = sameRun && detail.pending && push?.pending ? push.pending : detail.pending;
+  return {
+    ...detail,
+    source: push ? "push" : "read",
+    pending,
+    pullRequests: mergeT3PullRequestFacts(
+      push?.pullRequests ?? [],
+      read.pullRequests ?? detail.pullRequests ?? [],
+    ),
+  };
+}
 
 /** Read a watched thread through the user's own MCP server, the same path the Bot's tools take. */
 export function createT3ThreadReader(deps: {
@@ -40,7 +76,7 @@ export function createT3ThreadReader(deps: {
     execute(call: ConnectorCall, context: AdapterContext): AsyncIterable<ConnectorEvent>;
   };
 }): T3ThreadReader {
-  return async (binding) => {
+  return async (binding, push) => {
     const server = await deps.prisma.mcpServer.findFirst({
       where: {
         id: binding.serverId,
@@ -48,53 +84,84 @@ export function createT3ThreadReader(deps: {
         userId: binding.userId,
         enabled: true,
       },
-      select: { id: true, slug: true, revision: true },
+      select: { id: true, slug: true, revision: true, allowedTools: true },
     });
     if (!server) return { ok: false, reason: "The T3 server is not registered or is disabled." };
     const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
-    const operation = `t3-watch:${binding.id}:${Date.now()}`;
-    let outcome: { ok: true; data: unknown } | { ok: false; reason: string } = {
-      ok: false,
-      reason: "The T3 server returned nothing.",
-    };
-    try {
-      for await (const event of deps.connector.execute(
-        {
-          tool: `mcp__${server.slug}__t3_thread_read`,
-          args: {
-            threadId: binding.t3ThreadId,
-            ...(binding.environmentId ? { environmentId: binding.environmentId } : {}),
+    const target = binding.environmentId ? { environmentId: binding.environmentId } : {};
+    const callTool = async (
+      toolName: string,
+      args: Record<string, unknown>,
+    ): Promise<T3ReadResult> => {
+      const operation = `t3-watch:${binding.id}:${randomUUID()}`;
+      let outcome: T3ReadResult = { ok: false, reason: "The T3 server returned nothing." };
+      try {
+        for await (const event of deps.connector.execute(
+          {
+            tool: `mcp__${server.slug}__${toolName}`,
+            args: { ...target, ...args },
+            executionId: operation,
+            route: {
+              connectorId: "mcp",
+              toolName,
+              resourceId: server.id,
+              resourceRevision: server.revision,
+            },
           },
-          executionId: operation,
-          route: {
-            connectorId: "mcp",
-            toolName: "t3_thread_read",
-            resourceId: server.id,
-            resourceRevision: server.revision,
+          {
+            operationId: operation,
+            traceId: operation,
+            spaceId: binding.spaceId,
+            userId: binding.userId,
+            botId: binding.botId,
+            signal,
           },
-        },
-        {
-          operationId: operation,
-          traceId: operation,
-          spaceId: binding.spaceId,
-          userId: binding.userId,
-          botId: binding.botId,
-          signal,
-        },
-      )) {
-        if (event.type === "error") outcome = { ok: false, reason: event.message };
-        if (event.type === "result") {
-          const data = t3ToolPayload(event.data);
-          outcome =
-            data === undefined
-              ? { ok: false, reason: "The T3 server returned an error." }
-              : { ok: true, data };
+        )) {
+          if (event.type === "error") outcome = { ok: false, reason: event.message };
+          if (event.type === "result") {
+            const data = t3ToolPayload(event.data);
+            outcome =
+              data === undefined
+                ? { ok: false, reason: "The T3 server returned an error." }
+                : { ok: true, data };
+          }
         }
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : "Read failed." };
       }
-    } catch (error) {
-      return { ok: false, reason: error instanceof Error ? error.message : "Read failed." };
+      return outcome;
+    };
+    const read = await callTool("t3_thread_read", { threadId: binding.t3ThreadId });
+    if (!read.ok) return read;
+    const observation = normalizeT3Read(read, push);
+    if (
+      !observation ||
+      !Array.isArray(server.allowedTools) ||
+      !server.allowedTools.includes("pull_request_read")
+    )
+      return read;
+
+    const linked = observation.pullRequests ?? [];
+    // The MCP thread read lists only open PRs. Revisit known open links once they go
+    // missing to see whether they closed or merged, without inferring a PR state.
+    const candidates = mergeT3PullRequestFacts(
+      storedT3PullRequests(binding.pullRequests).filter(
+        (pr) => pr.state !== "closed" && pr.state !== "merged",
+      ),
+      linked,
+    ).slice(0, T3_MAX_PULL_REQUESTS);
+    const pullRequests = new Map(linked.map((pr) => [t3PullRequestKey(pr), pr]));
+    for (const pr of candidates) {
+      if (signal.aborted) break;
+      const result = await callTool("pull_request_read", {
+        number: pr.number,
+        repository: pr.repository,
+        include: ["checks"],
+      });
+      const detail = result.ok ? readT3PullRequestDetail(result.data, pr) : undefined;
+      if (detail) pullRequests.set(t3PullRequestKey(pr), detail);
     }
-    return outcome;
+    return { ...read, pullRequests: [...pullRequests.values()] };
   };
 }
 
@@ -125,12 +192,11 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
     return;
   }
   const read = await deps.readThread(binding);
-  const observation = read.ok
-    ? readT3ThreadObservation({ source: "read", read: read.data })
-    : undefined;
+  const observation = normalizeT3Read(read);
   if (observation) {
     await applyT3Observation(deps, bindingId, observation, {
       pushHealthy: deps.pushHealthy?.() ?? false,
+      expectedUpdatedAt: binding.updatedAt,
     });
   } else {
     await recordFailedRead(deps, binding, read, now);
@@ -146,7 +212,7 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
 
 async function recordFailedRead(
   deps: T3PollDeps,
-  binding: { id: string; errorCount: number },
+  binding: { id: string; errorCount: number; updatedAt: Date },
   read: { ok: true; data: unknown } | { ok: false; reason: string },
   now: number,
 ): Promise<void> {
@@ -155,10 +221,11 @@ async function recordFailedRead(
   const giveUp = errorCount >= MAX_READ_ERRORS;
   const delay = Math.min(BASE_BACKOFF_MS * 2 ** Math.min(errorCount - 1, 6), MAX_BACKOFF_MS);
   const nextCheckAt = giveUp ? null : new Date(now + delay);
-  await deps.prisma.t3ThreadBinding.update({
-    where: { id: bindingId },
+  const updated = await deps.prisma.t3ThreadBinding.updateMany({
+    where: { id: bindingId, watching: true, updatedAt: binding.updatedAt },
     data: { errorCount, watching: !giveUp, nextCheckAt },
   });
+  if (updated.count === 0) return;
   getLogger().warn(giveUp ? "T3 thread watch given up" : "T3 thread read failed", {
     bindingId,
     errorCount,

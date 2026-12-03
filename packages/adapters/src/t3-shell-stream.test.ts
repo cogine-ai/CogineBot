@@ -179,6 +179,36 @@ describe("T3 push stream", () => {
     expect(stream?.healthy()).toBe(true);
   });
 
+  it("dispatches CI completion even when thread and run status are unchanged", async () => {
+    const t = await setup((send) => {
+      const withChecks = (checksPending: boolean) =>
+        thread("t-a", {
+          status: "waiting",
+          activeRunId: null,
+          pullRequests: [
+            {
+              host: "github.com",
+              repository: "example/parser",
+              number: 42,
+              url: "https://github.com/example/parser/pull/42",
+              snapshot: { state: "open", isDraft: false },
+              watch: { headSha: "abc123", checksPending, passed: !checksPending, failedChecks: [] },
+            },
+          ],
+        });
+      send([
+        { kind: "snapshot", snapshot: { snapshotSequence: 5, threads: [withChecks(true)] } },
+        { kind: "thread.updated", sequence: 6, thread: withChecks(false) },
+        { kind: "thread.updated", sequence: 7, thread: withChecks(false) },
+      ]);
+    });
+    await vi.waitFor(() => expect(t.seen).toHaveLength(2));
+    expect(t.seen.map(({ observation }) => observation.pullRequests?.[0]?.checks)).toEqual([
+      "pending",
+      "passed",
+    ]);
+  });
+
   it("reconnects after a drop and resumes from the last sequence", async () => {
     const t = await setup((send, _request, n) => {
       if (n === 1) {
