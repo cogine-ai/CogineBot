@@ -86,6 +86,7 @@ import {
   SpaceMemoryProviderResolver,
   StripeBillingProvider,
   sandboxProviderOptionsFromEnv,
+  startT3ModelCatalog,
   stripeBillingConfigFromEnv,
   toTeamChatInbound,
   withAbort,
@@ -594,6 +595,14 @@ async function buildApp(
   // resolution alike, so a list call warms the run path in this process.
   const codexCatalog = codexCatalogOverride ?? new CodexCatalogCache();
   const providerCatalogSelections = new ProviderCatalogSelections(env.encryptionKey);
+  const t3Catalog = startT3ModelCatalog({
+    prisma,
+    connector: mcp,
+    tokenFile: process.env.T3_EVENTS_TOKEN_FILE?.trim() || undefined,
+    catalogOrigin: process.env.T3_EVENTS_ORIGIN?.trim(),
+    defaultEffort: process.env.T3_DEFAULT_THINKING_EFFORT,
+    allowPrivateEndpoint: env.mcpAllowPrivateEndpoint,
+  });
   const executor = createRunExecutor({
     contextStrategy,
     routineClock,
@@ -607,6 +616,7 @@ async function buildApp(
     home,
     artifacts,
     connector: stack.connector,
+    t3ModelContext: (context) => t3Catalog.modelContext(mcp.offeredMcpOrigins(context)),
     connectors: stack.connector,
     listConnectedPluginSlugs: async (userId) => {
       const provider = await integrationSettings.resolve("composio");
@@ -1296,6 +1306,7 @@ async function buildApp(
         await executor.closeRemoteMcpSessions();
         await jobs.close();
         await deploymentTransfer.close();
+        await t3Catalog.stop();
         await mcp.close();
         await mcpOAuth.close();
         await secrets.close();

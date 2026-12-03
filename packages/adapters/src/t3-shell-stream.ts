@@ -25,8 +25,8 @@ export type T3ShellTarget = { origin: string; serverIds: string[]; threadIds: st
 export type T3ShellStreamDeps = {
   /** Path of a 0600 file holding an `orchestration:read` session token. Unset disables push. */
   tokenFile: string | undefined;
-  listTargets(): Promise<T3ShellTarget[]>;
-  onThread(
+  listTargets?(): Promise<T3ShellTarget[]>;
+  onThread?(
     target: Pick<T3ShellTarget, "serverIds">,
     threadId: string,
     observation: T3Observation,
@@ -213,16 +213,18 @@ class ShellConnection {
         socket.addEventListener(
           "open",
           () => {
-            socket.send(
-              JSON.stringify({
-                _tag: "Request",
-                id: REQUEST_ID,
-                tag: "orchestration.subscribeShell",
-                payload:
-                  this.lastSequence === undefined ? {} : { afterSequence: this.lastSequence },
-                headers: [],
-              }),
-            );
+            if (this.deps.onThread) {
+              socket.send(
+                JSON.stringify({
+                  _tag: "Request",
+                  id: REQUEST_ID,
+                  tag: "orchestration.subscribeShell",
+                  payload:
+                    this.lastSequence === undefined ? {} : { afterSequence: this.lastSequence },
+                  headers: [],
+                }),
+              );
+            }
             if (readModelContext) {
               socket.send(
                 JSON.stringify({
@@ -308,6 +310,8 @@ class ShellConnection {
   }
 
   private dispatch(thread: unknown) {
+    const onThread = this.deps.onThread;
+    if (!onThread) return;
     const observation = readT3ThreadObservation({ source: "push", shell: thread });
     const id = z.object({ id: z.string() }).safeParse(thread);
     if (!observation || !id.success || !this.watched.has(id.data.id)) return;
@@ -317,7 +321,7 @@ class ShellConnection {
     this.lastSignature.set(id.data.id, next);
     const target = { serverIds: this.serverIds };
     this.queue = this.queue
-      .then(() => this.deps.onThread(target, id.data.id, observation))
+      .then(() => onThread(target, id.data.id, observation))
       .catch((error) => {
         // Let the next update or the reconciling read deliver it.
         this.lastSignature.delete(id.data.id);
@@ -334,13 +338,13 @@ export type T3ShellStream = {
   stop(): Promise<void>;
 };
 
-/** Keep one push subscription per T3 server that has watched threads. */
+/** Keep one push connection per T3 origin needed for thread events or the model catalog. */
 export function startT3ShellStream(deps: T3ShellStreamDeps): T3ShellStream {
   const connections = new Map<string, ShellConnection>();
   const stopping = new AbortController();
   let refreshing: Promise<void> | undefined;
   const refresh = async () => {
-    const targets = [...(await deps.listTargets())];
+    const targets = [...((await deps.listTargets?.()) ?? [])];
     if (stopping.signal.aborted) return;
     const catalogOrigin = deps.tokenFile && deps.catalogOrigin;
     if (catalogOrigin && !targets.some(({ origin }) => origin === catalogOrigin))
@@ -372,8 +376,8 @@ export function startT3ShellStream(deps: T3ShellStreamDeps): T3ShellStream {
       });
   };
   tick();
-  const timer = setInterval(tick, deps.refreshMs ?? REFRESH_MS);
-  timer.unref();
+  const timer = deps.listTargets ? setInterval(tick, deps.refreshMs ?? REFRESH_MS) : undefined;
+  timer?.unref();
   return {
     healthy: () => {
       const watchers = [...connections.values()].filter((connection) => connection.watchingThreads);
@@ -438,19 +442,18 @@ export async function listT3ShellTargets(prisma: PrismaClient): Promise<T3ShellT
   });
 }
 
-/** The worker's push watcher: stream updates go through the same wake logic as the poll. */
-export function startT3PushWatcher(deps: {
+type T3ModelCatalogDeps = {
   prisma: PrismaClient;
-  jobs: JobPublisher;
-  events: Pick<ThreadEvents, "append" | "notify">;
   tokenFile: string | undefined;
   allowPrivateEndpoint?: boolean;
   catalogOrigin?: string | undefined;
   defaultEffort?: string | undefined;
   connector: Pick<McpConnector, "readT3Capabilities">;
-}): T3ShellStream {
+};
+
+function modelCatalogStreamOptions(deps: T3ModelCatalogDeps) {
   const origin = URL.parse(deps.catalogOrigin ?? "");
-  const stream: T3ShellStream = startT3ShellStream({
+  return {
     tokenFile: deps.tokenFile,
     allowPrivateEndpoint: deps.allowPrivateEndpoint,
     catalogOrigin:
@@ -458,6 +461,23 @@ export function startT3PushWatcher(deps: {
         ? origin.origin
         : undefined,
     readModelContext: createT3ModelContextReader(deps),
+  };
+}
+
+/** The API needs the catalog for local runs. Thread wakes are handled by the worker. */
+export function startT3ModelCatalog(deps: T3ModelCatalogDeps): T3ShellStream {
+  return startT3ShellStream(modelCatalogStreamOptions(deps));
+}
+
+/** The worker's push watcher: stream updates go through the same wake logic as the poll. */
+export function startT3PushWatcher(
+  deps: T3ModelCatalogDeps & {
+    jobs: JobPublisher;
+    events: Pick<ThreadEvents, "append" | "notify">;
+  },
+): T3ShellStream {
+  const stream: T3ShellStream = startT3ShellStream({
+    ...modelCatalogStreamOptions(deps),
     listTargets: () => listT3ShellTargets(deps.prisma),
     onThread: async (target, threadId, observation) => {
       await applyT3PushObservation(deps, target.serverIds, threadId, observation, {

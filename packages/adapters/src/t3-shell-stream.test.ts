@@ -132,12 +132,19 @@ describe("T3 push stream", () => {
       tokenFile,
       allowPrivateEndpoint: true,
       refreshMs: 50,
-      listTargets: async () => targets,
-      ...(options.catalogOnly ? { catalogOrigin: origin } : {}),
+      ...(options.catalogOnly
+        ? { catalogOrigin: origin }
+        : {
+            listTargets: async () => targets,
+            onThread: async (
+              target: Pick<T3ShellTarget, "serverIds">,
+              threadId: string,
+              observation: T3Observation,
+            ) => {
+              seen.push({ serverIds: target.serverIds, threadId, observation });
+            },
+          }),
       ...(options.readModelContext ? { readModelContext: options.readModelContext } : {}),
-      onThread: async (target, threadId, observation) => {
-        seen.push({ serverIds: target.serverIds, threadId, observation });
-      },
     });
     return { seen, upgrades, requests, origin };
   }
@@ -240,10 +247,7 @@ describe("T3 push stream", () => {
     await vi.waitFor(() => expect(context()).toBe("initial"));
     expect(stream?.modelContext(new Set(["https://other.example"]))).toBeUndefined();
     expect(readModelContext).toHaveBeenCalledTimes(1);
-    expect(t.requests.map(({ tag }) => tag)).toEqual([
-      "orchestration.subscribeShell",
-      "subscribeServerConfig",
-    ]);
+    expect(t.requests.map(({ tag }) => tag)).toEqual(["subscribeServerConfig"]);
     expect(t.upgrades).toHaveLength(1);
 
     sendConfig([
