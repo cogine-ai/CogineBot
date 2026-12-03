@@ -11386,12 +11386,12 @@ describe("recording what a run used for a delegated task", () => {
 
   it("passes the skill it read and the tools it ran to the binding", async () => {
     const { calls } = await launchAfter([
-      { name: "skill_read", args: { name: "派活与验收" }, executionId: "skill" },
+      { name: "skill_read", args: { name: "T3 使用说明" }, executionId: "skill" },
       { name: "mcp__t3__t3_thread_read", args: { threadId: "t3-1" }, executionId: "read" },
     ]);
     expect(calls).toHaveLength(1);
     expect(calls[0]![1].used).toEqual({
-      skills: ["派活与验收"],
+      skills: ["T3 使用说明"],
       tools: ["server-t3:t3_thread_read", "server-t3:t3_thread_launch"],
     });
   });
@@ -11406,7 +11406,7 @@ describe("recording what a run used for a delegated task", () => {
     f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_launch" };
     // The run paused before this attempt; it had already read the skill and the thread.
     Object.assign(f.runRecord, {
-      contextUsage: { skills: ["派活与验收"], tools: ["server-t3:t3_thread_read"] },
+      contextUsage: { skills: ["T3 使用说明"], tools: ["server-t3:t3_thread_read"] },
     });
     f.execute.mockImplementation(async function* () {
       yield { type: "result" as const, data: receipt };
@@ -11415,14 +11415,14 @@ describe("recording what a run used for a delegated task", () => {
     try {
       await f.run();
       expect(record.mock.calls[0]![1].used).toEqual({
-        skills: ["派活与验收"],
+        skills: ["T3 使用说明"],
         tools: ["server-t3:t3_thread_read", "server-t3:t3_thread_launch"],
       });
       expect(f.prisma.run.updateMany).toHaveBeenCalledWith({
         where: { id: f.runRecord.id },
         data: {
           contextUsage: {
-            skills: ["派活与验收"],
+            skills: ["T3 使用说明"],
             tools: ["server-t3:t3_thread_read", "server-t3:t3_thread_launch"],
           },
         },
@@ -11581,7 +11581,7 @@ describe("continuing a delegated task", () => {
     const { f, loadTools, loadContext } = wakeFixture({
       context: {
         bindingId: "binding-1",
-        skillNames: ["派活与验收"],
+        skillNames: ["T3 使用说明"],
         toolIds: ["server-t3:t3_thread_read"],
       },
       loaded: [readTool],
@@ -11609,7 +11609,7 @@ describe("continuing a delegated task", () => {
       expect(sent.instructions).toContain("This run continues delegated work");
       expect(sent.instructions).toContain("do not call find_tool, task_catalog, skill_read");
       expect(sent.instructions).toContain("mcp__t3__t3_thread_read");
-      expect(sent.instructions).toContain("这是使用 T3 原生工具的手册");
+      expect(sent.instructions).toContain("T3 工具按它们自带的说明调用");
     } finally {
       vi.restoreAllMocks();
     }
@@ -11664,7 +11664,7 @@ describe("continuing a delegated task", () => {
     const { f, loadTools, loadContext } = wakeFixture({
       trigger: "user",
       context: {
-        skillNames: ["派活与验收"],
+        skillNames: ["T3 使用说明"],
         toolIds: ["server-t3:t3_thread_read"],
         tasks: [
           { title: "Fix the parser", t3ThreadId: "t3-a" },
@@ -11695,7 +11695,7 @@ describe("continuing a delegated task", () => {
         `${JSON.stringify("Add the tests")} (T3 thread ${JSON.stringify("t3-b")})`,
       );
       expect(sent.instructions).toContain("do not call find_tool, task_catalog, skill_read");
-      expect(sent.instructions).toContain("这是使用 T3 原生工具的手册");
+      expect(sent.instructions).toContain("T3 工具按它们自带的说明调用");
       // A person is waiting: the run is not told to start with the work.
       expect(sent.instructions).not.toContain("Start with the work itself");
       // Several tasks are in flight, so what the run used belongs to none of them.
@@ -11780,7 +11780,7 @@ describe("continuing a delegated task", () => {
     const { f } = wakeFixture({
       context: {
         bindingId: "binding-1",
-        skillNames: ["派活与验收"],
+        skillNames: ["T3 使用说明"],
         toolIds: ["server-t3:t3_thread_read"],
       },
       loaded: new Error("server offline"),
@@ -11789,7 +11789,7 @@ describe("continuing a delegated task", () => {
       await f.run();
       expect(request(f).tools.map((tool) => tool.name)).not.toContain("mcp__t3__t3_thread_read");
       // The skill still arrives, and the run is not failed for it.
-      expect(request(f).instructions).toContain("这是使用 T3 原生工具的手册");
+      expect(request(f).instructions).toContain("T3 工具按它们自带的说明调用");
     } finally {
       vi.restoreAllMocks();
     }

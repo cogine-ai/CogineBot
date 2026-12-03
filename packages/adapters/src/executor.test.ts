@@ -1344,10 +1344,9 @@ describe("userTurnInstructions", () => {
       expect(prompt).toContain("a testing teammate, or a review by a different model");
       expect(prompt).toContain("its checks have finished");
       expect(prompt).toContain("State only facts you have just read");
-      // It can tell which teammate verifies, and which manual covers the tools it will need.
+      // It can tell which teammate verifies, and which manual covers T3.
       expect(prompt).toContain("Tess (id: bot_tess) — Checks work [role: testing]");
-      expect(prompt).toMatch(/- 派活与验收:.*(改代码|修 bug|开 PR)/);
-      expect(prompt).toMatch(/- 独立验收:.*验证/);
+      expect(prompt).toContain("- T3 使用说明: 调用 T3 编码会话（改代码、跑测试、验收）前读。");
       expect(prompt).toContain("call skill_read with only");
     });
 

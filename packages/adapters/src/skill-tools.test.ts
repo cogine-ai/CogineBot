@@ -1,4 +1,3 @@
-import { getBotTemplate } from "@rakazo/contracts";
 import { buildSkillMd, formatSkillsCatalogInstruction, parseSkillMd } from "@rakazo/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_AGENT_SKILLS } from "./builtin-skills.js";
@@ -301,22 +300,18 @@ describe("skill tools", () => {
     });
   });
 
-  it.each([
-    ["coding-v1", "派活与验收"],
-    ["testing-v1", "独立验收"],
-    ["coordinator-v1", "任务协调"],
-  ])("lets a new %s bot discover and read %s", async (templateId, name) => {
+  it("lets a Bot discover and read the T3 manual", async () => {
+    const name = "T3 使用说明";
     const records = await listAgentSkillRecords(prisma as never, owner);
     expect(formatSkillsCatalogInstruction(records)).toContain(`- ${name}:`);
     const skill = await skillReadFromTool(prisma as never, owner, { name });
     expect(skill).toMatchObject({ name, source: "builtin", readOnly: true });
-    expect(getBotTemplate(templateId, 1)?.instructions).toContain(`skill_read 读取「${name}」`);
   });
 
   it.each(["", "SKILL.md", "./SKILL.md"])(
     "reads the main builtin recipe with file %j",
     async (file) => {
-      const name = "派活与验收";
+      const name = "T3 使用说明";
       const skill = await skillReadFromTool(prisma as never, owner, { name });
       await expect(
         skillReadFromTool(prisma as never, owner, { name, file }),
@@ -327,173 +322,18 @@ describe("skill tools", () => {
     },
   );
 
-  async function manual(name: string) {
-    return String((await skillReadFromTool(prisma as never, owner, { name })).content);
-  }
-
-  it("tells the dispatcher how to word the launch message and the attribution", async () => {
-    const content = await manual("派活与验收");
-    const trailer = "Co-Authored-By: CogineBot <noreply@cogine.bot>";
-    const attribution = "Dispatched by CogineBot.";
-
-    expect(content).toContain("编号的完成标准");
-    expect(content).toContain(`每个提交说明的最后一行加 ${trailer}`);
-    expect(content).toContain(`PR 描述末尾另起一行写 ${attribution}`);
-    expect(content).toContain("接续已有 PR 时先记录其当前 head");
-    expect(content).toContain("可直接复制的复现命令和退出状态");
-    expect(content).toContain("核对实际 PR、完整 head、检查和提交");
-  });
-
-  it("names the work each manual is for, so a Bot with no owner instructions finds it", async () => {
-    const records = await listAgentSkillRecords(prisma as never, owner);
-    const describe = (name: string) => records.find((row) => row.name === name)?.description ?? "";
-    expect(describe("派活与验收")).toMatch(/改代码|修 bug|开 PR/);
-    expect(describe("派活与验收")).toContain("T3");
-    expect(describe("独立验收")).toMatch(/验证|验收/);
-    expect(describe("独立验收")).toContain("T3");
-  });
-
-  it("gives the model selection and workspace shapes the launch tool takes", async () => {
-    for (const name of ["派活与验收", "独立验收"]) {
-      const content = await manual(name);
-      expect(content).toContain("modelSelection");
-      expect(content).toContain("{instanceId, model, options}");
-      expect(content).toContain("providerInstanceId");
-      expect(content).toContain("reasoningEffort");
-      expect(content).toContain("workspaceStrategy");
-      expect(content).toContain('"type":"worktree"');
-      expect(content).toContain("不写 branch");
-    }
-  });
-
-  it("reads PR and CI state through tools that work outside a T3 thread", async () => {
-    const content = await manual("派活与验收");
-    expect(content).toContain("list_thread_pull_requests");
-    expect(content).toContain("ci_logs");
-    // These two need a T3 thread of their own, so they always fail from the Bot.
-    expect(content).toMatch(/pull_request_read、pull_request_list[^\n]*(失败|不能|不要)/);
-    expect(content).not.toContain("pass threadId");
-    expect(content).not.toContain("Pass threadId");
-    // What the Bot cannot read itself it asks the coding session for.
-    expect(content).toContain("t3_thread_send");
-    expect(content).toMatch(/head[^\n]*合并状态[^\n]*检查/);
-    expect(content).toContain("读不到");
-  });
-
-  it("tells the verifier how to keep and reuse one worktree per project", async () => {
-    const content = await manual("独立验收");
-    expect(content).toContain('{"type":"worktree","baseRef":');
-    expect(content).toContain("不写 branch");
-    expect(content).toContain("t3_thread_read");
-    expect(content).toContain("记进记忆");
-    expect(content).toContain('{"type":"existing_worktree","worktreePath":');
-    expect(content).toContain("git worktree list");
-    expect(content).toContain("branch 只是记录用的元数据");
-    expect(content).toContain("git checkout --detach");
-    expect(content).toContain("完整 head");
-    expect(content).toContain("安装或刷新依赖");
-    expect(content).toContain("路径已经不存在");
-    expect(content).not.toContain("branch_already_exists");
-  });
-
-  it("tells the verifier how to write the request to the executor and the verdict", async () => {
-    const content = await manual("独立验收");
-    for (const part of [
-      "这个项目怎么测",
-      "不修改产品代码和现有断言",
-      "通过、失败或未执行",
-      "可直接复制的复现命令",
-      "退出码",
-      "full-access",
-      "orchestrator_capabilities",
-      "t3_project_list",
-      "t3_pending_request",
-      "schedule_cancel",
-      "只写 NO_RESPONSE",
-    ])
-      expect(content).toContain(part);
-  });
-
-  it("keeps who reports, when to tell the owner and what to verify out of the manuals", async () => {
-    // Conduct and role identity are built in; the manuals only say how to call the tools.
-    for (const name of ["派活与验收", "独立验收"]) {
-      const content = await manual(name);
-      for (const behavior of [
-        "你是这件代码工作的负责人",
-        "任务和汇报始终由你负责",
-        "派活后立即结束本轮",
-        "任务状态有实质变化就告诉用户",
-        "告诉用户任务大约多久完成",
-        "用白话一两句",
-        "有多个任务时各说各的",
-        "你只做这一件事",
-        "不把活再转给别的 Bot",
-        "不直接告诉用户",
-        "结论只发一次",
-        "先找队友",
-        "与实际写代码不同",
-      ])
-        expect(content).not.toContain(behavior);
-    }
-  });
-
-  it.each([["任务协调", "确认成功转交后", "由接手 Bot 直接向用户报告"]])(
-    "describes the expected ownership and handback in %s",
-    async (name, stage, evidence) => {
-      const content = await manual(name);
-      expect(content).toContain(stage);
-      expect(content).toContain(evidence);
-    },
-  );
-
-  it("drives the coding session with native T3 tools and bounds follow-up", async () => {
-    const content = await manual("派活与验收");
-    for (const tool of [
-      "orchestrator_capabilities",
-      "t3_project_list",
-      "t3_thread_launch",
-      "t3_thread_read",
-      "t3_thread_search",
-      "t3_thread_send",
-      "t3_thread_wait",
-      "t3_thread_interrupt",
-      "t3_pending_request",
-      "list_thread_pull_requests",
-      "ci_logs",
-      "schedule_create",
-      "schedule_update",
-      "schedule_list",
-      "schedule_cancel",
-      "message_bot",
-    ]) {
-      expect(content).toContain(tool);
-    }
-    expect(content).toContain('runtimeMode 设为 "full-access"');
-    expect(content).toContain("outputSchema");
-    expect(content).toContain("untilOutput: true");
-    expect(content).toContain("不要用它阻塞等待");
-    expect(content).toContain("兜底");
-    // Verification request to a teammate: a plain request, never a handoff.
-    expect(content).toContain("不设 handoff");
-    expect(content).toContain("不用追问");
-    expect(content).toContain("只读审查");
-    expect(content).toContain("最多两轮");
-    expect(content).toContain("只有用户能在 T3 里给");
-    // The wrapper tools are not part of the native flow.
-    expect(content).not.toMatch(/execution_(targets|launch|result)|cloud_agent_/);
-    expect(content).not.toContain("默认不把工作、验收或汇报转交另一个 Bot");
-    const coordinator = await manual("任务协调");
-    expect(coordinator).toContain("handoff: true");
-    expect(coordinator).toContain("然后结束当前工作");
-  });
-
-  it("keeps several T3 tasks and their check timers apart", async () => {
-    const content = await manual("派活与验收");
-    expect(content).toContain("同一时间可能有多个 T3 任务");
-    expect(content).toContain("t3ThreadId");
-    expect(content).toContain("每个任务只保留一个检查");
-    expect(content).not.toContain("T3 check:<threadId>");
-    expect(content).toContain("这个任务还在等待的检查");
+  it("keeps only the PR reachability, the authorization boundary and the attribution in the T3 manual", async () => {
+    const content = String(
+      (await skillReadFromTool(prisma as never, owner, { name: "T3 使用说明" })).content,
+    );
+    expect(content).toContain(
+      "pull_request_read、pull_request_list 在这里调用不了，改用 list_thread_pull_requests 和 ci_logs；读不到就照实说读不到。",
+    );
+    expect(content).toContain("runtimeMode 被拒时，请主人到 T3 重新授权，不要绕过。");
+    expect(content).toContain(
+      "每个提交说明最后一行加 Co-Authored-By: CogineBot <noreply@cogine.bot>（与正文之间空一行），PR 描述末尾另起一行写 Dispatched by CogineBot.",
+    );
+    expect(content).not.toMatch(/modelSelection|workspaceStrategy|startFromOrigin|baseRef/);
   });
 
   it("ships builtin skills as valid, readable, read-only SKILL.md records", async () => {

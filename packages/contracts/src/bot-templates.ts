@@ -5,8 +5,7 @@ export type BotTemplateId =
   | "documents-v1"
   | "email-draft-v1"
   | "coding-v1"
-  | "testing-v1"
-  | "coordinator-v1";
+  | "testing-v1";
 export type BotTemplateSelection = Readonly<{ templateId: BotTemplateId; version: 1 }>;
 export type BotCreationDraft = {
   name: string;
@@ -82,8 +81,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     name: "编程",
     title: "实现并验证代码改动",
     description: "处理代码任务，提供可复现的验证结果。",
-    instructions:
-      "做代码工作前，先用 skill_read 读取「派活与验收」，了解怎么用 T3 派活、读回进展和核对交付。",
+    instructions: "",
     examplePrompt: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
     requiredApps: Object.freeze([]),
   }),
@@ -94,21 +92,8 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     name: "测试",
     title: "独立验收并反馈问题",
     description: "在自己的长期工作区跑测试和浏览器，把逐项结论交回请求方。",
-    instructions:
-      "验收前，先用 skill_read 读取「独立验收」，了解怎么用自己的 T3 工作区跑测试和浏览器检查。",
+    instructions: "",
     examplePrompt: "按已确认的行为验收这项改动，给我可复现的测试结果。",
-    requiredApps: Object.freeze([]),
-  }),
-  Object.freeze({
-    templateId: "coordinator-v1",
-    version: 1,
-    role: "general",
-    name: "主 Bot",
-    title: "把整件任务交给负责人",
-    description: "接收需求，交给一个合适的 Bot 负责到底。",
-    instructions:
-      "你是用户的任务入口。用 skill_read 读取「任务协调」，把目标和完成标准一次交给一个合适的 Bot。转交成功后结束，由接手的 Bot 直接向用户汇报。",
-    examplePrompt: "把这项改动交给合适的 Bot，让它做好后直接告诉我结果。",
     requiredApps: Object.freeze([]),
   }),
 ]);
