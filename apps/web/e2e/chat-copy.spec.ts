@@ -115,3 +115,27 @@ test("reports a denied write and unsuccessful fallback", async ({ page }) => {
     "Copy failed",
   );
 });
+
+test("keeps a successful clipboard result when the original selection changes", async ({
+  page,
+}) => {
+  await page.goto(fixture);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = () =>
+      Promise.reject(new DOMException("Test denial", "NotAllowedError"));
+    const text = document.querySelector("p")!.firstChild! as Text;
+    document.getSelection()!.setBaseAndExtent(text, 7, text, 0);
+    document.addEventListener(
+      "copy",
+      () => {
+        text.data = "X";
+      },
+      { once: true },
+    );
+  });
+  await page.getByRole("button", { name: "Copy code" }).press("Enter");
+  await expect(page.getByRole("button", { name: "Copied" })).toBeFocused({ timeout: 3000 });
+  const paste = page.getByRole("textbox", { name: "Paste verification" });
+  await paste.press("ControlOrMeta+v");
+  await expect(paste).toHaveValue("const n = 7;\n");
+});
