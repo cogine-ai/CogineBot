@@ -33,8 +33,8 @@ import {
   PopoverTrigger,
 } from "@rakazo/ui-web";
 import { Copy, MoreHorizontal, Reply, Smile } from "lucide-react";
-import type { ReactNode } from "react";
-import { memo, useState } from "react";
+import type { MouseEvent, ReactNode } from "react";
+import { memo, useRef, useState } from "react";
 import { ArtifactFileCard } from "../../components/ArtifactFileCard";
 import { AskCard } from "../../components/AskCard";
 import { CollaborationMarker } from "../../components/ai/CollaborationMarker";
@@ -112,6 +112,7 @@ export function MessageHoverActions({
   onReact: (message: ThreadMessage, reaction: MessageReaction) => Promise<void>;
 }) {
   const { t } = useLingui();
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [reactionsOpen, setReactionsOpen] = useState(false);
@@ -119,10 +120,19 @@ export function MessageHoverActions({
   // Streaming progress bubbles keep hover free for selection / stop clicks.
   if (message.id.startsWith("progress:")) return null;
 
-  function copyMessage() {
+  function copyMessage(event: MouseEvent<HTMLElement>) {
+    const item = event.currentTarget;
     const text = copyableMessageText(message);
     setCopyFailed(!text);
-    if (text) void writeClipboard(text).then((ok) => setCopyFailed(!ok));
+    if (!text) return;
+    void writeClipboard(text).then((ok) => {
+      setCopyFailed(!ok);
+      // The fallback can restore focus to the closing item before it unmounts.
+      const trigger = moreTriggerRef.current;
+      if (document.activeElement === item && trigger?.getAttribute("aria-expanded") === "false") {
+        trigger.focus({ preventScroll: true });
+      }
+    });
   }
 
   const iconButtonClass =
@@ -181,6 +191,7 @@ export function MessageHoverActions({
         </button>
         <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
           <DropdownMenuTrigger
+            ref={moreTriggerRef}
             aria-label={t`More`}
             className={cn(
               iconButtonClass,

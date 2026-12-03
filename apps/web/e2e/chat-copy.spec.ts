@@ -50,7 +50,27 @@ test("copies all chat formats on non-localhost HTTP", async ({ browser, baseURL 
         });
         await trigger.hover();
         await captureScreenshot(page, testInfo, `before-${name}`);
+        if (name === "Copy code") {
+          await trigger.evaluate((button) => {
+            button.addEventListener(
+              "click",
+              () => {
+                const text = document.querySelector("p")!.firstChild! as Text;
+                document.getSelection()!.setBaseAndExtent(text, 7, text, 0);
+                document.addEventListener(
+                  "copy",
+                  () => {
+                    text.data = "X";
+                  },
+                  { once: true },
+                );
+              },
+              { capture: true, once: true },
+            );
+          });
+        }
         await trigger.click();
+        if (name === "Copy code") await expect(page.getByText("X", { exact: true })).toBeVisible();
         if (name !== "Copy") await expect(page.locator(":focus")).toHaveAccessibleName("Copied");
         await paste.fill("");
         await paste.press("ControlOrMeta+v");
@@ -139,3 +159,74 @@ test("keeps a successful clipboard result when the original selection changes", 
   await paste.press("ControlOrMeta+v");
   await expect(paste).toHaveValue("const n = 7;\n");
 });
+
+for (const outcome of ["copied", "failed", "moved focus"] as const) {
+  test(`message copy after async denial preserves focus: ${outcome}`, async ({
+    page,
+  }, testInfo) => {
+    await page.goto(fixture);
+    await page.evaluate((outcome) => {
+      navigator.clipboard.writeText = async () => {
+        if (outcome === "moved focus") {
+          await new Promise<void>((resolve) => {
+            document.addEventListener("fixture-deny-write", () => resolve(), { once: true });
+          });
+        }
+        throw new DOMException("Test denial", "NotAllowedError");
+      };
+      const copy = document.execCommand.bind(document);
+      document.execCommand = (command) => {
+        const result = outcome === "failed" ? false : copy(command);
+        document.querySelector("main")!.dataset.copyResult = String(result);
+        return result;
+      };
+    }, outcome);
+
+    const paste = page.getByRole("textbox", { name: "Paste verification" });
+    await paste.fill("Original clipboard");
+    await paste.press("ControlOrMeta+a");
+    await paste.press("ControlOrMeta+c");
+    await paste.fill("");
+
+    const more = page.getByRole("button", { name: "More" });
+    await page.getByText("Example message", { exact: true }).hover();
+    await more.click();
+    const item = page.getByRole("menuitem", { name: "Copy", exact: true });
+    await item.hover();
+    await captureScreenshot(page, testInfo, "before-message-copy");
+    await item.click();
+    if (outcome === "moved focus") {
+      await expect(page.getByRole("menu")).toHaveCount(0);
+      await paste.fill("New selection");
+      await paste.press("Home");
+      await paste.press("Shift+End");
+      await page.evaluate(() => document.dispatchEvent(new Event("fixture-deny-write")));
+    }
+
+    await expect(page.locator("main")).toHaveAttribute(
+      "data-copy-result",
+      outcome === "failed" ? "false" : "true",
+    );
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(outcome === "moved focus" ? paste : more).toBeFocused({ timeout: 3000 });
+    await captureScreenshot(page, testInfo, "after-message-copy");
+    if (outcome === "failed") {
+      await expect(page.getByTestId("message-hover-actions").getByRole("status")).toHaveText(
+        "Copy failed",
+      );
+      await paste.press("ControlOrMeta+v");
+      await expect(paste).toHaveValue("Original clipboard");
+      return;
+    }
+    if (outcome === "moved focus") {
+      expect(
+        await paste.evaluate((field: HTMLTextAreaElement) => [
+          field.selectionStart,
+          field.selectionEnd,
+        ]),
+      ).toEqual([0, "New selection".length]);
+    }
+    await paste.press("ControlOrMeta+v");
+    await expect(paste).toHaveValue("Example message");
+  });
+}
