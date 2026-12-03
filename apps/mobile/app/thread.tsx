@@ -1194,26 +1194,24 @@ function Thread({
     ? snap?.members?.find((member) => member.botId === workStatus?.run.botId)
     : currentBot;
   const workLabel = workStatus
-    ? t(
-        {
-          queued: "Queued",
-          working: "Working…",
-          replying: "Replying…",
-          model: "Waiting for the model",
-          thinking: "Thinking",
-          shell: "Running a command",
-          read_file: "Reading a file",
-          write_file: "Writing a file",
-          list_files: "Listing files",
-          file: "Working with a file",
-          subagent: "Delegating to a subagent",
-          history: "Searching chat history",
-          web_search: "Searching the web",
-          browser: "Browsing the web",
-          computer: "Using the computer",
-          tool: "Using a tool",
-        }[workStatus.kind],
-      )
+    ? {
+        queued: t("Queued"),
+        working: t("Working…"),
+        replying: t("Replying…"),
+        model: t("Waiting for the model"),
+        thinking: t("Thinking"),
+        shell: t("Running a command"),
+        read_file: t("Reading a file"),
+        write_file: t("Writing a file"),
+        list_files: t("Listing files"),
+        file: t("Working with a file"),
+        subagent: t("Delegating to a subagent"),
+        history: t("Searching chat history"),
+        web_search: t("Searching the web"),
+        browser: t("Browsing the web"),
+        computer: t("Using the computer"),
+        tool: t("Using a tool"),
+      }[workStatus.kind]
     : undefined;
   const quotaWaits = (snap?.activeRuns ?? (snap?.run ? [snap.run] : [])).flatMap((run) => {
     if (run.status !== "waiting_limit" || !run.quotaWaitUntil) return [];
