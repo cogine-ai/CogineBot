@@ -2,7 +2,12 @@ import { randomBytes } from "node:crypto";
 import { userInfo } from "node:os";
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
 
-export async function startHarnessDatabase(e2e: boolean, ci: boolean, env: NodeJS.ProcessEnv) {
+export async function startHarnessDatabase(
+  e2e: boolean,
+  ci: boolean,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+) {
   if (e2e && !ci) {
     const mode = env.E2E_POSTGRES ?? "auto";
     if (mode !== "auto" && mode !== "local" && mode !== "container") {
@@ -15,6 +20,7 @@ export async function startHarnessDatabase(e2e: boolean, ci: boolean, env: NodeJ
     }
   }
 
+  signal?.throwIfAborted();
   const container = await new PostgreSqlContainer("postgres:16-alpine").start();
   const migrationUrl = container.getConnectionUri();
   const runtimeUrl = new URL(migrationUrl);
