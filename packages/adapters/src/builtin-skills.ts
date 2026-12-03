@@ -31,7 +31,7 @@ const SKILLS: Array<{ name: string; description: string; body: string }> = [
 2. 派活用 t3_thread_launch：
    - 必填 environmentId、projectId、title（任务名）、message。runtimeMode 设为 "full-access"；T3 拒绝时，告诉用户需要在 T3 里用完全访问重新授权这个连接，不要绕开。
    - modelSelection 的格式是 {instanceId, model, options}：instanceId 填 orchestrator_capabilities 里的 providerInstanceId，model 填模型 id，options 是 {id, value} 的数组，例如 [{"id":"reasoningEffort","value":"high"}]。value 必须是该模型列出的取值之一。
-   - workspaceStrategy 决定在哪个目录工作。新开 worktree 写代码：{"type":"worktree","baseRef":"main","startFromOrigin":true}，baseRef 换成目标分支，不写 branch（已存在的分支名会被拒绝）。续用已有 worktree：{"type":"existing_worktree","worktreePath":"<路径>"}，路径必须出现在项目的 git worktree list 里。直接用项目根目录：{"type":"root"}。不传 workspaceStrategy 的话，worktree 模式的项目每次都会新建一个 worktree。
+   - workspaceStrategy 决定在哪个目录工作。新开 worktree 写代码：{"type":"worktree","baseRef":"main"}，baseRef 换成目标分支，不写 branch（已存在的分支名会被拒绝）。不要设 startFromOrigin：它让 T3 在建 worktree 前先 fetch 远端，网络一抖整个任务就起不来；要从最新远端起，在 message 里让编码会话进入 worktree 后自己 fetch 并以 origin 上的目标分支为起点。续用已有 worktree：{"type":"existing_worktree","worktreePath":"<路径>"}，路径必须出现在项目的 git worktree list 里。直接用项目根目录：{"type":"root"}。不传 workspaceStrategy 的话，worktree 模式的项目每次都会新建一个 worktree。
    - message 写用户原话、编号的完成标准、仓库、目标分支、起点、交付内容和关键边界。只有用户授权开 PR 时才要求开 PR。接续已有 PR 时先记录其当前 head。公开交付只写产品改动和验证；要求本任务新建的每个提交说明的最后一行加 Co-Authored-By: CogineBot <noreply@cogine.bot>，署名区块和正文之间留一个空行；PR 描述末尾另起一行写 Dispatched by CogineBot. 要求编码会话完成时写明候选 PR、完整 head、自验和审查实际用的模型，以及可直接复制的复现命令和退出状态。
    - 需要结构化结果时传 outputSchema；之后用 t3_thread_wait 带 untilOutput: true 和很短的 timeoutMs 读已结束运行的结果，不要用它阻塞等待。
    - 产品弹出批准请求时，等用户处理，不要重复提交同一请求。
