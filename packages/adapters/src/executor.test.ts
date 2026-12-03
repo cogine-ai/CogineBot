@@ -1213,7 +1213,9 @@ describe("userTurnInstructions", () => {
     workspaceInstruction: "This entire computer workspace is your private home.",
     replyGuidance,
   };
-  const outcomeFormula = expect.stringMatching(/^You own outcomes, not tasks\./);
+  const outcomeFormula = expect.stringMatching(
+    /^You own the outcome the owner asked for, not just the next step\./,
+  );
   const humanReplyGuidance = expect.stringContaining("Distinguish what you verified");
 
   it("includes the platform outcome formula even when the Bot has no instructions", () => {
@@ -1233,7 +1235,6 @@ describe("userTurnInstructions", () => {
     }).filter(Boolean);
 
     expect(instructions[0]).toEqual(outcomeFormula);
-    expect(instructions[0]).toContain("Schedule your own check-ins");
   });
 
   describe("conduct and role identity", () => {
@@ -1251,88 +1252,48 @@ describe("userTurnInstructions", () => {
       taughtSkillsLine: undefined,
     };
 
-    it("states what done means, in the conduct every Bot gets", () => {
+    it("gives every Bot the shared conduct as one block", () => {
       const formula = userTurnInstructions(quiet)[0]!;
-      expect(formula).toContain("Done means the outcome is achieved");
-      expect(formula).toContain("evidence your owner can trust without re-checking");
       expect(formula).toContain(
-        "Your own word, or your executor's, that it works is not that evidence",
+        "Done means the outcome is achieved and someone other than you or your executor has checked it; otherwise say what is unverified.",
+      );
+      expect(formula).toContain("State only facts you have just read.");
+      expect(formula).toContain("A later wake does not show you this chat.");
+      expect(formula).toContain(
+        "hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn; you are woken when the task finishes or is blocked.",
       );
       expect(formula).toContain(
-        "a teammate's verification, a different reviewer, or a reproducible result someone else ran",
+        "When a teammate asks you for help, return one result to them, unless they handed you the whole task.",
       );
       expect(formula).toContain(
-        "If no independent check was possible, say plainly that it is unverified",
+        "Ask the owner before anything irreversible, costly, outside your bounds, or involving secrets.",
       );
-    });
-
-    it("keeps statements to facts just read", () => {
-      const formula = userTurnInstructions(quiet)[0]!;
-      expect(formula).toContain("State only facts you just read");
-      expect(formula).toContain("If a tool fails or you cannot read something, say so");
-      expect(formula).toContain("never fill in with older information");
-    });
-
-    it("ends the turn after a handoff and follows it until it returns", () => {
-      const formula = userTurnInstructions(quiet)[0]!;
-      expect(formula).toContain("When you hand work to an executor or a teammate, end your turn");
-      expect(formula).toContain("You are woken when it reports, finishes, or is blocked");
-      expect(formula).toContain("never wait inside a turn");
-      expect(formula).toContain("Follow what you handed out until it comes back");
-    });
-
-    it("makes a helper do one job quietly and leave reporting to whoever asked", () => {
-      const formula = userTurnInstructions(quiet)[0]!;
-      expect(formula).toContain("When you help a teammate, do that one job, stay quiet meanwhile");
-      expect(formula).toContain("return one result to whoever asked");
-      expect(formula).toContain("Whoever asked owns reporting to the owner");
+      expect(formula.split("\n")).toHaveLength(4);
     });
 
     it("names the silent reply once, as a usage fact", () => {
       const formula = userTurnInstructions(quiet)[0]!;
       expect(formula).toContain(
-        "If a wake has nothing worth saying, your final reply is exactly NO_RESPONSE",
+        "If a wake gives you nothing worth saying, reply exactly NO_RESPONSE.",
       );
       expect(formula.match(/NO_RESPONSE/g)).toHaveLength(1);
     });
 
-    it("keeps the earlier formula content", () => {
-      const formula = userTurnInstructions(quiet)[0]!;
-      expect(formula).toMatch(/^You own outcomes, not tasks\./);
-      expect(formula).toContain("Schedule your own check-ins");
-      expect(formula).toContain("Report with evidence.");
-    });
-
     it.each([
-      ["coding", "You deliver code changes through a coding executor.", "numbered done criteria"],
-      ["testing", "You verify a candidate for whoever asked.", "one verdict per criterion"],
-    ] as const)("renders the %s role identity right after the conduct", (role, opening, detail) => {
+      [
+        "coding",
+        "Your role: coding. You deliver code changes through T3. A change is done only when a testing teammate, or a review by a different model, has verified it and its checks have finished.",
+      ],
+      [
+        "testing",
+        "Your role: testing. You verify work handed to you, through T3, and return one verdict per criterion to whoever asked. You never change product code.",
+      ],
+    ] as const)("renders the %s role identity right after the conduct", (role, identity) => {
       const instructions = userTurnInstructions({ ...quiet, role }).filter(Boolean);
       expect(instructions[0]).toEqual(outcomeFormula);
-      expect(instructions[1]).toMatch(new RegExp(`^${opening}`));
-      expect(instructions[1]).toContain(detail);
+      expect(instructions[1]).toBe(identity);
       expect(instructions[2]).toEqual(humanReplyGuidance);
       expect(instructions[3]).toBe("Bot instructions");
-    });
-
-    it("tells a coding Bot to dispatch, judge, verify independently and say what is verified", () => {
-      const text = userTurnInstructions({ ...quiet, role: "coding" })[1]!;
-      expect(text).toContain(
-        "dispatch with numbered done criteria, judge what comes back against them, and send back what fails",
-      );
-      expect(text).toContain(
-        "get it independently verified (a testing teammate if you have one, otherwise a read-only review by a different model) and let the checks finish",
-      );
-      expect(text).toContain("when you deliver, saying what is verified and what is not");
-    });
-
-    it("tells a testing Bot to verify only, one verdict per criterion, and keep test notes", () => {
-      const text = userTurnInstructions({ ...quiet, role: "testing" })[1]!;
-      expect(text).toContain(
-        "You do not change product code, take over the task, or pass it to another bot",
-      );
-      expect(text).toContain("passed, failed, or not run, with commands and evidence");
-      expect(text).toContain("Keep notes on how to test each project in memory");
     });
 
     it("adds no role block for a general Bot or when none is given", () => {
@@ -1340,8 +1301,7 @@ describe("userTurnInstructions", () => {
       const general = userTurnInstructions({ ...quiet, role: "general" }).filter(Boolean);
       expect(general).toEqual(none);
       expect(none[1]).toEqual(humanReplyGuidance);
-      expect(none.join("\n")).not.toContain("coding executor");
-      expect(none.join("\n")).not.toContain("verify a candidate");
+      expect(none.join("\n")).not.toContain("Your role:");
     });
 
     it("keeps the role in the stable prefix, ahead of every volatile block", () => {
@@ -1353,7 +1313,7 @@ describe("userTurnInstructions", () => {
         continuationInstruction: "Delegated work in flight",
       }).filter(Boolean);
       expect(busy.slice(0, stable.length)).toEqual(stable);
-      expect(busy.filter((block) => block!.startsWith("You deliver code changes"))).toHaveLength(1);
+      expect(busy.filter((block) => block!.startsWith("Your role: coding."))).toHaveLength(1);
     });
 
     it("equips a new coding Bot with no owner instructions without anyone reminding it", () => {
@@ -1379,12 +1339,11 @@ describe("userTurnInstructions", () => {
       })
         .filter(Boolean)
         .join("\n\n");
-      // Dispatch, judge, ask for independent verification and wait for the checks: built in.
-      expect(prompt).toContain("When you hand work to an executor or a teammate, end your turn");
-      expect(prompt).toContain("dispatch with numbered done criteria, judge what comes back");
-      expect(prompt).toContain("a testing teammate if you have one");
-      expect(prompt).toContain("let the checks finish");
-      expect(prompt).toContain("State only facts you just read");
+      // Handing off, ending the turn and independent verification: built in.
+      expect(prompt).toContain("After handing off, end your turn");
+      expect(prompt).toContain("a testing teammate, or a review by a different model");
+      expect(prompt).toContain("its checks have finished");
+      expect(prompt).toContain("State only facts you have just read");
       // It can tell which teammate verifies, and which manual covers the tools it will need.
       expect(prompt).toContain("Tess (id: bot_tess) — Checks work [role: testing]");
       expect(prompt).toMatch(/- 派活与验收:.*(改代码|修 bug|开 PR)/);
@@ -1479,7 +1438,9 @@ Report with evidence. Say plainly what failed and what you will do next. Ask bef
         botInstructions: runIdentityInstruction(bot, trigger),
       }).join("\n\n");
 
-      expect(instructions.match(/^You own outcomes, not tasks\./gm)).toHaveLength(1);
+      expect(
+        instructions.match(/^You own the outcome the owner asked for, not just the next step\./gm),
+      ).toHaveLength(1);
       expect(instructions).toContain("Keep project-specific rules.");
       expect(instructions.includes(bot.description)).toBe(trigger === "created");
     },

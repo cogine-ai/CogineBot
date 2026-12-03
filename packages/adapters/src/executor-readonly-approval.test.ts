@@ -3434,8 +3434,10 @@ describe("bot instructions in actual model requests", () => {
         )
         .join("\n");
       const request = f.runtimeRun.mock.calls[0]![0];
-      expect(request.instructions).toMatch(/^You own outcomes, not tasks\./);
-      expect(system).toMatch(/^You own outcomes, not tasks\./);
+      expect(request.instructions).toMatch(
+        /^You own the outcome the owner asked for, not just the next step\./,
+      );
+      expect(system).toMatch(/^You own the outcome the owner asked for, not just the next step\./);
       expect(system).toContain("A bot and a subagent are different.");
       return { payload, system, request };
     } finally {
@@ -3483,8 +3485,8 @@ describe("bot instructions in actual model requests", () => {
   );
 
   it.each([
-    ["coding", "You deliver code changes through a coding executor."],
-    ["testing", "You verify a candidate for whoever asked."],
+    ["coding", "Your role: coding."],
+    ["testing", "Your role: testing."],
   ])(
     "renders a %s Bot's role identity after the shared conduct in the actual request",
     async (role, opening) => {
@@ -3505,8 +3507,7 @@ describe("bot instructions in actual model requests", () => {
     const { system, request } = await modelRequest("PRIVATE_RULE_CANARY", "user", "general");
     for (const text of [request.instructions, system]) {
       expect(text).toContain("Done means the outcome is achieved");
-      expect(text).not.toContain("You deliver code changes through a coding executor.");
-      expect(text).not.toContain("You verify a candidate for whoever asked.");
+      expect(text).not.toContain("Your role:");
     }
   });
 
