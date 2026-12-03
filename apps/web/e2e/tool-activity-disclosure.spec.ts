@@ -32,3 +32,20 @@ test("chat shows only the bot response when tool activity is off", async ({ page
     }
   }
 });
+
+test("chat shows readable work labels during and after a run", async ({ page }, testInfo) => {
+  await page.addInitScript(() => localStorage.setItem("rakazo.showToolActivity", "on"));
+  await page.goto("/e2e/fixtures/tool-activity.html?phase=live&workLabels");
+  await expect(page.getByText("Read work session", { exact: true })).toBeVisible();
+  await expect(page.getByText("View pull request", { exact: true })).toBeVisible();
+  await expect(page.getByText("Use a work tool", { exact: true })).toBeVisible();
+  await captureScreenshot(page, testInfo, "work-labels-live");
+
+  await page.goto("/e2e/fixtures/tool-activity.html?phase=done&workLabels&locale=zh-CN");
+  await page.getByTestId("tool-activity").locator("summary").click();
+  await expect(page.getByText("查看工作会话", { exact: true })).toBeVisible();
+  await expect(page.getByText("查看拉取请求", { exact: true })).toBeVisible();
+  await expect(page.getByText("使用工作工具", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("message-bot-bubble")).toBeVisible();
+  await captureScreenshot(page, testInfo, "work-labels-history-zh");
+});

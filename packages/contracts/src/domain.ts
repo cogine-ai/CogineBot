@@ -1015,6 +1015,16 @@ export const UsageRecordSchema = z.object({
   createdAt: z.string(),
 });
 
+export const UsageSummarySchema = z.object({
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  totalTokens: z.number().nullable().optional(),
+  modelCalls: z.number().optional(),
+  modelCallsMissingTotalTokens: z.number().int().nonnegative().optional(),
+  runs: z.number(),
+});
+export type UsageSummary = z.infer<typeof UsageSummarySchema>;
+
 export const COMPUTER_UPDATE_STAGES = [
   "preparing",
   "saving",

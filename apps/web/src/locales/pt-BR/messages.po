@@ -216,7 +216,12 @@ msgid "{0} rollup hours"
 msgstr ""
 
 #. placeholder {0}: usage.runs
-#. placeholder {1}: usage.totalTokens ?? "—"
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "{0} runs"
+msgstr "{0} execuções"
+
+#. placeholder {0}: usage.runs
+#. placeholder {1}: usage.totalTokens
 #: src/pages/AccountSettingsOverlay.tsx
 msgid "{0} runs · {1} tokens"
 msgstr "{0} execuções · {1} tokens"
@@ -5416,6 +5421,10 @@ msgstr "Para:"
 #: src/pages/shell/chat-context.tsx
 msgid "Today"
 msgstr "Hoje"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Token totals missing for {missing} of {calls} model calls"
+msgstr "Total de tokens ausente em {missing} de {calls} chamadas ao modelo"
 
 #: src/components/integrations/McpToolAccess.tsx
 msgid "Tool access"

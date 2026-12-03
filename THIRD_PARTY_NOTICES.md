@@ -174,3 +174,36 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Integration application icons
+
+The following files are bundled from `apps/web/src/components/integrations/brand-icons/`. The marks identify their respective integrations and remain the property of their owners. Collection licenses do not grant trademark rights.
+
+- [SVG Logos (CC0-1.0)](https://github.com/gilbarbara/logos/blob/875d71c5a8e4aa90a33f8b3ea15b8945de9cc183/LICENSE.txt) provided Airtable, Asana, ClickUp, Confluence, Discord, Dropbox, Figma, GitHub, GitLab, Gmail, Google Calendar, Google Drive, Jira, Linear, Notion, OneDrive, Slack, Microsoft Teams, Telegram, Todoist, and Trello.
+- [thesvg brand library (MIT)](https://github.com/GLINCKER/thesvg/blob/8470b6e4a53360d787bcb946f9277e1ebdf3e4c5/LICENSE) provided Excel, Google Docs, Google Sheets, Google Slides, Google Tasks, HubSpot, Microsoft To Do, Outlook Calendar, Outlook Mail, Microsoft Planner, and SharePoint.
+- DingTalk, Lark (for Feishu / Lark), and WeCom use the publicly served favicons of their respective publishers. [DingTalk](https://www.dingtalk.com/) · [Lark](https://www.larksuite.com/) · [WeCom](https://work.weixin.qq.com/)
+- CogineX uses its [first-party favicon](https://x.cogine.ai/app/coginex-favicon.svg).
+
+```text
+MIT License
+
+Copyright (c) 2025 thesvg.org
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

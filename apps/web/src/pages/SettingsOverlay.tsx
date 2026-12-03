@@ -1,5 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { SpaceMemoryConfig } from "@rakazo/contracts";
+import type { SpaceMemoryConfig, UsageSummary } from "@rakazo/contracts";
 import { Button, Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
 import {
   Brain,
@@ -93,12 +93,7 @@ export function SettingsOverlay({
   name: string;
   timezone?: string | null;
   onTimezoneChange?: (timezone: string) => Promise<void>;
-  usage?: {
-    runs: number;
-    inputTokens: number | null;
-    outputTokens: number | null;
-    totalTokens?: number | null;
-  } | null;
+  usage?: UsageSummary | null;
   onUsageOpen: () => void;
   initialSection?: SettingsSection;
   onSectionChange?: (section: SettingsSection) => void;
@@ -323,7 +318,7 @@ export function SettingsOverlay({
             <div
               className={`flex justify-between gap-4 px-6 pt-6 sm:px-8 sm:pt-7 ${
                 section === "models"
-                  ? `items-center border-b bg-background pb-4 ${modelScrolled ? "border-border" : "border-transparent"}`
+                  ? `items-center border-b bg-popover pb-4 ${modelScrolled ? "border-border" : "border-transparent"}`
                   : "items-start"
               }`}
             >

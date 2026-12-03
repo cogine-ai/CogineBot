@@ -86,15 +86,17 @@ function requiresExplicitOverride(defaults: ApprovalModelDefaults | null) {
   return defaults?.space.requiresExplicitOverride ?? defaults?.effective.source === "account";
 }
 
-function formOptions(state: State): ApprovalEditorOption[] {
+function formOptions(state: State, followScope: boolean): ApprovalEditorOption[] {
   if (state.mode === "account")
     return (state.defaults?.choices ?? []).map((choice) => {
       const option = state.options.find(
         ({ provider, modelId }) => provider === choice.provider && modelId === choice.modelId,
       );
+      const label = option?.modelLabel ?? choice.modelId;
       return {
         ...choice,
-        modelLabel: `${option?.modelLabel ?? choice.modelId} · ${choice.provider}`,
+        modelLabel: followScope ? label : `${label} · ${choice.provider}`,
+        ...(followScope ? { connectionLabel: choice.provider } : {}),
       };
     });
   return requiresExplicitOverride(state.defaults)
@@ -199,7 +201,10 @@ function changedDraft(settings: Settings, draft: Draft, keepPrimaryChoice: boole
 export function useApprovalModelSettings(
   transport: Transport,
   connections: readonly ModelCredential[],
+  { followScope = false }: { followScope?: boolean } = {},
 ) {
+  const scopeMode = (defaults: ApprovalModelDefaults | null): Mode =>
+    defaults?.space.overridesAccount ? "space" : "account";
   const [state, setState] = useState(initial);
   const owner = useRef<Scope | null>(null);
   const latest = useRef(state);
@@ -208,7 +213,7 @@ export function useApprovalModelSettings(
   }, [state]);
   const current = state.transport === transport && transport.isCurrent() ? state : initial;
   const saved = formSettings(current.defaults, current.mode);
-  const options = formOptions(current);
+  const options = formOptions(current, followScope);
   const inherited =
     current.mode === "space" && requiresExplicitOverride(current.defaults) && !current.replacing;
   const unpickedPrimary =
@@ -294,7 +299,8 @@ export function useApprovalModelSettings(
     }
     setState((previous) => {
       const defaults = saved.status === "fulfilled" ? saved.value : previous.defaults;
-      const settings = formSettings(defaults, previous.mode);
+      const mode = followScope && !previous.replacing ? scopeMode(defaults) : previous.mode;
+      const settings = formSettings(defaults, mode);
       const scopeChanged = Boolean(
         previous.mode === "space" &&
           (previous.draft || previous.replacing) &&
@@ -317,7 +323,7 @@ export function useApprovalModelSettings(
           !sameSavedChoice(previous.draft.savedPrimaryWhenThinkingEdited, settings.model),
       );
       const draft =
-        previous.draft && settings
+        previous.draft && settings && mode === previous.mode && !(followScope && rebase)
           ? changedDraft(
               settings,
               {
@@ -335,6 +341,7 @@ export function useApprovalModelSettings(
       return {
         ...previous,
         defaults,
+        mode,
         draft,
         options: options.status === "fulfilled" ? options.value : [],
         phase: "idle",
@@ -489,9 +496,11 @@ export function useApprovalModelSettings(
         : null;
   const scopeBusy = current.phase !== "idle" || Boolean(current.draft) || current.replacing;
   const offerScopeToggle =
-    current.mode === "space" &&
+    (current.mode === "space" || followScope) &&
     !current.replacing &&
-    (current.defaults?.space.overridesAccount || inherited);
+    Boolean(
+      current.defaults?.space.overridesAccount || inherited || (followScope && current.defaults),
+    );
   const account = current.defaults?.account.value;
   const accountOrder = account ? [account.model, ...account.backups] : [];
   const unsupportedThinking = (current.defaults?.effective.unsupportedThinking ?? []).flatMap(
@@ -524,6 +533,7 @@ export function useApprovalModelSettings(
         setState((previous) => ({
           ...previous,
           defaults: result?.settings ?? null,
+          mode: followScope && result ? scopeMode(result.settings) : previous.mode,
           draft: null,
           replacing: false,
           phase: "idle",
@@ -594,7 +604,7 @@ export function useApprovalModelSettings(
     const snapshot = current.defaults;
     if (
       !snapshot ||
-      current.mode !== "space" ||
+      (!followScope && current.mode !== "space") ||
       current.phase !== "idle" ||
       current.draft ||
       current.failure ||
@@ -604,7 +614,7 @@ export function useApprovalModelSettings(
     )
       return;
     if (enabled && snapshot.effective.missing.length) {
-      setState((previous) => ({ ...previous, replacing: true }));
+      setState((previous) => ({ ...previous, mode: "space", replacing: true }));
       return;
     }
     void mutate(() =>
@@ -680,7 +690,12 @@ export function useApprovalModelSettings(
     },
     cancel: () => {
       if (!owner.current?.busy && latest.current === current && transport.isCurrent())
-        setState((previous) => ({ ...previous, draft: null, replacing: false }));
+        setState((previous) => ({
+          ...previous,
+          mode: followScope ? scopeMode(previous.defaults) : previous.mode,
+          draft: null,
+          replacing: false,
+        }));
     },
     blockedSave:
       !editable ||

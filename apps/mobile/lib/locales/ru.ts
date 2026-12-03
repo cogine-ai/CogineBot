@@ -485,6 +485,9 @@ export const RU_MESSAGES: Record<string, string> = {
   "{name} is using it": "{name} использует это",
   "{name} is working": "{name} работает",
   "{name}’s computer": "Компьютер {name}",
+  "{runs} runs": "Запусков: {runs}",
+  "Token totals missing for {missing} of {calls} model calls":
+    "Для {missing} из {calls} вызовов модели нет общего числа токенов",
   "{runs} runs · {tokens} tokens": "Запусков: {runs} · токенов: {tokens}",
   "{style} avatars": "Аватары: {style}",
   "@{name}": "@{name}",

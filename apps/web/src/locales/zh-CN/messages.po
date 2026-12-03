@@ -216,7 +216,12 @@ msgid "{0} rollup hours"
 msgstr ""
 
 #. placeholder {0}: usage.runs
-#. placeholder {1}: usage.totalTokens ?? "—"
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "{0} runs"
+msgstr "{0} 次运行"
+
+#. placeholder {0}: usage.runs
+#. placeholder {1}: usage.totalTokens
 #: src/pages/AccountSettingsOverlay.tsx
 msgid "{0} runs · {1} tokens"
 msgstr "{0} 次运行 · {1} tokens"
@@ -5407,6 +5412,10 @@ msgstr "至:"
 msgid "Today"
 msgstr "今天"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Token totals missing for {missing} of {calls} model calls"
+msgstr "{calls} 次模型调用中有 {missing} 次未记录 token 总数"
+
 #: src/components/integrations/McpToolAccess.tsx
 msgid "Tool access"
 msgstr "工具权限"
@@ -8253,11 +8262,11 @@ msgstr "审批模型来源"
 
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Several connections match. Choose one for this Space."
-msgstr "有多个连接匹配，请为此 Space 选择一个。"
+msgstr "有多个连接匹配，请为此空间选择一个。"
 
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Connect a model in this Space."
-msgstr "请在此 Space 连接模型。"
+msgstr "请在此空间连接模型。"
 
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Temporarily unavailable"
@@ -8278,3 +8287,63 @@ msgstr "已保存值"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Save without unavailable backups?"
 msgstr "省略不可用的备用模型并保存？"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Backups"
+msgstr "备用"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Cancel delegated work"
+msgstr "取消委派工作"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Check delegated work"
+msgstr "查看委派工作进度"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Delegate work"
+msgstr "委派工作"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "List work sessions"
+msgstr "列出工作会话"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Open pull request"
+msgstr "创建拉取请求"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Organize work session"
+msgstr "整理工作会话"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Read CI logs"
+msgstr "查看 CI 日志"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Read work session"
+msgstr "查看工作会话"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Send message to work session"
+msgstr "向工作会话发送消息"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Start work session"
+msgstr "启动工作会话"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Stop work session"
+msgstr "停止工作会话"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Use a work tool"
+msgstr "使用工作工具"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "View pull request"
+msgstr "查看拉取请求"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Wait for work session"
+msgstr "等待工作会话"

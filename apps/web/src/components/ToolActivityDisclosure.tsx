@@ -1,10 +1,49 @@
-import { Plural, Trans } from "@lingui/react/macro";
+import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import type { ThreadMessage } from "@rakazo/contracts";
+import { workToolLabel } from "@rakazo/core";
 import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 import { formatToolActivityDuration, toolStepCount } from "../lib/tool-activity-view";
 
 type ToolStep = Extract<ThreadMessage["blocks"][number], { kind: "steps" }>["steps"][number];
+
+function useWorkToolLabel() {
+  const { t } = useLingui();
+  return (label: string) => {
+    switch (workToolLabel(label)) {
+      case "Read work session":
+        return t`Read work session`;
+      case "List work sessions":
+        return t`List work sessions`;
+      case "Start work session":
+        return t`Start work session`;
+      case "Send message to work session":
+        return t`Send message to work session`;
+      case "Wait for work session":
+        return t`Wait for work session`;
+      case "Stop work session":
+        return t`Stop work session`;
+      case "Organize work session":
+        return t`Organize work session`;
+      case "Delegate work":
+        return t`Delegate work`;
+      case "Check delegated work":
+        return t`Check delegated work`;
+      case "Cancel delegated work":
+        return t`Cancel delegated work`;
+      case "View pull request":
+        return t`View pull request`;
+      case "Open pull request":
+        return t`Open pull request`;
+      case "Read CI logs":
+        return t`Read CI logs`;
+      case "Use a work tool":
+        return t`Use a work tool`;
+      default:
+        return label;
+    }
+  };
+}
 
 /** While a run is live, only the most recent steps are listed so a long run does not push the chat down. */
 export const LIVE_TOOL_STEP_WINDOW = 6;
@@ -19,6 +58,7 @@ export function ToolSteps({
   /** Show only the last `limit` steps, with a count of the earlier ones above them. */
   limit?: number;
 }) {
+  const displayLabel = useWorkToolLabel();
   const presentations = {
     working: { glyph: "◷", color: "text-warning", label: <Trans>Working…</Trans> },
     succeeded: { glyph: "✓", color: "text-success", label: <Trans>Succeeded</Trans> },
@@ -36,6 +76,7 @@ export function ToolSteps({
         </div>
       ) : null}
       {shown.map((step, offset) => {
+        const label = displayLabel(step.label);
         const index = hidden + offset;
         const outcomes = step.outcomes;
         const outcome = outcomes?.failed
@@ -64,9 +105,9 @@ export function ToolSteps({
               className={`min-w-0 flex-1 truncate text-[13px] ${
                 isCurrent ? "text-foreground" : "text-muted-foreground"
               }`}
-              title={step.label}
+              title={label}
             >
-              {step.label}
+              {label}
               {step.count > 1 ? ` ×${step.count}` : ""}
             </span>
           </div>

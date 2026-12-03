@@ -216,7 +216,12 @@ msgid "{0} rollup hours"
 msgstr "{0} rollup hours"
 
 #. placeholder {0}: usage.runs
-#. placeholder {1}: usage.totalTokens ?? "—"
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "{0} runs"
+msgstr "{0} runs"
+
+#. placeholder {0}: usage.runs
+#. placeholder {1}: usage.totalTokens
 #: src/pages/AccountSettingsOverlay.tsx
 msgid "{0} runs · {1} tokens"
 msgstr "{0} runs · {1} tokens"
@@ -5437,6 +5442,10 @@ msgstr "To:"
 msgid "Today"
 msgstr "Today"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Token totals missing for {missing} of {calls} model calls"
+msgstr "Token totals missing for {missing} of {calls} model calls"
+
 #: src/components/integrations/McpToolAccess.tsx
 msgid "Tool access"
 msgstr "Tool access"
@@ -8095,3 +8104,63 @@ msgstr "Saved value"
 #: src/pages/ApprovalModelSettings.tsx
 msgid "Save without unavailable backups?"
 msgstr "Save without unavailable backups?"
+
+#: src/pages/ApprovalModelSettings.tsx
+msgid "Backups"
+msgstr "Backups"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Cancel delegated work"
+msgstr "Cancel delegated work"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Check delegated work"
+msgstr "Check delegated work"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Delegate work"
+msgstr "Delegate work"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "List work sessions"
+msgstr "List work sessions"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Open pull request"
+msgstr "Open pull request"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Organize work session"
+msgstr "Organize work session"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Read CI logs"
+msgstr "Read CI logs"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Read work session"
+msgstr "Read work session"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Send message to work session"
+msgstr "Send message to work session"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Start work session"
+msgstr "Start work session"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Stop work session"
+msgstr "Stop work session"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Use a work tool"
+msgstr "Use a work tool"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "View pull request"
+msgstr "View pull request"
+
+#: src/components/ToolActivityDisclosure.tsx
+msgid "Wait for work session"
+msgstr "Wait for work session"

@@ -242,9 +242,10 @@ for (const scenario of scenarios) {
   });
 }
 
-test("an example preserves actual composer text, files, skills and reply context until an explicit empty insertion", async ({
+test("an example preserves composer drafts and disappears after the first message", async ({
   page,
 }, testInfo) => {
+  await page.emulateMedia({ colorScheme: "light" });
   const chiefId = await account(page, "template-occupied");
   const { creates, sends } = requests(page);
   await openNewBot(page);
@@ -255,6 +256,11 @@ test("an example preserves actual composer text, files, skills and reply context
   const input = composer(page);
   const example = page.getByRole("button", { name: "Try example", exact: true });
   await expect(example).toBeEnabled();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await captureScreenshot(page, testInfo, "a6-empty-template-chat-light");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await captureScreenshot(page, testInfo, "a6-empty-template-chat-dark");
   await input.fill("Keep my existing draft.");
   await page
     .getByTestId("composer-bar")
@@ -285,46 +291,32 @@ test("an example preserves actual composer text, files, skills and reply context
   await expect(input).toHaveValue("");
   await expect(page.getByTestId("skill-chip")).toContainText("Interrogate");
   await page.getByRole("button", { name: "Remove skill Interrogate", exact: true }).click();
-  const parentText = "A parent message for a retained reply.";
-  await input.fill(parentText);
+  const firstMessage = "Help me organize the project notes.";
+  await input.fill(firstMessage);
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  const parent = page
+  const message = page
     .getByTestId("transcript")
     .locator("[data-message-id]")
     .filter({ has: page.getByTestId("message-user-bubble") })
-    .filter({ hasText: parentText })
-    .first();
-  await expect(parent).toBeVisible();
-  await expect(example).toBeEnabled();
-  await parent.hover();
-  await parent
-    .getByTestId("message-hover-rail")
-    .getByRole("button", { name: "Reply", exact: true })
-    .click();
-  await expect(page.getByTestId("reply-chip")).toContainText(parentText);
-  await example.click();
-  await expect(input).toHaveValue("");
-  await expect(page.getByTestId("reply-chip")).toContainText(parentText);
-  expect(sends).toHaveLength(1);
-  await page.getByRole("button", { name: "Cancel reply", exact: true }).click();
-  await example.click();
-  await expect(input).toHaveValue(scenarios[1].example);
+    .filter({ hasText: firstMessage });
+  await expect(message).toBeVisible();
   await expect(example).toHaveCount(0);
-  const edited = "My edited example, sent only after review.";
-  await input.fill(edited);
-  await frame(page);
   expect(sends).toHaveLength(1);
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(page.getByTestId("transcript")).toContainText(edited);
-  expect(sends).toHaveLength(2);
-  expect(sends[1]).toMatchObject({ botId, text: edited, clientNonce: expect.any(String) });
-  expect(sends[1]!.clientNonce).not.toBe(creates[0]!.spawnKey);
-  expect(sends[1]!.clientNonce).not.toBe(sends[0]!.clientNonce);
-  expect(sends[1]!.clientNonce).not.toMatch(/^bot-example:/);
+  expect(sends[0]).toMatchObject({ botId, text: firstMessage, clientNonce: expect.any(String) });
+  expect(sends[0]!.clientNonce).not.toBe(creates[0]!.spawnKey);
+  expect(sends[0]!.clientNonce).not.toMatch(/^bot-example:/);
   await page.getByTestId("bots-sidebar").locator(`[data-roster-bot-id="${chiefId}"]`).click();
+  await expect(page).toHaveURL(new RegExp(`/app/${chiefId}$`));
   await page.getByTestId("bots-sidebar").locator(`[data-roster-bot-id="${botId}"]`).click();
+  await expect(page).toHaveURL(new RegExp(`/app/${botId}$`));
+  // Message actions become available once the live transcript replaces the cached preview.
+  await expect(message.getByTestId("message-hover-rail")).toBeAttached();
   await expect(input).toHaveValue("");
   await expect(example).toHaveCount(0);
+  await captureScreenshot(page, testInfo, "a6-started-template-chat-dark");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await captureScreenshot(page, testInfo, "a6-started-template-chat-light");
 });
 
 test("a lost creation acknowledgement keeps newer preview edits and requires an explicit new intent", async ({

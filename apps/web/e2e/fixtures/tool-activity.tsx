@@ -27,16 +27,18 @@ const stopped = params.get("phase") === "stopped";
 
 const USER_TEXT = "Find a free slot on Tuesday.";
 const REPLY_TEXT = "Tuesday at 2 pm is free.";
-const STEP_LABELS = [
-  "Open calendar",
-  "Read events",
-  "Search inbox",
-  "Read message",
-  "Check time zones",
-  "Compare calendars",
-  "Draft invite",
-  "Check conflicts",
-];
+const STEP_LABELS = params.has("workLabels")
+  ? ["Mcp  t3  t3 thread read", "Mcp  t3  pull request read", "Mcp  t3  future operation"]
+  : [
+      "Open calendar",
+      "Read events",
+      "Search inbox",
+      "Read message",
+      "Check time zones",
+      "Compare calendars",
+      "Draft invite",
+      "Check conflicts",
+    ];
 
 const stepsBlock: MessageBlock = {
   kind: "steps",
@@ -146,7 +148,7 @@ function SettingsFixture() {
   );
 }
 
-void bootstrapI18n("en").then(() => {
+void bootstrapI18n(params.get("locale") === "zh-CN" ? "zh-CN" : "en").then(() => {
   createRoot(document.getElementById("root")!).render(
     <I18nProvider i18n={i18n}>
       {view === "settings" ? <SettingsFixture /> : <ThreadFixture />}

@@ -1,4 +1,4 @@
-import type { AccountSecurity } from "@rakazo/contracts";
+import type { AccountSecurity, UsageSummary } from "@rakazo/contracts";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
@@ -114,12 +114,7 @@ function AccountSettings() {
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [archivedBots, setArchivedBots] = useState<MobileBot[]>([]);
-  const [usage, setUsage] = useState<{
-    runs: number;
-    inputTokens: number | null;
-    outputTokens: number | null;
-    totalTokens?: number | null;
-  } | null>(null);
+  const [usage, setUsage] = useState<UsageSummary | null>(null);
   const appearance = getCachedAppearancePreference();
   const streamReplies = useSyncExternalStore(
     subscribeResponseStreaming,
@@ -148,13 +143,10 @@ function AccountSettings() {
       const next = await rpc<MobileMe>("me", {}, { requestContext });
       if (active && isMobileScopeCurrent(owner)) setMe(next);
     })().catch(() => undefined);
-    void rpc<{
-      runs: number;
-      inputTokens: number | null;
-      outputTokens: number | null;
-      totalTokens?: number | null;
-    }>("usage/summary")
-      .then(setUsage)
+    void rpc<UsageSummary>("usage/summary")
+      .then((summary) => {
+        if (active && isMobileScopeCurrent(owner)) setUsage(summary);
+      })
       .catch(() => undefined);
     if (Platform.OS === "android") {
       void getLiveNotificationSettings()
@@ -167,20 +159,19 @@ function AccountSettings() {
     };
   }, []);
 
-  const usageBlock = (
-    <SettingsRow
-      accessible
-      title={t("Usage")}
-      detail={
-        usage
-          ? t("{runs} runs · {tokens} tokens", {
-              runs: usage.runs,
-              tokens: usage.totalTokens ?? "—",
-            })
-          : undefined
-      }
-    />
-  );
+  let usageDetail: string | undefined;
+  if (usage) {
+    usageDetail =
+      usage.totalTokens == null
+        ? t("{runs} runs", { runs: usage.runs })
+        : t("{runs} runs · {tokens} tokens", { runs: usage.runs, tokens: usage.totalTokens });
+    const missing = usage.modelCallsMissingTotalTokens ?? 0;
+    const calls = usage.modelCalls;
+    if (missing > 0 && calls !== undefined) {
+      usageDetail += `\n${t("Token totals missing for {missing} of {calls} model calls", { missing, calls })}`;
+    }
+  }
+  const usageBlock = <SettingsRow accessible title={t("Usage")} detail={usageDetail} />;
 
   useFocusEffect(
     useCallback(() => {

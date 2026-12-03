@@ -55,6 +55,10 @@ import {
 } from "@rakazo/ui-web";
 import { ChevronDown, ChevronLeft, ChevronUp, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  IntegrationAppIcon,
+  integrationCatalogIconId,
+} from "../components/integrations/IntegrationAppIcon";
 import { IntegrationSetup } from "../components/integrations/IntegrationSetup";
 import { NativeAccountConnect } from "../components/integrations/NativeAccountConnect";
 import { OpenApiImportReview } from "../components/integrations/OpenApiImportReview";
@@ -916,19 +920,7 @@ export function PluginsOverlay({
           className="flex min-w-0 flex-1 items-center gap-3 text-start"
           onClick={() => openApp(app)}
         >
-          {app.logo ? (
-            <img
-              src={app.logo}
-              alt=""
-              loading="lazy"
-              decoding="async"
-              className="size-9 shrink-0 rounded-xl bg-accent object-contain"
-            />
-          ) : (
-            <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent font-semibold">
-              {app.name[0]}
-            </span>
-          )}
+          <IntegrationAppIcon appId={app.id} name={app.name} />
           <span className="flex min-w-0 flex-col gap-1">
             <span className="truncate font-medium">{app.name}</span>
             {summary.status ? (
@@ -1188,9 +1180,7 @@ export function PluginsOverlay({
                 <ChevronLeft />
               </Button>
             ) : null}
-            {detailApp?.logo ? (
-              <img src={detailApp.logo} alt="" className="size-9 rounded-xl object-contain" />
-            ) : null}
+            {detailApp ? <IntegrationAppIcon appId={detailApp.id} name={detailApp.name} /> : null}
             <DialogTitle className="truncate">
               {detailApp ? detailApp.name : <Trans>Integrations</Trans>}
             </DialogTitle>
@@ -1442,21 +1432,29 @@ export function PluginsOverlay({
                             key={`${result.domain}:${result.name}:${result.pageUrl ?? ""}`}
                             className="rounded-xl border border-border/70 p-3"
                           >
-                            <div className="font-medium text-foreground">
-                              {result.pageUrl ? (
-                                <a
-                                  href={result.pageUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="hover:underline"
-                                >
-                                  {result.name}
-                                </a>
-                              ) : (
-                                result.name
-                              )}
+                            <div className="flex items-center gap-3">
+                              <IntegrationAppIcon
+                                appId={integrationCatalogIconId(result)}
+                                name={result.name}
+                              />
+                              <div className="min-w-0">
+                                <div className="font-medium text-foreground">
+                                  {result.pageUrl ? (
+                                    <a
+                                      href={result.pageUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="hover:underline"
+                                    >
+                                      {result.name}
+                                    </a>
+                                  ) : (
+                                    result.name
+                                  )}
+                                </div>
+                                <div className="text-xs text-muted-foreground">{result.domain}</div>
+                              </div>
                             </div>
-                            <div className="text-xs text-muted-foreground">{result.domain}</div>
                             {result.description ? (
                               <p className="mt-2 text-sm leading-5 text-muted-foreground">
                                 {result.description}

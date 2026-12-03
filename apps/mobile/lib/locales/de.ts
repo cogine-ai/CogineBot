@@ -967,6 +967,9 @@ export const DE_MESSAGES: Record<string, string> = {
   Usage: "Nutzung",
   "While agents are working": "Während Agents arbeiten",
   "Your account": "Dein Konto",
+  "{runs} runs": "{runs} Ausführungen",
+  "Token totals missing for {missing} of {calls} model calls":
+    "Bei {missing} von {calls} Modellaufrufen fehlt die Gesamtzahl der Token",
   "{runs} runs · {tokens} tokens": "{runs} Ausführungen · {tokens} Token",
   "{style} avatars": "Avatare: {style}",
   // app/(settings)/change-password.tsx

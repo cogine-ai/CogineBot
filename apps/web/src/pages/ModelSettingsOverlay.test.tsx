@@ -87,7 +87,7 @@ vi.mock("@lingui/react/macro", () => {
           "",
         );
   return {
-    useLingui: () => ({ t }),
+    useLingui: () => ({ t, i18n: { locale: "en" } }),
     Trans: ({ children }: { children?: ReactNode }) => children,
     Plural: ({ one, other, value }: { one: string; other: string; value: number }) =>
       value === 1 ? one : other,

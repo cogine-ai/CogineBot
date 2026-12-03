@@ -18,8 +18,8 @@ const expression = (inner: string) => `\${{ ${inner} }}`;
 function workflowStep(name: string) {
   const start = workflow.indexOf(`      - name: ${name}\n`);
   if (start === -1) throw new Error(`Workflow step not found: ${name}`);
-  const end = workflow.indexOf("\n      - ", start + 1);
-  return workflow.slice(start, end === -1 ? undefined : end);
+  const end = workflow.slice(start + 1).search(/\n(?: {6}- | {2}[\w-]+:\n)/);
+  return workflow.slice(start, end === -1 ? undefined : start + 1 + end);
 }
 
 function runWorkflowScript(name: string, env: Record<string, string>) {
@@ -51,9 +51,23 @@ function runWorkflowScript(name: string, env: Record<string, string>) {
 
 describe("desktop release workflow", () => {
   it("cannot execute contributor pull-request code with release credentials", () => {
-    expect(workflow).not.toMatch(/^\s*pull_request:/m);
+    expect(workflow).toContain("  pull_request:\n    branches: [main]");
+    expect(workflow).not.toMatch(/^\s*(?:pull_request_target|workflow_run):/m);
     expect(workflow).toContain("permissions:\n  contents: read");
     expect(workflow.match(/persist-credentials: false/g)).toHaveLength(3);
+    expect(workflowStep("Resolve Windows signing mode")).toContain(
+      "if: github.event_name != 'pull_request'",
+    );
+    for (const step of [
+      "Require macOS signing and notarization credentials",
+      "Package signed and notarized universal macOS app",
+    ]) {
+      expect(workflowStep(step)).toContain("if: runner.os == 'macOS' && github.ref_type == 'tag'");
+    }
+    expect(workflow).toContain(
+      "    if: github.ref_type == 'tag' && github.event_name != 'pull_request'\n" +
+        "    needs: [validate, build]",
+    );
   });
 
   it("pins every third-party action to an immutable commit", () => {
@@ -99,15 +113,23 @@ describe("desktop release workflow", () => {
     expect(workflow).toContain(
       `include: ${expression("fromJSON(needs.validate.outputs.platforms)")}`,
     );
-    expect(workflow).toContain(
-      `include='[{"os":"macos-26","artifact":"macos"},{"os":"ubuntu-24.04","artifact":"linux"},{"os":"windows-2022","artifact":"windows"}]'`,
-    );
     expect(workflow).not.toContain("WINDOWS_BUILT:");
     expect(workflow).toContain(
-      `windows_signing: ${expression("steps.windows_signing.outputs.enabled")}`,
+      `windows_signing: ${expression("steps.windows_signing.outputs.enabled || 'false'")}`,
     );
     expect(workflow).toContain("test -f release-artifacts/latest.yml");
     expect(workflow).toContain("compgen -G 'release-artifacts/*.exe' >/dev/null");
+  });
+
+  it.each([
+    { event: "pull_request", platforms: ["windows-2022"] },
+    { event: "push", platforms: ["macos-26", "ubuntu-24.04", "windows-2022"] },
+    { event: "workflow_dispatch", platforms: ["macos-26", "ubuntu-24.04", "windows-2022"] },
+  ])("selects desktop runners for $event", ({ event, platforms }) => {
+    const result = runWorkflowScript("Select desktop platforms", { GITHUB_EVENT_NAME: event });
+    expect(result.status).toBe(0);
+    const matrix: { os: string }[] = JSON.parse(result.output.trim().replace(/^include=/, ""));
+    expect(matrix.map((runner) => runner.os)).toEqual(platforms);
   });
 
   it.each([
@@ -135,9 +157,10 @@ describe("desktop release workflow", () => {
     expect(preflight).toContain(expression("secrets.DESKTOP_WIN_CSC_LINK != ''"));
     expect(preflight).toContain(expression("secrets.DESKTOP_WIN_CSC_KEY_PASSWORD != ''"));
     for (const secret of ["DESKTOP_WIN_CSC_LINK", "DESKTOP_WIN_CSC_KEY_PASSWORD"]) {
-      expect(workflow.split(expression(`secrets.${secret}`))).toHaveLength(2);
+      const guardedSecret = expression(`github.ref_type == 'tag' && secrets.${secret} || ''`);
+      expect(workflow.split(guardedSecret)).toHaveLength(2);
       expect(workflowStep("Package x64 Windows app with the configured signing mode")).toContain(
-        expression(`secrets.${secret}`),
+        guardedSecret,
       );
     }
     expect(workflow).toContain('"-c.forceCodeSigning=$WINDOWS_SIGNING"');
@@ -195,7 +218,9 @@ describe("desktop release workflow", () => {
   it("publishes only a complete stable, upgrade-only feed", () => {
     expect(workflow).toContain("^v([0-9]+)\\.([0-9]+)\\.([0-9]+)$");
     expect(workflow).toContain("must be newer than published release");
-    expect(workflow).toContain("group: release-desktop-stable");
+    expect(workflow).toContain(
+      `group: ${expression("github.event_name == 'pull_request' && format('release-desktop-pr-{0}', github.event.pull_request.number) || 'release-desktop-stable'")}`,
+    );
     expect(workflow).toContain("queue: max\n  cancel-in-progress: false");
     expect(workflow).toContain("latest.yml");
     expect(workflow).toContain("latest-mac.yml");
