@@ -1564,6 +1564,17 @@ export function jsonField(spec: unknown): ReturnType<typeof Type.String> {
       options,
     ) as never;
   }
+  // A field with no type, shape or value constraint accepts any JSON value. Defaulting it to
+  // string told the model to send an object- or array-valued field as text.
+  if (
+    !("type" in definition) &&
+    !("properties" in definition) &&
+    !("items" in definition) &&
+    !("format" in definition) &&
+    !("pattern" in definition)
+  ) {
+    return Type.Unknown(options) as never;
+  }
   const type = "type" in definition ? String(definition.type) : "string";
   if (type === "null") return Type.Null(options) as never;
   if (type === "number" || type === "integer") return Type.Number(options) as never;
