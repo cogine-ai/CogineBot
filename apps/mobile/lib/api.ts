@@ -1723,7 +1723,10 @@ export function applyMobileThreadEvent(
     if (cleared === prev && cleanup === prev && event.seq <= (prev.cursor ?? -1)) return prev;
     return {
       ...cleared,
-      runActivities: [],
+      runActivities: cleared.runActivities?.filter(
+        ({ runId }) =>
+          cleared.run?.id === runId || cleared.activeRuns?.some((run) => run.id === runId),
+      ),
       cursor: Math.max(prev.cursor ?? -1, event.seq),
       memoryCleanupCursor: cleanup.memoryCleanupCursor,
       memoryCleanupPending: cleanup.memoryCleanupPending,

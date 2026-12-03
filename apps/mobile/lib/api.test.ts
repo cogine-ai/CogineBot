@@ -5875,6 +5875,10 @@ describe("canonical clear cancellation metadata", () => {
       cursor: 15,
       run,
       activeRuns: [run],
+      runActivities: [
+        { runId: run.id, attempt: 1, steps: [{ stepId: 1, kind: "shell" as const, seq: 29 }] },
+        { runId: "old-run", attempt: 1, steps: [] },
+      ],
     };
     const next = applyMobileThreadEvent(before, {
       type: "thread.cleared",
@@ -5885,6 +5889,7 @@ describe("canonical clear cancellation metadata", () => {
     expect(next?.messages).toEqual([]);
     expect(next?.run).toBe(run);
     expect(next?.activeRuns).toEqual([run]);
+    expect(next?.runActivities).toEqual([before.runActivities[0]]);
   });
   it("applies IDs at an already observed boundary without dropping its admitted page", () => {
     const cancelled = { id: "cancelled", botId: "bot-1", status: "queued" };
