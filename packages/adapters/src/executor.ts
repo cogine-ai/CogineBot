@@ -635,7 +635,7 @@ import {
   isRoutinePromptTool,
   isScheduleTimingOnlyUpdate,
   listSchedulesFromTool,
-  ownsScheduleUpdateTarget,
+  ownsRecurringScheduleUpdateTarget,
   routineSiteApprovalDetails,
   routineSiteApprovalRequest,
   scheduleTimingArguments,
@@ -5035,17 +5035,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 }
               : undefined;
           // Only timing changes can skip this provenance gate.
-          const routineUpdateGated =
+          const routineUpdateNeedsProvenanceApproval =
             scheduleUpdateTarget !== undefined &&
             (BOT_COLLABORATION_ORIGINS.some((origin) => origin === run.origin) ||
               messagingChannelRun ||
               Boolean(thread.externalConversationId) ||
-              (await trust.isTainted())) &&
-            !(
-              !viaConnector &&
-              isScheduleTimingOnlyUpdate(args) &&
-              (await ownsScheduleUpdateTarget(deps.prisma, scheduleUpdateTarget))
-            );
+              (await trust.isTainted()));
+          const recurringScheduleUpdateAuthorized =
+            routineUpdateNeedsProvenanceApproval &&
+            !viaConnector &&
+            isScheduleTimingOnlyUpdate(args) &&
+            (await ownsRecurringScheduleUpdateTarget(deps.prisma, scheduleUpdateTarget));
+          const routineUpdateGated =
+            routineUpdateNeedsProvenanceApproval && !recurringScheduleUpdateAuthorized;
           if (SEMANTIC_MEMORY_MUTATION_TOOLS.has(name) && semanticMemoryTarget) {
             effectRequest = { memoryWrite: 1, args, target: semanticMemoryTarget };
           }
@@ -7822,6 +7824,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return finish(
               await updateScheduleFromTool(deps, {
                 ...scheduleUpdateTarget,
+                requireRecurring: recurringScheduleUpdateAuthorized,
                 name: typeof args.name === "string" ? args.name : undefined,
                 prompt: typeof args.prompt === "string" ? args.prompt : undefined,
                 active: typeof args.active === "boolean" ? args.active : undefined,

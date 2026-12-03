@@ -6682,10 +6682,19 @@ describe("connector read-only metadata and approval enforcement", () => {
     groupScoped?: boolean;
     active?: boolean;
     eventOnly?: boolean;
+    oneShot?: boolean;
     changes?: Record<string, unknown>;
     direct: boolean;
   }>([
     { scope: "owned", direct: true },
+    {
+      scope: "claimed one-shot timezone edit",
+      oneShot: true,
+      changes: { timezone: "Europe/Paris" },
+      direct: false,
+    },
+    { scope: "one-shot to recurring", oneShot: true, direct: false },
+    { scope: "recurring to one-shot", changes: { delayMinutes: 60 }, direct: false },
     { scope: "other conversation", threadId: "thread-2", direct: false },
     { scope: "archived bot", archived: true, direct: false },
     { scope: "unbound private routine", threadId: null, direct: true },
@@ -6730,6 +6739,7 @@ describe("connector read-only metadata and approval enforcement", () => {
     f.prisma.thread.findUniqueOrThrow.mockResolvedValue(
       Object.assign({ id: "thread-1", groupId: null }, { botId: "bot-1" }),
     );
+    const originalCrons = input.eventOnly ? [] : [input.oneShot ? "@once" : "0 9 * * *"];
     const current = {
       id: "routine-fixture",
       botId: input.botId ?? "bot-1",
@@ -6740,10 +6750,10 @@ describe("connector read-only metadata and approval enforcement", () => {
       archived: input.archived ?? false,
       name: "Review report",
       active: input.active ?? true,
-      crons: input.eventOnly ? [] : ["0 9 * * *"],
+      crons: originalCrons,
       timezone: "UTC",
       startAt: null,
-      nextRunAt: new Date(Date.now() + 86_400_000),
+      nextRunAt: input.oneShot ? null : new Date(Date.now() + 86_400_000),
     };
     const nativeRoutineTrigger = {
       findMany: vi.fn(async () => [{ id: "event-trigger", version: 1 }]),
@@ -6753,7 +6763,7 @@ describe("connector read-only metadata and approval enforcement", () => {
       return { count: 1 };
     });
     const findFirst = vi.fn(
-      async ({ where }: { where: Record<string, unknown>; select?: { id: boolean } }) => {
+      async ({ where }: { where: Record<string, unknown>; select?: { crons: boolean } }) => {
         if (input.scope === "unverifiable") throw new Error("Ownership lookup unavailable");
         if (input.scope === "missing") return null;
         return where.id === current.id &&
@@ -6782,7 +6792,7 @@ describe("connector read-only metadata and approval enforcement", () => {
           bot: { archivedAt: null },
           OR: [{ threadId: "thread-1" }, { threadId: null, groupScoped: false }],
         },
-        select: { id: true },
+        select: { crons: true },
       });
     }
     if (input.direct) {
@@ -6801,7 +6811,7 @@ describe("connector read-only metadata and approval enforcement", () => {
         expect.objectContaining({ kind: "schedule_update", status: "intended" }),
       );
     } else {
-      expect(current.crons).toEqual(input.eventOnly ? [] : ["0 9 * * *"]);
+      expect(current.crons).toEqual(originalCrons);
       expect(updateMany).not.toHaveBeenCalled();
       expect(nativeRoutineTrigger.findMany).not.toHaveBeenCalled();
       expect(f.pauseRunForInput).toHaveBeenCalledOnce();

@@ -415,20 +415,27 @@ const SCHEDULE_TIMING_UPDATE_KEYS = new Set<string>(["id", "timezone", "startAt"
 export function isScheduleTimingOnlyUpdate(args: Record<string, unknown>): boolean {
   return (
     Object.keys(args).every((key) => SCHEDULE_TIMING_UPDATE_KEYS.has(key)) &&
+    ![args.runAt, args.delayMinutes, args.delaySeconds].some(isScheduleValueProvided) &&
     (isScheduleValueProvided(args.timezone) ||
       Object.keys(scheduleTimingArguments(args)).length > 0)
   );
 }
 
-export async function ownsScheduleUpdateTarget(
+function isRecurringSchedule(crons: string[]): boolean {
+  return crons.length > 0 && !crons.some(isOneShotRoutineCron);
+}
+
+export async function ownsRecurringScheduleUpdateTarget(
   prisma: PrismaClient,
   target: ScheduleUpdateTarget,
 ): Promise<boolean> {
   if (!target.routineId) return false;
   try {
-    return Boolean(
-      await prisma.routine.findFirst({ where: scheduleUpdateScope(target), select: { id: true } }),
-    );
+    const routine = await prisma.routine.findFirst({
+      where: scheduleUpdateScope(target),
+      select: { crons: true },
+    });
+    return routine !== null && isRecurringSchedule(routine.crons);
   } catch {
     return false;
   }
@@ -442,6 +449,7 @@ export async function updateScheduleFromTool(
     authorizedSites?: string[];
     timezone?: string;
     active?: boolean;
+    requireRecurring?: boolean;
     schedule: Record<string, unknown>;
   },
 ) {
@@ -457,6 +465,8 @@ export async function updateScheduleFromTool(
   const scope = scheduleUpdateScope(input);
   const current = await deps.prisma.routine.findFirst({ where: scope });
   if (!current) return { error: "Schedule not found in this conversation." };
+  if (input.requireRecurring && !isRecurringSchedule(current.crons))
+    return { error: "The schedule type changed. Call schedule_list and try again." };
 
   const now = new Date();
   const timezone = input.timezone ?? current.timezone;
