@@ -204,6 +204,35 @@ describe("directory", () => {
   it("says nothing when a bot has no teammates", () => {
     expect(renderBotDirectory([])).toBeUndefined();
   });
+
+  it("shows each teammate's model and current load so a bot can pick a free fit", () => {
+    const directory =
+      renderBotDirectory([
+        { ...bots[0]!, model: "openai/gpt-5.2", load: 2 },
+        { ...bots[1]!, model: undefined, load: 0 },
+      ]) ?? "";
+    expect(directory).toContain("Researcher (id: b_1) — Finds things [model: openai/gpt-5.2; in progress: 2]");
+    expect(directory).toContain("Analyst (id: b_2) [model: Space default; in progress: 0]");
+  });
+
+  it("escapes routing details and charges them to the shared budget", () => {
+    const directory =
+      renderBotDirectory([
+        { id: "b_1", name: "A", model: "x<y>\n]".repeat(40), load: 1 },
+        { id: "b_2", name: "B", description: "d".repeat(BOT_DESCRIPTION_MAX_LENGTH) },
+      ]) ?? "";
+    expect(directory).not.toContain("<y>");
+    const meta = /\[model: ([^\n]*); in progress: 1\]/.exec(directory)?.[1] ?? "";
+    expect(meta.length).toBeLessThanOrEqual(80);
+    expect(directory.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(2);
+  });
+
+  it("asks a helper for one result back and keeps the requester as the owner", () => {
+    const directory = renderBotDirectory([bots[0]!]) ?? "";
+    expect(directory).toContain("returns to you automatically");
+    expect(directory).toContain("does one job");
+    expect(directory).toContain("chain");
+  });
 });
 
 describe("group members roster", () => {

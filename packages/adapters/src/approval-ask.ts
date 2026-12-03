@@ -259,7 +259,7 @@ export function buildApprovalAskBlock(
         : undefined;
   const text = routineSiteApproval
     ? "Allow this Routine to use these sites each time it runs?"
-    : toolName === "create_space"
+    : toolName === "create_space" || toolName === "spawn_bot"
       ? `${summary}?`
       : `Review before ${summary}`;
   return {
@@ -279,7 +279,10 @@ export function buildApprovalAskBlock(
           ]
         : [
             { id: "allow", label: "Allow once" },
-            ...(alwaysLabel && !routineSiteApproval ? [{ id: "always", label: alwaysLabel }] : []),
+            // Each new Bot is the owner's decision, so no standing allowance is offered.
+            ...(alwaysLabel && !routineSiteApproval && toolName !== "spawn_bot"
+              ? [{ id: "always", label: alwaysLabel }]
+              : []),
             { id: "deny", label: "Deny" },
           ],
   };
@@ -300,6 +303,10 @@ function describeApprovalAction(toolName: string, args: Record<string, unknown>)
     const name = args.name ? String(args.name) : "Untitled";
     return `Create space “${name}”`;
   }
+  if (toolName === "spawn_bot") {
+    const name = args.name ? String(args.name) : "Untitled";
+    return `Create bot “${name}”`;
+  }
   const target = pickScopeLabel(args);
   return target ? `${toolName} → ${target}` : toolName;
 }
@@ -319,7 +326,14 @@ function formatApprovalDetail(
     );
   }
   if (fetchUrl) lines.push(`url: ${fetchUrl}`);
-  if (toolName !== "web_fetch") {
+  if (toolName === "spawn_bot") {
+    // The owner decides on the whole new Bot, so every field it would get is shown.
+    for (const key of ["name", "title", "instructions", "prompt", "computer_mode"]) {
+      const value = args[key];
+      if (value == null || value === "") continue;
+      lines.push(`${key}: ${String(value)}`);
+    }
+  } else if (toolName !== "web_fetch") {
     for (const key of ["collection", "title", "to", "subject", "amount", "body"]) {
       const value = args[key];
       if (value == null || value === "") continue;

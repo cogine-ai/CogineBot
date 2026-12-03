@@ -29,9 +29,11 @@ import {
 import { getLogger } from "@rakazo/logging";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
 import { settlePeerDelivery } from "./collaboration-policy.js";
+import { isT3TerminalStatus } from "./t3-thread-wake.js";
 
 // Direct messages within one owner's Space can finish after two repair rounds.
 const DIRECT_BOT_MESSAGE_MAX_HOPS = 8;
+const PAUSED_SOURCE_STATUSES = ["waiting_input", "waiting_takeover"] as const;
 
 export async function directPeerRunMustWait(
   tx: Prisma.TransactionClient,
@@ -218,7 +220,11 @@ function highestHop(contexts: ReadonlyArray<{ hop?: number }>): number {
   return contexts.reduce((largest, context) => Math.max(largest, context.hop ?? 0), 0);
 }
 
-async function loadPeerSourceContexts(prisma: PrismaClient, run: PeerRun) {
+/** The teammate messages the run was woken with: its whole inbox for a direct peer turn. */
+export async function loadPeerSourceContexts(
+  prisma: Pick<PrismaClient, "message">,
+  run: PeerRun,
+) {
   if (isDirectPeerRun(run) || run.receivedOutsideMessage)
     return (await loadPeerInbox(prisma, run)).map(({ context }) => context);
   const context = await loadBotMessageContext(prisma, run.sourceMessageId);
@@ -226,7 +232,7 @@ async function loadPeerSourceContexts(prisma: PrismaClient, run: PeerRun) {
 }
 
 async function loadBotMessageContext(
-  prisma: PrismaClient,
+  prisma: Pick<PrismaClient, "message">,
   sourceMessageId: string | null | undefined,
 ) {
   if (!sourceMessageId) return undefined;
@@ -261,7 +267,11 @@ export async function messageBot(
     files?: Array<Extract<MessageBlock, { kind: "image" | "file" }>>;
     attachmentFingerprints?: string[];
   },
-  options?: { allowTerminalSource?: boolean },
+  options?: {
+    allowTerminalSource?: boolean;
+    /** The platform reports, for a turn paused on the owner, that it is waiting. */
+    allowPausedSource?: boolean;
+  },
 ) {
   if (sender.id !== run.botId)
     return { ok: false as const, error: "source bot does not match the run" };
@@ -299,10 +309,10 @@ export async function messageBot(
   const sourceContext =
     request ?? sourceContexts.find((context) => context.fromBotId === target.id);
   const intent = handoff ? "request" : (input.intent ?? (request ? "result" : "request"));
+  const platformReturn =
+    options?.allowTerminalSource === true || options?.allowPausedSource === true;
   const returnsToSender =
-    options?.allowTerminalSource === true &&
-    (intent === "result" || intent === "status") &&
-    Boolean(request);
+    platformReturn && (intent === "result" || intent === "status") && Boolean(request);
   const returnsToPeer =
     (intent === "result" || intent === "status") && sourceContext?.fromBotId === target.id;
   if (botMessageHopExhausted(hop, DIRECT_BOT_MESSAGE_MAX_HOPS) && !returnsToSender) {
@@ -382,6 +392,7 @@ export async function messageBot(
           targetUserId: run.userId,
           toolName: "message_bot",
           allowTerminalSource: options?.allowTerminalSource,
+          allowPausedSource: options?.allowPausedSource,
         });
         for (const threadId of [run.threadId, targetThreadId].sort()) {
           await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} FOR UPDATE`;
@@ -415,7 +426,9 @@ export async function messageBot(
             userId: run.userId,
             status: options?.allowTerminalSource
               ? { in: ["completed", "failed", "cancelled"] }
-              : "running",
+              : options?.allowPausedSource
+                ? { in: [...PAUSED_SOURCE_STATUSES] }
+                : "running",
           },
           select: { id: true },
         });
@@ -670,7 +683,7 @@ export async function returnBotMessageOutcome(
 ) {
   const current = await deps.prisma.run.findUnique({
     where: { id: run.id },
-    select: { origin: true, trigger: true, collaborationStatus: true },
+    select: { origin: true, trigger: true, collaborationStatus: true, status: true },
   });
   if (current?.collaborationStatus === "policy_disabled") {
     await settlePeerDelivery(deps, run.id, "policy_disabled");
@@ -708,6 +721,12 @@ export async function returnBotMessageOutcome(
   if (alreadyReturned) {
     return finish();
   }
+  if (current?.status === "completed" && (await peerRequestWorkInFlight(deps.prisma, run.id))) {
+    // The work continues through this Bot's own executor. Its end, not this turn, answers the
+    // request, so the delivery stays waiting and nothing is sent now.
+    await markBotOutcomeReturned(deps.prisma, run.id);
+    return true;
+  }
   const outcome = await messageBot(
     deps,
     sourceRun,
@@ -743,4 +762,26 @@ async function markBotOutcomeReturned(prisma: PrismaClient, runId: string) {
 
 function isUniqueConstraintError(error: unknown) {
   return Boolean(error && typeof error === "object" && "code" in error && error.code === "P2002");
+}
+
+/**
+ * Whether executor work started for a teammate request is still under way: a T3 thread linked to
+ * it that has not reported its end, or whose last event has not yet reached the Bot. The run in
+ * `currentRunId` is the one handling that event now, so its own wake does not count.
+ */
+export async function peerRequestWorkInFlight(
+  prisma: Pick<PrismaClient, "t3ThreadBinding">,
+  requestRunId: string,
+  options: { currentRunId?: string } = {},
+): Promise<boolean> {
+  const bindings = await prisma.t3ThreadBinding.findMany({
+    where: { requestRunId, stoppedAt: null },
+    select: { status: true, terminalRunId: true, watching: true, wakeKey: true, wakeRunId: true },
+  });
+  return bindings.some((binding) => {
+    const ended =
+      !binding.watching || (binding.terminalRunId !== null && isT3TerminalStatus(binding.status));
+    const wakePending = binding.wakeKey !== null && binding.wakeRunId !== options.currentRunId;
+    return !ended || wakePending;
+  });
 }

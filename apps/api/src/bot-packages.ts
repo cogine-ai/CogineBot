@@ -103,6 +103,7 @@ const fleetTools = [
   "update_bot",
   "archive_bot",
   "message_bot",
+  "recall_bot_request",
   "handoff_to_bot",
   "connect_agent",
   "respond_agent_connection",

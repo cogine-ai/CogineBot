@@ -3,6 +3,31 @@ import { buildApprovalAskBlock } from "./approval-ask.js";
 import { connectorBatchActionNames } from "./composio-batch.js";
 
 describe("buildApprovalAskBlock", () => {
+  it("shows the owner every field of a bot a Bot wants to create", () => {
+    const block = buildApprovalAskBlock(
+      "effect",
+      "spawn_bot",
+      {
+        name: "Tester",
+        title: "Verifies candidates",
+        instructions: "Run the project tests and report.",
+        prompt: "Verify the fix",
+        computer_mode: "dedicated",
+      },
+      [],
+    );
+    expect(block.text).toBe("Create bot “Tester”?");
+    expect(block.actions).toEqual([
+      { id: "allow", label: "Allow once" },
+      { id: "deny", label: "Deny" },
+    ]);
+    expect(block.detail).toContain("name: Tester");
+    expect(block.detail).toContain("title: Verifies candidates");
+    expect(block.detail).toContain("instructions: Run the project tests and report.");
+    expect(block.detail).toContain("prompt: Verify the fix");
+    expect(block.detail).toContain("computer_mode: dedicated");
+  });
+
   it("retains every batch occurrence, long argument and destination in expandable details", () => {
     const wrapper = "COMPOSIO_MULTI_EXECUTE_TOOL";
     const body = `${"x".repeat(9_100)} final line`;

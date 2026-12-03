@@ -276,6 +276,17 @@ import {
   separateRestrictedPeerInbox,
 } from "./bot-messages.js";
 import {
+  blockedDetail,
+  formatOutstandingDelegations,
+  linkT3BindingToPeerRequest,
+  loadOutstandingDelegations,
+  loadTeammateDirectory,
+  recallBotRequest,
+  reportPeerRunBlocked,
+  returnDeferredPeerOutcome,
+  servedPeerRequest,
+} from "./peer-delegations.js";
+import {
   allowPrivateHttpSecretOrigins,
   BOT_SECRET_HTTP_APPROVAL_CHANGED,
   BotSecretHttpRequestError,
@@ -3202,6 +3213,26 @@ export function createRunExecutor(deps: ExecutorDeps) {
           tools: preloadedConnectorTools,
           tasks: continuation?.tasks,
         });
+        // Work this Bot handed out that has not come back, so it can judge without polling.
+        const outstandingDelegations = await loadOutstandingDelegations(deps.prisma, {
+          spaceId: run.spaceId,
+          userId: run.userId,
+          botId: bot.id,
+        })
+          .then(formatOutstandingDelegations)
+          .catch(() => undefined);
+        // The teammate request this run works on, if any; a T3 task it starts works on it too.
+        let servedRequest: ReturnType<typeof servedPeerRequest> | undefined;
+        const servedRequestOnce = () =>
+          (servedRequest ??= servedPeerRequest(deps.prisma, run, continuation?.bindingId).catch(
+            () => undefined,
+          ));
+        const reportBlockedToRequester = (blocks: readonly MessageBlock[]) =>
+          reportPeerRunBlocked(deps, run, bot, {
+            pauseKey: String(fence),
+            detail: blockedDetail(blocks),
+            continuationBindingId: continuation?.bindingId,
+          }).catch((error) => getLogger().error("peer blocked report", error));
         // What this run reads and calls is recorded on any delegated task it starts or steers. It is
         // stored as it grows, so a run that paused for approval still has it when it resumes.
         let contextUsageWrite: Promise<unknown> = Promise.resolve();
@@ -4147,6 +4178,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (paused) {
               resumablePauseApplied = true;
               stopHeartbeatAfterCompletion();
+              await reportBlockedToRequester(input.blocks);
             }
             return paused;
           } catch (error) {
@@ -4164,6 +4196,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (paused) {
               resumablePauseApplied = true;
               stopHeartbeatAfterCompletion();
+              await reportBlockedToRequester([]);
             }
             return paused;
           } catch (error) {
@@ -9242,6 +9275,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (!sent.ok) return finish({ error: sent.error });
             return finish({ ok: true, botId: sent.botId, name: sent.name, note: sent.note });
           }
+          if (name === "recall_bot_request") {
+            const recalled = await recallBotRequest(
+              deps,
+              { id: bot.id, spaceId: run.spaceId, userId: run.userId },
+              String(args.request_id ?? ""),
+            );
+            return finish(recalled.ok ? recalled : { error: recalled.error });
+          }
           if (name === "connect_agent") {
             const result = await connectAgent(
               deps,
@@ -9500,7 +9541,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   result,
                   used: contextUsage.snapshot(),
                 },
-              ).catch((error) =>
+              )
+                .then(async (bindingId) => {
+                  const served = bindingId ? await servedRequestOnce() : undefined;
+                  // A thread started for a teammate's request answers it when the work ends.
+                  if (bindingId && served)
+                    await linkT3BindingToPeerRequest(deps.prisma, {
+                      bindingId,
+                      botId: bot.id,
+                      requestRunId: served.request.id,
+                    });
+                })
+                .catch((error) =>
                 getLogger().warn("T3 thread watch was not recorded", {
                   reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
                 }),
@@ -9788,30 +9840,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const botDirectory = thread.groupId
           ? undefined
           : renderBotDirectory(
-              (
-                await deps.prisma.bot.findMany({
-                  where: {
-                    spaceId: run.spaceId,
-                    userId: run.userId,
-                    archivedAt: null,
-                    id: { not: bot.id },
-                    thread: { isNot: null },
-                  },
-                  select: {
-                    id: true,
-                    name: true,
-                    title: true,
-                    description: true,
-                  },
-                  orderBy: { createdAt: "asc" },
-                  take: BOT_DIRECTORY_LIMIT,
-                })
-              ).map((peer) => ({
-                id: peer.id,
-                name: peer.name,
-                title: peer.title,
-                description: peer.description,
-              })),
+              await loadTeammateDirectory(deps.prisma, {
+                spaceId: run.spaceId,
+                userId: run.userId,
+                botId: bot.id,
+                limit: BOT_DIRECTORY_LIMIT,
+              }),
             );
 
         if (heldForTakeover) {
@@ -9963,6 +9997,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   : undefined,
                 continuationInstruction: continuationInstruction
                   ? redactSecrets(continuationInstruction, runSecrets)
+                  : undefined,
+                outstandingDelegations: outstandingDelegations
+                  ? redactSecrets(outstandingDelegations, runSecrets)
                   : undefined,
                 hasHistoricalContext: historicalContext.length > 0,
                 historyRetrievalEnabled: contextStrategy !== "current",
@@ -10921,6 +10958,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
               botMessageOutcome?.text ?? "",
               botMessageOutcome?.intent,
             ).catch((error) => getLogger().error("bot message result return", error));
+          } else if (continuation?.bindingId) {
+            // A wake or check of a T3 task started for a teammate's request reports back to it.
+            await returnDeferredPeerOutcome(deps, run, bot, {
+              continuationBindingId: continuation.bindingId,
+              outcome: botMessageOutcomeFromMidTurn(text, midTurnUserTexts),
+            }).catch((error) => getLogger().error("deferred peer result return", error));
           }
           const notifyBody = completionNotificationPreview(
             completed.historyRevoked ? HISTORY_SOURCE_UNAVAILABLE : text,
