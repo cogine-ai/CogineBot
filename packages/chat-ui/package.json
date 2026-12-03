@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./native": "./src/markdown.native.tsx",
+    "./copy-text-web": "./src/copy-text.web.ts",
     "./web": "./src/markdown.web.tsx",
     "./mermaid": "./src/mermaid.ts",
     "./announcement-visibility": "./src/announcement-visibility.ts",
