@@ -432,8 +432,9 @@ export function reduceThreadSnapshot(
     const previous = prev.runActivities ?? [];
     const run = activeThreadRuns(prev).find((candidate) => candidate.id === event.runId);
     const activities =
-      (event.type === "run.activity" || event.type === "thread.message.created") &&
-      run?.status !== "running"
+      event.seq <= prev.cursor ||
+      ((event.type === "run.activity" || event.type === "thread.message.created") &&
+        run?.status !== "running")
         ? previous
         : reduceRunActivities(previous, event);
     if (event.type === "run.activity") return { ...prev, cursor, runActivities: activities };

@@ -99,6 +99,24 @@ describe("conversation run status", () => {
     expect(status(newStep)?.kind).toBe("subagent");
   });
 
+  it("keeps work status hidden when replaying a reply older than the latest phase", () => {
+    const reply = (seq: number) =>
+      frame(seq, "thread.message.created", {
+        role: "bot",
+        messageId: `reply-${seq}`,
+        messageSeq: seq,
+        blocks: [{ kind: "text", text: "Reply" }],
+      });
+    const latest = apply(
+      { ...initial, olderCursor: 1 },
+      frame(2, "run.activity", { attempt: 1, stepId: 1, phase: "start", kind: "shell" }),
+      reply(3),
+    );
+    const replayed = apply(latest, reply(1));
+    expect(replayed.messages.some((message) => message.id === "reply-1")).toBe(true);
+    expect(status(replayed)).toBeUndefined();
+  });
+
   it("clears activity across pause, resume, and failure", () => {
     const active = apply(
       initial,
