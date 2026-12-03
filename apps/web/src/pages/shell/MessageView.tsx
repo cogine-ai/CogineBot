@@ -33,8 +33,8 @@ import {
   PopoverTrigger,
 } from "@rakazo/ui-web";
 import { Copy, MoreHorizontal, Reply, Smile } from "lucide-react";
-import type { ReactNode } from "react";
-import { memo, useState } from "react";
+import type { MouseEvent, ReactNode } from "react";
+import { memo, useRef, useState } from "react";
 import { ArtifactFileCard } from "../../components/ArtifactFileCard";
 import { AskCard } from "../../components/AskCard";
 import { CollaborationMarker } from "../../components/ai/CollaborationMarker";
@@ -50,6 +50,7 @@ import {
 } from "../../components/ToolActivityDisclosure";
 import { SkillDraftCard } from "../../components/teach/SkillDraftCard";
 import type { ArtifactTarget } from "../../lib/artifact-open";
+import { writeClipboard } from "../../lib/copy-text";
 import { copyableMessageText } from "../../lib/message-text";
 import { messageProviderLabel } from "../../lib/messaging";
 import type { PageBlock } from "../../lib/page-cards";
@@ -111,23 +112,38 @@ export function MessageHoverActions({
   onReact: (message: ThreadMessage, reaction: MessageReaction) => Promise<void>;
 }) {
   const { t } = useLingui();
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [reactionsOpen, setReactionsOpen] = useState(false);
 
   // Streaming progress bubbles keep hover free for selection / stop clicks.
   if (message.id.startsWith("progress:")) return null;
 
-  function copyMessage() {
+  function copyMessage(event: MouseEvent<HTMLElement>) {
+    const item = event.currentTarget;
     const text = copyableMessageText(message);
-    if (!text || !navigator.clipboard) return;
-    void navigator.clipboard.writeText(text).catch(() => undefined);
+    setCopyFailed(!text);
+    if (!text) return;
+    void writeClipboard(text).then((ok) => {
+      setCopyFailed(!ok);
+      // The fallback can restore focus to the closing item before it unmounts.
+      const trigger = moreTriggerRef.current;
+      if (document.activeElement === item && trigger?.getAttribute("aria-expanded") === "false") {
+        trigger.focus({ preventScroll: true });
+      }
+    });
   }
 
   const iconButtonClass =
     "grid h-7 w-7 place-items-center text-muted-foreground transition-colors hover:text-foreground";
 
   return (
-    <MessageHoverMetadata pinned={moreOpen || reactionsOpen} side={side} compact={compact}>
+    <MessageHoverMetadata
+      pinned={moreOpen || reactionsOpen || copyFailed}
+      side={side}
+      compact={compact}
+    >
       <div data-testid="message-hover-actions" className="flex items-center gap-0.5">
         {canReactToThreadMessage(message) ? (
           <Popover open={reactionsOpen} onOpenChange={setReactionsOpen}>
@@ -175,6 +191,7 @@ export function MessageHoverActions({
         </button>
         <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
           <DropdownMenuTrigger
+            ref={moreTriggerRef}
             aria-label={t`More`}
             className={cn(
               iconButtonClass,
@@ -199,6 +216,12 @@ export function MessageHoverActions({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        <span
+          role="status"
+          className={copyFailed ? "whitespace-nowrap text-xs text-destructive" : "sr-only"}
+        >
+          {copyFailed ? <Trans>Copy failed</Trans> : null}
+        </span>
       </div>
     </MessageHoverMetadata>
   );
