@@ -1951,35 +1951,6 @@ describe("Run progress delivery", () => {
     return f;
   }
 
-  it.each(["status", "question"] as const)(
-    "keeps both sources of a mixed teammate inbox (%s)",
-    async (secondIntent) => {
-      const f = peerStatusFixture();
-      const inbox = [
-        { id: "peer-message", from: "Scheduler", intent: "status", text: "The hall is open." },
-        { id: "peer-next", from: "Coordinator", intent: secondIntent, text: "Check the desk." },
-      ].map(({ id, from, intent, text }) => ({
-        id,
-        blocks: [
-          { kind: "bot_message_received", fromBotId: id, fromBotName: from, intent, text, hop: 1 },
-        ],
-      }));
-      f.prisma.message.findMany.mockImplementation(async (query) =>
-        query?.where?.OR?.some(({ id }) => id === "peer-message") ? inbox : [],
-      );
-      f.runtimeRun.mockImplementation(async function* () {
-        yield { type: "done", text: "Handled." };
-      });
-      await f.run();
-      const prompt = f.runtimeRun.mock.calls[0]![0].prompt;
-      const evidence = prompt.split("<reply_material>")[1]!.split("</reply_material>")[0]!;
-      expect(JSON.parse(evidence)).toMatchObject([
-        { author: "Scheduler", excerpts: ["The hall is open."] },
-        { author: "Coordinator", excerpts: ["Check the desk."] },
-      ]);
-    },
-  );
-
   it.each([false, true])(
     "publishes an explicit peer update only before an input pause (pausing=%s)",
     async (pausing) => {
@@ -11343,125 +11314,6 @@ describe("watching T3 threads after a launch or send", () => {
   });
 });
 
-describe("recording what a run used for a delegated task", () => {
-  const t3Tool = (toolName: string): ConnectorTool => ({
-    name: `mcp__t3__${toolName}`,
-    description: toolName,
-    readOnly: true,
-    inputSchema: { type: "object", properties: {} },
-    route: { connectorId: "mcp", resourceId: "server-t3", toolName },
-  });
-  const receipt = { structuredContent: { threadId: "t3-1", runId: "run-1" }, content: [] };
-
-  async function launchAfter(
-    prelude: Array<{ name: string; args: Record<string, unknown>; executionId: string }>,
-  ) {
-    const record = vi.spyOn(T3Binding, "recordT3ThreadBinding").mockResolvedValue("binding-1");
-    const f = fixture({
-      name: "mcp__t3__t3_thread_read",
-      builtin: false,
-      otherTools: [t3Tool("t3_thread_launch")],
-    });
-    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_read" };
-    f.execute.mockImplementation(async function* (call) {
-      yield {
-        type: "result" as const,
-        data: call.route?.toolName === "t3_thread_launch" ? receipt : {},
-      };
-    });
-    f.setCalls([
-      ...prelude,
-      { name: "mcp__t3__t3_thread_launch", args: { title: "Fix" }, executionId: "launch" },
-    ]);
-    try {
-      await f.run();
-      return { calls: [...record.mock.calls], f };
-    } finally {
-      record.mockRestore();
-    }
-  }
-
-  it("passes the skill it read and the tools it ran to the binding", async () => {
-    const { calls } = await launchAfter([
-      { name: "skill_read", args: { name: "T3 使用说明" }, executionId: "skill" },
-      { name: "mcp__t3__t3_thread_read", args: { threadId: "t3-1" }, executionId: "read" },
-    ]);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]![1].used).toEqual({
-      skills: ["T3 使用说明"],
-      tools: ["server-t3:t3_thread_read", "server-t3:t3_thread_launch"],
-    });
-  });
-
-  it("stores what the run used as it grows and takes it back after a pause", async () => {
-    const record = vi.spyOn(T3Binding, "recordT3ThreadBinding").mockResolvedValue("binding-1");
-    const f = fixture({
-      name: "mcp__t3__t3_thread_launch",
-      builtin: false,
-      otherTools: [],
-    });
-    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_launch" };
-    // The run paused before this attempt; it had already read the skill and the thread.
-    Object.assign(f.runRecord, {
-      contextUsage: { skills: ["T3 使用说明"], tools: ["server-t3:t3_thread_read"] },
-    });
-    f.execute.mockImplementation(async function* () {
-      yield { type: "result" as const, data: receipt };
-    });
-    f.setCalls([{ args: { id: "item-1" }, executionId: "launch" }]);
-    try {
-      await f.run();
-      expect(record.mock.calls[0]![1].used).toEqual({
-        skills: ["T3 使用说明"],
-        tools: ["server-t3:t3_thread_read", "server-t3:t3_thread_launch"],
-      });
-      expect(f.prisma.run.updateMany).toHaveBeenCalledWith({
-        where: { id: f.runRecord.id },
-        data: {
-          contextUsage: {
-            skills: ["T3 使用说明"],
-            tools: ["server-t3:t3_thread_read", "server-t3:t3_thread_launch"],
-          },
-        },
-      });
-    } finally {
-      record.mockRestore();
-    }
-  });
-
-  it("does not count a skill that could not be read", async () => {
-    const { calls } = await launchAfter([
-      { name: "skill_read", args: { name: "No such skill" }, executionId: "skill" },
-    ]);
-    expect(calls[0]![1].used).toEqual({ skills: [], tools: ["server-t3:t3_thread_launch"] });
-  });
-
-  it("records a tool the Bot ran through the lazy catalog by its catalog id", async () => {
-    const record = vi.spyOn(T3Binding, "recordT3ThreadBinding").mockResolvedValue("binding-1");
-    const f = fixture({ name: "mcp__t3__t3_thread_launch", catalog: true });
-    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_launch" };
-    f.execute.mockImplementation(async function* () {
-      yield { type: "result" as const, data: receipt };
-    });
-    f.setCalls([
-      {
-        args: { id: "item-1" },
-        executionId: "launch",
-        catalogId: "server-t3:t3_thread_launch",
-      },
-    ]);
-    try {
-      await f.run();
-      expect(record.mock.calls[0]![1].used).toEqual({
-        skills: [],
-        tools: ["server-t3:t3_thread_launch"],
-      });
-    } finally {
-      record.mockRestore();
-    }
-  });
-});
-
 describe("stopping a T3 thread the Bot started", () => {
   async function interrupt(outcome: "result" | "error" = "result", stopFails = false) {
     const stop = vi.spyOn(T3Binding, "recordT3ThreadStop");
@@ -11516,39 +11368,12 @@ describe("continuing a delegated task", () => {
     inputSchema: { type: "object", properties: { threadId: { type: "string" } } },
     route: { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_read" },
   };
-  const wrappers: ConnectorTool[] = [
-    {
-      name: "connectors_search_tools",
-      description: "Search connected MCP tools",
-      readOnly: true,
-      inputSchema: { type: "object" },
-      route: { connectorId: "mcp", toolName: "__catalog_search" },
-    },
-    {
-      name: "connectors_execute_tool",
-      description: "Run an MCP tool by id",
-      inputSchema: { type: "object" },
-      route: { connectorId: "mcp", toolName: "__catalog_execute" },
-    },
-  ];
-  const wakeNonce = "t3-wake:binding-1:terminal:run-1";
 
   function wakeFixture(options: {
-    context?: {
-      bindingId?: string;
-      skillNames: string[];
-      toolIds: string[];
-      tasks?: { title: string; t3ThreadId: string }[];
-    };
-    loaded?: ConnectorTool[] | Error;
+    context?: { bindingId?: string; tasks?: { title: string; t3ThreadId: string }[] };
     trigger?: string;
-    /** What discovery offers; the default is the lazy catalog wrappers alone. */
-    offered?: ConnectorTool[];
   }) {
-    const loadTools = vi.fn(async (_ids: readonly string[]) => {
-      if (options.loaded instanceof Error) throw options.loaded;
-      return options.loaded ?? [];
-    });
+    const loadTools = vi.fn(async (_ids: readonly string[]) => [readTool]);
     const loadContext = vi
       .spyOn(T3Binding, "loadT3ContinuationContext")
       .mockResolvedValue(options.context);
@@ -11561,227 +11386,53 @@ describe("continuing a delegated task", () => {
           adapterVersion: "1",
           capabilities: { discover: true, oauth: false, secretsBrokered: false },
         }),
-        discoverTools: async () => options.offered ?? wrappers,
+        discoverTools: async () => [],
         loadTools,
         execute: vi.fn(async function* () {
           yield { type: "result" as const, data: { thread: "read" } };
         }),
       },
     });
-    Object.assign(f.runRecord, { clientNonce: wakeNonce });
     f.setCalls([]);
     return { f, loadTools, loadContext };
   }
   const request = (f: ReturnType<typeof fixture>) => f.runtimeRun.mock.calls[0]![0];
 
-  it("starts with the skill body in its instructions and the tools listed directly", async () => {
-    const { f, loadTools, loadContext } = wakeFixture({
-      context: {
-        bindingId: "binding-1",
-        skillNames: ["T3 使用说明"],
-        toolIds: ["server-t3:t3_thread_read"],
-      },
-      loaded: [readTool],
-    });
-    try {
-      await f.run();
-      expect(loadContext).toHaveBeenCalledWith(
-        f.prisma,
-        expect.objectContaining({
-          trigger: "cloud_agent",
-          clientNonce: wakeNonce,
-          botId: f.runRecord.botId,
-        }),
-      );
-      expect(loadTools).toHaveBeenCalledWith(["server-t3:t3_thread_read"], expect.anything());
-      const sent = request(f);
-      // The catalog wrappers stay, and the real tool is listed beside them with its parameters.
-      expect(sent.tools.map((tool) => tool.name)).toEqual(
-        expect.arrayContaining(["connectors_search_tools", "mcp__t3__t3_thread_read"]),
-      );
-      expect(sent.tools.find((tool) => tool.name === "mcp__t3__t3_thread_read")).toMatchObject({
-        route: { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_read" },
-        inputSchema: readTool.inputSchema,
-      });
-      expect(sent.instructions).toContain("This run continues delegated work");
-      expect(sent.instructions).toContain("mcp__t3__t3_thread_read");
-      expect(sent.instructions).toContain("T3 工具按它们自带的说明调用");
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-
-  it("calls a pre-loaded tool straight through, with its own route", async () => {
-    const { f } = wakeFixture({
-      context: { bindingId: "binding-1", skillNames: [], toolIds: ["server-t3:t3_thread_read"] },
-      loaded: [readTool],
-    });
-    f.setCalls([
-      { name: "mcp__t3__t3_thread_read", args: { threadId: "t3-1" }, executionId: "read" },
-    ]);
-    try {
-      await f.run();
-      expect(f.resolvedRoutes).toEqual([
-        expect.objectContaining({
-          connectorId: "mcp",
-          resourceId: "server-t3",
-          toolName: "t3_thread_read",
-        }),
-      ]);
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-
-  it("adds what the run uses to the task it continues, so the next check starts with it", async () => {
-    const { f } = wakeFixture({
-      context: { bindingId: "binding-1", skillNames: [], toolIds: [] },
-      offered: [readTool],
-    });
-    const add = vi.spyOn(T3Binding, "addT3BindingUsage").mockResolvedValue(undefined);
-    f.tool.route = readTool.route;
-    f.setCalls([
-      { name: "mcp__t3__t3_thread_read", args: { threadId: "t3-1" }, executionId: "read" },
-    ]);
-    try {
-      await f.run();
-      expect(add).toHaveBeenCalledWith(
-        f.prisma,
-        { botId: f.runRecord.botId, spaceId: f.runRecord.spaceId, userId: f.runRecord.userId },
-        "binding-1",
-        { skills: [], tools: ["server-t3:t3_thread_read"] },
-      );
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-
-  it("gives a run a person started the tasks in flight and what they used", async () => {
+  it("names the tasks in flight for a run a person started, without loading their tools", async () => {
     const { f, loadTools, loadContext } = wakeFixture({
       trigger: "user",
       context: {
-        skillNames: ["T3 使用说明"],
-        toolIds: ["server-t3:t3_thread_read"],
         tasks: [
           { title: "Fix the parser", t3ThreadId: "t3-a" },
           { title: "Add the tests", t3ThreadId: "t3-b" },
         ],
       },
-      loaded: [readTool],
     });
-    const add = vi.spyOn(T3Binding, "addT3BindingUsage").mockResolvedValue(undefined);
-    Object.assign(f.runRecord, { clientNonce: null });
-    f.tool.route = readTool.route;
-    f.setCalls([
-      { name: "mcp__t3__t3_thread_read", args: { threadId: "t3-a" }, executionId: "read" },
-    ]);
     try {
       await f.run();
       expect(loadContext).toHaveBeenCalledWith(
         f.prisma,
         expect.objectContaining({ trigger: "user", botId: f.runRecord.botId }),
       );
-      expect(loadTools).toHaveBeenCalledWith(["server-t3:t3_thread_read"], expect.anything());
+      expect(loadTools).not.toHaveBeenCalled();
       const sent = request(f);
-      expect(sent.tools.map((tool) => tool.name)).toContain("mcp__t3__t3_thread_read");
+      expect(sent.tools.map((tool) => tool.name)).not.toContain("mcp__t3__t3_thread_read");
       expect(sent.instructions).toContain(
         `${JSON.stringify("Fix the parser")} (T3 thread ${JSON.stringify("t3-a")})`,
       );
       expect(sent.instructions).toContain(
         `${JSON.stringify("Add the tests")} (T3 thread ${JSON.stringify("t3-b")})`,
       );
-      expect(sent.instructions).toContain("T3 工具按它们自带的说明调用");
-      // Several tasks are in flight, so what the run used belongs to none of them.
-      expect(add).not.toHaveBeenCalled();
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-
-  it("adds nothing a person's run used to the one task in flight", async () => {
-    const { f } = wakeFixture({
-      trigger: "user",
-      context: {
-        skillNames: [],
-        toolIds: [],
-        tasks: [{ title: "Fix the parser", t3ThreadId: "t3-a" }],
-      },
-      offered: [readTool],
-    });
-    const add = vi.spyOn(T3Binding, "addT3BindingUsage").mockResolvedValue(undefined);
-    f.tool.route = readTool.route;
-    f.setCalls([
-      { name: "mcp__t3__t3_thread_read", args: { threadId: "t3-a" }, executionId: "read" },
-    ]);
-    try {
-      await f.run();
-      // The person may be asking about something else, so the task keeps only what its own work used.
-      expect(add).not.toHaveBeenCalled();
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-
-  it("names the tasks in flight even when nothing was recorded for them", async () => {
-    const { f, loadTools } = wakeFixture({
-      trigger: "user",
-      context: {
-        skillNames: [],
-        toolIds: [],
-        tasks: [{ title: "Fix the parser", t3ThreadId: "t3-a" }],
-      },
-    });
-    try {
-      await f.run();
-      expect(loadTools).not.toHaveBeenCalled();
-      expect(request(f).instructions).toContain("Fix the parser");
     } finally {
       vi.restoreAllMocks();
     }
   });
 
   it("adds nothing for a run that is not a continuation", async () => {
-    const { f, loadTools } = wakeFixture({ context: undefined, trigger: "user" });
+    const { f } = wakeFixture({ context: undefined, trigger: "user" });
     try {
       await f.run();
-      expect(loadTools).not.toHaveBeenCalled();
-      expect(request(f).tools.map((tool) => tool.name)).not.toContain("mcp__t3__t3_thread_read");
-      expect(request(f).instructions).not.toContain("This run continues delegated work");
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-
-  it("does not list a tool twice when the run already offers it directly", async () => {
-    // The server is small enough that its tools are offered without the catalog.
-    const { f } = wakeFixture({
-      context: { bindingId: "binding-1", skillNames: [], toolIds: ["server-t3:t3_thread_read"] },
-      loaded: [readTool],
-      offered: [readTool],
-    });
-    try {
-      await f.run();
-      const names = request(f).tools.map((tool) => tool.name);
-      expect(names.filter((name) => name === "mcp__t3__t3_thread_read")).toHaveLength(1);
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-
-  it("runs without the pre-loaded tools when loading them fails", async () => {
-    const { f } = wakeFixture({
-      context: {
-        bindingId: "binding-1",
-        skillNames: ["T3 使用说明"],
-        toolIds: ["server-t3:t3_thread_read"],
-      },
-      loaded: new Error("server offline"),
-    });
-    try {
-      await f.run();
-      expect(request(f).tools.map((tool) => tool.name)).not.toContain("mcp__t3__t3_thread_read");
-      // The skill still arrives, and the run is not failed for it.
-      expect(request(f).instructions).toContain("T3 工具按它们自带的说明调用");
+      expect(request(f).instructions).not.toContain("Delegated tasks in flight");
     } finally {
       vi.restoreAllMocks();
     }
@@ -11791,7 +11442,7 @@ describe("continuing a delegated task", () => {
     const f = fixture({});
     f.setCalls([]);
     await f.run();
-    expect(request(f).instructions).not.toContain("This run continues delegated work");
+    expect(request(f).instructions).not.toContain("Delegated tasks in flight");
   });
 });
 

@@ -1,19 +1,11 @@
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
-import { ACTIVE_RUN_STATUSES, isConversationalRun } from "@rakazo/core";
-import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
+import { isConversationalRun } from "@rakazo/core";
+import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem, runAsTenant } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
-import {
-  type ContinuationContext,
-  type ContinuationTask,
-  MAX_CONTEXT_SKILLS,
-  MAX_CONTEXT_TASKS,
-  MAX_CONTEXT_TOOLS,
-  mergeRecent,
-  type RunContextUsage,
-} from "./continuation-context.js";
+import { type ContinuationTask, MAX_CONTEXT_TASKS } from "./continuation-context.js";
 import { cancelScheduleFromTool } from "./schedule-tools.js";
 import {
   buildT3WakePrompt,
@@ -86,8 +78,6 @@ export type T3BindingInput = {
   toolName: string;
   args: Record<string, unknown>;
   result: unknown;
-  /** What the run read and called so far; a continuation run of this task starts with it. */
-  used?: RunContextUsage;
 };
 
 async function scheduleWatch(
@@ -131,13 +121,6 @@ export async function recordT3ThreadBinding(
       : undefined;
   const nextCheckAt = new Date(Date.now() + T3_POLL_MS);
   const key = { botId: input.botId, serverId: input.serverId, t3ThreadId };
-  // Each send adds to what earlier runs of this task used; none of it is dropped.
-  const earlier = input.used
-    ? await deps.prisma.t3ThreadBinding.findUnique({
-        where: { botId_serverId_t3ThreadId: key },
-        select: { skillNames: true, toolIds: true },
-      })
-    : null;
   const state = {
     threadId: input.threadId,
     environmentId,
@@ -157,15 +140,8 @@ export async function recordT3ThreadBinding(
       : messageId
         ? { messagePosition: null, messageId }
         : {}),
-    messagesDueAt: null,
     errorCount: 0,
     nextCheckAt,
-    ...(input.used
-      ? {
-          skillNames: mergeRecent(earlier?.skillNames ?? [], input.used.skills, MAX_CONTEXT_SKILLS),
-          toolIds: mergeRecent(earlier?.toolIds ?? [], input.used.tools, MAX_CONTEXT_TOOLS),
-        }
-      : {}),
   };
   const binding = await deps.prisma.t3ThreadBinding.upsert({
     where: { botId_serverId_t3ThreadId: key },
@@ -223,22 +199,18 @@ type ContinuationRun = {
   threadId: string;
 };
 
-export type T3ContinuationContext = ContinuationContext & {
+export type T3ContinuationContext = {
   /**
-   * The one task a wake or check continues; what the run uses is added to it. A run that serves a
-   * person continues no task in particular, even when only one is in flight, because the person may
-   * be asking about something else; a task it starts or steers still records what it used.
+   * The one task a wake or check continues. A run that serves a person continues no task in
+   * particular, even when only one is in flight, because the person may be asking about something
+   * else.
    */
   bindingId?: string;
   /** The tasks in flight, named for a run that serves a person. A wake or check has its own task. */
   tasks?: ContinuationTask[];
 };
 
-/**
- * The tasks of this Bot that the chat is still watching, merged for a run that serves a person:
- * the skills and tools the tasks used, capped as for a single task with the newest task's entries
- * surviving a cap, and each task named with its own thread id.
- */
+/** The tasks of this Bot that the chat is still watching, each named with its own thread id. */
 async function loadActiveTasksContext(
   prisma: Pick<PrismaClient, "t3ThreadBinding">,
   run: ContinuationRun,
@@ -252,32 +224,22 @@ async function loadActiveTasksContext(
       watching: true,
       stoppedAt: null,
     },
-    select: { id: true, title: true, t3ThreadId: true, skillNames: true, toolIds: true },
+    select: { id: true, title: true, t3ThreadId: true },
     orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
     take: MAX_CONTEXT_TASKS,
   });
   if (!rows.length) return undefined;
-  // Oldest first, so the newest task's skills and tools are the ones a cap keeps.
-  const ordered = rows.reverse();
   return {
-    skillNames: ordered.reduce<string[]>(
-      (merged, row) => mergeRecent(merged, row.skillNames, MAX_CONTEXT_SKILLS),
-      [],
-    ),
-    toolIds: ordered.reduce<string[]>(
-      (merged, row) => mergeRecent(merged, row.toolIds, MAX_CONTEXT_TOOLS),
-      [],
-    ),
-    tasks: ordered.map((row) => ({ title: row.title, t3ThreadId: row.t3ThreadId })),
+    tasks: rows.reverse().map((row) => ({ title: row.title, t3ThreadId: row.t3ThreadId })),
   };
 }
 
 /**
- * What a run that continues delegated T3 work starts with: the skills and tools the Bot used for
- * that work before. A wake run names its binding in its nonce and a one-off check names the T3
- * thread in its schedule; each continues that one task. A run that is part of the conversation,
- * such as one a person started, gets every task the chat is still watching for this Bot, named so
- * the Bot knows what is in flight. Any other run, or any doubt, answers undefined.
+ * The delegated T3 work a run continues. A wake run names its binding in its nonce and a one-off
+ * check names the T3 thread in its schedule; each continues that one task. A run that is part of
+ * the conversation, such as one a person started, gets every task the chat is still watching for
+ * this Bot, named so the Bot knows what is in flight. Any other run, or any doubt, answers
+ * undefined.
  */
 export async function loadT3ContinuationContext(
   prisma: Pick<PrismaClient, "t3ThreadBinding" | "routine">,
@@ -285,8 +247,8 @@ export async function loadT3ContinuationContext(
 ): Promise<T3ContinuationContext | undefined> {
   try {
     const scope = { botId: run.botId, spaceId: run.spaceId, userId: run.userId };
-    const select = { id: true, skillNames: true, toolIds: true } as const;
-    let binding: { id: string; skillNames: string[]; toolIds: string[] } | null = null;
+    const select = { id: true } as const;
+    let binding: { id: string } | null = null;
     const wakeBindingId =
       run.trigger === "cloud_agent" ? t3WakeBindingId(run.clientNonce) : undefined;
     if (wakeBindingId) {
@@ -314,35 +276,10 @@ export async function loadT3ContinuationContext(
       }
     }
     if (!binding) return undefined;
-    return { bindingId: binding.id, skillNames: binding.skillNames, toolIds: binding.toolIds };
+    return { bindingId: binding.id };
   } catch {
     return undefined;
   }
-}
-
-/**
- * Add what a continuing run used to the task it continues, so the next wake or check starts with
- * it too. The first check usually reads the thread with tools the launching run never touched.
- */
-export async function addT3BindingUsage(
-  prisma: Pick<PrismaClient, "t3ThreadBinding">,
-  scope: { botId: string; spaceId: string; userId: string },
-  bindingId: string,
-  used: RunContextUsage,
-): Promise<void> {
-  const where = { id: bindingId, ...scope };
-  const earlier = await prisma.t3ThreadBinding.findFirst({
-    where,
-    select: { skillNames: true, toolIds: true },
-  });
-  if (!earlier) return;
-  await prisma.t3ThreadBinding.updateMany({
-    where,
-    data: {
-      skillNames: mergeRecent(earlier.skillNames, used.skills, MAX_CONTEXT_SKILLS),
-      toolIds: mergeRecent(earlier.toolIds, used.tools, MAX_CONTEXT_TOOLS),
-    },
-  });
 }
 
 /**
@@ -411,23 +348,6 @@ export async function cancelT3CheckSchedules(
   return cancelled;
 }
 
-/** Whether the Bot already has a run in progress in the chat; a message wake then waits for it. */
-async function botBusyInChat(
-  tx: Prisma.TransactionClient,
-  binding: { spaceId: string; botId: string; threadId: string },
-): Promise<boolean> {
-  const active = await tx.run.findFirst({
-    where: {
-      spaceId: binding.spaceId,
-      botId: binding.botId,
-      threadId: binding.threadId,
-      status: { in: [...ACTIVE_RUN_STATUSES] },
-    },
-    select: { id: true },
-  });
-  return active !== null;
-}
-
 export type T3ApplyResult = {
   bindingId: string;
   woke: boolean;
@@ -454,7 +374,6 @@ export async function applyT3Observation(
     // A thread the Bot stopped itself is not watched; its interrupted state is not news to it.
     if (!binding?.watching || binding.stoppedAt) return undefined;
     const decision = decideT3Wake(binding, observation);
-    const now = new Date();
 
     // Same lock order as clearing a chat: thread first, then the rows a wake writes.
     const reachable = await lockReachableBinding(tx, binding);
@@ -472,16 +391,9 @@ export async function applyT3Observation(
           }
         : NO_DELIVERY;
 
-    // Executor messages ride with a terminal or blocked wake, or wake the Bot on their own.
-    let messages = decideT3Messages(binding, observation, {
-      now,
-      wake: decision.wake,
-      busy: false,
-    });
-    if (reachable && messages.wake && (await botBusyInChat(tx, binding))) {
-      messages = decideT3Messages(binding, observation, { now, wake: null, busy: true });
-    }
-    const wake = decision.wake ?? messages.wake;
+    // Executor messages ride with a terminal or blocked wake.
+    const messages = decideT3Messages(binding, observation, { wake: decision.wake });
+    const wake = decision.wake;
 
     let wakeRunId: string | undefined;
     if (reachable && wake) {
@@ -506,12 +418,7 @@ export async function applyT3Observation(
     if (delivery.wakeKey !== null) {
       interval = Math.min(interval ?? T3_WAKE_SETTLE_MS, T3_WAKE_SETTLE_MS);
     }
-    if (messages.lookAt) {
-      // Messages waiting for their window, or for the Bot's run to end, are read again then.
-      const untilLook = Math.max(messages.lookAt.getTime() - now.getTime(), 1000);
-      interval = Math.min(interval ?? untilLook, untilLook);
-    }
-    const nextCheckAt = watching && interval !== null ? new Date(now.getTime() + interval) : null;
+    const nextCheckAt = watching && interval !== null ? new Date(Date.now() + interval) : null;
     await tx.t3ThreadBinding.update({
       where: { id: binding.id },
       data: {

@@ -614,8 +614,6 @@ export interface AgentRunRequest {
   contextStrategy?: AgentContextStrategy;
   /** Trusted runtime input; restored context must use bounded selection even in current mode. */
   contextRestored?: boolean;
-  /** Executor-owned evidence for user-facing replies, absent for internal model jobs. */
-  replyEvidence?: true;
   /** Trusted server identities whose results must remain whole; this grants no tool access. */
   verbatimMcpServers?: { ids: string[]; slugs: string[] };
   /** Server-owned Pi transcript loaded for this Run and Space, never client history. */

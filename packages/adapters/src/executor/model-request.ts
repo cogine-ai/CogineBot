@@ -536,7 +536,7 @@ export function userTurnInstructions(parts: {
   redactedMemoryContext: string | undefined;
   redactedScratchpadContext: string | undefined;
   redactedTicketContext?: string | undefined;
-  /** What a run that continues delegated work starts with: its skills and the tools it lists. */
+  /** The delegated tasks in flight in this chat, and whose request the continued one serves. */
   continuationInstruction?: string | undefined;
   hasHistoricalContext: boolean;
   historyRetrievalEnabled?: boolean;

@@ -54,55 +54,42 @@ of one Bot are independent: each has its own binding, wake state, and
 check-schedule names.
 
 A worker job watches bound threads and wakes the Bot through the existing
-run-queue path (the same one cloud agents use) on three events:
+run-queue path (the same one cloud agents use) on exactly two events:
 
 - the latest run reaches a terminal state: completed, failed, cancelled,
   rolled back, or interrupted with no newer run active;
-- the thread blocks on a request: an approval or a question;
-- the executor wrote messages while it works (see below).
+- the thread blocks on a request: an approval or a question.
 
-The wake text is short facts (task title first, the T3 thread id, state, what is
-pending, and the executor messages the Bot has not been given yet, each at most
+Progress messages never wake the Bot. The wake text is short facts (task title
+first, the T3 thread id, state, what is pending, and the executor messages the Bot has not been given yet, each at most
 600 characters and marked as untrusted data) and one instruction to read the
 thread with the T3 tools and decide. A wake run that has nothing to report ends
 with the silent token and posts nothing.
 
 Wakes are idempotent. Each wake run has a client nonce built from the binding
-and the event (`terminal:<runId>`, `pending:<requestId>` or
-`messages:<messageId>`), so a push repeat, a poll, and a retry cannot wake the
-Bot twice for one event.
+and the event (`terminal:<runId>` or `pending:<requestId>`), so a push repeat, a
+poll, and a retry cannot wake the Bot twice for one event.
 
-### Executor messages while the work runs
+### Executor messages in a wake
 
-A completed assistant message of the executor is news; a message still being
-written, tool calls, commands and file edits are not. Only a `t3_thread_read`
-lists messages (its default `messages` view, newest first, with each item's
-`type`, `status`, `position` and `messageId`); a pushed new message id only asks
-for a read when its window ends.
+Only a `t3_thread_read` lists messages (its default `messages` view, with each
+item's `type`, `status`, `position` and `messageId`); a push carries only the
+latest message.
 
 - The binding keeps a cursor: `messagePosition`, the timeline position of the
   newest message the Bot was given, and `messageId`, that message's id. A launch
   starts it before the first message. A send places it at the Bot's own message,
   so what the executor said before the send is not news. A binding without a
   position (one watched before this existed) is placed at the newest message by
-  its next read, without a wake.
-- After a new message, the platform waits about 90 seconds (`messagesDueAt`,
-  counted from when T3 finished the message and never more than 90 seconds from
-  when it was seen), so consecutive messages arrive as one wake. There is no
-  rate cap beyond that window.
-- While the Bot has a run in progress in that chat (queued, running, or parked on
-  an approval, a takeover or a limit), the messages wait; the next look after
-  that run ends delivers all of them in one wake.
-- A terminal or blocked wake carries the messages not yet delivered and moves
-  the cursor past them, so the final message reaches the Bot once. A terminal
-  wake after everything was delivered quotes no message.
+  its next read.
+- A terminal or blocked wake carries the completed executor messages not yet
+  delivered and moves the cursor past them, so the final message reaches the
+  Bot once. A terminal wake after everything was delivered quotes no message.
 - One wake quotes at most the newest 5 messages and says when earlier ones are
-  left to the thread. The Bot decides whether the owner hears anything; the
-  usual reporting rule applies.
-- A message wake is delivered and re-delivered like any other wake. A thread the
-  Bot stopped is never woken for messages. The watch stops when
-the latest run is terminal and one more read shows nothing new; a later
-`t3_thread_send` re-arms it.
+  left to the thread.
+
+The watch stops when the latest run is terminal and one more read shows nothing
+new; a later `t3_thread_send` re-arms it.
 
 ### A wake that did not reach the Bot
 
@@ -140,46 +127,16 @@ Routine retries (`routine.retry`) are not used for wakes: they apply to routine
 runs only, run once after a fixed delay, and only when the run did no work, which
 does not describe a wake run.
 
-### Continuing with the same skill and tools
+### Tasks in flight
 
-A wake run and a one-off check run continue work the Bot already started, so they
-begin with what the Bot used for it instead of finding it again. When a launch or
-send succeeds, the binding also records the skills the run read with
-`skill_read` (`skillNames`) and the connector tools it loaded or ran
-(`toolIds`, catalog ids such as `<serverId>:t3_thread_read`). Each send adds to
-the lists; they keep the newest 4 skills and 32 tools.
-
-A run that continues the task, a wake (its client nonce names the binding) or a
-check (its routine's `t3ThreadId` names the thread; for a check made before that
-field existed, its name `T3 check:<T3 thread id> <n>` does), then:
-
-- carries the current body of those skills in its instructions, up to 16,000
-  characters each and 32,000 in all, with a line telling it not to call
-  `find_tool`, `task_catalog`, `skill_read`, or a connector search or load;
-- lists those connector tools directly with their parameters beside the lazy
-  catalog wrappers, through the optional `ConnectorProvider.loadTools`. A tool
-  the server no longer allows, or one that is already offered, is left out.
-
-What a continuing run itself reads and calls is added to the same binding as it
-happens. The launching run rarely touches the tools a check needs, such as
-`t3_thread_read`, so the first check finds them and every later one starts with
-them. A run keeps its own record in `runs.contextUsage` as it grows, so a run
-that paused for approval and resumed still hands the skills and tools it used
-earlier to the task it launches.
-
-Only the task's own binding is used, so several T3 tasks of one Bot keep separate
-records. Any failure to look the record up or load a tool leaves the run as it
-would have been. Skills that were renamed or deleted since are skipped.
-
-A run that is part of the conversation, such as one a person started, gets the
-same start for every task of that Bot the chat is still watching (not finished,
-not stopped by the Bot). Their skills and tools are merged under the same caps,
-the newest task's entries winning, and the instructions name each task with its
-title and T3 thread id so the Bot knows what is in flight. That run is not told
-to start with the work: it answers the person. Only when exactly one task is in
-flight is what the run uses added to that task; with several, it belongs to none
-of them. Routine runs other than T3 checks, webhooks, tickets and messages from
-other Bots are not part of the conversation and get nothing.
+A run that is part of the conversation, such as one a person started, has its
+instructions name each task of that Bot the chat is still watching (not
+finished, not stopped by the Bot), newest 5, with its title and T3 thread id, so
+the Bot knows what is in flight. A wake run (its client nonce names the binding)
+or a check run (its routine's `t3ThreadId` names the thread; for a check made
+before that field existed, its name `T3 check:<T3 thread id> <n>` does)
+continues that one task. Routine runs other than T3 checks, webhooks, tickets
+and messages from other Bots are not part of the conversation and get nothing.
 
 ### A thread the Bot stopped itself
 
@@ -214,16 +171,15 @@ shows. A later `t3_thread_send` clears the mark and re-arms the watch.
 
 ### Check timers
 
-Checks are a fallback for long executor silence; messages, the end of a run and
-blocking requests already wake the Bot. The Bot sets a one-off check with
+Checks are a fallback for long executor silence; the end of a run and blocking
+requests already wake the Bot. The Bot sets a one-off check with
 `schedule_create`, passing the task's T3 thread id as `t3ThreadId`, in the same
 chat; its name is free. The field is stored on the routine
 (`routines.t3ThreadId`) and is the link between the check and its task:
 
 - only a one-time schedule can carry it, and only for a T3 task the Bot started
   in that chat;
-- a check run continues that task (same skills and tools) and may set the next
-  check; no other routine run can create schedules;
+- a check run continues that task and may set the next check; no other routine run can create schedules;
 - one waiting check per task: a new linked check deletes the task's earlier
   checks that are still waiting (linked, or named the old way), and the result
   lists them in `replaced`. A check that already fired is left alone;

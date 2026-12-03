@@ -368,12 +368,7 @@ import {
 } from "./connector-account-binding.js";
 import { ActionRuleDispatchError, dispatchTransaction } from "./connector-dispatch.js";
 import { redactConnectorPayload, sanitizeConnectorError } from "./connector-safety.js";
-import {
-  createRunContextRecorder,
-  formatContinuationInstruction,
-  preloadableTools,
-  readContinuationSkills,
-} from "./continuation-context.js";
+import { formatContinuationInstruction } from "./continuation-context.js";
 import { formatCurrentTimeInstruction } from "./current-time.js";
 import { resolveDeploymentModel } from "./deployment-model.js";
 import {
@@ -576,8 +571,6 @@ import {
   resolveReplyContext,
   scriptedSteeringText,
 } from "./reply-context.js";
-import type { ReplySource } from "./reply-material.js";
-import { buildReplyMaterial } from "./reply-material.js";
 import {
   findPendingRoutineTick,
   routineTimerNonce,
@@ -692,7 +685,6 @@ import {
   skillUpdateFromTool,
 } from "./skill-tools.js";
 import {
-  addT3BindingUsage,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
@@ -3147,20 +3139,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
         );
         // A one-off T3 check sets the next one itself; no other routine run schedules.
         const allowSchedulePrompts = await runIsT3Check(deps.prisma, run);
-        // A run that continues delegated work, or serves a person while some is in flight, starts
-        // with the skills and tools the Bot used for it.
+        // A run that continues delegated work, or serves a person while some is in flight.
         const continuation = await loadT3ContinuationContext(deps.prisma, run);
-        const continuationSkills = continuation
-          ? await readContinuationSkills(
-              deps.prisma,
-              { spaceId: run.spaceId, userId: run.userId },
-              continuation.skillNames,
-            ).catch(() => [])
-          : [];
-        const continuationTools =
-          continuation?.toolIds.length && deps.connector?.loadTools
-            ? await deps.connector.loadTools(continuation.toolIds, context).catch(() => [])
-            : [];
         const builtins = [
           ...selectBuiltinToolsForRun({
             allowSchedulePrompts,
@@ -3186,14 +3166,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ? agentConnectionTools.filter((tool) => !disabledBuiltinTools.has(tool.name))
             : []),
         ];
-        const discoveredConnectorTools = discovered.filter(
+        const exposedConnectorTools = discovered.filter(
           (tool) => !BUILTIN_AGENT_TOOL_NAMES.has(tool.name),
         );
-        const preloadedConnectorTools = preloadableTools(
-          continuationTools,
-          discoveredConnectorTools,
-        );
-        const exposedConnectorTools = [...discoveredConnectorTools, ...preloadedConnectorTools];
         // The teammate request this run works on, if any; a T3 task it starts works on it too.
         let servedRequest: ReturnType<typeof servedPeerRequest> | undefined;
         const servedRequestOnce = () =>
@@ -3206,8 +3181,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
               .catch(() => undefined)
           : undefined;
         const continuationInstruction = formatContinuationInstruction({
-          skills: continuationSkills,
-          tools: preloadedConnectorTools,
           tasks: continuation?.tasks,
           servedRequest: servedRequestFact,
         });
@@ -3217,34 +3190,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
             detail: blockedDetail(blocks),
             continuationBindingId: continuation?.bindingId,
           }).catch((error) => getLogger().error("peer blocked report", error));
-        // What this run reads and calls is recorded on any delegated task it starts or steers. It is
-        // stored as it grows, so a run that paused for approval still has it when it resumes.
-        let contextUsageWrite: Promise<unknown> = Promise.resolve();
-        const contextUsage = createRunContextRecorder({
-          initial: run.contextUsage,
-          onChange: (usage) => {
-            contextUsageWrite = contextUsageWrite
-              .then(async () => {
-                await deps.prisma.run.updateMany({
-                  where: { id: runId },
-                  data: { contextUsage: usage },
-                });
-                // A run that continues one task adds what it used to that task, for the next one.
-                if (continuation?.bindingId)
-                  await addT3BindingUsage(
-                    deps.prisma,
-                    { botId: bot.id, spaceId: run.spaceId, userId: run.userId },
-                    continuation.bindingId,
-                    usage,
-                  );
-              })
-              .catch((error) =>
-                getLogger().warn("run context usage was not stored", {
-                  reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
-                }),
-              );
-          },
-        });
         const connectorTools = new Map(
           exposedConnectorTools.map((tool) => [tool.name, tool] as const),
         );
@@ -7962,20 +7907,20 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return finish(cancelled);
           }
           if (name === "skill_read") {
-            const read = await skillReadFromTool(
-              deps.prisma,
-              {
-                spaceId: run.spaceId,
-                userId: run.userId,
-              },
-              {
-                name: args.name,
-                skillId: args.skillId,
-                file: args.file,
-              },
+            return finish(
+              await skillReadFromTool(
+                deps.prisma,
+                {
+                  spaceId: run.spaceId,
+                  userId: run.userId,
+                },
+                {
+                  name: args.name,
+                  skillId: args.skillId,
+                  file: args.file,
+                },
+              ),
             );
-            if (read.error === undefined) contextUsage.noteSkill(read.name);
-            return finish(read);
           }
           if (name === "skill_create") {
             return finish(
@@ -9492,9 +9437,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (!(await persistEffectResult(result, connectorOutcome)))
               return uncertainEffectResult(name);
             const t3Route = connectorCall.route;
-            if (!blockedAtDispatch) {
-              contextUsage.noteConnectorCall(t3Route, connectorOutcome, result);
-            }
             if (
               connectorOutcome === "result" &&
               !blockedAtDispatch &&
@@ -9514,7 +9456,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   toolName: t3Route.toolName,
                   args,
                   result,
-                  used: contextUsage.snapshot(),
                 },
               )
                 .then(async (bindingId) => {
@@ -9768,39 +9709,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
             })
           : history;
         const runtimeHistory = [...historicalContext, ...historyWithImages];
-        const inboxIds = new Set(peerInbox.map(({ id }) => id));
-        const replySources = historyWithImages
-          .filter(
-            ({ id, role }) =>
-              id !== run.sourceMessageId && (!id || !inboxIds.has(id)) && role !== "system",
-          )
-          .slice(-8)
-          .flatMap(({ id, role, content }): ReplySource[] => {
-            const historical = historyMessages.find((message) => message.id === id);
-            const report = historical && botMessageContext(historical.blocks);
-            if (report) {
-              return [
-                {
-                  kind: "peer report",
-                  author: redactSecrets(report.fromBotName, runSecrets),
-                  text: redactSecrets(report.text, runSecrets),
-                },
-              ];
-            }
-            // Full conversation turns retain their original role and order. The index is
-            // useful for long replies, but repeating earlier requests can distort follow-ups.
-            return role === "assistant" && content.length > 320
-              ? [{ kind: "earlier assistant message", text: redactSecrets(content, runSecrets) }]
-              : [];
-          });
-        for (const peerMessage of peerReports) {
-          replySources.push({
-            kind: "peer report",
-            author: redactSecrets(peerMessage.fromBotName, runSecrets),
-            text: redactSecrets(peerMessage.text, runSecrets),
-          });
-        }
-        const replyMaterial = scripted ? "" : buildReplyMaterial(replySources, ownerTaskPrompt);
         const botGroupDirectory = thread.groupId
           ? undefined
           : await loadBotGroupDirectory(deps.prisma, {
@@ -9947,8 +9855,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   operationId: runId,
                 });
               },
-              prompt: replyMaterial ? `${prompt}\n\n${replyMaterial}` : prompt,
-              replyEvidence: scripted ? undefined : true,
+              prompt,
               userTimezone,
               // Keep an explicit executor override, but let the runtime select
               // cache-aware context for connections declaring a cache window.

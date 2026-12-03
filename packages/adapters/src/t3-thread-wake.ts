@@ -8,8 +8,6 @@ export const T3_PUSH_RECONCILE_MS = 5 * 60_000;
 /** A push-reported interruption is confirmed by a read, because a restart interrupts first. */
 export const T3_INTERRUPT_CONFIRM_MS = 15_000;
 export const T3_MESSAGE_EXCERPT_CHARS = 600;
-/** The wait after a new executor message, so consecutive messages reach the Bot as one wake. */
-export const T3_MESSAGE_COALESCE_MS = 90_000;
 /** Executor messages quoted in one wake; earlier ones are left to the thread. */
 export const T3_MESSAGE_PROMPT_COUNT = 5;
 /** How often a wake still being delivered is looked at for its outcome. */
@@ -180,7 +178,7 @@ export type T3BindingState = {
 export type T3WakeEvent = {
   /** Stable for one event; the wake run is created at most once per key. */
   key: string;
-  reason: "terminal" | "pending" | "messages";
+  reason: "terminal" | "pending";
   runId: string | null;
 };
 
@@ -282,14 +280,11 @@ export function decideT3Wake(binding: T3BindingState, observation: T3Observation
 export type T3MessageCursor = {
   /**
    * Timeline position of the newest executor message the Bot has been given. Null when unknown:
-   * the next read places it at the message named by `messageId`, or else at the newest message
-   * without waking the Bot.
+   * the next read places it at the message named by `messageId`, or else at the newest message.
    */
   messagePosition: number | null;
   /** The message at that position: the newest one delivered, or the Bot's own message it sent. */
   messageId: string | null;
-  /** When the thread is next read for messages the Bot has not been given; null when none wait. */
-  messagesDueAt: Date | null;
 };
 
 /** Executor messages for a wake, oldest first. */
@@ -300,13 +295,9 @@ export type T3MessageDelivery = {
 };
 
 export type T3MessagePlan = {
-  /** A wake for the messages alone; only when no other wake is being made. */
-  wake: T3WakeEvent | null;
   /** What the wake being made carries. Undefined: unknown, the latest message stands in. */
   deliver?: T3MessageDelivery;
   patch: T3MessageCursor;
-  /** When the thread must be read again for its messages; null when nothing waits. */
-  lookAt: Date | null;
 };
 
 function delivery(messages: T3TimelineMessage[]): T3MessageDelivery {
@@ -317,60 +308,47 @@ function delivery(messages: T3TimelineMessage[]): T3MessageDelivery {
 }
 
 /**
- * Decide what a thread's executor messages owe the Bot. A completed message is news: after a short
- * window, so that consecutive messages arrive together, it wakes the Bot, unless the Bot is in a
- * run in that chat already, in which case it waits for the next look after that run. A terminal or
- * blocked wake carries the messages not yet delivered instead, so the final message reaches the Bot
- * once. Only a read lists messages; a pushed new message asks for a read when the window ends.
+ * Decide which executor messages a terminal or blocked wake carries: those the Bot has not been
+ * given yet, so the final message reaches the Bot once. Without a wake, a read only places the
+ * cursor. Only a read lists messages; otherwise the latest message stands in.
  */
 export function decideT3Messages(
   current: T3MessageCursor,
   observation: T3Observation,
-  context: { now: Date; wake: T3WakeEvent | null; busy: boolean },
+  context: { wake: T3WakeEvent | null },
 ): T3MessagePlan {
   // Only the cursor's own fields: the caller may pass a whole binding row.
   const cursor: T3MessageCursor = {
     messagePosition: current.messagePosition,
     messageId: current.messageId,
-    messagesDueAt: current.messagesDueAt,
   };
-  const { now } = context;
-  const at = (ms: number) => new Date(now.getTime() + ms);
   const terminal = isT3TerminalStatus(observation.status);
   const messages = observation.messages;
 
   if (!messages) {
+    if (!context.wake) return { patch: cursor };
     const latest = observation.latestMessage;
     const known = Boolean(latest?.id) && latest?.id === cursor.messageId;
-    if (context.wake) {
-      return {
-        wake: null,
-        deliver: {
-          messages:
-            latest && !known
-              ? [
-                  {
-                    id: latest.id ?? null,
-                    position: -1,
-                    fromExecutor: true,
-                    completed: true,
-                    text: latest.text,
-                    truncated: false,
-                    at: null,
-                  },
-                ]
-              : [],
-          // Messages a read found but did not deliver yet came before this one.
-          earlier: cursor.messagesDueAt !== null,
-        },
-        patch: { ...cursor, messageId: latest?.id || cursor.messageId, messagesDueAt: null },
-        lookAt: null,
-      };
-    }
-    const dueAt =
-      cursor.messagesDueAt ??
-      (!terminal && latest?.id && !known ? at(T3_MESSAGE_COALESCE_MS) : null);
-    return { wake: null, patch: { ...cursor, messagesDueAt: dueAt }, lookAt: dueAt };
+    return {
+      deliver: {
+        messages:
+          latest && !known
+            ? [
+                {
+                  id: latest.id ?? null,
+                  position: -1,
+                  fromExecutor: true,
+                  completed: true,
+                  text: latest.text,
+                  truncated: false,
+                  at: null,
+                },
+              ]
+            : [],
+        earlier: false,
+      },
+      patch: { ...cursor, messageId: latest?.id || cursor.messageId },
+    };
   }
 
   let position = cursor.messagePosition;
@@ -385,50 +363,24 @@ export function decideT3Messages(
   const since = position;
   const executor = messages.filter((message) => message.fromExecutor);
   const fresh = executor.filter((message) => message.completed && message.position > since);
-  const writing = executor.some((message) => !message.completed && message.position > since);
   const newestKnown = baseline ? executor.filter((message) => message.completed).at(-1) : undefined;
   const newest = fresh.at(-1) ?? newestKnown;
   const delivered: T3MessageCursor = {
     messagePosition: Math.max(position, newest?.position ?? -1),
     messageId: newest?.id ?? cursor.messageId,
-    messagesDueAt: null,
   };
 
   if (context.wake) {
     // A thread that was never placed shows its latest message, as a wake always did.
     return {
-      wake: null,
       deliver: delivery(baseline ? (newestKnown ? [newestKnown] : []) : fresh),
       patch: delivered,
-      lookAt: null,
     };
   }
-  if (terminal || baseline || fresh.length === 0) {
-    // A finished thread's messages went with its terminal wake; a first read only places the cursor.
-    // A message still being written is looked at again soon, without starting its window yet.
-    return { wake: null, patch: delivered, lookAt: !terminal && writing ? at(T3_POLL_MS) : null };
-  }
-
-  const first = fresh[0]!;
-  const earliest = first.at ? first.at.getTime() + T3_MESSAGE_COALESCE_MS : Infinity;
-  const dueAt =
-    cursor.messagesDueAt ??
-    new Date(Math.min(Math.max(earliest, now.getTime()), now.getTime() + T3_MESSAGE_COALESCE_MS));
-  const waiting = { messagePosition: position, messageId: cursor.messageId, messagesDueAt: dueAt };
-  if (dueAt > now) return { wake: null, patch: waiting, lookAt: dueAt };
-  // Looked at again on the ordinary polling cadence until the Bot's run has ended.
-  if (context.busy) return { wake: null, patch: waiting, lookAt: at(T3_POLL_MS) };
-  const last = fresh.at(-1)!;
-  return {
-    wake: {
-      key: `messages:${last.id ?? last.position}`,
-      reason: "messages",
-      runId: observation.activeRunId ?? observation.latestRunId,
-    },
-    deliver: delivery(fresh),
-    patch: delivered,
-    lookAt: writing ? at(T3_POLL_MS) : null,
-  };
+  // A finished thread's messages went with its terminal wake; a first read only places the cursor.
+  // Otherwise the messages wait for the next terminal or blocked wake.
+  if (terminal || baseline) return { patch: delivered };
+  return { patch: { messagePosition: position, messageId: cursor.messageId } };
 }
 
 const STATE_TEXT: Record<string, string> = {
@@ -502,12 +454,6 @@ export function buildT3WakePrompt(
           earlier: false,
         }
       : { messages: [], earlier: false });
-  if (wake.reason === "messages") {
-    return [
-      `Task "${title}" (T3 thread ${binding.t3ThreadId}) is still working, and the executor wrote since your last update${wake.runId ? ` (run ${wake.runId})` : ""}.`,
-      ...messageLines(messages),
-    ].join("\n");
-  }
   const lines = [
     `Task "${title}" (T3 thread ${binding.t3ThreadId}) needs a look.`,
     wake.reason === "terminal"
