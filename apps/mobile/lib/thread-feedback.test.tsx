@@ -197,6 +197,23 @@ describe("scoped mobile outbox", () => {
     root = createRoot(container);
     act(() => root.render(<Probe threadKey="bot-1" />));
   });
+  it("keeps an unconfirmed send available for retry with the original nonce", async () => {
+    request.mockResolvedValueOnce({ id: "artifact-a" }).mockResolvedValueOnce({});
+    let attempt!: SendAttempt;
+    act(() => {
+      attempt = feedback.sendAttempt(payload("Keep this message"));
+    });
+    await act(async () => feedback.send(attempt));
+    expect(attempt.state).toBe("failed");
+    expect(attempt.acceptedSeq).toBeUndefined();
+    expect(container.textContent).toContain("Keep this message");
+    await act(async () => feedback.send(attempt, true));
+    const sends = request.mock.calls.filter(([proc]) => proc === "threads/send");
+    expect(sends).toHaveLength(2);
+    expect(sends[1]?.[1]).toEqual(sends[0]?.[1]);
+    expect(attempt.acceptedSeq).toBe(42);
+  });
+
   it.each([false, true])(
     "retains a refused image and reuses its artifact on file retry (routine: %s)",
     async (withRoutine) => {

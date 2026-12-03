@@ -14,7 +14,6 @@ import type {
 } from "@rakazo/contracts";
 import {
   DelegatedApprovalAction,
-  HISTORY_LOOKUP_STATUS,
   IMAGE_INPUT_PREVIEW_DELAY_MS,
   imageInputRouteKey,
 } from "@rakazo/contracts";
@@ -30,10 +29,10 @@ import {
   forwardProbeAfterPage,
   groupVoiceChats,
   hasNewThreadWork,
+  isPeerReceiptBlocks,
   isRunTerminalEvent,
   latestAnswerableAskMessageId,
   leaveThreadWindow,
-  liveNarrationStatusLine,
   messageAttachmentLabels,
   newestPageCards,
   observeMemoryCleanup,
@@ -46,6 +45,7 @@ import {
   replyAttachment,
   resolveComposerSendPlan,
   resolvePersonaColorDef,
+  selectRunStatus,
   shouldResetHistoryAfterClear,
   threadClearCancelledRunIds,
   threadWindowMessages,
@@ -1188,33 +1188,33 @@ function Thread({
   const notificationThreadId = snap?.threadId ?? requestedThreadId ?? currentBot?.threadId;
   activeThreadId.current = notificationThreadId;
   const currentBotStatus = snap ? snap.run?.status : currentBot?.status;
-  const hasLiveProgress = visibleMessages.some((message) => message.id.startsWith("progress:"));
-  const narrationStatus = liveNarrationStatusLine(
-    userMessages,
-    (snap?.activeRuns ?? (snap?.run ? [snap.run] : []))
-      .filter((run) => run.status === "running")
-      .map((run) => run.id),
-  );
-  const workingNarrationStatus =
-    narrationStatus === HISTORY_LOOKUP_STATUS ? t("Searching chat history") : narrationStatus;
-  const workingGroupBots = useMemo(() => {
-    if (!inGroup) return [];
-    const seen = new Set<string>();
-    const working = snap?.activeRuns ?? (snap?.run ? [snap.run] : []);
-    return working.flatMap((run) => {
-      if (
-        run.status === "waiting_limit" ||
-        !run.botId ||
-        seen.has(run.botId) ||
-        !isWorkingStatus(run.status)
+  const runs = snap?.activeRuns ?? (snap?.run ? [snap.run] : []);
+  const workStatus = selectRunStatus(snap ?? null, runs, false);
+  const workBot = inGroup
+    ? snap?.members?.find((member) => member.botId === workStatus?.run.botId)
+    : currentBot;
+  const workLabel = workStatus
+    ? t(
+        {
+          queued: "Queued",
+          working: "Working…",
+          replying: "Replying…",
+          model: "Waiting for the model",
+          thinking: "Thinking",
+          shell: "Running a command",
+          read_file: "Reading a file",
+          write_file: "Writing a file",
+          list_files: "Listing files",
+          file: "Working with a file",
+          subagent: "Delegating to a subagent",
+          history: "Searching chat history",
+          web_search: "Searching the web",
+          browser: "Browsing the web",
+          computer: "Using the computer",
+          tool: "Using a tool",
+        }[workStatus.kind],
       )
-        return [];
-      const member = snap?.members?.find((candidate) => candidate.botId === run.botId);
-      if (!member) return [];
-      seen.add(run.botId);
-      return [{ ...member, status: run.status }];
-    });
-  }, [inGroup, snap?.activeRuns, snap?.members, snap?.run]);
+    : undefined;
   const quotaWaits = (snap?.activeRuns ?? (snap?.run ? [snap.run] : [])).flatMap((run) => {
     if (run.status !== "waiting_limit" || !run.quotaWaitUntil) return [];
     const bot = inGroup ? snap?.members?.find((member) => member.botId === run.botId) : currentBot;
@@ -1232,8 +1232,9 @@ function Thread({
     ];
   });
   const working =
-    (inGroup ? workingGroupBots.length > 0 : isWorkingStatus(currentBotStatus)) ||
-    quotaWaits.length > 0;
+    (inGroup
+      ? runs.some((run) => isWorkingStatus(run.status))
+      : isWorkingStatus(currentBotStatus)) || quotaWaits.length > 0;
 
   const [stopReplyAnnouncements, observeReplyEvent] = useReplyAnnouncements(
     JSON.stringify([ownerUserId, sessionEpoch, profileScope, snap?.threadId]),
@@ -1835,10 +1836,10 @@ function Thread({
       selectionId: selectedSpaceId(),
     };
     const generation = ++refreshGeneration.current;
-    const next = await rpc<MobileSnapshot>(
-      "threads/get",
-      targetGroupId ? { groupId: targetGroupId } : { botId: targetBotId! },
-    );
+    const next = await rpc<MobileSnapshot>("threads/get", {
+      ...(targetGroupId ? { groupId: targetGroupId } : { botId: targetBotId! }),
+      includeRunActivity: true,
+    });
     if (
       origin.sessionGeneration !== currentSessionGeneration() ||
       origin.selectionId !== selectedSpaceId()
@@ -1898,7 +1899,10 @@ function Thread({
     const jumpId = jumpGeneration.current;
     const scope = await liveSavedChatsScope();
     if (!scope || !isIntegrationsScopeCurrent(scope)) return;
-    const snap = await rpc<MobileSnapshot>("threads/get", threadTarget);
+    const snap = await rpc<MobileSnapshot>("threads/get", {
+      ...threadTarget,
+      includeRunActivity: true,
+    });
     // The epoch check drops a jump that raced a conversation clear (or a bot switch); the
     // generation check drops an older same-thread jump that finished after a newer one.
     if (
@@ -2178,12 +2182,13 @@ function Thread({
     void (async () => {
       // Pending search jumps load the around-page separately; avoid replacing it with latest.
       const next = messageId
-        ? await rpc<MobileSnapshot>("threads/get", groupId ? { groupId } : { botId: botId! }).catch(
-            (err: unknown) => {
-              setError(errorText(err));
-              return null;
-            },
-          )
+        ? await rpc<MobileSnapshot>("threads/get", {
+            ...(groupId ? { groupId } : { botId: botId! }),
+            includeRunActivity: true,
+          }).catch((err: unknown) => {
+            setError(errorText(err));
+            return null;
+          })
         : await refresh().catch((err: unknown) => {
             setError(errorText(err));
             return null;
@@ -2304,6 +2309,7 @@ function Thread({
                 event.type === "run.waiting_input" ||
                 event.type === "run.waiting_limit" ||
                 event.type === "run.started" ||
+                event.type === "run.activity" ||
                 event.type === "computer.takeover.requested" ||
                 event.type === "computer.takeover.released" ||
                 isRunTerminalEvent(event)
@@ -3232,7 +3238,7 @@ function Thread({
             t("Bot"));
       const messageReactions = reactionView.reactions.get(message.id);
       const activityBotId =
-        !inGroup && message.role === "bot" && message.id.startsWith("progress:")
+        message.role === "bot" && !isPeerReceiptBlocks(message.blocks)
           ? (message.botId ?? botId)
           : undefined;
       const activityBot = activityBotId
@@ -3257,7 +3263,9 @@ function Thread({
           botId={botId}
           bubbleBotId={botId ?? snap?.members?.[0]?.botId ?? ""}
           groupId={groupId}
-          botName={displayName}
+          botName={
+            memberName(snap?.members, message.botId) ?? speaker?.name ?? displayName ?? t("Bot")
+          }
           bots={mentionBots}
           members={snap?.members}
           readOnly={readOnly}
@@ -3333,15 +3341,9 @@ function Thread({
   );
 
   const activeWorkFooter =
-    !inGroup &&
-    currentBot &&
-    isWorkingStatus(currentBotStatus) &&
-    currentBotStatus !== "waiting_limit" &&
-    !hasLiveProgress ? (
+    workStatus && workLabel ? (
       <View
-        accessibilityLabel={
-          workingNarrationStatus ?? t("{name} is working", { name: currentBot.name })
-        }
+        accessibilityLabel={workLabel}
         accessibilityRole="text"
         style={{
           flexDirection: "row",
@@ -3352,43 +3354,12 @@ function Thread({
         }}
       >
         <BotAvatar
-          color={currentBot.color}
-          identity={currentBot.id}
+          color={workBot?.color ?? tokens.mutedForeground}
+          identity={workStatus.run.botId}
           size={28}
-          status={currentBotStatus}
+          status={workStatus.run.status}
         />
-        <WorkingIndicator label={workingNarrationStatus} />
-      </View>
-    ) : inGroup && workingGroupBots.length > 0 ? (
-      <View
-        accessibilityLabel={
-          workingNarrationStatus ??
-          (workingGroupBots.length === 1
-            ? t("{name} is working", { name: workingGroupBots[0]?.name ?? t("Agent") })
-            : t("{count} agents working", { count: workingGroupBots.length }))
-        }
-        accessibilityRole="text"
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          minHeight: 40,
-          marginTop: 12,
-        }}
-      >
-        <View style={{ flexDirection: "row", paddingRight: 8 }}>
-          {workingGroupBots.map((bot, index) => (
-            <View
-              key={bot.botId}
-              style={{
-                marginLeft: index === 0 ? 0 : -8,
-                zIndex: workingGroupBots.length - index,
-              }}
-            >
-              <BotAvatar color={bot.color} identity={bot.botId} size={28} status={bot.status} />
-            </View>
-          ))}
-        </View>
-        <WorkingIndicator label={workingNarrationStatus} />
+        <WorkingIndicator label={workLabel} />
       </View>
     ) : null;
   const workingFooter = (

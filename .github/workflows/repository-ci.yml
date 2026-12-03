@@ -344,7 +344,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: failure-recovery-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/failure-recovery-*/**/b5-*.png
+          path: |
+            apps/web/test-results/failure-recovery-*/**/b5-*.png
+            apps/web/test-results/composer-send-failure-*/**/chat-send-pending-*.png
           if-no-files-found: error
           retention-days: 7
       - name: Retain account and profile acceptance screenshots

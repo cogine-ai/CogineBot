@@ -30,7 +30,7 @@ import { PageCard } from "../pages/page-card";
 import { AskBlock, ChoiceAskCard } from "./AskBlock";
 import type { MessageActionProps } from "./MessageRow";
 import { MessageTextCard } from "./MessageTextCard";
-import { memberName, speakerColorFor } from "./message-speaker";
+import { memberName } from "./message-speaker";
 
 function collaborationDeliveryLabel(
   status: Extract<MessageBlock, { kind: "bot_message_sent" }>["deliveryStatus"],
@@ -483,12 +483,6 @@ export const MessageBubble = memo(function MessageBubble({
     })
     .join("\n");
   if (attachments.length > 0) {
-    const speaker =
-      !collaborationReceipt && message.role === "bot"
-        ? (memberName(members, message.botId) ?? botName)
-        : undefined;
-    const speakerColor =
-      message.role === "bot" ? speakerColorFor(bots, members, message.botId) : undefined;
     return (
       <View
         style={{
@@ -503,17 +497,6 @@ export const MessageBubble = memo(function MessageBubble({
         }}
       >
         {collaborationReceipt}
-        {speaker ? (
-          <Text
-            style={{
-              color: speakerColor ?? tokens.mutedForeground,
-              fontSize: 12.5,
-              fontWeight: "600",
-            }}
-          >
-            {speaker}
-          </Text>
-        ) : null}
         {caption ? (
           <MessageCaption
             role={message.role}
@@ -658,9 +641,6 @@ export const MessageBubble = memo(function MessageBubble({
   const segments = messagePresentationSegments(message.blocks, Boolean(cardBotId));
   const speaker =
     message.role === "bot" ? (memberName(members, message.botId) ?? botName) : undefined;
-  const speakerColor =
-    message.role === "bot" ? speakerColorFor(bots, members, message.botId) : undefined;
-  const firstContent = segments.findIndex((segment) => segment.kind === "content");
   const choiceBlocks = message.blocks.filter(
     (block): block is Extract<MessageBlock, { kind: "choice" }> => block.kind === "choice",
   );
@@ -673,8 +653,6 @@ export const MessageBubble = memo(function MessageBubble({
         <MessageTextCard
           key={`${message.id}-content-${index}`}
           message={{ ...message, blocks: segment.blocks }}
-          speaker={index === firstContent ? speaker : undefined}
-          speakerColor={index === firstContent ? speakerColor : undefined}
           actionProps={actionProps}
         />
       ))}

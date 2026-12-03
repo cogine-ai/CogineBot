@@ -1,13 +1,16 @@
 import { useLingui } from "@lingui/react/macro";
-import type { WorkingStatus } from "./run-status";
+import type { Run } from "@rakazo/contracts";
+import type { WorkingStatus } from "@rakazo/core";
 
-export function useRunStatusLabel(status?: WorkingStatus): string | undefined {
+export function useRunStatusLabel(status?: WorkingStatus<Run>): string | undefined {
   const { t } = useLingui();
   if (!status) return;
-  const { kind, object } = status;
+  const { kind } = status;
   switch (kind) {
     case "queued":
       return t({ message: "Queued", context: "Live run status" });
+    case "replying":
+      return t`Replying…`;
     case "working":
       return t`Working`;
     case "model":
@@ -15,11 +18,11 @@ export function useRunStatusLabel(status?: WorkingStatus): string | undefined {
     case "thinking":
       return t({ message: "Thinking", context: "Live run status" });
     case "shell":
-      return object ? t`Running ${object}` : t`Running a command`;
+      return t`Running a command`;
     case "read_file":
-      return object ? t`Reading ${object}` : t`Reading a file`;
+      return t`Reading a file`;
     case "write_file":
-      return object ? t`Writing ${object}` : t`Writing a file`;
+      return t`Writing a file`;
     case "list_files":
       return t`Listing files`;
     case "file":

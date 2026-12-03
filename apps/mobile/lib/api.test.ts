@@ -6,6 +6,7 @@ import {
   isServerUnreachable,
   observeMemoryCleanup,
   ReplyAnnouncements,
+  selectRunStatus,
   threadClearCancelledRunIds,
   withLiveStreamingProgress,
 } from "@rakazo/core";
@@ -3704,7 +3705,7 @@ describe("mobile thread subscription", () => {
       "http://127.0.0.1:3100/rpc/threads/subscribe",
       expect.objectContaining({
         headers: expect.objectContaining({ accept: "text/event-stream" }),
-        body: JSON.stringify({ json: { botId: "bot-1", cursor: 3 } }),
+        body: JSON.stringify({ json: { botId: "bot-1", cursor: 3, includeRunActivity: true } }),
       }),
     );
     expect(onEvent).toHaveBeenCalledTimes(2);
@@ -4156,6 +4157,25 @@ describe("mobile thread event reduction", () => {
     ]);
   });
 
+  it("tracks mobile run activity and stops showing it when the run completes", () => {
+    const run = { id: "run-1", botId: "bot-1", status: "running" };
+    const initial = { ...snapshot(), run };
+    const waiting = applyMobileThreadEvent(initial, {
+      type: "run.activity",
+      seq: 4,
+      runId: run.id,
+      payload: { phase: "start", kind: "model", attempt: 1, stepId: 1 },
+    });
+    expect(selectRunStatus(waiting, [run], false)?.kind).toBe("model");
+    const finished = applyMobileThreadEvent(waiting, {
+      type: "run.completed",
+      seq: 5,
+      runId: run.id,
+    });
+    expect(finished?.runActivities).toEqual([]);
+    expect(selectRunStatus(finished, finished?.run ? [finished.run] : [], false)).toBeUndefined();
+  });
+
   it("keeps hidden token progress so re-enabling streaming stays continuous", () => {
     const afterTokens = applyMobileThreadEvent(snapshot(), {
       type: "thread.progress",
@@ -4174,6 +4194,7 @@ describe("mobile thread event reduction", () => {
     expect(afterDelta?.messages).toEqual([
       {
         id: "progress:run-1",
+        seq: 5,
         role: "bot",
         runId: "run-1",
         blocks: [{ kind: "progress", text: "Lisbon" }],
@@ -4217,6 +4238,7 @@ describe("mobile thread event reduction", () => {
     expect(withLiveStreamingProgress(afterResume, true)?.messages).toEqual([
       {
         id: "progress:run-1",
+        seq: 5,
         role: "bot",
         runId: "run-1",
         blocks: [{ kind: "progress", text: "Lisbon" }],

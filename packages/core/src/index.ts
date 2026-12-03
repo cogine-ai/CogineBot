@@ -74,6 +74,7 @@ export {
 export * from "./run-activity.js";
 export * from "./run-error.js";
 export * from "./run-state.js";
+export * from "./run-status.js";
 export * from "./sandbox-command.js";
 export * from "./screen-lease.js";
 export * from "./search.js";

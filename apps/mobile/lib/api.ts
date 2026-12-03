@@ -12,6 +12,7 @@ import type {
   ModelCatalogEntry,
   ModelCredential,
   ReplyPreview,
+  RunActivity,
   RunStatus,
   Space,
   SpaceNavigation,
@@ -45,6 +46,7 @@ import {
   protectObservedThreadPage,
   readBoundedJsonResponse,
   reduceLiveMessageBlocks,
+  reduceRunActivities,
   replyMetadata,
   runFailureError,
   sanitizeRunErrorDetails,
@@ -1387,6 +1389,7 @@ export type MobileSnapshot = {
   olderCursor: number | null;
   run: MobileRun | null;
   activeRuns?: MobileRun[];
+  runActivities?: RunActivity[];
   members?: MobileGroup["members"];
   computer?: {
     state: string;
@@ -1639,7 +1642,7 @@ export async function subscribeThread(
       ...context.headers,
       [WEBSITE_LOGIN_CARD_HEADER]: "1",
     },
-    body: JSON.stringify({ json: { ...target, cursor } }),
+    body: JSON.stringify({ json: { ...target, cursor, includeRunActivity: true } }),
     signal,
   }).catch((error: unknown) => {
     if (current() && !signal.aborted && isServerUnreachable(error)) noteServerReachable(false);
@@ -1720,6 +1723,7 @@ export function applyMobileThreadEvent(
     if (cleared === prev && cleanup === prev && event.seq <= (prev.cursor ?? -1)) return prev;
     return {
       ...cleared,
+      runActivities: [],
       cursor: Math.max(prev.cursor ?? -1, event.seq),
       memoryCleanupCursor: cleanup.memoryCleanupCursor,
       memoryCleanupPending: cleanup.memoryCleanupPending,
@@ -1779,10 +1783,22 @@ export function applyMobileThreadEvent(
   const cursor = event.seq === undefined ? prev.cursor : Math.max(prev.cursor ?? -1, event.seq);
   prev = observeMobileActivity(
     observeMobileClear(
-      { ...prev, memoryCleanupCursor: prev.memoryCleanupCursor ?? prev.cursor ?? -1 },
+      {
+        ...prev,
+        memoryCleanupCursor: prev.memoryCleanupCursor ?? prev.cursor ?? -1,
+        runActivities:
+          event.seq === undefined
+            ? prev.runActivities
+            : reduceRunActivities(prev.runActivities ?? [], {
+                ...event,
+                seq: event.seq,
+                payload: event.payload,
+              }),
+      },
       clearSeq,
     ),
   );
+  if (event.type === "run.activity") return { ...prev, cursor };
   if (event.type === "thread.cleared") {
     return observeMobileClear(
       {
@@ -1967,6 +1983,7 @@ export function applyMobileThreadEvent(
     const { previous, remaining } = takeLiveMessage(prev.messages, progressId);
     const streaming: MobileMessage = {
       id: progressId,
+      seq: event.seq,
       role: "bot",
       blocks: reduceLiveMessageBlocks((previous?.blocks ?? []) as MessageBlock[], {
         type: "progress",
@@ -1986,6 +2003,7 @@ export function applyMobileThreadEvent(
     const { previous, remaining } = takeLiveMessage(prev.messages, progressId);
     const streaming: MobileMessage = {
       id: progressId,
+      seq: previous?.seq,
       role: "bot",
       blocks: reduceLiveMessageBlocks((previous?.blocks ?? []) as MessageBlock[], {
         type: "tool",
