@@ -1285,6 +1285,10 @@ describe("userTurnInstructions", () => {
 
     it.each([
       [
+        "product",
+        "Your role: product. You decide what is worth building and whether what was built solves the owner's problem. You never write code.",
+      ],
+      [
         "coding",
         "Your role: coding. You deliver code changes through T3. A change is done only when a testing teammate has verified it and its checks have finished.",
       ],
@@ -1297,6 +1301,19 @@ describe("userTurnInstructions", () => {
       expect(instructions[0]).toEqual(outcomeFormula);
       expect(instructions[1]?.startsWith(identity)).toBe(true);
       expect(instructions[2]).toBe("Bot instructions");
+    });
+
+    it("has the product role shape requirements with the owner and the coding role report to whoever handed it work", () => {
+      const [, product] = userTurnInstructions({ ...quiet, role: "product" }).filter(Boolean);
+      expect(product).toContain("offer the owner's choices as options to pick from");
+      expect(product).toContain(
+        "Ask one question at a time, and only what you cannot find out yourself.",
+      );
+      expect(product).toContain("Send it to a teammate tagged [role: coding]");
+      const [, coding] = userTurnInstructions({ ...quiet, role: "coding" }).filter(Boolean);
+      expect(coding).toContain(
+        "When a teammate handed you the work, use the criteria it gave and report the outcome back to it instead of the owner.",
+      );
     });
 
     it("adds no role block for a general Bot or when none is given", () => {

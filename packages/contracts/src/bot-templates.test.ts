@@ -41,6 +41,17 @@ describe("built-in bot templates", () => {
         requiredApps: [{ anyOf: ["gmail", "outlook-mail"], optional: true }],
       },
       {
+        templateId: "product-v1",
+        version: 1,
+        role: "product",
+        name: "产品",
+        title: "把想法变成需求并验收结果",
+        description: "帮你把想法说清楚，调研后给出方案，写成需求交给开发，最后按用户体验验收。",
+        instructions: "",
+        examplePrompt: "我觉得搜索不太好用，帮我看看该怎么改。",
+        requiredApps: [],
+      },
+      {
         templateId: "coding-v1",
         version: 1,
         role: "coding",
@@ -76,6 +87,7 @@ describe("template creation drafts", () => {
   });
 
   it("carries the template's role into the draft", () => {
+    expect(botTemplateDraft(getBotTemplate("product-v1", 1)!).role).toBe("product");
     expect(botTemplateDraft(getBotTemplate("coding-v1", 1)!).role).toBe("coding");
     expect(botTemplateDraft(getBotTemplate("testing-v1", 1)!).role).toBe("testing");
     expect(botTemplateDraft(null).role).toBe("general");

@@ -29,7 +29,7 @@ export type ComputerMode = z.infer<typeof ComputerModeSchema>;
  * The built-in job a Bot does. The platform renders the matching role identity right after its
  * shared conduct; `general` adds nothing.
  */
-export const BOT_ROLES = ["general", "coding", "testing"] as const;
+export const BOT_ROLES = ["general", "product", "coding", "testing"] as const;
 export const BotRoleSchema = z.enum(BOT_ROLES);
 export type BotRole = z.infer<typeof BotRoleSchema>;
 

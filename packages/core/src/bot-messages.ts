@@ -25,7 +25,7 @@ export interface BotAddress {
   name: string;
   title?: string;
   description?: string;
-  /** The teammate's built-in role; only a coding or testing role is shown. */
+  /** The teammate's built-in role; a general role is not shown. */
   role?: string;
   /** Model the teammate runs on; `undefined` with `load` set means the Space default. */
   model?: string;

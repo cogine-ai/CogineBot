@@ -3453,6 +3453,7 @@ describe("bot instructions in actual model requests", () => {
   );
 
   it.each([
+    ["product", "Your role: product."],
     ["coding", "Your role: coding."],
     ["testing", "Your role: testing."],
   ])(

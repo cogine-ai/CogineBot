@@ -109,8 +109,9 @@ describePostgres("bot role over HTTP", () => {
     expect(copy.role).toBe("testing");
   });
 
-  it("creates the coding and testing templates with their roles", async () => {
+  it("creates the product, coding and testing templates with their roles", async () => {
     for (const [templateId, role] of [
+      ["product-v1", "product"],
       ["coding-v1", "coding"],
       ["testing-v1", "testing"],
       ["research-v1", "general"],

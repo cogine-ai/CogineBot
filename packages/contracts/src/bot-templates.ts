@@ -4,6 +4,7 @@ export type BotTemplateId =
   | "research-v1"
   | "documents-v1"
   | "email-draft-v1"
+  | "product-v1"
   | "coding-v1"
   | "testing-v1";
 export type BotTemplateSelection = Readonly<{ templateId: BotTemplateId; version: 1 }>;
@@ -73,6 +74,17 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
         optional: true as const,
       }),
     ]),
+  }),
+  Object.freeze({
+    templateId: "product-v1",
+    version: 1,
+    role: "product",
+    name: "产品",
+    title: "把想法变成需求并验收结果",
+    description: "帮你把想法说清楚，调研后给出方案，写成需求交给开发，最后按用户体验验收。",
+    instructions: "",
+    examplePrompt: "我觉得搜索不太好用，帮我看看该怎么改。",
+    requiredApps: Object.freeze([]),
   }),
   Object.freeze({
     templateId: "coding-v1",
