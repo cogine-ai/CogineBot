@@ -221,10 +221,7 @@ function highestHop(contexts: ReadonlyArray<{ hop?: number }>): number {
 }
 
 /** The teammate messages the run was woken with: its whole inbox for a direct peer turn. */
-export async function loadPeerSourceContexts(
-  prisma: Pick<PrismaClient, "message">,
-  run: PeerRun,
-) {
+export async function loadPeerSourceContexts(prisma: Pick<PrismaClient, "message">, run: PeerRun) {
   if (isDirectPeerRun(run) || run.receivedOutsideMessage)
     return (await loadPeerInbox(prisma, run)).map(({ context }) => context);
   const context = await loadBotMessageContext(prisma, run.sourceMessageId);
