@@ -1517,6 +1517,7 @@ msgid "Connect"
 msgstr "कनेक्ट करें"
 
 #: src/pages/Onboarding.tsx
+#: src/pages/shell/FirstRunAction.tsx
 msgid "Connect a model"
 msgstr "एक मॉडल कनेक्ट करें"
 
@@ -5020,6 +5021,7 @@ msgstr "स्किल {0}"
 
 #: src/components/integrations/IntegrationSetup.tsx
 #: src/pages/Shell.tsx
+#: src/pages/Onboarding.tsx
 msgid "Skip"
 msgstr "छोड़ें"
 
@@ -8128,3 +8130,11 @@ msgstr "आपके पास इस T3 सत्र का एक्सेस 
 #: src/pages/T3SessionPanel.tsx
 msgid "Could not refresh the T3 session."
 msgstr "T3 सत्र रीफ़्रेश नहीं हो सका।"
+
+#: src/pages/shell/MessageView.tsx
+msgid "I need a model to help with your requests. Connect one here to get started."
+msgstr "आपके अनुरोधों में मदद करने के लिए मुझे एक मॉडल चाहिए। शुरू करने के लिए यहाँ एक मॉडल कनेक्ट करें।"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Model connected"
+msgstr "मॉडल कनेक्ट है"

@@ -1517,6 +1517,7 @@ msgid "Connect"
 msgstr "Conectar"
 
 #: src/pages/Onboarding.tsx
+#: src/pages/shell/FirstRunAction.tsx
 msgid "Connect a model"
 msgstr "Conectar un modelo"
 
@@ -5020,6 +5021,7 @@ msgstr "Habilidad {0}"
 
 #: src/components/integrations/IntegrationSetup.tsx
 #: src/pages/Shell.tsx
+#: src/pages/Onboarding.tsx
 msgid "Skip"
 msgstr "Omitir"
 
@@ -8128,3 +8130,11 @@ msgstr "No tienes acceso a esta sesión de T3."
 #: src/pages/T3SessionPanel.tsx
 msgid "Could not refresh the T3 session."
 msgstr "No se pudo actualizar la sesión de T3."
+
+#: src/pages/shell/MessageView.tsx
+msgid "I need a model to help with your requests. Connect one here to get started."
+msgstr "Necesito un modelo para ayudarte con tus solicitudes. Conecta uno aquí para empezar."
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Model connected"
+msgstr "Modelo conectado"

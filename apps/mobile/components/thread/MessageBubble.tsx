@@ -5,7 +5,9 @@ import {
   cloudAgentHttpsUrl,
   formatFileSize,
   isApprovalAskBlock,
+  modelConnectionPrompt,
 } from "@rakazo/core";
+import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
 import { memo, useState } from "react";
 import { Alert, Button, Linking, Pressable, Text, View } from "react-native";
@@ -56,6 +58,7 @@ type MessageBubbleProps = {
   message: MobileMessage;
   members?: MobileSnapshot["members"];
   canAnswer: boolean;
+  modelConnected?: boolean;
   onAnswer: (
     message: MobileMessage,
     answer: string,
@@ -71,35 +74,65 @@ type MessageBubbleProps = {
 };
 
 export const MessageBubble = memo(function MessageBubble(props: MessageBubbleProps) {
-  const { message, groupId, botId } = props;
+  const { message, groupId, botId, modelConnected } = props;
   const { t } = useI18n();
+  const router = useRouter();
   const tokens = mobileTokens();
   const readOnly = useThreadReadOnly();
   const [sendingSetup, setSendingSetup] = useState(false);
-  const action =
+  const actions =
     message.role === "bot" && !groupId
-      ? message.blocks.find((block) => block.kind === "first_run_action")
-      : undefined;
-  if (!action) return <MessageBubbleContent {...props} />;
+      ? message.blocks
+          .filter((block) => block.kind === "first_run_action")
+          .map((block) => block.action)
+      : [];
+  if (actions.length === 0) return <MessageBubbleContent {...props} />;
 
-  const welcome = action.action === "chief_welcome";
+  const welcome = actions.includes("chief_welcome");
+  const t3 = welcome || actions.includes("connect_t3");
+  const model = actions.includes("connect_model");
   const sourceText = welcome
     ? "I’m Chief. I can bring in bots that do real engineering work with you:\n\n**Product** turns your idea into a spec.\n\n**Coding** writes the code through T3 Code on this computer.\n\n**Testing** runs it and tells you what breaks.\n\nTell me what you’re building and I’ll set them up."
     : "I need T3 Code to work on your code. Connect it here and I’ll pick this up.";
   const blocks = message.blocks
-    .filter((block) => block.kind !== "first_run_action")
+    .filter(
+      (block) =>
+        block.kind !== "first_run_action" &&
+        !(model && modelConnected && block.kind === "text" && block.text === modelConnectionPrompt),
+    )
     .map((block) =>
-      block.kind === "text" && block.text === sourceText
-        ? { ...block, text: t(sourceText) }
+      block.kind === "text" &&
+      ((t3 && block.text === sourceText) || (model && block.text === modelConnectionPrompt))
+        ? { ...block, text: t(block.text) }
         : block,
     );
 
   return (
     <View style={{ gap: 8, width: "100%" }}>
       <MessageBubbleContent {...props} message={{ ...message, blocks }} />
-      <Text style={{ color: tokens.mutedForeground }}>
-        {t("Open CogineBot on the computer running T3 Code.")}
-      </Text>
+      {t3 && (
+        <Text style={{ color: tokens.mutedForeground }}>
+          {t("Open CogineBot on the computer running T3 Code.")}
+        </Text>
+      )}
+      {model &&
+        (modelConnected ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }} accessible>
+            <NativeSymbol
+              ios="checkmark.circle"
+              android="checkmark-circle-outline"
+              size={15}
+              color={tokens.success}
+            />
+            <Text style={{ color: tokens.success, fontWeight: "500" }}>{t("Model connected")}</Text>
+          </View>
+        ) : (
+          <Button
+            title={t("Connect a model")}
+            disabled={readOnly}
+            onPress={() => router.push("/(settings)/models")}
+          />
+        ))}
       {welcome && !readOnly && (
         <Button
           title={t("Set up the team")}

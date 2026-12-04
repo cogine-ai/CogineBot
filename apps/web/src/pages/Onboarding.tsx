@@ -219,7 +219,7 @@ export function OnboardingPage() {
         // Shell also uses this route to create the Chief for a later Space.
         const next = navigation.spaces.some((space) => space.hasContent) ? "bot" : "integrations";
         setPostModelStep(next);
-        setStep(me.needsModel ? "model" : next);
+        setStep(me.needsModel && next === "integrations" ? "model" : next);
       })
       .catch((error) => {
         if (active) setError(errorText(error, t`Could not load onboarding`));
@@ -660,7 +660,28 @@ export function OnboardingPage() {
       {step === "integrations" ? (
         <FirstRunT3 integrations={integrationSetup} onDone={() => setStep("bot")} />
       ) : (
-        <FirstRunPanel wide={step !== "bot"} step={step === "model" ? 2 : undefined}>
+        <FirstRunPanel
+          wide={step !== "bot"}
+          step={step === "model" ? 2 : undefined}
+          footer={
+            step === "model" && !connectionWarning ? (
+              <div className="first-run-footer-links" data-align="end">
+                <button
+                  type="button"
+                  disabled={connecting || oauthPending}
+                  onClick={() => {
+                    cancelOAuthAttempt();
+                    resetOpenAiCompatibleProbe();
+                    invalidatePreflight();
+                    setStep(postModelStep);
+                  }}
+                >
+                  <Trans>Skip</Trans>
+                </button>
+              </div>
+            ) : undefined
+          }
+        >
           {step === "loading" ? (
             error ? (
               <>

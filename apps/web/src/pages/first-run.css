@@ -898,7 +898,7 @@
 .first-run-download:hover {
   background: var(--accent);
 }
-.first-run-t3-links {
+.first-run-footer-links {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -907,26 +907,29 @@
   line-height: normal;
   font-weight: 500;
 }
-.first-run-t3-links[data-owner="false"] {
+.first-run-footer-links[data-align="center"] {
   justify-content: center;
 }
-.first-run-t3-links button {
+.first-run-footer-links[data-align="end"] {
+  justify-content: flex-end;
+}
+.first-run-footer-links button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-height: 28px;
   cursor: pointer;
 }
-.first-run-t3-links:where([data-owner="false"]) button {
+.first-run-footer-links:where([data-align="center"]) button {
   min-height: 19px;
 }
-.first-run-t3-links button:where(:last-child) {
+.first-run-footer-links button:where(:last-child) {
   font-size: 14.5px;
 }
-.first-run-t3-links button:where(:hover) {
+.first-run-footer-links button:where(:hover) {
   color: var(--foreground);
 }
-.first-run-t3-links :where(button[aria-expanded="true"]) svg {
+.first-run-footer-links :where(button[aria-expanded="true"]) svg {
   rotate: 90deg;
 }
 .first-run-t3-advanced {

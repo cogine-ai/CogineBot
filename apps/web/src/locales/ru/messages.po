@@ -1517,6 +1517,7 @@ msgid "Connect"
 msgstr "Подключить"
 
 #: src/pages/Onboarding.tsx
+#: src/pages/shell/FirstRunAction.tsx
 msgid "Connect a model"
 msgstr "Подключить модель"
 
@@ -5020,6 +5021,7 @@ msgstr "Навык {0}"
 
 #: src/components/integrations/IntegrationSetup.tsx
 #: src/pages/Shell.tsx
+#: src/pages/Onboarding.tsx
 msgid "Skip"
 msgstr "Пропустить"
 
@@ -8184,3 +8186,11 @@ msgstr "У вас нет доступа к этому сеансу T3."
 #: src/pages/T3SessionPanel.tsx
 msgid "Could not refresh the T3 session."
 msgstr "Не удалось обновить сеанс T3."
+
+#: src/pages/shell/MessageView.tsx
+msgid "I need a model to help with your requests. Connect one here to get started."
+msgstr "Чтобы помочь с запросами, мне нужна модель. Подключите её здесь."
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Model connected"
+msgstr "Модель подключена"

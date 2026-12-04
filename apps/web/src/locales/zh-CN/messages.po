@@ -1537,6 +1537,7 @@ msgid "Connect"
 msgstr "连接"
 
 #: src/pages/Onboarding.tsx
+#: src/pages/shell/FirstRunAction.tsx
 msgid "Connect a model"
 msgstr "连接模型"
 
@@ -5010,6 +5011,7 @@ msgstr "技能 {0}"
 
 #: src/components/integrations/IntegrationSetup.tsx
 #: src/pages/Shell.tsx
+#: src/pages/Onboarding.tsx
 msgid "Skip"
 msgstr "跳过"
 
@@ -8615,3 +8617,11 @@ msgstr "你无权查看此 T3 会话。"
 #: src/pages/T3SessionPanel.tsx
 msgid "Could not refresh the T3 session."
 msgstr "无法刷新 T3 会话。"
+
+#: src/pages/shell/MessageView.tsx
+msgid "I need a model to help with your requests. Connect one here to get started."
+msgstr "我需要连接模型才能处理你的请求。请在这里连接一个模型。"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Model connected"
+msgstr "模型已连接"

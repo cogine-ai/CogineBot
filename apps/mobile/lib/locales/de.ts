@@ -1644,6 +1644,10 @@ export const DE_MESSAGES: Record<string, string> = {
   "Several connections match. Choose one for this Space.":
     "Mehrere Verbindungen passen. Wähle eine für diesen Space aus.",
   "Connect a model in this Space.": "Verbinde ein Modell in diesem Space.",
+  "Connect a model": "Modell verbinden",
+  "Model connected": "Modell verbunden",
+  "I need a model to help with your requests. Connect one here to get started.":
+    "Ich brauche ein Modell, um dir bei deinen Anfragen zu helfen. Verbinde hier ein Modell.",
   "Temporarily unavailable": "Vorübergehend nicht verfügbar",
   "This connection uses its default thinking level.":
     "Diese Verbindung verwendet ihre standardmäßige Denktiefe.",

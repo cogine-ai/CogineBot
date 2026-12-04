@@ -1575,6 +1575,10 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Several connections match. Choose one for this Space.":
     "有多个连接匹配，请为此 Space 选择一个。",
   "Connect a model in this Space.": "请在此 Space 连接模型。",
+  "Connect a model": "连接模型",
+  "Model connected": "模型已连接",
+  "I need a model to help with your requests. Connect one here to get started.":
+    "我需要连接模型才能处理你的请求。请在这里连接一个模型。",
   "Temporarily unavailable": "暂不可用",
   "This connection uses its default thinking level.": "此连接使用默认思考级别。",
   "Change my default approval models?": "更改我的默认审批模型？",

@@ -327,14 +327,16 @@ const imageInputResult = z.object({
   status: z.enum(["supported", "unsupported", "unknown"]),
   botId: Id.optional(),
 });
-const threadSendResult = z.object({
-  taskId: Id,
-  runId: Id,
+const threadSendReceipt = z.object({
   seq: z.number().int(),
   eventSeq: z.number().int().nonnegative().optional(),
   runIds: z.array(Id).optional(),
   deliveredImageHandling: threadSendFields.shape.imageHandling,
 });
+const threadSendResult = z.union([
+  threadSendReceipt.extend({ taskId: Id, runId: Id }),
+  threadSendReceipt.extend({ modelRequired: z.literal(true) }),
+]);
 
 const spaceName = z.string().trim().min(1).max(60);
 

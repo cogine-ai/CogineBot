@@ -41,7 +41,11 @@ import {
   loginSecretFields,
   usableModelId,
 } from "@rakazo/contracts";
-import { expandSkillReferencesInPrompt, resolveGroupTargetBotIds } from "@rakazo/core";
+import {
+  callIdFromClientNonce,
+  expandSkillReferencesInPrompt,
+  resolveGroupTargetBotIds,
+} from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import {
   assertManagedPluginActive,
@@ -127,12 +131,13 @@ export interface RouterRequestContext {
 }
 
 /** Admission is advisory; the worker revalidates the actual credential before each request. */
-async function requireTargetModelAccess(
+async function checkTargetModelAccess(
   deps: RouterDeps,
   actor: Actor,
   target: ThreadTarget,
   input: { text?: string; mentions?: Array<string | { kind: string; id: string }> },
-): Promise<void> {
+  allowGuidance: boolean,
+): Promise<"model_required" | undefined> {
   const setup = await modelSetup(deps, actor);
   if (!setup.needsModel) return;
   const botIds =
@@ -167,6 +172,7 @@ async function requireTargetModelAccess(
         })
       : null;
     if (!secret) {
+      if (target.kind === "bot" && allowGuidance) return "model_required";
       if (!setup.platformAllowed)
         throw new ORPCError("FORBIDDEN", {
           message: "platform_model_forbidden",
@@ -583,7 +589,14 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
         ...deps,
         imageAdmission,
         prepareRoutines,
-        beforeSend: () => requireTargetModelAccess(deps, actor, target, input),
+        beforeSend: () =>
+          checkTargetModelAccess(
+            deps,
+            actor,
+            target,
+            input,
+            !prepareRoutines && !callIdFromClientNonce(input.clientNonce),
+          ),
       },
       actor,
       target,

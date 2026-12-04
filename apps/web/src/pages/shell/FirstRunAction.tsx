@@ -2,11 +2,47 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { MessageBlock } from "@rakazo/contracts";
 import { Button, cn } from "@rakazo/ui-web";
 import { ArrowUpRight, CircleCheck, LoaderCircle } from "lucide-react";
+import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { rpc } from "../../lib/rpc";
 import { useLocalT3 } from "../../lib/use-local-t3";
 import { errorText } from "../../lib/user-error";
 import { t3Download, t3Mark } from "../first-run-demo";
+
+function FirstRunConnected({ children }: { children: ReactNode }) {
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-success"
+      role="status"
+    >
+      <CircleCheck size={15} aria-hidden="true" />
+      {children}
+    </span>
+  );
+}
+
+export function FirstRunModelAction({
+  connected,
+  onConnect,
+}: {
+  connected?: boolean;
+  onConnect?: () => void;
+}) {
+  return connected ? (
+    <FirstRunConnected>
+      <Trans>Model connected</Trans>
+    </FirstRunConnected>
+  ) : (
+    <Button
+      size="sm"
+      className="h-9 shrink-0 rounded-full px-3.5 text-[13.5px]"
+      disabled={!onConnect}
+      onClick={onConnect}
+    >
+      <Trans>Connect a model</Trans>
+    </Button>
+  );
+}
 
 export function FirstRunAction({
   action,
@@ -15,7 +51,7 @@ export function FirstRunAction({
   readOnly,
   className,
 }: {
-  action: Extract<MessageBlock, { kind: "first_run_action" }>["action"];
+  action: Exclude<Extract<MessageBlock, { kind: "first_run_action" }>["action"], "connect_model">;
   botId: string;
   messageId: string;
   readOnly: boolean;
@@ -74,13 +110,9 @@ export function FirstRunAction({
 
   const connection =
     connected || (welcome && status === "offline") ? (
-      <span
-        className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-success"
-        role="status"
-      >
-        <CircleCheck size={15} />
+      <FirstRunConnected>
         {welcome ? <Trans>T3 Code connected</Trans> : <Trans>Connected</Trans>}
-      </span>
+      </FirstRunConnected>
     ) : missing && !welcome && !readOnly ? (
       <a
         className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-secondary px-3.5 text-[13.5px] font-medium hover:bg-accent"

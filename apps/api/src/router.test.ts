@@ -516,27 +516,6 @@ describe("model setup gate", () => {
     },
   );
 
-  it("refuses to start a run when no model is configured", async () => {
-    const { actor, deps, handler } = modelGateDeps({ agentRuntime: "pi" });
-    Object.assign(deps.prisma, {
-      bot: { findFirst: vi.fn(async () => ({ id: "bot-1", thread: { id: "thread-1" } })) },
-      taughtSkill: { findFirst: vi.fn(async () => null) },
-    });
-
-    const response = await call(handler, actor, "threads/send", {
-      botId: "bot-1",
-      text: "hello",
-    });
-
-    expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toEqual({
-      json: expect.objectContaining({
-        code: "BAD_REQUEST",
-        message: "Connect a model to start a run.",
-      }),
-    });
-  });
-
   it("does not require a model credential for the scripted test runtime", async () => {
     const { actor, handler } = modelGateDeps({ agentRuntime: "scripted" });
 
@@ -1019,6 +998,29 @@ describe("platform model target send authorization", () => {
     expect(f.createMessage).toHaveBeenCalledOnce();
   });
 
+  it("accepts the message and posts model guidance when there is no deployment model", async () => {
+    const f = targetSendFixture("missing-secret");
+    const deps = {
+      ...f.deps,
+      env: { ...f.deps.env, platformModelAllowlist: [], deploymentModelConfigured: false },
+    };
+    const client = createRouterClient(createRouter(deps), { context: { actor: f.actor } });
+    await expect(client.threads.send({ botId: "bot", text: "hello" })).resolves.toMatchObject({
+      modelRequired: true,
+      runIds: [],
+    });
+    expect(f.createMessage).toHaveBeenCalledTimes(2);
+    expect(f.createMessage).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({
+        role: "bot",
+        blocks: expect.arrayContaining([{ kind: "first_run_action", action: "connect_model" }]),
+      }),
+    });
+    expect(f.prisma.run.create).not.toHaveBeenCalled();
+    expect(f.prisma.steeringMessage.create).not.toHaveBeenCalled();
+    expect(deps.jobs.enqueue).not.toHaveBeenCalled();
+  });
+
   it.each(["owned", "foreign", "missing-secret"] as const)(
     "checks the target's %s BYOK binding independently of a missing Space default",
     async (kind) => {
@@ -1032,7 +1034,7 @@ describe("platform model target send authorization", () => {
         { prefix: "/rpc", context: { actor: f.actor } },
       );
       const body = await response!.json();
-      expect(response!.status, JSON.stringify(body)).toBe(kind === "owned" ? 200 : 403);
+      expect(response!.status, JSON.stringify(body)).toBe(200);
       if (kind === "owned") {
         expect(body).toEqual({
           json: expect.objectContaining({ runId: "active-run", taskId: "task", seq: 0 }),
@@ -1046,11 +1048,11 @@ describe("platform model target send authorization", () => {
         });
         expect(f.notify).toHaveBeenCalledWith("thread", 0);
       } else {
-        expect(body).toEqual({
-          json: expect.objectContaining({ message: "platform_model_forbidden" }),
-        });
-        expect(f.createMessage).not.toHaveBeenCalled();
-        expect(f.notify).not.toHaveBeenCalled();
+        expect(body).toMatchObject({ json: { modelRequired: true, runIds: [] } });
+        expect(f.createMessage).toHaveBeenCalledTimes(2);
+        expect(f.prisma.run.create).not.toHaveBeenCalled();
+        expect(f.prisma.steeringMessage.create).not.toHaveBeenCalled();
+        expect(f.deps.jobs.enqueue).not.toHaveBeenCalled();
       }
     },
   );

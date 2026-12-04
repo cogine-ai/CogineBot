@@ -1517,6 +1517,7 @@ msgid "Connect"
 msgstr "연결"
 
 #: src/pages/Onboarding.tsx
+#: src/pages/shell/FirstRunAction.tsx
 msgid "Connect a model"
 msgstr "AI 모델 연결"
 
@@ -5020,6 +5021,7 @@ msgstr "작업 기술 {0}"
 
 #: src/components/integrations/IntegrationSetup.tsx
 #: src/pages/Shell.tsx
+#: src/pages/Onboarding.tsx
 msgid "Skip"
 msgstr "건너뛰기"
 
@@ -8128,3 +8130,11 @@ msgstr "이 T3 세션에 접근할 수 없습니다."
 #: src/pages/T3SessionPanel.tsx
 msgid "Could not refresh the T3 session."
 msgstr "T3 세션을 새로 고치지 못했습니다."
+
+#: src/pages/shell/MessageView.tsx
+msgid "I need a model to help with your requests. Connect one here to get started."
+msgstr "요청을 도와드리려면 모델이 필요합니다. 시작하려면 여기에서 모델을 연결하세요."
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Model connected"
+msgstr "모델 연결됨"

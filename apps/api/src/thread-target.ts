@@ -31,6 +31,7 @@ import {
   isMessagingChannelRun,
   messageBypassesQuotaWait,
   messageBypassesTakeoverWait,
+  modelConnectionBlocks,
   pageReplyTaskPrompt,
   projectMessages,
   reduceRunActivities,
@@ -224,12 +225,20 @@ async function replayExistingSend(
   const linkedRun =
     message.sourceRuns[0] ??
     (message.runId ? await deps.prisma.run.findUnique({ where: { id: message.runId } }) : null);
-  if (!linkedRun && orderedReceiptRuns.length === 0) return null;
+  const payload = receiptEvent?.payload;
+  const modelRequired =
+    payload !== null &&
+    typeof payload === "object" &&
+    !Array.isArray(payload) &&
+    payload.modelRequired === true;
+  if (!linkedRun && orderedReceiptRuns.length === 0 && !modelRequired) return null;
   const runs = orderedReceiptRuns.length
     ? orderedReceiptRuns
     : message.sourceRuns.length
       ? message.sourceRuns
-      : [linkedRun!];
+      : linkedRun
+        ? [linkedRun]
+        : [];
   await enqueueRunsNeedingContinue(deps.jobs, runs);
   const latestEvent = await deps.prisma.event.findFirst({
     where: { threadId },
@@ -242,7 +251,7 @@ async function replayExistingSend(
       getLogger().error("thread send realtime notification", error);
     });
   }
-  return sendResult(message, runs, receiptEvent?.seq);
+  return sendResult(message, runs, receiptEvent?.seq, modelRequired);
 }
 
 function sendEventRunIds(payload: Prisma.JsonValue | undefined): string[] {
@@ -255,9 +264,10 @@ function sendResult(
   message: { seq: number; blocks?: Prisma.JsonValue },
   runs: Array<{ id: string; taskId: string }>,
   eventSeq?: number,
+  modelRequired = false,
 ) {
   const first = runs[0];
-  if (!first) throw new IsolationError("Send did not create a run");
+  if (!first && !modelRequired) throw new IsolationError("Send did not create a run");
   const blocks = Array.isArray(message.blocks) ? (message.blocks as MessageBlock[]) : [];
   // A replay describes the message already committed under this nonce.
   const deliveredImageHandling = blocks.some((block) => block.kind === "image")
@@ -266,8 +276,7 @@ function sendResult(
       ? ("file" as const)
       : undefined;
   return {
-    taskId: first.taskId,
-    runId: first.id,
+    ...(first ? { taskId: first.taskId, runId: first.id } : { modelRequired: true as const }),
     seq: message.seq,
     ...(eventSeq !== undefined ? { eventSeq } : {}),
     runIds: runs.map((run) => run.id),
@@ -964,7 +973,7 @@ export async function sendThreadMessage(
     jobs: JobPublisher;
     imageAdmission?: ImageAdmissionConfiguration;
     /** New sends are admitted after an existing nonce receipt has been returned. */
-    beforeSend?: () => Promise<void>;
+    beforeSend?: () => Promise<"model_required" | undefined>;
     prepareRoutines?: () => Promise<
       (tx: Prisma.TransactionClient) => Promise<Array<{ id: string; status: string }>>
     >;
@@ -985,7 +994,7 @@ export async function sendThreadMessage(
 ) {
   const existing = await replayExistingSend(deps, target.threadId, input.clientNonce);
   if (existing) return existing;
-  await deps.beforeSend?.();
+  const modelRequired = (await deps.beforeSend?.()) === "model_required";
   const createRoutineRuns = await deps.prepareRoutines?.();
   // Live events carry the call id so a spoken turn joins the call card on first
   // paint; without it the bubble shows loose until a refetch reads the nonce.
@@ -1100,6 +1109,7 @@ export async function sendThreadMessage(
             select: imageAdmissionRunSelect,
           });
         const needsImageAdmission =
+          !modelRequired &&
           input.imageHandling !== "file" &&
           attachmentBlocks.some((block) => block.kind === "image");
         if (needsImageAdmission)
@@ -1133,6 +1143,43 @@ export async function sendThreadMessage(
           replyQuote,
           clientNonce: input.clientNonce,
         });
+        if (modelRequired) {
+          const receipt = await appendEventInTransaction(tx, {
+            spaceId: actor.spaceId,
+            threadId: target.threadId,
+            botId: target.botId,
+            type: "thread.message.created",
+            payload: {
+              messageId: message.id,
+              messageSeq: message.seq,
+              role: "user",
+              blocks,
+              callId,
+              replyToMessageId,
+              replyQuote,
+              replyPreview,
+              modelRequired: true,
+            },
+          });
+          const guidance = await createThreadMessageInTransaction(tx, {
+            threadId: target.threadId,
+            role: "bot",
+            blocks: modelConnectionBlocks,
+          });
+          const event = await appendEventInTransaction(tx, {
+            spaceId: actor.spaceId,
+            threadId: target.threadId,
+            botId: target.botId,
+            type: "thread.message.created",
+            payload: {
+              messageId: guidance.id,
+              messageSeq: guidance.seq,
+              role: "bot",
+              blocks: modelConnectionBlocks,
+            },
+          });
+          return { message, runs: [], eventSeq: receipt.seq, notifySeq: event.seq, routineRuns };
+        }
         const activeRuns = imageRuns ?? (await loadActiveRuns());
         const answered: typeof activeRuns = [];
         for (const run of activeRuns.filter((run) => run.status === "waiting_input")) {
@@ -1520,14 +1567,16 @@ export async function sendThreadMessage(
     throw error;
   });
   if ("replay" in committed) return committed.replay;
-  await deps.events.notify(target.threadId, committed.eventSeq).catch((error) => {
-    // Subscribers catch up from the durable event cursor after a missed realtime wake.
-    getLogger().error("thread send realtime notification", error);
-  });
+  await deps.events
+    .notify(target.threadId, committed.notifySeq ?? committed.eventSeq)
+    .catch((error) => {
+      // Subscribers catch up from the durable event cursor after a missed realtime wake.
+      getLogger().error("thread send realtime notification", error);
+    });
   const runsToWake = new Map(committed.routineRuns.map((run) => [run.id, run]));
   for (const run of committed.runs) runsToWake.set(run.id, run);
   await enqueueRunsNeedingContinue(deps.jobs, [...runsToWake.values()]);
-  return sendResult(committed.message, committed.runs, committed.eventSeq);
+  return sendResult(committed.message, committed.runs, committed.eventSeq, modelRequired);
 }
 
 /**

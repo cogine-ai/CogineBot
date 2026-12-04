@@ -1517,6 +1517,7 @@ msgid "Connect"
 msgstr "Bağlan"
 
 #: src/pages/Onboarding.tsx
+#: src/pages/shell/FirstRunAction.tsx
 msgid "Connect a model"
 msgstr "Model bağla"
 
@@ -5020,6 +5021,7 @@ msgstr "Beceri: {0}"
 
 #: src/components/integrations/IntegrationSetup.tsx
 #: src/pages/Shell.tsx
+#: src/pages/Onboarding.tsx
 msgid "Skip"
 msgstr "Atla"
 
@@ -8128,3 +8130,11 @@ msgstr "Bu T3 oturumuna erişiminiz yok."
 #: src/pages/T3SessionPanel.tsx
 msgid "Could not refresh the T3 session."
 msgstr "T3 oturumu yenilenemedi."
+
+#: src/pages/shell/MessageView.tsx
+msgid "I need a model to help with your requests. Connect one here to get started."
+msgstr "İsteklerine yardımcı olmak için bir modele ihtiyacım var. Başlamak için buradan bir model bağla."
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Model connected"
+msgstr "Model bağlandı"

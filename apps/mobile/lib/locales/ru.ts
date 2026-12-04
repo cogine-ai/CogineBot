@@ -1634,6 +1634,10 @@ export const RU_MESSAGES: Record<string, string> = {
   "Several connections match. Choose one for this Space.":
     "Подходят несколько подключений. Выберите одно для этого пространства.",
   "Connect a model in this Space.": "Подключите модель в этом пространстве.",
+  "Connect a model": "Подключить модель",
+  "Model connected": "Модель подключена",
+  "I need a model to help with your requests. Connect one here to get started.":
+    "Чтобы помочь с запросами, мне нужна модель. Подключите её здесь.",
   "Temporarily unavailable": "Временно недоступно",
   "This connection uses its default thinking level.":
     "Это подключение использует уровень рассуждения по умолчанию.",

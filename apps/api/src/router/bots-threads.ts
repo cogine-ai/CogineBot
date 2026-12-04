@@ -39,6 +39,7 @@ import {
   CALL_CLIENT_NONCE_PREFIX,
   COMPUTER_ACTIVE_RUN_STATUSES,
   callClientNonce,
+  modelConnectionBlocks,
   THREAD_HIDDEN_RUN_TRIGGERS,
 } from "@rakazo/core";
 import type { BotSettingsRow } from "@rakazo/db";
@@ -401,13 +402,19 @@ export function createBotAndThreadRoutes({
       }),
       create: newWork.bots.create.handler(async ({ context, input }) => {
         const firstChief = input.spawnKey === "onboarding:first";
+        const needsModel = firstChief && (await modelSetup(deps, context.actor)).needsModel;
         let bot: Bot;
         try {
           bot = await repos.createBot(context.actor, {
             ...input,
             ...normalizeCreateBotProfile(input),
             ...(firstChief && {
-              initialMessage: { role: "bot" as const, blocks: chiefWelcomeBlocks },
+              initialMessage: {
+                role: "bot" as const,
+                blocks: needsModel
+                  ? [...chiefWelcomeBlocks, ...modelConnectionBlocks]
+                  : chiefWelcomeBlocks,
+              },
             }),
           });
         } catch (error) {

@@ -159,7 +159,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("first_run_action"),
-    action: z.enum(["chief_welcome", "connect_t3"]),
+    action: z.enum(["chief_welcome", "connect_t3", "connect_model"]),
   }),
   AskMessageBlock,
   z.object({

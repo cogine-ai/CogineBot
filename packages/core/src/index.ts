@@ -34,6 +34,7 @@ export * from "./echo.js";
 export * from "./events.js";
 export * from "./farewell.js";
 export * from "./featured-connectors.js";
+export * from "./first-run.js";
 export * from "./format-file-size.js";
 export * from "./gaze-avatar.js";
 export * from "./group-mentions.js";

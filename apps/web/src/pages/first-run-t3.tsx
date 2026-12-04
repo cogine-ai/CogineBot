@@ -85,7 +85,7 @@ export function FirstRunT3({
           )}
         </Button>
       )}
-      <div className="first-run-t3-links" data-owner={canConfigure}>
+      <div className="first-run-footer-links" data-align={canConfigure ? "between" : "center"}>
         {canConfigure && (
           <button type="button" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
             <ChevronRight size={14} />
