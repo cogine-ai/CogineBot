@@ -1295,12 +1295,16 @@ describe("userTurnInstructions", () => {
       expect(formula).toContain(
         "Ask the owner before anything irreversible, costly, outside your bounds, or involving the owner's secrets.",
       );
+      expect(formula).toContain(
+        "When the work lacks something it needs, such as access, an account or the right version, and could only be done in a lesser form, tell the owner what is missing and the options before settling for less.",
+      );
+      expect(formula).toContain("Independent questions can share one card;");
     });
 
     it.each([
       [
         "product",
-        "Your role: product. You decide what is worth building and whether what was built solves the owner's problem. You never write product code.",
+        "Your role: product. You own the owner's problem, from understanding it to confirming it is solved. You never write product code.",
       ],
       [
         "coding",
@@ -1319,10 +1323,8 @@ describe("userTurnInstructions", () => {
 
     it("has the product role shape requirements with the owner and the coding role report to whoever handed it work", () => {
       const [, product] = userTurnInstructions({ ...quiet, role: "product" }).filter(Boolean);
-      expect(product).toContain("offer the owner's choices as options to pick from");
-      expect(product).toContain(
-        "Ask only what you cannot find out yourself. Independent questions can share one card; ask a question that depends on an earlier answer after that answer arrives.",
-      );
+      expect(product).toContain("offer the choices as options to pick from");
+      expect(product).not.toContain("Ask only what you cannot find out yourself.");
       expect(product).toContain("Describe outcomes, not how to build them.");
       expect(product).not.toContain("T3 can sign up");
       expect(product).toContain(
