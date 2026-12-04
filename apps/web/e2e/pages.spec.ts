@@ -373,6 +373,80 @@ test("the Pages button reflects the library's open state", async ({ page }) => {
   await expect(library).toBeHidden();
 });
 
+test("a private Page leaves room for macOS window controls in a narrow window", async ({
+  page,
+}, testInfo) => {
+  // Playwright checks the renderer's geometry and actions. AppKit owns the native buttons.
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "rakazoDesktop", { value: { platform: "darwin" } });
+  });
+  await page.setViewportSize({ width: 400, height: 720 });
+  await signup(page, `page-mac-${Date.now()}@example.test`, "password12", "Page Owner");
+  await completeOnboarding(page);
+  const title = "Test dashboard (example data)";
+  await seedPage(
+    page,
+    { botId: activeBotId(page) },
+    {
+      title,
+      source: dashboard("2.1%"),
+      reply: "I made a dashboard with example data.",
+    },
+  );
+
+  const open = page.getByTestId("page-card").getByRole("button", { name: `Open ${title}` });
+  await expect(open).toBeVisible();
+  await captureScreenshot(page, testInfo, "page-macos-chat-card");
+  await open.click();
+
+  const view = page.getByTestId("page-view");
+  const close = view.getByRole("button", { name: "Close page" });
+  const rename = view.getByRole("button", { name: title });
+  const download = view.getByRole("button", { name: "Download PDF" });
+  const share = view.getByRole("button", { name: "Share", exact: true });
+  await expect(download).toBeVisible();
+  const pageUrl = page.url();
+  await captureScreenshot(page, testInfo, "page-macos-narrow-view");
+
+  const closeBox = (await close.boundingBox())!;
+  const titleBox = (await rename.boundingBox())!;
+  const downloadBox = (await download.boundingBox())!;
+  expect(closeBox.x, "close target clears the native window controls").toBeGreaterThanOrEqual(88);
+  expect(closeBox.x + closeBox.width).toBeLessThan(titleBox.x);
+  expect(titleBox.x + titleBox.width).toBeLessThan(downloadBox.x);
+  await testInfo.attach("macOS renderer toolbar bounds", {
+    contentType: "application/json",
+    body: JSON.stringify({ viewport: page.viewportSize(), closeBox, titleBox, downloadBox }),
+  });
+  await expect(close).toBeFocused();
+  for (const next of [rename, download, share]) {
+    await page.keyboard.press("Tab");
+    await expect(next).toBeFocused();
+  }
+
+  await page.setViewportSize({ width: 360, height: 720 });
+  const stackedTitle = (await rename.boundingBox())!;
+  const compactDownload = (await download.boundingBox())!;
+  expect(stackedTitle.y).toBeGreaterThan(compactDownload.y + compactDownload.height);
+  await captureScreenshot(page, testInfo, "page-macos-stacked-title");
+  await close.click();
+  await expect(view).toBeHidden();
+  await expect(page).not.toHaveURL(/[?&]page=/);
+  await expect(open).toBeFocused();
+  await captureScreenshot(page, testInfo, "page-macos-return-to-chat");
+
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto(pageUrl);
+  await expect(close).toBeFocused();
+  await share.click();
+  await expect(page.getByTestId("page-share")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("page-share")).toBeHidden();
+  await expect(view).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(view).toBeHidden();
+});
+
 test("a private page opens from its card, replies in chat and updates", async ({
   page,
 }, testInfo) => {
