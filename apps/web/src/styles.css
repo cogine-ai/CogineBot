@@ -2,6 +2,10 @@
 @import "@rakazo/ui-web/styles.css";
 @import "@fontsource-variable/geist/wght.css";
 
+@theme {
+  --shadow-pop: 0 12px 32px -12px rgb(20 25 35 / 22%), 0 2px 6px rgb(20 25 35 / 6%);
+}
+
 @source "../../packages/ui-web/src/**/*.{ts,tsx}";
 @source "./src/**/*.{ts,tsx}";
 
@@ -40,6 +44,24 @@ body,
 
 .app-no-drag {
   -webkit-app-region: no-drag;
+}
+
+@utility workspace-header {
+  @apply h-14 shrink-0 border-b border-border;
+}
+
+@utility conversation-gutter {
+  @apply px-4 @[480px]/conversation:px-8;
+}
+
+@utility conversation-column {
+  @apply mx-auto w-full max-w-[760px];
+}
+
+@utility conversation-dock {
+  > * {
+    @apply conversation-column;
+  }
 }
 
 @keyframes rkPulse {

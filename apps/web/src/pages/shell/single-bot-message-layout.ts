@@ -6,7 +6,7 @@ const MAX_GROUP_GAP_MS = 5 * 60_000;
 export function continuesSingleBotGroup(
   previous: ThreadMessage | undefined,
   message: ThreadMessage | undefined,
-  botId: string,
+  botId: string | undefined,
   separators: ReadonlySet<string>,
 ): boolean {
   if (
@@ -20,8 +20,9 @@ export function continuesSingleBotGroup(
   ) {
     return false;
   }
-  if (message.role === "bot" && (previous.botId ?? botId) !== (message.botId ?? botId)) {
-    return false;
+  if (message.role === "bot") {
+    const speaker = message.botId ?? botId;
+    if (!speaker || (previous.botId ?? botId) !== speaker) return false;
   }
   const gap = Date.parse(message.createdAt) - Date.parse(previous.createdAt);
   return gap >= 0 && gap <= MAX_GROUP_GAP_MS;

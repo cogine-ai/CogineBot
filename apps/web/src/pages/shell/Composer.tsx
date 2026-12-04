@@ -74,6 +74,7 @@ export const Composer = memo(function Composer({
   activeName,
   running,
   disabled,
+  disconnected,
   pendingAttachments,
   attachmentNotice,
   sendError,
@@ -114,6 +115,7 @@ export const Composer = memo(function Composer({
   activeName?: string;
   running: boolean;
   disabled?: boolean;
+  disconnected?: boolean;
   pendingAttachments: PendingAttachment[];
   attachmentNotice: string | null;
   sendError: string | null;
@@ -267,10 +269,11 @@ export const Composer = memo(function Composer({
   const dragDepth = useRef(0);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const canSend =
-    draft.trim().length > 0 ||
-    selectedSkill !== null ||
-    selectedMentions.length > 0 ||
-    pendingAttachments.length > 0;
+    !disconnected &&
+    (draft.trim().length > 0 ||
+      selectedSkill !== null ||
+      selectedMentions.length > 0 ||
+      pendingAttachments.length > 0);
 
   useEffect(() => {
     if (!runError || !runErrorId) return;
@@ -602,7 +605,7 @@ export const Composer = memo(function Composer({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`relative z-30 mx-auto w-full max-w-[820px] min-w-0 border-0 px-4 pb-[18px] pt-3 @[480px]/conversation:px-7 ${
+      className={`conversation-gutter conversation-dock relative z-30 w-full min-w-0 border-0 pt-2 pb-5 ${
         draggingFiles ? "rounded-[14px] ring-2 ring-inset ring-ring" : ""
       }`}
     >
@@ -814,11 +817,9 @@ export const Composer = memo(function Composer({
           data-testid="composer-bar"
           data-expanded={expandedLayout ? "true" : "false"}
           className={cn(
-            "grid min-h-12 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 border px-3 transition-colors focus-within:border-ring",
-            "botId" in artifactTarget && artifactTarget.botId
-              ? "border-sidebar-border bg-card dark:border-border"
-              : "border-border bg-muted",
-            expandedLayout ? "gap-y-2 pt-3 pb-2 rounded-[20px]" : "py-[7px] rounded-[26px]",
+            "grid min-h-[54px] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 rounded-[24px] border border-border bg-card py-2 ps-4 pe-2 transition-colors focus-within:border-ring",
+            expandedLayout && "gap-y-2 pt-3",
+            disconnected && "opacity-55",
           )}
         >
           {hasAttachmentContent ? (
@@ -906,7 +907,7 @@ export const Composer = memo(function Composer({
             disabled={disabled}
             onClick={() => fileInputRef.current?.click()}
             className={cn(
-              "col-start-1 size-8 shrink-0 self-end rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+              "col-start-1 size-8 shrink-0 rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
               expandedLayout && (hasAttachmentContent ? "row-start-3" : "row-start-2"),
             )}
           >
@@ -1069,17 +1070,16 @@ export const Composer = memo(function Composer({
                   }
                   disabled={sending || !canSend || disabled}
                   onClick={send}
-                  className="size-8 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm transition-transform active:scale-95"
+                  className="size-9 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 md:hidden"
                 >
                   <ArrowUp size={16} strokeWidth={2.2} />
                 </Button>
                 <Button
-                  variant="outline"
                   size="icon"
                   aria-label={t`Stop`}
-                  disabled={sending}
+                  disabled={sending || disconnected}
                   onClick={() => void onStop()}
-                  className="size-8 rounded-full border border-border bg-muted text-foreground/80 shadow-sm transition-colors hover:bg-accent hover:text-foreground"
+                  className="size-9 rounded-full bg-primary text-primary-foreground hover:bg-primary/90"
                 >
                   <Square size={11} strokeWidth={0} fill="currentColor" />
                 </Button>
@@ -1094,7 +1094,7 @@ export const Composer = memo(function Composer({
                 }
                 disabled={sending || !canSend || disabled}
                 onClick={send}
-                className="size-8 shrink-0 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm transition-transform active:scale-95 disabled:bg-accent disabled:text-muted-foreground/40 disabled:shadow-none"
+                className="size-9 shrink-0 rounded-full bg-primary text-primary-foreground transition-transform hover:bg-primary/90 active:scale-95 disabled:bg-accent disabled:text-muted-foreground"
               >
                 <ArrowUp size={16} strokeWidth={2.2} />
               </Button>

@@ -8138,3 +8138,32 @@ msgstr "Necesito un modelo para ayudarte con tus solicitudes. Conecta uno aquí 
 #: src/pages/shell/FirstRunAction.tsx
 msgid "Model connected"
 msgstr "Modelo conectado"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Bot settings"
+msgstr "Ajustes del bot"
+
+#: src/pages/Shell.tsx
+msgid "Create your first bot"
+msgstr "Crea tu primer bot"
+
+#: src/pages/Shell.tsx
+msgid "Give it a name and a job."
+msgstr "Dale un nombre y una tarea."
+
+#: src/pages/SpaceSearch.tsx
+msgid "Messages"
+msgstr "Mensajes"
+
+#: src/pages/shell/chat-context.tsx
+msgid "Replying to {author}"
+msgstr "Respondiendo a {author}"
+
+#: src/pages/Shell.tsx
+msgid "Space settings"
+msgstr "Ajustes del espacio"
+
+#. placeholder {0}: groupMembers.length
+#: src/pages/Shell.tsx
+msgid "{0, plural, one {# bot} other {# bots}}"
+msgstr "{0, plural, one {# bot} other {# bots}}"

@@ -3,7 +3,7 @@ import { calculateDesktopWorkspaceLayout, clampPanelPreference } from "./desktop
 
 describe("desktop workspace pane budget", () => {
   it.each([
-    { viewportWidth: 800, sidebarCollapsed: true, sidebarWidth: 88, chatWidth: 328 },
+    { viewportWidth: 800, sidebarCollapsed: true, sidebarWidth: 76, chatWidth: 340 },
     { viewportWidth: 1024, sidebarCollapsed: false, sidebarWidth: 280, chatWidth: 360 },
     { viewportWidth: 1280, sidebarCollapsed: false, sidebarWidth: 280, chatWidth: 616 },
   ])("fits a default panel at $viewportWidth px", (expected) => {
@@ -44,8 +44,8 @@ describe("desktop workspace pane budget", () => {
     });
     expect(compact).toMatchObject({
       sidebarCollapsed: true,
-      sidebarWidth: 88,
-      panelWidth: 511,
+      sidebarWidth: 76,
+      panelWidth: 523,
       chatWidth: 320,
       panelOverlay: false,
     });
@@ -60,10 +60,10 @@ describe("desktop workspace pane budget", () => {
     });
     expect(layout).toMatchObject({
       sidebarCollapsed: true,
-      sidebarWidth: 88,
+      sidebarWidth: 76,
       panelOverlay: true,
-      panelWidth: 612,
-      chatWidth: 612,
+      panelWidth: 624,
+      chatWidth: 624,
     });
     expect(layout.sidebarWidth + layout.panelWidth).toBe(700);
   });
@@ -75,9 +75,9 @@ describe("desktop workspace pane budget", () => {
       panelOpen: true,
     });
     expect(layout.panelOverlay).toBe(true);
-    expect(layout.sidebarWidth).toBe(88);
-    expect(layout.panelMinWidth).toBe(272);
-    expect(layout.panelWidth).toBe(272);
+    expect(layout.sidebarWidth).toBe(76);
+    expect(layout.panelMinWidth).toBe(284);
+    expect(layout.panelWidth).toBe(284);
     expect(layout.sidebarWidth + layout.panelWidth).toBe(360);
   });
 
@@ -102,7 +102,7 @@ describe("desktop workspace pane budget", () => {
         sidebarCollapsed: true,
         panelOpen: false,
       }),
-    ).toMatchObject({ sidebarCollapsed: true, sidebarWidth: 88, panelWidth: 0, chatWidth: 1192 });
+    ).toMatchObject({ sidebarCollapsed: true, sidebarWidth: 76, panelWidth: 0, chatWidth: 1204 });
   });
 
   it("bounds invalid or out-of-range panel preferences", () => {

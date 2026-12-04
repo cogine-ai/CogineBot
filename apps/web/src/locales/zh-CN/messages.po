@@ -8625,3 +8625,32 @@ msgstr "我需要连接模型才能处理你的请求。请在这里连接一个
 #: src/pages/shell/FirstRunAction.tsx
 msgid "Model connected"
 msgstr "模型已连接"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Bot settings"
+msgstr "Bot 设置"
+
+#: src/pages/Shell.tsx
+msgid "Create your first bot"
+msgstr "创建你的第一个 Bot"
+
+#: src/pages/Shell.tsx
+msgid "Give it a name and a job."
+msgstr "给它起个名字，再分配一项工作。"
+
+#: src/pages/SpaceSearch.tsx
+msgid "Messages"
+msgstr "消息"
+
+#: src/pages/shell/chat-context.tsx
+msgid "Replying to {author}"
+msgstr "正在回复 {author}"
+
+#: src/pages/Shell.tsx
+msgid "Space settings"
+msgstr "空间设置"
+
+#. placeholder {0}: groupMembers.length
+#: src/pages/Shell.tsx
+msgid "{0, plural, one {# bot} other {# bots}}"
+msgstr "{0, plural, other {# 个 Bot}}"

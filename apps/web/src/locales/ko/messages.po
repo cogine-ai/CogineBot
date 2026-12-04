@@ -8138,3 +8138,32 @@ msgstr "요청을 도와드리려면 모델이 필요합니다. 시작하려면 
 #: src/pages/shell/FirstRunAction.tsx
 msgid "Model connected"
 msgstr "모델 연결됨"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Bot settings"
+msgstr "봇 설정"
+
+#: src/pages/Shell.tsx
+msgid "Create your first bot"
+msgstr "첫 봇 만들기"
+
+#: src/pages/Shell.tsx
+msgid "Give it a name and a job."
+msgstr "이름과 할 일을 정하세요."
+
+#: src/pages/SpaceSearch.tsx
+msgid "Messages"
+msgstr "메시지"
+
+#: src/pages/shell/chat-context.tsx
+msgid "Replying to {author}"
+msgstr "{author}에게 답장 중"
+
+#: src/pages/Shell.tsx
+msgid "Space settings"
+msgstr "스페이스 설정"
+
+#. placeholder {0}: groupMembers.length
+#: src/pages/Shell.tsx
+msgid "{0, plural, one {# bot} other {# bots}}"
+msgstr "{0, plural, other {봇 #개}}"

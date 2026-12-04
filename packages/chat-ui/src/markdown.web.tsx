@@ -212,8 +212,14 @@ function CopyButton({ read, label }: { read: () => string; label: string }) {
 
 function CodeBlock({
   source,
+  fileName,
+  diff,
   ...props
-}: React.ComponentPropsWithoutRef<"pre"> & { source?: string }) {
+}: React.ComponentPropsWithoutRef<"pre"> & {
+  source?: string;
+  fileName?: string;
+  diff?: { added: number; removed: number };
+}) {
   const preRef = useRef<HTMLPreElement>(null);
   const readCode = useCallback(() => source ?? preRef.current?.textContent ?? "", [source]);
   return (
@@ -224,6 +230,17 @@ function CodeBlock({
           : "rk-chat-markdown-pre-wrap rk-chat-markdown-diagram-wrap"
       }
     >
+      {fileName || diff ? (
+        <div className="rk-chat-markdown-code-header">
+          <span dir="auto">{fileName}</span>
+          {diff ? (
+            <span className="rk-chat-markdown-code-diff" dir="ltr">
+              <span className="rk-chat-markdown-code-added">+{diff.added}</span>
+              <span className="rk-chat-markdown-code-removed">−{diff.removed}</span>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       <pre {...props} ref={preRef} />
       <CopyButton
         read={readCode}
@@ -293,7 +310,27 @@ function MarkdownPre({
 }: React.ComponentPropsWithoutRef<"pre"> & { node?: MarkdownHast }) {
   const streamingSource = useContext(StreamingSourceContext);
   const source = mermaidFenceSource(node);
-  if (source === undefined) return <CodeBlock {...props} />;
+  if (source === undefined) {
+    const code = node?.children?.find((child) => child.tagName === "code");
+    const meta = code?.data?.meta;
+    const language = code?.properties?.className;
+    const lines =
+      Array.isArray(language) && language.includes("language-diff")
+        ? (hastText(code) ?? "").split("\n")
+        : undefined;
+    const path = lines
+      ?.find((line) => line.startsWith("+++ b/"))
+      ?.slice(6)
+      .split("\t")[0];
+    const fileName = typeof meta === "string" ? meta.trim() || path : path;
+    const diff = lines
+      ? {
+          added: lines.filter((line) => /^\+(?!\+\+)/.test(line)).length,
+          removed: lines.filter((line) => /^-(?!--)/.test(line)).length,
+        }
+      : undefined;
+    return <CodeBlock {...props} fileName={fileName} diff={diff} />;
+  }
   const fallback = <CodeBlock {...props} source={source} />;
   if (streamingSource !== undefined) {
     const start = node?.position?.start?.offset;
@@ -455,6 +492,7 @@ type MarkdownHast = {
   tagName?: string;
   value?: string;
   properties?: Record<string, unknown>;
+  data?: { meta?: unknown };
   children?: MarkdownHast[];
   position?: { start?: { offset?: number }; end?: { offset?: number } };
 };

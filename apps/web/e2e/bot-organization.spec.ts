@@ -34,7 +34,7 @@ test("right-click grouping preserves the active chat through rename, empty group
   await bot.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
   await expect(sidebar.locator('[data-sidebar-group="pinned"]')).toContainText("Chief");
-  await expect(sidebar.getByText("Pinned", { exact: true })).toHaveCount(0);
+  await expect(sidebar.getByText("Pinned", { exact: true })).toBeVisible();
   await expect(sidebar.getByRole("button", { name: /^(Collapse|Expand) Unassigned/ })).toHaveCount(
     0,
   );

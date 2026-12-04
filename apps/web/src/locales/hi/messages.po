@@ -8138,3 +8138,32 @@ msgstr "आपके अनुरोधों में मदद करने �
 #: src/pages/shell/FirstRunAction.tsx
 msgid "Model connected"
 msgstr "मॉडल कनेक्ट है"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Bot settings"
+msgstr "बॉट सेटिंग"
+
+#: src/pages/Shell.tsx
+msgid "Create your first bot"
+msgstr "अपना पहला बॉट बनाएँ"
+
+#: src/pages/Shell.tsx
+msgid "Give it a name and a job."
+msgstr "उसे एक नाम और एक काम दें।"
+
+#: src/pages/SpaceSearch.tsx
+msgid "Messages"
+msgstr "संदेश"
+
+#: src/pages/shell/chat-context.tsx
+msgid "Replying to {author}"
+msgstr "{author} को जवाब"
+
+#: src/pages/Shell.tsx
+msgid "Space settings"
+msgstr "स्पेस सेटिंग"
+
+#. placeholder {0}: groupMembers.length
+#: src/pages/Shell.tsx
+msgid "{0, plural, one {# bot} other {# bots}}"
+msgstr "{0, plural, one {# बॉट} other {# बॉट}}"
