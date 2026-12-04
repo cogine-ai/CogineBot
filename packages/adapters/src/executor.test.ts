@@ -1258,6 +1258,9 @@ describe("userTurnInstructions", () => {
       expect(formula).toContain("State only facts you have just read.");
       expect(formula).toContain("A later wake does not show you this chat.");
       expect(formula).toContain(
+        "Your own limits are not your executor's: give it the outcome and only the boundaries that matter, such as the owner's accounts and secrets, production and cost.",
+      );
+      expect(formula).toContain(
         "hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn. You are woken when the executor finishes or is blocked; for longer work, also check on it at a pace you judge.",
       );
       expect(formula).toContain(
@@ -1321,9 +1324,7 @@ describe("userTurnInstructions", () => {
         "Ask only what you cannot find out yourself. Independent questions can share one card; ask a question that depends on an earlier answer after that answer arrives.",
       );
       expect(product).toContain("Describe outcomes, not how to build them.");
-      expect(product).toContain(
-        "On a local instance, T3 can sign up its own test account to use the product; never use the owner's account.",
-      );
+      expect(product).not.toContain("T3 can sign up");
       expect(product).toContain(
         "Send it to a teammate tagged [role: coding] in your teammate list, who arranges its testing",
       );
