@@ -47,23 +47,7 @@ function collaborationDeliveryLabel(
   return undefined;
 }
 
-export const MessageBubble = memo(function MessageBubble({
-  artifactDescriptions,
-  botId,
-  botName,
-  bots,
-  groupId,
-  message,
-  members,
-  canAnswer,
-  onAnswer,
-  onOpenBot,
-  onOpenComputer,
-  onChoiceDismissed,
-  onPreviewMarkdown,
-  onPreviewImage,
-  actionProps,
-}: {
+type MessageBubbleProps = {
   artifactDescriptions: ReadonlyMap<string, string>;
   botId: string;
   botName?: string;
@@ -84,7 +68,80 @@ export const MessageBubble = memo(function MessageBubble({
   onPreviewMarkdown: (target: MarkdownArtifactPreviewTarget) => void;
   onPreviewImage: (target: ImageArtifactPreviewTarget) => void;
   actionProps: MessageActionProps;
-}) {
+};
+
+export const MessageBubble = memo(function MessageBubble(props: MessageBubbleProps) {
+  const { message, groupId, botId } = props;
+  const { t } = useI18n();
+  const tokens = mobileTokens();
+  const readOnly = useThreadReadOnly();
+  const [sendingSetup, setSendingSetup] = useState(false);
+  const action =
+    message.role === "bot" && !groupId
+      ? message.blocks.find((block) => block.kind === "first_run_action")
+      : undefined;
+  if (!action) return <MessageBubbleContent {...props} />;
+
+  const welcome = action.action === "chief_welcome";
+  const sourceText = welcome
+    ? "I’m Chief. I can bring in bots that do real engineering work with you:\n\n**Product** turns your idea into a spec.\n\n**Coding** writes the code through T3 Code on this computer.\n\n**Testing** runs it and tells you what breaks.\n\nTell me what you’re building and I’ll set them up."
+    : "I need T3 Code to work on your code. Connect it here and I’ll pick this up.";
+  const blocks = message.blocks
+    .filter((block) => block.kind !== "first_run_action")
+    .map((block) =>
+      block.kind === "text" && block.text === sourceText
+        ? { ...block, text: t(sourceText) }
+        : block,
+    );
+
+  return (
+    <View style={{ gap: 8, width: "100%" }}>
+      <MessageBubbleContent {...props} message={{ ...message, blocks }} />
+      <Text style={{ color: tokens.mutedForeground }}>
+        {t("Open CogineBot on the computer running T3 Code.")}
+      </Text>
+      {welcome && !readOnly && (
+        <Button
+          title={t("Set up the team")}
+          disabled={sendingSetup}
+          onPress={() => {
+            setSendingSetup(true);
+            void rpc("threads/send", {
+              botId: message.botId ?? botId,
+              clientNonce: `chief-team:${message.id}`,
+              text: t("Set up the product, coding and testing bots"),
+            })
+              .catch((error) =>
+                Alert.alert(
+                  t("Could not send message"),
+                  errorText(error, t("Could not send message")),
+                ),
+              )
+              .finally(() => setSendingSetup(false));
+          }}
+        />
+      )}
+    </View>
+  );
+});
+
+function MessageBubbleContent({
+  artifactDescriptions,
+  botId,
+  botName,
+  bots,
+  groupId,
+  message,
+  members,
+  canAnswer,
+  onAnswer,
+  onOpenBot,
+  onOpenComputer,
+  onChoiceDismissed,
+  onPreviewMarkdown,
+  onPreviewImage,
+  actionProps,
+}: MessageBubbleProps) {
   const colorScheme = useResolvedAppearance();
   const tokens = mobileTokens();
   const { t } = useI18n();
@@ -92,52 +149,6 @@ export const MessageBubble = memo(function MessageBubble({
   const artifactTarget: MobileArtifactTarget = groupId ? { groupId } : { botId };
   const cardBotId = message.botId ?? botId;
 
-  const firstRunAction =
-    message.role === "bot" && !groupId
-      ? message.blocks.find((block) => block.kind === "first_run_action")
-      : undefined;
-  const readOnly = useThreadReadOnly();
-  const [sendingSetup, setSendingSetup] = useState(false);
-  if (firstRunAction) {
-    const welcome = firstRunAction.action === "chief_welcome";
-    const text = welcome
-      ? t(
-          "I’m Chief. I can bring in bots that do real engineering work with you:\n\n**Product** turns your idea into a spec.\n\n**Coding** writes the code through T3 Code on this computer.\n\n**Testing** runs it and tells you what breaks.\n\nTell me what you’re building and I’ll set them up.",
-        )
-      : t("I need T3 Code to work on your code. Connect it here and I’ll pick this up.");
-    return (
-      <View style={{ gap: 8, width: "100%" }}>
-        <MessageTextCard
-          message={{ ...message, blocks: [{ kind: "text", text }] }}
-          actionProps={actionProps}
-        />
-        <Text style={{ color: tokens.mutedForeground }}>
-          {t("Open CogineBot on the computer running T3 Code.")}
-        </Text>
-        {welcome && !readOnly && (
-          <Button
-            title={t("Set up the team")}
-            disabled={sendingSetup}
-            onPress={() => {
-              setSendingSetup(true);
-              void rpc("threads/send", {
-                botId: cardBotId,
-                clientNonce: `chief-team:${message.id}`,
-                text: t("Set up the product, coding and testing bots"),
-              })
-                .catch((error) =>
-                  Alert.alert(
-                    t("Could not send message"),
-                    errorText(error, t("Could not send message")),
-                  ),
-                )
-                .finally(() => setSendingSetup(false));
-            }}
-          />
-        )}
-      </View>
-    );
-  }
   const computerBotId = message.botId ?? (groupId ? undefined : botId);
   const appConnectBlocks = message.blocks.filter(
     (block): block is Extract<MessageBlock, { kind: "app_connect" }> =>
@@ -756,7 +767,7 @@ export const MessageBubble = memo(function MessageBubble({
       ))}
     </View>
   );
-});
+}
 
 function AgentEventLabel({
   label,
