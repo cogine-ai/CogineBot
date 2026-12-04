@@ -1,5 +1,5 @@
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
-import type { Bot, ThreadSnapshot } from "@rakazo/contracts";
+import type { Bot, McpServer, ThreadSnapshot } from "@rakazo/contracts";
 import { activeBotId, captureScreenshot, rpc } from "./helpers";
 
 async function approveT3(
@@ -110,6 +110,8 @@ for (const colorScheme of ["light", "dark"] as const) {
       await captureScreenshot(page, info, `${prefix}-05-chief`);
       if (!skip) {
         await expect(page.getByText("T3 Code connected", { exact: true })).toBeVisible();
+        const [server] = await rpc<McpServer[]>(page, "mcp/servers/list", {});
+        expect(server?.allowedTools).toContain("orchestrator_capabilities");
         await page.getByRole("button", { name: "Set up the team" }).click();
         await expect(
           page
@@ -122,6 +124,14 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(
         page.getByRole("button", { name: "Connect T3 Code", exact: true }),
       ).toBeEnabled();
+      // Apps can leave an owned local server staged with no coding tool grant.
+      const { id: stagedServerId } = await rpc<{ id: string }>(
+        page,
+        "mcp/servers/prepareLocalT3",
+        undefined,
+      );
+      const [staged] = await rpc<McpServer[]>(page, "mcp/servers/list", {});
+      expect(staged).toMatchObject({ id: stagedServerId, allowedTools: [], allowAllTools: false });
       const composer = page.getByPlaceholder("Message Chief");
       await composer.fill("Fix the flaky sign-in test in the shop repo.");
       await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -135,6 +145,16 @@ for (const colorScheme of ["light", "dark"] as const) {
         `${prefix}-06-t3-request`,
       );
       await expect(card.getByText("Connected", { exact: true })).toBeVisible();
+      const [shared] = await rpc<McpServer[]>(page, "mcp/servers/list", {});
+      expect(shared).toMatchObject({
+        id: stagedServerId,
+        allowedTools: expect.arrayContaining([
+          "orchestrator_capabilities",
+          "t3_thread_launch",
+          "t3_thread_send",
+        ]),
+        allowAllTools: false,
+      });
       await expect(
         page
           .getByTestId("transcript")

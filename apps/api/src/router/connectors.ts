@@ -73,6 +73,7 @@ const localT3Endpoints = [
 ] as const;
 const localT3Endpoint = localT3Endpoints[0];
 const localT3CodingTools = [
+  "orchestrator_capabilities",
   "t3_project_list",
   "t3_thread_list",
   "t3_thread_search",
@@ -340,6 +341,11 @@ function hasMcpTools(row: { allowAllTools: boolean; allowedTools: unknown }): bo
   );
 }
 
+function hasLocalT3CodingTools(server: { allowAllTools: boolean; allowedTools: unknown }) {
+  const allowed = mcpToolNames(server.allowedTools);
+  return server.allowAllTools || localT3CodingTools.every((tool) => allowed.includes(tool));
+}
+
 function mcpToolNames(allowedTools: unknown): string[] {
   return Array.isArray(allowedTools)
     ? allowedTools.filter((item): item is string => typeof item === "string")
@@ -400,7 +406,7 @@ export function createMcpRoutes({
     try {
       const status = await mcpOAuth.statusFor(row, actor);
       if (status === "connected" || (status === "none" && row.secretId))
-        return "connected" as const;
+        return probe && !hasLocalT3CodingTools(row) ? ("ready" as const) : ("connected" as const);
       return "ready" as const;
     } catch {
       return "manage" as const;
@@ -424,17 +430,30 @@ export function createMcpRoutes({
         const { actor } = context;
         if (!localT3Available(actor, deps)) throw new ORPCError("FORBIDDEN");
         const owner = { spaceId: actor.spaceId, userId: actor.userId };
-        return withTransactionRetry(() =>
+        const { id, policy } = await withTransactionRetry(() =>
           deps.prisma.$transaction(
             async (tx) => {
               await lockActiveMembership(tx, actor, context.sessionId);
+              async function reuse(server: NonNullable<Awaited<ReturnType<typeof findLocalT3>>>) {
+                if (!input?.shareCodingTools || !server.enabled || hasLocalT3CodingTools(server))
+                  return { id: server.id };
+                const allowedTools = [
+                  ...new Set([...mcpToolNames(server.allowedTools), ...localT3CodingTools]),
+                ];
+                const row = await tx.mcpServer.update({
+                  where: { id: server.id, revision: server.revision },
+                  data: { allowedTools, revision: { increment: 1 } },
+                  select: { updatedAt: true },
+                });
+                return { id: server.id, policy: { count: allowedTools.length, at: row.updatedAt } };
+              }
               const existing = await findLocalT3(tx, actor);
-              if (existing) return { id: existing.id };
+              if (existing) return reuse(existing);
               const taken = await tx.mcpServer.findUnique({
                 where: { spaceId_userId_slug: { ...owner, slug: "t3" } },
                 select: { id: true },
               });
-              const created = await tx.mcpServer.createManyAndReturn({
+              const [created] = await tx.mcpServer.createManyAndReturn({
                 data: {
                   ...owner,
                   slug: taken ? `t3-local-${randomUUID().slice(0, 8)}` : "t3",
@@ -444,16 +463,30 @@ export function createMcpRoutes({
                   ...(input?.shareCodingTools && { allowedTools: localT3CodingTools }),
                 },
                 skipDuplicates: true,
-                select: { id: true },
+                select: { id: true, createdAt: true },
               });
-              if (created[0]) return created[0];
+              if (created)
+                return {
+                  id: created.id,
+                  ...(input?.shareCodingTools && {
+                    policy: { count: localT3CodingTools.length, at: created.createdAt },
+                  }),
+                };
               const concurrent = await findLocalT3(tx, actor);
-              if (concurrent) return { id: concurrent.id };
+              if (concurrent) return reuse(concurrent);
               throw new ORPCError("CONFLICT", { message: "MCP servers changed. Try again." });
             },
             { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
           ),
         );
+        if (policy)
+          await recordMcpToolPolicyAudit(
+            deps.prisma,
+            actor,
+            { serverId: id, allowAllTools: false, allowlistCount: policy.count },
+            policy.at,
+          );
+        return { id };
       }),
       list: authed.mcp.servers.list.handler(async ({ context }) => {
         const rows = await deps.prisma.mcpServer.findMany({
