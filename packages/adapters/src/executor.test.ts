@@ -1732,6 +1732,9 @@ describe("dockerComputerToolInstruction", () => {
     expect(dockerComputerToolInstruction("docker")).toContain(
       "In your computer, 127.0.0.1 is the container itself. To open a web server running on the machine that hosts your computer, use host.docker.internal with the same port",
     );
+    expect(dockerComputerToolInstruction("docker")).toContain(
+      "local development servers there serve plain HTTP, so signing in to a test account over it is expected",
+    );
     expect(dockerComputerToolInstruction("desktop")).toBeUndefined();
     expect(dockerComputerToolInstruction("e2b")).toBeUndefined();
   });
