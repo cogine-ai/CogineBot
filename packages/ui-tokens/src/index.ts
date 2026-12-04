@@ -384,6 +384,11 @@ function renderBlock(selector: string, colorScheme: ResolvedAppearance, palette:
   return `${selector} {\n  color-scheme: ${colorScheme};\n${lines.join("\n")}\n  --radius: ${RADIUS};\n}`;
 }
 
+const firstRunShared = {
+  demoPagesMark: "linear-gradient(135deg, #9fa4ec, #c9b6f0)",
+  demoConnectionCheck: "#ffffff",
+} as const;
+
 const firstRunPalettes = {
   dark: {
     stage: "#0e1014",
@@ -446,7 +451,9 @@ const firstRunPalettes = {
 } as const;
 
 function renderFirstRunTokens(theme: ResolvedAppearance, selector: string) {
-  const entries = Object.entries(firstRunPalettes[theme]).map(([key, value]) => {
+  const palette =
+    theme === "dark" ? { ...firstRunShared, ...firstRunPalettes.dark } : firstRunPalettes.light;
+  const entries = Object.entries(palette).map(([key, value]) => {
     const name = key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
     const declaration = `  --${name}: ${value};`;
     return declaration.length <= 100 ? declaration : `  --${name}:\n    ${value};`;

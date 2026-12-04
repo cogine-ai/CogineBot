@@ -60,9 +60,9 @@ import {
 import { currentSpaceSelectionGeneration, rpc, rpcRecoveryScopeKey } from "../lib/rpc";
 import { useModelOAuthSignIn } from "../lib/use-model-oauth-signin";
 import { errorText } from "../lib/user-error";
+import { FirstRunPane, useFirstRunView } from "./first-run-panel";
 import { FirstRunT3 } from "./first-run-t3";
 import { ModelPicker } from "./model-picker";
-import { FirstRunPanel, FirstRunStage } from "./Welcome";
 
 const CUSTOM_MODEL_OPTION = "__rakazo_custom_model__";
 const DEFAULT_THINKING_LEVEL_OPTION = "__rakazo_default_thinking__";
@@ -131,7 +131,8 @@ export function OnboardingPage() {
   const { t } = useLingui();
   const navigate = useNavigate();
   const fieldId = useId();
-  const [step, setStep] = useState<"loading" | "model" | "integrations" | "bot">("loading");
+  const [nextStep, setStep] = useState<"loading" | "model" | "integrations" | "bot">("loading");
+  const { view: step, leaving } = useFirstRunView(nextStep, (current) => current !== "loading");
   const [postModelStep, setPostModelStep] = useState<"integrations" | "bot">("integrations");
   const [setupAttempt, setSetupAttempt] = useState(0);
   const [integrationSetup, setIntegrationSetup] = useState<IntegrationSetupState | null>(null);
@@ -656,12 +657,14 @@ export function OnboardingPage() {
   }, [step]);
 
   return (
-    <FirstRunStage>
+    <div className="first-run-pane-flow" data-leaving={leaving} inert={leaving}>
       {step === "integrations" ? (
         <FirstRunT3 integrations={integrationSetup} onDone={() => setStep("bot")} />
       ) : (
-        <FirstRunPanel
+        <FirstRunPane
+          key={step}
           wide={step !== "bot"}
+          enter={step !== "loading"}
           step={step === "model" ? 2 : undefined}
           footer={
             step === "model" && !connectionWarning ? (
@@ -1255,8 +1258,8 @@ export function OnboardingPage() {
               )}
             </div>
           ) : null}
-        </FirstRunPanel>
+        </FirstRunPane>
       )}
-    </FirstRunStage>
+    </div>
   );
 }

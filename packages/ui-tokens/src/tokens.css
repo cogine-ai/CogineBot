@@ -102,6 +102,8 @@
 }
 
 [data-first-run] {
+  --demo-pages-mark: linear-gradient(135deg, #9fa4ec, #c9b6f0);
+  --demo-connection-check: #ffffff;
   --stage: #0e1014;
   --background: #0b0c0e;
   --field: #101114;
