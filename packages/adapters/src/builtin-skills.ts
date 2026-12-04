@@ -25,6 +25,7 @@ const SKILLS: Array<{ name: string; description: string; body: string }> = [
     name: "T3 使用说明",
     description: "调用 T3 编码会话（改代码、跑测试、验收）前读。",
     body: `T3 工具按它们自带的说明调用。
+- 同一件事的后续（补充要求、重试、接着往下做）用 t3_thread_send 发到原来的会话，它已经有前面的上下文；换了一件事才用 t3_thread_launch 新开会话。
 - 读 PR：pull_request_read、pull_request_list 在这里调用不了，改用 list_thread_pull_requests 和 ci_logs；读不到就照实说读不到。
 - runtimeMode 被拒时，请主人到 T3 重新授权，不要绕过。
 - 让编码会话在本任务新建的每个提交说明最后一行加 Co-Authored-By: CogineBot <noreply@cogine.bot>（与正文之间空一行），PR 描述末尾另起一行写 Dispatched by CogineBot.`,
