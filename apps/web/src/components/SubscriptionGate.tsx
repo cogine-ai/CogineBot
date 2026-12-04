@@ -213,7 +213,10 @@ export function SubscriptionGate({
       )}
     </Suspense>
   ) : null;
-  if (!hasOpened) return paywall ? (renderInitialPaywall?.(paywall) ?? paywall) : fallback;
+  if (!hasOpened) {
+    if (!paywall) return fallback;
+    return renderInitialPaywall ? renderInitialPaywall(paywall) : paywall;
+  }
   return (
     <>
       {children}

@@ -177,8 +177,8 @@ function SessionApp() {
   if (nextHolding !== holdingUnreachable) setHoldingUnreachable(nextHolding);
 
   useLayoutEffect(() => {
-    if (!firstRun || gate === "unreachable") firstRunLoaded.current = false;
-    else if (gate !== "loading") firstRunLoaded.current = true;
+    if (!firstRun) firstRunLoaded.current = false;
+    else if (gate === "authenticated" || gate === "anonymous") firstRunLoaded.current = true;
   }, [firstRun, gate]);
 
   useLayoutEffect(() => {
