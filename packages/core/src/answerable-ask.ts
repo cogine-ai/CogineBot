@@ -99,7 +99,7 @@ type AskBlock = Extract<MessageBlock, { kind: "ask" }>;
 
 const MULTIPLE_CHOICE_PREFIX = "choice-multiple-";
 const CUSTOM_CHOICE_PREFIX = "choice-text:";
-const BATCH_CHOICE_PREFIX = /^ask-batch-[1-4]-/;
+const BATCH_CHOICE_PREFIX = /^ask-batch-[1-9]\d*-/;
 export const MAX_ASK_USER_QUESTIONS = 4;
 
 export function askUserActions(
@@ -117,10 +117,12 @@ export function askUserActions(
 /** The action IDs identify ask_user cards, including single-choice cards already in history. */
 export function askUserSelectionMode(actions?: readonly AskAction[]): "single" | "multiple" | null {
   if (!actions?.length) return null;
-  if (actions.every(({ id }) => /^choice-[1-4]$/.test(id.replace(BATCH_CHOICE_PREFIX, ""))))
+  if (actions.every(({ id }) => /^choice-[1-9]\d*$/.test(id.replace(BATCH_CHOICE_PREFIX, ""))))
     return "single";
   if (
-    actions.every(({ id }) => /^choice-multiple-[1-4]$/.test(id.replace(BATCH_CHOICE_PREFIX, "")))
+    actions.every(({ id }) =>
+      /^choice-multiple-[1-9]\d*$/.test(id.replace(BATCH_CHOICE_PREFIX, "")),
+    )
   )
     return "multiple";
   return null;
@@ -162,10 +164,9 @@ export function multipleAskChoiceAnswer(
 }
 
 function resolveMultipleAskChoices(answer: string, actions: readonly AskAction[]) {
-  const ids = answer.split(",");
+  const ids = answer.split(",", actions.length + 1);
   const selected = new Set(ids);
-  if (ids.length > actions.length || ids.length !== selected.size) return null;
-  const matching = actions.filter(({ id }) => selected.has(id));
+  const matching = actions.filter(({ id }) => selected.delete(id));
   return matching.length === ids.length ? matching : null;
 }
 

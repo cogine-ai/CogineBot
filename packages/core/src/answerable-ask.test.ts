@@ -46,12 +46,16 @@ it("validates every selected ID against its card and keeps the offered order", (
     "choice-multiple-1,choice-multiple-1",
     "choice-multiple-1,choice-multiple-3",
     "choice-multiple-1,",
+    "choice-multiple-1,choice-multiple-2,choice-multiple-1,choice-multiple-2",
   ]) {
     expect(resolveAskUserCardAnswer(invalid, actions)).toEqual({ kind: "invalid" });
   }
   expect(selectedAskActionLabel("choice-multiple-1,choice-multiple-2", actions)).toBe(
     "Berlin, Seoul",
   );
+  expect(
+    selectedAskActionLabel("choice-multiple-12", [{ id: "choice-multiple-12", label: "Kyoto" }]),
+  ).toBe("Kyoto");
 });
 
 it("keeps a custom answer verbatim even when it equals an offered choice ID", () => {
