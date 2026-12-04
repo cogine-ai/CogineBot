@@ -63,6 +63,7 @@ import { IntegrationSetup } from "../components/integrations/IntegrationSetup";
 import { NativeAccountConnect } from "../components/integrations/NativeAccountConnect";
 import { OpenApiImportReview } from "../components/integrations/OpenApiImportReview";
 import { PluginInstallsPanel } from "../components/integrations/PluginInstallsPanel";
+import { connectMcpOauth } from "../lib/mcp-connect";
 import { optionalCatalogFeedProbe } from "../lib/optional-catalog-feed";
 import { createSpaceRpc, currentSpaceSelectionGeneration, rpc, selectedSpaceId } from "../lib/rpc";
 import { errorText } from "../lib/user-error";
@@ -197,6 +198,9 @@ export function PluginsOverlay({
   const [catalogFeedSearched, setCatalogFeedSearched] = useState(false);
   const [loading, setLoading] = useState(true);
   const [catalogFilter, setCatalogFilter] = useState<"all" | "connected">("all");
+  const [localT3, setLocalT3] = useState<Awaited<ReturnType<typeof rpc.mcp.servers.localT3>>>(null);
+  const [connectingT3, setConnectingT3] = useState(false);
+  const [localT3Error, setLocalT3Error] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [unconfirmedRemovalId, setUnconfirmedRemovalId] = useState<string | null>(null);
   const [removal, setRemoval] = useState<{
@@ -314,6 +318,45 @@ export function PluginsOverlay({
     (app) => catalogFilter === "all" || connectionAppSummary(app, connections).isConnected,
   );
   const rendered = visible.slice(0, visibleCount);
+  const showLocalT3 =
+    localT3 &&
+    "t3".includes(query.trim().toLowerCase()) &&
+    (catalogFilter === "all" || localT3 === "connected");
+
+  useEffect(() => {
+    if (!ownerKey) return;
+    let active = true;
+    async function loadLocalT3() {
+      const status = await rpc.mcp.servers.localT3();
+      if (active) setLocalT3(status);
+    }
+    void loadLocalT3().catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [ownerKey]);
+
+  async function openLocalT3() {
+    if (!localT3 || connectingT3) return;
+    if (localT3 !== "ready") {
+      onOpenMcp?.();
+      return;
+    }
+    setConnectingT3(true);
+    setLocalT3Error(null);
+    try {
+      const { id } = await rpc.mcp.servers.prepareLocalT3();
+      const outcome = await connectMcpOauth(id);
+      setLocalT3(await rpc.mcp.servers.localT3());
+      if (outcome === "connected") onConnectionsChanged?.();
+      if (outcome === "authorization_not_requested")
+        setLocalT3Error(t`This server did not request browser authorization.`);
+    } catch (error) {
+      setLocalT3Error(errorText(error, t`Could not start OAuth`));
+    } finally {
+      setConnectingT3(false);
+    }
+  }
 
   function openDetail(item: ConnectionCatalogItem) {
     initialSelection.current = undefined;
@@ -1275,14 +1318,12 @@ export function PluginsOverlay({
               >
                 <TabsList aria-label={t`Application filter`}>
                   <TabsTrigger value="all">
-                    <Trans>All apps</Trans> · {apps.length}
+                    <Trans>All apps</Trans> · {apps.length + Number(Boolean(localT3))}
                   </TabsTrigger>
                   <TabsTrigger value="connected">
                     <Trans>Connected</Trans> ·{" "}
-                    {
-                      apps.filter((app) => connectionAppSummary(app, connections).isConnected)
-                        .length
-                    }
+                    {apps.filter((app) => connectionAppSummary(app, connections).isConnected)
+                      .length + Number(localT3 === "connected")}
                   </TabsTrigger>
                 </TabsList>
                 <TabsContent value={catalogFilter} className="mt-5 flex flex-col gap-5">
@@ -1291,12 +1332,15 @@ export function PluginsOverlay({
                       <Trans>Loading integrations…</Trans>
                     </p>
                   ) : null}
-                  {!loading && !catalog.length ? (
+                  {!loading && !catalog.length && !localT3 ? (
                     <p className="text-muted-foreground">
                       <Trans>Configure a plugin catalog on the server to connect apps.</Trans>
                     </p>
                   ) : null}
-                  {!loading && catalog.length > 0 && !visible.length ? (
+                  {!loading &&
+                  (catalog.length > 0 || localT3) &&
+                  !visible.length &&
+                  !showLocalT3 ? (
                     <p className="text-muted-foreground">
                       {query.trim() ? (
                         <Trans>No apps match your search.</Trans>
@@ -1319,6 +1363,38 @@ export function PluginsOverlay({
                     data-testid="featured-connectors"
                     className="grid grid-cols-1 gap-3 sm:grid-cols-2"
                   >
+                    {showLocalT3 ? (
+                      <div className="flex min-w-0 flex-col gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="h-auto w-full justify-start gap-3 rounded-xl p-4"
+                          disabled={connectingT3}
+                          onClick={() => void openLocalT3()}
+                        >
+                          <IntegrationAppIcon appId="t3" name="T3" />
+                          <span className="flex flex-col items-start gap-1">
+                            <span>T3</span>
+                            {connectingT3 || localT3 !== "ready" ? (
+                              <span className="text-xs text-muted-foreground">
+                                {connectingT3 ? (
+                                  <Trans>Connecting…</Trans>
+                                ) : localT3 === "connected" ? (
+                                  <Trans>Connected</Trans>
+                                ) : (
+                                  <Trans>Manage</Trans>
+                                )}
+                              </span>
+                            ) : null}
+                          </span>
+                        </Button>
+                        {localT3Error ? (
+                          <p role="alert" className="text-sm text-destructive">
+                            {localT3Error}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
                     {rendered.filter((app) => !app.firstParty).map(renderCatalogTile)}
                   </div>
                   {rendered.length < visible.length ? (

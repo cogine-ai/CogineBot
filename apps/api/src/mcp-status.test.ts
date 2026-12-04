@@ -14,6 +14,30 @@ const actor: Actor = {
   isDeploymentOwner: false,
 };
 
+it("offers the local T3 shortcut only when the API can use host loopback", async () => {
+  const findFirst = vi.fn().mockResolvedValue(null);
+  const makeClient = (containerized: boolean) => {
+    const deps = {
+      prisma: { mcpServer: { findFirst } },
+      env: {
+        containerized,
+        webOrigin: "http://127.0.0.1:5173",
+      },
+    } as unknown as RouterDeps;
+    return createRouterClient(createRouter(deps), {
+      context: { actor: { ...actor, isDeploymentOwner: true } } as never,
+    });
+  };
+
+  const container = makeClient(true);
+  await expect(container.mcp.servers.localT3()).resolves.toBeNull();
+  await expect(container.mcp.servers.prepareLocalT3()).rejects.toMatchObject({ code: "FORBIDDEN" });
+  expect(findFirst).not.toHaveBeenCalled();
+
+  await expect(makeClient(false).mcp.servers.localT3()).resolves.toBe("ready");
+  expect(findFirst).toHaveBeenCalledOnce();
+});
+
 it("checks only an owned enabled MCP server and rejects a result for an edited revision", async () => {
   const server = {
     id: "server",

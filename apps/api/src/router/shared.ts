@@ -265,6 +265,7 @@ export interface RouterDeps {
   env: {
     ticketBoardEnabled?: boolean;
     agentRuntime: string;
+    containerized?: boolean;
     modelLiveCatalogEnabled?: boolean;
     teamChatJudgeProvider?: string;
     teamChatJudgeModel?: string;
