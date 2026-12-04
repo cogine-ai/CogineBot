@@ -8223,3 +8223,19 @@ msgstr "Настройки пространства"
 #: src/pages/Shell.tsx
 msgid "{0, plural, one {# bot} other {# bots}}"
 msgstr "{0, plural, one {# бот} few {# бота} many {# ботов} other {# бота}}"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "File change"
+msgstr "Изменение файла"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Reasoning"
+msgstr "Рассуждение"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Plan"
+msgstr "План"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "To-do list"
+msgstr "Список задач"

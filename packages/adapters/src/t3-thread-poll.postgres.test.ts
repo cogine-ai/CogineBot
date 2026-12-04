@@ -242,6 +242,14 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
           resourceRevision: server.revision,
         },
       });
+      expect(calls[0]?.args).toEqual({ threadId: "t3-a", environmentId: "mac" });
+
+      await read(binding, { afterPosition: -1 });
+      expect(calls[1]?.args).toMatchObject({
+        threadId: "t3-a",
+        view: "activity",
+        afterPosition: -1,
+      });
     });
 
     it("reports an error result and a missing server", async () => {

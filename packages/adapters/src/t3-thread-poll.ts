@@ -5,6 +5,7 @@ import type {
   JobPublisher,
 } from "@rakazo/adapter-kit";
 import { t3ThreadWatchJob } from "@rakazo/adapter-kit";
+import type { T3SessionInput } from "@rakazo/contracts";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -31,7 +32,7 @@ export type T3ReadBinding = {
 
 export type T3ThreadReader = (
   binding: T3ReadBinding,
-  page?: { afterPosition: number; signal?: AbortSignal },
+  page?: Pick<T3SessionInput, "afterPosition" | "item"> & { signal?: AbortSignal },
 ) => Promise<{ ok: true; data: unknown } | { ok: false; reason: string }>;
 
 /** Read a watched thread through the user's own MCP server, the same path the Bot's tools take. */
@@ -68,9 +69,15 @@ export function createT3ThreadReader(deps: {
             ...(binding.environmentId ? { environmentId: binding.environmentId } : {}),
             ...(page
               ? {
-                  view: "messages",
-                  afterPosition: page.afterPosition,
-                  limit: 50,
+                  view: "activity",
+                  ...(page.item
+                    ? {
+                        itemId: page.item.id,
+                        textOffset: page.item.offset,
+                        afterPosition: page.item.position - 1,
+                        limit: 1,
+                      }
+                    : { afterPosition: page.afterPosition, limit: 50 }),
                   maxCharsPerItem: 20_000,
                 }
               : {}),

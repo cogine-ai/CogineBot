@@ -8167,3 +8167,19 @@ msgstr "Alan ayarları"
 #: src/pages/Shell.tsx
 msgid "{0, plural, one {# bot} other {# bots}}"
 msgstr "{0, plural, other {# bot}}"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "File change"
+msgstr "Dosya değişikliği"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Reasoning"
+msgstr "Akıl yürütme"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Plan"
+msgstr "Plan"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "To-do list"
+msgstr "Yapılacaklar listesi"

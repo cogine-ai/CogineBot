@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { ElectronApplication, Page } from "@playwright/test";
 import { _electron as electron, expect, test } from "@playwright/test";
+import { LOCAL_T3_OAUTH_POPUP_NAME } from "@rakazo/contracts/connection-popup";
 import { build, Platform } from "electron-builder";
 import type { ViteDevServer } from "vite";
 import { createServer } from "vite";
@@ -517,6 +518,59 @@ test("a system link restores first-run setup without bypassing it", async () => 
       return contents === null ? null : JSON.parse(contents);
     })
     .toMatchObject({ mode: "existing", serverUrl: origin });
+  await close(production);
+});
+
+test("local T3 approval opens a sandboxed popup and reaches the app callback", async () => {
+  const production = await launch(productionExecutable);
+  const page = await consoleWindow(production);
+  const provider = new URL("/t3-fixture/authorize", origin);
+  provider.hostname = "localhost";
+  const callback = `${origin}/mcp/oauth/callback?code=fixture-code&state=fixture-state`;
+  await page.context().route(provider.href, (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<a href="${callback.replaceAll("&", "&amp;")}">Approve</a>`,
+    }),
+  );
+  await page.context().route(callback, (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<script>
+        new BroadcastChannel("rakazo-mcp-oauth").postMessage({ type: "mcp-oauth-complete" });
+      </script>`,
+    }),
+  );
+  await page.evaluate(
+    ({ name, authorize }) => {
+      const button = document.createElement("button");
+      button.textContent = "Connect T3 Code";
+      document.querySelector("main")!.append(button);
+      const channel = new BroadcastChannel("rakazo-mcp-oauth");
+      channel.onmessage = (event) => {
+        if (event.data.type === "mcp-oauth-complete") button.textContent = "T3 Code connected";
+      };
+      button.onclick = () => {
+        const popup = window.open("about:blank", name, "popup,width=560,height=720");
+        if (!popup) return;
+        popup.opener = null;
+        popup.location.href = authorize;
+      };
+    },
+    { name: LOCAL_T3_OAUTH_POPUP_NAME, authorize: provider.href },
+  );
+  const [popup] = await Promise.all([
+    production.waitForEvent("window"),
+    page.getByRole("button", { name: "Connect T3 Code" }).click(),
+  ]);
+  const approve = popup.getByRole("link", { name: "Approve" });
+  await expect(approve).toBeVisible();
+  expect(
+    await popup.evaluate(() => ({ opener: window.opener, bridge: "rakazoDesktop" in window })),
+  ).toEqual({ opener: null, bridge: false });
+  await approve.click();
+  await expect(page.getByRole("button", { name: "T3 Code connected" })).toBeVisible();
+  await page.screenshot({ path: path.join(screenshotRoot, "deep-links-local-t3-connected.png") });
   await close(production);
 });
 

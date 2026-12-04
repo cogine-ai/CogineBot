@@ -8167,3 +8167,19 @@ msgstr "스페이스 설정"
 #: src/pages/Shell.tsx
 msgid "{0, plural, one {# bot} other {# bots}}"
 msgstr "{0, plural, other {봇 #개}}"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "File change"
+msgstr "파일 변경"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Reasoning"
+msgstr "추론"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Plan"
+msgstr "계획"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "To-do list"
+msgstr "할 일 목록"
