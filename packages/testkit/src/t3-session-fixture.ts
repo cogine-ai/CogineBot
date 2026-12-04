@@ -33,7 +33,10 @@ export function t3SessionScript(request: AgentRunRequest): ScriptedTurn[] | unde
 }
 
 export function t3SessionFixture() {
-  const sessions = new Map<string, { prompt: string; reads: number; createdAt: string }>();
+  const sessions = new Map<
+    string,
+    { prompt: string; reads: number; createdAt: string; returnedTransientError: boolean }
+  >();
   const tools = ["t3_thread_launch", "t3_thread_read"].map((name) => ({
     name,
     description: name,
@@ -80,6 +83,7 @@ export function t3SessionFixture() {
         prompt: String(args.message),
         reads: 0,
         createdAt: new Date().toISOString(),
+        returnedTransientError: false,
       });
       return content({
         threadId,
@@ -96,6 +100,13 @@ export function t3SessionFixture() {
       const threadId = args.threadId;
       const session = sessions.get(threadId);
       if (session && (args.environmentId === undefined || args.environmentId === environmentId)) {
+        if (args.view === "messages" && !session.returnedTransientError) {
+          session.returnedTransientError = true;
+          return reply({
+            isError: true,
+            content: [{ type: "text", text: "Temporary fixture read failure" }],
+          });
+        }
         // Only panel requests advance the fixture. The worker's wake checks may read it too.
         if (args.view === "messages") session.reads += 1;
         const texts = [

@@ -31,6 +31,7 @@ export function T3SessionPanel({
   const titleId = useId();
   const [page, setPage] = useState<T3SessionPage>();
   const [error, setError] = useState<"denied" | "connection">();
+  const [retryCount, setRetryCount] = useState(0);
   const scroll = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
   const { environmentId, threadId } = session;
@@ -39,7 +40,6 @@ export function T3SessionPanel({
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let afterPosition = -1;
-    let backoff = 2_500;
 
     async function read() {
       try {
@@ -59,12 +59,11 @@ export function T3SessionPanel({
             messages: [...messages.values()].sort((a, b) => a.position - b.position),
           };
         });
-        backoff = 2_500;
         if (next.nextPosition !== null) {
           afterPosition = next.nextPosition;
           timer = setTimeout(read, 0);
         } else if (next.status === "running" || next.status === "blocked") {
-          timer = setTimeout(read, backoff);
+          timer = setTimeout(read, 2_500);
         }
       } catch (cause) {
         if (controller.signal.aborted) return;
@@ -79,8 +78,6 @@ export function T3SessionPanel({
           return;
         }
         setError("connection");
-        backoff = Math.min(backoff * 2, 30_000);
-        timer = setTimeout(read, backoff);
       }
     }
 
@@ -89,7 +86,7 @@ export function T3SessionPanel({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [environmentId, threadId, spaceId]);
+  }, [environmentId, threadId, spaceId, retryCount]);
 
   useLayoutEffect(() => {
     if (scroll.current && followOutput.current)
@@ -150,11 +147,25 @@ export function T3SessionPanel({
         ) : null}
       </header>
       {error ? (
-        <p role="status" className="px-4 py-3 text-sm text-muted-foreground">
-          {error === "denied"
-            ? t`You don’t have access to this T3 session.`
-            : t`Could not refresh the T3 session.`}
-        </p>
+        <div className="flex items-center justify-between gap-2 px-4 py-3">
+          <p role="status" className="text-sm text-muted-foreground">
+            {error === "denied"
+              ? t`You don’t have access to this T3 session.`
+              : t`Could not refresh the T3 session.`}
+          </p>
+          {error === "connection" ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setError(undefined);
+                setRetryCount((count) => count + 1);
+              }}
+            >
+              {t`Retry`}
+            </Button>
+          ) : null}
+        </div>
       ) : !page ? (
         <div role="status" className="px-4 py-3 text-sm">
           <Shimmer>{t`Loading…`}</Shimmer>

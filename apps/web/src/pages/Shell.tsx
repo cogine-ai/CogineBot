@@ -437,7 +437,11 @@ export function ShellPage() {
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [panel, setPanelState] = useState<Panel>(null);
-  const [t3Session, setT3Session] = useState<{ scope: string; session: T3SessionRef }>();
+  const [t3Session, setT3Session] = useState<{
+    scope: string;
+    session: T3SessionRef;
+    openCount: number;
+  }>();
   const [restoredPanelKey, setRestoredPanelKey] = useState<string | null>(null);
   const panelStorageKeyRef = useRef<string | null>(null);
   const observedPanelKey = useRef<string | null>(null);
@@ -1110,7 +1114,11 @@ export function ShellPage() {
     (href: string) => {
       const session = parseT3SessionLink(href);
       if (!session || !panelStorageKey) return false;
-      setT3Session({ scope: panelStorageKey, session });
+      setT3Session((current) => ({
+        scope: panelStorageKey,
+        session,
+        openCount: (current?.openCount ?? 0) + 1,
+      }));
       setPanel("t3-session");
       return true;
     },
@@ -6766,7 +6774,7 @@ export function ShellPage() {
       >
         {panel === "t3-session" && t3Session?.scope === panelStorageKey && bootstrapMe ? (
           <T3SessionPanel
-            key={`${t3Session.scope}:${t3Session.session.environmentId}:${t3Session.session.threadId}`}
+            key={t3Session.openCount}
             session={t3Session.session}
             spaceId={bootstrapMe.spaceId}
             onClose={() => setPanel(null)}

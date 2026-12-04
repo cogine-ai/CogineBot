@@ -34,7 +34,9 @@ for (const colorScheme of ["light", "dark"] as const) {
     const href = await link.getAttribute("href");
     expect(href).toMatch(/^https:\/\/app\.t3\.codes\/threads\/fixture-environment\/fixture-/);
     const pageUrl = page.url();
+    const opening = page.waitForResponse("**/rpc/mcp/t3Session");
     await link.click();
+    expect((await opening).ok()).toBe(true);
     const panel = page.getByTestId("side-panel");
     const log = panel.getByRole("log");
     await expect(panel).toHaveAttribute("data-panel", "t3-session");
@@ -58,6 +60,11 @@ for (const colorScheme of ["light", "dark"] as const) {
     await expect(page.waitForRequest("**/rpc/mcp/t3Session", { timeout: 3_000 })).rejects.toThrow(
       /Timeout/,
     );
+    const reopened = page.waitForRequest("**/rpc/mcp/t3Session");
+    await link.click();
+    expect((await reopened).postDataJSON()).toMatchObject({ json: { afterPosition: -1 } });
+    await expect(log.getByRole("listitem")).toHaveCount(4);
+    await expect(panel.getByRole("status")).toHaveText("Completed");
     await panel.getByRole("button", { name: "Close panel" }).click();
     await expect(panel).toHaveAttribute("data-panel", "closed");
 

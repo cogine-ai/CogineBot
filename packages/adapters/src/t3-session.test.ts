@@ -31,12 +31,43 @@ describe("T3 session reads", () => {
       startedAt: "2026-01-01T00:00:00.000Z",
       status: "running",
     });
-    expect(reader).toHaveBeenCalledWith(binding, { afterPosition: -1, signal: undefined });
+    expect(reader).toHaveBeenCalledWith(binding, {
+      afterPosition: -1,
+      signal: expect.any(AbortSignal),
+    });
     expect(
       await readT3SessionPage(reader, binding, "Developer", { ...input, environmentId: "other" }),
     ).toBe("not-found");
     reader.mockResolvedValue({ ok: true, data: { thread: { ...thread, link: null } } });
     expect(await readT3SessionPage(reader, binding, "Developer", input)).toBe("not-found");
+  });
+
+  it("retries a provider read once within the same request", async () => {
+    vi.useFakeTimers();
+    try {
+      const reader = vi
+        .fn<T3ThreadReader>()
+        .mockResolvedValueOnce({ ok: false, reason: "Temporary connection failure" })
+        .mockResolvedValue({ ok: true, data: { thread } });
+      const result = readT3SessionPage(reader, binding, "Developer", input);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await result).toMatchObject({ status: "running" });
+      expect(reader).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels a pending provider retry when the request ends", async () => {
+    const controller = new AbortController();
+    const reader = vi
+      .fn<T3ThreadReader>()
+      .mockResolvedValue({ ok: false, reason: "Read interrupted" });
+    const result = readT3SessionPage(reader, binding, "Developer", input, controller.signal);
+    await Promise.resolve();
+    controller.abort();
+    expect(await result).toBe("unavailable");
+    expect(reader).toHaveBeenCalledTimes(1);
   });
 
   it("projects only transcript messages and rejects a cursor that does not advance", async () => {

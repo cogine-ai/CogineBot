@@ -1,7 +1,11 @@
 import type { T3SessionInput, T3SessionPage } from "@rakazo/contracts";
 import { parseT3SessionLink } from "@rakazo/contracts";
+import { abortableDelay } from "@rakazo/core";
 import type { T3ReadBinding, T3ThreadReader } from "./t3-thread-poll.js";
 import { isT3TerminalStatus, T3ThreadReadResult, t3ReadRunStatus } from "./t3-thread-wake.js";
+
+const READ_ATTEMPT_MS = 10_000;
+const RETRY_DELAY_MS = 500;
 
 export async function readT3SessionPage(
   readThread: T3ThreadReader,
@@ -12,7 +16,18 @@ export async function readT3SessionPage(
 ): Promise<T3SessionPage | "not-found" | "unavailable"> {
   // Only the binding supplies the provider's routing identifiers. Older bindings omit the
   // default environment, so confirm their canonical link before exposing the transcript.
-  const result = await readThread(binding, { afterPosition: input.afterPosition, signal });
+  const read = () => {
+    const timeout = AbortSignal.timeout(READ_ATTEMPT_MS);
+    return readThread(binding, {
+      afterPosition: input.afterPosition,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+  };
+  let result = await read();
+  if (!result.ok && !signal?.aborted) {
+    await abortableDelay(RETRY_DELAY_MS, signal);
+    if (!signal?.aborted) result = await read();
+  }
   if (!result.ok) return "unavailable";
   const parsed = T3ThreadReadResult.safeParse(result.data);
   if (!parsed.success) return "unavailable";
