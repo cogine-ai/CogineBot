@@ -5,6 +5,8 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web"
 import { Pencil, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { desktopBridge, windowChromeKind } from "../../lib/desktop";
+import { WindowChrome } from "../../pages/WindowChrome";
 import { DownloadPdfButton } from "./DownloadPdfButton";
 import { PageFrame } from "./PageFrame";
 import { PageLoading, PageNotice } from "./PageNotice";
@@ -52,6 +54,7 @@ export function PageView({
   share?: (drawn: boolean) => ReactNode;
 }) {
   const { t } = useLingui();
+  const nativeMacChrome = windowChromeKind(desktopBridge()) === "darwin";
   const closeButton = useRef<HTMLButtonElement>(null);
   // The frame stays hidden until the page inside reports it has drawn, so neither a blank
   // frame nor a browser error page shows; a page that never draws gets a way to try again.
@@ -135,7 +138,7 @@ export function PageView({
         data-page-print
         className={`print:static print:h-auto print:overflow-visible print:bg-transparent print:animate-none top-0 left-0 block h-dvh w-screen max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-none bg-card p-0 ring-0 sm:max-w-none ease-[cubic-bezier(0.16,1,0.3,1)] data-open:duration-[260ms] data-open:zoom-in-[0.98] data-open:slide-in-from-bottom-3 data-closed:duration-150 data-closed:zoom-out-100 motion-reduce:data-open:zoom-in-100 motion-reduce:data-open:slide-in-from-bottom-0 ${
           compact ? "min-[900px]:bg-transparent" : ""
-        }`}
+        } ${nativeMacChrome ? "app-no-drag" : ""}`}
       >
         {/* On a tablet the page is a sheet over the chat, covering all but the chat's edges. */}
         <div
@@ -143,17 +146,34 @@ export function PageView({
             compact
               ? "min-[900px]:inset-x-[70px] min-[900px]:bottom-[33px] min-[900px]:rounded-[28px] min-[900px]:bg-background"
               : ""
+          } ${
+            nativeMacChrome
+              ? "grid grid-cols-[minmax(max-content,1fr)_minmax(0,max-content)_minmax(max-content,1fr)] content-start items-start gap-x-2 px-[11px] pt-0.5 print:block print:p-0"
+              : ""
           }`}
         >
-          <DialogClose
-            ref={closeButton}
-            aria-label={t`Close page`}
-            className={`absolute z-10 grid place-items-center print:hidden ${compact ? "top-[6px] left-[6px] size-11" : "top-[6px] left-[11px] size-9"} rounded-full border border-foreground/[0.06] text-foreground/90 outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring`}
-          >
-            <X className={compact ? "size-6" : "size-[18px]"} strokeWidth={compact ? 2.2 : 1.7} />
-          </DialogClose>
           <div
-            className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center print:hidden ${compact ? "top-[6px] px-[106px]" : "top-[2px] px-[140px]"}`}
+            className={`z-10 flex items-center gap-2 print:hidden ${
+              nativeMacChrome
+                ? "col-start-1 row-start-1 mt-1 justify-self-start"
+                : `absolute top-[6px] ${compact ? "left-[6px]" : "left-[11px]"}`
+            }`}
+          >
+            {nativeMacChrome ? <WindowChrome /> : null}
+            <DialogClose
+              ref={closeButton}
+              aria-label={t`Close page`}
+              className={`grid place-items-center rounded-full border border-foreground/[0.06] text-foreground/90 outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring ${compact ? "size-11" : "size-9"}`}
+            >
+              <X className={compact ? "size-6" : "size-[18px]"} strokeWidth={compact ? 2.2 : 1.7} />
+            </DialogClose>
+          </div>
+          <div
+            className={`pointer-events-none z-10 flex min-w-0 justify-center print:hidden ${
+              nativeMacChrome
+                ? "col-start-2 row-start-1 max-[380px]:col-span-3 max-[380px]:col-start-1 max-[380px]:row-start-2 max-[380px]:mt-1"
+                : `absolute inset-x-0 ${compact ? "top-[6px] px-[106px]" : "top-[2px] px-[140px]"}`
+            }`}
           >
             <div className="flex min-w-0 flex-col items-center gap-1">
               {title ? (
@@ -170,7 +190,11 @@ export function PageView({
           </div>
           {/* Touch controls sit 6px in from the sheet's 28px corners: 22px round plus 6 is 28. */}
           <div
-            className={`absolute z-10 flex items-center gap-1.5 print:hidden ${compact ? "top-[6px] right-[6px]" : "top-[6.5px] right-3"}`}
+            className={`z-10 flex items-center gap-1.5 print:hidden ${
+              nativeMacChrome
+                ? "col-start-3 row-start-1 mt-[4.5px] justify-self-end"
+                : `absolute ${compact ? "top-[6px] right-[6px]" : "top-[6.5px] right-3"}`
+            }`}
           >
             {drawn && !stalled && notice === null ? (
               <DownloadPdfButton
@@ -184,7 +208,7 @@ export function PageView({
           {/* Keep the toolbar before the page's own tab stops. */}
           <section
             aria-label={title || undefined}
-            className={`absolute inset-x-0 bottom-0 print:static ${compact ? "top-[50px]" : "top-[34px]"}`}
+            className={`absolute inset-x-0 bottom-0 print:static ${compact ? "top-[50px]" : "top-[34px]"} ${nativeMacChrome ? "max-[380px]:top-[96px]" : ""}`}
           >
             {notice ?? (
               <>
