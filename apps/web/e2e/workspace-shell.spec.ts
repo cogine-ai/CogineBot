@@ -130,6 +130,31 @@ for (const theme of ["light", "dark"] as const) {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
+    await page.addInitScript(() => {
+      const realFetch = window.fetch.bind(window);
+      let connection = new AbortController();
+      window.addEventListener("test-disconnect-thread", () => {
+        connection.abort(new TypeError("Failed to fetch"));
+      });
+      window.addEventListener("test-reconnect-thread", () => {
+        connection = new AbortController();
+      });
+      window.fetch = async (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (new URL(url, location.href).pathname !== "/rpc/threads/subscribe")
+          return realFetch(input, init);
+        const { signal } = connection;
+        signal.throwIfAborted();
+        const response = await realFetch(input, init);
+        if (!response.body) return response;
+        // End the live response body, including if the browser would otherwise
+        // keep an already-open loopback stream alive.
+        const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>(), {
+          signal,
+        });
+        return new Response(stream, response);
+      };
+    });
     const session = "**/api/auth/get-session*";
     await page.route(
       session,
@@ -202,26 +227,43 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByRole("button", { name: "Cancel reply" }).click();
     await page.getByRole("button", { name: "Jump to latest" }).click();
 
-    await message.fill("Keep working until I stop you");
-    await message.press("Enter");
     const stop = composer.getByRole("button", { name: "Stop", exact: true });
-    await expect(stop).toBeVisible();
-    await expect(message).toBeEditable();
-    await image("workspace-working");
-    await stop.click();
-    await expect(stop).toHaveCount(0);
+    // The same loopback API used by the desktop app remains reachable even
+    // when the host has no external network connectivity.
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+      window.dispatchEvent(new Event("offline"));
+    });
+    try {
+      await message.fill("Keep working until I stop you");
+      await expect(composer.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+      await message.press("Enter");
+      await expect(stop).toBeEnabled();
+      await expect(connection).toHaveCount(0);
+      await expect(message).toBeEditable();
+      await image("workspace-working");
+      await stop.click();
+      await expect(stop).toHaveCount(0);
+    } finally {
+      await page.evaluate(() => {
+        Reflect.deleteProperty(navigator, "onLine");
+        window.dispatchEvent(new Event("online"));
+      });
+    }
 
     await message.fill("Keep this draft");
-    await page.context().setOffline(true);
+    await page.evaluate(() => window.dispatchEvent(new Event("test-disconnect-thread")));
     try {
       await expect(connection).toContainText("Reconnecting");
       await expect(composer.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
       await expect(message).toHaveValue("Keep this draft");
       await image("workspace-disconnected");
     } finally {
-      await page.context().setOffline(false);
+      await page.evaluate(() => window.dispatchEvent(new Event("test-reconnect-thread")));
     }
-    await expect(connection).toHaveCount(0);
+    await connection.getByRole("button", { name: "Retry now", exact: true }).click();
+    // An idle thread confirms reachability with the server's first heartbeat.
+    await expect(connection).toHaveCount(0, { timeout: 35_000 });
     await expect(message).toHaveValue("Keep this draft");
 
     const space = await rpc<{ id: string }>(page, "spaces/create", { name: "Empty workspace" });

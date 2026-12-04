@@ -860,16 +860,6 @@ export function ShellPage() {
   });
   const retryBootstrap = useRef(() => {});
   const [threadRetry, setThreadRetry] = useState(0);
-  const [browserOffline, setBrowserOffline] = useState(() => !navigator.onLine);
-  useEffect(() => {
-    const sync = () => setBrowserOffline(!navigator.onLine);
-    window.addEventListener("online", sync);
-    window.addEventListener("offline", sync);
-    return () => {
-      window.removeEventListener("online", sync);
-      window.removeEventListener("offline", sync);
-    };
-  }, []);
   const [threadConnection, setThreadConnection] = useState<{
     target: string;
     status: "loading" | "recovering" | "ready" | "failed";
@@ -3612,8 +3602,7 @@ export function ShellPage() {
     threadConnection?.target === threadTarget ? threadConnection : null;
   const threadDisconnected =
     !inNewChat &&
-    (browserOffline ||
-      currentThreadConnection?.status === "recovering" ||
+    (currentThreadConnection?.status === "recovering" ||
       currentThreadConnection?.status === "failed");
   const threadReadPending =
     !currentThreadConnection || currentThreadConnection.status === "loading";
@@ -6805,7 +6794,7 @@ export function ShellPage() {
                     : active?.name
               }
               running={composerRunning}
-              disconnected={browserOffline || threadDisconnected}
+              disconnected={threadDisconnected}
               disabled={
                 !draftScopeKey ||
                 Boolean(recordingSkill) ||
