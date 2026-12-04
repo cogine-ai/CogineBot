@@ -1,6 +1,6 @@
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import type { Bot, McpServer, ThreadSnapshot } from "@rakazo/contracts";
-import { activeBotId, captureScreenshot, rpc } from "./helpers";
+import { activeBotId, captureScreenshot, openNewSpace, rpc, signup } from "./helpers";
 
 async function approveT3(
   page: Page,
@@ -28,6 +28,30 @@ async function approveT3(
 }
 
 test.describe.configure({ mode: "parallel" });
+
+test("skip T3 while the local status check is still pending", async ({ page }, info) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("**/rpc/mcp/servers/localT3Setup", () => {});
+  const probe = page.waitForRequest("**/rpc/mcp/servers/localT3Setup");
+  await signup(
+    page,
+    `t3-status-pending-${Date.now()}@example.test`,
+    "offline-password-12",
+    "First Run",
+  );
+  const panel = page.locator(".first-run-panel");
+  const model = panel.getByRole("heading", { name: "Connect a model" });
+  const loading = panel.getByRole("status").filter({ hasText: "Loading…" });
+  await expect(model.or(loading)).toBeVisible();
+  if (await model.isVisible())
+    await panel.getByRole("button", { name: "Skip", exact: true }).click();
+  await probe;
+  await expect(loading).toBeVisible();
+  await captureScreenshot(page, info, "first-run-t3-pending-skip");
+  await panel.getByRole("button", { name: "Skip", exact: true }).click();
+  await expect(page).toHaveURL(/\/app\//);
+  await expect(page.getByRole("button", { name: "Set up the team" })).toBeVisible();
+});
 
 for (const colorScheme of ["light", "dark"] as const) {
   for (const skip of [false, true]) {
@@ -119,6 +143,24 @@ for (const colorScheme of ["light", "dark"] as const) {
             .getByText("Set up the product, coding and testing bots", { exact: true })
             .first(),
         ).toBeVisible();
+        await openNewSpace(page);
+        const dialog = page.getByRole("dialog", { name: "New space" });
+        await dialog.getByLabel("Name").fill("Second space");
+        await dialog.getByRole("button", { name: "Create space", exact: true }).click();
+        await expect(page.getByTestId("sidebar-current-space")).toContainText("Second space");
+        await expect(page).toHaveURL(/\/app\//);
+        await expect(
+          page.getByRole("button", { name: "Connect T3 Code", exact: true }),
+        ).toBeEnabled();
+        const newSpace = await page.evaluate(() => localStorage.getItem("rakazo:space-id"));
+        expect(newSpace).toBeTruthy();
+        const status = await page.request.post("/rpc/mcp/servers/localT3Setup", {
+          data: { json: {} },
+          headers: { "x-rakazo-space-id": newSpace! },
+        });
+        expect(status.ok()).toBe(true);
+        expect(await status.json()).toEqual({ json: "ready" });
+        await captureScreenshot(page, info, `${prefix}-06-new-space-chief`);
         return;
       }
       await expect(

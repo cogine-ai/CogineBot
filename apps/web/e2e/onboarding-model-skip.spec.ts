@@ -8,6 +8,8 @@ import { activeBotId, captureScreenshot, rpc, signup } from "./helpers";
 const guidance = "I need a model to help with your requests. Connect one here to get started.";
 const requestBeforeSetup = "Help me plan the reorder feature.";
 
+type SendReceipt = { json: { modelRequired?: true; runId?: string; runIds?: string[] } };
+
 function elementStyle(element: Locator) {
   return element.evaluate((node) => {
     const { x, y, width, height } = node.getBoundingClientRect();
@@ -104,6 +106,7 @@ for (const theme of ["light", "dark"] as const) {
       const connect = transcript.getByRole("button", { name: "Connect a model", exact: true });
       const modelPrompt = transcript.getByText(guidance, { exact: true });
       const t3Connect = transcript.getByRole("button", { name: "Connect T3 Code", exact: true });
+      const team = transcript.getByRole("button", { name: "Set up the team", exact: true });
       await expect(connect).toBeVisible();
       await expect(t3Connect).toBeVisible();
       const chief = activeBotId(page);
@@ -112,9 +115,7 @@ for (const theme of ["light", "dark"] as const) {
       expect(activeBotId(page)).toBe(chief);
       const chiefMessage = {
         t3: await elementStyle(t3Connect),
-        team: await elementStyle(
-          transcript.getByRole("button", { name: "Set up the team", exact: true }),
-        ),
+        team: await elementStyle(team),
         prompt: await elementStyle(modelPrompt),
         button: await elementStyle(connect),
       };
@@ -129,17 +130,17 @@ for (const theme of ["light", "dark"] as const) {
       expect(chiefMessage.team.x - chiefMessage.t3.x - chiefMessage.t3.width).toBeCloseTo(8);
       await captureScreenshot(page, info, `${prefix}-02-chief`);
 
-      const send = async (text: string) => {
-        await page.getByPlaceholder("Message Chief").fill(text);
+      const send = async (button: Locator): Promise<SendReceipt> => {
         const received = page.waitForResponse((response) =>
           response.url().endsWith("/rpc/threads/send"),
         );
-        await page.getByRole("button", { name: "Send", exact: true }).click();
+        await button.click();
         const response = await received;
         expect(response.ok()).toBe(true);
         return response.json();
       };
-      expect(await send(requestBeforeSetup)).toMatchObject({
+      await page.getByPlaceholder("Message Chief").fill(requestBeforeSetup);
+      expect(await send(page.getByRole("button", { name: "Send", exact: true }))).toMatchObject({
         json: { modelRequired: true, runIds: [] },
       });
       await expect(modelPrompt).toHaveCount(2);
@@ -159,6 +160,8 @@ for (const theme of ["light", "dark"] as const) {
       );
       await captureScreenshot(page, info, `${prefix}-03-platform-reply`);
 
+      expect(await send(team)).toMatchObject({ json: { modelRequired: true, runIds: [] } });
+      await expect(connect).toHaveCount(3);
       await connect.last().click();
       const settings = page.getByTestId("model-settings");
       await expect(settings).toBeVisible();
@@ -175,12 +178,12 @@ for (const theme of ["light", "dark"] as const) {
         .poll(() => rpc<Me>(page, "me", {}))
         .toMatchObject({ needsModel: false, defaultModel: LOCAL_MODEL_ID });
       await page.getByRole("button", { name: "Close model settings", exact: true }).click();
-      await expect(transcript.getByText("Model connected", { exact: true })).toHaveCount(2);
+      await expect(transcript.getByText("Model connected", { exact: true })).toHaveCount(3);
       await expect(connect).toHaveCount(0);
       expect(model.inferenceRequests).toBe(0);
       await captureScreenshot(page, info, `${prefix}-05-connected`);
 
-      expect(await send("Say hello after setup.")).toMatchObject({
+      expect(await send(team)).toMatchObject({
         json: { runId: expect.any(String) },
       });
       await expect(transcript.getByText(LOCAL_MODEL_REPLY, { exact: true })).toBeVisible();

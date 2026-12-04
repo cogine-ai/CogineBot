@@ -9,13 +9,14 @@ import {
 } from "@rakazo/core";
 import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
-import { memo, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { Alert, Button, Linking, Pressable, Text, View } from "react-native";
 import type { MobileBot, MobileMessage, MobileSnapshot } from "../../lib/api";
 import { messagingProviderLabel, rpc } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
 import type { MobileArtifactTarget } from "../../lib/artifact-open";
 import { openMobileArtifact } from "../../lib/artifact-open";
+import { newClientNonce } from "../../lib/client-nonce";
 import { t, useI18n } from "../../lib/i18n";
 import { isInlineImageMimeType } from "../../lib/inline-image";
 import { messagePresentationSegments } from "../../lib/message-presentation";
@@ -80,6 +81,7 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
   const tokens = mobileTokens();
   const readOnly = useThreadReadOnly();
   const [sendingSetup, setSendingSetup] = useState(false);
+  const setupNonce = useRef<string>(undefined);
   const actions =
     message.role === "bot" && !groupId
       ? message.blocks
@@ -139,11 +141,15 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
           disabled={sendingSetup}
           onPress={() => {
             setSendingSetup(true);
-            void rpc("threads/send", {
+            setupNonce.current ??= newClientNonce();
+            void rpc<{ modelRequired?: true }>("threads/send", {
               botId: message.botId ?? botId,
-              clientNonce: `chief-team:${message.id}`,
+              clientNonce: setupNonce.current,
               text: t("Set up the product, coding and testing bots"),
             })
+              .then((sent) => {
+                if (sent.modelRequired) setupNonce.current = undefined;
+              })
               .catch((error) =>
                 Alert.alert(
                   t("Failed to send message"),
