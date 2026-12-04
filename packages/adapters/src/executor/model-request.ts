@@ -13,6 +13,7 @@ import {
   disabledBuiltinToolSet,
   isAttachmentImageMimeType,
   OPENAI_COMPATIBLE_PROVIDER_ID,
+  WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import {
   isBackgroundRunTrigger,
@@ -76,6 +77,7 @@ import {
 } from "../schedule-tools.js";
 import { NO_RESPONSE } from "../silent-reply.js";
 import { DESKTOP_HELD_FOR_TAKEOVER_MESSAGE } from "../takeover-resume.js";
+import { isWorkPoolTool, WORK_POOL_GUIDANCE } from "../work-pool-tools.js";
 
 export const MAX_MODEL_FILE_BYTES = 250_000;
 
@@ -108,6 +110,8 @@ export function isTerminalModelSetupError(error: unknown): boolean {
 
 export function selectBuiltinToolsForRun(options: {
   ticketBoardEnabled?: boolean;
+  workPoolEnabled?: boolean;
+  workPoolContinuation?: boolean;
   historyRetrievalEnabled?: boolean;
   toolResultHistoryEnabled?: boolean;
   graphicalToolsAllowed: boolean;
@@ -154,6 +158,10 @@ export function selectBuiltinToolsForRun(options: {
             options.pageBrowserAllowed ?? options.graphicalToolsAllowed,
           )
         : builtinOffered(disabled, tool.name)) &&
+      (!isWorkPoolTool(tool.name) ||
+        (options.workPoolEnabled &&
+          (options.trigger === WORK_POOL_TRIGGER ||
+            (options.trigger === "cloud_agent" && options.workPoolContinuation)))) &&
       (options.ticketBoardEnabled ||
         (tool.name !== "board_tickets" && !tool.name.startsWith("ticket_"))) &&
       (!isBackgroundRunTrigger(options.trigger) ||
@@ -735,6 +743,7 @@ export const TICKET_SILENT_REPLY_GUIDANCE =
   "Ticket work is reported on the board, not in chat. Put updates and results in ticket_comment and keep the ticket status current with ticket_update. Use the existing ask or approval mechanism when user input is needed. Leave the final reply empty.";
 
 export function runReplyGuidance(trigger: string): string {
+  if (trigger === WORK_POOL_TRIGGER) return WORK_POOL_GUIDANCE;
   if (isBackgroundRunTrigger(trigger)) return TICKET_SILENT_REPLY_GUIDANCE;
   return trigger === "routine" ? ROUTINE_SILENT_REPLY_GUIDANCE : LONG_WORK_PROGRESS_GUIDANCE;
 }

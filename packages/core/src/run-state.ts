@@ -1,4 +1,5 @@
 import type { RunStatus } from "@rakazo/contracts";
+import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 
 export const STEERING_CONTINUATION_PROMPT = "Respond to the user's steering context.";
 
@@ -26,6 +27,7 @@ const NON_CONVERSATIONAL_RUN_TRIGGERS = new Set([
   "webhook",
   "created",
   "tickets",
+  WORK_POOL_TRIGGER,
   "bot_message",
 ]);
 
@@ -35,7 +37,7 @@ const NON_CONVERSATIONAL_RUN_TRIGGERS = new Set([
  * their steps/text. Ticket work reports through board comments and its status.
  * Existing ask and approval cards can still request user input.
  */
-export const BACKGROUND_RUN_TRIGGERS = ["tickets"] as const;
+export const BACKGROUND_RUN_TRIGGERS = ["tickets", WORK_POOL_TRIGGER] as const;
 const BACKGROUND_RUN_TRIGGER_SET = new Set<string>(BACKGROUND_RUN_TRIGGERS);
 export const THREAD_HIDDEN_RUN_TRIGGERS = ["bot_message", ...BACKGROUND_RUN_TRIGGERS] as const;
 

@@ -75,6 +75,7 @@ export type T3BindingInput = {
   /** The chat thread that receives the wake. */
   threadId: string;
   serverId: string;
+  workPoolRunId?: string;
   toolName: string;
   args: Record<string, unknown>;
   result: unknown;
@@ -123,6 +124,7 @@ export async function recordT3ThreadBinding(
   const key = { botId: input.botId, serverId: input.serverId, t3ThreadId };
   const state = {
     threadId: input.threadId,
+    ...(input.toolName === "t3_thread_launch" && { workPoolRunId: input.workPoolRunId ?? null }),
     environmentId,
     runId: runId ?? null,
     status: status ?? "running",

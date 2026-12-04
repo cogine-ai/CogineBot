@@ -49,11 +49,13 @@ import {
   createT3ThreadReader,
   createTicketChangeNotifier,
   createWebProvider,
+  createWorkPool,
   deletePushToken,
   destroyBot,
   EmailEmulator,
   ExpoPushProvider,
   endSessionPushToken,
+  GitHubWorkPool,
   GraphileJobPublisher,
   InMemoryJobQueue,
   InMemoryRealtimeFanout,
@@ -64,6 +66,7 @@ import {
   isPipedreamEnabled,
   LocalAgentHomeStore,
   LocalArtifactStore,
+  loadWorkPoolConfig,
   McpConnector,
   McpOAuthBroker,
   MessagingInstallations,
@@ -256,6 +259,7 @@ async function buildApp(
     ...envOverrides
   } = overrides;
   const env = { ...loadEnv(process.env), ...envOverrides };
+  const workPoolConfig = await loadWorkPoolConfig(process.env, env.wakeupDriver === "memory");
   const logger = loggerOverride ?? createServiceLogger({ service: SERVICE_NAMES.api });
   installLogger(logger);
   const created = prismaOverride
@@ -378,6 +382,14 @@ async function buildApp(
       ),
       runs!,
     );
+  const workPool =
+    workPoolConfig &&
+    createWorkPool({
+      config: workPoolConfig.config,
+      provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+      prisma,
+      jobs,
+    });
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
     jobs,
@@ -651,6 +663,7 @@ async function buildApp(
     jobs,
     events,
     onTicketChange: ticketChanges,
+    workPool,
     ticketBoardEnabled,
     messaging: messaging ? createMessagingContextLoader(prisma) : undefined,
     web: createWebProvider(),
@@ -1270,6 +1283,7 @@ async function buildApp(
 
   oauthLogins.startCleanup();
   let stopPromise: Promise<void> | undefined;
+  workPool?.start();
   return {
     app,
     prisma,
@@ -1311,6 +1325,7 @@ async function buildApp(
         await messaging?.shutdown?.();
         await teamChatBridge?.stop();
         await email?.drain?.();
+        await workPool?.stop();
         await reconciler?.stop();
         await runsStopped;
         await executor.closeRemoteMcpSessions();

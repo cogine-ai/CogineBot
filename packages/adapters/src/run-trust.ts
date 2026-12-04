@@ -1,5 +1,9 @@
 import type { MessageBlock, PageTextContext } from "@rakazo/contracts";
-import { MessageBlock as MessageBlockSchema, PageTitleSchema } from "@rakazo/contracts";
+import {
+  MessageBlock as MessageBlockSchema,
+  PageTitleSchema,
+  WORK_POOL_TRIGGER,
+} from "@rakazo/contracts";
 import type { ActionApprovalRule } from "@rakazo/core";
 import {
   CALL_CLIENT_NONCE_PREFIX,
@@ -61,7 +65,7 @@ async function websiteAccessProvenance(prisma: PrismaClient, run: WebsiteTrustRu
       (child.origin === "bot_peer" && child.trigger === "bot_message") ||
       (child.origin === "group_handoff" && child.trigger === "follow_up") ||
       (child.origin === "child_prompt" && child.trigger === "spawn");
-    if (child.trigger === "webhook") break;
+    if (child.trigger === "webhook" || child.trigger === WORK_POOL_TRIGGER) break;
     if (!child.parentRunId) {
       const delegated =
         child.origin === "bot_peer" ||
