@@ -3,6 +3,7 @@ export type Panel =
   | "settings"
   | "pages"
   | "routine"
+  | "t3-session"
   | "create"
   | "create-group"
   | "group-settings"
@@ -53,8 +54,7 @@ export function readRightPanelState(key: string): RightPanelState {
 }
 
 export function writeRightPanelState(key: string, panel: Panel, routineId?: string) {
-  // Keep the last durable preference while create/create-group is open.
-  if (panel === "create" || panel === "create-group") return;
+  if (!durablePanels.includes(panel)) return;
   try {
     localStorage.setItem(
       key,

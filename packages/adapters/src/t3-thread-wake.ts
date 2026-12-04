@@ -487,7 +487,7 @@ const shellThread = z
       .nullish(),
   })
   .passthrough();
-const readResult = z
+export const T3ThreadReadResult = z
   .object({
     thread: z
       .object({
@@ -497,6 +497,12 @@ const readResult = z
         latestRunId: nullableText,
         activeRunId: nullableText,
         pendingRequestCount: z.number().optional(),
+        link: z.string().nullish().catch(undefined),
+        createdAt: z.iso
+          .datetime({ offset: true })
+          .transform((value) => new Date(value).toISOString())
+          .optional()
+          .catch(undefined),
       })
       .passthrough(),
     recentRuns: z
@@ -518,6 +524,8 @@ const readResult = z
           .passthrough(),
       )
       .optional(),
+    hasMore: z.boolean().optional().catch(undefined),
+    nextPosition: z.number().int().nullish().catch(undefined),
   })
   .passthrough();
 
@@ -556,18 +564,11 @@ export function readT3ThreadObservation(payload: T3ThreadPayload): T3Observation
           : null,
     };
   }
-  const parsed = readResult.safeParse(payload.read);
+  const parsed = T3ThreadReadResult.safeParse(payload.read);
   if (!parsed.success) return undefined;
   const { thread, recentRuns = [], items = [] } = parsed.data;
   const latestRunId = thread.latestRunId ?? null;
-  const latestRun = recentRuns.find((run) => run.runId === latestRunId) ?? recentRuns[0];
-  // With no active run, the executor's turn outcome is the latest run's own status. The thread
-  // status also reflects work T3 keeps watching after the turn, such as a PR's pending checks,
-  // and an idle thread keeps its last run's outcome only in the run list.
-  const status =
-    (thread.activeRunId ?? null) === null && latestRunId !== null && latestRun
-      ? latestRun.status
-      : thread.status;
+  const status = t3ReadRunStatus(thread, recentRuns);
   // Items arrive in thread order; the newest executor text is the one with the highest position.
   const messages = timelineMessages(items);
   const latest = items
@@ -594,6 +595,17 @@ export function readT3ThreadObservation(payload: T3ThreadPayload): T3Observation
       : null,
     ...(messages ? { messages } : {}),
   };
+}
+
+export function t3ReadRunStatus(
+  thread: z.infer<typeof T3ThreadReadResult>["thread"],
+  recentRuns: NonNullable<z.infer<typeof T3ThreadReadResult>["recentRuns"]>,
+): string {
+  const latestRun = recentRuns.find((run) => run.runId === thread.latestRunId) ?? recentRuns[0];
+  // An idle thread keeps the outcome of its last turn in the run list.
+  return thread.activeRunId == null && thread.latestRunId != null && latestRun
+    ? latestRun.status
+    : thread.status;
 }
 
 type ReadItem = {

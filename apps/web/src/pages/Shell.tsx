@@ -20,6 +20,7 @@ import type {
   SearchHit,
   Space,
   SpaceMemoryConfig,
+  T3SessionRef,
   TaughtSkill,
   ThreadMessage,
   ThreadSnapshot,
@@ -34,6 +35,7 @@ import {
   currentComputerStatus,
   DelegatedApprovalAction,
   isReadAloudConflict,
+  parseT3SessionLink,
 } from "@rakazo/contracts";
 import type {
   AnnouncementEvent,
@@ -300,6 +302,7 @@ import {
 } from "./shell/space-sidebar";
 import { Transcript } from "./shell/Transcript";
 import { useContextPress } from "./shell/use-context-press";
+import { T3SessionPanel } from "./T3SessionPanel";
 import { WindowChrome } from "./WindowChrome";
 
 export { Composer } from "./shell/Composer";
@@ -434,6 +437,11 @@ export function ShellPage() {
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [panel, setPanelState] = useState<Panel>(null);
+  const [t3Session, setT3Session] = useState<{
+    scope: string;
+    session: T3SessionRef;
+    openCount: number;
+  }>();
   const [restoredPanelKey, setRestoredPanelKey] = useState<string | null>(null);
   const panelStorageKeyRef = useRef<string | null>(null);
   const observedPanelKey = useRef<string | null>(null);
@@ -1102,6 +1110,20 @@ export function ShellPage() {
       ? rightPanelStorageKey(userId, bootstrapMe.spaceId, inGroup ? "group" : "bot", panelTarget)
       : null;
   panelStorageKeyRef.current = panelStorageKey;
+  const openChatLink = useCallback(
+    (href: string) => {
+      const session = parseT3SessionLink(href);
+      if (!session || !panelStorageKey) return false;
+      setT3Session((current) => ({
+        scope: panelStorageKey,
+        session,
+        openCount: (current?.openCount ?? 0) + 1,
+      }));
+      setPanel("t3-session");
+      return true;
+    },
+    [panelStorageKey, setPanel],
+  );
   const activeTaughtSkills = taughtSkillsBotId === active?.id ? taughtSkills : [];
   const recordingSkill = activeTaughtSkills.find((skill) => skill.status === "recording") ?? null;
   const routeBotId = useRef<string | undefined>(botId);
@@ -6556,6 +6578,7 @@ export function ShellPage() {
               quotaWaits={quotaWaits}
               onLoadOlder={loadOlder}
               onOpenBot={openBot}
+              onOpenLink={openChatLink}
               onAnswer={answerMessage}
               delegatedApprovals={delegatedApprovals}
               onAnswerDelegated={answerDelegated}
@@ -6749,6 +6772,14 @@ export function ShellPage() {
         open={panelVisible}
         panel={panel ?? "closed"}
       >
+        {panel === "t3-session" && t3Session?.scope === panelStorageKey && bootstrapMe ? (
+          <T3SessionPanel
+            key={t3Session.openCount}
+            session={t3Session.session}
+            spaceId={bootstrapMe.spaceId}
+            onClose={() => setPanel(null)}
+          />
+        ) : null}
         {panel === "settings" && active ? (
           <BotSettings
             key={active.id}
@@ -6835,7 +6866,10 @@ export function ShellPage() {
             onShowComputer={() => setPanel("computer")}
           />
         ) : null}
-        {panel && panel !== "settings" && (active || activeGroup || panel === "create") ? (
+        {panel &&
+        panel !== "settings" &&
+        panel !== "t3-session" &&
+        (active || activeGroup || panel === "create") ? (
           <div className="rk-scroll h-full w-full overflow-y-auto px-5 py-[17px]">
             {panel !== "routine" &&
             panel !== "create" &&

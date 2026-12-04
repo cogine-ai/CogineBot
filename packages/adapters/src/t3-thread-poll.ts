@@ -31,6 +31,7 @@ export type T3ReadBinding = {
 
 export type T3ThreadReader = (
   binding: T3ReadBinding,
+  page?: { afterPosition: number; signal?: AbortSignal },
 ) => Promise<{ ok: true; data: unknown } | { ok: false; reason: string }>;
 
 /** Read a watched thread through the user's own MCP server, the same path the Bot's tools take. */
@@ -40,7 +41,7 @@ export function createT3ThreadReader(deps: {
     execute(call: ConnectorCall, context: AdapterContext): AsyncIterable<ConnectorEvent>;
   };
 }): T3ThreadReader {
-  return async (binding) => {
+  return async (binding, page) => {
     const server = await deps.prisma.mcpServer.findFirst({
       where: {
         id: binding.serverId,
@@ -51,7 +52,8 @@ export function createT3ThreadReader(deps: {
       select: { id: true, slug: true, revision: true },
     });
     if (!server) return { ok: false, reason: "The T3 server is not registered or is disabled." };
-    const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);
+    const signal = page?.signal ? AbortSignal.any([timeout, page.signal]) : timeout;
     const operation = `t3-watch:${binding.id}:${Date.now()}`;
     let outcome: { ok: true; data: unknown } | { ok: false; reason: string } = {
       ok: false,
@@ -64,6 +66,14 @@ export function createT3ThreadReader(deps: {
           args: {
             threadId: binding.t3ThreadId,
             ...(binding.environmentId ? { environmentId: binding.environmentId } : {}),
+            ...(page
+              ? {
+                  view: "messages",
+                  afterPosition: page.afterPosition,
+                  limit: 50,
+                  maxCharsPerItem: 20_000,
+                }
+              : {}),
           },
           executionId: operation,
           route: {
