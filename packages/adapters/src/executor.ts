@@ -10767,12 +10767,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
 
           flushPendingTools();
           const historyRevoked = historyEvidence !== undefined && !(await canReadMyChats());
+          const acknowledgedOnly = !historyRevoked && userAcknowledgedOnly(run.trigger, assembled);
           const silentReply = historyRevoked
             ? {
                 assembled: HISTORY_SOURCE_UNAVAILABLE,
                 blocks: [{ kind: "text" as const, text: HISTORY_SOURCE_UNAVAILABLE }],
               }
-            : runAllowsSilentEmpty(run.trigger)
+            : runAllowsSilentEmpty(run.trigger) || acknowledgedOnly
               ? stripNoResponseReply(assembled, messageSegments)
               : { assembled, blocks: messageSegments };
           const finalBoundary = redactReplyAfterProgress(
@@ -10789,16 +10790,20 @@ export function createRunExecutor(deps: ExecutorDeps) {
             // only progress was posted, result when a final reply exists). Exact
             // NO_RESPONSE finals are treated as empty before this fallback runs.
             completionBlocks = completionMessageSegments(completionBlocks, {
-              allowSilentEmpty: allowSilentEmptyRun || publishedMidTurnUserMessage,
+              allowSilentEmpty:
+                allowSilentEmptyRun || publishedMidTurnUserMessage || acknowledgedOnly,
               suppressOutput: handedOff || isBackgroundRunTrigger(run.trigger),
-              skipEmptyFallback: publishedTerminalSubagent || publishedMidTurnUserMessage,
+              skipEmptyFallback:
+                publishedTerminalSubagent || publishedMidTurnUserMessage || acknowledgedOnly,
             });
           }
           const blocks = handedOff
             ? []
             : finalBlocksAfterMidTurnProgress(
                 redactBlocks(completionBlocks, runSecrets),
-                publishedMidTurnUserMessage || runAllowsSilentEmpty(run.trigger),
+                publishedMidTurnUserMessage ||
+                  runAllowsSilentEmpty(run.trigger) ||
+                  acknowledgedOnly,
               );
           const references = historyEvidence?.originals.length
             ? historyEvidence.originals
@@ -10833,7 +10838,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             outcome: "completed",
             ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
             blocks,
-            markUnread: completionMarksUnread(run.trigger, text),
+            markUnread: !acknowledgedOnly && completionMarksUnread(run.trigger, text),
             ...(historyEvidence !== undefined && !historyRevoked
               ? { historyGrantSourceId: run.sourceMessageId }
               : {}),
@@ -11260,6 +11265,11 @@ export function completionNotificationBody(assembled: string, blocks: MessageBlo
 /** Push body: Markdown stripped, then truncated so a cut cannot land inside a marker. */
 export function completionNotificationPreview(text: string): string {
   return truncatedPlainText(text, BOT_NOTIFICATION_PREVIEW_MAX_CHARS);
+}
+
+/** A user message that only acknowledges needs no answer; any other user message always gets one. */
+export function userAcknowledgedOnly(trigger: string, assembled: string): boolean {
+  return trigger === "user" && isExactNoResponse(assembled);
 }
 
 export function completionMarksUnread(trigger: string, text: string): boolean {

@@ -478,6 +478,7 @@ const EXECUTOR_MODEL_CONDUCT =
   " If the executor's available models are missing from your context, confirm them with the executor before choosing.";
 
 const SILENT_WAKE_CONDUCT = ` If a wake gives you nothing worth saying, reply exactly ${NO_RESPONSE}.`;
+const SILENT_ACK_CONDUCT = ` Always answer the owner's message; only when it is a bare acknowledgement such as "OK" that needs no answer, reply exactly ${NO_RESPONSE}.`;
 
 // The shared conduct is platform-owned: short, stable and rendered first so the prefix stays cacheable.
 const BOT_CONDUCT = `You own the outcome the owner asked for, not just the next step. Done means the outcome is achieved and someone other than you or your executor has checked it; otherwise say what is unverified. State only facts you have just read. A later wake does not show you this chat.
@@ -516,6 +517,8 @@ const PASTED_PLATFORM_FORMULAS = [
   BOT_CONDUCT.replace(EXECUTOR_MODEL_CONDUCT, ""),
   BOT_CONDUCT.replace(SILENT_WAKE_CONDUCT, ""),
   BOT_CONDUCT.replace(EXECUTOR_MODEL_CONDUCT, "").replace(SILENT_WAKE_CONDUCT, ""),
+  BOT_CONDUCT.replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT),
+  BOT_CONDUCT.replace(EXECUTOR_MODEL_CONDUCT, "").replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT),
   [LEGACY_FORMULA_HEAD, LEGACY_CONDUCT, LEGACY_FORMULA_TAIL].join("\n\n"),
   [LEGACY_FORMULA_HEAD, LEGACY_FORMULA_TAIL].join("\n\n"),
 ].flatMap((formula) => [formula, formula.replaceAll("\n", "\r\n")]);
@@ -582,7 +585,9 @@ export function userTurnInstructions(parts: {
   disabledBuiltinTools?: ReadonlySet<string>;
 }): (string | undefined)[] {
   return [
-    parts.silentReplyAllowed === false ? BOT_CONDUCT.replace(SILENT_WAKE_CONDUCT, "") : BOT_CONDUCT,
+    parts.silentReplyAllowed === false
+      ? BOT_CONDUCT.replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT)
+      : BOT_CONDUCT,
     BOT_ROLE_IDENTITY[parts.role ?? "general"],
     parts.botInstructions,
     parts.t3ModelContext,

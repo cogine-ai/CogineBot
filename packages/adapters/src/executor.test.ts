@@ -1283,9 +1283,12 @@ describe("userTurnInstructions", () => {
       expect(formula.match(/NO_RESPONSE/g)).toHaveLength(1);
     });
 
-    it("leaves the silent reply out of a turn the user is waiting on", () => {
+    it("always answers a turn the user is waiting on unless it only acknowledges", () => {
       const formula = userTurnInstructions({ ...quiet, silentReplyAllowed: false })[0]!;
-      expect(formula).not.toContain("NO_RESPONSE");
+      expect(formula).not.toContain("If a wake gives you nothing worth saying");
+      expect(formula).toContain(
+        'Always answer the owner\'s message; only when it is a bare acknowledgement such as "OK" that needs no answer, reply exactly NO_RESPONSE.',
+      );
       expect(formula).toContain(
         "Ask the owner before anything irreversible, costly, outside your bounds, or involving the owner's secrets.",
       );
