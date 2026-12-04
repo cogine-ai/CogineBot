@@ -1099,6 +1099,7 @@ test("connected account highlight survives refreshed candidates without altering
   page,
 }, testInfo) => {
   const { state, errors } = await mockChat(page);
+  await controlledStream(page);
   const companionName = "Research Two — Planning and source verification companion";
   const accountName = "Mail Secondary — Personal documents and research workspace";
   state.bots = state.bots.map((row) =>
@@ -1162,6 +1163,7 @@ for (const failure of ["network", 500] as const) {
     page,
   }, testInfo) => {
     const { state, errors, unknown } = await mockChat(page);
+    await controlledStream(page);
     state.bootstrap = (route) =>
       failure === 500 ? internalReadFailure(route) : route.abort("failed");
     state.list = (route) => route.abort("failed");

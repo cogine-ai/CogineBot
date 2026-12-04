@@ -268,12 +268,12 @@ export const Composer = memo(function Composer({
   const mentionListboxId = useId();
   const dragDepth = useRef(0);
   const [draggingFiles, setDraggingFiles] = useState(false);
-  const canSend =
-    !disconnected &&
-    (draft.trim().length > 0 ||
-      selectedSkill !== null ||
-      selectedMentions.length > 0 ||
-      pendingAttachments.length > 0);
+  const hasSendContent =
+    draft.trim().length > 0 ||
+    selectedSkill !== null ||
+    selectedMentions.length > 0 ||
+    pendingAttachments.length > 0;
+  const canSend = !disconnected && hasSendContent;
 
   useEffect(() => {
     if (!runError || !runErrorId) return;
@@ -1070,7 +1070,10 @@ export const Composer = memo(function Composer({
                   }
                   disabled={sending || !canSend || disabled}
                   onClick={send}
-                  className="size-9 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 md:hidden"
+                  className={cn(
+                    "size-9 rounded-full bg-primary text-primary-foreground hover:bg-primary/90",
+                    !hasSendContent && "md:hidden",
+                  )}
                 >
                   <ArrowUp size={16} strokeWidth={2.2} />
                 </Button>

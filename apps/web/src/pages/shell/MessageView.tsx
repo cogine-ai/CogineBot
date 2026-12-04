@@ -13,6 +13,7 @@ import { canReactToThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
 import type { ComposerMention } from "@rakazo/core";
 import {
   askUserBatchQuestions,
+  isPeerReceiptBlocks,
   isToolActivityBlock,
   messageBlocksForQuestionCards,
   modelConnectionPrompt,
@@ -376,7 +377,7 @@ export const MessageView = memo(function MessageView({
 
   const singleChat = Boolean(singleBot);
   const coloredUserBubble = singleChat && hasBotThreadAccent;
-  const alignedBot = message.role === "bot";
+  const alignedBot = message.role === "bot" && !isPeerReceiptBlocks(message.blocks);
   const cardClass = singleChat ? singleBotCardClass : undefined;
   const botTextClass = "max-w-full text-[15px] leading-[1.65] text-foreground";
   const replyBotId = message.replyPreview?.botId ?? replyParent?.botId;

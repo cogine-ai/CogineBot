@@ -321,7 +321,7 @@ test("pending attachment cards share the composer, retain drafts and keep the fo
   await expect(attachments).toHaveCount(0);
   await expect(notice).toHaveCount(0);
   await expect(bar).toHaveAttribute("data-expanded", "false");
-  await expect.poll(async () => (await bar.boundingBox())?.height).toBe(48);
+  await expect.poll(async () => (await bar.boundingBox())?.height).toBe(54);
   await page.evaluate(
     () =>
       new Promise<void>((resolve) => {

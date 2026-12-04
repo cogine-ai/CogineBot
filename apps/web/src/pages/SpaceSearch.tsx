@@ -43,7 +43,7 @@ export function SpaceSearchResults({
               <div className="px-2.5 py-1.5 text-xs text-fg2">{label}</div>
               {hits.map((hit) => {
                 const key = `${hit.kind}-${hit.botId ?? hit.groupId}-${hit.messageId ?? hit.artifactId ?? hit.routineId ?? hit.url}`;
-                const text = hit.kind === "conversation" ? hit.title : hit.snippet || hit.title;
+                const text = hit.kind === "message" ? hit.snippet || hit.title : hit.title;
                 return (
                   <button
                     key={key}

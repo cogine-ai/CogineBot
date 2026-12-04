@@ -6444,7 +6444,12 @@ export function ShellPage() {
             peerConversation && "pointer-events-none invisible absolute inset-0",
           )}
         >
-          <div className="app-drag workspace-header flex items-center justify-between gap-3 px-3 md:ps-[22px] md:pe-4">
+          <div
+            className={cn(
+              "app-drag workspace-header flex items-center justify-between gap-3 px-3 md:ps-[22px] md:pe-4",
+              inNewChat && "h-auto min-h-14 items-start py-3",
+            )}
+          >
             {inNewChat ? (
               <>
                 <ChatRecipients
@@ -6488,6 +6493,10 @@ export function ShellPage() {
                       <button
                         type="button"
                         data-testid="bot-settings-trigger"
+                        aria-label={inGroup ? t`Group settings` : active?.name}
+                        aria-describedby={
+                          !inGroup && active?.title ? "workspace-bot-title" : undefined
+                        }
                         onClick={() => setPanel(inGroup ? "group-settings" : "settings")}
                         className="app-no-drag flex min-w-0 items-center gap-3"
                       >
@@ -6510,7 +6519,10 @@ export function ShellPage() {
                               {active?.name ?? t`Select a bot`}
                             </span>
                             {active?.title ? (
-                              <span className="hidden truncate text-[13px] text-fg2 md:inline">
+                              <span
+                                id="workspace-bot-title"
+                                className="hidden truncate text-[13px] text-fg2 md:inline"
+                              >
                                 {active.title}
                               </span>
                             ) : null}
@@ -6781,7 +6793,7 @@ export function ShellPage() {
               active={!peerConversation}
               draftState={composerDraft}
               onDraftChange={updateComposerDraft}
-              historyMessages={activeSnapshot ? transcriptMessages : undefined}
+              historyMessages={transcriptMessages}
               onLoadOlderHistory={activeSnapshot?.olderCursor == null ? undefined : loadOlder}
               activeName={
                 inNewChat
