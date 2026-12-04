@@ -48,6 +48,14 @@ describe("CORS origins", () => {
     expect(isTrustedOrigin("http://localhost:5173", envWithSlash)).toBe(true);
   });
 
+  it("allows extra web origins configured for this deployment", () => {
+    const withExtra = { ...env, extraWebOrigins: ["http://host.docker.internal:5173/"] };
+    expect(isTrustedOrigin("http://host.docker.internal:5173", withExtra)).toBe(true);
+    expect(isTrustedOrigin("http://127.0.0.1:5173", withExtra)).toBe(true);
+    expect(isTrustedOrigin("http://host.docker.internal:5173", env)).toBe(false);
+    expect(isTrustedOrigin("http://host.docker.internal:3100", withExtra)).toBe(false);
+  });
+
   it("rejects any other loopback port and any public origin", () => {
     for (const origin of [
       "http://127.0.0.1:9",

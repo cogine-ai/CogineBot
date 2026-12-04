@@ -1,7 +1,7 @@
 import { i18n } from "@lingui/core";
 import { t } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { ChatMarkdown, LinkifiedText } from "@rakazo/chat-ui/web";
+import { ChatLinkOpenerProvider, ChatMarkdown, LinkifiedText } from "@rakazo/chat-ui/web";
 import type {
   Bot,
   MessageBlock,
@@ -296,6 +296,7 @@ export const MessageView = memo(function MessageView({
   artifactTarget,
   canAnswer,
   message,
+  onOpenLink,
   readOnly,
   singleBot,
   hasBotThreadAccent,
@@ -325,6 +326,7 @@ export const MessageView = memo(function MessageView({
   artifactTarget: ArtifactTarget;
   canAnswer: boolean;
   message: ThreadMessage;
+  onOpenLink?: (href: string) => boolean;
   readOnly: boolean;
   singleBot?: Pick<Bot, "id" | "color">;
   hasBotThreadAccent?: boolean;
@@ -434,7 +436,7 @@ export const MessageView = memo(function MessageView({
   );
   function withContext(content: ReactNode) {
     return (
-      <>
+      <ChatLinkOpenerProvider value={message.role === "bot" ? onOpenLink : undefined}>
         {header}
         {alignedBot ? (
           <div data-testid="bot-message-column" className="ms-8 flex min-w-0 flex-col gap-2.5">
@@ -447,7 +449,7 @@ export const MessageView = memo(function MessageView({
             {content}
           </>
         )}
-      </>
+      </ChatLinkOpenerProvider>
     );
   }
 

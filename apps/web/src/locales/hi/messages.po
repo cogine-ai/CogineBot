@@ -1008,7 +1008,7 @@ msgstr ""
 
 #: src/lib/ticket-status.ts
 msgid "Blocked"
-msgstr ""
+msgstr "अवरुद्ध"
 
 #: src/pages/Board.tsx
 #: src/pages/Shell.tsx
@@ -3019,7 +3019,7 @@ msgstr "छवि अपलोड क्षेत्र"
 
 #: src/lib/ticket-status.ts
 msgid "In progress"
-msgstr ""
+msgstr "जारी है"
 
 #: src/lib/ticket-status.ts
 msgid "In review"
@@ -8108,3 +8108,23 @@ msgstr ""
 #: src/pages/shell/MessageView.tsx
 msgid "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task."
 msgstr ""
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Completed"
+msgstr "पूरा हुआ"
+
+#: src/pages/T3SessionPanel.tsx
+msgid "T3 session"
+msgstr "T3 सत्र"
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Open in T3"
+msgstr "T3 में खोलें"
+
+#: src/pages/T3SessionPanel.tsx
+msgid "You don’t have access to this T3 session."
+msgstr "आपके पास इस T3 सत्र का एक्सेस नहीं है।"
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Could not refresh the T3 session."
+msgstr "T3 सत्र रीफ़्रेश नहीं हो सका।"

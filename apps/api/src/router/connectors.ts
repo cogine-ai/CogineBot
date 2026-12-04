@@ -57,6 +57,7 @@ import {
 } from "../mcp-material.js";
 import { rethrowNativeRoutineError } from "../native-routine-errors.js";
 import { markAppConnected, resumeLocalT3Work } from "../onboarding.js";
+import { readT3Session } from "../t3-session.js";
 import type { RouterBindings } from "./context.js";
 import type { RouterDeps } from "./shared.js";
 import {
@@ -414,6 +415,10 @@ export function createMcpRoutes({
   }
 
   return {
+    t3Session: authed.mcp.t3Session.handler(({ context, input }) => {
+      if (!deps.readT3Thread) throw new ORPCError("NOT_IMPLEMENTED");
+      return readT3Session(deps.prisma, deps.readT3Thread, context.actor, input, context.signal);
+    }),
     servers: {
       localT3: authed.mcp.servers.localT3.handler(async ({ context }) => {
         const status = await localT3Status(context.actor, false);

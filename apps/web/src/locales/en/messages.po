@@ -8424,3 +8424,23 @@ msgstr "Your bots hand coding work to T3 Code on this computer."
 #: src/pages/shell/MessageView.tsx
 msgid "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task."
 msgstr "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task."
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Completed"
+msgstr "Completed"
+
+#: src/pages/T3SessionPanel.tsx
+msgid "T3 session"
+msgstr "T3 session"
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Open in T3"
+msgstr "Open in T3"
+
+#: src/pages/T3SessionPanel.tsx
+msgid "You don’t have access to this T3 session."
+msgstr "You don’t have access to this T3 session."
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Could not refresh the T3 session."
+msgstr "Could not refresh the T3 session."

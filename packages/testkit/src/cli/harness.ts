@@ -5,6 +5,7 @@ import path from "node:path";
 import { loadRootEnv } from "@rakazo/core/node/load-root-env";
 import type { runAsSystem as RunAsSystem } from "@rakazo/db";
 import type { createApp } from "../../../../apps/api/src/app.ts";
+import { t3SessionFixture } from "../t3-session-fixture.js";
 import { startHarnessDatabase } from "./harness-database.js";
 import { runProcess } from "./process.js";
 import { parseShard, selectIntegrationSuites } from "./shard.js";
@@ -360,6 +361,7 @@ async function main() {
       sandboxProvider === "fake" && agentRuntime === "scripted"
         ? (await import("../run-status-fixture.js")).runStatusFixture()
         : undefined;
+    const t3Fixture = t3SessionFixture();
     const handles = await createApp({
       ...scriptedFixture,
       mcpAllowPrivateEndpoint: true,
@@ -371,7 +373,7 @@ async function main() {
       pipedream,
       email,
       remoteConnectors: {
-        fetch: thirdParties.fetch,
+        fetch: async (input, init) => t3Fixture(input, init) ?? thirdParties.fetch(input, init),
         resolveHostname: thirdParties.resolveHostname,
       },
       integrationsCatalogUrl: "https://catalog.example.test/",
