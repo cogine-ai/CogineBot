@@ -60,6 +60,7 @@ const T3SessionEntrySchema = z.object({
   text: z.string(),
   active: z.boolean(),
   failed: z.boolean(),
+  updatedAt: z.string().nullable(),
   more: z.object({ id: z.string(), offset: z.number().int().positive() }).nullable(),
 });
 export type T3SessionEntry = z.infer<typeof T3SessionEntrySchema>;

@@ -106,6 +106,7 @@ export async function readT3SessionPage(
       text: !metadataOnly && item.textTruncated && !more ? `${text}…` : text,
       active: item.status === "running" || item.status === "pending" || item.status === "waiting",
       failed: item.status === "failed" || item.type === "error",
+      updatedAt: item.updatedAt ?? null,
       more,
     });
   }

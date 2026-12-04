@@ -67,14 +67,26 @@ for (const { colorScheme, idFormat, prompt, threadSegment } of [
     await expect(log.getByText("Compare the imported row count", { exact: false })).toBeVisible();
     await expect(log.getByText("I found the source export", { exact: false })).toBeVisible();
     const command = log.locator("summary", { hasText: "wc -l source.csv" });
+    const commandEntry = log
+      .getByRole("listitem")
+      .filter({ has: page.locator("summary", { hasText: "wc -l source.csv" }) });
     await expect(command).toBeVisible();
     await expect(log.getByText("240 source.csv", { exact: true })).toBeHidden();
     await command.click();
-    await expect(log.getByText("240 source.csv", { exact: true })).toBeVisible();
+    const moreCommandOutput = commandEntry.getByRole("button", { name: "Load more" });
+    await moreCommandOutput.click();
+    await expect(commandEntry.getByText("240 source.csv", { exact: true })).toBeVisible();
+    // T3 appends output beyond the initial chunk with the same visible prefix.
+    await moreCommandOutput.click();
+    await expect(commandEntry.getByText(/Checked the header/)).toBeVisible();
     const diff = log.locator("pre", { hasText: "reports/import.txt" });
     await expect(diff).toContainText("+1 -1");
     await expect(diff).not.toContainText("+Status: Checked");
-    await log.getByRole("button", { name: "Load more" }).click();
+    await log
+      .getByRole("listitem")
+      .filter({ hasText: "reports/import.txt" })
+      .getByRole("button", { name: "Load more" })
+      .click();
     await expect(diff).toContainText("+Status: Checked");
     await expect(log.getByText("The first exception check used a missing input.")).toBeVisible();
     await expect(panel.getByRole("status")).toHaveText("In progress");
@@ -85,6 +97,9 @@ for (const { colorScheme, idFormat, prompt, threadSegment } of [
     await expect(log.getByText(/The row counts match/)).toBeVisible();
     await expect(log.getByText(/All 240 rows/)).toBeVisible();
     await expect(panel.getByRole("status")).toHaveText("Completed");
+    await expect(commandEntry.getByText("Failed", { exact: true })).toBeVisible();
+    await moreCommandOutput.click();
+    await expect(commandEntry.getByText(/Command finished with warnings/)).toBeVisible();
     await expect(log.getByRole("listitem")).toHaveCount(7);
     await captureScreenshot(page, testInfo, `t3-session-completed-${colorScheme}`);
     await expect(page.waitForRequest("**/rpc/mcp/t3Session", { timeout: 3_000 })).rejects.toThrow(

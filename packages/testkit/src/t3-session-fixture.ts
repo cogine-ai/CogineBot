@@ -42,7 +42,16 @@ export function t3SessionScript(request: AgentRunRequest): ScriptedTurn[] | unde
 export function t3SessionFixture() {
   const sessions = new Map<
     string,
-    { prompt: string; reads: number; createdAt: string; returnedTransientError: boolean }
+    {
+      prompt: string;
+      reads: number;
+      createdAt: string;
+      returnedTransientError: boolean;
+      commandReads: number;
+      lastCommandRead: number;
+      finishAfterCommand: boolean;
+      done: boolean;
+    }
   >();
   const tools = ["t3_thread_launch", "t3_thread_read"].map((name) => ({
     name,
@@ -91,6 +100,10 @@ export function t3SessionFixture() {
         reads: 0,
         createdAt: new Date().toISOString(),
         returnedTransientError: false,
+        commandReads: 0,
+        lastCommandRead: 0,
+        finishAfterCommand: false,
+        done: false,
       });
       return content({
         threadId,
@@ -117,18 +130,48 @@ export function t3SessionFixture() {
         }
         // Only panel requests advance the fixture. The worker's wake checks may read it too.
         if (activity && !args.itemId) session.reads += 1;
+        const after = typeof args.afterPosition === "number" ? args.afterPosition : -1;
+        const offset = typeof args.textOffset === "number" ? args.textOffset : 0;
+        // Finish after the viewer has fetched a page with an active command but before the tail.
+        if (activity && !args.itemId && session.finishAfterCommand && after >= 2)
+          session.done = true;
+        const finishAfterPage =
+          activity &&
+          !args.itemId &&
+          !session.done &&
+          session.commandReads >= 2 &&
+          session.reads >= session.lastCommandRead + 3 &&
+          after < 2;
+        if (finishAfterPage) session.finishAfterCommand = true;
+        const done = session.done;
+        const grown =
+          session.commandReads >= 2 ||
+          (session.commandReads === 1 && session.reads > session.lastCommandRead);
+        const command = "$ wc -l source.csv\n";
+        const commandText =
+          command +
+          "240 source.csv" +
+          (grown ? "\nChecked the header." : "") +
+          (done ? "\nCommand finished with warnings." : "");
+        if (activity && args.itemId === "activity-2") {
+          session.commandReads += 1;
+          session.lastCommandRead = session.reads;
+        }
         const diff = "reports/import.txt\n+1 -1\n@@ -1 +1 @@\n-Status: Pending\n+Status: Checked";
-        const cut = diff.indexOf("+Status");
-        const done = session.reads >= 8;
-        const commandDone = session.reads >= 4;
         const rows = [
           { type: "user_message", text: session.prompt },
           { type: "assistant_message", text: "I found the source export and the import summary." },
           {
             type: "command_execution",
-            text: commandDone ? "$ wc -l source.csv\n240 source.csv" : "$ wc -l source.csv",
+            text: commandText,
+            cut: command.length,
+            updatedAt: done
+              ? "2026-01-01T00:00:02.000Z"
+              : grown
+                ? "2026-01-01T00:00:01.000Z"
+                : "2026-01-01T00:00:00.000Z",
           },
-          { type: "file_change", text: diff },
+          { type: "file_change", text: diff, cut: diff.indexOf("+Status") },
           { type: "error", text: "The first exception check used a missing input." },
           {
             type: "assistant_message",
@@ -139,22 +182,27 @@ export function t3SessionFixture() {
             text: "Done. All 240 rows were imported and the exception list is empty.",
           },
         ];
-        const visibleCount = done ? rows.length : commandDone ? 6 : session.reads >= 3 ? 4 : 2;
-        const after = typeof args.afterPosition === "number" ? args.afterPosition : -1;
-        const offset = typeof args.textOffset === "number" ? args.textOffset : 0;
+        const visibleCount = done
+          ? rows.length
+          : session.reads >= 4
+            ? 6
+            : session.reads >= 3
+              ? 4
+              : 2;
         const visible = rows
           .slice(0, visibleCount)
           .map((item, position) => {
-            const truncated = item.type === "file_change" && !args.itemId;
+            const cut = !args.itemId ? item.cut : undefined;
             return {
-              ...item,
+              type: item.type,
+              updatedAt: item.updatedAt,
               position,
               itemId: `activity-${position}`,
               createdBy: position === 0 ? "user" : "agent",
-              status: position === 2 && !commandDone ? "running" : "completed",
-              text: truncated ? item.text.slice(0, cut) : item.text.slice(offset),
-              textTruncated: truncated,
-              nextTextOffset: truncated ? cut : null,
+              status: position === 2 ? (done ? "failed" : "running") : "completed",
+              text: cut === undefined ? item.text.slice(offset) : item.text.slice(0, cut),
+              textTruncated: cut !== undefined,
+              nextTextOffset: cut ?? null,
             };
           })
           .filter(
@@ -166,7 +214,11 @@ export function t3SessionFixture() {
           );
         // Move the cursor past the running command before its final output is available.
         const limit =
-          after < 0 ? 1 : activity && !args.itemId && session.reads === 3 ? 2 : visible.length;
+          after < 0
+            ? 1
+            : finishAfterPage || (activity && !args.itemId && session.reads === 3)
+              ? 2 - after
+              : visible.length;
         const items = visible.slice(0, limit);
         return content({
           thread: {

@@ -23,10 +23,12 @@ export function T3ActivityEntry({
     more: T3SessionEntry["more"];
   }>();
   const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failedSource, setFailedSource] = useState<string>();
   const inFlight = useRef<AbortController>(null);
   useEffect(() => () => inFlight.current?.abort(), []);
-  const extra = loaded?.source === entry.text ? loaded : undefined;
+  const source = JSON.stringify([entry.updatedAt, entry.active, entry.text, entry.more]);
+  const failed = failedSource === source;
+  const extra = loaded?.source === source ? loaded : undefined;
   const text = entry.text + (extra?.text ?? "");
   const more = extra ? extra.more : entry.more;
   const readMore = async () => {
@@ -34,7 +36,7 @@ export function T3ActivityEntry({
     const controller = new AbortController();
     inFlight.current = controller;
     setLoading(true);
-    setFailed(false);
+    setFailedSource(undefined);
     try {
       const page = await rpc.mcp.t3Session(
         { ...session, afterPosition: -1, item: { ...more, position: entry.position } },
@@ -42,13 +44,13 @@ export function T3ActivityEntry({
       );
       if (controller.signal.aborted) return;
       const part = page.entries[0];
-      if (!part) {
-        setFailed(true);
+      if (!part || part.updatedAt !== entry.updatedAt || part.active !== entry.active) {
+        setFailedSource(source);
         return;
       }
-      setLoaded({ source: entry.text, text: (extra?.text ?? "") + part.text, more: part.more });
+      setLoaded({ source, text: (extra?.text ?? "") + part.text, more: part.more });
     } catch {
-      if (!controller.signal.aborted) setFailed(true);
+      if (!controller.signal.aborted) setFailedSource(source);
     } finally {
       inFlight.current = null;
       if (!controller.signal.aborted) setLoading(false);

@@ -41,6 +41,7 @@ export function T3SessionPanel({
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let afterPosition = -1;
+    let finalSweep = false;
     const entries = new Map<number, T3SessionEntry>();
 
     async function read() {
@@ -53,14 +54,29 @@ export function T3SessionPanel({
         setError(undefined);
         for (const entry of next.entries) entries.set(entry.position, entry);
         const timeline = [...entries.values()].sort((a, b) => a.position - b.position);
-        setPage({ ...next, entries: timeline });
-        if (next.nextPosition !== null) {
+        const live = next.status === "running" || next.status === "blocked";
+        if (live) finalSweep = false;
+        const skippedActive = timeline.find(
+          (entry) => entry.active && entry.position <= afterPosition,
+        );
+        const rewind = !live && !finalSweep && skippedActive;
+        const reconciling = Boolean(rewind || (finalSweep && next.nextPosition !== null));
+        setPage((previous) => ({
+          ...next,
+          status: reconciling ? (previous?.status ?? "running") : next.status,
+          entries: timeline,
+        }));
+        if (rewind) {
+          // Re-read once before showing the terminal state, even if T3 still marks an item active.
+          finalSweep = true;
+          afterPosition = rewind.position - 1;
+          timer = setTimeout(read, 0);
+        } else if (next.nextPosition !== null) {
           afterPosition = next.nextPosition;
           timer = setTimeout(read, 0);
-        } else if (next.status === "running" || next.status === "blocked") {
+        } else if (live) {
           // An earlier command can finish after we have paged past it.
-          const firstActive = timeline.find((entry) => entry.active);
-          if (firstActive) afterPosition = Math.min(afterPosition, firstActive.position - 1);
+          if (skippedActive) afterPosition = skippedActive.position - 1;
           timer = setTimeout(read, 2_500);
         }
       } catch (cause) {
