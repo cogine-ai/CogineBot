@@ -1,6 +1,6 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { filterModelCatalog } from "@rakazo/core";
-import { Check, ChevronsUpDown, Plus, Search } from "lucide-react";
+import { Check, ChevronDown, ChevronsUpDown, Plus, Search } from "lucide-react";
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ModelCatalogEntry } from "../lib/model-auth";
@@ -208,7 +208,11 @@ export function ModelPicker({
           ) : null}
         </span>
         <span className="ml-3 shrink-0 text-muted-foreground" aria-hidden="true">
-          <ChevronsUpDown size={16} strokeWidth={1.8} />
+          {pickingProvider ? (
+            <ChevronDown size={16} strokeWidth={1.6} />
+          ) : (
+            <ChevronsUpDown size={16} strokeWidth={1.8} />
+          )}
         </span>
       </button>
       {open && !disabled ? (

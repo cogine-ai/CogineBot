@@ -305,6 +305,7 @@ jobs:
             apps/web/test-results/onboarding-design-*/ab-*-measurements.json
             apps/web/test-results/model-skip/onboarding-model-skip-*/first-run-*.png
             apps/web/test-results/model-skip/onboarding-model-skip-*/first-run-*-footer.json
+            apps/web/test-results/model-skip/onboarding-model-skip-*/first-run-*-design-measurements.json
           if-no-files-found: error
           retention-days: 7
       - name: Retain Bot settings acceptance screenshots

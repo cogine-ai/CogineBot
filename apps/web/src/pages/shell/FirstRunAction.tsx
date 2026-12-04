@@ -9,6 +9,9 @@ import { useLocalT3 } from "../../lib/use-local-t3";
 import { errorText } from "../../lib/user-error";
 import { t3Download, t3Mark } from "../first-run-demo";
 
+const actionButtonClass =
+  "h-[34px] shrink-0 gap-2 rounded-full border-0 px-3.5 text-[13.5px] leading-[1.7]";
+
 function FirstRunConnected({ children }: { children: ReactNode }) {
   return (
     <span
@@ -28,19 +31,18 @@ export function FirstRunModelAction({
   connected?: boolean;
   onConnect?: () => void;
 }) {
-  return connected ? (
-    <FirstRunConnected>
-      <Trans>Model connected</Trans>
-    </FirstRunConnected>
-  ) : (
-    <Button
-      size="sm"
-      className="h-9 shrink-0 rounded-full px-3.5 text-[13.5px]"
-      disabled={!onConnect}
-      onClick={onConnect}
-    >
-      <Trans>Connect a model</Trans>
-    </Button>
+  return (
+    <div className="mt-1">
+      {connected ? (
+        <FirstRunConnected>
+          <Trans>Model connected</Trans>
+        </FirstRunConnected>
+      ) : (
+        <Button size="sm" className={actionButtonClass} disabled={!onConnect} onClick={onConnect}>
+          <Trans>Connect a model</Trans>
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -127,7 +129,7 @@ export function FirstRunAction({
       <Button
         size="sm"
         variant={welcome && !offline ? "default" : "secondary"}
-        className="h-9 shrink-0 rounded-full px-3.5 text-[13.5px]"
+        className={actionButtonClass}
         disabled={pending || status === undefined || readOnly}
         onClick={() => void (offline || missing ? refresh() : connect())}
       >
@@ -142,7 +144,7 @@ export function FirstRunAction({
           <Trans>Check again</Trans>
         ) : welcome ? (
           <>
-            <img src={t3Mark} width="16" height="16" alt="" />
+            <img src={t3Mark} width="18" height="18" alt="" />
             <Trans>Connect T3 Code</Trans>
           </>
         ) : (
@@ -154,7 +156,7 @@ export function FirstRunAction({
   return (
     <div className="grid w-fit max-w-full gap-1.5">
       {welcome ? (
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           {connection}
           {(missing || unavailable) && (
             <span className="text-sm text-muted-foreground">
@@ -164,7 +166,7 @@ export function FirstRunAction({
           <Button
             variant="secondary"
             size="sm"
-            className="h-9 rounded-full px-3.5 text-[13.5px]"
+            className={actionButtonClass}
             disabled={sending || readOnly}
             onClick={() => void setUpTeam()}
           >

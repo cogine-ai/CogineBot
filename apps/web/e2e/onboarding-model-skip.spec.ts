@@ -6,6 +6,29 @@ import { LOCAL_MODEL_ID, LOCAL_MODEL_REPLY, startLocalModelFixture } from "./fix
 import { activeBotId, captureScreenshot, rpc, signup } from "./helpers";
 
 const guidance = "I need a model to help with your requests. Connect one here to get started.";
+const requestBeforeSetup = "Help me plan the reorder feature.";
+
+function elementStyle(element: Locator) {
+  return element.evaluate((node) => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    const style = window.getComputedStyle(node);
+    return {
+      x,
+      y,
+      width,
+      height,
+      fontSize: style.fontSize,
+      fontWeight: style.fontWeight,
+      lineHeight: style.lineHeight,
+      color: style.color,
+      background: style.backgroundColor,
+      padding: style.padding,
+      gap: style.gap,
+      radius: style.borderRadius,
+      shadow: style.boxShadow,
+    };
+  });
+}
 
 function skipStyle(skip: Locator) {
   return skip.evaluate((button) => {
@@ -47,6 +70,17 @@ for (const theme of ["light", "dark"] as const) {
       expect(await rpc<Me>(page, "me", {})).toMatchObject({ needsModel: true });
       const skip = page.getByRole("button", { name: "Skip", exact: true });
       const modelSkip = await skipStyle(skip);
+      const panel = page.locator(".first-run-panel");
+      const modelPanel = {
+        frame: await elementStyle(panel),
+        fields: await Promise.all(
+          ["Provider", "Model", "Thinking"].map((name) =>
+            elementStyle(panel.getByRole("combobox", { name, exact: true })),
+          ),
+        ),
+        key: await elementStyle(panel.getByLabel("API key", { exact: true })),
+        skip: await elementStyle(skip),
+      };
       await captureScreenshot(page, info, `${prefix}-01-model-skip`);
       await skip.click();
       await expect(page.getByRole("heading", { name: "Connect T3 Code" })).toBeVisible();
@@ -68,14 +102,31 @@ for (const theme of ["light", "dark"] as const) {
 
       const transcript = page.getByTestId("transcript");
       const connect = transcript.getByRole("button", { name: "Connect a model", exact: true });
+      const modelPrompt = transcript.getByText(guidance, { exact: true });
+      const t3Connect = transcript.getByRole("button", { name: "Connect T3 Code", exact: true });
       await expect(connect).toBeVisible();
-      await expect(
-        transcript.getByRole("button", { name: "Connect T3 Code", exact: true }),
-      ).toBeVisible();
+      await expect(t3Connect).toBeVisible();
       const chief = activeBotId(page);
       await page.goto("/");
       await expect(connect).toBeVisible();
       expect(activeBotId(page)).toBe(chief);
+      const chiefMessage = {
+        t3: await elementStyle(t3Connect),
+        team: await elementStyle(
+          transcript.getByRole("button", { name: "Set up the team", exact: true }),
+        ),
+        prompt: await elementStyle(modelPrompt),
+        button: await elementStyle(connect),
+      };
+      const designButton = {
+        height: 34,
+        fontSize: "13.5px",
+        fontWeight: "500",
+        lineHeight: "22.95px",
+        padding: "0px 14px",
+      };
+      expect(chiefMessage.button).toMatchObject(designButton);
+      expect(chiefMessage.team.x - chiefMessage.t3.x - chiefMessage.t3.width).toBeCloseTo(8);
       await captureScreenshot(page, info, `${prefix}-02-chief`);
 
       const send = async (text: string) => {
@@ -88,14 +139,24 @@ for (const theme of ["light", "dark"] as const) {
         expect(response.ok()).toBe(true);
         return response.json();
       };
-      expect(await send("Say hello before setup.")).toMatchObject({
+      expect(await send(requestBeforeSetup)).toMatchObject({
         json: { modelRequired: true, runIds: [] },
       });
-      await expect(transcript.getByText(guidance, { exact: true })).toHaveCount(2);
+      await expect(modelPrompt).toHaveCount(2);
       await expect(connect).toHaveCount(2);
       const runs = await rpc<RunsListOutput>(page, "runs/list", { filter: "recent" });
       expect(runs.runs).toEqual([]);
       expect(model.inferenceRequests).toBe(0);
+      const platformReply = {
+        user: await elementStyle(transcript.getByText(requestBeforeSetup, { exact: true })),
+        prompt: await elementStyle(modelPrompt.last()),
+        button: await elementStyle(connect.last()),
+      };
+      expect(platformReply.button).toMatchObject(designButton);
+      await writeFile(
+        info.outputPath(`${prefix}-design-measurements.json`),
+        JSON.stringify({ modelPanel, chiefMessage, platformReply }),
+      );
       await captureScreenshot(page, info, `${prefix}-03-platform-reply`);
 
       await connect.last().click();

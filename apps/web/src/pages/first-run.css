@@ -970,7 +970,7 @@
   color: var(--secondary-foreground-muted);
   font-size: 13.5px;
   font-weight: 500;
-  line-height: 16px;
+  line-height: normal;
 }
 .first-run-model-provider {
   margin-top: 24px;
@@ -990,7 +990,7 @@
   color: var(--secondary-foreground-muted);
   font-size: 13.5px;
   font-weight: 500;
-  line-height: 16px;
+  line-height: normal;
 }
 .first-run-model-form :is(input, [data-slot="select-trigger"], [role="combobox"]) {
   height: 44px;
@@ -1002,6 +1002,9 @@
   font-size: 15px;
   line-height: normal;
   font-weight: 400;
+}
+.first-run-model-form :is([data-slot="select-trigger"], [role="combobox"]) {
+  padding-inline-end: 12px;
 }
 .first-run-model-form :is(input, [data-slot="select-trigger"]).mt-2,
 .first-run-model-form label + .relative {
@@ -1035,6 +1038,7 @@
 .first-run-model-form .first-run-model-key-test {
   height: 32px;
   padding: 0 12px;
+  border-width: 0;
   border-radius: 7px;
   font-size: 13.5px;
   font-weight: 500;
@@ -1043,10 +1047,7 @@
   font-family: "Geist Mono Variable", var(--font-mono);
   font-size: 14px;
 }
-.first-run-model-submit {
-  margin-top: 32px;
-}
-.first-run-model-form:has(.first-run-model-key-feedback) .first-run-model-submit,
+.first-run-model-submit,
 .first-run-model-warning > button {
   margin-top: 26px;
 }
