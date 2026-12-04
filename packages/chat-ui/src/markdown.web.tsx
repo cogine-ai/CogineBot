@@ -419,17 +419,36 @@ function useExternalLinkConfirm() {
 
 function ConfirmableAnchor({ href, ...props }: React.ComponentPropsWithoutRef<"a">) {
   const request = useContext(ConfirmLinkContext);
+  const openLink = useContext(ChatLinkOpenerContext);
   return (
     <a
       {...props}
       href={href}
       target="_blank"
       rel="noreferrer noopener"
-      onClick={(event) => holdExternalLink(event, request)}
+      onClick={(event) => {
+        if (
+          event.button === 0 &&
+          !event.defaultPrevented &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.shiftKey &&
+          !event.altKey &&
+          href &&
+          openLink?.(href)
+        ) {
+          event.preventDefault();
+          return;
+        }
+        holdExternalLink(event, request);
+      }}
       onAuxClick={(event) => holdExternalLink(event, request)}
     />
   );
 }
+
+const ChatLinkOpenerContext = createContext<((href: string) => boolean) | undefined>(undefined);
+export const ChatLinkOpenerProvider = ChatLinkOpenerContext.Provider;
 
 type MarkdownHast = {
   type?: string;

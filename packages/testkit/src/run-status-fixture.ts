@@ -1,6 +1,7 @@
 import type { AdapterContext, AgentRunRequest, AgentRuntimeEvent } from "@rakazo/adapter-kit";
 import { FakeSandboxProvider, ScriptedAgentRuntime } from "@rakazo/adapters";
 import { abortableDelay } from "@rakazo/core";
+import { t3SessionScript } from "./t3-session-fixture.js";
 
 const fixturePrompt = "Check the run status fixture and save the export.";
 const shellCommand = "echo fixture-command-argument";
@@ -15,6 +16,11 @@ class RunStatusRuntime extends ScriptedAgentRuntime {
     request: AgentRunRequest,
     context?: Partial<AdapterContext>,
   ): AsyncIterable<AgentRuntimeEvent> {
+    const sessionScript = t3SessionScript(request);
+    if (sessionScript) {
+      yield* super.run({ ...request, script: sessionScript }, context);
+      return;
+    }
     if (!request.prompt.includes(fixturePrompt)) {
       yield* super.run(request, context);
       return;
