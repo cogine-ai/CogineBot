@@ -3,7 +3,8 @@ import type { MessageBlock } from "@rakazo/contracts";
 import { Button, cn } from "@rakazo/ui-web";
 import { ArrowUpRight, CircleCheck, LoaderCircle } from "lucide-react";
 import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { newClientId } from "../../lib/client-id";
 import { rpc } from "../../lib/rpc";
 import { useLocalT3 } from "../../lib/use-local-t3";
 import { errorText } from "../../lib/user-error";
@@ -62,6 +63,7 @@ export function FirstRunAction({
   const { t } = useLingui();
   const { status, pending, error, connect, refresh } = useLocalT3();
   const [sending, setSending] = useState(false);
+  const setupNonce = useRef<string>(undefined);
   const [actionError, setActionError] = useState<string>();
   const [wasOffline, setWasOffline] = useState(false);
   const welcome = action === "chief_welcome";
@@ -98,11 +100,14 @@ export function FirstRunAction({
     setSending(true);
     setActionError(undefined);
     try {
-      await rpc.threads.send({
+      setupNonce.current ??= newClientId();
+      const sent = await rpc.threads.send({
         botId,
-        clientNonce: `chief-team:${messageId}`,
+        clientNonce: setupNonce.current,
         text: t`Set up the product, coding and testing bots`,
       });
+      // This receipt has no run. A later click needs a new send once a model is available.
+      if ("modelRequired" in sent) setupNonce.current = undefined;
     } catch (err) {
       setActionError(errorText(err, t`Could not send message`));
     } finally {

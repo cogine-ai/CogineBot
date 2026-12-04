@@ -237,6 +237,19 @@ vi.mock("react-native", () => {
       announceForAccessibility: () => {},
     },
     Alert: { alert: vi.fn() },
+    Button: ({
+      title,
+      disabled,
+      onPress,
+    }: {
+      title: string;
+      disabled?: boolean;
+      onPress(): void;
+    }) => (
+      <button type="button" disabled={disabled} onClick={onPress}>
+        {title}
+      </button>
+    ),
     ActionSheetIOS: {},
     Linking: { openURL: vi.fn() },
     I18nManager: { isRTL: false },
@@ -798,4 +811,31 @@ it("keeps narration and downloadable results alongside the localized T3 guidance
     "review.xlsx",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   );
+});
+
+it("retries Chief's team setup after a model-required receipt", async () => {
+  state.params.readOnly = "0";
+  state.block = { kind: "first_run_action", action: "chief_welcome" };
+  const originalRpc = state.rpc.getMockImplementation()!;
+  let needsModel = true;
+  state.rpc.mockImplementation((procedure, body) => {
+    if (procedure !== "threads/send") return originalRpc(procedure, body);
+    return Promise.resolve(needsModel ? { modelRequired: true } : { runId: "run-a", seq: 4 });
+  });
+  await act(async () => root.render(<ThreadRoute />));
+
+  const button = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Set up the team",
+  );
+  expect(button).toBeDefined();
+  await act(async () => button?.click());
+  needsModel = false;
+  await act(async () => button?.click());
+  await act(async () => button?.click());
+
+  const sends = state.rpc.mock.calls.filter(([procedure]) => procedure === "threads/send");
+  expect(sends).toHaveLength(3);
+  const [blocked, accepted, repeated] = sends.map(([, body]) => body.clientNonce);
+  expect(blocked).not.toBe(accepted);
+  expect(repeated).toBe(accepted);
 });

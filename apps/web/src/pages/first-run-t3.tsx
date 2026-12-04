@@ -20,13 +20,28 @@ export function FirstRunT3({
   const [advancedConfigured, setAdvancedConfigured] = useState(false);
   const canConfigure = integrations?.canConfigure ?? false;
   const serverSetup = status === null && Boolean(integrations?.needsSetup);
+  const skip = (
+    <button type="button" onClick={onDone}>
+      <Trans>Skip</Trans>
+    </button>
+  );
   useEffect(() => {
     if (status === null && !serverSetup) onDone();
   }, [onDone, serverSetup, status]);
 
   if (status === undefined || status === null) {
     return (
-      <FirstRunPanel wide step={3}>
+      <FirstRunPanel
+        wide
+        step={3}
+        footer={
+          status === undefined && (
+            <div className="first-run-footer-links" data-align={canConfigure ? "end" : "center"}>
+              {skip}
+            </div>
+          )
+        }
+      >
         {serverSetup ? (
           <div className="first-run-integrations first-run-integrations-server">
             <IntegrationSetup serverSetup initialState={integrations} onDone={onDone} />
@@ -92,9 +107,7 @@ export function FirstRunT3({
             <Trans>Advanced options</Trans>
           </button>
         )}
-        <button type="button" onClick={onDone}>
-          <Trans>Skip</Trans>
-        </button>
+        {skip}
       </div>
     </>
   );

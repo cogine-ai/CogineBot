@@ -1,4 +1,5 @@
 import { useLingui } from "@lingui/react/macro";
+import { LOCAL_T3_OAUTH_POPUP_NAME } from "@rakazo/contracts/connection-popup";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { connectMcpOauth } from "./mcp-connect";
 import { rpc, rpcRecoveryScopeKey } from "./rpc";
@@ -47,7 +48,11 @@ export function useLocalT3() {
     connecting.current = true;
     setPending(true);
     setError(undefined);
-    const popup = window.open("", "", "popup,width=560,height=720");
+    const popup = window.open(
+      "about:blank",
+      LOCAL_T3_OAUTH_POPUP_NAME,
+      "popup,width=560,height=720",
+    );
     try {
       if (!popup) {
         setError(t`Allow pop-ups to connect T3 Code.`);

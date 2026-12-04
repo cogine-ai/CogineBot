@@ -1,4 +1,7 @@
-import { MANAGED_APP_OAUTH_POPUP_NAME } from "@rakazo/contracts/connection-popup";
+import {
+  LOCAL_T3_OAUTH_POPUP_NAME,
+  MANAGED_APP_OAUTH_POPUP_NAME,
+} from "@rakazo/contracts/connection-popup";
 import { isPageShareDocumentPath } from "@rakazo/contracts/page-paths";
 
 const OAUTH_POPUP_NAMES = new Set([
@@ -21,7 +24,11 @@ export function shouldOpenInAppPopup(
     return false;
   }
 
-  if (childUrl === "about:blank" && frameName === "rakazo-sso-oauth") return true;
+  if (
+    childUrl === "about:blank" &&
+    ["rakazo-sso-oauth", LOCAL_T3_OAUTH_POPUP_NAME].includes(frameName)
+  )
+    return true;
   if (frameName === "coginebot-slack-oauth")
     return (
       childUrl === "about:blank" ||
