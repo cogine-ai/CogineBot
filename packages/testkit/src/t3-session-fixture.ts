@@ -1,21 +1,28 @@
+import { createHash } from "node:crypto";
 import type { AgentRunRequest, ScriptedTurn } from "@rakazo/adapter-kit";
 import { parseT3SessionLink, t3SessionLink } from "@rakazo/contracts";
 
 const host = "t3-session.example.test";
-const environmentId = "fixture-environment";
+const environmentId = "00000000-0000-4000-8000-000000000001";
 const title = "Check the import report";
 const instruction = "Compare the imported row count with the source and summarize any differences.";
 
+function fixtureThreadId(projectId: string): string {
+  const hex = createHash("sha256").update(projectId).digest("hex");
+  if (projectId.startsWith("launch-")) return `mcp:launch:${hex}`;
+  return `mcp:${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 export function t3SessionScript(request: AgentRunRequest): ScriptedTurn[] | undefined {
-  const sharedLink = /Show this session (https:\/\/app\.t3\.codes\/threads\/[\w/-]+)/.exec(
-    request.prompt,
-  )?.[1];
+  const sharedLink = /Show this session (\S+)/.exec(request.prompt)?.[1];
   if (sharedLink && parseT3SessionLink(sharedLink)) {
     return [{ assistant: `Here is the [T3 session](${sharedLink}).`, complete: true }];
   }
-  if (!request.prompt.includes("Run the import report fixture.")) return undefined;
-  const projectId = request.runId;
-  const link = t3SessionLink({ environmentId, threadId: `fixture-${projectId}` });
+  if (!request.prompt.includes("Run the import report fixture")) return undefined;
+  const projectId = request.prompt.includes("with a launch ID")
+    ? `launch-${request.runId}`
+    : request.runId;
+  const link = t3SessionLink({ environmentId, threadId: fixtureThreadId(projectId) });
   return [
     {
       toolCalls: [
@@ -78,7 +85,7 @@ export function t3SessionFixture() {
       params?.name === "t3_thread_launch" &&
       typeof args?.projectId === "string"
     ) {
-      const threadId = `fixture-${args.projectId}`;
+      const threadId = fixtureThreadId(args.projectId);
       sessions.set(threadId, {
         prompt: String(args.message),
         reads: 0,
