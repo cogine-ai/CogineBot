@@ -3977,8 +3977,7 @@ describeIntegration("run executor lifecycle", () => {
           queued: fresh ? 1 : 0,
           wokenRuns: fresh ? 1 : 0,
         });
-        expect(held.published.length).toBeLessThanOrEqual(fresh ? 2 : 0);
-        const wakesBeforeFresh = [...held.published];
+        const wakesBeforeFresh = new Set(held.published);
         if (fresh) {
           expect(queued[0]).toMatchObject({
             id: held.published[0],
@@ -4018,7 +4017,8 @@ describeIntegration("run executor lifecycle", () => {
             where: { botId: seeded.bot.id, trigger: { not: "created" } },
           }),
         ).toBe(fresh ? 3 : 2);
-        expect(held.published).toEqual(wakesBeforeFresh);
+        // Queue recovery can republish the same held job while it waits to be claimed.
+        expect(new Set(held.published)).toEqual(wakesBeforeFresh);
         if (fresh)
           expect(await handles.prisma.attempt.count({ where: { runId: queued[0]!.id } })).toBe(1);
       } finally {

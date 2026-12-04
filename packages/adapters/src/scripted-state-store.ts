@@ -1,5 +1,5 @@
 import { MessageBlock as MessageBlockSchema } from "@rakazo/contracts";
-import { isApprovalAskBlock, isSecretAskBlock } from "@rakazo/core";
+import { askUserBatchQuestions, isApprovalAskBlock, isSecretAskBlock } from "@rakazo/core";
 import type { PrismaClient, Run } from "@rakazo/db";
 import { scriptedSteeringText } from "./reply-context.js";
 import type { StoredScriptedState } from "./scripted-state.js";
@@ -117,7 +117,8 @@ export async function loadScriptedResume(
     const blocks = MessageBlockSchema.array().safeParse(message?.blocks);
     if (!message || !blocks.success || message.createdAt < writer.startedAt) invalidState();
     const asks = blocks.data.filter((block) => block.kind === "ask");
-    if (asks.length !== 1) invalidState();
+    const batch = askUserBatchQuestions(blocks.data);
+    if (asks.length !== 1 && (!batch || stored.state.cursor.phase !== "ask")) invalidState();
     const ask = asks[0]!;
     if (stored.state.cursor.phase === "ask") {
       if (stored.pendingEffect || isApprovalAskBlock(ask) || isSecretAskBlock(ask)) invalidState();
@@ -129,7 +130,7 @@ export async function loadScriptedResume(
         if (stored.pendingEffect.kind !== "request_secret") invalidState();
       } else invalidState();
     }
-    if (ask.status !== "answered") return { stored, held: true };
+    if (asks.some(({ status }) => status !== "answered")) return { stored, held: true };
     // Answering one exact pause receipt does not settle another input in the same Run.
     // A late queue delivery must honor the remaining cards before claiming a new attempt.
     const messages = await prisma.message.findMany({

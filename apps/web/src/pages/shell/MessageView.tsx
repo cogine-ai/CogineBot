@@ -12,6 +12,7 @@ import type {
 import { canReactToThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
 import type { ComposerMention } from "@rakazo/core";
 import {
+  askUserBatchQuestions,
   isToolActivityBlock,
   messageBlocksForQuestionCards,
   plainTextFromMarkdown,
@@ -36,7 +37,7 @@ import { Copy, MoreHorizontal, Reply, Smile } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { memo, useRef, useState } from "react";
 import { ArtifactFileCard } from "../../components/ArtifactFileCard";
-import { AskCard } from "../../components/AskCard";
+import { AskBatchCard, AskCard } from "../../components/AskCard";
 import { CollaborationMarker } from "../../components/ai/CollaborationMarker";
 import { CloudAgentCard } from "../../components/CloudAgentCard";
 import { MessageHoverMetadata } from "../../components/MessageHoverMetadata";
@@ -517,6 +518,17 @@ export const MessageView = memo(function MessageView({
       message.blocks,
       Boolean("botId" in artifactTarget ? artifactTarget.botId : message.botId),
     );
+    const questions = askUserBatchQuestions(blocks);
+    if (questions) {
+      return (
+        <AskBatchCard
+          questions={questions}
+          canAnswer={canAnswer && !readOnly}
+          className={cardClass}
+          onAnswer={(answer) => onAnswer(message, answer)}
+        />
+      );
+    }
     return (
       <div
         className={cn(

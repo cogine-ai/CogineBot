@@ -940,6 +940,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   Title: "标题",
   "Try again.": "请重试。",
   "Treg token": "Treg 令牌",
+  "Other, I’ll answer": "其他，我自己说",
   "Type your answer": "输入你的回答",
   Unassigned: "未分组",
   Unpin: "取消置顶",
