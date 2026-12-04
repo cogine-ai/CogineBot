@@ -2,8 +2,21 @@ import { expect, test } from "@playwright/test";
 import type { McpServer } from "@rakazo/contracts";
 import { activeBotId, captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
 
-for (const colorScheme of ["light", "dark"] as const) {
-  test(`opens a Bot's T3 session and follows its output in ${colorScheme} mode`, async ({
+for (const { colorScheme, idFormat, prompt, threadSegment } of [
+  {
+    colorScheme: "light",
+    idFormat: "mcp UUID",
+    prompt: "Run the import report fixture.",
+    threadSegment: /^mcp%3A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/,
+  },
+  {
+    colorScheme: "dark",
+    idFormat: "mcp launch hash",
+    prompt: "Run the import report fixture with a launch ID.",
+    threadSegment: /^mcp%3Alaunch%3A[0-9a-f]{64}$/,
+  },
+] as const) {
+  test(`opens a Bot's T3 session with an encoded ${idFormat} in ${colorScheme} mode`, async ({
     page,
     browser,
   }, testInfo) => {
@@ -26,17 +39,23 @@ for (const colorScheme of ["light", "dark"] as const) {
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
     const composer = page.getByRole("combobox", { name: "Message Developer" });
-    await composer.fill("Run the import report fixture.");
+    await composer.fill(prompt);
     await composer.press("Enter");
 
     const link = page.getByRole("link", { name: /View the T3 session/ });
     await expect(link).toBeVisible();
-    const href = await link.getAttribute("href");
-    expect(href).toMatch(/^https:\/\/app\.t3\.codes\/threads\/fixture-environment\/fixture-/);
+    const href = (await link.getAttribute("href")) ?? "";
+    expect(href).toMatch(/^https:\/\/app\.t3\.codes\/threads\/[0-9a-f-]+\//);
+    const encodedThreadId = new URL(href).pathname.split("/").at(-1) ?? "";
+    expect(encodedThreadId).toMatch(threadSegment);
     const pageUrl = page.url();
     const opening = page.waitForResponse("**/rpc/mcp/t3Session");
     await link.click();
-    expect((await opening).ok()).toBe(true);
+    const opened = await opening;
+    expect(opened.ok()).toBe(true);
+    expect(opened.request().postDataJSON()).toMatchObject({
+      json: { threadId: decodeURIComponent(encodedThreadId), afterPosition: -1 },
+    });
     const panel = page.getByTestId("side-panel");
     const log = panel.getByRole("log");
     await expect(panel).toHaveAttribute("data-panel", "t3-session");
