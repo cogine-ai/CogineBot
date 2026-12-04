@@ -10,7 +10,6 @@ import {
   NO_RESPONSE,
   ROUTINE_SILENT_REPLY_GUIDANCE,
   runAllowsSilentEmpty,
-  userAcknowledgedOnly,
   runIdentityInstruction,
   runPromotesMidTurnNarration,
   runReplyGuidance,
@@ -18,6 +17,7 @@ import {
   stripNoResponseReply,
   subagentMarksUnread,
   TICKET_SILENT_REPLY_GUIDANCE,
+  userAcknowledgedOnly,
 } from "./executor.js";
 import { finalBlocksAfterMidTurnProgress } from "./user-progress.js";
 
