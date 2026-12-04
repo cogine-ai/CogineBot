@@ -254,9 +254,8 @@ export function createWorkPool(deps: {
     run: Pick<WorkPoolRun, "id" | "spaceId" | "botId" | "userId" | "threadId" | "trigger">,
     bindingId?: string,
   ): Promise<string | undefined> {
-    if (run.spaceId !== config.spaceId) return undefined;
-    if (run.trigger === WORK_POOL_TRIGGER) return run.id;
-    if (run.trigger !== "cloud_agent" || !bindingId) return undefined;
+    if (run.spaceId !== config.spaceId || run.trigger !== WORK_POOL_TRIGGER) return undefined;
+    if (!bindingId) return run.id;
     const binding = await store.t3ThreadBinding.findFirst({
       where: {
         id: bindingId,

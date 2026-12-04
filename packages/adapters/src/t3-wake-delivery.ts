@@ -1,5 +1,6 @@
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
+import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { appendEventInTransaction, createThreadMessageInTransaction } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -32,6 +33,7 @@ type DeliveryBinding = {
   userId: string;
   botId: string;
   threadId: string;
+  workPoolRunId: string | null;
 };
 
 /**
@@ -111,7 +113,9 @@ export async function createT3WakeRun(
       userId: binding.userId,
       taskId: task.id,
       status: "queued",
-      trigger: "cloud_agent",
+      ...(binding.workPoolRunId
+        ? { trigger: WORK_POOL_TRIGGER, origin: WORK_POOL_TRIGGER }
+        : { trigger: "cloud_agent" }),
       clientNonce,
     },
   });
@@ -273,6 +277,11 @@ export async function settleT3WakeDelivery(
       return { settled: true };
     }
     if (binding.wakeAttempts >= T3_WAKE_MAX_ATTEMPTS) {
+      if (binding.workPoolRunId) {
+        await tx.t3ThreadBinding.update({ where: { id: binding.id }, data: NO_DELIVERY });
+        getLogger().warn("Work pool T3 wake could not be delivered");
+        return { settled: true };
+      }
       const blocks = [{ kind: "text" as const, text: t3StallNotice(binding.title) }];
       const message = await createThreadMessageInTransaction(tx, {
         threadId: binding.threadId,

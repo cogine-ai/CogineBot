@@ -3151,15 +3151,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const continuation = await loadT3ContinuationContext(deps.prisma, run);
         const workPoolRun = { ...run, workerId, fence };
         const workPoolBindingId =
-          run.trigger === "cloud_agent" ? continuation?.bindingId : undefined;
-        const workPoolRoot = workPoolBindingId
-          ? await deps.workPool?.continuationRunId(workPoolRun, workPoolBindingId)
-          : undefined;
+          run.trigger === WORK_POOL_TRIGGER ? continuation?.bindingId : undefined;
+        const workPoolRoot =
+          deps.workPool && run.trigger === WORK_POOL_TRIGGER
+            ? workPoolBindingId
+              ? await deps.workPool.continuationRunId(workPoolRun, workPoolBindingId)
+              : runId
+            : undefined;
         const builtins = [
           ...selectBuiltinToolsForRun({
             allowSchedulePrompts,
-            workPoolEnabled: Boolean(deps.workPool),
-            workPoolContinuation: Boolean(workPoolRoot),
+            workPoolEnabled: Boolean(workPoolRoot),
             ticketBoardEnabled: deps.ticketBoardEnabled,
             historyRetrievalEnabled: contextStrategy !== "current",
             toolResultHistoryEnabled,
@@ -9521,7 +9523,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   botId: bot.id,
                   threadId: thread.id,
                   serverId: t3Route.resourceId,
-                  workPoolRunId: run.trigger === WORK_POOL_TRIGGER ? runId : workPoolRoot,
+                  workPoolRunId: workPoolRoot,
                   toolName: t3Route.toolName,
                   args,
                   result,
@@ -9975,7 +9977,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       )}.`,
                     ].join("\n")
                   : undefined,
-                replyGuidance: runReplyGuidance(workPoolRoot ? WORK_POOL_TRIGGER : run.trigger),
+                replyGuidance: runReplyGuidance(run.trigger),
                 disabledBuiltinTools,
               })
                 .filter((instruction): instruction is string => Boolean(instruction))

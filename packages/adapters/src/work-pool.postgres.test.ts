@@ -1,12 +1,19 @@
 import { randomUUID } from "node:crypto";
 import type { BackgroundJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import { isBackgroundRunTrigger } from "@rakazo/core";
 import { createDb } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { selectBuiltinToolsForRun } from "./executor/model-request.js";
 import { GitHubWorkPool } from "./github-work-pool.js";
-import { recordT3ThreadBinding } from "./t3-thread-binding.js";
+import { createRunTrust } from "./run-trust.js";
+import {
+  applyT3Observation,
+  loadT3ContinuationContext,
+  recordT3ThreadBinding,
+} from "./t3-thread-binding.js";
 import { t3WakeNonce } from "./t3-thread-wake.js";
+import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 import { createWorkPool } from "./work-pool.js";
 import { parseWorkPoolConfig } from "./work-pool-config.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
@@ -267,18 +274,38 @@ describePostgres("GitHub Projects work pool", () => {
         },
       ))!;
       await prisma.run.update({ where: { id: coding.id }, data: { status: "completed" } });
-      const t3Wake = await prisma.run.create({
-        data: {
-          spaceId,
-          userId,
-          botId: coding.botId,
-          threadId: coding.threadId,
-          taskId: coding.taskId,
-          trigger: "cloud_agent",
-          status: "queued",
-          clientNonce: t3WakeNonce(bindingId, "terminal:executor-run"),
-        },
+      const t3Deps = {
+        prisma,
+        jobs,
+        events: { append: vi.fn(async () => ({}) as never), notify: vi.fn() },
+      };
+      const result = await applyT3Observation(t3Deps, bindingId, {
+        source: "read",
+        status: "completed",
+        latestRunId: "executor-run",
+        activeRunId: null,
+        pending: null,
+        latestMessage: null,
       });
+      expect(result?.woke).toBe(true);
+      const nonce = t3WakeNonce(bindingId, "terminal:executor-run");
+      const t3Wake = await prisma.run.findUniqueOrThrow({
+        where: { spaceId_clientNonce: { spaceId, clientNonce: nonce } },
+      });
+      expect(t3Wake).toMatchObject({ trigger: WORK_POOL_TRIGGER, origin: WORK_POOL_TRIGGER });
+      expect(isBackgroundRunTrigger(t3Wake.trigger)).toBe(true);
+      const trust = createRunTrust(prisma, {
+        run: t3Wake,
+        sourceMessage: null,
+        ownerStartedRun: false,
+        messagingChannelRun: false,
+        restored: false,
+        connectedProviders: [],
+        catalogApprovalMarker: "fixture",
+      });
+      expect(await trust.mayUseSpaceWebsiteAccess()).toBe(false);
+      expect(await trust.loadOwnerWebsiteSites()).toEqual(new Set());
+      expect(await loadT3ContinuationContext(prisma, t3Wake)).toEqual({ bindingId });
       const continuing = await lease(t3Wake.id);
       expect(await work.continuationRunId(continuing, bindingId)).toBe(coding.id);
       expect(
@@ -313,7 +340,7 @@ describePostgres("GitHub Projects work pool", () => {
       await prisma.run.update({ where: { id: reviewRun }, data: { status: "completed" } });
       expect(await makePool().tick()).toBe(0);
       expect(jobs.enqueue.mock.calls.filter(([job]) => job.name === "run.continue")).toHaveLength(
-        6,
+        7,
       );
       addComment(first, "New information for the reviewer");
       expect(await makePool().tick()).toBe(1);
@@ -337,6 +364,23 @@ describePostgres("GitHub Projects work pool", () => {
       ).toEqual({ stage: stages.decision, owner: null });
       expect(draft.content.body.match(/Draft needs a decision/g)).toHaveLength(1);
       expect(await makePool().tick()).toBe(0);
+
+      const past = new Date(Date.now() - 120_000);
+      await prisma.run.update({
+        where: { id: t3Wake.id },
+        data: { status: "failed", completedAt: past },
+      });
+      expect(await settleT3WakeDelivery(t3Deps, bindingId)).toBe("waiting");
+      const binding = await prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: bindingId } });
+      const retry = await prisma.run.findUniqueOrThrow({ where: { id: binding.wakeRunId! } });
+      expect(retry).toMatchObject({ trigger: WORK_POOL_TRIGGER, origin: WORK_POOL_TRIGGER });
+      await prisma.run.update({
+        where: { id: retry.id },
+        data: { status: "failed", completedAt: past },
+      });
+      await prisma.t3ThreadBinding.update({ where: { id: bindingId }, data: { wakeAttempts: 4 } });
+      expect(await settleT3WakeDelivery(t3Deps, bindingId)).toBe("settled");
+      expect(await prisma.message.count({ where: { threadId: coding.threadId } })).toBe(0);
 
       project.public = true;
       await expect(makePool().tick()).rejects.toThrow("requires a private GitHub Project");

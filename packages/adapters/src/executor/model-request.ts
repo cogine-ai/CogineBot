@@ -111,7 +111,6 @@ export function isTerminalModelSetupError(error: unknown): boolean {
 export function selectBuiltinToolsForRun(options: {
   ticketBoardEnabled?: boolean;
   workPoolEnabled?: boolean;
-  workPoolContinuation?: boolean;
   historyRetrievalEnabled?: boolean;
   toolResultHistoryEnabled?: boolean;
   graphicalToolsAllowed: boolean;
@@ -159,9 +158,7 @@ export function selectBuiltinToolsForRun(options: {
           )
         : builtinOffered(disabled, tool.name)) &&
       (!isWorkPoolTool(tool.name) ||
-        (options.workPoolEnabled &&
-          (options.trigger === WORK_POOL_TRIGGER ||
-            (options.trigger === "cloud_agent" && options.workPoolContinuation)))) &&
+        (options.workPoolEnabled && options.trigger === WORK_POOL_TRIGGER)) &&
       (options.ticketBoardEnabled ||
         (tool.name !== "board_tickets" && !tool.name.startsWith("ticket_"))) &&
       (!isBackgroundRunTrigger(options.trigger) ||
