@@ -9881,6 +9881,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               contextStrategy: deps.contextStrategy,
               instructions: userTurnInstructions({
                 role: botRoleOf(bot.role),
+                silentReplyAllowed: allowSilentEmptyRun,
                 botInstructions: runIdentityInstruction(
                   { ...bot, instructions: settingsBaseline?.instructions ?? bot.instructions },
                   run.trigger,

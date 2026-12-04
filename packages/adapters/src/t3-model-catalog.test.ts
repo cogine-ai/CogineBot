@@ -26,7 +26,7 @@ describe("T3 model context", () => {
       { ...provider, providerInstanceId: "test:disabled", canRunChildTask: false },
     ];
     expect(formatT3ModelContext({ providers }, "medium")).toBe(
-      "T3 launches from this Bot have no inherited model. Projects without a default require an explicit model selection. T3 models by provider instance: test:instance: model-one[reasoningEffort=low/high], model-two[effort=medium/high], model-default. The platform default thinking effort is medium.",
+      "T3 launches from this Bot have no inherited model. Projects without a default require an explicit model selection. T3 models by provider instance: test:instance: model-one[reasoningEffort=low/high], model-two[effort=medium/high], model-default. The platform default thinking effort is medium; adjust it to the task.",
     );
   });
 

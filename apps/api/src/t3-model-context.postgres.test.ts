@@ -17,7 +17,7 @@ import { createApp } from "./app.js";
 const itPostgres = process.env.VERIFY_DATABASE === "1" && process.env.DATABASE_URL ? it : it.skip;
 const toolName = "mcp__t3__t3_thread_launch";
 const catalogLine =
-  "T3 launches from this Bot have no inherited model. Projects without a default require an explicit model selection. T3 models by provider instance: fixture:primary: executor-model[reasoning_effort=low/high]. The platform default thinking effort is high.";
+  "T3 launches from this Bot have no inherited model. Projects without a default require an explicit model selection. T3 models by provider instance: fixture:primary: executor-model[reasoning_effort=low/high]. The platform default thinking effort is high; adjust it to the task.";
 const modelSelection = {
   instanceId: "fixture:primary",
   model: "executor-model",
@@ -127,7 +127,7 @@ itPostgres(
           .split("\n")
           .find((line) => line.startsWith("T3 launches from this Bot have no inherited model."));
         const selection = line?.match(
-          /T3 models by provider instance: (\S+): (\S+)\[(\w+)=([\w/]+)\]\. The platform default thinking effort is (\w+)\./,
+          /T3 models by provider instance: (\S+): (\S+)\[(\w+)=([\w/]+)\]\. The platform default thinking effort is (\w+); adjust it to the task\./,
         );
         const [, instanceId, model, optionId, choices, defaultEffort] = selection ?? [];
         const advertisedSelection =

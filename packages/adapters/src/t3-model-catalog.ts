@@ -58,7 +58,7 @@ export function formatT3ModelContext(value: unknown, defaultEffort?: string): st
   });
   if (!groups.length) return undefined;
   const level = effort.catch("high").parse(defaultEffort?.trim());
-  return `T3 launches from this Bot have no inherited model. Projects without a default require an explicit model selection. T3 models by provider instance: ${groups.join(" | ")}. The platform default thinking effort is ${level}.`;
+  return `T3 launches from this Bot have no inherited model. Projects without a default require an explicit model selection. T3 models by provider instance: ${groups.join(" | ")}. The platform default thinking effort is ${level}; adjust it to the task.`;
 }
 
 /** Read the machine catalog once using one existing grant for this T3 origin. */

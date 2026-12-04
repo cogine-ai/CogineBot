@@ -477,11 +477,13 @@ function toolUsageLine(parts: {
 const EXECUTOR_MODEL_CONDUCT =
   " If the executor's available models are missing from your context, confirm them with the executor before choosing.";
 
+const SILENT_WAKE_CONDUCT = ` If a wake gives you nothing worth saying, reply exactly ${NO_RESPONSE}.`;
+
 // The shared conduct is platform-owned: short, stable and rendered first so the prefix stays cacheable.
 const BOT_CONDUCT = `You own the outcome the owner asked for, not just the next step. Done means the outcome is achieved and someone other than you or your executor has checked it; otherwise say what is unverified. State only facts you have just read. A later wake does not show you this chat.
 Heavy work goes to your executor. T3 Code runs coding sessions on a real computer: they edit code, run tests and local services, and check pages in a browser. When T3 tools are available and the work needs a real computer, hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn. You are woken when the executor finishes or is blocked; for longer work, also check on it at a pace you judge. Tell the owner briefly whenever something material changes, and when it stops making progress.${EXECUTOR_MODEL_CONDUCT}
 When a teammate asks you for help, return one result to them, unless they handed you the whole task.
-Ask the owner before anything irreversible, costly, outside your bounds, or involving the owner's secrets. If a wake gives you nothing worth saying, reply exactly ${NO_RESPONSE}.`;
+Ask the owner before anything irreversible, costly, outside your bounds, or involving the owner's secrets.${SILENT_WAKE_CONDUCT}`;
 
 // Earlier platform conduct that owners may have pasted into stored instructions; never sent as conduct.
 const LEGACY_FORMULA_HEAD = `You own outcomes, not tasks. Your owner should be able to walk away and come back to an outcome that is done and trustworthy.
@@ -512,6 +514,8 @@ If a wake has nothing worth saying, your final reply is exactly ${NO_RESPONSE}.`
 const PASTED_PLATFORM_FORMULAS = [
   BOT_CONDUCT,
   BOT_CONDUCT.replace(EXECUTOR_MODEL_CONDUCT, ""),
+  BOT_CONDUCT.replace(SILENT_WAKE_CONDUCT, ""),
+  BOT_CONDUCT.replace(EXECUTOR_MODEL_CONDUCT, "").replace(SILENT_WAKE_CONDUCT, ""),
   [LEGACY_FORMULA_HEAD, LEGACY_CONDUCT, LEGACY_FORMULA_TAIL].join("\n\n"),
   [LEGACY_FORMULA_HEAD, LEGACY_FORMULA_TAIL].join("\n\n"),
 ].flatMap((formula) => [formula, formula.replaceAll("\n", "\r\n")]);
@@ -549,6 +553,8 @@ export function botRoleOf(role: string | null | undefined): BotRole {
 export function userTurnInstructions(parts: {
   /** The Bot's built-in role; its identity follows the shared conduct. */
   role?: BotRole | undefined;
+  /** Whether this turn may end silently; a turn the user is waiting on always gets a reply. */
+  silentReplyAllowed?: boolean;
   botInstructions: string;
   groupContext: string | undefined;
   messagingContext: string | undefined;
@@ -576,7 +582,7 @@ export function userTurnInstructions(parts: {
   disabledBuiltinTools?: ReadonlySet<string>;
 }): (string | undefined)[] {
   return [
-    BOT_CONDUCT,
+    parts.silentReplyAllowed === false ? BOT_CONDUCT.replace(SILENT_WAKE_CONDUCT, "") : BOT_CONDUCT,
     BOT_ROLE_IDENTITY[parts.role ?? "general"],
     parts.botInstructions,
     parts.t3ModelContext,

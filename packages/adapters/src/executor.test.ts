@@ -1283,6 +1283,14 @@ describe("userTurnInstructions", () => {
       expect(formula.match(/NO_RESPONSE/g)).toHaveLength(1);
     });
 
+    it("leaves the silent reply out of a turn the user is waiting on", () => {
+      const formula = userTurnInstructions({ ...quiet, silentReplyAllowed: false })[0]!;
+      expect(formula).not.toContain("NO_RESPONSE");
+      expect(formula).toContain(
+        "Ask the owner before anything irreversible, costly, outside your bounds, or involving the owner's secrets.",
+      );
+    });
+
     it.each([
       [
         "product",
