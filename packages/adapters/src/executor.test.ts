@@ -1320,7 +1320,10 @@ describe("userTurnInstructions", () => {
       expect(product).toContain(
         "Ask one question at a time, and only what you cannot find out yourself.",
       );
-      expect(product).toContain("Send it to a teammate tagged [role: coding]");
+      expect(product).toContain("Describe outcomes, not how to build them.");
+      expect(product).toContain(
+        "Send it to a teammate tagged [role: coding] in your teammate list, who arranges its testing",
+      );
       const [, coding] = userTurnInstructions({ ...quiet, role: "coding" }).filter(Boolean);
       expect(coding).toContain(
         "When a teammate handed you the work, use the criteria it gave and report the outcome back to it instead of the owner.",
