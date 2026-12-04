@@ -177,6 +177,7 @@ function replyBlockText(block: MessageBlock): string {
     case "file":
       return block.name || blocksToAgentHistoryText([block]);
     case "history_sources":
+    case "first_run_action":
       return "";
   }
 }

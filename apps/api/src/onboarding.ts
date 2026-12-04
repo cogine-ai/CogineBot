@@ -1,3 +1,4 @@
+import { runContinueJob } from "@rakazo/adapter-kit";
 import type { ConnectorRegistry } from "@rakazo/adapters";
 import type { Actor, MessageBlock } from "@rakazo/contracts";
 import { appConnectCard, matchAppCatalog, matchesAppConnection } from "@rakazo/core";
@@ -9,7 +10,9 @@ import {
   withTransactionRetry,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { lockActiveMembership } from "./active-membership.js";
 import { requireBotThread } from "./bot-thread.js";
+import type { RouterDeps } from "./router/shared.js";
 
 /**
  * First-run conversational onboarding, seeded deterministically into the bot's
@@ -22,6 +25,103 @@ type OnboardingDeps = {
   events: ThreadEvents;
   connectors: ConnectorRegistry;
 };
+
+export const chiefWelcomeBlocks: MessageBlock[] = [
+  {
+    kind: "text",
+    text: "I’m Chief. I can bring in bots that do real engineering work with you:\n\n**Product** turns your idea into a spec.\n\n**Coding** writes the code through T3 Code on this computer.\n\n**Testing** runs it and tells you what breaks.\n\nTell me what you’re building and I’ll set them up.",
+  },
+  { kind: "first_run_action", action: "chief_welcome" },
+];
+
+export async function resumeLocalT3Work(
+  deps: Pick<RouterDeps, "prisma" | "jobs">,
+  actor: Actor,
+  input: { botId: string; messageId: string },
+  sessionId?: string,
+) {
+  const { bot, thread } = await requireBotThread(deps, actor, input.botId);
+  if (bot.archivedAt) return "dismissed" as const;
+  const result = await withTransactionRetry(() =>
+    deps.prisma.$transaction(async (tx) => {
+      await lockActiveMembership(tx, actor, sessionId);
+      await tx.$executeRaw`SELECT id FROM threads WHERE id = ${thread.id} FOR UPDATE`;
+      const card = await tx.message.findFirst({
+        where: { id: input.messageId, threadId: thread.id, role: "bot" },
+      });
+      if (
+        !card?.runId ||
+        !(card.blocks as MessageBlock[]).some(
+          (block) => block.kind === "first_run_action" && block.action === "connect_t3",
+        )
+      )
+        throw new IsolationError();
+      const run = await tx.run.findFirst({
+        where: {
+          id: card.runId,
+          threadId: thread.id,
+          botId: bot.id,
+          userId: actor.userId,
+          spaceId: actor.spaceId,
+        },
+        include: { task: true },
+      });
+      if (!run?.sourceMessageId || !["user", "follow_up"].includes(run.trigger))
+        throw new IsolationError();
+      const clientNonce = `t3-connect:${run.sourceMessageId}`;
+      const existing = await tx.run.findUnique({
+        where: { spaceId_clientNonce: { spaceId: actor.spaceId, clientNonce } },
+        select: { id: true, status: true },
+      });
+      if (existing)
+        return {
+          status: "resumed" as const,
+          runId: existing.status === "queued" ? existing.id : undefined,
+        };
+      const latest = await tx.message.findFirst({
+        where: { threadId: thread.id, role: "user" },
+        orderBy: { seq: "desc" },
+        select: { id: true },
+      });
+      if (
+        latest?.id !== run.sourceMessageId ||
+        run.status === "cancelled" ||
+        run.status === "failed"
+      )
+        return { status: "dismissed" as const };
+      if (run.status !== "completed") return { status: "pending" as const };
+      const scope = {
+        spaceId: actor.spaceId,
+        userId: actor.userId,
+        threadId: thread.id,
+        botId: bot.id,
+      };
+      const task = await tx.task.create({
+        data: {
+          ...scope,
+          prompt: `${run.task.prompt}\n\nT3 Code is now connected. Continue the original task from this chat.`,
+          status: "queued",
+        },
+      });
+      const next = await tx.run.create({
+        data: {
+          ...scope,
+          taskId: task.id,
+          sourceMessageId: run.sourceMessageId,
+          status: "queued",
+          trigger: "follow_up",
+          clientNonce,
+        },
+      });
+      return { status: "resumed" as const, runId: next.id };
+    }),
+  );
+  if (result.runId)
+    await deps.jobs.enqueue(runContinueJob(result.runId)).catch(() => {
+      getLogger().warn("T3 continuation deferred to queued run reconciliation");
+    });
+  return result.status;
+}
 
 type FocusOption = {
   id: string;
@@ -116,6 +216,7 @@ export async function promptFocus(
   botId: string,
 ): Promise<void> {
   const { bot, thread } = await requireBotThread(deps, actor, botId);
+  if (bot.spawnKey === "onboarding:first") return;
   const target = { spaceId: actor.spaceId, botId: bot.id, threadId: thread.id };
   const blocks: MessageBlock[] = [
     {

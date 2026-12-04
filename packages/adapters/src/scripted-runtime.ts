@@ -430,6 +430,12 @@ export function inferScript(
   resumeFromCheckpoint?: string,
 ): NonNullable<AgentRunRequest["script"]> {
   const lower = prompt.toLowerCase();
+  if (/^fix the flaky sign-in test in the shop repo\./i.test(prompt)) {
+    if (prompt.includes("T3 Code is now connected.")) {
+      return [{ assistant: "Connected. Starting on the sign-in test now.", complete: true }];
+    }
+    return [{ toolCalls: [{ name: "request_t3_connection", args: {} }], complete: true }];
+  }
   const connectApp = /^connect (.+) to this chat\.$/i.exec(prompt.trim());
   if (!resumeFromCheckpoint && connectApp) {
     return [{ toolCalls: [{ name: "connect_app", args: { app: connectApp[1] } }], complete: true }];

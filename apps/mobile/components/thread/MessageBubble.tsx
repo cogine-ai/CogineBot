@@ -8,9 +8,9 @@ import {
 } from "@rakazo/core";
 import type { ReactNode } from "react";
 import { memo, useState } from "react";
-import { Alert, Linking, Pressable, Text, View } from "react-native";
+import { Alert, Button, Linking, Pressable, Text, View } from "react-native";
 import type { MobileBot, MobileMessage, MobileSnapshot } from "../../lib/api";
-import { messagingProviderLabel } from "../../lib/api";
+import { messagingProviderLabel, rpc } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
 import type { MobileArtifactTarget } from "../../lib/artifact-open";
 import { openMobileArtifact } from "../../lib/artifact-open";
@@ -18,6 +18,7 @@ import { t, useI18n } from "../../lib/i18n";
 import { isInlineImageMimeType } from "../../lib/inline-image";
 import { messagePresentationSegments } from "../../lib/message-presentation";
 import { useResolvedAppearance } from "../../lib/native";
+import { useThreadReadOnly } from "../../lib/thread-read-only";
 import { errorText } from "../../lib/user-error";
 import { AppConnectCard } from "../AppConnectCard";
 import { BotAvatar } from "../bot-avatar";
@@ -91,6 +92,52 @@ export const MessageBubble = memo(function MessageBubble({
   const artifactTarget: MobileArtifactTarget = groupId ? { groupId } : { botId };
   const cardBotId = message.botId ?? botId;
 
+  const firstRunAction =
+    message.role === "bot" && !groupId
+      ? message.blocks.find((block) => block.kind === "first_run_action")
+      : undefined;
+  const readOnly = useThreadReadOnly();
+  const [sendingSetup, setSendingSetup] = useState(false);
+  if (firstRunAction) {
+    const welcome = firstRunAction.action === "chief_welcome";
+    const text = welcome
+      ? t(
+          "I’m Chief. I can bring in bots that do real engineering work with you:\n\n**Product** turns your idea into a spec.\n\n**Coding** writes the code through T3 Code on this computer.\n\n**Testing** runs it and tells you what breaks.\n\nTell me what you’re building and I’ll set them up.",
+        )
+      : t("I need T3 Code to work on your code. Connect it here and I’ll pick this up.");
+    return (
+      <View style={{ gap: 8, width: "100%" }}>
+        <MessageTextCard
+          message={{ ...message, blocks: [{ kind: "text", text }] }}
+          actionProps={actionProps}
+        />
+        <Text style={{ color: tokens.mutedForeground }}>
+          {t("Open CogineBot on the computer running T3 Code.")}
+        </Text>
+        {welcome && !readOnly && (
+          <Button
+            title={t("Set up the team")}
+            disabled={sendingSetup}
+            onPress={() => {
+              setSendingSetup(true);
+              void rpc("threads/send", {
+                botId: cardBotId,
+                clientNonce: `chief-team:${message.id}`,
+                text: t("Set up the product, coding and testing bots"),
+              })
+                .catch((error) =>
+                  Alert.alert(
+                    t("Could not send message"),
+                    errorText(error, t("Could not send message")),
+                  ),
+                )
+                .finally(() => setSendingSetup(false));
+            }}
+          />
+        )}
+      </View>
+    );
+  }
   const computerBotId = message.botId ?? (groupId ? undefined : botId);
   const appConnectBlocks = message.blocks.filter(
     (block): block is Extract<MessageBlock, { kind: "app_connect" }> =>

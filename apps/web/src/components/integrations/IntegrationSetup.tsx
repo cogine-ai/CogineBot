@@ -18,6 +18,8 @@ export function IntegrationSetup({
   managedOnly = false,
   initialState,
   onServerConnected,
+  hideHeading = false,
+  hideSkip = false,
 }: {
   onDone?: () => void;
   serverSetup?: boolean;
@@ -25,6 +27,8 @@ export function IntegrationSetup({
   managedOnly?: boolean;
   initialState?: IntegrationSetupState | null;
   botId?: string;
+  hideHeading?: boolean;
+  hideSkip?: boolean;
   onServerConnected?: (id: string) => void;
 }) {
   const { t } = useLingui();
@@ -148,9 +152,11 @@ export function IntegrationSetup({
 
   return (
     <div className="space-y-6">
-      <h1 className="text-[32px] font-medium text-foreground">
-        {serverSetup ? t`Server integrations` : t`Add MCP server`}
-      </h1>
+      {!hideHeading && (
+        <h1 className="text-[32px] font-medium text-foreground">
+          {serverSetup ? t`Server integrations` : t`Add MCP server`}
+        </h1>
+      )}
       {serverSetup ? (
         <fieldset
           aria-label={t`Integration options`}
@@ -397,9 +403,11 @@ export function IntegrationSetup({
           >
             {busy ? t`Connecting…` : t`Continue`}
           </Button>
-          <Button variant="ghost" disabled={busy} onClick={onDone}>
-            <Trans>Skip</Trans>
-          </Button>
+          {!hideSkip && (
+            <Button variant="ghost" disabled={busy} onClick={onDone}>
+              <Trans>Skip</Trans>
+            </Button>
+          )}
         </div>
       ) : null}
     </div>

@@ -181,6 +181,12 @@ const scheduleCreateInputSchema = {
 
 export const builtinAgentTools: ConnectorTool[] = [
   {
+    name: "request_t3_connection",
+    description:
+      "Ask the chat owner to connect or reopen T3 Code and end this turn. Use only when their current request needs work in a codebase and T3 Code tools are unavailable or failed to connect. The platform posts a connection button and continues the task after authorization.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
     name: "computer_observe",
     description:
       "Capture the current screen of this bot's computer. Returns frame metadata and an image. Observe before coordinate-based actions and whenever another actor may have changed the desktop.",

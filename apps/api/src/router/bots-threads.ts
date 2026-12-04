@@ -82,6 +82,7 @@ import {
   commitBotUpdate,
 } from "../bot-update.js";
 import { validateModelBinding } from "../model-bindings.js";
+import { chiefWelcomeBlocks } from "../onboarding.js";
 import { mapSpaceLifecycleError } from "../space-lifecycle-error.js";
 import { assertTeachingSendAllowed } from "../taught-skills.js";
 import { readThinkingCapabilities } from "../thinking-defaults.js";
@@ -399,11 +400,15 @@ export function createBotAndThreadRoutes({
         return found;
       }),
       create: newWork.bots.create.handler(async ({ context, input }) => {
+        const firstChief = input.spawnKey === "onboarding:first";
         let bot: Bot;
         try {
           bot = await repos.createBot(context.actor, {
             ...input,
             ...normalizeCreateBotProfile(input),
+            ...(firstChief && {
+              initialMessage: { role: "bot" as const, blocks: chiefWelcomeBlocks },
+            }),
           });
         } catch (error) {
           if (error instanceof ComputerLimitError && isBotCreationSpawnKey(input.spawnKey))
@@ -413,11 +418,12 @@ export function createBotAndThreadRoutes({
             });
           throw mapSpaceLifecycleError(error);
         }
-        await enqueueBotIntroRun(deps, context.actor, bot, context.acceptLanguage).catch(
-          (error) => {
-            getLogger().error("bot intro run enqueue", error);
-          },
-        );
+        if (!firstChief)
+          await enqueueBotIntroRun(deps, context.actor, bot, context.acceptLanguage).catch(
+            (error) => {
+              getLogger().error("bot intro run enqueue", error);
+            },
+          );
         return bot;
       }),
       duplicate: newWork.bots.duplicate.handler(async ({ context, input }) => {

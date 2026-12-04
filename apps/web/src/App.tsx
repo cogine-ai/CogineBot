@@ -27,6 +27,7 @@ import {
   takeInitialBootstrap,
 } from "./lib/bootstrap";
 import { synchronizeComposerSession } from "./lib/composer-session";
+import { rememberSignedIn } from "./lib/first-run-visit";
 import { markAfterPaint, markOnce } from "./lib/performance";
 import { getRemoteImagesEnabled, subscribeRemoteImages } from "./lib/remote-images-preference";
 import { clearSpaceSelection, rpc, synchronizeRpcSession } from "./lib/rpc";
@@ -43,9 +44,6 @@ import { McpOAuthCallbackPage } from "./pages/McpOAuthCallback";
 import { SharedPagePage } from "./pages/SharedPage";
 import { ShellPage } from "./pages/Shell";
 
-const AuthPage = lazy(() =>
-  import("./pages/Auth").then((module) => ({ default: module.AuthPage })),
-);
 const PasswordResetPage = lazy(() =>
   import("./pages/Auth").then((module) => ({ default: module.PasswordResetPage })),
 );
@@ -183,6 +181,10 @@ function SessionApp() {
     markAfterPaint("rk:renderer:session-painted");
   }, [session.isPending]);
 
+  useEffect(() => {
+    if (session.data?.user) rememberSignedIn();
+  }, [session.data?.user]);
+
   if (showSessionUnavailable(gate, nextHolding)) {
     return <SessionUnavailable refetch={session.refetch} />;
   }
@@ -210,23 +212,15 @@ function SessionApp() {
           <Route path="/" element={user ? <Navigate to="/app" replace /> : <WelcomePage />} />
           <Route
             path="/sign-in"
-            element={
-              user ? (
-                <SignInRedirect destination={signInDestination} />
-              ) : (
-                <AuthPage key="in" mode="in" />
-              )
-            }
+            element={user ? <SignInRedirect destination={signInDestination} /> : <WelcomePage />}
           />
           <Route
             path="/sign-up"
-            element={user ? <Navigate to="/onboarding" replace /> : <AuthPage key="up" mode="up" />}
+            element={user ? <Navigate to="/onboarding" replace /> : <WelcomePage />}
           />
           <Route
             path="/forgot-password"
-            element={
-              user ? <Navigate to="/app" replace /> : <AuthPage key="forgot" mode="forgot" />
-            }
+            element={user ? <Navigate to="/app" replace /> : <WelcomePage />}
           />
           <Route path="/reset-password" element={<PasswordResetPage />} />
           <Route

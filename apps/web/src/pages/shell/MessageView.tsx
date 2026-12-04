@@ -63,6 +63,7 @@ import {
   toolStepCount,
 } from "../../lib/tool-activity-view";
 import { ReplyLine } from "./chat-context";
+import { FirstRunAction } from "./FirstRunAction";
 import { SentMentionText, useBotIdentityTextColor } from "./mention-display";
 import {
   AppConnectCard,
@@ -755,6 +756,23 @@ export const MessageView = memo(function MessageView({
               />
             );
           }
+          if (
+            block.kind === "first_run_action" &&
+            message.role === "bot" &&
+            "botId" in artifactTarget &&
+            artifactTarget.botId
+          ) {
+            return (
+              <FirstRunAction
+                key={i}
+                action={block.action}
+                botId={artifactTarget.botId}
+                messageId={message.id}
+                readOnly={readOnly}
+                className={cardClass}
+              />
+            );
+          }
           if (block.kind === "app_connect") {
             const botId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
             if (!botId) return null;
@@ -874,14 +892,38 @@ export const MessageView = memo(function MessageView({
             );
           }
           if (block.kind === "text") {
+            const firstRun = blocks.find((candidate) => candidate.kind === "first_run_action");
+            const text =
+              firstRun?.action === "chief_welcome"
+                ? t`I’m Chief. I can bring in bots that do real engineering work with you:
+
+**Product** turns your idea into a spec.
+
+**Coding** writes the code through T3 Code on this computer.
+
+**Testing** runs it and tells you what breaks.
+
+Tell me what you’re building and I’ll set them up.`
+                : firstRun?.action === "connect_t3" &&
+                    block.text.startsWith("I need T3 Code to work on your code.")
+                  ? t`I need T3 Code to work on your code. Connect it here and I’ll pick this up.`
+                  : block.text;
             return (
               <div
                 key={i}
                 className="flex w-fit max-w-full justify-start [@media(hover:none)]:w-full"
               >
-                <div data-testid="message-bot-bubble" className={botTextClass} dir="auto">
+                <div
+                  data-testid={
+                    firstRun?.action === "chief_welcome"
+                      ? "chief-welcome-bubble"
+                      : "message-bot-bubble"
+                  }
+                  className={botTextClass}
+                  dir="auto"
+                >
                   <div data-quote-message-id={quoteMessageId}>
-                    <ChatMarkdown onOpenPage={openPage}>{block.text}</ChatMarkdown>
+                    <ChatMarkdown onOpenPage={openPage}>{text}</ChatMarkdown>
                   </div>
                   {voiceReady ? (
                     <button

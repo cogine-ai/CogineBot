@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { connect } from "node:net";
 import { ORPCError } from "@orpc/server";
 import type { ConnectorCatalogItem } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
@@ -55,7 +56,7 @@ import {
   remoteStaticCredentialChange,
 } from "../mcp-material.js";
 import { rethrowNativeRoutineError } from "../native-routine-errors.js";
-import { markAppConnected } from "../onboarding.js";
+import { markAppConnected, resumeLocalT3Work } from "../onboarding.js";
 import type { RouterBindings } from "./context.js";
 import type { RouterDeps } from "./shared.js";
 import {
@@ -71,6 +72,15 @@ const localT3Endpoints = [
   "http://[::1]:3773/mcp",
 ] as const;
 const localT3Endpoint = localT3Endpoints[0];
+const localT3CodingTools = [
+  "t3_project_list",
+  "t3_thread_list",
+  "t3_thread_search",
+  "t3_thread_read",
+  "t3_thread_launch",
+  "t3_thread_send",
+  "t3_thread_wait",
+];
 
 function localT3Available(actor: Actor, deps: RouterDeps) {
   const origin = new URL(deps.env.webOrigin);
@@ -93,6 +103,21 @@ function findLocalT3(prisma: Pick<PrismaClient, "mcpServer">, actor: Actor) {
       endpoint: { in: [...localT3Endpoints] },
     },
     orderBy: [{ enabled: "desc" }, { createdAt: "asc" }, { id: "asc" }],
+  });
+}
+
+function localT3Reachable(endpoint: string): Promise<boolean> {
+  const url = new URL(endpoint);
+  // The caller only supplies endpoints from localT3Endpoints.
+  return new Promise((resolve) => {
+    const socket = connect({ host: url.hostname.replace(/^\[|\]$/g, ""), port: Number(url.port) });
+    const finish = (reachable: boolean) => {
+      socket.destroy();
+      resolve(reachable);
+    };
+    socket.setTimeout(750, () => finish(false));
+    socket.once("error", () => finish(false));
+    socket.once("connect", () => finish(true));
   });
 }
 
@@ -359,25 +384,43 @@ export function createMcpRoutes({
   lockActivePluginChild,
   mcpOAuth,
   onboardingDeps,
-  procedures: { authed },
+  procedures: { authed, newWork },
 }: RouterBindings) {
+  async function localT3Status(actor: Actor, probe: boolean) {
+    if (!localT3Available(actor, deps)) return null;
+    const row = await findLocalT3(deps.prisma, actor);
+    if (
+      probe &&
+      !(await (deps.localT3Probe ?? localT3Reachable)(row?.endpoint ?? localT3Endpoint))
+    ) {
+      return row?.secretId ? ("offline" as const) : ("missing" as const);
+    }
+    if (!row) return "ready" as const;
+    if (!row.enabled) return "manage" as const;
+    try {
+      const status = await mcpOAuth.statusFor(row, actor);
+      if (status === "connected" || (status === "none" && row.secretId))
+        return "connected" as const;
+      return "ready" as const;
+    } catch {
+      return "manage" as const;
+    }
+  }
+
   return {
     servers: {
       localT3: authed.mcp.servers.localT3.handler(async ({ context }) => {
-        const { actor } = context;
-        if (!localT3Available(actor, deps)) return null;
-        const row = await findLocalT3(deps.prisma, actor);
-        if (!row) return "ready";
-        if (!row.enabled) return "manage";
-        try {
-          const status = await mcpOAuth.statusFor(row, actor);
-          if (status === "connected" || (status === "none" && row.secretId)) return "connected";
-          return "ready";
-        } catch {
-          return "manage";
-        }
+        const status = await localT3Status(context.actor, false);
+        return status === "missing" || status === "offline" ? null : status;
       }),
-      prepareLocalT3: authed.mcp.servers.prepareLocalT3.handler(async ({ context }) => {
+      localT3Setup: authed.mcp.servers.localT3Setup.handler(async ({ context }) =>
+        localT3Status(context.actor, true),
+      ),
+      resumeLocalT3: newWork.mcp.servers.resumeLocalT3.handler(async ({ context, input }) => {
+        if ((await localT3Status(context.actor, true)) !== "connected") return "unavailable";
+        return resumeLocalT3Work(deps, context.actor, input, context.sessionId);
+      }),
+      prepareLocalT3: authed.mcp.servers.prepareLocalT3.handler(async ({ context, input }) => {
         const { actor } = context;
         if (!localT3Available(actor, deps)) throw new ORPCError("FORBIDDEN");
         const owner = { spaceId: actor.spaceId, userId: actor.userId };
@@ -398,6 +441,7 @@ export function createMcpRoutes({
                   name: "T3",
                   transport: "streamable_http",
                   endpoint: localT3Endpoint,
+                  ...(input?.shareCodingTools && { allowedTools: localT3CodingTools }),
                 },
                 skipDuplicates: true,
                 select: { id: true },

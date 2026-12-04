@@ -30,9 +30,10 @@ test("onboarding uses compact model selects without misleading latest labels", a
   await expect(provider).toContainText("OpenRouter");
   await page.getByLabel("API key").fill("openrouter-only-key");
   await provider.click();
-  await expect(page.getByRole("option", { name: "ChatGPT" })).toBeVisible();
-  await expect(page.getByRole("option", { name: "Vercel AI Gateway" })).toBeVisible();
-  await page.getByRole("option", { name: "Anthropic" }).click();
+  await expect(page.getByRole("option", { name: "ChatGPT", exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("option", { name: "Vercel AI Gateway", exact: true })).toBeVisible();
+  await page.getByRole("combobox", { name: "Search providers" }).fill("Anthropic");
+  await page.getByRole("option", { name: "Anthropic", exact: true }).click();
   await expect(provider).toContainText("Anthropic");
   await expect(page.getByLabel(/API key/)).toHaveValue("");
 

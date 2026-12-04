@@ -225,6 +225,7 @@ export interface RouterDeps {
   home: AgentHomeStore;
   secrets: SecretStore;
   oauthLogins: ModelOAuth;
+  localT3Probe?: (endpoint: string) => Promise<boolean>;
   /** Offline test seam for the optional ChatGPT plan protocol. */
   chatgptPlanFetch?: typeof fetch;
   /** Live Codex catalog seam; defaults to the shared per-process cache. */

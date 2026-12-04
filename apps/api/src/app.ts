@@ -223,6 +223,7 @@ async function buildApp(
     secretStore?: SecretStore;
     codexCatalog?: CodexLiveCatalog;
     catalogProbe?: RouterDeps["catalogProbe"];
+    localT3Probe?: RouterDeps["localT3Probe"];
     openApiNow?: () => number;
     pluginRead?: PluginRead;
     deploymentTransferPeer?: DeploymentTransferPeer;
@@ -247,6 +248,7 @@ async function buildApp(
     secretStore: secretStoreOverride,
     codexCatalog: codexCatalogOverride,
     catalogProbe,
+    localT3Probe,
     openApiNow,
     pluginRead,
     deploymentTransferPeer,
@@ -738,6 +740,7 @@ async function buildApp(
     integrationSettings,
     nativeConnectors: native,
     mcpOAuth,
+    localT3Probe,
     mcpConnector: mcp,
     composio: stack.composio,
     connectors: stack.connector,

@@ -1,0 +1,491 @@
+.first-run-stage {
+  --demo-dim: 0.38;
+  position: relative;
+  isolation: isolate;
+  min-height: 100%;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  overflow: hidden;
+  background: var(--stage);
+}
+[data-theme="light"] .first-run-stage {
+  --demo-dim: 0.3;
+}
+.first-run-top {
+  height: 54px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 24px;
+  font-size: 15px;
+  font-weight: 650;
+}
+.first-run-top img {
+  width: 22px;
+}
+.first-run-top a {
+  margin-left: auto;
+  padding: 6px 12px;
+  border-radius: 8px;
+}
+.first-run-top a:hover {
+  background: var(--accent);
+}
+.first-run-demo {
+  min-height: 520px;
+  position: relative;
+  padding: 16px 5vw 112px;
+  transition:
+    filter 0.45s,
+    opacity 0.45s,
+    scale 0.45s;
+}
+.first-run-demo[data-dim="true"] {
+  pointer-events: none;
+  filter: blur(6px);
+  opacity: var(--demo-dim);
+  scale: 0.985;
+}
+.first-run-cable-scene {
+  position: absolute;
+  inset: 0 0 66px;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 24px;
+  font-size: 20px;
+  font-weight: 650;
+}
+.first-run-cable {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 6px auto;
+  gap: 3px;
+  max-width: 100%;
+}
+.first-run-cable img,
+.first-run-t3-icon {
+  width: 66px;
+  height: 66px;
+  border-radius: 17px;
+}
+.first-run-t3-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  background: var(--muted);
+  border: 1px solid var(--border);
+}
+.first-run-cable[data-state="missing"] .first-run-t3-icon {
+  border-style: dashed;
+  color: var(--muted-foreground);
+}
+.first-run-wire {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: min(22vw, 112px);
+  height: 1px;
+  border-top: 1px dashed var(--track);
+}
+.first-run-wire i {
+  width: 30%;
+  height: 3px;
+  position: relative;
+  border-radius: 2px;
+  background: var(--muted-foreground);
+  transition: width 0.4s;
+}
+.first-run-wire i:first-child::after,
+.first-run-wire i:last-child::before {
+  content: "";
+  position: absolute;
+  top: -3px;
+  width: 5px;
+  height: 9px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  background: var(--card);
+}
+.first-run-wire i:first-child::after {
+  right: 0;
+}
+.first-run-wire i:last-child::before {
+  left: 0;
+}
+.first-run-cable[data-state="waiting"] i {
+  width: 44%;
+}
+.first-run-cable[data-state="connected"] i {
+  width: 50%;
+  background: currentColor;
+}
+.first-run-cable[data-state="missing"] i:last-child {
+  visibility: hidden;
+}
+.first-run-cable-check {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 21px;
+  height: 21px;
+  padding: 3px;
+  color: var(--success);
+  background: var(--card);
+  border-radius: 50%;
+}
+.first-run-demo-grid {
+  max-width: 1152px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 22px;
+}
+.first-run-demo-window {
+  overflow: hidden;
+  min-width: 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  box-shadow: 0 16px 40px -30px var(--foreground);
+  font-size: 14px;
+}
+.first-run-demo-window header {
+  display: flex;
+  height: 47px;
+  padding: 0 17px;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.first-run-demo-window header img {
+  width: 24px;
+}
+.first-run-demo-window :where(header span),
+.first-run-demo-message :where(div > span),
+.first-run-demo-attachment small {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.first-run-demo-chat {
+  height: min(612px, max(370px, calc(100dvh - 188px)));
+}
+.first-run-demo-transcript {
+  height: calc(100% - 47px);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.first-run-demo-messages {
+  margin-top: auto;
+  display: grid;
+  gap: 14px;
+  padding: 16px 21px;
+}
+.first-run-demo-user {
+  justify-self: end;
+  background: var(--secondary);
+  padding: 10px 13px;
+  border-radius: 14px;
+}
+.first-run-demo-message {
+  display: flex;
+  align-items: start;
+  gap: 7px;
+}
+.first-run-demo-avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: var(--muted);
+  font-weight: 700;
+}
+[data-role="product"] > strong,
+.first-run-demo-avatar[data-role="product"] {
+  color: var(--demo-product);
+}
+[data-role="coding"] > strong,
+.first-run-demo-avatar[data-role="coding"] {
+  color: var(--demo-coding);
+}
+[data-role="testing"] > strong,
+.first-run-demo-avatar[data-role="testing"] {
+  color: var(--demo-testing);
+}
+.first-run-demo-message p {
+  margin: 4px 0;
+}
+.first-run-demo-attachment {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  width: fit-content;
+  min-width: min(260px, 100%);
+  padding: 9px 12px;
+}
+.first-run-demo-attachment > span {
+  display: grid;
+  place-items: center;
+  width: 33px;
+  height: 33px;
+  border-radius: 8px;
+  background: var(--muted);
+}
+.first-run-demo-attachment small {
+  display: block;
+}
+.first-run-demo-side {
+  display: grid;
+  align-content: start;
+  gap: 18px;
+}
+.first-run-demo-spec {
+  padding: 19px 22px;
+  min-height: 184px;
+}
+.first-run-demo-spec h2 {
+  font-size: 20px;
+  font-weight: 700;
+  margin-bottom: 12px;
+}
+.first-run-demo-spec p {
+  margin: 5px 0;
+}
+.first-run-demo-log {
+  min-height: 198px;
+  background: var(--log);
+  padding: 15px 17px;
+  font: 12px / 1.75 monospace;
+}
+.first-run-demo-progress {
+  position: absolute;
+  inset: auto 5vw 34px;
+  margin: auto;
+  max-width: 1152px;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 12px;
+}
+.first-run-demo-progress li {
+  border-bottom: 3px solid var(--track);
+  padding-bottom: 8px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.first-run-demo-progress li[aria-current] {
+  border-color: var(--foreground);
+  color: var(--foreground);
+}
+.first-run-demo-progress span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 22px;
+}
+.first-run-demo-progress .first-run-demo-avatar {
+  display: inline-grid;
+}
+.first-run-overlay {
+  position: absolute;
+  inset: 54px 0 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  overflow: auto;
+  padding: 46px 16px 42px;
+}
+.first-run-auth-stack {
+  display: grid;
+  justify-items: center;
+  width: 100%;
+}
+.first-run-panel {
+  position: relative;
+  width: min(440px, 100%);
+  padding: 33px;
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  background: var(--card);
+  box-shadow: 0 40px 80px -40px color-mix(in srgb, var(--foreground) 30%, transparent);
+  animation: first-run-enter 0.5s cubic-bezier(0.2, 0.75, 0.2, 1) both;
+}
+.first-run-panel[data-wide="true"] {
+  width: min(540px, 100%);
+}
+.first-run-panel[data-expanded="true"] {
+  max-height: calc(100dvh - 86px);
+  overflow: auto;
+}
+.first-run-panel h1 {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+}
+.first-run-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+}
+.first-run-replay {
+  position: absolute;
+  bottom: 19px;
+  animation: first-run-enter 0.35s 0.3s both;
+}
+.first-run-steps {
+  display: flex;
+  gap: 5px;
+  margin: -8px 38px 18px 0;
+}
+.first-run-steps span {
+  height: 3px;
+  flex: 1;
+  background: var(--track);
+  border-radius: 9px;
+}
+.first-run-steps span[data-filled="true"] {
+  background: var(--primary);
+}
+.first-run-stage input {
+  background: var(--field);
+}
+@keyframes first-run-enter {
+  from {
+    opacity: 0;
+    scale: 0.94;
+    translate: 0 26px;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
+}
+@media (max-width: 740px) {
+  .first-run-demo-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .first-run-demo-side {
+    display: none;
+  }
+  .first-run-demo-progress {
+    gap: 5px;
+  }
+  .first-run-demo-progress li {
+    font-size: 10px;
+  }
+  .first-run-panel {
+    padding: 28px 22px;
+  }
+}
+.first-run-crew {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.first-run-crew > * {
+  animation: first-run-bob 3s ease-in-out infinite;
+}
+.first-run-crew > :nth-child(2n) {
+  animation-delay: -0.6s;
+}
+.first-run-crew > :nth-child(3n) {
+  animation-delay: -1.2s;
+}
+.first-run-crew > :nth-child(5n) {
+  animation-delay: -1.8s;
+}
+.first-run-auth-form {
+  animation: first-run-auth-change 0.32s cubic-bezier(0.2, 0.75, 0.2, 1) both;
+}
+.first-run-auth-form input {
+  height: 42px;
+  font-size: 15px;
+  border-radius: 10px;
+}
+.first-run-auth-form button[type="submit"] {
+  height: 42px;
+  font-size: 15px;
+  border-radius: 10px;
+}
+.first-run-auth-form label {
+  color: var(--foreground);
+}
+.first-run-demo-window,
+.first-run-demo-message {
+  animation: first-run-auth-change 0.35s cubic-bezier(0.2, 0.75, 0.2, 1) both;
+}
+.first-run-wire {
+  position: relative;
+}
+.first-run-cable[data-state="connected"] .first-run-wire::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  left: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  animation: first-run-signal 1.3s ease-in-out infinite;
+}
+@keyframes first-run-auth-change {
+  from {
+    opacity: 0;
+    translate: 0 5px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+@keyframes first-run-bob {
+  0%,
+  100% {
+    translate: 0 0;
+  }
+  50% {
+    translate: 0 -4px;
+  }
+}
+@keyframes first-run-signal {
+  from {
+    left: 0;
+    opacity: 0;
+  }
+  15%,
+  80% {
+    opacity: 1;
+  }
+  to {
+    left: calc(100% - 6px);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .first-run-demo,
+  .first-run-wire i {
+    transition: none;
+  }
+  .first-run-panel,
+  .first-run-replay,
+  .first-run-crew > *,
+  .first-run-auth-form,
+  .first-run-demo-window,
+  .first-run-demo-message,
+  .first-run-cable[data-state="connected"] .first-run-wire::after {
+    animation: none;
+  }
+}

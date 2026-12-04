@@ -26,6 +26,9 @@ test("onboarding skips model connect when a default model is already available",
     }),
   );
 
+  await page.route("**/rpc/mcp/servers/localT3Setup", (route) =>
+    route.fulfill({ json: { json: null } }),
+  );
   const createRequest = page.waitForRequest("**/rpc/bots/create");
   const stamp = Date.now();
   await signup(

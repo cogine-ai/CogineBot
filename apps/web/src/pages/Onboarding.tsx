@@ -29,6 +29,7 @@ import {
 import {
   Button,
   Input,
+  Label,
   ModelThinkingOptions,
   Select,
   SelectContent,
@@ -39,7 +40,6 @@ import {
 import { Check, Copy } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { IntegrationSetup } from "../components/integrations/IntegrationSetup";
 import {
   ModelPreflightFeedback,
   modelPreflightTestingLabel,
@@ -59,6 +59,9 @@ import {
 import { currentSpaceSelectionGeneration, rpc, rpcRecoveryScopeKey } from "../lib/rpc";
 import { useModelOAuthSignIn } from "../lib/use-model-oauth-signin";
 import { errorText } from "../lib/user-error";
+import { FirstRunT3 } from "./first-run-t3";
+import { ModelPicker } from "./model-picker";
+import { FirstRunPanel, FirstRunStage } from "./Welcome";
 
 const CUSTOM_MODEL_OPTION = "__rakazo_custom_model__";
 const DEFAULT_THINKING_LEVEL_OPTION = "__rakazo_default_thinking__";
@@ -123,17 +126,13 @@ function providerLabel(entry: ModelCatalogEntry): string {
   return entry.provider === "openai-codex" ? "ChatGPT" : (entry.providerName ?? entry.provider);
 }
 
-function nextStepAfterModel(needsIntegrationSetup: boolean): "integrations" | "bot" {
-  return needsIntegrationSetup ? "integrations" : "bot";
-}
-
 export function OnboardingPage() {
   const { t } = useLingui();
   const navigate = useNavigate();
   const fieldId = useId();
   const [step, setStep] = useState<"loading" | "model" | "integrations" | "bot">("loading");
+  const [setupAttempt, setSetupAttempt] = useState(0);
   const [integrationSetup, setIntegrationSetup] = useState<IntegrationSetupState | null>(null);
-  const needsIntegrationSetup = integrationSetup?.needsSetup ?? false;
   const [catalog, setCatalog] = useState<ModelCatalogEntry[]>([]);
   const [provider, setProvider] = useState("openrouter");
   const [modelId, setModelId] = useState("");
@@ -188,16 +187,19 @@ export function OnboardingPage() {
   } = useModelOAuthSignIn({
     onClearError: () => setError(null),
     onError: setError,
-    onFinished: () => setStep(nextStepAfterModel(needsIntegrationSetup)),
+    onFinished: () => setStep("integrations"),
   });
 
   useEffect(() => {
+    let active = true;
+    setError(null);
     void Promise.all([
       rpc.me(),
       rpc.models.list().catch(() => []),
       rpc.integrationSetup.get().catch(() => null),
     ])
       .then(([me, models, integrations]) => {
+        if (!active) return;
         setIntegrationSetup(integrations);
         setCatalog(models);
         deploymentDefaultModelRef.current = me.defaultModel;
@@ -211,14 +213,17 @@ export function OnboardingPage() {
           setProvider(preferred.provider);
           setModelId(preferred.provider === OPENAI_COMPATIBLE_PROVIDER_ID ? "" : preferred.id);
         }
-        setStep(me.needsModel ? "model" : integrations?.needsSetup ? "integrations" : "bot");
+        setStep(me.needsModel ? "model" : "integrations");
       })
-      .catch(() => setStep("bot"));
+      .catch((error) => {
+        if (active) setError(errorText(error, t`Could not load onboarding`));
+      });
     return () => {
+      active = false;
       connectAttempt.current?.abort();
       modelProbe.invalidate();
     };
-  }, []);
+  }, [setupAttempt, t]);
 
   const providers = useMemo(() => {
     const seen = new Map<string, ModelCatalogEntry>();
@@ -272,7 +277,7 @@ export function OnboardingPage() {
   const otherModelLabel = t`Other model…`;
   // Base UI Select.Value only resolves labels when Root gets `items`.
   const providerItems = useMemo(
-    () => providers.map((entry) => ({ value: entry.provider, label: providerLabel(entry) })),
+    () => providers.map((entry) => ({ ...entry, id: entry.provider, label: providerLabel(entry) })),
     [providers],
   );
   const modelItems = useMemo(
@@ -582,7 +587,7 @@ export function OnboardingPage() {
               : modelInferenceTestMessage(connection.inferenceStatus),
         );
       } else {
-        setStep(nextStepAfterModel(needsIntegrationSetup));
+        setStep("integrations");
       }
     } catch (err) {
       if (current()) {
@@ -636,543 +641,559 @@ export function OnboardingPage() {
   }, [step]);
 
   return (
-    <div className="min-h-full bg-background px-6 py-12">
-      <div className="mx-auto w-full max-w-[560px]">
-        {step === "loading" ? (
-          <p className="text-muted-foreground">
-            <Trans>Loading…</Trans>
-          </p>
-        ) : null}
-        {step === "model" && connectionWarning ? (
-          <div>
-            <h1 className="text-[32px] font-medium text-foreground">
-              <Trans>Connect a model</Trans>
-            </h1>
-            <p className="mt-4 text-sm text-foreground" role="status">
-              <Trans>Saved.</Trans> {connectionWarning}
-            </p>
-            <Button
-              className="mt-6"
-              onClick={() => setStep(nextStepAfterModel(needsIntegrationSetup))}
-            >
-              <Trans>Continue</Trans>
-            </Button>
-          </div>
-        ) : null}
-        {step === "model" && !connectionWarning ? (
-          <div>
-            <h1 className="text-[32px] font-medium text-foreground">
-              <Trans>Connect a model</Trans>
-            </h1>
-            <div className="mt-8 block text-sm font-medium text-foreground">
-              <span>
-                <Trans>Provider</Trans>
-              </span>
-              <Select
-                value={provider}
-                disabled={connecting}
-                onValueChange={(value) => {
-                  if (typeof value !== "string" || !value) return;
-                  selectProvider(value);
-                }}
-                items={providerItems}
-              >
-                <SelectTrigger aria-label={t`Provider`} className="mt-2 w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {providers.map((entry) => (
-                    <SelectItem key={entry.provider} value={entry.provider}>
-                      {providerLabel(entry)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+    <FirstRunStage>
+      {step === "integrations" ? (
+        <FirstRunT3 integrations={integrationSetup} onDone={() => setStep("bot")} />
+      ) : (
+        <FirstRunPanel wide step={step === "model" ? 2 : undefined}>
+          {step === "loading" ? (
+            error ? (
+              <>
+                <p role="alert" className="text-destructive">
+                  {error}
+                </p>
+                <Button className="mt-4" onClick={() => setSetupAttempt((attempt) => attempt + 1)}>
+                  <Trans>Try again</Trans>
+                </Button>
+              </>
+            ) : (
+              <p className="text-muted-foreground" role="status">
+                <Trans>Loading…</Trans>
+              </p>
+            )
+          ) : null}
+          {step === "model" && connectionWarning ? (
+            <div>
+              <h1 className="text-[32px] font-medium text-foreground">
+                <Trans>Connect a model</Trans>
+              </h1>
+              <p className="mt-4 text-sm text-warning" role="status">
+                <Trans>Saved.</Trans> {connectionWarning}
+              </p>
+              <Button className="mt-6 w-full" onClick={() => setStep("integrations")}>
+                <Trans>Continue</Trans>
+              </Button>
             </div>
-            <div className="mt-6 block text-sm text-foreground">
-              {isOpenAiCompatible ? (
-                <>
-                  <label htmlFor={`${fieldId}-base-url`} className="block font-medium">
-                    <Trans>Server URL</Trans>
-                    <Input
-                      id={`${fieldId}-base-url`}
-                      value={baseUrl}
+          ) : null}
+          {step === "model" && !connectionWarning ? (
+            <div>
+              <h1 className="text-[32px] font-medium text-foreground">
+                <Trans>Connect a model</Trans>
+              </h1>
+              <div className="mt-8 block text-sm font-medium text-foreground">
+                <span>
+                  <Trans>Provider</Trans>
+                </span>
+                <div className="mt-2">
+                  <ModelPicker
+                    options={providerItems}
+                    pickingProvider
+                    label={t`Provider`}
+                    value={provider}
+                    disabled={connecting}
+                    onChange={selectProvider}
+                  />
+                </div>
+              </div>
+              <div className="mt-6 block text-sm text-foreground">
+                {isOpenAiCompatible ? (
+                  <>
+                    <label htmlFor={`${fieldId}-base-url`} className="block font-medium">
+                      <Trans>Server URL</Trans>
+                      <Input
+                        id={`${fieldId}-base-url`}
+                        value={baseUrl}
+                        disabled={connecting}
+                        onChange={(e) => updateBaseUrl(e.target.value)}
+                        aria-label={t`OpenAI-compatible server URL`}
+                        placeholder="http://127.0.0.1:8000/v1"
+                        autoComplete="off"
+                        className="mt-2"
+                      />
+                    </label>
+                    <div className="mt-3">
+                      <Button
+                        variant="outline"
+                        disabled={connecting || probing || !baseUrl.trim()}
+                        onClick={() => void probeServerModels()}
+                      >
+                        {probing ? <Trans>Finding…</Trans> : <Trans>Find models</Trans>}
+                      </Button>
+                      {preflightTarget === "compatible" ? (
+                        <ModelPreflightFeedback success={null} failure={preflightFailure} />
+                      ) : null}
+                    </div>
+                    <div className="mt-4 block">
+                      <span className="font-medium">
+                        <Trans>Model</Trans>
+                      </span>
+                      {probeModels.length && !manualModelId ? (
+                        <Select
+                          value={modelId}
+                          disabled={connecting}
+                          onValueChange={(value) => {
+                            if (typeof value !== "string") return;
+                            const next = value;
+                            invalidatePreflight();
+                            if (next === CUSTOM_MODEL_OPTION) {
+                              setManualModelId(true);
+                              setModelId("");
+                            } else {
+                              setManualModelId(false);
+                              setModelId(next);
+                            }
+                          }}
+                          items={probeModelItems}
+                        >
+                          <SelectTrigger aria-label={t`Models from server`} className="mt-2 w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {probeModels.map((id) => (
+                              <SelectItem key={id} value={id}>
+                                {id}
+                              </SelectItem>
+                            ))}
+                            <SelectItem value={CUSTOM_MODEL_OPTION}>
+                              <Trans>Other model…</Trans>
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
+                      ) : (
+                        <Input
+                          value={modelId}
+                          disabled={connecting}
+                          onChange={(e) => {
+                            setManualModelId(true);
+                            setModelId(e.target.value);
+                            invalidatePreflight();
+                          }}
+                          aria-label={t`Model id`}
+                          placeholder="exact-model-id"
+                          className="mt-2"
+                        />
+                      )}
+                      {probeModels.length && manualModelId ? (
+                        <Button
+                          variant="link"
+                          size="xs"
+                          disabled={connecting}
+                          className="mt-2 px-0 text-muted-foreground"
+                          onClick={() => {
+                            setManualModelId(false);
+                            setModelId(probeModels[0] ?? "");
+                            invalidatePreflight();
+                          }}
+                        >
+                          <Trans>Use a found model</Trans>
+                        </Button>
+                      ) : null}
+                    </div>
+                    <ModelThinkingOptions
                       disabled={connecting}
-                      onChange={(e) => updateBaseUrl(e.target.value)}
-                      aria-label={t`OpenAI-compatible server URL`}
-                      placeholder="http://127.0.0.1:8000/v1"
+                      reasoning={reasoning}
+                      onReasoningChange={(value) => {
+                        setReasoning(value);
+                        if (!value) setThinkingLevel(null);
+                      }}
+                      advancedLabel={t`Advanced`}
+                      thinkingLabel={t`Supports thinking`}
+                      thinkingLevel={thinkingLevel}
+                      onThinkingLevelChange={(value) =>
+                        setThinkingLevel(value as ThinkingLevel | null)
+                      }
+                      thinkingLevelOptions={[
+                        { value: "minimal", label: t`Minimal` },
+                        { value: "low", label: t`Low` },
+                        { value: "medium", label: t`Medium` },
+                        { value: "high", label: t`High` },
+                        { value: "xhigh", label: t`Extra high` },
+                        { value: "max", label: t`Max` },
+                      ]}
+                      thinkingLevelLabel={t`Reasoning effort`}
+                      thinkingLevelDefaultLabel={t`Default`}
+                      maxTokens={maxTokens}
+                      onMaxTokensChange={setMaxTokens}
+                      maxTokensLabel={t`Maximum output tokens`}
+                      contextWindow={contextWindow}
+                      onContextWindowChange={setContextWindow}
+                      contextWindowLabel={t`Context limit`}
+                      supportsImages={supportsImages}
+                      onSupportsImagesChange={setSupportsImages}
+                      imagesLabel={t`Supports images`}
+                      maxImagesPerPrompt={maxImagesPerPrompt}
+                      onMaxImagesPerPromptChange={setMaxImagesPerPrompt}
+                      maxImagesLabel={t`Maximum images per request`}
+                    />
+                  </>
+                ) : (
+                  <div
+                    className={catalogThinkingLevels.length ? "grid grid-cols-2 gap-3" : undefined}
+                  >
+                    <div className="min-w-0">
+                      <span className="font-medium">
+                        <Trans>Model</Trans>
+                      </span>
+                      <Select
+                        value={
+                          modelsForProvider.some((entry) => entry.id === modelId) ? modelId : ""
+                        }
+                        onValueChange={(value) => {
+                          if (typeof value !== "string" || !value) return;
+                          explicitModelChoice.current = true;
+                          if (value === modelId) return;
+                          cancelOAuthAttempt();
+                          setModelId(value);
+                          setThinkingLevel(null);
+                          invalidatePreflight();
+                        }}
+                        items={modelItems}
+                        disabled={connecting}
+                      >
+                        <SelectTrigger aria-label={t`Model`} className="mt-2 w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {modelsForProvider.map((entry) => (
+                            <SelectItem key={`${entry.provider}:${entry.id}`} value={entry.id}>
+                              {entry.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      {unconfirmedDraft ? (
+                        <p className="mt-2 text-sm text-muted-foreground" role="status">
+                          <Trans>
+                            Confirm this model for the current API key, or choose another.
+                          </Trans>
+                        </p>
+                      ) : null}
+                    </div>
+                    {catalogThinkingLevels.length ? (
+                      <div className="min-w-0">
+                        <span className="font-medium">
+                          <Trans>Thinking</Trans>
+                        </span>
+                        <Select
+                          value={thinkingLevel ?? DEFAULT_THINKING_LEVEL_OPTION}
+                          disabled={connecting || oauthPending}
+                          onValueChange={(value) => {
+                            const next = String(value);
+                            setThinkingLevel(
+                              next === DEFAULT_THINKING_LEVEL_OPTION
+                                ? null
+                                : (next as ThinkingLevel),
+                            );
+                          }}
+                          items={thinkingLevelItems}
+                        >
+                          <SelectTrigger aria-label={t`Thinking`} className="mt-2 w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value={DEFAULT_THINKING_LEVEL_OPTION}>
+                              {t`Default (${thinkingLevelLabel("medium")})`}
+                            </SelectItem>
+                            {catalogThinkingLevels.map((level) => (
+                              <SelectItem key={level} value={level}>
+                                {thinkingLevelLabel(level)}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+              {subscriptionSignIn ? (
+                <div className="mt-4">
+                  {oauth ? (
+                    <div className="rounded-lg border border-border px-3.5 py-3">
+                      {oauth.mode === "auth-url" ? (
+                        <>
+                          <p className="text-sm text-muted-foreground">
+                            {popupBlocked ? (
+                              <Trans>
+                                Open{" "}
+                                <a
+                                  href={oauth.verificationUri}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-foreground underline"
+                                >
+                                  {new URL(oauth.verificationUri).hostname}
+                                </a>{" "}
+                                to finish signing in.
+                              </Trans>
+                            ) : (
+                              <Trans>
+                                Finish signing in at{" "}
+                                <a
+                                  href={oauth.verificationUri}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-foreground underline"
+                                >
+                                  {new URL(oauth.verificationUri).hostname}
+                                </a>
+                                .
+                              </Trans>
+                            )}
+                          </p>
+                          {oauth.callbackTransport !== "loopback" ? (
+                            <div className="mt-3 flex items-center gap-2">
+                              <Input
+                                value={pasteCode}
+                                onChange={(e) => setPasteCode(e.target.value)}
+                                aria-label={t`Authorization code or callback URL`}
+                                autoComplete="off"
+                                spellCheck={false}
+                                placeholder="http://localhost:53692/callback?code=…"
+                              />
+                              <Button
+                                disabled={!pasteCode.trim()}
+                                onClick={() => void submitOAuthCode()}
+                              >
+                                <Trans>Submit</Trans>
+                              </Button>
+                            </div>
+                          ) : null}
+                          <p className="mt-2 text-sm text-muted-foreground">
+                            <Plural
+                              value={Math.ceil(oauth.expiresInSeconds / 60)}
+                              one="Waiting for sign-in — the link expires in about # minute."
+                              other="Waiting for sign-in — the link expires in about # minutes."
+                            />
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <p className="text-sm text-muted-foreground">
+                            {popupBlocked ? (
+                              <Trans>
+                                Open{" "}
+                                <a
+                                  href={oauth.verificationUri}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-foreground underline"
+                                >
+                                  {oauth.verificationUri.replace(/^https:\/\//, "")}
+                                </a>{" "}
+                                and enter this code:
+                              </Trans>
+                            ) : (
+                              <Trans>
+                                A sign-in tab opened at{" "}
+                                <a
+                                  href={oauth.verificationUri}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-foreground underline"
+                                >
+                                  {oauth.verificationUri.replace(/^https:\/\//, "")}
+                                </a>
+                                . Enter this code there — this window keeps waiting:
+                              </Trans>
+                            )}
+                          </p>
+                          <div className="mt-2 flex items-center gap-3">
+                            <p className="font-mono text-[22px] tracking-[0.2em] text-foreground">
+                              {oauth.userCode}
+                            </p>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => copyOAuthCode(oauth.userCode)}
+                            >
+                              {codeCopied ? (
+                                <Check size={14} strokeWidth={1.8} aria-hidden="true" />
+                              ) : (
+                                <Copy size={14} strokeWidth={1.8} aria-hidden="true" />
+                              )}
+                              {codeCopied ? <Trans>Copied</Trans> : <Trans>Copy</Trans>}
+                            </Button>
+                          </div>
+                          <p className="mt-2 text-sm text-muted-foreground">
+                            <Plural
+                              value={Math.ceil(oauth.expiresInSeconds / 60)}
+                              one="Waiting for sign-in — the code expires in about # minute."
+                              other="Waiting for sign-in — the code expires in about # minutes."
+                            />
+                          </p>
+                        </>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="mt-2 -ml-2 text-muted-foreground"
+                        onClick={() => cancelOAuthAttempt()}
+                      >
+                        <Trans>Cancel</Trans>
+                      </Button>
+                    </div>
+                  ) : (
+                    <Button
+                      disabled={oauthPending}
+                      onClick={() => beginSelectedSubscriptionSignIn()}
+                    >
+                      {oauthPending ? <Trans>Starting…</Trans> : signInLabel}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="mt-3"
+                    disabled={oauthPending || preflightTesting}
+                    onClick={() => void testOAuthConnection()}
+                  >
+                    {modelPreflightTestingLabel(
+                      preflightTesting && preflightTarget === "sign-in",
+                      "sign-in",
+                    )}
+                  </Button>
+                  {preflightTarget === "sign-in" ? (
+                    <ModelPreflightFeedback success={preflightSuccess} failure={preflightFailure} />
+                  ) : null}
+                </div>
+              ) : null}
+              {isCloudflareGateway && acceptsKey ? (
+                <div className="mt-4 grid gap-4">
+                  <label
+                    htmlFor={`${fieldId}-account-id`}
+                    className="block text-sm font-medium text-foreground"
+                  >
+                    <Trans>Account ID</Trans>
+                    <Input
+                      id={`${fieldId}-account-id`}
+                      disabled={connecting}
+                      value={accountId}
+                      onChange={(event) => setAccountId(event.target.value)}
                       autoComplete="off"
+                      spellCheck={false}
                       className="mt-2"
                     />
                   </label>
-                  <div className="mt-3">
-                    <Button
-                      variant="outline"
-                      disabled={connecting || probing || !baseUrl.trim()}
-                      onClick={() => void probeServerModels()}
-                    >
-                      {probing ? <Trans>Finding…</Trans> : <Trans>Find models</Trans>}
-                    </Button>
-                    {preflightTarget === "compatible" ? (
-                      <ModelPreflightFeedback success={null} failure={preflightFailure} />
-                    ) : null}
-                  </div>
-                  <div className="mt-4 block">
-                    <span className="font-medium">
-                      <Trans>Model</Trans>
-                    </span>
-                    {probeModels.length && !manualModelId ? (
-                      <Select
-                        value={modelId}
-                        disabled={connecting}
-                        onValueChange={(value) => {
-                          if (typeof value !== "string") return;
-                          const next = value;
-                          invalidatePreflight();
-                          if (next === CUSTOM_MODEL_OPTION) {
-                            setManualModelId(true);
-                            setModelId("");
-                          } else {
-                            setManualModelId(false);
-                            setModelId(next);
-                          }
-                        }}
-                        items={probeModelItems}
-                      >
-                        <SelectTrigger aria-label={t`Models from server`} className="mt-2 w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {probeModels.map((id) => (
-                            <SelectItem key={id} value={id}>
-                              {id}
-                            </SelectItem>
-                          ))}
-                          <SelectItem value={CUSTOM_MODEL_OPTION}>
-                            <Trans>Other model…</Trans>
-                          </SelectItem>
-                        </SelectContent>
-                      </Select>
-                    ) : (
+                  <label
+                    htmlFor={`${fieldId}-gateway-id`}
+                    className="block text-sm font-medium text-foreground"
+                  >
+                    <Trans>Gateway ID</Trans>
+                    <Input
+                      id={`${fieldId}-gateway-id`}
+                      disabled={connecting}
+                      value={gatewayId}
+                      onChange={(event) => setGatewayId(event.target.value)}
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="mt-2"
+                    />
+                  </label>
+                </div>
+              ) : null}
+              {acceptsKey ? (
+                isOpenAiCompatible ? (
+                  <details className="mt-4 text-sm text-muted-foreground">
+                    <summary className="w-fit cursor-pointer select-none">
+                      <Trans>API key</Trans>
+                    </summary>
+                    <Input
+                      aria-label={t`API key`}
+                      disabled={connecting}
+                      value={apiKey}
+                      onChange={(e) => updateApiKey(e.target.value)}
+                      placeholder={t`Optional`}
+                      type="password"
+                      autoComplete="new-password"
+                      className="mt-2"
+                    />
+                  </details>
+                ) : (
+                  <div className="mt-4 text-sm font-medium">
+                    <Label htmlFor={`${fieldId}-api-key`}>
+                      {subscriptionSignIn ? (
+                        <Trans>Or paste an API key</Trans>
+                      ) : (
+                        <Trans>API key</Trans>
+                      )}
+                    </Label>
+                    <div className="relative mt-2">
                       <Input
-                        value={modelId}
+                        id={`${fieldId}-api-key`}
                         disabled={connecting}
-                        onChange={(e) => {
-                          setManualModelId(true);
-                          setModelId(e.target.value);
-                          invalidatePreflight();
-                        }}
-                        aria-label={t`Model id`}
-                        placeholder="exact-model-id"
-                        className="mt-2"
+                        value={apiKey}
+                        onChange={(e) => updateApiKey(e.target.value)}
+                        placeholder="sk-…"
+                        type="password"
+                        autoComplete="new-password"
+                        className={selected?.catalogProbe ? "h-10 pr-28" : "h-10"}
+                      />
+                      {selected?.catalogProbe && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="xs"
+                          className="absolute inset-y-0 right-1.5 my-auto"
+                          disabled={preflightTesting || apiKey.trim().length < 8}
+                          onClick={() => void testApiKeyConnection()}
+                        >
+                          {modelPreflightTestingLabel(
+                            preflightTesting && preflightTarget === "api-key",
+                            "api-key",
+                          )}
+                        </Button>
+                      )}
+                    </div>
+                    {preflightTarget === "api-key" && (
+                      <ModelPreflightFeedback
+                        success={preflightSuccess}
+                        failure={preflightFailure}
                       />
                     )}
-                    {probeModels.length && manualModelId ? (
-                      <Button
-                        variant="link"
-                        size="xs"
-                        disabled={connecting}
-                        className="mt-2 px-0 text-muted-foreground"
-                        onClick={() => {
-                          setManualModelId(false);
-                          setModelId(probeModels[0] ?? "");
-                          invalidatePreflight();
-                        }}
-                      >
-                        <Trans>Use a found model</Trans>
-                      </Button>
-                    ) : null}
                   </div>
-                  <ModelThinkingOptions
-                    disabled={connecting}
-                    reasoning={reasoning}
-                    onReasoningChange={(value) => {
-                      setReasoning(value);
-                      if (!value) setThinkingLevel(null);
-                    }}
-                    advancedLabel={t`Advanced`}
-                    thinkingLabel={t`Supports thinking`}
-                    thinkingLevel={thinkingLevel}
-                    onThinkingLevelChange={(value) =>
-                      setThinkingLevel(value as ThinkingLevel | null)
-                    }
-                    thinkingLevelOptions={[
-                      { value: "minimal", label: t`Minimal` },
-                      { value: "low", label: t`Low` },
-                      { value: "medium", label: t`Medium` },
-                      { value: "high", label: t`High` },
-                      { value: "xhigh", label: t`Extra high` },
-                      { value: "max", label: t`Max` },
-                    ]}
-                    thinkingLevelLabel={t`Reasoning effort`}
-                    thinkingLevelDefaultLabel={t`Default`}
-                    maxTokens={maxTokens}
-                    onMaxTokensChange={setMaxTokens}
-                    maxTokensLabel={t`Maximum output tokens`}
-                    contextWindow={contextWindow}
-                    onContextWindowChange={setContextWindow}
-                    contextWindowLabel={t`Context limit`}
-                    supportsImages={supportsImages}
-                    onSupportsImagesChange={setSupportsImages}
-                    imagesLabel={t`Supports images`}
-                    maxImagesPerPrompt={maxImagesPerPrompt}
-                    onMaxImagesPerPromptChange={setMaxImagesPerPrompt}
-                    maxImagesLabel={t`Maximum images per request`}
-                  />
-                </>
+                )
+              ) : null}
+              {notice ? (
+                <p className="mt-3 text-sm text-success" role="status">
+                  {notice}
+                </p>
+              ) : null}
+              {error ? <p className="mt-3 text-sm text-destructive">{error}</p> : null}
+              <div className="mt-6 flex gap-3">
+                <Button
+                  className="h-10 w-full"
+                  disabled={!canSaveModel || connecting || probing || preflightTesting}
+                  onClick={() => void saveModel()}
+                >
+                  {connecting ? <Trans>Saving…</Trans> : <Trans>Continue</Trans>}
+                </Button>
+              </div>
+              {verifyInference ? (
+                <p className="mt-2 text-center text-xs text-muted-foreground">
+                  <Trans>Connecting sends one test request that may incur usage charges.</Trans>
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {step === "bot" ? (
+            <div>
+              {error ? (
+                <div>
+                  <p className="text-sm text-destructive">{error}</p>
+                  <Button className="mt-4" onClick={() => void createFirstBot()}>
+                    <Trans>Try again</Trans>
+                  </Button>
+                </div>
               ) : (
-                <>
-                  <span className="font-medium">
-                    <Trans>Model</Trans>
-                  </span>
-                  <Select
-                    value={modelsForProvider.some((entry) => entry.id === modelId) ? modelId : ""}
-                    onValueChange={(value) => {
-                      if (typeof value !== "string" || !value) return;
-                      explicitModelChoice.current = true;
-                      if (value === modelId) return;
-                      cancelOAuthAttempt();
-                      setModelId(value);
-                      setThinkingLevel(null);
-                      invalidatePreflight();
-                    }}
-                    items={modelItems}
-                    disabled={connecting}
-                  >
-                    <SelectTrigger aria-label={t`Model`} className="mt-2 w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {modelsForProvider.map((entry) => (
-                        <SelectItem key={`${entry.provider}:${entry.id}`} value={entry.id}>
-                          {entry.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {unconfirmedDraft ? (
-                    <p className="mt-2 text-sm text-muted-foreground" role="status">
-                      <Trans>Confirm this model for the current API key, or choose another.</Trans>
-                    </p>
-                  ) : null}
-                  {catalogThinkingLevels.length ? (
-                    <div className="mt-4 block">
-                      <span className="font-medium">
-                        <Trans>Thinking</Trans>
-                      </span>
-                      <Select
-                        value={thinkingLevel ?? DEFAULT_THINKING_LEVEL_OPTION}
-                        disabled={connecting || oauthPending}
-                        onValueChange={(value) => {
-                          const next = String(value);
-                          setThinkingLevel(
-                            next === DEFAULT_THINKING_LEVEL_OPTION ? null : (next as ThinkingLevel),
-                          );
-                        }}
-                        items={thinkingLevelItems}
-                      >
-                        <SelectTrigger aria-label={t`Thinking`} className="mt-2 w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value={DEFAULT_THINKING_LEVEL_OPTION}>
-                            {t`Default (${thinkingLevelLabel("medium")})`}
-                          </SelectItem>
-                          {catalogThinkingLevels.map((level) => (
-                            <SelectItem key={level} value={level}>
-                              {thinkingLevelLabel(level)}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  ) : null}
-                </>
+                <p className="text-muted-foreground">
+                  <Trans>Opening chat…</Trans>
+                </p>
               )}
             </div>
-            {subscriptionSignIn ? (
-              <div className="mt-4">
-                {oauth ? (
-                  <div className="rounded-lg border border-border px-3.5 py-3">
-                    {oauth.mode === "auth-url" ? (
-                      <>
-                        <p className="text-sm text-muted-foreground">
-                          {popupBlocked ? (
-                            <Trans>
-                              Open{" "}
-                              <a
-                                href={oauth.verificationUri}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-foreground underline"
-                              >
-                                {new URL(oauth.verificationUri).hostname}
-                              </a>{" "}
-                              to finish signing in.
-                            </Trans>
-                          ) : (
-                            <Trans>
-                              Finish signing in at{" "}
-                              <a
-                                href={oauth.verificationUri}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-foreground underline"
-                              >
-                                {new URL(oauth.verificationUri).hostname}
-                              </a>
-                              .
-                            </Trans>
-                          )}
-                        </p>
-                        {oauth.callbackTransport !== "loopback" ? (
-                          <div className="mt-3 flex items-center gap-2">
-                            <Input
-                              value={pasteCode}
-                              onChange={(e) => setPasteCode(e.target.value)}
-                              aria-label={t`Authorization code or callback URL`}
-                              autoComplete="off"
-                              spellCheck={false}
-                              placeholder="http://localhost:53692/callback?code=…"
-                            />
-                            <Button
-                              disabled={!pasteCode.trim()}
-                              onClick={() => void submitOAuthCode()}
-                            >
-                              <Trans>Submit</Trans>
-                            </Button>
-                          </div>
-                        ) : null}
-                        <p className="mt-2 text-sm text-muted-foreground">
-                          <Plural
-                            value={Math.ceil(oauth.expiresInSeconds / 60)}
-                            one="Waiting for sign-in — the link expires in about # minute."
-                            other="Waiting for sign-in — the link expires in about # minutes."
-                          />
-                        </p>
-                      </>
-                    ) : (
-                      <>
-                        <p className="text-sm text-muted-foreground">
-                          {popupBlocked ? (
-                            <Trans>
-                              Open{" "}
-                              <a
-                                href={oauth.verificationUri}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-foreground underline"
-                              >
-                                {oauth.verificationUri.replace(/^https:\/\//, "")}
-                              </a>{" "}
-                              and enter this code:
-                            </Trans>
-                          ) : (
-                            <Trans>
-                              A sign-in tab opened at{" "}
-                              <a
-                                href={oauth.verificationUri}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-foreground underline"
-                              >
-                                {oauth.verificationUri.replace(/^https:\/\//, "")}
-                              </a>
-                              . Enter this code there — this window keeps waiting:
-                            </Trans>
-                          )}
-                        </p>
-                        <div className="mt-2 flex items-center gap-3">
-                          <p className="font-mono text-[22px] tracking-[0.2em] text-foreground">
-                            {oauth.userCode}
-                          </p>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => copyOAuthCode(oauth.userCode)}
-                          >
-                            {codeCopied ? (
-                              <Check size={14} strokeWidth={1.8} aria-hidden="true" />
-                            ) : (
-                              <Copy size={14} strokeWidth={1.8} aria-hidden="true" />
-                            )}
-                            {codeCopied ? <Trans>Copied</Trans> : <Trans>Copy</Trans>}
-                          </Button>
-                        </div>
-                        <p className="mt-2 text-sm text-muted-foreground">
-                          <Plural
-                            value={Math.ceil(oauth.expiresInSeconds / 60)}
-                            one="Waiting for sign-in — the code expires in about # minute."
-                            other="Waiting for sign-in — the code expires in about # minutes."
-                          />
-                        </p>
-                      </>
-                    )}
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="mt-2 -ml-2 text-muted-foreground"
-                      onClick={() => cancelOAuthAttempt()}
-                    >
-                      <Trans>Cancel</Trans>
-                    </Button>
-                  </div>
-                ) : (
-                  <Button disabled={oauthPending} onClick={() => beginSelectedSubscriptionSignIn()}>
-                    {oauthPending ? <Trans>Starting…</Trans> : signInLabel}
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="mt-3"
-                  disabled={oauthPending || preflightTesting}
-                  onClick={() => void testOAuthConnection()}
-                >
-                  {modelPreflightTestingLabel(
-                    preflightTesting && preflightTarget === "sign-in",
-                    "sign-in",
-                  )}
-                </Button>
-                {preflightTarget === "sign-in" ? (
-                  <ModelPreflightFeedback success={preflightSuccess} failure={preflightFailure} />
-                ) : null}
-              </div>
-            ) : null}
-            {isCloudflareGateway && acceptsKey ? (
-              <div className="mt-4 grid gap-4">
-                <label
-                  htmlFor={`${fieldId}-account-id`}
-                  className="block text-sm font-medium text-foreground"
-                >
-                  <Trans>Account ID</Trans>
-                  <Input
-                    id={`${fieldId}-account-id`}
-                    disabled={connecting}
-                    value={accountId}
-                    onChange={(event) => setAccountId(event.target.value)}
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="mt-2"
-                  />
-                </label>
-                <label
-                  htmlFor={`${fieldId}-gateway-id`}
-                  className="block text-sm font-medium text-foreground"
-                >
-                  <Trans>Gateway ID</Trans>
-                  <Input
-                    id={`${fieldId}-gateway-id`}
-                    disabled={connecting}
-                    value={gatewayId}
-                    onChange={(event) => setGatewayId(event.target.value)}
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="mt-2"
-                  />
-                </label>
-              </div>
-            ) : null}
-            {acceptsKey ? (
-              isOpenAiCompatible ? (
-                <details className="mt-4 text-sm text-muted-foreground">
-                  <summary className="w-fit cursor-pointer select-none">
-                    <Trans>API key</Trans>
-                  </summary>
-                  <Input
-                    aria-label={t`API key`}
-                    disabled={connecting}
-                    value={apiKey}
-                    onChange={(e) => updateApiKey(e.target.value)}
-                    placeholder={t`Optional`}
-                    type="password"
-                    autoComplete="new-password"
-                    className="mt-2"
-                  />
-                </details>
-              ) : (
-                <label
-                  htmlFor={`${fieldId}-api-key`}
-                  className="mt-4 block text-sm font-medium text-foreground"
-                >
-                  {subscriptionSignIn ? <Trans>Or paste an API key</Trans> : <Trans>API key</Trans>}
-                  <Input
-                    id={`${fieldId}-api-key`}
-                    disabled={connecting}
-                    value={apiKey}
-                    onChange={(e) => updateApiKey(e.target.value)}
-                    placeholder="sk-…"
-                    type="password"
-                    autoComplete="new-password"
-                    className="mt-2"
-                  />
-                </label>
-              )
-            ) : null}
-            {acceptsKey && !isOpenAiCompatible && selected?.catalogProbe ? (
-              <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="mt-3"
-                  disabled={preflightTesting || apiKey.trim().length < 8}
-                  onClick={() => void testApiKeyConnection()}
-                >
-                  {modelPreflightTestingLabel(
-                    preflightTesting && preflightTarget === "api-key",
-                    "api-key",
-                  )}
-                </Button>
-                {preflightTarget === "api-key" ? (
-                  <ModelPreflightFeedback success={preflightSuccess} failure={preflightFailure} />
-                ) : null}
-              </>
-            ) : null}
-            {notice ? (
-              <p className="mt-3 text-sm text-success" role="status">
-                {notice}
-              </p>
-            ) : null}
-            {error ? <p className="mt-3 text-sm text-destructive">{error}</p> : null}
-            {verifyInference ? (
-              <p className="mt-4 text-sm text-muted-foreground">
-                <Trans>Connecting sends one test request that may incur usage charges.</Trans>
-              </p>
-            ) : null}
-            <div className="mt-6 flex gap-3">
-              <Button
-                disabled={!canSaveModel || connecting || probing || preflightTesting}
-                onClick={() => void saveModel()}
-              >
-                {connecting ? <Trans>Saving…</Trans> : <Trans>Continue</Trans>}
-              </Button>
-            </div>
-          </div>
-        ) : null}
-        {step === "integrations" ? (
-          <IntegrationSetup
-            serverSetup
-            initialState={integrationSetup}
-            onDone={() => setStep("bot")}
-          />
-        ) : null}
-        {step === "bot" ? (
-          <div>
-            {error ? (
-              <div>
-                <p className="text-sm text-destructive">{error}</p>
-                <Button className="mt-4" onClick={() => void createFirstBot()}>
-                  <Trans>Try again</Trans>
-                </Button>
-              </div>
-            ) : (
-              <p className="text-muted-foreground">
-                <Trans>Opening chat…</Trans>
-              </p>
-            )}
-          </div>
-        ) : null}
-      </div>
-    </div>
+          ) : null}
+        </FirstRunPanel>
+      )}
+    </FirstRunStage>
   );
 }

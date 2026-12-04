@@ -362,6 +362,8 @@ async function main() {
         : undefined;
     const handles = await createApp({
       ...scriptedFixture,
+      mcpAllowPrivateEndpoint: true,
+      localT3Probe: async () => true,
       databaseUrl,
       prisma: undefined,
       pageSharingEnabled: true,

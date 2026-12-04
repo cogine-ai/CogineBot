@@ -22,11 +22,20 @@ type AuthMode = "in" | "up" | "forgot";
 const fieldClass = "mt-2 h-12 rounded-xl px-4 text-base md:text-base";
 export const submitClass = "mt-3 h-12 w-full rounded-xl text-base";
 
-export function AuthPage({ mode }: { mode: AuthMode }) {
+export function AuthPage({
+  mode,
+  embedded = false,
+  emailDraft,
+}: {
+  mode: AuthMode;
+  embedded?: boolean;
+  emailDraft?: { email: string; setEmail: (email: string) => void };
+}) {
   const { t } = useLingui();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [email, setEmail] = useState("");
+  const [localEmail, setLocalEmail] = useState("");
+  const { email, setEmail } = emailDraft ?? { email: localEmail, setEmail: setLocalEmail };
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -75,7 +84,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!reset?.passwordAuth) return;
+    if (!reset?.passwordAuth || pending) return;
     const issue = credentialIssue({ email, password: mode === "forgot" ? undefined : password });
     if (issue) {
       setError(credentialIssueText(issue));
@@ -160,7 +169,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
   }
 
   return (
-    <AuthFrame onSubmit={submit} title={title}>
+    <AuthFrame onSubmit={submit} title={title} embedded={embedded}>
       {sent ? (
         <div className="w-full text-center">
           <Link to="/sign-in" className="font-medium text-foreground">
@@ -250,6 +259,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder={t`Password`}
                       type={showPassword ? "text" : "password"}
+                      aria-invalid={Boolean(error)}
                       required
                       minLength={8}
                       className={`${fieldClass} pr-12`}
@@ -419,11 +429,22 @@ export function AuthFrame({
   title,
   onSubmit,
   children,
+  embedded,
 }: {
+  embedded?: boolean;
   title: React.ReactNode;
   onSubmit: (event: React.FormEvent) => void;
   children: React.ReactNode;
 }) {
+  if (embedded)
+    return (
+      <form onSubmit={onSubmit} className="first-run-auth-form flex w-full flex-col items-center">
+        <h1 aria-live="polite" className="mb-6 self-start">
+          {title}
+        </h1>
+        {children}
+      </form>
+    );
   return (
     <div className="flex min-h-full items-center justify-center bg-background px-6 py-16 text-foreground">
       <form onSubmit={onSubmit} className="flex w-[460px] flex-col items-center">
