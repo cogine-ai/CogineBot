@@ -1575,9 +1575,20 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Several connections match. Choose one for this Space.":
     "有多个连接匹配，请为此 Space 选择一个。",
   "Connect a model in this Space.": "请在此 Space 连接模型。",
+  "Connect a model": "连接模型",
+  "Model connected": "模型已连接",
+  "I need a model to help with your requests. Connect one here to get started.":
+    "我需要连接模型才能处理你的请求。请在这里连接一个模型。",
   "Temporarily unavailable": "暂不可用",
   "This connection uses its default thinking level.": "此连接使用默认思考级别。",
   "Change my default approval models?": "更改我的默认审批模型？",
   "Use default": "使用默认模型",
   "Loading models…": "正在加载模型…",
+  "Open CogineBot on the computer running T3 Code.": "请在运行 T3 Code 的电脑上打开 CogineBot。",
+  "Set up the team": "组建团队",
+  "Set up the product, coding and testing bots": "配置产品、开发和测试 Bot",
+  "I need T3 Code to work on your code. Connect it here and I’ll pick this up.":
+    "我需要 T3 Code 来改你的代码。连上后我就接着做。",
+  "I’m Chief. I can bring in bots that do real engineering work with you:\n\n**Product** turns your idea into a spec.\n\n**Coding** writes the code through T3 Code on this computer.\n\n**Testing** runs it and tells you what breaks.\n\nTell me what you’re building and I’ll set them up.":
+    "我是 Chief。我可以拉来几个 Bot，和你一起做真正的工程活：\n\n**产品**：把你的想法写成需求说明。\n\n**开发**：通过这台电脑上的 T3 Code 写代码。\n\n**测试**：跑起来，告诉你哪里出了问题。\n\n告诉我你在做什么，我来把它们配好。",
 };

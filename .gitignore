@@ -40,6 +40,9 @@ verify-report
 .deploy.lock
 .last-deployed-revision
 design/
+!/docs/design/
+/docs/design/*
+!/docs/design/first-run/
 PRODUCT_PLAN.md
 
 # Lingui compiled catalogs — Vite plugin compiles .po at build time

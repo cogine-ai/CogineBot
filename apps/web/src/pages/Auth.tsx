@@ -1,7 +1,7 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { credentialIssue, signupRequiresEmailVerification } from "@rakazo/core";
 import { Button, Input, Label } from "@rakazo/ui-web";
-import { Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { authClient } from "../lib/auth";
@@ -22,11 +22,20 @@ type AuthMode = "in" | "up" | "forgot";
 const fieldClass = "mt-2 h-12 rounded-xl px-4 text-base md:text-base";
 export const submitClass = "mt-3 h-12 w-full rounded-xl text-base";
 
-export function AuthPage({ mode }: { mode: AuthMode }) {
+export function AuthPage({
+  mode,
+  embedded = false,
+  emailDraft,
+}: {
+  mode: AuthMode;
+  embedded?: boolean;
+  emailDraft?: { email: string; setEmail: (email: string) => void };
+}) {
   const { t } = useLingui();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [email, setEmail] = useState("");
+  const [localEmail, setLocalEmail] = useState("");
+  const { email, setEmail } = emailDraft ?? { email: localEmail, setEmail: setLocalEmail };
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -75,7 +84,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!reset?.passwordAuth) return;
+    if (!reset?.passwordAuth || pending) return;
     const issue = credentialIssue({ email, password: mode === "forgot" ? undefined : password });
     if (issue) {
       setError(credentialIssueText(issue));
@@ -160,13 +169,11 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
   }
 
   return (
-    <AuthFrame onSubmit={submit} title={title}>
+    <AuthFrame onSubmit={submit} title={title} embedded={embedded} confirmation={sent}>
       {sent ? (
-        <div className="w-full text-center">
-          <Link to="/sign-in" className="font-medium text-foreground">
-            <Trans>Back to sign in</Trans>
-          </Link>
-        </div>
+        <Link to="/sign-in" className="first-run-primary first-run-download w-full">
+          <Trans>Back to sign in</Trans>
+        </Link>
       ) : (
         <>
           {capabilityError ? (
@@ -191,7 +198,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
             <Button
               type="button"
               disabled={pending}
-              className={submitClass}
+              className="first-run-primary w-full"
               onClick={() => void signInWithSso()}
             >
               <Trans>Continue with {reset.sso.name}</Trans>
@@ -205,7 +212,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
           {reset?.passwordAuth ? (
             <>
               {mode === "up" ? (
-                <div className="mb-4 w-full">
+                <div className="first-run-auth-field">
                   <Label htmlFor="name" className="text-muted-foreground">
                     <Trans>Name</Trans>
                   </Label>
@@ -220,7 +227,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
                   />
                 </div>
               ) : null}
-              <div className="w-full">
+              <div className="first-run-auth-field">
                 <Label htmlFor="email" className="text-muted-foreground">
                   <Trans>Email</Trans>
                 </Label>
@@ -237,10 +244,17 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
                 />
               </div>
               {mode !== "forgot" ? (
-                <div className="mt-4 w-full">
-                  <Label htmlFor={passwordFieldId} className="text-muted-foreground">
-                    <Trans>Password</Trans>
-                  </Label>
+                <div className="first-run-auth-field">
+                  <div className="first-run-password-label">
+                    <Label htmlFor={passwordFieldId}>
+                      <Trans>Password</Trans>
+                    </Label>
+                    {mode === "in" && reset?.passwordReset && (
+                      <Link to="/forgot-password">
+                        <Trans>Forgot password?</Trans>
+                      </Link>
+                    )}
+                  </div>
                   <div className="relative">
                     <Input
                       id={passwordFieldId}
@@ -250,6 +264,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder={t`Password`}
                       type={showPassword ? "text" : "password"}
+                      aria-invalid={Boolean(error)}
                       required
                       minLength={8}
                       className={`${fieldClass} pr-12`}
@@ -261,28 +276,29 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
                       onClick={() => setShowPassword((shown) => !shown)}
                       aria-label={showPassword ? t`Hide password` : t`Show password`}
                       aria-pressed={showPassword}
-                      className="absolute inset-y-0 right-2 my-auto text-muted-foreground"
+                      className="first-run-password-toggle"
                     >
                       {showPassword ? <EyeOff /> : <Eye />}
                     </Button>
                   </div>
-                  {mode === "in" && reset?.passwordReset ? (
-                    <div className="mt-2 text-right text-sm">
-                      <Link to="/forgot-password" className="font-medium text-foreground">
-                        <Trans>Forgot password?</Trans>
-                      </Link>
-                    </div>
-                  ) : null}
                 </div>
               ) : null}
               {error ? (
-                <p role="alert" className="mt-3 w-full text-sm text-destructive">
+                <p role="alert" className="first-run-auth-error">
                   {error}
                 </p>
               ) : null}
-              <Button type="submit" size="lg" disabled={pending} className={submitClass}>
+              <Button
+                type="submit"
+                size="lg"
+                disabled={pending}
+                className="first-run-primary w-full"
+              >
                 {pending ? (
-                  <Trans>Working…</Trans>
+                  <>
+                    <LoaderCircle className="first-run-spinner" aria-hidden="true" />
+                    <Trans>Working…</Trans>
+                  </>
                 ) : mode === "in" ? (
                   <Trans>Continue with email</Trans>
                 ) : mode === "forgot" ? (
@@ -294,32 +310,31 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
               {reset.sso && mode !== "forgot" ? (
                 <Button
                   type="button"
-                  variant="link"
-                  size="sm"
+                  variant="outline"
                   disabled={pending}
-                  className="mt-3 text-muted-foreground"
+                  className="first-run-auth-sso w-full"
                   onClick={() => void signInWithSso()}
                 >
                   <Trans>Continue with {reset.sso.name}</Trans>
                 </Button>
               ) : null}
-              <p className="mt-8 text-muted-foreground">
+              <p className="first-run-auth-footer">
                 {mode === "in" ? (
                   <>
                     <Trans>Don’t have an account?</Trans>{" "}
-                    <Link to="/sign-up" className="font-medium text-foreground">
+                    <Link to="/sign-up">
                       <Trans>Sign up</Trans>
                     </Link>
                   </>
                 ) : mode === "up" ? (
                   <>
                     <Trans>Already have an account?</Trans>{" "}
-                    <Link to="/sign-in" className="font-medium text-foreground">
+                    <Link to="/sign-in">
                       <Trans>Sign in</Trans>
                     </Link>
                   </>
                 ) : (
-                  <Link to="/sign-in" className="font-medium text-foreground">
+                  <Link to="/sign-in" className="first-run-muted-link">
                     <Trans>Back to sign in</Trans>
                   </Link>
                 )}
@@ -419,11 +434,22 @@ export function AuthFrame({
   title,
   onSubmit,
   children,
+  embedded,
+  confirmation,
 }: {
+  embedded?: boolean;
+  confirmation?: boolean;
   title: React.ReactNode;
   onSubmit: (event: React.FormEvent) => void;
   children: React.ReactNode;
 }) {
+  if (embedded)
+    return (
+      <form onSubmit={onSubmit} className="first-run-auth-form" data-confirmation={confirmation}>
+        <h1 aria-live="polite">{title}</h1>
+        {children}
+      </form>
+    );
   return (
     <div className="flex min-h-full items-center justify-center bg-background px-6 py-16 text-foreground">
       <form onSubmit={onSubmit} className="flex w-[460px] flex-col items-center">

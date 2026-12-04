@@ -3115,7 +3115,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const callEndRun = run.trigger === "call_end";
         const callClientNonceForRun = callEndRun ? run.clientNonce : sourceClientNonce;
         const voiceCall = callEndRun || isCallClientNonce(sourceClientNonce);
-        const appConnectionsEnabled =
+        const directOwnedChat =
           !voiceCall &&
           !messagingChannelRun &&
           !thread.groupId &&
@@ -3125,8 +3125,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
           thread.botId === bot.id &&
           (run.trigger === "user" || run.trigger === "follow_up") &&
           sourceMessage?.role === "user" &&
-          sourceMessage.authorUserId === run.userId &&
-          Boolean(deps.connectors?.managedProviders);
+          sourceMessage.authorUserId === run.userId;
+        const appConnectionsEnabled = directOwnedChat && Boolean(deps.connectors?.managedProviders);
         const graphicalToolsAllowed = graphical && acceptsImages && !heldForTakeover;
         const pageBrowserAllowed =
           graphical && browser.describe().capabilities.page && !heldForTakeover;
@@ -3162,6 +3162,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             messagingChannelRun,
             voiceCall,
             appConnectionsEnabled,
+            t3ConnectionEnabled: directOwnedChat && !run.clientNonce?.startsWith("t3-connect:"),
             disabledBuiltinTools: [...disabledBuiltinTools],
           }),
           // Cross-owner agent connections only exist for chat-linked bots.
@@ -4246,6 +4247,35 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           if (PAGE_BROWSER_TOOL_NAMES.has(name) && !pageBrowserAllowed) {
             return { error: "Page browser is unavailable on this computer." };
+          }
+          if (name === "request_t3_connection") {
+            if (!directOwnedChat || run.clientNonce?.startsWith("t3-connect:"))
+              return { error: "T3 Code connection is unavailable for this turn." };
+            if (
+              discovered.some(
+                (tool) =>
+                  tool.route?.connectorId === "mcp" && T3_BINDING_TOOLS.has(tool.route.toolName),
+              )
+            )
+              return { status: "connected", instruction: "Use the available T3 Code tools." };
+            if (
+              !messageSegments.some(
+                (block) => block.kind === "first_run_action" && block.action === "connect_t3",
+              )
+            ) {
+              flushPendingTools();
+              messageSegments.push(
+                {
+                  kind: "text",
+                  text: "I need T3 Code to work on your code. Connect it here and I’ll pick this up.",
+                },
+                { kind: "first_run_action", action: "connect_t3" },
+              );
+            }
+            return {
+              status: "waiting_for_connection",
+              instruction: "End this turn without restating the connection request.",
+            };
           }
           if (name === "connect_app") {
             if (!appConnectionsEnabled) return { error: "App connections require your own chat." };

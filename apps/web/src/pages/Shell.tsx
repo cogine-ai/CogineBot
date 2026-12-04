@@ -4056,6 +4056,21 @@ export function ShellPage() {
     },
     [updateComposerDraft],
   );
+  const refreshModelConnection = useCallback(async () => {
+    const selection = currentSpaceSelectionGeneration();
+    const me = await rpc.me();
+    if (selection !== currentSpaceSelectionGeneration()) return;
+    setBootstrapMe((current) =>
+      current?.userId === me.userId && current.spaceId === me.spaceId
+        ? {
+            ...current,
+            needsModel: me.needsModel,
+            defaultModelUnavailable: me.defaultModelUnavailable,
+          }
+        : current,
+    );
+  }, []);
+
   const sendMessage = useCallback(
     async (
       text: string,
@@ -4250,13 +4265,19 @@ export function ShellPage() {
             throw error;
           });
           if (!isCurrentAttempt()) return false;
-          if (!sent?.runId || !sent?.taskId || !Number.isSafeInteger(sent.seq) || sent.seq < 0) {
+          if (
+            !sent ||
+            !Number.isSafeInteger(sent.seq) ||
+            sent.seq < 0 ||
+            (!("modelRequired" in sent && sent.modelRequired === true) &&
+              !("runId" in sent && sent.runId && sent.taskId))
+          ) {
             throw new Error(t`Send not confirmed. Your draft is kept.`);
           }
           if (!newChat && !reroutedToGroup && stillHere()) {
             setSentMessageScroll({ scope: originThreadKey, seq: sent.seq });
           }
-          if (botTarget && stillHere()) {
+          if (botTarget && stillHere() && "runId" in sent) {
             updateSnapshot((current) =>
               applyThreadSendReceipt(
                 current,
@@ -4269,6 +4290,9 @@ export function ShellPage() {
                 terminalRunReceipts.current,
               ),
             );
+          }
+          if (botTarget && stillHere() && "modelRequired" in sent) {
+            void refreshModelConnection().catch(() => undefined);
           }
           if (sent.deliveredImageHandling && sent.deliveredImageHandling !== input.imageHandling) {
             // The nonce was acknowledged, but the requested change was not sent.
@@ -4334,6 +4358,7 @@ export function ShellPage() {
       bootstrapMe?.spaceId,
       userId,
       flushPendingBrowserNotifications,
+      refreshModelConnection,
       navigate,
       t,
       pages,
@@ -6602,6 +6627,10 @@ export function ShellPage() {
               onRefresh={refreshActiveThread}
               onBotChanged={refreshBots}
               onConnectionsChanged={connectionsChanged}
+              modelConnected={
+                bootstrapMe?.needsModel === false && !bootstrapMe.defaultModelUnavailable
+              }
+              onConnectModel={() => openSettings("models")}
               onAddRoutine={addSkillRoutine}
               canSpeakBot={canSpeakBot}
               speakingMessageId={speakingMessageId}
@@ -8010,6 +8039,7 @@ export function ShellPage() {
             onClose={() => {
               setSettingsOpen(false);
               setSettingsSection("general");
+              void refreshModelConnection().catch(() => undefined);
             }}
           />
         ) : null}

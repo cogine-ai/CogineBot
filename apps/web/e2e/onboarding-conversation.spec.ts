@@ -1,133 +1,168 @@
-import { expect, type Page, test } from "@playwright/test";
-import { captureScreenshot, completeOnboarding, openUserSettings, rpc, signup } from "./helpers";
+import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import type { Bot, McpServer, ThreadSnapshot } from "@rakazo/contracts";
+import { activeBotId, captureScreenshot, rpc } from "./helpers";
 
-function slackCard(page: Page) {
-  return page.getByRole("group", { name: "Slack connection" });
+async function approveT3(
+  page: Page,
+  button: ReturnType<Page["getByRole"]>,
+  info: TestInfo,
+  prefix: string,
+) {
+  const context = page.context();
+  await context.route("http://127.0.0.1:3773/authorize**", (route) => {
+    const authorize = new URL(route.request().url());
+    const callback = new URL(authorize.searchParams.get("redirect_uri")!);
+    expect(callback.origin).toBe(new URL(page.url()).origin);
+    expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+    callback.searchParams.set("code", "fake-t3-code");
+    callback.searchParams.set("state", authorize.searchParams.get("state")!);
+    return route.fulfill({
+      contentType: "text/html",
+      body: `<a href="${callback.href.replaceAll("&", "&amp;")}">Approve</a>`,
+    });
+  });
+  const [popup] = await Promise.all([page.waitForEvent("popup"), button.click()]);
+  await expect(popup.getByRole("link", { name: "Approve" })).toBeVisible();
+  await captureScreenshot(page, info, `${prefix}-waiting`);
+  await popup.getByRole("link", { name: "Approve" }).click();
 }
 
-test("focus choice suggests apps and preserves a completed connection", async ({
-  page,
-}, testInfo) => {
-  const stamp = Date.now();
-  await signup(page, `onboarding-${stamp}@rakazo.test`, "password12", "Robin");
-  await completeOnboarding(page);
+test.describe.configure({ mode: "parallel" });
 
-  await expect(
-    page.getByText("Hey Robin. Fresh start on my side, so I’ll keep this short."),
-  ).toHaveCount(0);
-  await expect(page.getByText("What do you want me on first?", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: /Day-to-day work/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /Research & writing/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /A bit of everything/ })).toBeVisible();
-  await page.mouse.move(1, 1);
-  await captureScreenshot(page, testInfo, "01-focus-choice");
-  await captureScreenshot(page, testInfo, "choice-card-onboarding");
-
-  await page.getByRole("button", { name: /Day-to-day work/ }).click();
-  // The focus step suggests apps but must not rename the bot: the name the
-  // user chose during creation ("Chief") is preserved.
-  await expect(page.locator("main").getByText("Chief", { exact: true })).toBeVisible();
-  await expect(page.getByPlaceholder("Message Chief")).toBeVisible();
-  await expect(page.getByText("Slack", { exact: true })).toBeVisible();
-  await expect(page.getByText("Gmail", { exact: true })).toBeVisible();
-  const connectionCards = page.getByRole("group", { name: / connection$/ });
-  await expect(connectionCards).toHaveCount(3);
-  const cardBoxes = await connectionCards.evaluateAll((cards) =>
-    cards.map((card) => {
-      const { bottom, top } = card.getBoundingClientRect();
-      return { bottom, top };
-    }),
-  );
-  expect(cardBoxes[1].top - cardBoxes[0].bottom).toBeGreaterThanOrEqual(8);
-  expect(cardBoxes[2].top - cardBoxes[1].bottom).toBeGreaterThanOrEqual(8);
-  await page
-    .getByTestId("transcript")
-    .getByText("Hit those three and I’ll start pulling the picture.")
-    .scrollIntoViewIfNeeded();
-  await page.mouse.move(1, 1);
-  await captureScreenshot(page, testInfo, "02-app-suggestions");
-  const authorizeButton = slackCard(page).getByRole("button", { name: "Authorize" });
-  const restingBackground = await authorizeButton.evaluate(
-    (button) => getComputedStyle(button).backgroundColor,
-  );
-  const accentBackground = await authorizeButton.evaluate((button) => {
-    const probe = document.createElement("span");
-    probe.style.backgroundColor = "var(--accent)";
-    button.append(probe);
-    const backgroundColor = getComputedStyle(probe).backgroundColor;
-    probe.remove();
-    return backgroundColor;
-  });
-  expect(accentBackground).not.toBe(restingBackground);
-  await authorizeButton.hover();
-  await expect
-    .poll(() => authorizeButton.evaluate((button) => getComputedStyle(button).backgroundColor))
-    .toBe(accentBackground);
-  await captureScreenshot(page, testInfo, "02-app-suggestions-authorize-hover");
-
-  await authorizeButton.click();
-  await expect(slackCard(page).getByText("Connected", { exact: true })).toBeVisible();
-  await expect(slackCard(page).getByText("Connected", { exact: true })).toHaveCSS("opacity", "1");
-  await expect
-    .poll(async () => {
-      const connections = await rpc<Array<{ provider: string; status: string }>>(
+for (const colorScheme of ["light", "dark"] as const) {
+  for (const skip of [false, true]) {
+    const journey = skip ? "skip" : "connect";
+    test(`first run · ${colorScheme} · ${journey}`, async ({ page }, info) => {
+      test.skip(process.env.AGENT_RUNTIME !== "scripted", "Requires the offline scripted runtime");
+      const prefix = `first-run-${colorScheme}-${journey}`;
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.emulateMedia({ colorScheme });
+      // The offline runtime normally supplies a deployment model. Force just the
+      // onboarding gate and save the real scripted model binding through the API.
+      let modelSaved = false;
+      await page.route("**/rpc/models/connect", async (route) => {
+        const response = await route.fetch();
+        modelSaved = response.ok();
+        await route.fulfill({ response });
+      });
+      await page.route("**/rpc/me", async (route) => {
+        if (modelSaved) return route.continue();
+        const response = await route.fetch();
+        const body = await response.json();
+        await route.fulfill({
+          response,
+          json: {
+            json: {
+              ...body.json,
+              needsModel: true,
+              defaultProvider: "scripted",
+              defaultModel: "scripted",
+            },
+          },
+        });
+      });
+      await page.goto("/");
+      const demo = page.locator("[data-demo-stage]");
+      await expect(demo).toBeVisible();
+      await captureScreenshot(page, info, `${prefix}-01-demo-connect`);
+      for (const stage of [2, 3, 4]) {
+        await expect(demo).toHaveAttribute("data-demo-stage", String(stage), { timeout: 20_000 });
+        await captureScreenshot(page, info, `${prefix}-01-demo-${stage}`);
+      }
+      await expect(page.getByRole("heading", { name: "Create your CogineBot" })).toBeVisible();
+      await captureScreenshot(page, info, `${prefix}-02-register`);
+      await page.getByRole("link", { name: "Sign in", exact: true }).click();
+      await expect(page.getByRole("heading", { name: "Sign in to CogineBot" })).toBeVisible();
+      await captureScreenshot(page, info, `${prefix}-02-sign-in`);
+      await page.getByRole("link", { name: "Sign up", exact: true }).click();
+      await page.getByPlaceholder("Your name").fill("First Run");
+      await page
+        .getByPlaceholder("Your email address")
+        .fill(`first-run-${colorScheme}-${journey}-${Date.now()}@example.test`);
+      await page.getByPlaceholder("Password", { exact: true }).fill("fake-password12");
+      await page.getByRole("button", { name: "Create account", exact: true }).click();
+      await expect(page.getByRole("heading", { name: "Connect a model" })).toBeVisible();
+      await captureScreenshot(page, info, `${prefix}-03-model`);
+      await page.getByLabel("API key", { exact: true }).fill("fake-model-key");
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
+      await expect(
+        page.getByRole("heading", { name: "Connect T3 Code", exact: true }),
+      ).toBeVisible();
+      await captureScreenshot(page, info, `${prefix}-04-t3`);
+      if (skip) {
+        await page.getByRole("button", { name: "Skip", exact: true }).click();
+      } else {
+        await approveT3(
+          page,
+          page.getByRole("button", { name: "Connect T3 Code", exact: true }),
+          info,
+          `${prefix}-04-t3`,
+        );
+        await expect(page.getByRole("heading", { name: "T3 Code connected" })).toBeVisible();
+        await captureScreenshot(page, info, `${prefix}-04-t3-connected`);
+        await page.getByRole("button", { name: "Continue", exact: true }).click();
+      }
+      await expect(page.getByText(/I’m Chief\. I can bring in bots/).last()).toBeVisible();
+      await expect(page.getByRole("button", { name: "Set up the team" })).toBeVisible();
+      const bots = await rpc<Bot[]>(page, "bots/list", {});
+      expect(bots.map(({ name }) => name)).toEqual(["Chief"]);
+      const botId = activeBotId(page);
+      await captureScreenshot(page, info, `${prefix}-05-chief`);
+      if (!skip) {
+        await expect(page.getByText("T3 Code connected", { exact: true })).toBeVisible();
+        const [server] = await rpc<McpServer[]>(page, "mcp/servers/list", {});
+        expect(server?.allowedTools).toContain("orchestrator_capabilities");
+        await page.getByRole("button", { name: "Set up the team" }).click();
+        await expect(
+          page
+            .getByTestId("transcript")
+            .getByText("Set up the product, coding and testing bots", { exact: true })
+            .first(),
+        ).toBeVisible();
+        return;
+      }
+      await expect(
+        page.getByRole("button", { name: "Connect T3 Code", exact: true }),
+      ).toBeEnabled();
+      // Apps can leave an owned local server staged with no coding tool grant.
+      const { id: stagedServerId } = await rpc<{ id: string }>(
         page,
-        "connections/list",
-        {},
+        "mcp/servers/prepareLocalT3",
+        undefined,
       );
-      return connections.some(
-        (connection) => connection.provider === "SLACK" && connection.status === "connected",
+      const [staged] = await rpc<McpServer[]>(page, "mcp/servers/list", {});
+      expect(staged).toMatchObject({ id: stagedServerId, allowedTools: [], allowAllTools: false });
+      const composer = page.getByPlaceholder("Message Chief");
+      await composer.fill("Fix the flaky sign-in test in the shop repo.");
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      const card = page.getByRole("group", { name: "T3 Code" });
+      await expect(card).toBeVisible();
+      await captureScreenshot(page, info, `${prefix}-06-t3-request`);
+      await approveT3(
+        page,
+        card.getByRole("button", { name: "Connect", exact: true }),
+        info,
+        `${prefix}-06-t3-request`,
       );
-    })
-    .toBe(true);
-  await page.mouse.move(1, 1);
-  await captureScreenshot(page, testInfo, "03-slack-connected");
-
-  await page.reload();
-  await expect(slackCard(page).getByText("Connected", { exact: true })).toBeVisible();
-  await page.mouse.move(1, 1);
-  await captureScreenshot(page, testInfo, "04-connected-after-reload");
-});
-
-test("focus choice follows Simplified Chinese UI locale", async ({ page }, testInfo) => {
-  const stamp = Date.now();
-  await signup(page, `onboarding-zh-cn-${stamp}@rakazo.test`, "password12", "Robin");
-  await completeOnboarding(page);
-
-  await expect(page.getByText("What do you want me on first?", { exact: true })).toBeVisible();
-
-  const settings = await openUserSettings(page);
-  const picker = settings.getByTestId("ui-locale-select");
-  await picker.click();
-  await settings.getByRole("option", { name: "简体中文", exact: true }).click();
-  await expect(settings.getByRole("heading", { name: "语言", exact: true })).toBeVisible();
-  await settings.getByRole("button", { name: "关闭用户设置" }).click();
-  await expect(settings).toHaveCount(0);
-
-  await expect(page.getByText("What do you want me on first?", { exact: true })).toHaveCount(0);
-  await expect(page.getByText("你想让我先做什么？", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: /日常工作/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /收件箱和邮件/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /调研和写作/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /什么都做一点/ })).toBeVisible();
-  await page.mouse.move(1, 1);
-  await captureScreenshot(page, testInfo, "choice-card-onboarding-zh-cn");
-});
-
-test("choice refresh failures leave options available for retry", async ({ page }) => {
-  await signup(page, `choice-refresh-${Date.now()}@rakazo.test`, "password12", "Choice Retry");
-  await completeOnboarding(page);
-  const choice = page.getByRole("button", { name: /Day-to-day work/ });
-  await expect(choice).toBeEnabled();
-  // Keep the existing choice rendered while its save succeeds and navigation refresh fails.
-  await page.route("**/rpc/onboarding/choose", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ json: { ok: true } }),
-    }),
-  );
-  await page.route("**/rpc/spaces/list", (route) => route.abort());
-  await Promise.all([page.waitForRequest("**/rpc/spaces/list"), choice.click()]);
-  await expect(choice).toBeEnabled();
-});
+      await expect(card.getByText("Connected", { exact: true })).toBeVisible();
+      const [shared] = await rpc<McpServer[]>(page, "mcp/servers/list", {});
+      expect(shared).toMatchObject({
+        id: stagedServerId,
+        allowedTools: expect.arrayContaining([
+          "orchestrator_capabilities",
+          "t3_thread_launch",
+          "t3_thread_send",
+        ]),
+        allowAllTools: false,
+      });
+      await expect(
+        page
+          .getByTestId("transcript")
+          .getByText("Connected. Starting on the sign-in test now.", { exact: true }),
+      ).toBeVisible();
+      await captureScreenshot(page, info, `${prefix}-07-resumed`);
+      const thread = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
+      expect(thread.messages.filter((message) => message.role === "user")).toHaveLength(1);
+    });
+  }
+}

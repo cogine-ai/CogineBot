@@ -157,6 +157,10 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     kind: z.literal("card"),
     lines: z.array(z.object({ k: z.string(), v: z.string() })),
   }),
+  z.object({
+    kind: z.literal("first_run_action"),
+    action: z.enum(["chief_welcome", "connect_t3", "connect_model"]),
+  }),
   AskMessageBlock,
   z.object({
     kind: z.literal("choice"),

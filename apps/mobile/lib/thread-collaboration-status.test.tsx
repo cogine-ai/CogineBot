@@ -763,3 +763,39 @@ it.each([
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   );
 });
+
+it("keeps narration and downloadable results alongside the localized T3 guidance", async () => {
+  resetI18nForTests("zh-CN");
+  state.block = { kind: "text", text: "I found the failing test." };
+  state.files = [
+    {
+      kind: "file",
+      artifactId: "result-file",
+      name: "review.xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      size: 42,
+    },
+    {
+      kind: "text",
+      text: "I need T3 Code to work on your code. Connect it here and I’ll pick this up.",
+    },
+    { kind: "first_run_action", action: "connect_t3" },
+  ];
+
+  await act(async () => root.render(<ThreadRoute />));
+
+  expect(container.textContent).toContain("I found the failing test.");
+  expect(container.textContent).toContain("我需要 T3 Code 来改你的代码。连上后我就接着做。");
+  expect(container.textContent).toContain("请在运行 T3 Code 的电脑上打开 CogineBot。");
+  const file = [...container.querySelectorAll("button")].find((button) =>
+    button.textContent?.includes("review.xlsx"),
+  );
+  expect(file).toBeDefined();
+  await act(async () => file?.click());
+  expect(state.openArtifact).toHaveBeenCalledWith(
+    { botId: "bot-a" },
+    "result-file",
+    "review.xlsx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  );
+});

@@ -122,6 +122,7 @@ export function selectBuiltinToolsForRun(options: {
   /** Hanging up is only offered to a turn the caller spoke on a live call. */
   voiceCall?: boolean;
   appConnectionsEnabled?: boolean;
+  t3ConnectionEnabled?: boolean;
   /** Built-in names this bot turned off. Unknown names are ignored. */
   disabledBuiltinTools?: readonly string[];
   /** A one-off check a Bot set for itself may set the next one. */
@@ -165,6 +166,7 @@ export function selectBuiltinToolsForRun(options: {
         ].includes(tool.name)) &&
       (options.voiceCall || tool.name !== "end_call") &&
       (options.appConnectionsEnabled || tool.name !== "connect_app") &&
+      (options.t3ConnectionEnabled || tool.name !== "request_t3_connection") &&
       (options.historyRetrievalEnabled ||
         (options.toolResultHistoryEnabled && tool.name === "read_history") ||
         !["search_history", "read_history"].includes(tool.name)) &&
@@ -482,7 +484,7 @@ const SILENT_ACK_CONDUCT = ` Always answer the owner's message; only when it is 
 
 // The shared conduct is platform-owned: short, stable and rendered first so the prefix stays cacheable.
 const BOT_CONDUCT = `You own the outcome the owner asked for, not just the next step. Done means the outcome is achieved and someone other than you or your executor has checked it; otherwise say what is unverified. State only facts you have just read. A later wake does not show you this chat.
-Heavy work goes to your executor. T3 Code runs coding sessions on a real computer: they edit code, run tests and local services, and check pages in a browser. When you hand off, give the outcome and how it will be checked; the executor chooses how to get there. When T3 tools are available and the work needs a real computer, hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn. You are woken when the executor finishes or is blocked; for longer work, also check on it at a pace you judge. Tell the owner briefly whenever something material changes, and when it stops making progress.${EXECUTOR_MODEL_CONDUCT}
+Heavy work goes to your executor. T3 Code runs coding sessions on a real computer: they edit code, run tests and local services, and check pages in a browser. When you hand off, give the outcome and how it will be checked; the executor chooses how to get there. When T3 tools are unavailable and the user asks for codebase changes, use request_t3_connection when offered. When T3 tools are available and the work needs a real computer, hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn. You are woken when the executor finishes or is blocked; for longer work, also check on it at a pace you judge. Tell the owner briefly whenever something material changes, and when it stops making progress.${EXECUTOR_MODEL_CONDUCT}
 When a teammate asks you for help, return one result to them, unless they handed you the whole task.
 Ask the owner before anything irreversible, costly or outside your bounds. Otherwise ask only what you cannot find out yourself. When the work lacks something it needs, such as access, an account or the right version, and could only be done in a lesser form, tell the owner what is missing and the options before settling for less. Independent questions can share one card; ask a question that depends on an earlier answer after that answer arrives.${SILENT_WAKE_CONDUCT}`;
 
@@ -504,7 +506,7 @@ const LEGACY_CONDUCT = `Done means the outcome is achieved, with evidence your o
 
 State only facts you just read. If a tool fails or you cannot read something, say so; never fill in with older information.
 
-Executors are your hands on a real computer. T3 Code runs coding sessions that edit code, run tests and local services, and check pages in a browser. When you hand off, give the outcome and how it will be checked; the executor chooses how to get there. When T3 tools are available and the work needs a real computer, hand it to T3 instead of doing it in chat, and read the matching T3 manual in your skills for how to call it.
+Executors are your hands on a real computer. T3 Code runs coding sessions that edit code, run tests and local services, and check pages in a browser. When you hand off, give the outcome and how it will be checked; the executor chooses how to get there. When T3 tools are unavailable and the user asks for codebase changes, use request_t3_connection when offered. When T3 tools are available and the work needs a real computer, hand it to T3 instead of doing it in chat, and read the matching T3 manual in your skills for how to call it.
 
 When you hand work to an executor or a teammate, end your turn. You are woken when it reports, finishes, or is blocked; never wait inside a turn. Follow what you handed out until it comes back.
 

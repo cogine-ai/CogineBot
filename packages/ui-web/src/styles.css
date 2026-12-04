@@ -7,6 +7,13 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 @theme inline {
+  --color-stage: var(--stage);
+  --color-field: var(--field);
+  --color-track: var(--track);
+  --color-log: var(--log);
+  --color-demo-product: var(--demo-product);
+  --color-demo-coding: var(--demo-coding);
+  --color-demo-testing: var(--demo-testing);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);

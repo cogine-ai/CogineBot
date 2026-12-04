@@ -761,6 +761,13 @@ function Thread({
     currentSpaceSelectionGeneration,
   );
   const [snap, setSnap] = useState<MobileSnapshot | null>(null);
+  const modelScope = JSON.stringify([ownerUserId, sessionEpoch, spaceEpoch]);
+  const latestModelGuidance = snap?.messages.findLast((message) =>
+    message.blocks.some(
+      (block) => block.kind === "first_run_action" && block.action === "connect_model",
+    ),
+  )?.id;
+  const [modelConnection, setModelConnection] = useState<{ scope: string; connected: boolean }>();
   const snapRef = useRef<MobileSnapshot | null>(null);
   const seenMemoryCleanupNotices = useRef(new Map<string, boolean>());
   const pendingMemoryCleanupClears = useRef(new Set<string>());
@@ -2135,6 +2142,23 @@ function Thread({
     }, [botId, readOnly, markReadIfVisible, refreshMentionBots]),
   );
 
+  useFocusEffect(
+    useCallback(() => {
+      if (!botId || !latestModelGuidance) return;
+      const abort = new AbortController();
+      void rpc<MobileMe>("me", {}, { signal: abort.signal })
+        .then((me) => {
+          if (!abort.signal.aborted && me.userId === ownerUserId)
+            setModelConnection({
+              scope: modelScope,
+              connected: !me.needsModel && !me.defaultModelUnavailable,
+            });
+        })
+        .catch(() => undefined);
+      return () => abort.abort();
+    }, [botId, latestModelGuidance, modelScope, ownerUserId]),
+  );
+
   // Kept apart from the effect above: its callbacks change with every streamed message, and
   // each re-run would close and reopen the thread, restarting the Android notification poller.
   useFocusEffect(
@@ -3270,6 +3294,9 @@ function Thread({
           onCall={onCall}
           canSpeak={canSpeak(speaker?.voiceId)}
           canAnswer={!readOnly && message.id === answerableAskMessageId}
+          modelConnected={
+            modelConnection?.scope === modelScope ? modelConnection.connected : undefined
+          }
           delegatedApprovals={delegatedApprovals.get(message.id)}
           onAnswerDelegated={answerDelegated}
           highlighted={highlightedMessageId === message.id}
@@ -3294,6 +3321,8 @@ function Thread({
       snap?.activeRuns,
       snap?.run,
       mentionBots,
+      modelConnection,
+      modelScope,
       displayName,
       reactionView.reactions,
       inGroup,

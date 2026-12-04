@@ -1517,6 +1517,7 @@ msgid "Connect"
 msgstr "Verbinden"
 
 #: src/pages/Onboarding.tsx
+#: src/pages/shell/FirstRunAction.tsx
 msgid "Connect a model"
 msgstr "Modell verbinden"
 
@@ -5020,6 +5021,7 @@ msgstr "Skill {0}"
 
 #: src/components/integrations/IntegrationSetup.tsx
 #: src/pages/Shell.tsx
+#: src/pages/Onboarding.tsx
 msgid "Skip"
 msgstr "Überspringen"
 
@@ -7885,6 +7887,286 @@ msgstr "Gespeicherter Wert"
 msgid "Save without unavailable backups?"
 msgstr "Ohne nicht verfügbare Ersatzmodelle speichern?"
 
+#: src/pages/first-run-demo.tsx
+msgid "2 flows checked"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "3 bots"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "42 tests passed"
+msgstr ""
+
+#: src/pages/shell/MessageView.tsx
+msgid "Accepted by channel"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Add a reorder button to past orders in the shop app."
+msgstr ""
+
+#: src/pages/model-picker.tsx
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Add provider"
+msgstr ""
+
+#: src/pages/first-run-t3.tsx
+msgid "Advanced options"
+msgstr ""
+
+#: src/lib/use-local-t3.ts
+msgid "Allow pop-ups to connect T3 Code."
+msgstr ""
+
+#: src/pages/shell/MessageView.tsx
+msgid "An attachment could not be sent."
+msgstr ""
+
+#: src/pages/first-run-t3.tsx
+msgid "Approve in T3 Code to finish."
+msgstr ""
+
+#: src/pages/shell/MessageView.tsx
+msgid "Ask the recipient to send a new WhatsApp message before replying."
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "by Milo"
+msgstr ""
+
+#: src/pages/shell/MessageView.tsx
+msgid "Channel delivery unconfirmed"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Checked it on web and iOS. Out-of-stock items are skipped with a note."
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Coding works through T3"
+msgstr ""
+
+#: src/pages/ModelSettingsOverlay.tsx
+#: src/pages/Onboarding.tsx
+msgid "Confirm this model for the current API key, or choose another."
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Connect T3"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+#: src/pages/first-run-t3.tsx
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Connect T3 Code"
+msgstr ""
+
+#: src/pages/shell/MessageView.tsx
+msgid "Copy failed"
+msgstr ""
+
+#: src/lib/use-local-t3.ts
+msgid "Could not connect T3 Code"
+msgstr ""
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Could not continue the task"
+msgstr ""
+
+#: src/pages/Onboarding.tsx
+msgid "Could not load onboarding"
+msgstr ""
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Could not send message"
+msgstr ""
+
+#: src/pages/shell/MessageView.tsx
+msgid "Could not send to channel"
+msgstr ""
+
+#: src/pages/shell/MessageView.tsx
+msgid "Delivered to channel"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Demo progress"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Done when"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Done. Pull request #128 is ready."
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Edge cases"
+msgstr ""
+
+#: src/pages/first-run-t3.tsx
+msgid "Enable T3 Code in Apps, then check again."
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Flow"
+msgstr ""
+
+#: src/pages/first-run-t3.tsx
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Get T3 Code"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Goal"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Handing it to T3 Code."
+msgstr ""
+
+#: src/pages/shell/MessageView.tsx
+msgid "I need T3 Code to work on your code. Connect it here and I’ll pick this up."
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "I wrote the spec. Reorder copies the old cart and checks stock first."
+msgstr ""
+
+#: src/pages/shell/MessageView.tsx
+msgid "I’m Chief. I can bring in bots that do real engineering work with you:\n"
+"\n"
+"**Product** turns your idea into a spec.\n"
+"\n"
+"**Coding** writes the code through T3 Code on this computer.\n"
+"\n"
+"**Testing** runs it and tells you what breaks.\n"
+"\n"
+"Tell me what you’re building and I’ll set them up."
+msgstr ""
+
+#: src/pages/model-picker.tsx
+msgid "No matching providers"
+msgstr ""
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Not responding on this computer"
+msgstr ""
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Not running on this computer"
+msgstr ""
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Open CogineBot on the computer running T3 Code."
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Orders → Reorder → cart opens with the same items."
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Out-of-stock items are skipped with a note."
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Page · spec"
+msgstr ""
+
+#: src/pages/shell/MessageView.tsx
+msgid "Partially sent to channel"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Product"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Product writes the spec"
+msgstr ""
+
+#: src/pages/model-picker.tsx
+msgid "Provider options"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Ready for your review."
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Rebuy a past order in one tap."
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Reorder from past orders"
+msgstr ""
+
+#: src/pages/Welcome.tsx
+msgid "Replay demo"
+msgstr ""
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Runs coding agents on this computer"
+msgstr ""
+
+#: src/pages/shell/MessageView.tsx
+msgid "Sending to channel"
+msgstr ""
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Set up the product, coding and testing bots"
+msgstr ""
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Set up the team"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Shop team"
+msgstr ""
+
+#: src/pages/Welcome.tsx
+msgid "Step {step} of {total}"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+#: src/pages/first-run-t3.tsx
+#: src/pages/shell/FirstRunAction.tsx
+msgid "T3 Code connected"
+msgstr ""
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "T3 Code isn’t available here."
+msgstr ""
+
+#: src/pages/first-run-t3.tsx
+msgid "T3 Code isn’t running on this computer."
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Testing checks it"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Works on web and iOS; tests pass."
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "You ask"
+msgstr ""
+
+#: src/pages/first-run-t3.tsx
+msgid "Your bots hand coding work to T3 Code on this computer."
+msgstr ""
+
+#. js-lingui-explicit-id
+#: src/pages/shell/MessageView.tsx
+msgid "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task."
+msgstr ""
+
 #: src/pages/T3SessionPanel.tsx
 msgid "Completed"
 msgstr "Abgeschlossen"
@@ -7904,3 +8186,11 @@ msgstr "Du hast keinen Zugriff auf diese T3-Sitzung."
 #: src/pages/T3SessionPanel.tsx
 msgid "Could not refresh the T3 session."
 msgstr "Die T3-Sitzung konnte nicht aktualisiert werden."
+
+#: src/pages/shell/MessageView.tsx
+msgid "I need a model to help with your requests. Connect one here to get started."
+msgstr "Ich brauche ein Modell, um dir bei deinen Anfragen zu helfen. Verbinde hier ein Modell."
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Model connected"
+msgstr "Modell verbunden"

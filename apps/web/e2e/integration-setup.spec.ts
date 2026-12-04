@@ -138,6 +138,9 @@ test("setup exposes all integration choices and saves only the selected provider
     saved.push(route.request().postDataJSON());
     return route.fulfill({ json: { json: { ok: true } } });
   });
+  await page.route("**/rpc/mcp/servers/localT3Setup", (route) =>
+    route.fulfill({ json: { json: null } }),
+  );
   await signup(page, `integration-setup-${Date.now()}@rakazo.test`, "password12", "Setup Test");
   await expect(page.getByRole("heading", { name: "Server integrations" })).toBeVisible();
   for (const name of ["Direct MCP", "Composio", "Pipedream", "Executor"]) {
@@ -209,6 +212,7 @@ test("direct MCP connects a catalog result without asking for a URL and explicit
     return route.fulfill({ json: { json: { status: "already_connected" } } });
   });
   await signup(page, `direct-mcp-setup-${Date.now()}@rakazo.test`, "password12", "Direct MCP");
+  await page.getByRole("button", { name: "Advanced options", exact: true }).click();
   await page.getByRole("textbox", { name: "Search apps", exact: true }).fill("Notion");
   await page.getByRole("button", { name: "Search integrations.sh", exact: true }).click();
   await expect(page.getByText("Notion", { exact: true })).toBeVisible();
@@ -257,6 +261,9 @@ test("Executor reconnect saves a replacement token before authorization", async 
         },
       },
     }),
+  );
+  await page.route("**/rpc/mcp/servers/localT3Setup", (route) =>
+    route.fulfill({ json: { json: null } }),
   );
   await signup(page, `executor-reconnect-${Date.now()}@rakazo.test`, "password12", "Executor Test");
   await expect(page.getByRole("heading", { name: "Server integrations" })).toBeVisible();
@@ -361,6 +368,9 @@ test("configured server owners manage providers from settings", async ({ page },
         },
       },
     }),
+  );
+  await page.route("**/rpc/mcp/servers/localT3Setup", (route) =>
+    route.fulfill({ json: { json: null } }),
   );
   await signup(page, `configured-owner-${Date.now()}@rakazo.test`, "password12", "Server Owner");
   await expect(page.getByRole("heading", { name: "Server integrations" })).toBeHidden();

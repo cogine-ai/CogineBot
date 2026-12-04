@@ -1,0 +1,202 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="avatar-1" viewBox="0 4 100 100">
+    <g transform="translate(-12.5 -12.5) scale(1.25)">
+    <path d="M39.61 19Q50 13 60.39 19l11.26 6.5q10.39 6 10.39 18v13q0 12-10.39 18L60.39 81Q50 87 39.61 81l-11.26-6.5q-10.39-6-10.39-18v-13q0-12 10.39-18Z" fill="#F3AE6F">
+    </path>
+    <g transform="translate(20 45)">
+    <g class="look">
+    <g class="ey">
+    <g transform="translate(9.5)">
+    <path d="M8 2.6a5.4 5.4 0 1 1 0 10.8a5.4 5.4 0 1 1 0-10.8Z" fill="#18252D">
+    </path>
+    </g>
+    <g transform="translate(34.5)">
+    <path d="M8 2.6a5.4 5.4 0 1 1 0 10.8a5.4 5.4 0 1 1 0-10.8Z" fill="#18252D">
+    </path>
+    </g>
+    </g>
+    </g>
+    </g>
+    </g>
+  </symbol>
+  <symbol id="avatar-2" viewBox="0 4 100 100">
+    <g transform="translate(-12.5 -12.5) scale(1.25)">
+    <path d="M39.48 21.64Q50 14 60.52 21.64l15.1 10.98q10.52 7.64 6.5 20l-5.77 17.76q-4.01 12.36-17.01 12.36H40.66q-13 0-17.01-12.36l-5.77-17.76q-4.02-12.36 6.5-20Z" fill="#6AA8F0">
+    </path>
+    <g transform="matrix(.95 0 0 .95 21.5 48.4)">
+    <g class="look">
+    <g class="ey">
+    <g transform="translate(9.5)">
+    <path d="M2 10.2q6-6.6 12 0" fill="none" stroke="#18252D" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">
+    </path>
+    </g>
+    <g transform="translate(34.5)">
+    <path d="M2 10.2q6-6.6 12 0" fill="none" stroke="#18252D" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">
+    </path>
+    </g>
+    </g>
+    </g>
+    </g>
+    </g>
+  </symbol>
+  <symbol id="avatar-3" viewBox="0 4 100 100">
+    <g transform="translate(-12.5 -12.5) scale(1.25)">
+    <path d="M16 31q0-15 15-15h38q15 0 15 15v38q0 15-15 15H31q-15 0-15-15Z" fill="#A5ADEB">
+    </path>
+    <g transform="translate(20 46)">
+    <g class="look">
+    <g class="ey">
+    <g transform="translate(9.5)">
+    <path d="M2 10.2q6-6.6 12 0" fill="none" stroke="#18252D" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">
+    </path>
+    </g>
+    <g transform="translate(34.5)">
+    <path d="M2 10.2q6-6.6 12 0" fill="none" stroke="#18252D" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">
+    </path>
+    </g>
+    </g>
+    </g>
+    </g>
+    </g>
+  </symbol>
+  <symbol id="avatar-4" viewBox="0 4 100 100">
+    <g transform="translate(-12.5 -12.5) scale(1.25)">
+    <path d="M39.39 21.61Q50 11 60.61 21.61l17.78 17.78Q89 50 78.39 60.61L60.61 78.39Q50 89 39.39 78.39L21.61 60.61Q11 50 21.61 39.39Z" fill="#A982F0">
+    </path>
+    <g transform="matrix(.82 0 0 .82 25.4 46.44)">
+    <g class="look">
+    <g class="ey">
+    <g transform="translate(9.5)">
+    <path d="M8 2.6a5.4 5.4 0 1 1 0 10.8a5.4 5.4 0 1 1 0-10.8Z" fill="#18252D">
+    </path>
+    </g>
+    <g transform="translate(34.5)">
+    <path d="M8 2.6a5.4 5.4 0 1 1 0 10.8a5.4 5.4 0 1 1 0-10.8Z" fill="#18252D">
+    </path>
+    </g>
+    </g>
+    </g>
+    </g>
+    </g>
+  </symbol>
+  <symbol id="avatar-5" viewBox="0 4 100 100">
+    <g transform="translate(-12.5 -12.5) scale(1.25)">
+    <path d="M50 16a34 34 0 1 1 0 68a34 34 0 1 1 0-68Z" fill="#8DC9AC">
+    </path>
+    <g transform="translate(20 46)">
+    <g class="look">
+    <g class="ey">
+    <g transform="translate(9.5)">
+    <path d="M2 10.2q6-6.6 12 0" fill="none" stroke="#18252D" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">
+    </path>
+    </g>
+    <g transform="translate(34.5)">
+    <path d="M2 10.2q6-6.6 12 0" fill="none" stroke="#18252D" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">
+    </path>
+    </g>
+    </g>
+    </g>
+    </g>
+    </g>
+  </symbol>
+  <symbol id="avatar-6" viewBox="0 4 100 100">
+    <g transform="translate(-12.5 -12.5) scale(1.25)">
+    <path d="M50 11a22 22 0 0 1 22 22v34a22 22 0 0 1-44 0V33a22 22 0 0 1 22-22Z" fill="#5ECDBE">
+    </path>
+    <g transform="matrix(.85 0 0 .85 24.5 43.2)">
+    <g class="look">
+    <g class="ey">
+    <g transform="translate(9.5)">
+    <path d="M8 2.6a5.4 5.4 0 1 1 0 10.8a5.4 5.4 0 1 1 0-10.8Z" fill="#18252D">
+    </path>
+    </g>
+    <g transform="translate(34.5)">
+    <path d="M8 2.6a5.4 5.4 0 1 1 0 10.8a5.4 5.4 0 1 1 0-10.8Z" fill="#18252D">
+    </path>
+    </g>
+    </g>
+    </g>
+    </g>
+    </g>
+  </symbol>
+  <symbol id="avatar-7" viewBox="0 4 100 100">
+    <g transform="translate(-12.5 -12.5) scale(1.25)">
+    <path d="M18 84V46c0-18 14-32 32-32s32 14 32 32v38c0 2.2-1.8 4-4 4H22c-2.2 0-4-1.8-4-4" fill="#F08DB6">
+    </path>
+    <g transform="matrix(.95 0 0 .95 21.5 47.4)">
+    <g class="look">
+    <g class="ey">
+    <g transform="translate(9.5)">
+    <path d="M8 2.6a5.4 5.4 0 1 1 0 10.8a5.4 5.4 0 1 1 0-10.8Z" fill="#18252D">
+    </path>
+    </g>
+    <g transform="translate(34.5)">
+    <path d="M8 2.6a5.4 5.4 0 1 1 0 10.8a5.4 5.4 0 1 1 0-10.8Z" fill="#18252D">
+    </path>
+    </g>
+    </g>
+    </g>
+    </g>
+    </g>
+  </symbol>
+  <symbol id="avatar-8" viewBox="0 4 100 100">
+    <g transform="translate(-12.5 -12.5) scale(1.25)">
+    <path d="M39.61 19Q50 13 60.39 19l11.26 6.5q10.39 6 10.39 18v13q0 12-10.39 18L60.39 81Q50 87 39.61 81l-11.26-6.5q-10.39-6-10.39-18v-13q0-12 10.39-18Z" fill="#F3AE6F">
+    </path>
+    <g transform="translate(20 45)">
+    <g class="look">
+    <g class="ey">
+    <g transform="translate(9.5)">
+    <path d="M8 2.6a5.4 5.4 0 1 1 0 10.8a5.4 5.4 0 1 1 0-10.8Z" fill="#18252D">
+    </path>
+    </g>
+    <g transform="translate(34.5)">
+    <path d="M8 2.6a5.4 5.4 0 1 1 0 10.8a5.4 5.4 0 1 1 0-10.8Z" fill="#18252D">
+    </path>
+    </g>
+    </g>
+    </g>
+    </g>
+    </g>
+  </symbol>
+  <symbol id="avatar-9" viewBox="0 4 100 100">
+    <g transform="translate(-12.5 -12.5) scale(1.25)">
+    <path d="M16 31q0-15 15-15h38q15 0 15 15v38q0 15-15 15H31q-15 0-15-15Z" fill="#A5ADEB">
+    </path>
+    <g transform="translate(20 46)">
+    <g class="look">
+    <g class="ey">
+    <g transform="translate(9.5)">
+    <path d="M2 10.2q6-6.6 12 0" fill="none" stroke="#18252D" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">
+    </path>
+    </g>
+    <g transform="translate(34.5)">
+    <path d="M2 10.2q6-6.6 12 0" fill="none" stroke="#18252D" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">
+    </path>
+    </g>
+    </g>
+    </g>
+    </g>
+    </g>
+  </symbol>
+  <symbol id="avatar-10" viewBox="0 4 100 100">
+    <g transform="translate(-12.5 -12.5) scale(1.25)">
+    <path d="M50 16a34 34 0 1 1 0 68a34 34 0 1 1 0-68Z" fill="#8DC9AC">
+    </path>
+    <g transform="translate(20 46)">
+    <g class="look">
+    <g class="ey">
+    <g transform="translate(9.5)">
+    <path d="M2 10.2q6-6.6 12 0" fill="none" stroke="#18252D" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">
+    </path>
+    </g>
+    <g transform="translate(34.5)">
+    <path d="M2 10.2q6-6.6 12 0" fill="none" stroke="#18252D" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">
+    </path>
+    </g>
+    </g>
+    </g>
+    </g>
+    </g>
+  </symbol>
+</svg>

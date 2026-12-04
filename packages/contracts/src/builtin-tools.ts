@@ -19,6 +19,7 @@ export const BUILTIN_TOOL_NAMES = [
   "message_user",
   "request_secret",
   "connect_app",
+  "request_t3_connection",
   "generate_secret",
   "list_secrets",
   "secret_request",

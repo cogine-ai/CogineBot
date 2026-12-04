@@ -364,6 +364,8 @@ async function main() {
     const t3Fixture = t3SessionFixture();
     const handles = await createApp({
       ...scriptedFixture,
+      mcpAllowPrivateEndpoint: true,
+      localT3Probe: async () => true,
       databaseUrl,
       prisma: undefined,
       pageSharingEnabled: true,

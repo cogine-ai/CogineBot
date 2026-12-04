@@ -70,6 +70,7 @@ type MessageRowProps = {
   onCall: boolean;
   canSpeak: boolean;
   canAnswer: boolean;
+  modelConnected?: boolean;
   delegatedApprovals?: DelegatedApproval[];
   onAnswerDelegated: (approval: DelegatedApproval, action: string) => Promise<void>;
   highlighted: boolean;
@@ -101,6 +102,7 @@ export const MessageRow = memo(function MessageRow({
   onCall,
   canSpeak,
   canAnswer,
+  modelConnected,
   delegatedApprovals,
   onAnswerDelegated,
   highlighted,
@@ -448,6 +450,7 @@ export const MessageRow = memo(function MessageRow({
                     bots={bots}
                     members={members}
                     canAnswer={canAnswer}
+                    modelConnected={modelConnected}
                     onAnswer={actions.answer}
                     onOpenBot={actions.openBot}
                     onOpenComputer={actions.openComputer}

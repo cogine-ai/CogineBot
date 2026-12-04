@@ -15,6 +15,7 @@ import {
   askUserBatchQuestions,
   isToolActivityBlock,
   messageBlocksForQuestionCards,
+  modelConnectionPrompt,
   plainTextFromMarkdown,
   replyAttachment,
   TAKEOVER_REMINDER_TEXT,
@@ -63,6 +64,7 @@ import {
   toolStepCount,
 } from "../../lib/tool-activity-view";
 import { ReplyLine } from "./chat-context";
+import { FirstRunAction, FirstRunModelAction } from "./FirstRunAction";
 import { SentMentionText, useBotIdentityTextColor } from "./mention-display";
 import {
   AppConnectCard,
@@ -312,6 +314,8 @@ export const MessageView = memo(function MessageView({
   onRefresh,
   onBotChanged,
   onConnectionsChanged,
+  modelConnected,
+  onConnectModel,
   onAddRoutine,
   voiceReady,
   speaking,
@@ -347,6 +351,8 @@ export const MessageView = memo(function MessageView({
   onRefresh: () => Promise<void>;
   onBotChanged: () => Promise<void>;
   onConnectionsChanged: () => void;
+  modelConnected?: boolean;
+  onConnectModel?: () => void;
   onAddRoutine: (name: string, prompt: string) => void;
   voiceReady: boolean;
   speaking: boolean;
@@ -757,6 +763,28 @@ export const MessageView = memo(function MessageView({
               />
             );
           }
+          if (block.kind === "first_run_action") {
+            if (message.role !== "bot") return null;
+            if (block.action === "connect_model")
+              return (
+                <FirstRunModelAction
+                  key={i}
+                  connected={modelConnected}
+                  onConnect={readOnly ? undefined : onConnectModel}
+                />
+              );
+            if (!("botId" in artifactTarget) || !artifactTarget.botId) return null;
+            return (
+              <FirstRunAction
+                key={i}
+                action={block.action}
+                botId={artifactTarget.botId}
+                messageId={message.id}
+                readOnly={readOnly}
+                className={cardClass}
+              />
+            );
+          }
           if (block.kind === "app_connect") {
             const botId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
             if (!botId) return null;
@@ -876,14 +904,49 @@ export const MessageView = memo(function MessageView({
             );
           }
           if (block.kind === "text") {
+            const modelPrompt =
+              block.text === modelConnectionPrompt &&
+              blocks.some(
+                (candidate) =>
+                  candidate.kind === "first_run_action" && candidate.action === "connect_model",
+              );
+            if (modelPrompt && modelConnected) return null;
+            const firstRun = blocks.find((candidate) => candidate.kind === "first_run_action");
+            if (
+              firstRun?.action === "connect_t3" &&
+              block.text ===
+                "I need T3 Code to work on your code. Connect it here and I’ll pick this up." &&
+              message.role === "bot" &&
+              "botId" in artifactTarget &&
+              artifactTarget.botId
+            )
+              return null;
+            const chiefWelcome =
+              firstRun?.action === "chief_welcome" &&
+              blocks.find((candidate) => candidate.kind === "text") === block;
+            const text = modelPrompt
+              ? t`I need a model to help with your requests. Connect one here to get started.`
+              : chiefWelcome
+                ? t`I’m Chief. I can bring in bots that do real engineering work with you:
+
+- **Product** turns your idea into a spec.
+- **Coding** writes the code through T3 Code on this computer.
+- **Testing** runs it and tells you what breaks.
+
+Tell me what you’re building and I’ll set them up.`
+                : block.text;
             return (
               <div
                 key={i}
                 className="flex w-fit max-w-full justify-start [@media(hover:none)]:w-full"
               >
-                <div data-testid="message-bot-bubble" className={botTextClass} dir="auto">
+                <div
+                  data-testid={chiefWelcome ? "chief-welcome-bubble" : "message-bot-bubble"}
+                  className={botTextClass}
+                  dir="auto"
+                >
                   <div data-quote-message-id={quoteMessageId}>
-                    <ChatMarkdown onOpenPage={openPage}>{block.text}</ChatMarkdown>
+                    <ChatMarkdown onOpenPage={openPage}>{text}</ChatMarkdown>
                   </div>
                   {voiceReady ? (
                     <button

@@ -43,10 +43,88 @@ export class ThirdPartyConnectorEmulator {
     if (url.hostname === "api.example.test") return this.openapi(url, init);
     if (url.hostname === "graphql.example.test") return this.graphql(url, init);
     if (url.hostname === "catalog.example.test") return this.catalog(url);
+    const t3 = await this.localT3(url, input, init);
+    if (t3) return t3;
     const native = this.nativeReadOnly(url, init);
     if (native) return native;
     throw new Error(`Third-party connector emulator received unexpected URL ${url}`);
   };
+
+  private async localT3(
+    url: URL,
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ): Promise<Response | undefined> {
+    const resource = "http://127.0.0.1:3773";
+    const issuer = resource;
+    if (url.origin !== resource) return undefined;
+    const request = input instanceof Request && !init ? input : new Request(input, init);
+    if (url.origin === resource && url.pathname === "/mcp") {
+      if (request.headers.get("authorization") !== "Bearer fake-t3-access") {
+        return new Response(null, {
+          status: 401,
+          headers: {
+            "WWW-Authenticate": `Bearer resource_metadata="${resource}/.well-known/oauth-protected-resource/mcp"`,
+          },
+        });
+      }
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const rpc = (await request.json()) as Record<string, unknown>;
+      if (rpc.method === "initialize")
+        return jsonRpc(rpc.id, {
+          protocolVersion: String(
+            (rpc.params as Record<string, unknown> | undefined)?.protocolVersion ?? "2025-06-18",
+          ),
+          capabilities: { tools: {} },
+          serverInfo: { name: "t3-fixture", version: "1.0.0" },
+        });
+      if (rpc.method === "tools/list")
+        return jsonRpc(rpc.id, {
+          tools: [{ name: "t3_thread_launch", inputSchema: { type: "object", properties: {} } }],
+        });
+      return rpc.id
+        ? jsonRpcError(rpc.id, -32601, "Unknown test method")
+        : new Response(null, { status: 202 });
+    }
+    if (
+      url.origin === resource &&
+      url.pathname.startsWith("/.well-known/oauth-protected-resource")
+    ) {
+      return Response.json({ resource: `${resource}/mcp`, authorization_servers: [issuer] });
+    }
+    if (url.pathname === "/.well-known/oauth-authorization-server")
+      return Response.json({
+        issuer,
+        authorization_endpoint: `${issuer}/authorize`,
+        token_endpoint: `${issuer}/token`,
+        registration_endpoint: `${issuer}/register`,
+        response_types_supported: ["code"],
+        grant_types_supported: ["authorization_code"],
+        code_challenge_methods_supported: ["S256"],
+      });
+    if (url.pathname === "/register") {
+      const registration = (await request.json()) as Record<string, unknown>;
+      return Response.json(
+        {
+          client_id: "fake-t3-client",
+          redirect_uris: registration.redirect_uris,
+          token_endpoint_auth_method: "none",
+        },
+        { status: 201 },
+      );
+    }
+    if (url.pathname === "/token") {
+      const fields = new URLSearchParams(await request.text());
+      if (fields.get("code") !== "fake-t3-code" || !fields.get("code_verifier"))
+        return Response.json({ error: "invalid_grant" }, { status: 400 });
+      return Response.json({
+        access_token: "fake-t3-access",
+        token_type: "Bearer",
+        expires_in: 3600,
+      });
+    }
+    return undefined;
+  }
 
   /** Native browser journeys use synthetic identities and fixed read-only resources only. */
   private nativeReadOnly(url: URL, init?: RequestInit): Response | undefined {

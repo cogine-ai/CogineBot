@@ -1,6 +1,6 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { filterModelCatalog } from "@rakazo/core";
-import { Check, ChevronsUpDown, Plus, Search } from "lucide-react";
+import { Check, ChevronDown, ChevronsUpDown, Plus, Search } from "lucide-react";
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ModelCatalogEntry } from "../lib/model-auth";
@@ -10,6 +10,7 @@ export function ModelPicker({
   label,
   fallback,
   onAdd,
+  pickingProvider = false,
   value,
   disabled,
   onChange,
@@ -18,6 +19,7 @@ export function ModelPicker({
   label?: string;
   fallback?: string;
   onAdd?: () => void;
+  pickingProvider?: boolean;
   value: string;
   disabled: boolean;
   onChange: (value: string) => void;
@@ -36,13 +38,13 @@ export function ModelPicker({
   const groups = useMemo(() => {
     const grouped = new Map<string, ModelCatalogEntry[]>();
     for (const option of filteredOptions) {
-      const key = option.providerName ?? option.provider;
+      const key = pickingProvider ? "" : (option.providerName ?? option.provider);
       const list = grouped.get(key);
       if (list) list.push(option);
       else grouped.set(key, [option]);
     }
     return [...grouped].map(([name, entries]) => ({ name, entries }));
-  }, [filteredOptions]);
+  }, [filteredOptions, pickingProvider]);
   const groupRanges = useMemo(() => {
     let index = 0;
     return groups.map((group) => {
@@ -206,7 +208,11 @@ export function ModelPicker({
           ) : null}
         </span>
         <span className="ml-3 shrink-0 text-muted-foreground" aria-hidden="true">
-          <ChevronsUpDown size={16} strokeWidth={1.8} />
+          {pickingProvider ? (
+            <ChevronDown size={16} strokeWidth={1.6} />
+          ) : (
+            <ChevronsUpDown size={16} strokeWidth={1.8} />
+          )}
         </span>
       </button>
       {open && !disabled ? (
@@ -223,12 +229,12 @@ export function ModelPicker({
               type="text"
               value={query}
               role="combobox"
-              aria-label={t`Search models`}
+              aria-label={pickingProvider ? t`Search providers` : t`Search models`}
               aria-controls={listboxId}
               aria-expanded={open}
               aria-autocomplete="list"
               aria-activedescendant={activeDescendantId}
-              placeholder={t`Search models`}
+              placeholder={pickingProvider ? t`Search providers` : t`Search models`}
               onChange={(event) => {
                 setQuery(event.target.value);
                 setHighlightedIndex(0);
@@ -240,11 +246,11 @@ export function ModelPicker({
           <div
             id={listboxId}
             role="listbox"
-            aria-label={t`Model options`}
+            aria-label={pickingProvider ? t`Provider options` : t`Model options`}
             className="rk-scroll max-h-64 overflow-y-auto py-1"
           >
             {groupRanges.map((group) => (
-              <fieldset key={group.name} aria-label={group.name}>
+              <fieldset key={group.name} aria-label={group.name || undefined}>
                 {groupRanges.length > 1 ? (
                   <p className="px-3 pb-1 pt-2 text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground/80">
                     {group.name}
@@ -256,6 +262,7 @@ export function ModelPicker({
                     <ModelOption
                       key={`${option.provider}:${option.id}`}
                       option={option}
+                      pickingProvider={pickingProvider}
                       optionDomId={optionDomId(index)}
                       index={index}
                       value={value}
@@ -270,7 +277,11 @@ export function ModelPicker({
             ))}
             {filteredOptions.length === 0 ? (
               <p className="px-3 py-2 text-[13px] text-muted-foreground">
-                <Trans>No matching models</Trans>
+                {pickingProvider ? (
+                  <Trans>No matching providers</Trans>
+                ) : (
+                  <Trans>No matching models</Trans>
+                )}
               </p>
             ) : null}
           </div>
@@ -295,6 +306,7 @@ export function ModelPicker({
 
 function ModelOption({
   option,
+  pickingProvider,
   optionDomId,
   index,
   value,
@@ -304,6 +316,7 @@ function ModelOption({
   onOptionKeyDown,
 }: {
   option: ModelCatalogEntry;
+  pickingProvider: boolean;
   optionDomId: string;
   index: number;
   value: string;
@@ -331,7 +344,7 @@ function ModelOption({
     >
       <span className="min-w-0 truncate">{option.label}</span>
       <span className="flex shrink-0 items-center gap-2 text-[12px] text-muted-foreground">
-        {option.billing.toLowerCase().includes("free") ? t`Free` : null}
+        {!pickingProvider && option.billing.toLowerCase().includes("free") ? t`Free` : null}
         {option.id === value ? (
           <Check size={14} strokeWidth={2} className="text-foreground" aria-hidden="true" />
         ) : null}

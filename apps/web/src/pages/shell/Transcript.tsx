@@ -84,6 +84,8 @@ export const Transcript = memo(function Transcript({
   onRefresh,
   onBotChanged,
   onConnectionsChanged,
+  modelConnected,
+  onConnectModel,
   onAddRoutine,
   canSpeakBot,
   speakingMessageId,
@@ -132,6 +134,8 @@ export const Transcript = memo(function Transcript({
   onRefresh: () => Promise<void>;
   onBotChanged: () => Promise<void>;
   onConnectionsChanged: () => void;
+  modelConnected?: boolean;
+  onConnectModel?: () => void;
   onAddRoutine: (name: string, prompt: string) => void;
   canSpeakBot: (botId?: string) => boolean;
   speakingMessageId: string | null;
@@ -592,6 +596,8 @@ export const Transcript = memo(function Transcript({
                         onRefresh={onRefresh}
                         onBotChanged={onBotChanged}
                         onConnectionsChanged={onConnectionsChanged}
+                        modelConnected={modelConnected}
+                        onConnectModel={onConnectModel}
                         onAddRoutine={onAddRoutine}
                         voiceReady={
                           !readOnly &&

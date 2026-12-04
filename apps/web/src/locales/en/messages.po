@@ -1537,6 +1537,7 @@ msgid "Connect"
 msgstr "Connect"
 
 #: src/pages/Onboarding.tsx
+#: src/pages/shell/FirstRunAction.tsx
 msgid "Connect a model"
 msgstr "Connect a model"
 
@@ -5040,6 +5041,7 @@ msgstr "Skill {0}"
 
 #: src/components/integrations/IntegrationSetup.tsx
 #: src/pages/Shell.tsx
+#: src/pages/Onboarding.tsx
 msgid "Skip"
 msgstr "Skip"
 
@@ -8169,6 +8171,262 @@ msgstr "View pull request"
 msgid "Wait for work session"
 msgstr "Wait for work session"
 
+#: src/pages/first-run-demo.tsx
+msgid "2 flows checked"
+msgstr "2 flows checked"
+
+#: src/pages/first-run-demo.tsx
+msgid "3 bots"
+msgstr "3 bots"
+
+#: src/pages/first-run-demo.tsx
+msgid "42 tests passed"
+msgstr "42 tests passed"
+
+#: src/pages/first-run-demo.tsx
+msgid "Add a reorder button to past orders in the shop app."
+msgstr "Add a reorder button to past orders in the shop app."
+
+#: src/pages/model-picker.tsx
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Add provider"
+msgstr "Add provider"
+
+#: src/pages/first-run-t3.tsx
+msgid "Advanced options"
+msgstr "Advanced options"
+
+#: src/lib/use-local-t3.ts
+msgid "Allow pop-ups to connect T3 Code."
+msgstr "Allow pop-ups to connect T3 Code."
+
+#: src/pages/first-run-t3.tsx
+msgid "Approve in T3 Code to finish."
+msgstr "Approve in T3 Code to finish."
+
+#: src/pages/first-run-demo.tsx
+msgid "by Milo"
+msgstr "by Milo"
+
+#: src/pages/first-run-demo.tsx
+msgid "Checked it on web and iOS. Out-of-stock items are skipped with a note."
+msgstr "Checked it on web and iOS. Out-of-stock items are skipped with a note."
+
+#: src/pages/first-run-demo.tsx
+msgid "Coding works through T3"
+msgstr "Coding works through T3"
+
+#: src/pages/ModelSettingsOverlay.tsx
+#: src/pages/Onboarding.tsx
+msgid "Confirm this model for the current API key, or choose another."
+msgstr "Confirm this model for the current API key, or choose another."
+
+#: src/pages/first-run-demo.tsx
+msgid "Connect T3"
+msgstr "Connect T3"
+
+#: src/pages/first-run-demo.tsx
+#: src/pages/first-run-t3.tsx
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Connect T3 Code"
+msgstr "Connect T3 Code"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Copy failed"
+msgstr "Copy failed"
+
+#: src/lib/use-local-t3.ts
+msgid "Could not connect T3 Code"
+msgstr "Could not connect T3 Code"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Could not continue the task"
+msgstr "Could not continue the task"
+
+#: src/pages/Onboarding.tsx
+msgid "Could not load onboarding"
+msgstr "Could not load onboarding"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Could not send message"
+msgstr "Could not send message"
+
+#: src/pages/first-run-demo.tsx
+msgid "Demo progress"
+msgstr "Demo progress"
+
+#: src/pages/first-run-demo.tsx
+msgid "Done when"
+msgstr "Done when"
+
+#: src/pages/first-run-demo.tsx
+msgid "Done. Pull request #128 is ready."
+msgstr "Done. Pull request #128 is ready."
+
+#: src/pages/first-run-demo.tsx
+msgid "Edge cases"
+msgstr "Edge cases"
+
+#: src/pages/first-run-t3.tsx
+msgid "Enable T3 Code in Apps, then check again."
+msgstr "Enable T3 Code in Apps, then check again."
+
+#: src/pages/first-run-demo.tsx
+msgid "Flow"
+msgstr "Flow"
+
+#: src/pages/first-run-t3.tsx
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Get T3 Code"
+msgstr "Get T3 Code"
+
+#: src/pages/first-run-demo.tsx
+msgid "Goal"
+msgstr "Goal"
+
+#: src/pages/first-run-demo.tsx
+msgid "Handing it to T3 Code."
+msgstr "Handing it to T3 Code."
+
+#: src/pages/shell/MessageView.tsx
+msgid "I need T3 Code to work on your code. Connect it here and I’ll pick this up."
+msgstr "I need T3 Code to work on your code. Connect it here and I’ll pick this up."
+
+#: src/pages/first-run-demo.tsx
+msgid "I wrote the spec. Reorder copies the old cart and checks stock first."
+msgstr "I wrote the spec. Reorder copies the old cart and checks stock first."
+
+#: src/pages/shell/MessageView.tsx
+msgid "I’m Chief. I can bring in bots that do real engineering work with you:\n"
+"\n"
+"**Product** turns your idea into a spec.\n"
+"\n"
+"**Coding** writes the code through T3 Code on this computer.\n"
+"\n"
+"**Testing** runs it and tells you what breaks.\n"
+"\n"
+"Tell me what you’re building and I’ll set them up."
+msgstr "I’m Chief. I can bring in bots that do real engineering work with you:\n"
+"\n"
+"**Product** turns your idea into a spec.\n"
+"\n"
+"**Coding** writes the code through T3 Code on this computer.\n"
+"\n"
+"**Testing** runs it and tells you what breaks.\n"
+"\n"
+"Tell me what you’re building and I’ll set them up."
+
+#: src/pages/model-picker.tsx
+msgid "No matching providers"
+msgstr "No matching providers"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Not responding on this computer"
+msgstr "Not responding on this computer"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Not running on this computer"
+msgstr "Not running on this computer"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Open CogineBot on the computer running T3 Code."
+msgstr "Open CogineBot on the computer running T3 Code."
+
+#: src/pages/first-run-demo.tsx
+msgid "Orders → Reorder → cart opens with the same items."
+msgstr "Orders → Reorder → cart opens with the same items."
+
+#: src/pages/first-run-demo.tsx
+msgid "Out-of-stock items are skipped with a note."
+msgstr "Out-of-stock items are skipped with a note."
+
+#: src/pages/first-run-demo.tsx
+msgid "Page · spec"
+msgstr "Page · spec"
+
+#: src/pages/first-run-demo.tsx
+msgid "Product"
+msgstr "Product"
+
+#: src/pages/first-run-demo.tsx
+msgid "Product writes the spec"
+msgstr "Product writes the spec"
+
+#: src/pages/model-picker.tsx
+msgid "Provider options"
+msgstr "Provider options"
+
+#: src/pages/first-run-demo.tsx
+msgid "Ready for your review."
+msgstr "Ready for your review."
+
+#: src/pages/first-run-demo.tsx
+msgid "Rebuy a past order in one tap."
+msgstr "Rebuy a past order in one tap."
+
+#: src/pages/first-run-demo.tsx
+msgid "Reorder from past orders"
+msgstr "Reorder from past orders"
+
+#: src/pages/Welcome.tsx
+msgid "Replay demo"
+msgstr "Replay demo"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Runs coding agents on this computer"
+msgstr "Runs coding agents on this computer"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Set up the product, coding and testing bots"
+msgstr "Set up the product, coding and testing bots"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Set up the team"
+msgstr "Set up the team"
+
+#: src/pages/first-run-demo.tsx
+msgid "Shop team"
+msgstr "Shop team"
+
+#: src/pages/Welcome.tsx
+msgid "Step {step} of {total}"
+msgstr "Step {step} of {total}"
+
+#: src/pages/first-run-demo.tsx
+#: src/pages/first-run-t3.tsx
+#: src/pages/shell/FirstRunAction.tsx
+msgid "T3 Code connected"
+msgstr "T3 Code connected"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "T3 Code isn’t available here."
+msgstr "T3 Code isn’t available here."
+
+#: src/pages/first-run-t3.tsx
+msgid "T3 Code isn’t running on this computer."
+msgstr "T3 Code isn’t running on this computer."
+
+#: src/pages/first-run-demo.tsx
+msgid "Testing checks it"
+msgstr "Testing checks it"
+
+#: src/pages/first-run-demo.tsx
+msgid "Works on web and iOS; tests pass."
+msgstr "Works on web and iOS; tests pass."
+
+#: src/pages/first-run-demo.tsx
+msgid "You ask"
+msgstr "You ask"
+
+#: src/pages/first-run-t3.tsx
+msgid "Your bots hand coding work to T3 Code on this computer."
+msgstr "Your bots hand coding work to T3 Code on this computer."
+
+#. js-lingui-explicit-id
+#: src/pages/shell/MessageView.tsx
+msgid "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task."
+msgstr "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task."
+
 #: src/pages/T3SessionPanel.tsx
 msgid "Completed"
 msgstr "Completed"
@@ -8188,3 +8446,11 @@ msgstr "You don’t have access to this T3 session."
 #: src/pages/T3SessionPanel.tsx
 msgid "Could not refresh the T3 session."
 msgstr "Could not refresh the T3 session."
+
+#: src/pages/shell/MessageView.tsx
+msgid "I need a model to help with your requests. Connect one here to get started."
+msgstr "I need a model to help with your requests. Connect one here to get started."
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Model connected"
+msgstr "Model connected"

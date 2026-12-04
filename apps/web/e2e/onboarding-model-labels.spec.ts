@@ -30,14 +30,16 @@ test("onboarding uses compact model selects without misleading latest labels", a
   await expect(provider).toContainText("OpenRouter");
   await page.getByLabel("API key").fill("openrouter-only-key");
   await provider.click();
-  await expect(page.getByRole("option", { name: "ChatGPT" })).toBeVisible();
-  await expect(page.getByRole("option", { name: "Vercel AI Gateway" })).toBeVisible();
-  await page.getByRole("option", { name: "Anthropic" }).click();
+  await expect(page.getByRole("option", { name: "ChatGPT", exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("option", { name: "Vercel AI Gateway", exact: true })).toBeVisible();
+  await page.getByRole("combobox", { name: "Search providers" }).fill("Anthropic");
+  await page.getByRole("option", { name: "Anthropic", exact: true }).click();
   await expect(provider).toContainText("Anthropic");
   await expect(page.getByLabel(/API key/)).toHaveValue("");
 
   const models = page.getByRole("combobox", { name: "Model", exact: true });
   await models.click();
+  await expect(page.getByRole("option", { name: /\(auto-updates\)/ }).first()).toBeVisible();
   const labels = await page.getByRole("option").allTextContents();
   // "latest" is an upstream alias marker, so it lands on families like Claude Opus 4.5 while
   // newer models carry no marker. Rendered as-is it tells the user the opposite of the truth.
