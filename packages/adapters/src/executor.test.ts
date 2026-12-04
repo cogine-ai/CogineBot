@@ -1258,7 +1258,7 @@ describe("userTurnInstructions", () => {
       expect(formula).toContain("State only facts you have just read.");
       expect(formula).toContain("A later wake does not show you this chat.");
       expect(formula).toContain(
-        "Your own limits are not your executor's: give it the outcome and only the boundaries that matter, such as the owner's accounts and secrets, production and cost.",
+        "When you hand off, give the outcome and how it will be checked; the executor chooses how to get there.",
       );
       expect(formula).toContain(
         "hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn. You are woken when the executor finishes or is blocked; for longer work, also check on it at a pace you judge.",
