@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { AgentRuntime } from "@rakazo/adapter-kit";
 import * as adapters from "@rakazo/adapters";
 import { runAsTenant } from "@rakazo/db";
@@ -16,11 +17,11 @@ import { createApp } from "./app.js";
 const itPostgres = process.env.VERIFY_DATABASE === "1" && process.env.DATABASE_URL ? it : it.skip;
 const toolName = "mcp__t3__t3_thread_launch";
 const catalogLine =
-  "T3 models (thinking options in brackets): fixture: executor-model[low/high]. Default to high when thinking effort is unspecified. Adjust to the task using the available options.";
+  "T3 launches from this Bot have no inherited model. Projects without a default require an explicit model selection. T3 models by provider instance: fixture:primary: executor-model[reasoning_effort=low/high]. The platform default thinking effort is high; adjust it to the task.";
 const modelSelection = {
-  instanceId: "fixture",
+  instanceId: "fixture:primary",
   model: "executor-model",
-  options: { reasoningEffort: "high" },
+  options: { reasoning_effort: "high" },
 };
 
 itPostgres(
@@ -56,6 +57,8 @@ itPostgres(
         result = {
           tools: ["orchestrator_capabilities", "t3_thread_launch"].map((name) => ({
             name,
+            description:
+              name === "t3_thread_launch" ? "The model can be inherited when omitted." : undefined,
             inputSchema: { type: "object", properties: {} },
           })),
         };
@@ -66,11 +69,12 @@ itPostgres(
             providers: [
               {
                 driverKind: "fixture",
+                providerInstanceId: modelSelection.instanceId,
                 canRunChildTask: true,
                 models: [
                   {
                     id: "executor-model",
-                    options: [{ id: "reasoningEffort", values: ["low", "high"] }],
+                    options: [{ id: "reasoning_effort", values: ["low", "high"] }],
                   },
                 ],
               },
@@ -80,7 +84,7 @@ itPostgres(
       } else {
         const args = call.params.arguments;
         launches.push(args);
-        if (args.modelSelection) {
+        if (isDeepStrictEqual(args.modelSelection, modelSelection)) {
           acceptedLaunches += 1;
           result = { content: [], structuredContent: { threadId: "fixture-thread" } };
         } else {
@@ -99,6 +103,7 @@ itPostgres(
     server.on("upgrade", (request, socket: Socket) => {
       sockets.add(socket);
       socket.once("close", () => sockets.delete(socket));
+      socket.once("error", () => socket.destroy());
       const accept = createHash("sha1")
         .update(`${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
         .digest("base64");
@@ -117,13 +122,28 @@ itPostgres(
       async *run(request) {
         instructions.push(request.instructions);
         const tool = request.tools.find(({ name }) => name === toolName)!;
-        const selected = request.instructions.split("\n").includes(catalogLine);
+        // Use the rendered facts as the fixture runtime's only source for its selection.
+        const line = request.instructions
+          .split("\n")
+          .find((line) => line.startsWith("T3 launches from this Bot have no inherited model."));
+        const selection = line?.match(
+          /T3 models by provider instance: (\S+): (\S+)\[(\w+)=([\w/]+)\]\. The platform default thinking effort is (\w+); adjust it to the task\./,
+        );
+        const [, instanceId, model, optionId, choices, defaultEffort] = selection ?? [];
+        const advertisedSelection =
+          instanceId &&
+          model &&
+          optionId &&
+          defaultEffort &&
+          choices?.split("/").includes(defaultEffort)
+            ? { instanceId, model, options: { [optionId]: defaultEffort } }
+            : undefined;
         await request.executeTool!(
           tool.name,
           {
             title: "Fixture work",
             projectId: "fixture-project",
-            ...(selected && { modelSelection }),
+            ...(advertisedSelection && { modelSelection: advertisedSelection }),
           },
           "fixture-launch",
           tool.route,
@@ -209,7 +229,7 @@ itPostgres(
           data: {
             ...owner,
             computerId: computer.id,
-            role: "coding",
+            role: "product",
             name: "Fixture",
             color: "slate",
             thread: { create: owner },
@@ -243,9 +263,9 @@ itPostgres(
         { timeout: 10_000 },
       );
       expect(instructions).toHaveLength(1);
-      expect(instructions[0]!.split("\n").filter((line) => line.startsWith("T3 models"))).toEqual([
-        catalogLine,
-      ]);
+      expect(instructions[0]!.split("\n").filter((line) => line.startsWith("T3 launches"))).toEqual(
+        [catalogLine],
+      );
       expect(launches).toEqual([
         { title: "Fixture work", projectId: "fixture-project", modelSelection },
       ]);
@@ -260,7 +280,6 @@ itPostgres(
       await handles.stop();
       expect(startCatalog.mock.results[0]?.value?.modelContext(origins)).toBeUndefined();
     } finally {
-      ready.resolve();
       await handles?.stop();
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -11,7 +11,7 @@ const effortOptions = new Set(["effort", "reasoning", "reasoning_effort", "reaso
 const capabilitiesSchema = z.object({
   providers: z.array(
     z.object({
-      driverKind: identifier,
+      providerInstanceId: z.string(),
       canRunChildTask: z.boolean(),
       models: z.array(
         z.object({
@@ -42,21 +42,23 @@ export function formatT3ModelContext(value: unknown, defaultEffort?: string): st
   const result = capabilitiesSchema.safeParse(value);
   if (!result.success) return undefined;
   const groups = result.data.providers.flatMap((provider) => {
-    if (!provider.canRunChildTask) return [];
+    if (!provider.canRunChildTask || !identifier.safeParse(provider.providerInstanceId).success)
+      return [];
     const models = provider.models
       .filter(({ id }) => identifier.safeParse(id).success)
       .map(({ id, options }) => {
-        const values = options
-          ?.filter((option) => effortOptions.has(option.id))
-          .flatMap((option) => option.values)
-          .filter((value): value is string => effort.safeParse(value).success);
-        return values?.length ? `${id}[${[...new Set(values)].join("/")}]` : id;
+        const thinking = options?.flatMap((option) => {
+          if (!effortOptions.has(option.id)) return [];
+          const values = option.values.filter((value) => effort.safeParse(value).success);
+          return values.length ? [`${option.id}=${[...new Set(values)].join("/")}`] : [];
+        });
+        return thinking?.length ? `${id}[${thinking.join(", ")}]` : id;
       });
-    return models.length ? [`${provider.driverKind}: ${models.join(", ")}`] : [];
+    return models.length ? [`${provider.providerInstanceId}: ${models.join(", ")}`] : [];
   });
   if (!groups.length) return undefined;
   const level = effort.catch("high").parse(defaultEffort?.trim());
-  return `T3 models (thinking options in brackets): ${groups.join(" | ")}. Default to ${level} when thinking effort is unspecified. Adjust to the task using the available options.`;
+  return `T3 launches from this Bot have no inherited model. Projects without a default require an explicit model selection. T3 models by provider instance: ${groups.join(" | ")}. The platform default thinking effort is ${level}; adjust it to the task.`;
 }
 
 /** Read the machine catalog once using one existing grant for this T3 origin. */

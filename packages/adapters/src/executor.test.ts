@@ -1283,6 +1283,17 @@ describe("userTurnInstructions", () => {
       expect(formula.match(/NO_RESPONSE/g)).toHaveLength(1);
     });
 
+    it("always answers a turn the user is waiting on unless it only acknowledges", () => {
+      const formula = userTurnInstructions({ ...quiet, silentReplyAllowed: false })[0]!;
+      expect(formula).not.toContain("If a wake gives you nothing worth saying");
+      expect(formula).toContain(
+        'Always answer the owner\'s message; only when it is a bare acknowledgement such as "OK" that needs no answer, reply exactly NO_RESPONSE.',
+      );
+      expect(formula).toContain(
+        "Ask the owner before anything irreversible, costly, outside your bounds, or involving the owner's secrets.",
+      );
+    });
+
     it.each([
       [
         "product",
@@ -1309,7 +1320,10 @@ describe("userTurnInstructions", () => {
       expect(product).toContain(
         "Ask one question at a time, and only what you cannot find out yourself.",
       );
-      expect(product).toContain("Send it to a teammate tagged [role: coding]");
+      expect(product).toContain("Describe outcomes, not how to build them.");
+      expect(product).toContain(
+        "Send it to a teammate tagged [role: coding] in your teammate list, who arranges its testing",
+      );
       const [, coding] = userTurnInstructions({ ...quiet, role: "coding" }).filter(Boolean);
       expect(coding).toContain(
         "When a teammate handed you the work, use the criteria it gave and report the outcome back to it instead of the owner.",
@@ -1324,15 +1338,20 @@ describe("userTurnInstructions", () => {
       expect(none.join("\n")).not.toContain("Your role:");
     });
 
-    it.each(["general", "coding", "testing"] as const)(
-      "adds one model catalog line to the %s Bot when available",
+    it.each(["general", "coding", "testing", "product"] as const)(
+      "adds one model catalog line before the %s Bot's tool guidance",
       (role) => {
         const line = "T3 models: test-model[low/high].";
         const baseline = userTurnInstructions({ ...quiet, role }).filter(Boolean);
         const withCatalog = userTurnInstructions({ ...quiet, role, t3ModelContext: line }).filter(
           Boolean,
         );
-        expect(withCatalog).toEqual([...baseline, line]);
+        const afterBotInstructions = baseline.indexOf("Bot instructions") + 1;
+        expect(withCatalog).toEqual([
+          ...baseline.slice(0, afterBotInstructions),
+          line,
+          ...baseline.slice(afterBotInstructions),
+        ]);
       },
     );
 

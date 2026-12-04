@@ -17,6 +17,7 @@ import {
   stripNoResponseReply,
   subagentMarksUnread,
   TICKET_SILENT_REPLY_GUIDANCE,
+  userAcknowledgedOnly,
 } from "./executor.js";
 import { finalBlocksAfterMidTurnProgress } from "./user-progress.js";
 
@@ -143,6 +144,19 @@ describe("completionMarksUnread", () => {
     const text = completionNotificationBody("", segments);
     expect(segments).toEqual([{ kind: "text", text: "done." }]);
     expect(completionMarksUnread("user", text)).toBe(true);
+  });
+
+  it("lets a user-triggered run stay silent only when it answers a bare acknowledgement", () => {
+    expect(userAcknowledgedOnly("user", NO_RESPONSE)).toBe(true);
+    expect(userAcknowledgedOnly("user", "Got it, I'll pick the next problem.")).toBe(false);
+    expect(userAcknowledgedOnly("cloud_agent", NO_RESPONSE)).toBe(false);
+    const stripped = stripNoResponseReply(NO_RESPONSE, [{ kind: "text", text: NO_RESPONSE }]);
+    const segments = completionMessageSegments(stripped.blocks, {
+      allowSilentEmpty: userAcknowledgedOnly("user", NO_RESPONSE),
+      skipEmptyFallback: true,
+    });
+    expect(segments).toEqual([]);
+    expect(finalBlocksAfterMidTurnProgress(segments, true)).toEqual([]);
   });
 
   it("drops a tool-only routine final so an empty watch leaves no chat bubble", () => {
