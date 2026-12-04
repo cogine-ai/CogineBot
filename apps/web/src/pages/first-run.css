@@ -1182,7 +1182,7 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
-  margin-top: 8px;
+  margin-top: 6px;
 }
 .first-run-integrations-server
   > :where(div)
