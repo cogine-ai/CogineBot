@@ -446,10 +446,11 @@ const firstRunPalettes = {
 } as const;
 
 function renderFirstRunTokens(theme: ResolvedAppearance, selector: string) {
-  const entries = Object.entries(firstRunPalettes[theme]).map(
-    ([key, value]) =>
-      `  --${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}: ${value};`,
-  );
+  const entries = Object.entries(firstRunPalettes[theme]).map(([key, value]) => {
+    const name = key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+    const declaration = `  --${name}: ${value};`;
+    return declaration.length <= 100 ? declaration : `  --${name}:\n    ${value};`;
+  });
   return `${selector} {\n${entries.join("\n")}\n}`;
 }
 
