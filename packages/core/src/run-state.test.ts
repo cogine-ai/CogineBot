@@ -1,3 +1,4 @@
+import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
@@ -22,11 +23,12 @@ describe("run state machine", () => {
     expect(isConversationalRun("webhook")).toBe(false);
     expect(isConversationalRun("created")).toBe(false);
     expect(isConversationalRun("tickets")).toBe(false);
+    expect(isConversationalRun(WORK_POOL_TRIGGER)).toBe(false);
     expect(isConversationalRun("bot_message")).toBe(false);
   });
 
-  it("marks ticket runs as background work that stays out of the chat", () => {
-    expect(isBackgroundRunTrigger("tickets")).toBe(true);
+  it.each(["tickets", WORK_POOL_TRIGGER])("keeps %s background work out of the chat", (trigger) => {
+    expect(isBackgroundRunTrigger(trigger)).toBe(true);
     expect(isBackgroundRunTrigger("user")).toBe(false);
     expect(isBackgroundRunTrigger("routine")).toBe(false);
     expect(isBackgroundRunTrigger(null)).toBe(false);
@@ -56,7 +58,7 @@ describe("run state machine", () => {
 });
 
 describe("takeover wait message routing", () => {
-  it.each(["routine", "webhook", "created", "bot_message", "tickets"])(
+  it.each(["routine", "webhook", "created", "bot_message", "tickets", WORK_POOL_TRIGGER])(
     "lets a message pass a %s takeover wait",
     (trigger) => {
       expect(messageBypassesTakeoverWait({ status: "waiting_takeover", trigger })).toBe(true);

@@ -1,6 +1,7 @@
 import type { SandboxProvider } from "@rakazo/adapter-kit";
 import type { Actor, MessageBlock } from "@rakazo/contracts";
-import { callClientNonce } from "@rakazo/core";
+import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import { callClientNonce, THREAD_HIDDEN_RUN_TRIGGERS } from "@rakazo/core";
 import type * as MessageQuoteModule from "@rakazo/core/message-quote";
 import type * as DbModule from "@rakazo/db";
 import type { PrismaClient } from "@rakazo/db";
@@ -361,7 +362,7 @@ describe("threadSnapshot", () => {
         where: expect.objectContaining({
           botId: "bot-1",
           threadId: "thread-1",
-          trigger: { notIn: ["bot_message", "tickets"] },
+          trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] },
           status: {
             in: [
               "queued",
@@ -563,7 +564,7 @@ describe("threadSnapshot", () => {
     expect(findFirstRun).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          trigger: { notIn: ["bot_message", "tickets"] },
+          trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] },
           status: { in: ["failed", "completed", "cancelled"] },
         }),
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -640,7 +641,7 @@ describe("threadSnapshot", () => {
       expect.objectContaining({
         where: {
           threadId: "thread-1",
-          trigger: { notIn: ["bot_message", "tickets"] },
+          trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] },
           status: { in: ["failed", "completed", "cancelled"] },
         },
         orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
@@ -662,7 +663,7 @@ describe("threadSnapshot", () => {
             ],
           },
           OR: [
-            { trigger: { notIn: ["bot_message", "tickets"] } },
+            { trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] } },
             { status: { in: ["waiting_input", "waiting_takeover"] } },
           ],
         },
@@ -678,14 +679,14 @@ describe("threadSnapshot", () => {
     });
   });
 
-  it("omits peer bot_message runs from group activeRuns and displayed terminal run", async () => {
+  it.each(["bot_message", WORK_POOL_TRIGGER])("hides %s in group snapshots", async (trigger) => {
     const peerActive = {
       id: "run-peer-active",
       botId: "bot-a",
       threadId: "thread-1",
       taskId: "task-peer",
       status: "running",
-      trigger: "bot_message",
+      trigger,
       modelProvider: null,
       modelId: null,
       error: null,
@@ -699,7 +700,7 @@ describe("threadSnapshot", () => {
       threadId: "thread-1",
       taskId: "task-peer-fail",
       status: "failed",
-      trigger: "bot_message",
+      trigger,
       modelProvider: null,
       modelId: null,
       error: "peer exploded",
@@ -719,7 +720,7 @@ describe("threadSnapshot", () => {
       expect.objectContaining({
         where: expect.objectContaining({
           OR: [
-            { trigger: { notIn: ["bot_message", "tickets"] } },
+            { trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] } },
             { status: { in: ["waiting_input", "waiting_takeover"] } },
           ],
           status: {
@@ -738,7 +739,7 @@ describe("threadSnapshot", () => {
     expect(findManyRuns).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          trigger: { notIn: ["bot_message", "tickets"] },
+          trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] },
           status: { in: ["failed", "completed", "cancelled"] },
         }),
       }),
