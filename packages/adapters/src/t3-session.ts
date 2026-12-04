@@ -1,4 +1,4 @@
-import type { T3SessionInput, T3SessionPage } from "@rakazo/contracts";
+import type { T3SessionEntry, T3SessionInput, T3SessionPage } from "@rakazo/contracts";
 import { parseT3SessionLink } from "@rakazo/contracts";
 import { abortableDelay } from "@rakazo/core";
 import type { T3ReadBinding, T3ThreadReader } from "./t3-thread-poll.js";
@@ -6,6 +6,32 @@ import { isT3TerminalStatus, T3ThreadReadResult, t3ReadRunStatus } from "./t3-th
 
 const READ_ATTEMPT_MS = 10_000;
 const RETRY_DELAY_MS = 500;
+
+const activityKinds = new Map<string, T3SessionEntry["kind"]>([
+  ["user_message", "bot"],
+  ["assistant_message", "executor"],
+  ["command_execution", "command"],
+  ["file_change", "file"],
+  ["reasoning", "reasoning"],
+  ["proposed_plan", "plan"],
+  ["todo_list", "todo"],
+  ["file_search", "search"],
+  ["web_search", "search"],
+  ["error", "error"],
+  ["notification", "event"],
+  ["approval_request", "event"],
+  ["user_input_request", "event"],
+  ["checkpoint", "event"],
+  ["run_interrupt_request", "event"],
+  ["run_interrupt_result", "event"],
+  ["system_notice", "event"],
+  ["compaction", "event"],
+  ["handoff", "event"],
+  ["fork", "event"],
+  ["thread_created", "event"],
+  ["feedback_request", "event"],
+  ["subagent", "event"],
+]);
 
 export async function readT3SessionPage(
   readThread: T3ThreadReader,
@@ -20,6 +46,7 @@ export async function readT3SessionPage(
     const timeout = AbortSignal.timeout(READ_ATTEMPT_MS);
     return readThread(binding, {
       afterPosition: input.afterPosition,
+      ...(input.item ? { item: input.item } : {}),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
   };
@@ -40,7 +67,7 @@ export async function readT3SessionPage(
   ) {
     return "not-found";
   }
-  if (hasMore && (nextPosition == null || nextPosition <= input.afterPosition))
+  if (!input.item && hasMore && (nextPosition == null || nextPosition <= input.afterPosition))
     return "unavailable";
 
   const runStatus = t3ReadRunStatus(thread, recentRuns);
@@ -50,16 +77,37 @@ export async function readT3SessionPage(
     status = runStatus === "completed" ? "completed" : "failed";
   else if (thread.status === "waiting") status = "blocked";
 
-  const messages: T3SessionPage["messages"] = [];
+  const entries: T3SessionEntry[] = [];
   for (const item of items) {
-    if (item.type !== "user_message" && item.type !== "assistant_message") continue;
-    if (item.position == null || !Number.isSafeInteger(item.position) || !item.text?.trim())
-      continue;
-    if (item.position <= input.afterPosition) continue;
-    messages.push({
+    if (!item.type || item.position == null || !Number.isSafeInteger(item.position)) continue;
+    if (input.item) {
+      if (item.position !== input.item.position || item.itemId !== input.item.id) continue;
+    } else if (item.position <= input.afterPosition) continue;
+    if (item.type === "secret_request" || item.type === "link_request") continue;
+    // Raw tool payloads can contain credentials. Only display text for presentation item types.
+    const kind = activityKinds.get(item.type);
+    const metadataOnly = kind === undefined;
+    const title = item.title?.trim() || null;
+    const text = metadataOnly ? "" : (item.text ?? "");
+    const more =
+      !metadataOnly &&
+      item.textTruncated &&
+      item.itemId &&
+      item.itemId.length <= 512 &&
+      item.nextTextOffset &&
+      item.nextTextOffset > (input.item?.offset ?? 0)
+        ? { id: item.itemId, offset: item.nextTextOffset }
+        : null;
+    if (!(title || text.trim() || metadataOnly || input.item)) continue;
+    entries.push({
       position: item.position,
-      role: item.type === "user_message" ? "bot" : "executor",
-      text: item.textTruncated ? `${item.text}…` : item.text,
+      kind: kind ?? "event",
+      title,
+      text: !metadataOnly && item.textTruncated && !more ? `${text}…` : text,
+      active: item.status === "running" || item.status === "pending" || item.status === "waiting",
+      failed: item.status === "failed" || item.type === "error",
+      updatedAt: item.updatedAt ?? null,
+      more,
     });
   }
   return {
@@ -67,7 +115,7 @@ export async function readT3SessionPage(
     botName,
     startedAt: thread.createdAt ?? binding.createdAt.toISOString(),
     status,
-    nextPosition: hasMore ? (nextPosition ?? null) : null,
-    messages,
+    nextPosition: !input.item && hasMore ? (nextPosition ?? null) : null,
+    entries,
   };
 }

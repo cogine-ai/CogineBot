@@ -70,28 +70,84 @@ describe("T3 session reads", () => {
     expect(reader).toHaveBeenCalledTimes(1);
   });
 
-  it("projects only transcript messages and rejects a cursor that does not advance", async () => {
+  it("projects activity without exposing credential-request or raw tool payloads", async () => {
     const data = {
       thread,
       hasMore: true,
-      nextPosition: 2,
+      nextPosition: 12,
       items: [
         { position: 0, text: "Dispatch prompt", type: "user_message" },
-        { position: 1, text: "Internal command input", type: "tool_call" },
         { position: 2, text: "Progress", type: "assistant_message" },
+        {
+          position: 3,
+          text: "$ wc -l report.txt\n240 report.txt",
+          type: "command_execution",
+          status: "running",
+        },
+        { position: 4, text: "report.txt\n+1 -0\n+Checked", type: "file_change" },
+        { position: 5, text: "Missing input", type: "error" },
+        { position: 6, text: "Raw tool data", title: "Read record", type: "dynamic_tool" },
+        { position: 7, text: "Authorization request", type: "secret_request" },
+        { position: 8, text: "Pairing link", type: "link_request" },
+        { position: 9, text: "[pending] Check totals", type: "todo_list" },
+        { position: 10, text: "Compare the original report before deciding.", type: "reasoning" },
+        { position: 11, text: "Find report.txt", type: "file_search" },
+        { position: 12, text: "Check row totals, then report exceptions.", type: "proposed_plan" },
       ],
     };
     const reader = vi.fn<T3ThreadReader>().mockResolvedValue({ ok: true, data });
     expect(await readT3SessionPage(reader, binding, "Developer", input)).toMatchObject({
-      nextPosition: 2,
-      messages: [
-        { position: 0, role: "bot", text: "Dispatch prompt" },
-        { position: 2, role: "executor", text: "Progress" },
+      nextPosition: 12,
+      entries: [
+        { position: 0, kind: "bot", text: "Dispatch prompt" },
+        { position: 2, kind: "executor", text: "Progress" },
+        { position: 3, kind: "command", text: "$ wc -l report.txt\n240 report.txt", active: true },
+        { position: 4, kind: "file", text: "report.txt\n+1 -0\n+Checked" },
+        { position: 5, kind: "error", text: "Missing input" },
+        { position: 6, kind: "event", title: "Read record", text: "" },
+        { position: 9, kind: "todo", text: "[pending] Check totals" },
+        { position: 10, kind: "reasoning" },
+        { position: 11, kind: "search" },
+        { position: 12, kind: "plan" },
       ],
     });
     expect(
-      await readT3SessionPage(reader, binding, "Developer", { ...input, afterPosition: 2 }),
+      await readT3SessionPage(reader, binding, "Developer", { ...input, afterPosition: 12 }),
     ).toBe("unavailable");
+  });
+
+  it("reads an activity text continuation and rejects a different item in the response", async () => {
+    const item = { id: "file", position: 2, offset: 50 };
+    const reader = vi.fn<T3ThreadReader>().mockResolvedValue({
+      ok: true,
+      data: {
+        thread,
+        items: [
+          {
+            itemId: "file",
+            position: 2,
+            type: "file_change",
+            text: "+Checked",
+            nextTextOffset: 58,
+            textTruncated: true,
+          },
+          { itemId: "other", position: 3, type: "file_change", text: "Another file" },
+        ],
+      },
+    });
+    expect(await readT3SessionPage(reader, binding, "Developer", { ...input, item })).toMatchObject(
+      {
+        nextPosition: null,
+        entries: [
+          { position: 2, kind: "file", text: "+Checked", more: { id: "file", offset: 58 } },
+        ],
+      },
+    );
+    expect(reader).toHaveBeenCalledWith(binding, {
+      afterPosition: -1,
+      item,
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it.each([

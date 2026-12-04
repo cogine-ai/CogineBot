@@ -8625,3 +8625,19 @@ msgstr "我需要连接模型才能处理你的请求。请在这里连接一个
 #: src/pages/shell/FirstRunAction.tsx
 msgid "Model connected"
 msgstr "模型已连接"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "File change"
+msgstr "文件改动"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Reasoning"
+msgstr "推理"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Plan"
+msgstr "计划"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "To-do list"
+msgstr "待办列表"

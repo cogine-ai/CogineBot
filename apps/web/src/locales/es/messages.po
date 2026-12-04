@@ -8138,3 +8138,19 @@ msgstr "Necesito un modelo para ayudarte con tus solicitudes. Conecta uno aquí 
 #: src/pages/shell/FirstRunAction.tsx
 msgid "Model connected"
 msgstr "Modelo conectado"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "File change"
+msgstr "Cambio de archivo"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Reasoning"
+msgstr "Razonamiento"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Plan"
+msgstr "Plan"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "To-do list"
+msgstr "Lista de tareas"
