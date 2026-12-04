@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ChoiceAskCard } from "../components/thread/AskBlock";
+import { AskBatchCard, ChoiceAskCard } from "../components/thread/AskBlock";
 
 vi.mock("@expo/ui", () => ({
   Host: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -153,4 +153,60 @@ it.each([false, true])("reveals and submits a custom answer (multiple %s)", asyn
   });
   await act(async () => send.click());
   expect(onAnswer).toHaveBeenCalledExactlyOnceWith("choice-text:Please use Kyoto instead.");
+});
+
+it("submits one grouped reply after both questions have answers", async () => {
+  const onAnswer = vi.fn().mockResolvedValue(undefined);
+  await act(async () =>
+    root.render(
+      <AskBatchCard
+        questions={[
+          {
+            kind: "ask",
+            text: "Which city?",
+            actions: askUserActions(["Berlin", "Seoul"], false, 0),
+          },
+          {
+            kind: "ask",
+            text: "Which days?",
+            actions: askUserActions(["Monday", "Friday"], true, 1),
+          },
+        ]}
+        canAnswer
+        onAnswer={onAnswer}
+        actionProps={{}}
+      />,
+    ),
+  );
+  const confirm = button("Confirm");
+  expect(confirm.disabled).toBe(true);
+  const other = [...container.querySelectorAll("button")].filter(
+    ({ textContent }) => textContent === "Other, I’ll answer",
+  );
+  expect(other).toHaveLength(2);
+  await act(async () => other[0]!.click());
+  const answer = container.querySelector<HTMLInputElement>('input[aria-label="Which city?"]')!;
+  expect(document.activeElement).toBe(answer);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      answer,
+      "Kyoto",
+    );
+    answer.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(confirm.disabled).toBe(true);
+  await act(async () =>
+    container.querySelector<HTMLInputElement>('input[aria-label="Friday"]')!.click(),
+  );
+  await act(async () =>
+    container.querySelector<HTMLInputElement>('input[aria-label="Monday"]')!.click(),
+  );
+  expect(onAnswer).not.toHaveBeenCalled();
+  await act(async () => confirm.click());
+  expect(onAnswer).toHaveBeenCalledExactlyOnceWith(
+    JSON.stringify([
+      "choice-text:Kyoto",
+      "ask-batch-2-choice-multiple-1,ask-batch-2-choice-multiple-2",
+    ]),
+  );
 });

@@ -724,10 +724,18 @@ export interface AgentRunRequest {
   ) => Promise<AgentSteeringMessage[]>;
 }
 
+type AgentQuestion = {
+  text: string;
+  detail?: string;
+  actions?: Array<{ id: string; label: string }>;
+};
+
+type AgentAsk = AgentQuestion & { additionalQuestions?: AgentQuestion[] };
+
 export interface ScriptedTurn {
   assistant?: string;
   toolCalls?: Array<{ name: string; args: Record<string, unknown> }>;
-  ask?: { text: string; detail?: string; actions?: Array<{ id: string; label: string }> };
+  ask?: AgentAsk;
   takeover?: { reason: string };
   files?: Array<{ path: string; content: string }>;
   memory?: Array<{ scope: "bot" | "user"; path: string; content: string }>;
@@ -809,13 +817,10 @@ export type AgentRuntimeEvent =
       response?: number;
       viaUseTool?: true;
     }
-  | {
+  | (AgentAsk & {
       type: "ask";
-      text: string;
-      detail?: string;
-      actions?: Array<{ id: string; label: string }>;
       executionId?: string;
-    }
+    })
   | { type: "takeover"; reason: string; executionId?: string }
   | ({
       type: "usage";

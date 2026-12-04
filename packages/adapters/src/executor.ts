@@ -10340,13 +10340,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (historyEvidence !== undefined && !(await canReadMyChats())) continue;
               const pause = await requestPause(async () => {
                 if (!(await renewRunLease(deps, runId, workerId, fence))) return false;
-                const safeText = redactSecrets(event.text, runSecrets);
-                const safeDetail = event.detail
-                  ? redactSecrets(event.detail, runSecrets)
-                  : event.detail;
-                const safeActions = event.actions?.map((action) => ({
-                  id: action.id,
-                  label: redactSecrets(action.label, runSecrets),
+                const questions = [event, ...(event.additionalQuestions ?? [])];
+                const blocks = questions.map(({ text, detail, actions }) => ({
+                  kind: "ask" as const,
+                  text: redactSecrets(text, runSecrets),
+                  detail: detail ? redactSecrets(detail, runSecrets) : detail,
+                  status: "pending" as const,
+                  actions: actions?.map(({ id, label }) => ({
+                    id,
+                    label: redactSecrets(label, runSecrets),
+                  })),
                 }));
                 await workspaceCheckpoint.flush();
                 const paused = await pauseRunForInput(
@@ -10361,17 +10364,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     ...(isSteeringContinuation && lastScriptedState
                       ? { scriptedState: scriptedStateJson(lastScriptedState) }
                       : {}),
-                    blocks: [
-                      {
-                        kind: "ask",
-                        text: safeText,
-                        detail: safeDetail,
-                        status: "pending",
-                        actions: safeActions,
-                      },
-                    ],
+                    blocks,
                     // Keep unredacted labels on the run for resume; message blocks stay redacted.
-                    offeredActions: event.actions,
+                    offeredActions: questions.flatMap(({ actions }) => actions ?? []),
                   },
                   event.executionId,
                 );
@@ -10379,7 +10374,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 await notifyRun(deps, run, {
                   kind: "help",
                   title: `${bot.name} needs an answer`,
-                  body: safeText,
+                  body: blocks[0]!.text,
                   botId: bot.id,
                   threadId: thread.id,
                 });

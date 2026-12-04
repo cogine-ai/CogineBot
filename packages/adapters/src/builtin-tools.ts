@@ -15,6 +15,7 @@ import {
   TICKET_STATUSES,
 } from "@rakazo/contracts";
 import { z } from "zod";
+import { askUserParameters } from "./ask-user.js";
 import { allowPrivateHttpSecretOrigins } from "./bot-secrets.js";
 import { BROWSER_ACT_KINDS } from "./browser-tools.js";
 import { ConnectAppInput } from "./connect-app.js";
@@ -390,22 +391,8 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "ask_user",
     description:
-      "Ask the user one short question with two to four concise choices. They can pick one or write their own answer. Set multiple to true when they can pick more than one; their confirmed selections are returned together.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        question: { type: "string", maxLength: 240 },
-        options: {
-          type: "array",
-          items: { type: "string", minLength: 1, maxLength: 80 },
-          minItems: 2,
-          maxItems: 4,
-          uniqueItems: true,
-        },
-        multiple: { type: "boolean" },
-      },
-      required: ["question", "options"],
-    },
+      "Ask with two to four options per question. Set multiple to true if more than one option can apply. Users can also write an answer. Use question and options for one question, or questions for two to four independent questions answered together. Ask dependent questions separately.",
+    inputSchema: { ...askUserParameters() },
   },
   {
     name: "message_user",

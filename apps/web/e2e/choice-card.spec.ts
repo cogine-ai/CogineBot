@@ -167,5 +167,58 @@ for (const colorScheme of ["light", "dark"] as const) {
       ).toBeVisible();
       await captureScreenshot(page, testInfo, `choice-card-custom-answered-${colorScheme}`);
     });
+
+    test("answers independent questions on one card and submits them together", async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      const botId = await openQuestion(
+        page,
+        "ask about destination and travel dates",
+        "Which city should I use?",
+      );
+      await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
+      const card = page.getByTestId("ask-batch-card");
+      await expect(card).toHaveCount(1);
+      const city = card.getByRole("group", { name: "Which city should I use?" });
+      const days = card.getByRole("group", { name: "Which days work for you?" });
+      const confirm = card.getByRole("button", { name: "Confirm", exact: true });
+      await expect(city.getByRole("button", { name: "Other, I’ll answer" })).toBeVisible();
+      await expect(days.getByRole("button", { name: "Other, I’ll answer" })).toBeVisible();
+      await city.getByRole("button", { name: "Seoul", exact: true }).click();
+      await city.getByRole("button", { name: "Berlin", exact: true }).click();
+      await expect(city.getByRole("button", { name: "Seoul", exact: true })).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+      await expect(confirm).toBeDisabled();
+      const history = await rpc<{
+        messages: Array<{ id: string; runId: string; blocks: Array<{ kind: string }> }>;
+      }>(page, "threads/messages", { botId });
+      const groupedQuestion = history.messages.find(
+        ({ blocks }) => blocks.length === 2 && blocks.every(({ kind }) => kind === "ask"),
+      );
+      expect(groupedQuestion).toBeDefined();
+      await expect(
+        rpc(page, "threads/answer", {
+          botId,
+          runId: groupedQuestion!.runId,
+          messageId: groupedQuestion!.id,
+          answer: JSON.stringify(["ask-batch-1-choice-1"]),
+        }),
+      ).rejects.toThrow();
+      await days.getByRole("checkbox", { name: "Friday" }).check();
+      await days.getByRole("checkbox", { name: "Monday" }).check();
+      await expect(confirm).toBeEnabled();
+      await captureScreenshot(page, testInfo, `choice-card-batch-${colorScheme}`);
+      await confirm.click();
+
+      await expect(card.getByText("Answered: Berlin", { exact: true })).toBeVisible();
+      await expect(card.getByText("Answered: Monday, Friday", { exact: true })).toBeVisible();
+      await expect(
+        page.getByTestId("message-bot-bubble").getByText(/Answers:.*Berlin.*Monday.*Friday/),
+      ).toHaveCount(1);
+      await captureScreenshot(page, testInfo, `choice-card-batch-answered-${colorScheme}`);
+    });
   });
 }

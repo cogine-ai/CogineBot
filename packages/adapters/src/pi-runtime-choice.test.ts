@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const fakeAgentState = vi.hoisted(() => ({
   options: ["Berlin", "Seoul", "Toronto"],
   multiple: undefined as boolean | undefined,
+  questions: undefined as unknown[] | undefined,
   tools: [] as Array<{
     name: string;
     execute: (toolCallId: string, params: Record<string, unknown>) => Promise<unknown>;
@@ -25,11 +26,18 @@ vi.mock("@earendil-works/pi-agent-core", () => ({
     async prompt() {
       const askUser = this.tools.find((tool) => tool.name === "ask_user");
       if (!askUser) throw new Error("ask_user tool missing");
-      await askUser.execute("call-choice-1", {
-        question: "Which city should I use?",
-        options: fakeAgentState.options,
-        ...(fakeAgentState.multiple === undefined ? {} : { multiple: fakeAgentState.multiple }),
-      });
+      await askUser.execute(
+        "call-choice-1",
+        fakeAgentState.questions
+          ? { questions: fakeAgentState.questions }
+          : {
+              question: "Which city should I use?",
+              options: fakeAgentState.options,
+              ...(fakeAgentState.multiple === undefined
+                ? {}
+                : { multiple: fakeAgentState.multiple }),
+            },
+      );
     }
 
     async waitForIdle() {}
@@ -62,20 +70,13 @@ vi.mock("./pi-openai-compatible-provider.js", () => ({
   registerOpenAiCompatibleRuntime: (models: unknown) => models,
 }));
 
+import { askUserParameters } from "./ask-user.js";
 import { PiAgentRuntime } from "./pi-runtime.js";
 
 const choiceTool: ConnectorTool = {
   name: "ask_user",
   description: "Ask a short multiple-choice question",
-  inputSchema: {
-    type: "object",
-    properties: {
-      question: { type: "string" },
-      options: { type: "array", items: { type: "string" } },
-      multiple: { type: "boolean" },
-    },
-    required: ["question", "options"],
-  },
+  inputSchema: { ...askUserParameters() },
 };
 
 const runContext = {
@@ -102,6 +103,36 @@ describe("Pi choice asks", () => {
     fakeAgentState.tools = [];
     fakeAgentState.options = ["Berlin", "Seoul", "Toronto"];
     fakeAgentState.multiple = undefined;
+    fakeAgentState.questions = undefined;
+  });
+
+  it("pauses once for a group and preserves each question's mode", async () => {
+    fakeAgentState.questions = [
+      { question: "Which city?", options: ["Berlin", "Seoul"] },
+      { question: "Which days?", options: ["Monday", "Friday"], multiple: true },
+    ];
+    const runtime = new PiAgentRuntime();
+    const events: AgentRuntimeEvent[] = [];
+    for await (const event of runtime.run(runRequest, runContext)) events.push(event);
+    expect(events.filter(({ type }) => type === "ask")).toEqual([
+      {
+        type: "ask",
+        text: "Which city?",
+        actions: [
+          { id: "ask-batch-1-choice-1", label: "Berlin" },
+          { id: "ask-batch-1-choice-2", label: "Seoul" },
+        ],
+        additionalQuestions: [
+          {
+            text: "Which days?",
+            actions: [
+              { id: "ask-batch-2-choice-multiple-1", label: "Monday" },
+              { id: "ask-batch-2-choice-multiple-2", label: "Friday" },
+            ],
+          },
+        ],
+      },
+    ]);
   });
 
   it("emits a multi-select ask only when the tool enables it", async () => {

@@ -17,6 +17,7 @@ import {
 import type { ConnectorBatchActionNames } from "@rakazo/core";
 import {
   ACTIVE_RUN_STATUSES,
+  askUserBatchQuestions,
   callIdFromClientNonce,
   canonicalApprovalSite,
   customAskChoiceAnswer,
@@ -29,6 +30,7 @@ import {
   readBotSecretHttpEffect,
   releasedTakeoverComputerBlocks,
   resolveAskChoice,
+  resolveAskUserBatchAnswer,
   resolveAskUserCardAnswer,
   SITE_SENDING_TOOLS,
 } from "@rakazo/core";
@@ -256,13 +258,17 @@ async function commitAnswerRunInput(
   if ((pendingAsk.approvalEffectId || pendingAsk.reviewMode) && !approvalAsk) return null;
   const secretAsk = isSecretAskBlock(pendingAsk);
   const choiceAsk = !approvalAsk && !secretAsk && Boolean(pendingAsk.actions?.length);
+  const batch = askUserBatchQuestions(parsed.data);
+  const fromCard = !input.answerSourceMessageId && !isCallClientNonce(input.clientNonce);
+  const batchAnswer = batch && fromCard ? resolveAskUserBatchAnswer(input.answer, batch) : null;
+  if (batch && (!batchAnswer || batch.some(({ status }) => status === "answered"))) return null;
   const cardAnswer =
-    choiceAsk && !input.answerSourceMessageId && !isCallClientNonce(input.clientNonce)
+    choiceAsk && !batch && fromCard
       ? resolveAskUserCardAnswer(input.answer, pendingAsk.actions)
       : undefined;
   if (cardAnswer?.kind === "invalid") return null;
   const selectedChoice =
-    choiceAsk && !cardAnswer
+    choiceAsk && !batch && !cardAnswer
       ? resolveAskChoice(input.choiceAnswer ?? input.answer, pendingAsk.actions)
       : undefined;
   if (secretAsk && !runSecretWriter) return null;
@@ -567,7 +573,15 @@ async function commitAnswerRunInput(
       throw new Error("Protected input request changed; retry");
   } else {
     let prompt = input.taskPrompt ?? input.answer;
-    if (cardAnswer?.kind === "text") {
+    if (batchAnswer && batch) {
+      const answers = batchAnswer.map((answer, index) => ({
+        question: batch[index]!.text,
+        answer: answer.selected
+          ? answer.selected.map((action) => resumeChoiceLabel(action, run.checkpoint))
+          : answer.text,
+      }));
+      prompt = `Answers: ${JSON.stringify(answers)}`;
+    } else if (cardAnswer?.kind === "text") {
       prompt = cardAnswer.text;
     } else if (cardAnswer?.kind === "multiple") {
       const labels = cardAnswer.selected.map((action) => resumeChoiceLabel(action, run.checkpoint));
@@ -584,12 +598,12 @@ async function commitAnswerRunInput(
     if (task.count !== 1) throw new Error("Run task was not available to answer");
   }
 
-  const blocks = parsed.data.map((block) =>
-    block === pendingAsk
+  const blocks = parsed.data.map((block, index) =>
+    block.kind === "ask" && (block === pendingAsk || batchAnswer)
       ? {
           ...block,
           status: "answered" as const,
-          answer: recordedAnswer,
+          answer: batchAnswer?.[index]?.recorded ?? recordedAnswer,
         }
       : block,
   );
@@ -778,9 +792,11 @@ export async function retireWaitingQuestionInTransaction(
       questions.push({
         id: message.id,
         seq: message.seq,
-        blocks: parsed.data.map((block) =>
-          pending.includes(block) ? { ...block, status: "answered" as const, answer } : block,
-        ),
+        blocks: askUserBatchQuestions(parsed.data)
+          ? parsed.data
+          : parsed.data.map((block) =>
+              pending.includes(block) ? { ...block, status: "answered" as const, answer } : block,
+            ),
       });
     }
   }

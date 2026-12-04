@@ -1,6 +1,11 @@
 import { ChatMarkdown } from "@rakazo/chat-ui/native";
 import type { MessageBlock, WebsiteLoginAnswer } from "@rakazo/contracts";
-import { cloudAgentHttpsUrl, formatFileSize, isApprovalAskBlock } from "@rakazo/core";
+import {
+  askUserBatchQuestions,
+  cloudAgentHttpsUrl,
+  formatFileSize,
+  isApprovalAskBlock,
+} from "@rakazo/core";
 import type { ReactNode } from "react";
 import { memo, useState } from "react";
 import { Alert, Linking, Pressable, Text, View } from "react-native";
@@ -27,7 +32,7 @@ import type { MarkdownArtifactPreviewTarget } from "../markdown-artifact-preview
 import { MessageCaption } from "../message-caption";
 import { NativeSymbol } from "../native-symbol";
 import { PageCard } from "../pages/page-card";
-import { AskBlock, ChoiceAskCard } from "./AskBlock";
+import { AskBatchCard, AskBlock, ChoiceAskCard } from "./AskBlock";
 import type { MessageActionProps } from "./MessageRow";
 import { MessageTextCard } from "./MessageTextCard";
 import { memberName } from "./message-speaker";
@@ -426,6 +431,17 @@ export const MessageBubble = memo(function MessageBubble({
           />
         ))}
       </View>
+    );
+  }
+  const questions = askUserBatchQuestions(message.blocks);
+  if (questions) {
+    return (
+      <AskBatchCard
+        questions={questions}
+        canAnswer={canAnswer}
+        onAnswer={(answer) => onAnswer(message, answer)}
+        actionProps={actionProps}
+      />
     );
   }
   const askBlock = message.blocks.find(

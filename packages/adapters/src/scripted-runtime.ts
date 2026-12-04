@@ -175,9 +175,7 @@ export class ScriptedAgentRuntime implements AgentRuntime {
         if (turn.ask) {
           yield {
             type: "ask",
-            text: turn.ask.text,
-            detail: turn.ask.detail,
-            actions: turn.ask.actions,
+            ...turn.ask,
           };
           return;
         }
@@ -386,9 +384,7 @@ async function* runDurableScript(
       }
       yield {
         type: "ask",
-        text: turn.ask.text,
-        detail: turn.ask.detail,
-        actions: turn.ask.actions,
+        ...turn.ask,
       };
       return;
     }
@@ -454,6 +450,9 @@ export function inferScript(
         complete: true,
       },
     ];
+  }
+  if (prompt.startsWith("Answers: [")) {
+    return [{ assistant: prompt, complete: true }];
   }
   // Relay the result before interpreting words in it as another action.
   const report = delegatedReport(prompt);
@@ -618,6 +617,22 @@ code-a
 code-b
 \`\`\``,
         complete: true,
+      },
+    ];
+  }
+  if (lower.includes("ask about destination and travel dates")) {
+    return [
+      {
+        ask: {
+          text: "Which city should I use?",
+          actions: askUserActions(["Berlin", "Seoul"], false, 0),
+          additionalQuestions: [
+            {
+              text: "Which days work for you?",
+              actions: askUserActions(["Monday", "Wednesday", "Friday"], true, 1),
+            },
+          ],
+        },
       },
     ];
   }
