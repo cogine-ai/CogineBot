@@ -1148,7 +1148,7 @@
   height: 36px;
 }
 
-.first-run-auth-form[data-confirmation="true"] h1 {
+.first-run-auth-form:where([data-confirmation="true"]) h1 {
   margin-bottom: 26px;
   text-align: center;
 }
@@ -1173,9 +1173,9 @@
   width: 16px;
   height: 16px;
 }
-.first-run-stage[data-paused="true"] *,
-.first-run-stage[data-paused="true"] *::before,
-.first-run-stage[data-paused="true"] *::after {
+.first-run-stage:where([data-paused="true"]) *,
+.first-run-stage:where([data-paused="true"]) *::before,
+.first-run-stage:where([data-paused="true"]) *::after {
   animation-play-state: paused;
 }
 .first-run-integrations-server > div > div:last-child:has(> button + button) {
@@ -1244,4 +1244,64 @@
   flex: 1;
   height: 1px;
   background: var(--muted);
+}
+
+.first-run-model-subscription {
+  margin-top: 20px;
+}
+.first-run-model-form .first-run-model-or + .relative {
+  margin-top: 17px;
+}
+.first-run-model-form:has(.first-run-model-or) .first-run-model-submit {
+  margin-top: 26px;
+}
+.first-run-model-hint + .block {
+  margin-top: 22px;
+}
+.first-run-model-compatibility-key {
+  margin-top: 18px;
+}
+.first-run-integrations > div > details > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+}
+.first-run-integrations > div > details > summary::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-top: 1px solid currentColor;
+  border-right: 1px solid currentColor;
+  rotate: 45deg;
+  margin: 0 4px 0 1px;
+}
+.first-run-integrations > div > details[open] > summary::before {
+  rotate: 135deg;
+}
+.first-run-integrations :where(section[aria-labelledby]) {
+  display: grid;
+  gap: 14px;
+}
+.first-run-integrations :where(section[aria-labelledby]) > * {
+  margin-block: 0;
+}
+.first-run-integrations :where(section[aria-labelledby]) > div:empty {
+  display: none;
+}
+.first-run-integrations :where(section[aria-labelledby]) > p {
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.first-run-panel-content:has(.first-run-integrations-server) {
+  padding-bottom: 24px;
+}
+.first-run-integrations-server > div {
+  gap: 12px;
+}
+.first-run-integrations-server > div > h1 {
+  margin-bottom: 12px;
+}
+.first-run-integrations-server :where(section[aria-labelledby]) {
+  padding-top: 12px;
 }

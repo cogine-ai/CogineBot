@@ -929,7 +929,7 @@ export function OnboardingPage() {
                 )}
               </div>
               {subscriptionSignIn ? (
-                <div className="mt-4">
+                <div className={oauth ? "mt-4" : "first-run-model-subscription"}>
                   {oauth ? (
                     <div className="first-run-model-code">
                       {oauth.mode === "auth-url" ? (
@@ -1115,7 +1115,7 @@ export function OnboardingPage() {
               ) : null}
               {acceptsKey && !oauth ? (
                 isOpenAiCompatible ? (
-                  <details className="mt-4 text-sm text-muted-foreground">
+                  <details className="first-run-model-compatibility-key text-sm text-muted-foreground">
                     <summary className="w-fit cursor-pointer select-none">
                       <Trans>API key</Trans>
                     </summary>
