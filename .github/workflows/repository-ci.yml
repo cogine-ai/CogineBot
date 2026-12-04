@@ -283,6 +283,13 @@ jobs:
             apps/web/test-results/run-failure-*/**/model-policy-*.png
           if-no-files-found: error
           retention-days: 7
+      - name: Retain first-run acceptance screenshots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: first-run-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
+          path: apps/web/test-results/onboarding-conversation-*/**/first-run-*.png
+          if-no-files-found: error
+          retention-days: 7
       - name: Retain Bot settings acceptance screenshots
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

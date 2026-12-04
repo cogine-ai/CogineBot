@@ -113,8 +113,8 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
             })
               .catch((error) =>
                 Alert.alert(
-                  t("Could not send message"),
-                  errorText(error, t("Could not send message")),
+                  t("Failed to send message"),
+                  errorText(error, t("Failed to send message")),
                 ),
               )
               .finally(() => setSendingSetup(false));

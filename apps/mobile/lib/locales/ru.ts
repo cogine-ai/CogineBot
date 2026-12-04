@@ -1640,4 +1640,13 @@ export const RU_MESSAGES: Record<string, string> = {
   "Change my default approval models?": "Изменить мои модели проверки по умолчанию?",
   "Use default": "Использовать модель по умолчанию",
   "Loading models…": "Загрузка моделей…",
+  "Open CogineBot on the computer running T3 Code.":
+    "Откройте CogineBot на компьютере, где запущен T3 Code.",
+  "Set up the team": "Настроить команду",
+  "Set up the product, coding and testing bots":
+    "Настрой ботов для продукта, разработки и тестирования",
+  "I need T3 Code to work on your code. Connect it here and I’ll pick this up.":
+    "Для работы с вашим кодом мне нужен T3 Code. Подключите его здесь, и я продолжу.",
+  "I’m Chief. I can bring in bots that do real engineering work with you:\n\n**Product** turns your idea into a spec.\n\n**Coding** writes the code through T3 Code on this computer.\n\n**Testing** runs it and tells you what breaks.\n\nTell me what you’re building and I’ll set them up.":
+    "Я Chief. Я могу подключить ботов, которые помогут вам с разработкой:\n\n**Продукт** превратит вашу идею в спецификацию.\n\n**Разработка** напишет код через T3 Code на этом компьютере.\n\n**Тестирование** запустит код и сообщит об ошибках.\n\nРасскажите, что вы создаёте, и я настрою этих ботов.",
 };

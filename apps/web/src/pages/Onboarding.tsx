@@ -131,6 +131,7 @@ export function OnboardingPage() {
   const navigate = useNavigate();
   const fieldId = useId();
   const [step, setStep] = useState<"loading" | "model" | "integrations" | "bot">("loading");
+  const [postModelStep, setPostModelStep] = useState<"integrations" | "bot">("integrations");
   const [setupAttempt, setSetupAttempt] = useState(0);
   const [integrationSetup, setIntegrationSetup] = useState<IntegrationSetupState | null>(null);
   const [catalog, setCatalog] = useState<ModelCatalogEntry[]>([]);
@@ -187,7 +188,7 @@ export function OnboardingPage() {
   } = useModelOAuthSignIn({
     onClearError: () => setError(null),
     onError: setError,
-    onFinished: () => setStep("integrations"),
+    onFinished: () => setStep(postModelStep),
   });
 
   useEffect(() => {
@@ -197,8 +198,9 @@ export function OnboardingPage() {
       rpc.me(),
       rpc.models.list().catch(() => []),
       rpc.integrationSetup.get().catch(() => null),
+      rpc.spaces.list(),
     ])
-      .then(([me, models, integrations]) => {
+      .then(([me, models, integrations, navigation]) => {
         if (!active) return;
         setIntegrationSetup(integrations);
         setCatalog(models);
@@ -213,7 +215,10 @@ export function OnboardingPage() {
           setProvider(preferred.provider);
           setModelId(preferred.provider === OPENAI_COMPATIBLE_PROVIDER_ID ? "" : preferred.id);
         }
-        setStep(me.needsModel ? "model" : "integrations");
+        // Shell also uses this route to create the Chief for a later Space.
+        const next = navigation.spaces.some((space) => space.hasContent) ? "bot" : "integrations";
+        setPostModelStep(next);
+        setStep(me.needsModel ? "model" : next);
       })
       .catch((error) => {
         if (active) setError(errorText(error, t`Could not load onboarding`));
@@ -587,7 +592,7 @@ export function OnboardingPage() {
               : modelInferenceTestMessage(connection.inferenceStatus),
         );
       } else {
-        setStep("integrations");
+        setStep(postModelStep);
       }
     } catch (err) {
       if (current()) {
@@ -670,7 +675,7 @@ export function OnboardingPage() {
               <p className="mt-4 text-sm text-warning" role="status">
                 <Trans>Saved.</Trans> {connectionWarning}
               </p>
-              <Button className="mt-6 w-full" onClick={() => setStep("integrations")}>
+              <Button className="mt-6 w-full" onClick={() => setStep(postModelStep)}>
                 <Trans>Continue</Trans>
               </Button>
             </div>
