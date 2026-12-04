@@ -343,7 +343,7 @@ export function dockerComputerToolInstruction(
   const act = builtinOffered(disabled, "browser_act");
   const takeover = builtinOffered(disabled, "request_takeover");
   const parts = [
-    "Project shells have the installed Python and Git tools and run offline. For a local Python distribution, install into a virtual environment under /workspace. In the interactive desktop terminal, `uv tool install <package>` installs tools without sudo in the desktop home. `pdftotext`, `pandoc`, and `openpyxl` are available to extract text from PDFs, documents, and spreadsheets.",
+    "In your computer, 127.0.0.1 is the container itself. To open a web server running on the machine that hosts your computer, use host.docker.internal with the same port, for example http://host.docker.internal:5173 for http://127.0.0.1:5173. Project shells have the installed Python and Git tools and run offline. For a local Python distribution, install into a virtual environment under /workspace. In the interactive desktop terminal, `uv tool install <package>` installs tools without sudo in the desktop home. `pdftotext`, `pandoc`, and `openpyxl` are available to extract text from PDFs, documents, and spreadsheets.",
   ];
   parts.push(
     "The GitHub application connection does not grant repository push access. Do not suggest account-wide sign-in or ask permission to use it. A separate fallback exists only when the user explicitly requests account login on their own initiative: explain the scope and persistence of its credential before proceeding.",

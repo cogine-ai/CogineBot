@@ -1729,6 +1729,9 @@ describe("dockerComputerToolInstruction", () => {
   it("documents rootless Python tool installation only for Docker images", () => {
     expect(dockerComputerToolInstruction("docker")).toContain("uv tool install <package>");
     expect(dockerComputerToolInstruction("docker")).toContain("without sudo");
+    expect(dockerComputerToolInstruction("docker")).toContain(
+      "In your computer, 127.0.0.1 is the container itself. To open a web server running on the machine that hosts your computer, use host.docker.internal with the same port",
+    );
     expect(dockerComputerToolInstruction("desktop")).toBeUndefined();
     expect(dockerComputerToolInstruction("e2b")).toBeUndefined();
   });
