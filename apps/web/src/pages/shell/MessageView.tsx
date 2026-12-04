@@ -895,21 +895,25 @@ export const MessageView = memo(function MessageView({
           }
           if (block.kind === "text") {
             const firstRun = blocks.find((candidate) => candidate.kind === "first_run_action");
+            if (
+              firstRun?.action === "connect_t3" &&
+              block.text ===
+                "I need T3 Code to work on your code. Connect it here and I’ll pick this up." &&
+              message.role === "bot" &&
+              "botId" in artifactTarget &&
+              artifactTarget.botId
+            )
+              return null;
             const text =
               firstRun?.action === "chief_welcome"
                 ? t`I’m Chief. I can bring in bots that do real engineering work with you:
 
-**Product** turns your idea into a spec.
-
-**Coding** writes the code through T3 Code on this computer.
-
-**Testing** runs it and tells you what breaks.
+- **Product** turns your idea into a spec.
+- **Coding** writes the code through T3 Code on this computer.
+- **Testing** runs it and tells you what breaks.
 
 Tell me what you’re building and I’ll set them up.`
-                : firstRun?.action === "connect_t3" &&
-                    block.text.startsWith("I need T3 Code to work on your code.")
-                  ? t`I need T3 Code to work on your code. Connect it here and I’ll pick this up.`
-                  : block.text;
+                : block.text;
             return (
               <div
                 key={i}

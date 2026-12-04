@@ -8466,7 +8466,7 @@ msgstr "交给 T3 Code 处理。"
 
 #: src/pages/shell/MessageView.tsx
 msgid "I need T3 Code to work on your code. Connect it here and I’ll pick this up."
-msgstr "我需要 T3 Code 来改你的代码。连上后我就接着做。"
+msgstr "要改你的代码，我需要 T3 Code。在这里连上，我就接着做。"
 
 #: src/pages/first-run-demo.tsx
 msgid "I wrote the spec. Reorder copies the old cart and checks stock first."
@@ -8475,14 +8475,12 @@ msgstr "规格写好了。再买一次会复制原购物车，并先检查库存
 #: src/pages/shell/MessageView.tsx
 msgid "I’m Chief. I can bring in bots that do real engineering work with you:\n"
 "\n"
-"**Product** turns your idea into a spec.\n"
-"\n"
-"**Coding** writes the code through T3 Code on this computer.\n"
-"\n"
-"**Testing** runs it and tells you what breaks.\n"
+"- **Product** turns your idea into a spec.\n"
+"- **Coding** writes the code through T3 Code on this computer.\n"
+"- **Testing** runs it and tells you what breaks.\n"
 "\n"
 "Tell me what you’re building and I’ll set them up."
-msgstr "我是 Chief。我可以拉来几个 Bot，和你一起做真正的工程活：\n\n**产品**：把你的想法写成需求说明。\n\n**开发**：通过这台电脑上的 T3 Code 写代码。\n\n**测试**：跑起来，告诉你哪里出了问题。\n\n告诉我你在做什么，我来把它们配好。"
+msgstr "我是 Chief。我可以拉来几个 Bot，和你一起做真正的工程活：\n\n- **产品**：把你的想法写成需求说明。\n- **开发**：通过这台电脑上的 T3 Code 写代码。\n- **测试**：跑起来，告诉你哪里出了问题。\n\n告诉我你在做什么，我来把它们配好。"
 
 #: src/pages/model-picker.tsx
 msgid "No matching providers"
@@ -8490,7 +8488,7 @@ msgstr "没有匹配的提供商"
 
 #: src/pages/shell/FirstRunAction.tsx
 msgid "Not responding on this computer"
-msgstr ""
+msgstr "这台电脑上没有响应"
 
 #: src/pages/shell/FirstRunAction.tsx
 msgid "Not running on this computer"
@@ -8542,7 +8540,7 @@ msgstr "重播演示"
 
 #: src/pages/shell/FirstRunAction.tsx
 msgid "Runs coding agents on this computer"
-msgstr "在这台电脑上运行编程代理"
+msgstr "在这台电脑上运行编码 Agent"
 
 #: src/pages/shell/FirstRunAction.tsx
 msgid "Set up the product, coding and testing bots"
@@ -8573,6 +8571,14 @@ msgstr "这里无法使用 T3 Code。"
 #: src/pages/first-run-t3.tsx
 msgid "T3 Code isn’t running on this computer."
 msgstr "T3 Code 未在这台电脑上运行。"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "T3 Code was connected, but it isn’t responding on this computer. Open T3 Code, then retry."
+msgstr "T3 Code 之前连过，但现在这台电脑上没有响应。打开 T3 Code 后点重试。"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "T3 Code isn’t running on this computer. Open T3 Code or install it, then connect it here."
+msgstr "T3 Code 未在这台电脑上运行。请打开或安装 T3 Code，然后在这里连接。"
 
 #: src/pages/first-run-demo.tsx
 msgid "Testing checks it"

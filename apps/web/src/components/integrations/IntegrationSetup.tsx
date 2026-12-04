@@ -18,6 +18,7 @@ export function IntegrationSetup({
   managedOnly = false,
   initialState,
   onServerConnected,
+  onProviderConfigured,
   hideHeading = false,
   hideSkip = false,
 }: {
@@ -30,6 +31,7 @@ export function IntegrationSetup({
   hideHeading?: boolean;
   hideSkip?: boolean;
   onServerConnected?: (id: string) => void;
+  onProviderConfigured?: () => void;
 }) {
   const { t } = useLingui();
   const fieldId = useId();
@@ -112,6 +114,7 @@ export function IntegrationSetup({
       );
       setApiKey("");
       setState(await rpc.integrationSetup.get());
+      onProviderConfigured?.();
       onDone?.();
     });
   }

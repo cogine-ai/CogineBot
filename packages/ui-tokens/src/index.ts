@@ -390,7 +390,9 @@ const firstRunPalettes = {
     background: "#0b0c0e",
     field: "#101114",
     foreground: "#ececee",
+    secondaryForegroundMuted: "#a3a6ad",
     mutedForeground: "#74777e",
+    placeholder: "#5d6067",
     border: "#262930",
     muted: "#1b1d22",
     track: "#2a2d33",
@@ -406,13 +408,19 @@ const firstRunPalettes = {
     demoProduct: "#f0a462",
     demoCoding: "#a9adf0",
     demoTesting: "#8fd0b0",
+    firstRunPanelShadow:
+      "0 0 0 1px rgba(255, 255, 255, 0.02), 0 40px 80px -40px rgba(0, 0, 0, 0.8)",
+    firstRunWindowShadow: "0 28px 56px -32px rgba(0, 0, 0, 0.7)",
+    firstRunPrimaryShadow: "none",
   },
   light: {
     stage: "#e9ecf2",
     background: "#ffffff",
     field: "#ffffff",
     foreground: "#17191e",
+    secondaryForegroundMuted: "#5c6068",
     mutedForeground: "#8b9098",
+    placeholder: "#a7abb2",
     border: "#e1e3e8",
     muted: "#eef0f3",
     track: "#e1e3e8",
@@ -428,6 +436,12 @@ const firstRunPalettes = {
     demoProduct: "#c97a35",
     demoCoding: "#6f74c9",
     demoTesting: "#3f8a66",
+    firstRunPanelShadow:
+      "0 1px 2px rgba(20, 25, 35, 0.04), 0 32px 64px -32px rgba(20, 25, 35, 0.28)",
+    firstRunWindowShadow:
+      "0 1px 2px rgba(15, 20, 30, 0.04), 0 28px 56px -32px rgba(20, 25, 35, 0.25)",
+    firstRunPrimaryShadow:
+      "0 1px 0 rgba(255, 255, 255, 0.14) inset, 0 6px 16px -8px rgba(0, 0, 0, 0.45)",
   },
 } as const;
 

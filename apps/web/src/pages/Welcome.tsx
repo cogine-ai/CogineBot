@@ -1,12 +1,18 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import { BOT_COLORS } from "@rakazo/contracts";
-import { BotAvatar, Button, CogineBotWordmark } from "@rakazo/ui-web";
-import { RotateCcw, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import "@fontsource-variable/geist-mono/wght.css";
+import { Button, CogineBotWordmark } from "@rakazo/ui-web";
+import { Play, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { hasSignedIn } from "../lib/first-run-visit";
 import { AuthPage } from "./Auth";
-import { demoDuration, FirstRunDemo, useDemoPlayback } from "./first-run-demo";
+import {
+  demoDuration,
+  FirstRunAvatar,
+  FirstRunDemo,
+  firstRunMark,
+  useDemoPlayback,
+} from "./first-run-demo";
 import { WindowChrome } from "./WindowChrome";
 import "./first-run.css";
 
@@ -86,7 +92,7 @@ export function WelcomePage() {
           </FirstRunPanel>
           {!reducedMotion && (
             <Button className="first-run-replay" variant="ghost" onClick={replay}>
-              <RotateCcw />
+              <Play fill="currentColor" strokeWidth={0} />
               <Trans>Replay demo</Trans>
             </Button>
           )}
@@ -105,11 +111,22 @@ export function FirstRunStage({
   elapsed?: number;
   box?: boolean;
 }) {
+  const [hidden, setHidden] = useState(() => document.hidden);
+  useEffect(() => {
+    const refresh = () => setHidden(document.hidden);
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
+  }, []);
   return (
-    <div className="first-run-stage" data-first-run data-rakazo-surface="welcome">
+    <div
+      className="first-run-stage"
+      data-first-run
+      data-paused={hidden}
+      data-rakazo-surface="welcome"
+    >
       <header className="first-run-top app-drag">
         <WindowChrome />
-        <img src="/icon-192.png" alt="" />
+        <img src={firstRunMark} alt="" />
         <CogineBotWordmark className="h-5 w-auto" />
         {!box && (
           <Link className="app-no-drag" to="/sign-in">
@@ -128,6 +145,7 @@ export function FirstRunPanel({
   wide,
   expanded,
   close,
+  footer,
   step,
   total = 3,
 }: {
@@ -135,16 +153,53 @@ export function FirstRunPanel({
   wide?: boolean;
   expanded?: boolean;
   close?: () => void;
+  footer?: React.ReactNode;
   step?: number;
   total?: number;
 }) {
   const { t } = useLingui();
+  const panel = useRef<HTMLDivElement>(null);
+  const contents = useRef<HTMLDivElement>(null);
+  const animateHeight = Boolean(close);
+  useEffect(() => {
+    const element = panel.current;
+    const inner = contents.current;
+    if (!animateHeight || !element || !inner || !globalThis.ResizeObserver || !element.animate)
+      return;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let lastHeight = element.offsetHeight;
+    let animation: Animation | undefined;
+    const observer = new ResizeObserver(() => {
+      const from = animation?.playState === "running" ? element.offsetHeight : lastHeight;
+      animation?.cancel();
+      const to = element.offsetHeight;
+      lastHeight = to;
+      if (from !== to && !reducedMotion.matches)
+        animation = element.animate([{ height: `${from}px` }, { height: `${to}px` }], {
+          duration: 420,
+          easing: "cubic-bezier(.3,.7,.2,1)",
+        });
+    });
+    observer.observe(inner);
+    return () => {
+      observer.disconnect();
+      animation?.cancel();
+    };
+  }, [animateHeight]);
   return (
-    <div className="first-run-panel" data-wide={Boolean(wide)} data-expanded={Boolean(expanded)}>
+    <div
+      ref={panel}
+      className="first-run-panel"
+      data-wide={Boolean(wide)}
+      data-expanded={Boolean(expanded)}
+      data-footer={Boolean(footer)}
+    >
       {!expanded && (
         <div className="first-run-crew" aria-hidden="true">
-          {BOT_COLORS.slice(0, 7).map((color, index) => (
-            <BotAvatar key={color} color={color} identity={`first-run-${index}`} size={34} />
+          {[1, 2, 3, 4, 5, 6, 7].map((avatar) => (
+            <span key={avatar}>
+              <FirstRunAvatar avatar={avatar} />
+            </span>
           ))}
         </div>
       )}
@@ -160,14 +215,17 @@ export function FirstRunPanel({
           <X />
         </Button>
       )}
-      {step && (
-        <div className="first-run-steps" role="img" aria-label={t`Step ${step} of ${total}`}>
-          {Array.from({ length: total }, (_, index) => (
-            <span key={index} data-filled={index < step} />
-          ))}
-        </div>
-      )}
-      {children}
+      <div className="first-run-panel-content">
+        {step && (
+          <div className="first-run-steps" role="img" aria-label={t`Step ${step} of ${total}`}>
+            {Array.from({ length: total }, (_, index) => (
+              <span key={index} data-filled={index < step} />
+            ))}
+          </div>
+        )}
+        <div ref={contents}>{children}</div>
+      </div>
+      {footer && <div className="first-run-panel-footer">{footer}</div>}
     </div>
   );
 }

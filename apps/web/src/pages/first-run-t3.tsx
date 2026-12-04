@@ -1,7 +1,7 @@
 import { Trans } from "@lingui/react/macro";
 import type { IntegrationSetupState } from "@rakazo/contracts";
 import { Button } from "@rakazo/ui-web";
-import { ArrowUpRight, ChevronDown } from "lucide-react";
+import { ArrowUpRight, ChevronRight, LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { IntegrationSetup } from "../components/integrations/IntegrationSetup";
 import { useLocalT3 } from "../lib/use-local-t3";
@@ -17,115 +17,124 @@ export function FirstRunT3({
 }) {
   const { status, pending, error, connect, refresh } = useLocalT3();
   const [advanced, setAdvanced] = useState(false);
+  const [advancedConfigured, setAdvancedConfigured] = useState(false);
   const canConfigure = integrations?.canConfigure ?? false;
   const serverSetup = status === null && Boolean(integrations?.needsSetup);
   useEffect(() => {
     if (status === null && !serverSetup) onDone();
   }, [onDone, serverSetup, status]);
 
+  if (status === undefined || status === null) {
+    return (
+      <FirstRunPanel wide step={3}>
+        {serverSetup ? (
+          <div className="first-run-integrations first-run-integrations-server">
+            <IntegrationSetup serverSetup initialState={integrations} onDone={onDone} />
+          </div>
+        ) : (
+          <p role="status">
+            <Trans>Loading…</Trans>
+          </p>
+        )}
+      </FirstRunPanel>
+    );
+  }
+
   const connected = status === "connected";
   const missing = status === "missing" || status === "offline";
-  const expanded = serverSetup || advanced;
-  return (
-    <FirstRunPanel wide expanded={expanded} step={3}>
-      {status === undefined ? (
-        <p role="status">
-          <Trans>Loading…</Trans>
-        </p>
-      ) : serverSetup ? (
-        <IntegrationSetup serverSetup initialState={integrations} onDone={onDone} />
+  const footer = (
+    <>
+      {advanced && advancedConfigured ? (
+        <Button className="first-run-primary" onClick={onDone}>
+          <Trans>Continue</Trans>
+        </Button>
+      ) : missing ? (
+        <div className="first-run-t3-actions">
+          <a
+            className="first-run-primary first-run-download"
+            href={t3Download}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <Trans>Get T3 Code</Trans>
+            <ArrowUpRight size={14} />
+          </a>
+          <Button className="first-run-primary" onClick={() => void refresh()}>
+            <Trans>Check again</Trans>
+          </Button>
+        </div>
+      ) : status === "manage" ? (
+        <Button className="first-run-primary" onClick={() => void refresh()}>
+          <Trans>Check again</Trans>
+        </Button>
       ) : (
-        <>
-          <h1>{connected ? <Trans>T3 Code connected</Trans> : <Trans>Connect T3 Code</Trans>}</h1>
-          {!expanded && (
-            <div className="my-6">
-              <T3Cable
-                state={
-                  pending ? "waiting" : connected ? "connected" : missing ? "missing" : "ready"
-                }
-              />
-            </div>
+        <Button
+          className="first-run-primary"
+          disabled={pending}
+          onClick={connected ? onDone : () => void connect()}
+        >
+          {connected ? (
+            <Trans>Continue</Trans>
+          ) : pending ? (
+            <>
+              <LoaderCircle className="first-run-spinner" aria-hidden="true" />
+              <Trans>Connecting…</Trans>
+            </>
+          ) : (
+            <Trans>Connect T3 Code</Trans>
           )}
-          {!connected && (
-            <p className="my-4 text-center text-sm text-muted-foreground" role="status">
-              {pending ? (
-                <Trans>Approve in T3 Code to finish.</Trans>
-              ) : missing ? (
-                <Trans>T3 Code isn’t running on this computer.</Trans>
-              ) : status === "manage" ? (
-                <Trans>Enable T3 Code in Apps, then check again.</Trans>
-              ) : (
-                <Trans>Your bots hand coding work to T3 Code on this computer.</Trans>
-              )}
-            </p>
-          )}
-          {expanded && (
-            <IntegrationSetup
-              serverSetup
-              initialState={integrations}
-              hideHeading
-              onDone={onDone}
-              hideSkip
-            />
-          )}
-          {error && (
-            <p role="alert" className="my-3 text-sm text-destructive">
-              {error}
-            </p>
-          )}
-          {!expanded && (
-            <div className="mt-5 grid gap-2">
-              {missing ? (
-                <a
-                  className="flex h-10 items-center justify-center gap-1 rounded-lg bg-primary text-sm text-primary-foreground"
-                  href={t3Download}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <Trans>Get T3 Code</Trans>
-                  <ArrowUpRight size={14} />
-                </a>
-              ) : (
-                status !== "manage" && (
-                  <Button
-                    className="h-10 w-full"
-                    disabled={pending || status === null}
-                    onClick={connected ? onDone : () => void connect()}
-                  >
-                    {connected ? (
-                      <Trans>Continue</Trans>
-                    ) : pending ? (
-                      <Trans>Connecting…</Trans>
-                    ) : (
-                      <Trans>Connect T3 Code</Trans>
-                    )}
-                  </Button>
-                )
-              )}
-              {(missing || status === "manage") && (
-                <Button variant="outline" onClick={() => void refresh()}>
-                  <Trans>Check again</Trans>
-                </Button>
-              )}
-            </div>
-          )}
-          <div className="mt-4 flex items-center justify-between gap-2">
-            {canConfigure && (
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-expanded={advanced}
-                onClick={() => setAdvanced(!advanced)}
-              >
-                <Trans>Advanced options</Trans>
-                <ChevronDown />
-              </Button>
+        </Button>
+      )}
+      <div className="first-run-t3-links" data-owner={canConfigure}>
+        {canConfigure && (
+          <button type="button" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
+            <ChevronRight size={14} />
+            <Trans>Advanced options</Trans>
+          </button>
+        )}
+        <button type="button" onClick={onDone}>
+          <Trans>Skip</Trans>
+        </button>
+      </div>
+    </>
+  );
+
+  return (
+    <FirstRunPanel wide expanded={advanced} step={3} footer={footer}>
+      <div className="first-run-t3-summary">
+        <T3Cable
+          state={pending ? "waiting" : connected ? "connected" : missing ? "missing" : "ready"}
+        />
+        <h1>{connected ? <Trans>T3 Code connected</Trans> : <Trans>Connect T3 Code</Trans>}</h1>
+        {!connected && (
+          <p role="status">
+            {pending ? (
+              <Trans>Approve in T3 Code to finish.</Trans>
+            ) : missing ? (
+              <Trans>T3 Code isn’t running on this computer.</Trans>
+            ) : status === "manage" ? (
+              <Trans>Enable T3 Code in Apps, then check again.</Trans>
+            ) : (
+              <Trans>Your bots hand coding work to T3 Code on this computer.</Trans>
             )}
-            <Button className="ml-auto" variant="ghost" size="sm" onClick={onDone}>
-              <Trans>Skip</Trans>
-            </Button>
-          </div>
-        </>
+          </p>
+        )}
+      </div>
+      {advanced && (
+        <div className="first-run-integrations first-run-t3-advanced">
+          <IntegrationSetup
+            serverSetup
+            initialState={integrations}
+            hideHeading
+            onServerConnected={() => setAdvancedConfigured(true)}
+            onProviderConfigured={() => setAdvancedConfigured(true)}
+          />
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="mt-3 text-sm text-destructive">
+          {error}
+        </p>
       )}
     </FirstRunPanel>
   );

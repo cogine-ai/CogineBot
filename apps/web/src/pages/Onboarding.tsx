@@ -37,9 +37,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@rakazo/ui-web";
-import { Check, Copy } from "lucide-react";
+import { LoaderCircle, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { Shimmer } from "../components/ai/primitives";
 import {
   ModelPreflightFeedback,
   modelPreflightTestingLabel,
@@ -264,6 +265,7 @@ export function OnboardingPage() {
   const subscriptionSignIn = selected?.signIn !== undefined;
   const acceptsKey = selected?.auth !== "oauth";
   const verifyInference = selected?.id === modelId && modelConnectChecksInference(selected, apiKey);
+  const showsUsageNotice = Boolean(oauth || (acceptsKey && selected?.inferenceProbe));
   const signInLabel = selected?.oauthLabel ?? t`Sign in`;
   const openAiCompatibleReady = openAiCompatibleConnectReady({
     baseUrl,
@@ -448,7 +450,15 @@ export function OnboardingPage() {
       setPreflightSuccess(modelPreflightSuccessMessage(result.discoveredModels.length));
       return;
     }
-    setPreflightFailure(result.failure);
+    setPreflightFailure(
+      result.failure.outcome === "unauthorized"
+        ? {
+            ...result.failure,
+            message: modelInferenceTestMessage("auth"),
+            nextAction: t`Copy a new key from your ${providerLabel(selected)} dashboard and paste it here.`,
+          }
+        : result.failure,
+    );
   }
 
   async function testOAuthConnection() {
@@ -650,7 +660,7 @@ export function OnboardingPage() {
       {step === "integrations" ? (
         <FirstRunT3 integrations={integrationSetup} onDone={() => setStep("bot")} />
       ) : (
-        <FirstRunPanel wide step={step === "model" ? 2 : undefined}>
+        <FirstRunPanel wide={step !== "bot"} step={step === "model" ? 2 : undefined}>
           {step === "loading" ? (
             error ? (
               <>
@@ -668,28 +678,31 @@ export function OnboardingPage() {
             )
           ) : null}
           {step === "model" && connectionWarning ? (
-            <div>
+            <div className="first-run-model-warning">
               <h1 className="text-[32px] font-medium text-foreground">
                 <Trans>Connect a model</Trans>
               </h1>
-              <p className="mt-4 text-sm text-warning" role="status">
-                <Trans>Saved.</Trans> {connectionWarning}
+              <p role="status">
+                <TriangleAlert size={17} aria-hidden="true" />
+                <span>
+                  <Trans>Saved.</Trans> {connectionWarning}
+                </span>
               </p>
-              <Button className="mt-6 w-full" onClick={() => setStep(postModelStep)}>
+              <Button className="first-run-primary w-full" onClick={() => setStep(postModelStep)}>
                 <Trans>Continue</Trans>
               </Button>
             </div>
           ) : null}
           {step === "model" && !connectionWarning ? (
-            <div>
+            <div className="first-run-model-form">
               <h1 className="text-[32px] font-medium text-foreground">
                 <Trans>Connect a model</Trans>
               </h1>
-              <div className="mt-8 block text-sm font-medium text-foreground">
+              <div className="first-run-model-provider">
                 <span>
                   <Trans>Provider</Trans>
                 </span>
-                <div className="mt-2">
+                <div className="first-run-model-control">
                   <ModelPicker
                     options={providerItems}
                     pickingProvider
@@ -700,11 +713,13 @@ export function OnboardingPage() {
                   />
                 </div>
               </div>
-              <div className="mt-6 block text-sm text-foreground">
+              <div className="first-run-model-fields">
                 {isOpenAiCompatible ? (
                   <>
                     <label htmlFor={`${fieldId}-base-url`} className="block font-medium">
                       <Trans>Server URL</Trans>
+                    </label>
+                    <div className="first-run-model-endpoint">
                       <Input
                         id={`${fieldId}-base-url`}
                         value={baseUrl}
@@ -713,21 +728,23 @@ export function OnboardingPage() {
                         aria-label={t`OpenAI-compatible server URL`}
                         placeholder="http://127.0.0.1:8000/v1"
                         autoComplete="off"
-                        className="mt-2"
                       />
-                    </label>
-                    <div className="mt-3">
                       <Button
-                        variant="outline"
+                        variant="secondary"
                         disabled={connecting || probing || !baseUrl.trim()}
                         onClick={() => void probeServerModels()}
                       >
                         {probing ? <Trans>Finding…</Trans> : <Trans>Find models</Trans>}
                       </Button>
-                      {preflightTarget === "compatible" ? (
-                        <ModelPreflightFeedback success={null} failure={preflightFailure} />
-                      ) : null}
                     </div>
+                    {notice && (
+                      <p className="first-run-model-hint text-success" role="status">
+                        {notice}
+                      </p>
+                    )}
+                    {preflightTarget === "compatible" && (
+                      <ModelPreflightFeedback success={null} failure={preflightFailure} />
+                    )}
                     <div className="mt-4 block">
                       <span className="font-medium">
                         <Trans>Model</Trans>
@@ -833,7 +850,7 @@ export function OnboardingPage() {
                   </>
                 ) : (
                   <div
-                    className={catalogThinkingLevels.length ? "grid grid-cols-2 gap-3" : undefined}
+                    className={catalogThinkingLevels.length ? "first-run-model-columns" : undefined}
                   >
                     <div className="min-w-0">
                       <span className="font-medium">
@@ -914,7 +931,7 @@ export function OnboardingPage() {
               {subscriptionSignIn ? (
                 <div className="mt-4">
                   {oauth ? (
-                    <div className="rounded-lg border border-border px-3.5 py-3">
+                    <div className="first-run-model-code">
                       {oauth.mode === "auth-url" ? (
                         <>
                           <p className="text-sm text-muted-foreground">
@@ -1003,61 +1020,60 @@ export function OnboardingPage() {
                               </Trans>
                             )}
                           </p>
-                          <div className="mt-2 flex items-center gap-3">
-                            <p className="font-mono text-[22px] tracking-[0.2em] text-foreground">
-                              {oauth.userCode}
-                            </p>
+                          <div className="first-run-model-device-code">
+                            <p>{oauth.userCode}</p>
                             <Button
-                              variant="outline"
+                              variant="secondary"
                               size="sm"
                               onClick={() => copyOAuthCode(oauth.userCode)}
                             >
-                              {codeCopied ? (
-                                <Check size={14} strokeWidth={1.8} aria-hidden="true" />
-                              ) : (
-                                <Copy size={14} strokeWidth={1.8} aria-hidden="true" />
-                              )}
                               {codeCopied ? <Trans>Copied</Trans> : <Trans>Copy</Trans>}
                             </Button>
                           </div>
-                          <p className="mt-2 text-sm text-muted-foreground">
-                            <Plural
-                              value={Math.ceil(oauth.expiresInSeconds / 60)}
-                              one="Waiting for sign-in — the code expires in about # minute."
-                              other="Waiting for sign-in — the code expires in about # minutes."
-                            />
-                          </p>
                         </>
                       )}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="mt-2 -ml-2 text-muted-foreground"
-                        onClick={() => cancelOAuthAttempt()}
-                      >
-                        <Trans>Cancel</Trans>
-                      </Button>
+                      <div className="first-run-model-code-actions">
+                        {oauth.mode === "device-code" && (
+                          <p>
+                            <LoaderCircle className="first-run-spinner" aria-hidden="true" />
+                            <span>
+                              <Plural
+                                value={Math.ceil(oauth.expiresInSeconds / 60)}
+                                one="Waiting for sign-in — the code expires in about # minute."
+                                other="Waiting for sign-in — the code expires in about # minutes."
+                              />
+                            </span>
+                          </p>
+                        )}
+                        <button type="button" onClick={() => cancelOAuthAttempt()}>
+                          <Trans>Cancel</Trans>
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <Button
+                      variant="outline"
+                      className="first-run-auth-sso w-full"
                       disabled={oauthPending}
                       onClick={() => beginSelectedSubscriptionSignIn()}
                     >
                       {oauthPending ? <Trans>Starting…</Trans> : signInLabel}
                     </Button>
                   )}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="mt-3"
-                    disabled={oauthPending || preflightTesting}
-                    onClick={() => void testOAuthConnection()}
-                  >
-                    {modelPreflightTestingLabel(
-                      preflightTesting && preflightTarget === "sign-in",
-                      "sign-in",
-                    )}
-                  </Button>
+                  {!oauth && !acceptsKey && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="mt-3"
+                      disabled={oauthPending || preflightTesting}
+                      onClick={() => void testOAuthConnection()}
+                    >
+                      {modelPreflightTestingLabel(
+                        preflightTesting && preflightTarget === "sign-in",
+                        "sign-in",
+                      )}
+                    </Button>
+                  )}
                   {preflightTarget === "sign-in" ? (
                     <ModelPreflightFeedback success={preflightSuccess} failure={preflightFailure} />
                   ) : null}
@@ -1097,7 +1113,7 @@ export function OnboardingPage() {
                   </label>
                 </div>
               ) : null}
-              {acceptsKey ? (
+              {acceptsKey && !oauth ? (
                 isOpenAiCompatible ? (
                   <details className="mt-4 text-sm text-muted-foreground">
                     <summary className="w-fit cursor-pointer select-none">
@@ -1116,7 +1132,10 @@ export function OnboardingPage() {
                   </details>
                 ) : (
                   <div className="mt-4 text-sm font-medium">
-                    <Label htmlFor={`${fieldId}-api-key`}>
+                    <Label
+                      htmlFor={`${fieldId}-api-key`}
+                      className={subscriptionSignIn ? "first-run-model-or" : undefined}
+                    >
                       {subscriptionSignIn ? (
                         <Trans>Or paste an API key</Trans>
                       ) : (
@@ -1139,7 +1158,7 @@ export function OnboardingPage() {
                           type="button"
                           variant="secondary"
                           size="xs"
-                          className="absolute inset-y-0 right-1.5 my-auto"
+                          className="first-run-model-key-test absolute inset-y-0 right-1.5 my-auto"
                           disabled={preflightTesting || apiKey.trim().length < 8}
                           onClick={() => void testApiKeyConnection()}
                         >
@@ -1150,32 +1169,48 @@ export function OnboardingPage() {
                         </Button>
                       )}
                     </div>
-                    {preflightTarget === "api-key" && (
-                      <ModelPreflightFeedback
-                        success={preflightSuccess}
-                        failure={preflightFailure}
-                      />
-                    )}
+                    {preflightTarget === "api-key" &&
+                      (preflightSuccess ? (
+                        <p className="first-run-model-key-feedback text-success" role="status">
+                          {preflightSuccess}
+                        </p>
+                      ) : preflightFailure ? (
+                        <div className="first-run-model-key-feedback" role="alert">
+                          <p className="text-destructive">{preflightFailure.message}</p>
+                          {preflightFailure.nextAction && (
+                            <p className="mt-0.5 text-muted-foreground">
+                              {preflightFailure.nextAction}
+                            </p>
+                          )}
+                        </div>
+                      ) : null)}
                   </div>
                 )
               ) : null}
-              {notice ? (
+              {notice && !isOpenAiCompatible ? (
                 <p className="mt-3 text-sm text-success" role="status">
                   {notice}
                 </p>
               ) : null}
               {error ? <p className="mt-3 text-sm text-destructive">{error}</p> : null}
-              <div className="mt-6 flex gap-3">
+              <div className="first-run-model-submit">
                 <Button
-                  className="h-10 w-full"
+                  className="first-run-primary w-full"
                   disabled={!canSaveModel || connecting || probing || preflightTesting}
                   onClick={() => void saveModel()}
                 >
-                  {connecting ? <Trans>Saving…</Trans> : <Trans>Continue</Trans>}
+                  {connecting ? (
+                    <>
+                      <LoaderCircle className="first-run-spinner" aria-hidden="true" />
+                      <Trans>Saving…</Trans>
+                    </>
+                  ) : (
+                    <Trans>Continue</Trans>
+                  )}
                 </Button>
               </div>
-              {verifyInference ? (
-                <p className="mt-2 text-center text-xs text-muted-foreground">
+              {showsUsageNotice ? (
+                <p className="first-run-model-fine-print">
                   <Trans>Connecting sends one test request that may incur usage charges.</Trans>
                 </p>
               ) : null}
@@ -1191,8 +1226,10 @@ export function OnboardingPage() {
                   </Button>
                 </div>
               ) : (
-                <p className="text-muted-foreground">
-                  <Trans>Opening chat…</Trans>
+                <p className="first-run-opening-chat" role="status">
+                  <Shimmer>
+                    <Trans>Opening chat…</Trans>
+                  </Shimmer>
                 </p>
               )}
             </div>
