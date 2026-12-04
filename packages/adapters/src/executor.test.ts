@@ -1273,7 +1273,7 @@ describe("userTurnInstructions", () => {
         "When a teammate asks you for help, return one result to them, unless they handed you the whole task.",
       );
       expect(formula).toContain(
-        "Ask the owner before anything irreversible, costly, outside your bounds, or involving the owner's secrets.",
+        "Ask the owner before anything irreversible, costly or outside your bounds.",
       );
       expect(formula.split("\n")).toHaveLength(4);
     });
@@ -1293,7 +1293,7 @@ describe("userTurnInstructions", () => {
         'Always answer the owner\'s message; only when it is a bare acknowledgement such as "OK" that needs no answer, reply exactly NO_RESPONSE.',
       );
       expect(formula).toContain(
-        "Ask the owner before anything irreversible, costly, outside your bounds, or involving the owner's secrets.",
+        "Ask the owner before anything irreversible, costly or outside your bounds.",
       );
       expect(formula).toContain(
         "When the work lacks something it needs, such as access, an account or the right version, and could only be done in a lesser form, tell the owner what is missing and the options before settling for less.",
@@ -1323,7 +1323,8 @@ describe("userTurnInstructions", () => {
 
     it("has the product role shape requirements with the owner and the coding role report to whoever handed it work", () => {
       const [, product] = userTurnInstructions({ ...quiet, role: "product" }).filter(Boolean);
-      expect(product).toContain("offer the choices as options to pick from");
+      expect(product).toContain("When the options involve screens, draw them as a clickable page.");
+      expect(product).toContain("Offer the choice with ask_user");
       expect(product).not.toContain("Ask only what you cannot find out yourself.");
       expect(product).toContain("Describe outcomes, not how to build them.");
       expect(product).not.toContain("T3 can sign up");
