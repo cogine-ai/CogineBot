@@ -69,6 +69,7 @@ export const Transcript = memo(function Transcript({
   quotaWaits,
   onLoadOlder,
   onOpenBot,
+  onOpenLink,
   onAnswer,
   delegatedApprovals,
   onAnswerDelegated,
@@ -90,6 +91,7 @@ export const Transcript = memo(function Transcript({
   onOpenComputer,
 }: {
   paused: boolean;
+  onOpenLink?: (href: string) => boolean;
   readOnly: boolean;
   loading: boolean;
   botName?: string;
@@ -565,6 +567,7 @@ export const Transcript = memo(function Transcript({
                             : message.id === answerableAskMessageId)
                         }
                         onOpenBot={onOpenBot}
+                        onOpenLink={onOpenLink}
                         onOpenPeerMessages={onOpenPeerMessages}
                         onAnswer={onAnswer}
                         speakerName={
