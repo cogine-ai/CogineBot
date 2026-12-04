@@ -1073,6 +1073,8 @@ export const appContract = {
   mcp: {
     servers: {
       list: oc.output(z.array(McpServerSchema)),
+      localT3: oc.output(z.enum(["ready", "connected", "manage"]).nullable()),
+      prepareLocalT3: oc.output(z.object({ id: Id })),
       check: oc.input(z.object({ id: Id })).output(McpServerHealthSchema),
       create: oc.input(McpServerConfigInput).output(McpServerSchema),
       setTools: oc
