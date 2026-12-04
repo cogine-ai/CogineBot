@@ -1322,6 +1322,9 @@ describe("userTurnInstructions", () => {
       );
       expect(product).toContain("Describe outcomes, not how to build them.");
       expect(product).toContain(
+        "On a local instance, T3 can sign up its own test account to use the product; never use the owner's account.",
+      );
+      expect(product).toContain(
         "Send it to a teammate tagged [role: coding] in your teammate list, who arranges its testing",
       );
       const [, coding] = userTurnInstructions({ ...quiet, role: "coding" }).filter(Boolean);
