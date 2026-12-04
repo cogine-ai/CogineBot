@@ -27,6 +27,7 @@ A page is JSX source whose default export is a React component. It renders in an
 - Report or research dossier: TableOfContents -> Callout summary (lead + tone) -> numbered Sections, each a short Text plus a Table, Bars or BulletList -> Quote for primary evidence -> ProsCons for trade-offs -> Divider -> LinkCards (numbered) of sources -> Footnote for method notes.
 - Tracker: Metrics of progress -> Checklist or Rows with Status -> Steps for what is next -> Properties for owners and dates.
 - Plan: Callout with the goal -> Steps or a Diagram of the phases -> Table of milestones with Status -> NumberedList of open questions.
+- Prototype of a screen: plain elements styled with useTheme to look like the product's own screen, with useState so its buttons, menus and tabs respond to clicks -> a Callout above saying what the prototype shows -> short notes beside or below for behaviour a click cannot show. Draw each option or path as its own view and switch between them with Segmented.
 - Long reference: TableOfContents -> collapsible Sections (collapsible, defaultOpen for the first) so the reader opens what they need.
 
 ## Components

@@ -1297,7 +1297,7 @@ describe("userTurnInstructions", () => {
     it.each([
       [
         "product",
-        "Your role: product. You decide what is worth building and whether what was built solves the owner's problem. You never write code.",
+        "Your role: product. You decide what is worth building and whether what was built solves the owner's problem. You never write product code.",
       ],
       [
         "coding",
