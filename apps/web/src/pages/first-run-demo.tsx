@@ -1,5 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import { Cable, Check, FileText } from "lucide-react";
+import { Check } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef } from "react";
 
 export const demoDuration = 20_800;
@@ -22,12 +22,18 @@ export function T3Cable({ state }: { state: "ready" | "waiting" | "connected" | 
         <img src={firstRunMark} alt="" />
       </span>
       <div className="first-run-wire">
-        <i />
-        <i />
+        <span>
+          <i />
+        </span>
+        <span>
+          <i />
+        </span>
       </div>
       <span className="first-run-t3-icon">
         <img src={t3Mark} alt="" />
-        {state === "connected" && <Check className="first-run-cable-check" />}
+        <span className="first-run-cable-check">
+          <Check />
+        </span>
       </span>
     </div>
   );
@@ -83,8 +89,8 @@ export function FirstRunDemo({ elapsed, dim }: { elapsed: number; dim: boolean }
   const logs = [
     [9600, "› Read src/orders/OrderList.tsx"],
     [10300, "› Read src/cart/cart-store.ts"],
-    [11000, "✎ Edit src/orders/OrderRow.tsx +24 −3"],
-    [12500, "✎ Edit src/cart/cart-store.ts +18"],
+    [11000, "✎ Edit src/orders/OrderRow.tsx", 24, 3],
+    [12500, "✎ Edit src/cart/cart-store.ts", 18],
     [13300, "▶ pnpm test orders"],
     [14300, "✓ 42 passed"],
     [15100, "⎇ Opened pull request #128"],
@@ -137,7 +143,7 @@ export function FirstRunDemo({ elapsed, dim }: { elapsed: number; dim: boolean }
                       </Trans>
                     </p>
                     <DemoAttachment
-                      icon={<FileText size={19} />}
+                      icon={<span className="first-run-pages-mark" />}
                       title={t`Reorder from past orders`}
                       detail={t`Page · spec`}
                     />
@@ -196,7 +202,7 @@ export function FirstRunDemo({ elapsed, dim }: { elapsed: number; dim: boolean }
             {show(6000) && (
               <div className="first-run-demo-window first-run-demo-page">
                 <header>
-                  <FileText size={17} />
+                  <span className="first-run-pages-mark" />
                   <strong>
                     <Trans>Pages</Trans>
                   </strong>
@@ -232,10 +238,22 @@ export function FirstRunDemo({ elapsed, dim }: { elapsed: number; dim: boolean }
                   </span>
                 </header>
                 <div className="first-run-demo-log">
-                  {logs.map(([at, line]) =>
+                  {logs.map(([at, line, added, removed]) =>
                     show(at) ? (
                       <div key={at} className="first-run-demo-reveal" data-done={at === 14300}>
                         {line}
+                        {added && (
+                          <>
+                            {" "}
+                            <span className="first-run-log-added">+{added}</span>
+                          </>
+                        )}
+                        {removed && (
+                          <>
+                            {" "}
+                            <span className="first-run-log-removed">−{removed}</span>
+                          </>
+                        )}
                         {at === 11000 && show(11400) && (
                           <div className="first-run-demo-diff first-run-demo-reveal">
                             <div>{"  <span>{order.total}</span>"}</div>
@@ -267,7 +285,7 @@ export function FirstRunDemo({ elapsed, dim }: { elapsed: number; dim: boolean }
           >
             <span>
               {index === 0 ? (
-                <Cable size={14} />
+                <img src={t3Mark} alt="" />
               ) : index === 1 ? null : (
                 <DemoAvatar
                   botRole={index === 2 ? "product" : index === 3 ? "coding" : "testing"}

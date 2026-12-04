@@ -40,10 +40,12 @@ export function SubscriptionGate({
   children,
   fallback,
   userId,
+  renderInitialPaywall,
 }: {
   children: ReactNode;
   fallback: ReactNode;
   userId: string;
+  renderInitialPaywall?: (content: ReactNode) => ReactNode;
 }) {
   const { t } = useLingui();
   const generation = useSyncExternalStore(
@@ -211,7 +213,10 @@ export function SubscriptionGate({
       )}
     </Suspense>
   ) : null;
-  if (!hasOpened) return paywall ?? fallback;
+  if (!hasOpened) {
+    if (!paywall) return fallback;
+    return renderInitialPaywall ? renderInitialPaywall(paywall) : paywall;
+  }
   return (
     <>
       {children}
