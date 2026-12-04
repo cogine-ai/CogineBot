@@ -1,7 +1,7 @@
 import { useLingui } from "@lingui/react/macro";
 import { ORPCError } from "@orpc/client";
 import { useExternalLinkOpener } from "@rakazo/chat-ui/web";
-import type { T3SessionPage, T3SessionRef } from "@rakazo/contracts";
+import type { T3SessionEntry, T3SessionPage, T3SessionRef } from "@rakazo/contracts";
 import { t3SessionLink } from "@rakazo/contracts";
 import { Button, cn } from "@rakazo/ui-web";
 import { ArrowUpRight, X } from "lucide-react";
@@ -9,6 +9,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Shimmer } from "../components/ai/primitives";
 import { rpc } from "../lib/rpc";
 import { transcriptIsNearEnd } from "../lib/transcript-scroll";
+import { T3ActivityEntry } from "./T3ActivityEntry";
 
 const statusColor: Record<T3SessionPage["status"], string> = {
   running: "bg-foreground",
@@ -40,6 +41,7 @@ export function T3SessionPanel({
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let afterPosition = -1;
+    const entries = new Map<number, T3SessionEntry>();
 
     async function read() {
       try {
@@ -49,20 +51,16 @@ export function T3SessionPanel({
         );
         if (controller.signal.aborted) return;
         setError(undefined);
-        setPage((previous) => {
-          const messages = new Map(
-            previous?.messages.map((message) => [message.position, message]),
-          );
-          for (const message of next.messages) messages.set(message.position, message);
-          return {
-            ...next,
-            messages: [...messages.values()].sort((a, b) => a.position - b.position),
-          };
-        });
+        for (const entry of next.entries) entries.set(entry.position, entry);
+        const timeline = [...entries.values()].sort((a, b) => a.position - b.position);
+        setPage({ ...next, entries: timeline });
         if (next.nextPosition !== null) {
           afterPosition = next.nextPosition;
           timer = setTimeout(read, 0);
         } else if (next.status === "running" || next.status === "blocked") {
+          // An earlier command can finish after we have paged past it.
+          const firstActive = timeline.find((entry) => entry.active);
+          if (firstActive) afterPosition = Math.min(afterPosition, firstActive.position - 1);
           timer = setTimeout(read, 2_500);
         }
       } catch (cause) {
@@ -181,26 +179,14 @@ export function T3SessionPanel({
         className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
       >
         <ol className="space-y-4">
-          {page?.messages.map((message) => (
-            <li
-              key={message.position}
-              className={cn(
-                "w-fit max-w-full rounded-lg px-3 py-2 text-sm",
-                message.role === "bot"
-                  ? "ms-auto bg-muted"
-                  : "me-auto border border-border bg-card",
-              )}
-            >
-              <div
-                dir="auto"
-                className="mb-1 wrap-anywhere text-xs font-medium text-muted-foreground"
-              >
-                {message.role === "bot" ? page.botName : "T3"}
-              </div>
-              <div dir="auto" className="wrap-anywhere whitespace-pre-wrap leading-relaxed">
-                {message.text}
-              </div>
-            </li>
+          {page?.entries.map((entry) => (
+            <T3ActivityEntry
+              key={entry.position}
+              entry={entry}
+              botName={page.botName}
+              session={session}
+              spaceId={spaceId}
+            />
           ))}
         </ol>
       </div>

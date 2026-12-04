@@ -519,6 +519,9 @@ export const T3ThreadReadResult = z
             status: z.string().optional(),
             messageId: z.string().nullish(),
             textTruncated: z.boolean().optional(),
+            itemId: z.string().optional().catch(undefined),
+            title: z.string().nullish().catch(undefined),
+            nextTextOffset: z.number().int().positive().nullish().catch(undefined),
             updatedAt: z.string().optional(),
           })
           .passthrough(),

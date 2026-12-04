@@ -32,8 +32,37 @@ export function t3SessionLink({ environmentId, threadId }: T3SessionRef): string
 
 export const T3SessionInputSchema = T3SessionRefSchema.extend({
   afterPosition: z.number().int().min(-1),
+  item: z
+    .object({
+      id: z.string().min(1).max(512),
+      position: z.number().int().nonnegative(),
+      offset: z.number().int().positive(),
+    })
+    .optional(),
 });
 export type T3SessionInput = z.infer<typeof T3SessionInputSchema>;
+
+const T3SessionEntrySchema = z.object({
+  position: z.number().int().nonnegative(),
+  kind: z.enum([
+    "bot",
+    "executor",
+    "command",
+    "file",
+    "reasoning",
+    "plan",
+    "todo",
+    "search",
+    "error",
+    "event",
+  ]),
+  title: z.string().nullable(),
+  text: z.string(),
+  active: z.boolean(),
+  failed: z.boolean(),
+  more: z.object({ id: z.string(), offset: z.number().int().positive() }).nullable(),
+});
+export type T3SessionEntry = z.infer<typeof T3SessionEntrySchema>;
 
 export const T3SessionPageSchema = z.object({
   title: z.string(),
@@ -41,12 +70,6 @@ export const T3SessionPageSchema = z.object({
   botName: z.string(),
   startedAt: z.iso.datetime(),
   nextPosition: z.number().int().nonnegative().nullable(),
-  messages: z.array(
-    z.object({
-      position: z.number().int().nonnegative(),
-      role: z.enum(["bot", "executor"]),
-      text: z.string(),
-    }),
-  ),
+  entries: z.array(T3SessionEntrySchema),
 });
 export type T3SessionPage = z.infer<typeof T3SessionPageSchema>;

@@ -107,7 +107,8 @@ export function t3SessionFixture() {
       const threadId = args.threadId;
       const session = sessions.get(threadId);
       if (session && (args.environmentId === undefined || args.environmentId === environmentId)) {
-        if (args.view === "messages" && !session.returnedTransientError) {
+        const activity = args.view === "activity";
+        if (activity && !session.returnedTransientError) {
           session.returnedTransientError = true;
           return reply({
             isError: true,
@@ -115,28 +116,58 @@ export function t3SessionFixture() {
           });
         }
         // Only panel requests advance the fixture. The worker's wake checks may read it too.
-        if (args.view === "messages") session.reads += 1;
-        const texts = [
-          session.prompt,
-          "I found the source export and the import summary.",
-          "The row counts match. I’m checking the exception list.",
-          "Done. All 240 rows were imported and the exception list is empty.",
+        if (activity && !args.itemId) session.reads += 1;
+        const diff = "reports/import.txt\n+1 -1\n@@ -1 +1 @@\n-Status: Pending\n+Status: Checked";
+        const cut = diff.indexOf("+Status");
+        const done = session.reads >= 8;
+        const commandDone = session.reads >= 4;
+        const rows = [
+          { type: "user_message", text: session.prompt },
+          { type: "assistant_message", text: "I found the source export and the import summary." },
+          {
+            type: "command_execution",
+            text: commandDone ? "$ wc -l source.csv\n240 source.csv" : "$ wc -l source.csv",
+          },
+          { type: "file_change", text: diff },
+          { type: "error", text: "The first exception check used a missing input." },
+          {
+            type: "assistant_message",
+            text: "The row counts match. I’m checking the exception list.",
+          },
+          {
+            type: "assistant_message",
+            text: "Done. All 240 rows were imported and the exception list is empty.",
+          },
         ];
-        const visibleCount = session.reads >= 5 ? 4 : session.reads >= 3 ? 3 : 2;
-        const done = visibleCount === texts.length;
+        const visibleCount = done ? rows.length : commandDone ? 6 : session.reads >= 3 ? 4 : 2;
         const after = typeof args.afterPosition === "number" ? args.afterPosition : -1;
-        const messages = texts
+        const offset = typeof args.textOffset === "number" ? args.textOffset : 0;
+        const visible = rows
           .slice(0, visibleCount)
-          .map((text, position) => ({
-            position,
-            type: position === 0 ? "user_message" : "assistant_message",
-            createdBy: position === 0 ? "user" : "agent",
-            status: "completed",
-            text,
-          }))
-          .filter((item) => item.position > after);
-        // Force one extra page so the browser exercises cursor handoff during a live run.
-        const items = messages.slice(0, after < 0 ? 1 : 2);
+          .map((item, position) => {
+            const truncated = item.type === "file_change" && !args.itemId;
+            return {
+              ...item,
+              position,
+              itemId: `activity-${position}`,
+              createdBy: position === 0 ? "user" : "agent",
+              status: position === 2 && !commandDone ? "running" : "completed",
+              text: truncated ? item.text.slice(0, cut) : item.text.slice(offset),
+              textTruncated: truncated,
+              nextTextOffset: truncated ? cut : null,
+            };
+          })
+          .filter(
+            (item) =>
+              item.position > after &&
+              (args.itemId
+                ? args.itemId === item.itemId
+                : activity || item.type.endsWith("_message")),
+          );
+        // Move the cursor past the running command before its final output is available.
+        const limit =
+          after < 0 ? 1 : activity && !args.itemId && session.reads === 3 ? 2 : visible.length;
+        const items = visible.slice(0, limit);
         return content({
           thread: {
             threadId,
@@ -148,7 +179,7 @@ export function t3SessionFixture() {
             activeRunId: done ? null : "fixture-run",
           },
           items,
-          hasMore: messages.length > items.length,
+          hasMore: visible.length > items.length,
           nextPosition: items.at(-1)?.position ?? null,
         });
       }

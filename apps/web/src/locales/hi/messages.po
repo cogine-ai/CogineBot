@@ -8138,3 +8138,19 @@ msgstr "आपके अनुरोधों में मदद करने �
 #: src/pages/shell/FirstRunAction.tsx
 msgid "Model connected"
 msgstr "मॉडल कनेक्ट है"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "File change"
+msgstr "फ़ाइल में बदलाव"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Reasoning"
+msgstr "तर्क"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Plan"
+msgstr "योजना"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "To-do list"
+msgstr "कार्य सूची"

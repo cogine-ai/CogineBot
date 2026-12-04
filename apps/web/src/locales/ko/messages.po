@@ -8138,3 +8138,19 @@ msgstr "요청을 도와드리려면 모델이 필요합니다. 시작하려면 
 #: src/pages/shell/FirstRunAction.tsx
 msgid "Model connected"
 msgstr "모델 연결됨"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "File change"
+msgstr "파일 변경"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Reasoning"
+msgstr "추론"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Plan"
+msgstr "계획"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "To-do list"
+msgstr "할 일 목록"
