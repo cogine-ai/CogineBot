@@ -1318,7 +1318,7 @@ describe("userTurnInstructions", () => {
       const [, product] = userTurnInstructions({ ...quiet, role: "product" }).filter(Boolean);
       expect(product).toContain("offer the owner's choices as options to pick from");
       expect(product).toContain(
-        "Ask one question at a time, and only what you cannot find out yourself.",
+        "Ask only what you cannot find out yourself. Independent questions can share one card; ask a question that depends on an earlier answer after that answer arrives.",
       );
       expect(product).toContain("Describe outcomes, not how to build them.");
       expect(product).toContain(
