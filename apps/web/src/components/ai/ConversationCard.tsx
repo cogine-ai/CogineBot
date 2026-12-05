@@ -47,11 +47,13 @@ export function ConversationCardHeader({
   title,
   subtitle,
   trailing,
+  wrapTitle = false,
 }: {
   icon: ReactNode;
   title: ReactNode;
   subtitle?: ReactNode;
   trailing?: ReactNode;
+  wrapTitle?: boolean;
 }) {
   return (
     <div className="flex min-h-8 min-w-0 items-center gap-3">
@@ -62,7 +64,10 @@ export function ConversationCardHeader({
         {icon}
       </span>
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[14.5px] font-medium" dir="auto">
+        <div
+          className={cn("text-[14.5px] font-medium", wrapTitle ? "wrap-anywhere" : "truncate")}
+          dir="auto"
+        >
           {title}
         </div>
         {subtitle ? (

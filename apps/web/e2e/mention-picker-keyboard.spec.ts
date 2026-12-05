@@ -398,10 +398,13 @@ test("long and Chinese Bot mentions remain usable through a narrow desktop send"
         }),
       ]),
     );
-    const preview = transcript.getByRole("button", { name: `Preview ${fileName}`, exact: true });
+    const fileCard = transcript.getByTestId("message-file-card").filter({ hasText: fileName });
+    const fileLink = fileCard.getByRole("link");
+    const preview = fileCard.getByRole("button", { name: `Preview ${fileName}`, exact: true });
     await preview.scrollIntoViewIfNeeded();
-    await expect(preview.getByText(fileName, { exact: true })).toHaveAttribute("title", fileName);
-    await expectWithin(transcript, preview.locator(".."));
+    await expect(fileLink.getByText(fileName, { exact: true })).toHaveAttribute("title", fileName);
+    await expect(fileLink).toHaveAttribute("href", `/app/artifacts/${payload.artifactIds[0]}`);
+    await expectWithin(transcript, fileCard);
     await expectWithin(
       transcript,
       transcript.getByRole("button", { name: `Download ${fileName}`, exact: true }),

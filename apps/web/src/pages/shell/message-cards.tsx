@@ -326,6 +326,7 @@ export function AppConnectCard({
         }
         title={block.name}
         subtitle={block.description}
+        wrapTitle={readyToOpen}
         trailing={
           status === "connected" ? (
             <ConversationCardStatus tone="success">
