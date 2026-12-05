@@ -5,13 +5,7 @@ import { errorCode } from "../../lib/user-error";
 import { PageCard } from "./PageCard";
 
 /** Older cards retain their saved preview; every card opens the current page. */
-export function PageBlockCard({
-  block,
-  updated = false,
-}: {
-  block: PageBlock;
-  updated?: boolean;
-}) {
+export function PageBlockCard({ block, updated = false }: { block: PageBlock; updated?: boolean }) {
   const pages = usePages();
   const openPage = useOpenPage();
   const current = usePageDetail(block.pageId);
