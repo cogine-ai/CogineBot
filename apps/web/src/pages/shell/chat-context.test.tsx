@@ -57,7 +57,7 @@ it("shows a compact composer quote and dismisses it", () => {
       />,
     ),
   );
-  expect(container.textContent).toBe("Helper: First line");
+  expect(container.textContent).toBe("Replying to Helper First line");
   act(() => container.querySelector("button")!.click());
   expect(onDismiss).toHaveBeenCalledOnce();
 });
@@ -114,7 +114,7 @@ it("preserves the hidden parent quote when Escape closes peer chat and reactivat
   act(() => window.dispatchEvent(peerEscape));
   expect(onDismiss).not.toHaveBeenCalled();
   expect(peerEscape.defaultPrevented).toBe(false);
-  expect(container.textContent).toBe("Helper: Keep this quote");
+  expect(container.textContent).toBe("Replying to Helper Keep this quote");
 
   act(() => render(true));
   const parentEscape = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });

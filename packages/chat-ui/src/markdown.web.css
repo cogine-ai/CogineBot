@@ -144,7 +144,7 @@
   max-width: 100%;
   overflow-x: auto;
   border: 1px solid var(--border);
-  border-radius: 0.75em;
+  border-radius: 14px;
   background: var(--card);
   padding: 0.8em 0.9em;
   direction: ltr;
@@ -161,22 +161,22 @@
 
 [data-single-bot-thread] .rk-chat-markdown code {
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: color-mix(in oklab, var(--foreground) 6%, transparent);
   padding: 0.1em 0.38em;
 }
 
 [data-single-bot-thread] .rk-chat-markdown pre {
   border: 0;
-  border-radius: 12px;
-  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+  border-radius: 14px;
+  background: var(--accent);
   padding: 10px 13px;
 }
 
 [data-single-bot-thread] .rk-chat-markdown pre code {
   background: transparent;
   padding: 0;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .rk-chat-markdown-pre-wrap {
@@ -186,6 +186,41 @@
 
 .rk-chat-markdown .rk-chat-markdown-pre-wrap pre {
   margin: 0;
+}
+
+.rk-chat-markdown-code-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--accent);
+  color: var(--fg2);
+  padding: 8px 36px 8px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.rk-chat-markdown .rk-chat-markdown-code-header + pre {
+  border: 1px solid var(--border);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.rk-chat-markdown-code-diff {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+.rk-chat-markdown-code-added {
+  color: var(--success);
+}
+
+.rk-chat-markdown-code-removed {
+  color: var(--destructive);
 }
 
 .rk-chat-markdown-copy {

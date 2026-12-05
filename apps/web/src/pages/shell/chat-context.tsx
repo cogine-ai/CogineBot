@@ -113,14 +113,26 @@ export function ComposerReplyPreview({
   return (
     <div
       data-testid="reply-chip"
-      className="mb-2 flex items-center gap-2 rounded-xl border border-border bg-muted px-3 py-1.5 text-[13px]"
+      className="mb-2 flex min-h-6 items-center gap-2 px-1.5 text-[13px] text-fg2"
     >
       {attachment?.kind === "image" && target ? (
         <ReplyThumbnail attachment={attachment} target={target} />
       ) : null}
-      <span className="min-w-0 flex-1 truncate text-muted-foreground" dir="auto">
-        <span className="font-medium">{author}</span>:{" "}
-        {replyLabel(quote, text, attachment, { photo: t`Photo`, attachment: t`Attachment` })}
+      <span className="min-w-0 flex-1 truncate" dir="auto" title={text}>
+        {quote || attachment ? (
+          <>
+            <span className="font-medium">{author}</span>:{" "}
+            {replyLabel(quote, text, attachment, { photo: t`Photo`, attachment: t`Attachment` })}
+          </>
+        ) : (
+          <>
+            {t`Replying to ${author}`}
+            <span className="sr-only">
+              {" "}
+              {replyLabel(null, text, undefined, { photo: t`Photo`, attachment: t`Attachment` })}
+            </span>
+          </>
+        )}
       </span>
       <button
         type="button"

@@ -93,7 +93,7 @@ test("desktop shell uses persistent Bot and group lists and keeps existing entry
     await expect(sidebar).toHaveAttribute("data-sidebar-compact", "false");
     await expect(page.getByTestId("sidebar-current-space")).toBeVisible();
     await expect(sidebar.locator("[data-sidebar-pinned-separator]")).toHaveCount(1);
-    await expect(sidebar.getByText("Pinned", { exact: true })).toHaveCount(0);
+    await expect(sidebar.getByText("Pinned", { exact: true })).toBeVisible();
     await expect(sidebar.getByText("Unassigned", { exact: true })).toHaveCount(0);
 
     const botRow = sidebar.locator(`[data-roster-bot-id="${partner.id}"]`);
@@ -149,7 +149,7 @@ test("desktop shell uses persistent Bot and group lists and keeps existing entry
     await page.keyboard.press("Escape");
 
     await page.getByTestId("minimize-bots-sidebar").click();
-    await expectWidth(sidebar, 88);
+    await expectWidth(sidebar, 76);
     await expect(sidebar).toHaveAttribute("data-sidebar-compact", "true");
     await expect(botRow.locator("[data-roster-bot-name]")).not.toBeVisible();
     await expectSquareAvatar(botRow);
@@ -157,7 +157,7 @@ test("desktop shell uses persistent Bot and group lists and keeps existing entry
     await expect(sidebar.locator("[data-sidebar-pinned-separator]")).toHaveCount(1);
     await captureScreenshot(page, testInfo, "desktop-shell-compact");
     await page.reload();
-    await expectWidth(sidebar, 88);
+    await expectWidth(sidebar, 76);
     await expect(page.getByTestId("restore-bots-sidebar")).toBeVisible();
     await page.getByTestId("restore-bots-sidebar").click();
     await expectWidth(sidebar, 280);
@@ -194,7 +194,7 @@ test("narrow desktop keeps the avatar rail and restores the user's layout in Eng
   const panel = page.getByTestId("side-panel");
   await expect(panel).toHaveAttribute("data-panel", "settings");
   await page.setViewportSize({ width: 800, height: 720 });
-  await expectWidth(sidebar, 88);
+  await expectWidth(sidebar, 76);
   await expect(sidebar).toHaveAttribute("data-sidebar-compact", "true");
   const composer = page.getByTestId("composer-bar");
   expect((await page.locator("main").boundingBox())!.width).toBeGreaterThanOrEqual(320);
@@ -207,7 +207,7 @@ test("narrow desktop keeps the avatar rail and restores the user's layout in Eng
   await page.setViewportSize({ width: 1280, height: 800 });
   await expectWidth(sidebar, 280);
   await page.setViewportSize({ width: 800, height: 720 });
-  await expectWidth(sidebar, 88);
+  await expectWidth(sidebar, 76);
   await page.getByTestId("restore-bots-sidebar").click();
   await expect(panel).toHaveAttribute("data-panel", "closed");
   await expectWidth(sidebar, 280);
@@ -215,7 +215,7 @@ test("narrow desktop keeps the avatar rail and restores the user's layout in Eng
   await page.getByTestId("minimize-bots-sidebar").click();
   await page.getByTestId("bot-settings-trigger").click();
   await page.getByRole("button", { name: "Close panel", exact: true }).click();
-  await expectWidth(sidebar, 88);
+  await expectWidth(sidebar, 76);
   await page.getByTestId("restore-bots-sidebar").click();
 
   for (const locale of ["en", "zh-CN"] as const) {
@@ -253,7 +253,7 @@ test("narrow desktop keeps the avatar rail and restores the user's layout in Eng
   await expectWidth(sidebar, 280);
   await captureScreenshot(page, testInfo, "desktop-shell-800-chinese-dark");
   await page.getByTestId("minimize-bots-sidebar").click();
-  await expectWidth(sidebar, 88);
+  await expectWidth(sidebar, 76);
   await captureScreenshot(page, testInfo, "desktop-shell-800-chinese-dark-compact");
 });
 
@@ -282,7 +282,7 @@ test("compact Search and Activity open usable expanded views", async ({ page }, 
     await expect(result).toBeVisible();
     await captureScreenshot(page, testInfo, "desktop-shell-expanded-search");
     await page.getByTestId("minimize-bots-sidebar").click();
-    await expectWidth(sidebar, 88);
+    await expectWidth(sidebar, 76);
     await expect(sidebar.getByText("Search partner", { exact: true })).toHaveCount(0);
     await expect(sidebar.getByText("Searching…", { exact: true })).toHaveCount(0);
     await expect(sidebar.getByText("No results", { exact: true })).toHaveCount(0);

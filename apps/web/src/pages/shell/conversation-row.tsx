@@ -1,5 +1,6 @@
 import { useLingui } from "@lingui/react/macro";
 import { cn } from "@rakazo/ui-web";
+import { Pin } from "lucide-react";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
 
 type ConversationRowProps = Omit<ComponentPropsWithoutRef<"button">, "children"> & {
@@ -10,6 +11,7 @@ type ConversationRowProps = Omit<ComponentPropsWithoutRef<"button">, "children">
   selected: boolean;
   unread: boolean;
   approvalPending?: boolean;
+  pinned?: boolean;
   bot?: boolean;
 };
 
@@ -22,11 +24,25 @@ export function ConversationRow({
   selected,
   unread,
   approvalPending,
+  pinned,
   bot,
   className,
   ...buttonProps
 }: ConversationRowProps) {
   const { t } = useLingui();
+  const attention = approvalPending ? "approval" : unread ? "unread" : null;
+  const attentionDot = attention ? (
+    <span
+      data-conversation-attention={attention}
+      data-roster-unread={approvalPending ? undefined : ""}
+      aria-hidden="true"
+      className={cn(
+        "size-2 shrink-0 rounded-full",
+        compact && "absolute end-0 top-0 ring-2 ring-sidebar",
+        approvalPending ? "bg-warning" : "bg-link",
+      )}
+    />
+  ) : null;
   return (
     <button
       type="button"
@@ -38,43 +54,35 @@ export function ConversationRow({
       title={compact ? name : undefined}
       data-sidebar-compact={compact ? "true" : "false"}
       className={cn(
-        "flex w-full items-center rounded-xl text-start transition-colors hover:bg-sidebar-accent",
-        compact ? "min-h-14 justify-center py-2" : "min-h-16 gap-3 px-2 py-2.5",
-        selected && "bg-sidebar-accent",
+        "flex h-14 w-full items-center rounded-md text-start transition-colors",
+        compact ? "justify-center" : "gap-2.5 px-2.5",
+        selected ? "bg-sidebar-accent" : "hover:bg-sidebar-hover",
         className,
       )}
     >
-      <span className="relative flex size-10 shrink-0 items-center justify-center">
+      <span className="relative flex size-9 shrink-0 items-center justify-center">
         {avatar}
-        {approvalPending || unread ? (
-          <span
-            data-conversation-attention={approvalPending ? "approval" : "unread"}
-            data-roster-unread={approvalPending ? undefined : ""}
-            aria-hidden="true"
-            className={cn(
-              "absolute end-0.5 bottom-0.5 size-2 rounded-full ring-2 ring-sidebar",
-              approvalPending ? "bg-warning" : "bg-link",
-            )}
-          />
-        ) : null}
+        {compact ? attentionDot : null}
       </span>
       {!compact ? (
-        <span className="min-w-0 flex-1">
-          <span
-            data-roster-bot-name={bot ? "" : undefined}
-            dir="auto"
-            className="block truncate text-[13px] font-medium text-sidebar-foreground"
-          >
-            {name}
+        <>
+          <span className="min-w-0 flex-1">
+            <span
+              data-roster-bot-name={bot ? "" : undefined}
+              dir="auto"
+              className="block truncate text-sm font-medium text-sidebar-foreground"
+            >
+              {name}
+            </span>
+            <span data-roster-preview dir="auto" className="block truncate text-[13px] text-fg2">
+              {preview || "\u00a0"}
+            </span>
           </span>
-          <span
-            data-roster-preview
-            dir="auto"
-            className="mt-0.5 block truncate text-[11.5px] font-normal text-muted-foreground"
-          >
-            {preview || "\u00a0"}
-          </span>
-        </span>
+          {pinned ? (
+            <Pin aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          ) : null}
+          {attentionDot}
+        </>
       ) : null}
     </button>
   );

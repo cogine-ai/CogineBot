@@ -16,6 +16,7 @@ export const UI_APPEARANCE_STORAGE_KEY = "rakazo.uiAppearance";
 export type ColorTokens = {
   background: string;
   foreground: string;
+  fg2: string;
   card: string;
   cardForeground: string;
   popover: string;
@@ -40,6 +41,7 @@ export type ColorTokens = {
   sidebarBorder: string;
   sidebarAccent: string;
   sidebarAccentForeground: string;
+  sidebarHover: string;
   link: string;
   /** Backing behind a link's site icon. White in both themes so dark logos stay visible. */
   faviconPlate: string;
@@ -62,6 +64,7 @@ export type ColorTokens = {
 export const darkTokens = {
   background: "#0B0C0E",
   foreground: "#ECECEE",
+  fg2: "#A3A6AD",
   card: "#141518",
   cardForeground: "#ECECEE",
   popover: "#141518",
@@ -79,13 +82,14 @@ export const darkTokens = {
   destructive: "#EF4444",
   destructiveForeground: "#FFFFFF",
   border: "#1E2026",
-  input: "#18191E",
+  input: "#26282E",
   ring: "#3B82F6",
   sidebar: "#111215",
   sidebarForeground: "#ECECEE",
-  sidebarBorder: "#1C1D22",
+  sidebarBorder: "#1E2026",
   sidebarAccent: "#1A1B20",
   sidebarAccentForeground: "#ECECEE",
+  sidebarHover: "#16171B",
   link: "#3B82F6",
   faviconPlate: "#FFFFFF",
   success: "#4ECB71",
@@ -105,36 +109,38 @@ export const darkTokens = {
 } as const satisfies ColorTokens;
 
 export const lightTokens = {
-  background: "#FAFAF8",
-  foreground: "#1A1A1A",
+  background: "#FFFFFF",
+  foreground: "#17191E",
+  fg2: "#5C6068",
   card: "#FFFFFF",
-  cardForeground: "#1A1A1A",
+  cardForeground: "#17191E",
   popover: "#FFFFFF",
-  popoverForeground: "#1A1A1A",
-  primary: "#1A1A1A",
+  popoverForeground: "#17191E",
+  primary: "#17191E",
   primaryForeground: "#F1F1EF",
-  secondary: "#F0F0ED",
-  secondaryForeground: "#1A1A1A",
-  chatUser: "#E2E2DC",
-  chatUserForeground: "#1A1A1A",
-  muted: "#F0F0ED",
-  mutedForeground: "#6C6C70",
-  accent: "#EAEAE6",
-  accentForeground: "#1A1A1A",
-  destructive: "#DC2626",
+  secondary: "#F4F5F7",
+  secondaryForeground: "#17191E",
+  chatUser: "#EEF0F3",
+  chatUserForeground: "#17191E",
+  muted: "#F4F5F7",
+  mutedForeground: "#8B9098",
+  accent: "#EEF0F3",
+  accentForeground: "#17191E",
+  destructive: "#D92D20",
   destructiveForeground: "#FFFFFF",
-  border: "#F0F0ED",
-  input: "#EAEAE6",
+  border: "#E6E8EC",
+  input: "#E1E3E8",
   ring: "#6C6C70",
-  sidebar: "#F7F7F4",
-  sidebarForeground: "#1A1A1A",
-  sidebarBorder: "#E8E8E4",
-  sidebarAccent: "#E8E9E5",
-  sidebarAccentForeground: "#1A1A1A",
+  sidebar: "#F7F8FA",
+  sidebarForeground: "#17191E",
+  sidebarBorder: "#E6E8EC",
+  sidebarAccent: "#ECEEF1",
+  sidebarAccentForeground: "#17191E",
+  sidebarHover: "#F0F2F5",
   link: "#2563EB",
   faviconPlate: "#FFFFFF",
-  success: "#228B3B",
-  warning: "#B7791F",
+  success: "#1F8A4C",
+  warning: "#A8620F",
   statusWorking: "#2563EB",
   overlay: "rgba(20, 20, 22, 0.45)",
   scrollbar: "#C8C8C4",

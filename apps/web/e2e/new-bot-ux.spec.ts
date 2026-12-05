@@ -47,7 +47,7 @@ test("create opens the existing form and sidebar keeps a compact avatar rail", a
 
   await page.getByTestId("minimize-bots-sidebar").click();
   await expect(page.getByTestId("bots-sidebar")).toHaveAttribute("data-collapsed", "true");
-  await expect(page.getByTestId("bots-sidebar")).toHaveCSS("width", "88px");
+  await expect(page.getByTestId("bots-sidebar")).toHaveCSS("width", "76px");
   const restore = page.getByTestId("restore-bots-sidebar");
   await expect(restore).toBeVisible();
   await expect(
@@ -57,7 +57,7 @@ test("create opens the existing form and sidebar keeps a compact avatar rail", a
 
   await page.reload();
   await expect(page.getByTestId("bots-sidebar")).toHaveAttribute("data-collapsed", "true");
-  await expect(page.getByTestId("bots-sidebar")).toHaveCSS("width", "88px");
+  await expect(page.getByTestId("bots-sidebar")).toHaveCSS("width", "76px");
   await restore.click();
   await expect(page.getByTestId("bots-sidebar")).toHaveAttribute("data-collapsed", "false");
   await expect(page.getByTestId("bots-sidebar")).toHaveCSS("width", "280px");

@@ -8195,6 +8195,35 @@ msgstr "Чтобы помочь с запросами, мне нужна мод�
 msgid "Model connected"
 msgstr "Модель подключена"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Bot settings"
+msgstr "Настройки бота"
+
+#: src/pages/Shell.tsx
+msgid "Create your first bot"
+msgstr "Создайте первого бота"
+
+#: src/pages/Shell.tsx
+msgid "Give it a name and a job."
+msgstr "Дайте ему имя и задачу."
+
+#: src/pages/SpaceSearch.tsx
+msgid "Messages"
+msgstr "Сообщения"
+
+#: src/pages/shell/chat-context.tsx
+msgid "Replying to {author}"
+msgstr "Ответ для {author}"
+
+#: src/pages/Shell.tsx
+msgid "Space settings"
+msgstr "Настройки пространства"
+
+#. placeholder {0}: groupMembers.length
+#: src/pages/Shell.tsx
+msgid "{0, plural, one {# bot} other {# bots}}"
+msgstr "{0, plural, one {# бот} few {# бота} many {# ботов} other {# бота}}"
+
 #: src/pages/T3ActivityEntry.tsx
 msgid "File change"
 msgstr "Изменение файла"

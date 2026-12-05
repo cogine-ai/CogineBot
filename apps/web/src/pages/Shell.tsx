@@ -1,6 +1,6 @@
 import { i18n } from "@lingui/core";
 import { t } from "@lingui/core/macro";
-import { Trans, useLingui } from "@lingui/react/macro";
+import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import { useDelegatedApprovals } from "@rakazo/chat-ui/delegated-approvals";
 import type {
   AgentSkillCatalogEntry,
@@ -118,9 +118,10 @@ import {
   Settings,
   SquareKanban,
   Trash2,
+  TriangleAlert,
   X,
 } from "lucide-react";
-import type { MutableRefObject } from "react";
+import type { CSSProperties, MutableRefObject } from "react";
 import {
   Suspense,
   useCallback,
@@ -395,6 +396,7 @@ export function ShellPage() {
     setBotsSidebarCollapsed(readBotsSidebarCollapsed(userId));
   }, [userId]);
   const [query, setQuery] = useState("");
+  const [sidebarSearchFocused, setSidebarSearchFocused] = useState(false);
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [snapshot, setSnapshot] = useState<ThreadSnapshot | null>(null);
@@ -3116,7 +3118,7 @@ export function ShellPage() {
     [userId],
   );
   const spaceQuery = query.trim();
-  const showSpaceSearch = spaceQuery.length > 0;
+  const showSpaceSearch = sidebarSearchFocused && spaceQuery.length > 0;
 
   useEffect(() => {
     if (!showSpaceSearch) {
@@ -3125,10 +3127,11 @@ export function ShellPage() {
       return;
     }
     const abort = new AbortController();
+    setSearchHits([]);
+    setSearchLoading(true);
     const timer = window.setTimeout(() => {
-      setSearchLoading(true);
       void rpc.search
-        .query({ q: spaceQuery })
+        .query({ q: spaceQuery }, { signal: abort.signal })
         .then((result) => {
           if (!abort.signal.aborted) setSearchHits(result.hits);
         })
@@ -3597,6 +3600,10 @@ export function ShellPage() {
   const threadTarget = inGroup ? `group:${groupId}` : `bot:${active?.id}`;
   const currentThreadConnection =
     threadConnection?.target === threadTarget ? threadConnection : null;
+  const threadDisconnected =
+    !inNewChat &&
+    (currentThreadConnection?.status === "recovering" ||
+      currentThreadConnection?.status === "failed");
   const threadReadPending =
     !currentThreadConnection || currentThreadConnection.status === "loading";
   const transcriptCache = botTranscriptCache.current;
@@ -4906,16 +4913,6 @@ export function ShellPage() {
   }, [computerOpen]);
 
   useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (!isCommandPaletteHotkey(event)) return;
-      event.preventDefault();
-      setCommandPaletteOpen((open) => !open);
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
-  useEffect(() => {
     const heartbeatBotId = computerBot?.id ?? active?.id;
     if (!watchingComputer || !heartbeatBotId || !userId) return;
     const actor = groupSettingsActor.current;
@@ -5237,9 +5234,11 @@ export function ShellPage() {
     panelOpen: panelVisible,
   });
   const compactSidebar = isDesktop && layout.sidebarCollapsed;
+  const desktop = desktopBridge();
   const currentSpace = spaces.find((space) => space.id === bootstrapMe?.spaceId);
   const currentSpaceName = currentSpace?.name ?? t`My space`;
-  const expandSidebar = () => {
+  const groupMembers = activeSnapshot?.members ?? activeGroup?.members ?? [];
+  const expandSidebar = useCallback(() => {
     if (
       compactSidebar &&
       panelVisible &&
@@ -5251,7 +5250,26 @@ export function ShellPage() {
     )
       setPanel(null);
     setBotsSidebarCollapsedPref(false);
-  };
+  }, [compactSidebar, panelVisible, setPanel, userId]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (!isCommandPaletteHotkey(event)) return;
+      event.preventDefault();
+      if (!isDesktop) {
+        setCommandPaletteOpen((open) => !open);
+        return;
+      }
+      if (compactSidebar) {
+        expandSidebar();
+        requestAnimationFrame(() => sidebarSearchRef.current?.focus());
+      } else {
+        sidebarSearchRef.current?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [compactSidebar, expandSidebar, isDesktop]);
 
   const shell = (
     <div
@@ -5320,15 +5338,11 @@ export function ShellPage() {
         data-testid="bots-sidebar"
         data-collapsed={compactSidebar ? "true" : "false"}
         data-sidebar-compact={compactSidebar ? "true" : "false"}
-        className={`absolute inset-y-0 start-0 z-40 flex w-[calc(100%-48px)] max-w-[316px] shrink-0 flex-col border-e border-sidebar-border bg-sidebar transition-[transform,width] md:static md:z-auto md:translate-x-0 md:max-w-none ${
+        style={{ "--sidebar-width": `${layout.sidebarWidth}px` } as CSSProperties}
+        className={`absolute inset-y-0 start-0 z-40 flex w-[calc(100%-48px)] max-w-[316px] shrink-0 flex-col border-e border-border bg-sidebar transition-[transform,width] md:static md:z-auto md:w-(--sidebar-width) md:translate-x-0 md:max-w-none ${
           mobileSidebarOpen ? "translate-x-0" : "-translate-x-full rtl:translate-x-full"
-        } ${compactSidebar ? "md:w-[88px]" : "md:w-[280px]"}`}
+        }`}
       >
-        {desktopBridge() ? (
-          <div className="app-drag flex h-9 shrink-0 items-center px-2">
-            <WindowChrome />
-          </div>
-        ) : null}
         <div
           role="status"
           aria-live="polite"
@@ -5339,10 +5353,21 @@ export function ShellPage() {
           {sidebarAnnouncements.text}
         </div>
         <div
-          className={`app-drag flex h-16 shrink-0 items-center ${compactSidebar ? "justify-center px-2" : "justify-between px-5"}`}
+          className={cn(
+            "app-drag workspace-header relative flex items-center",
+            compactSidebar
+              ? desktop
+                ? "justify-end px-1 pt-5"
+                : "justify-center px-2"
+              : "justify-between ps-[18px] pe-3",
+          )}
         >
-          {!compactSidebar ? (
-            <CogineBotWordmark className="h-auto max-h-6 w-32 text-foreground" />
+          {desktop ? (
+            <div className={compactSidebar ? "absolute start-1 top-4" : undefined}>
+              <WindowChrome />
+            </div>
+          ) : !compactSidebar ? (
+            <CogineBotWordmark className="h-auto max-h-6 w-24 text-foreground" />
           ) : null}
           <button
             type="button"
@@ -5362,13 +5387,13 @@ export function ShellPage() {
             )}
           </button>
         </div>
-        <div className={compactSidebar ? "px-5 pb-2" : "px-3 pb-2"}>
+        <div className={compactSidebar ? "px-5" : "px-2.5"}>
           <Popover open={spacePickerOpen} onOpenChange={setSpacePickerOpen}>
             <PopoverTrigger
               data-testid="space-menu-trigger"
               aria-label={t`Switch space`}
               title={currentSpaceName}
-              className={`flex w-full items-center rounded-lg text-[12px] text-foreground hover:bg-sidebar-accent ${compactSidebar ? "h-9 justify-center" : "gap-3 px-2 py-2"}`}
+              className={`flex h-9 w-full items-center rounded-lg text-[13px] text-foreground hover:bg-sidebar-hover ${compactSidebar ? "justify-center" : "gap-2 px-2"}`}
               onContextMenu={(event) => {
                 if (spaces.length !== 1 || !currentSpace) return;
                 event.preventDefault();
@@ -5413,13 +5438,13 @@ export function ShellPage() {
               <PopoverContent
                 side="bottom"
                 align="start"
-                className="w-60 max-w-[calc(100vw-2rem)] gap-0 rounded-xl p-1.5 text-[12px] data-closed:animate-none"
+                className="w-[260px] max-w-[calc(100vw-2rem)] gap-0 rounded-[14px] p-1.5 text-sm shadow-pop data-closed:animate-none"
               >
                 {spaces.map((space) => (
                   <Button
                     key={space.id}
                     variant="ghost"
-                    className="h-9 w-full justify-start gap-2 font-normal text-[12px]"
+                    className="h-9 w-full justify-start gap-2 rounded-lg text-sm font-normal"
                     onClick={() => {
                       setSpacePickerOpen(false);
                       const firstBot = space.bots[0];
@@ -5445,7 +5470,7 @@ export function ShellPage() {
                 <Button
                   data-testid="create-new-space"
                   variant="ghost"
-                  className="h-9 w-full justify-start gap-2 text-[12px] font-normal"
+                  className="h-9 w-full justify-start gap-2 rounded-lg text-sm font-normal"
                   onClick={() => {
                     setSpacePickerOpen(false);
                     setNewSpaceOpen(true);
@@ -5454,10 +5479,23 @@ export function ShellPage() {
                   <Plus size={15} className="text-muted-foreground" />
                   <Trans>Create space</Trans>
                 </Button>
+                {currentSpace ? (
+                  <Button
+                    variant="ghost"
+                    className="h-9 w-full justify-start gap-2 rounded-lg text-sm font-normal"
+                    onClick={() => {
+                      setSpacePickerOpen(false);
+                      openSettings("models");
+                    }}
+                  >
+                    <Settings size={15} className="text-muted-foreground" />
+                    <Trans>Space settings</Trans>
+                  </Button>
+                ) : null}
                 {currentSpace?.canRename ? (
                   <Button
                     variant="ghost"
-                    className="h-9 w-full justify-start gap-2 text-[12px] font-normal"
+                    className="h-9 w-full justify-start gap-2 rounded-lg text-sm font-normal"
                     onClick={() => {
                       setSpacePickerOpen(false);
                       setRenameSpaceTarget(currentSpace);
@@ -5470,7 +5508,7 @@ export function ShellPage() {
                 {currentSpace?.canDelete ? (
                   <Button
                     variant="ghost"
-                    className="h-9 w-full justify-start gap-2 text-[12px] font-normal text-destructive"
+                    className="h-9 w-full justify-start gap-2 rounded-lg text-sm font-normal text-destructive hover:text-destructive"
                     onClick={() => {
                       setSpacePickerOpen(false);
                       setDeleteSpaceTarget(currentSpace);
@@ -5484,8 +5522,12 @@ export function ShellPage() {
             ) : null}
           </Popover>
         </div>
-        <div
-          className={`flex shrink-0 gap-1 pb-3 ${compactSidebar ? "flex-col items-center px-3" : "items-center px-3"}`}
+        <fieldset
+          className={`relative flex min-w-0 shrink-0 gap-1.5 border-0 px-2.5 pt-2 pb-2.5 ${compactSidebar ? "flex-col items-center" : "items-center"}`}
+          onBlur={(event) => {
+            if (isDesktop && !event.currentTarget.contains(event.relatedTarget))
+              setSidebarSearchFocused(false);
+          }}
         >
           {compactSidebar ? (
             <button
@@ -5504,7 +5546,7 @@ export function ShellPage() {
           ) : (
             <InputGroup
               data-testid="sidebar-search"
-              className="h-8 min-w-0 flex-1 rounded-lg border-border bg-transparent text-muted-foreground focus-within:border-ring"
+              className="h-9 min-w-0 flex-1 rounded-md border-border bg-card text-fg2 focus-within:border-ring dark:bg-card"
             >
               <InputGroupAddon>
                 <Search size={14} strokeWidth={1.7} />
@@ -5513,21 +5555,45 @@ export function ShellPage() {
                 ref={sidebarSearchRef}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
+                onFocus={() => setSidebarSearchFocused(true)}
+                onKeyDown={(event) => {
+                  if (!showSpaceSearch) return;
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setQuery("");
+                  } else if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    document.querySelector<HTMLButtonElement>("[data-space-search-hit]")?.focus();
+                  }
+                }}
                 placeholder={t`Search`}
                 autoComplete="off"
                 name="sidebar-search"
-                className="text-[12px]"
+                className="text-[13px]"
               />
               <InputGroupAddon align="inline-end">
-                <span className="text-[10px] text-muted-foreground">
+                <span className="text-xs text-muted-foreground group-focus-within/input-group:invisible">
                   {navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}
                 </span>
               </InputGroupAddon>
             </InputGroup>
           )}
+          {showSpaceSearch && isDesktop && !compactSidebar ? (
+            <SpaceSearchResults
+              floating
+              query={spaceQuery}
+              hits={searchHits}
+              loading={searchLoading}
+              onEscape={() => {
+                setQuery("");
+                sidebarSearchRef.current?.focus();
+              }}
+              onSelect={(hit) => void jumpToSearchHit(hit)}
+            />
+          ) : null}
           <Popover open={createMenuOpen} onOpenChange={setCreateMenuOpen}>
             <PopoverTrigger
-              className="grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+              className="grid size-9 shrink-0 place-items-center rounded-md border border-border bg-card text-fg2 hover:bg-accent hover:text-foreground"
               title={t`Create`}
               aria-label={t`Create`}
               data-testid="create-menu-trigger"
@@ -5570,7 +5636,7 @@ export function ShellPage() {
               </PopoverContent>
             ) : null}
           </Popover>
-        </div>
+        </fieldset>
         {botOrderStatus ? (
           <div
             role="status"
@@ -5583,10 +5649,15 @@ export function ShellPage() {
         <div
           className={`rk-scroll flex flex-1 flex-col gap-0.5 overflow-y-auto pb-2.5 ${compactSidebar ? "px-3" : "px-2.5"}`}
         >
-          {showSpaceSearch && !compactSidebar ? (
+          {showSpaceSearch && !isDesktop ? (
             <SpaceSearchResults
+              query={spaceQuery}
               hits={searchHits}
               loading={searchLoading}
+              onEscape={() => {
+                setQuery("");
+                sidebarSearchRef.current?.focus();
+              }}
               onSelect={(hit) => void jumpToSearchHit(hit)}
             />
           ) : (
@@ -5608,7 +5679,7 @@ export function ShellPage() {
                   group.kind === "unassigned" && group.baseTitle
                     ? t`Unassigned`
                     : pinnedSection
-                      ? null
+                      ? t`Pinned`
                       : group.baseTitle;
                 const collapsible = !pinnedSection && Boolean(group.baseTitle);
                 const collapsed =
@@ -5736,8 +5807,12 @@ export function ShellPage() {
                     ) : null}
                     {!compactSidebar && displayTitle ? (
                       <div className="pt-3 pb-0.5">
-                        {renameSectionTarget?.section.id === group.sectionId &&
-                        renameSectionTarget.spaceId === group.spaceId ? (
+                        {pinnedSection ? (
+                          <div className="flex h-[30px] items-center px-2 text-xs text-muted-foreground">
+                            {displayTitle}
+                          </div>
+                        ) : renameSectionTarget?.section.id === group.sectionId &&
+                          renameSectionTarget.spaceId === group.spaceId ? (
                           <InlineSectionName
                             key={`${group.spaceId}:${group.sectionId}`}
                             defaultValue={renameSectionTarget.section.name}
@@ -5797,7 +5872,10 @@ export function ShellPage() {
                                   group.sectionId,
                                   group.spaceId,
                                   event.currentTarget,
-                                  { x: event.clientX, y: event.clientY },
+                                  {
+                                    x: event.clientX,
+                                    y: event.clientY,
+                                  },
                                 );
                               else if (group.kind !== "unassigned" && hasSpaceActions) {
                                 spaceMenuAnchor.current = event.currentTarget;
@@ -5819,7 +5897,10 @@ export function ShellPage() {
                                   group.sectionId,
                                   group.spaceId,
                                   event.currentTarget,
-                                  { x: rect.left, y: rect.bottom },
+                                  {
+                                    x: rect.left,
+                                    y: rect.bottom,
+                                  },
                                 );
                               } else if (event.key === "F2" && group.sectionId) {
                                 event.preventDefault();
@@ -6007,6 +6088,7 @@ export function ShellPage() {
                                   });
                                 }}
                                 name={item.chat.name}
+                                pinned={pinnedSection}
                                 preview={rosterLine}
                                 bot={item.kind === "bot"}
                                 compact={compactSidebar}
@@ -6028,7 +6110,7 @@ export function ShellPage() {
                                     <BotAvatar
                                       color={item.chat.color}
                                       identity={item.chat.id}
-                                      size={38}
+                                      size={36}
                                       status={item.chat.status}
                                     />
                                   ) : (
@@ -6038,7 +6120,7 @@ export function ShellPage() {
                                           ? (activeSnapshot.members ?? item.chat.members)
                                           : item.chat.members
                                       }
-                                      size={38}
+                                      size={36}
                                     />
                                   )
                                 }
@@ -6172,16 +6254,22 @@ export function ShellPage() {
           ) : null}
         </div>
         <div
-          className={`mx-2.5 flex shrink-0 border-t border-sidebar-border py-2 ${compactSidebar ? "flex-col-reverse items-center gap-1" : "items-center justify-between"}`}
+          className={`mx-2.5 flex shrink-0 border-t border-border px-1.5 ${compactSidebar ? "flex-col-reverse items-center gap-1 py-2" : "h-[60px] items-center justify-between"}`}
         >
           <Popover open={menuOpen} onOpenChange={setMenuOpen}>
             <PopoverTrigger
               data-testid="user-menu-trigger"
               aria-label={userName}
               title={userName}
-              className="grid size-10 shrink-0 place-items-center rounded-full hover:bg-sidebar-accent"
+              className={cn(
+                "flex min-w-0 items-center gap-2 rounded-lg hover:bg-sidebar-hover",
+                compactSidebar ? "size-10 justify-center" : "text-start",
+              )}
             >
               <AccountAvatar size={32} />
+              {!compactSidebar ? (
+                <span className="truncate text-sm font-medium">{userName}</span>
+              ) : null}
             </PopoverTrigger>
             {menuOpen ? (
               <PopoverContent
@@ -6356,7 +6444,12 @@ export function ShellPage() {
             peerConversation && "pointer-events-none invisible absolute inset-0",
           )}
         >
-          <div className="app-drag flex items-center justify-between gap-3 border-b border-sidebar-border px-3 py-[17px] md:px-[22px]">
+          <div
+            className={cn(
+              "app-drag workspace-header flex items-center justify-between gap-3 px-3 md:ps-[22px] md:pe-4",
+              inNewChat && "h-auto min-h-14 items-start py-3",
+            )}
+          >
             {inNewChat ? (
               <>
                 <ChatRecipients
@@ -6396,42 +6489,51 @@ export function ShellPage() {
                     >
                       <Menu size={19} strokeWidth={1.7} />
                     </button>
-                    <button
-                      type="button"
-                      data-testid="bot-settings-trigger"
-                      onClick={() => setPanel(inGroup ? "group-settings" : "settings")}
-                      className="app-no-drag flex min-w-0 items-center gap-3"
-                    >
-                      {inGroup ? (
-                        <GroupAvatar
-                          members={activeSnapshot?.members ?? activeGroup?.members ?? []}
-                          size={26}
-                        />
-                      ) : active ? (
-                        <BotAvatar
-                          color={active.color}
-                          identity={active.id}
-                          size={26}
-                          status={active.status}
-                        />
-                      ) : null}
-                      {!inGroup ? (
-                        <span className="min-w-0">
-                          <span
-                            className="block truncate text-[16px] font-medium text-foreground"
-                            dir="auto"
-                          >
-                            {inGroup
-                              ? (activeGroup?.name ?? activeSnapshot?.groupName ?? t`Group`)
-                              : (active?.name ?? t`Select a bot`)}
+                    {active || inGroup ? (
+                      <button
+                        type="button"
+                        data-testid="bot-settings-trigger"
+                        aria-label={inGroup ? t`Group settings` : active?.name}
+                        aria-describedby={
+                          !inGroup && active?.title ? "workspace-bot-title" : undefined
+                        }
+                        onClick={() => setPanel(inGroup ? "group-settings" : "settings")}
+                        className="app-no-drag flex min-w-0 items-center gap-3"
+                      >
+                        {inGroup ? (
+                          <GroupAvatar members={groupMembers} size={28} />
+                        ) : active ? (
+                          <BotAvatar
+                            color={active.color}
+                            identity={active.id}
+                            size={28}
+                            status={active.status}
+                          />
+                        ) : null}
+                        {!inGroup ? (
+                          <span className="flex min-w-0 items-baseline gap-2">
+                            <span
+                              className="min-w-0 truncate text-[15px] font-medium text-foreground"
+                              dir="auto"
+                            >
+                              {active?.name ?? t`Select a bot`}
+                            </span>
+                            {active?.title ? (
+                              <span
+                                id="workspace-bot-title"
+                                className="hidden truncate text-[13px] text-fg2 md:inline"
+                              >
+                                {active.title}
+                              </span>
+                            ) : null}
                           </span>
-                        </span>
-                      ) : null}
-                    </button>
+                        ) : null}
+                      </button>
+                    ) : null}
                     {inGroup ? (
                       <GroupTitle
                         key={activeGroup?.id ?? groupId}
-                        className="text-[16px]"
+                        className="text-[15px]"
                         name={activeGroup?.name ?? activeSnapshot?.groupName ?? t`Group`}
                         onRename={async (name) => {
                           const actor = groupSettingsActor.current;
@@ -6442,25 +6544,33 @@ export function ShellPage() {
                         }}
                       />
                     ) : null}
+                    {inGroup && groupMembers.length > 0 ? (
+                      <span className="hidden shrink-0 text-[13px] text-fg2 md:inline">
+                        <Plural value={groupMembers.length} one="# bot" other="# bots" />
+                      </span>
+                    ) : null}
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
                   {active || activeGroup ? (
                     <Button
-                      className="app-no-drag"
+                      className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                       variant="ghost"
                       size="sm"
                       aria-label={t`Pages`}
                       aria-expanded={panel === "pages"}
                       onClick={() => setPanel(panel === "pages" ? null : "pages")}
                     >
+                      <Layers className="size-4" />
                       <Trans>Pages</Trans>
                     </Button>
                   ) : null}
                   {!inGroup && active ? (
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="sm"
                       title={t`Agent computer`}
+                      aria-expanded={panel === "computer"}
                       onClick={() => {
                         const next = panel === "computer" ? null : "computer";
                         setPanel(next);
@@ -6469,11 +6579,13 @@ export function ShellPage() {
                           void refreshThread(active.id).catch(() => undefined);
                         }
                       }}
-                      data-active={panel === "computer" ? "" : undefined}
-                      className="app-no-drag grid h-[30px] w-[34px] place-items-center rounded-[9px] hover:bg-accent data-active:bg-accent"
+                      className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                     >
-                      <Monitor size={18} strokeWidth={1.6} className="text-foreground/75" />
-                    </button>
+                      <Monitor className="size-4" strokeWidth={1.6} />
+                      <span className="hidden md:inline">
+                        <Trans>Computer</Trans>
+                      </span>
+                    </Button>
                   ) : null}
                 </div>
               </>
@@ -6531,9 +6643,10 @@ export function ShellPage() {
             <div
               role="status"
               data-testid="bootstrap-status"
-              className="flex items-center justify-center gap-3 px-4 py-2 text-[12px] text-muted-foreground"
+              className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-4 text-[13px] text-fg2 md:px-[22px]"
             >
-              <span>
+              <TriangleAlert aria-hidden="true" className="size-4 shrink-0 text-warning" />
+              <span className="flex-1 truncate">
                 {bootstrapLoad.error && !isRecoverableReadError(bootstrapLoad.error)
                   ? errorText(bootstrapLoad.error, t`Could not load this chat.`)
                   : t`Waiting for connection`}
@@ -6544,35 +6657,53 @@ export function ShellPage() {
                 disabled={bootstrapLoad.pending}
                 onClick={() => retryBootstrap.current()}
               >
-                <Trans>Retry</Trans>
+                <Trans>Retry now</Trans>
               </Button>
             </div>
           ) : !inNewChat &&
-            currentThreadConnection &&
-            (!active || currentThreadConnection.status !== "loading") &&
-            currentThreadConnection.status !== "ready" ? (
+            (threadDisconnected || (!active && currentThreadConnection?.status === "loading")) ? (
             <div
               role="status"
               data-testid="connection-status"
-              className="flex items-center justify-center gap-3 px-4 py-2 text-[12px] text-muted-foreground"
+              className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-4 text-[13px] text-fg2 md:px-[22px]"
             >
-              <span>
-                {currentThreadConnection.error ??
+              <TriangleAlert
+                aria-hidden="true"
+                className={cn(
+                  "size-4 shrink-0",
+                  currentThreadConnection?.status === "failed"
+                    ? "text-destructive"
+                    : "text-warning",
+                )}
+              />
+              <span className="flex-1 truncate">
+                {currentThreadConnection?.error ??
                   (activeSnapshot ? t`Reconnecting` : t`Waiting for connection`)}
               </span>
               <Button variant="ghost" size="sm" onClick={retryCurrentThread}>
-                <Trans>Retry</Trans>
+                <Trans>Retry now</Trans>
               </Button>
             </div>
           ) : null}
           {inNewChat ? (
             <div data-testid="pending-group-chat" className="min-h-0 flex-1" />
           ) : !active && !activeGroup && initialBotsLoaded ? (
-            <div className="grid flex-1 place-items-center">
-              <Button disabled={!bootstrapMe} onClick={() => setPanel("create")}>
-                <Plus size={16} aria-hidden="true" />
-                <Trans>Create new Bot</Trans>
-              </Button>
+            <div className="grid flex-1 place-items-center px-6">
+              <div className="flex flex-col items-center gap-3 text-center">
+                <div className="grid size-16 place-items-center rounded-[18px] bg-muted text-fg2">
+                  <Plus size={27} aria-hidden="true" />
+                </div>
+                <h1 className="text-xl font-semibold">
+                  <Trans>Create your first bot</Trans>
+                </h1>
+                <p className="text-sm text-fg2">
+                  <Trans>Give it a name and a job.</Trans>
+                </p>
+                <Button disabled={!bootstrapMe} onClick={() => setPanel("create")}>
+                  <Plus size={16} aria-hidden="true" />
+                  <Trans>Create new Bot</Trans>
+                </Button>
+              </div>
             </div>
           ) : (
             <Transcript
@@ -6662,7 +6793,7 @@ export function ShellPage() {
               active={!peerConversation}
               draftState={composerDraft}
               onDraftChange={updateComposerDraft}
-              historyMessages={activeSnapshot ? transcriptMessages : undefined}
+              historyMessages={transcriptMessages}
               onLoadOlderHistory={activeSnapshot?.olderCursor == null ? undefined : loadOlder}
               activeName={
                 inNewChat
@@ -6675,6 +6806,7 @@ export function ShellPage() {
                     : active?.name
               }
               running={composerRunning}
+              disconnected={threadDisconnected}
               disabled={
                 !draftScopeKey ||
                 Boolean(recordingSkill) ||
@@ -6892,7 +7024,6 @@ export function ShellPage() {
             }}
             onClear={() => setClearTarget({ kind: "bot", chat: active })}
             onClose={() => setPanel(null)}
-            onShowComputer={() => setPanel("computer")}
           />
         ) : null}
         {panel &&
@@ -7536,7 +7667,7 @@ export function ShellPage() {
               aria-label={t`Actions for space`}
               align="start"
               sideOffset={0}
-              className="w-[220px]"
+              className="w-[260px] rounded-[14px] border border-border p-1.5 shadow-pop ring-0 [&_[data-slot=dropdown-menu-item]]:h-9 [&_[data-slot=dropdown-menu-item]]:rounded-lg"
             >
               {spaceMenuTarget ? (
                 <DropdownMenuItem

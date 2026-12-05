@@ -67,8 +67,8 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
   await captureScreenshot(page, testInfo, "27-created-bot");
 
   await page.locator("main").getByRole("button", { name: "New Bot", exact: true }).click();
-  await expect(page.getByText("Settings", { exact: true })).toBeVisible();
   const settings = page.getByTestId("bot-settings");
+  await expect(settings.getByRole("heading", { name: "Bot settings", exact: true })).toBeVisible();
   const nameInput = settings.getByLabel("Name", { exact: true });
   const titleInput = settings.getByLabel("Title", { exact: true });
   const descriptionInput = settings.getByLabel("Description", { exact: true });
@@ -141,7 +141,7 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
   await expect(modelSelect).toContainText("Space default");
   await modelSelect.scrollIntoViewIfNeeded();
   await captureScreenshot(page, testInfo, "27a-bot-settings-model");
-  await page.getByRole("button", { name: "Show computer" }).click();
+  await page.getByTitle("Agent computer", { exact: true }).click();
   const sidePanel = page.getByTestId("side-panel");
   await expect(sidePanel).toHaveAttribute("data-panel", "computer");
   await expect(page.getByRole("button", { name: "Show settings" })).toBeVisible();

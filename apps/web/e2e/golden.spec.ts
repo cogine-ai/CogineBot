@@ -445,7 +445,7 @@ test("sign-in, spawn, and stop work in the shell", async ({ page }, testInfo) =>
   await expect(page.getByText("Messages sent now guide the next turn.")).toHaveCount(0);
   await expect(page.getByText(/^Steer /)).toHaveCount(0);
   await expect(composer).toHaveAttribute("placeholder", "Message Chief");
-  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeHidden();
   const voiceButton = page
     .getByTestId("composer-bar")
     .getByRole("button", { name: "Voice", exact: true });
@@ -480,16 +480,17 @@ test("sign-in, spawn, and stop work in the shell", async ({ page }, testInfo) =>
     });
     await route.continue();
   });
+  await composer.fill("A draft to keep after stopping.");
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await stopRequestStarted;
   await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeDisabled();
   releaseStopRequest();
-  // Idle Send stays disabled with an empty draft; wait for Stop to leave instead.
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0, {
     timeout: 30_000,
   });
-  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeVisible();
+  await expect(composer).toHaveValue("A draft to keep after stopping.");
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
 
   await page.context().clearCookies();
   await page.goto("/sign-in");

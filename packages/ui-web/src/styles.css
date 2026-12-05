@@ -16,6 +16,7 @@
   --color-demo-testing: var(--demo-testing);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-fg2: var(--fg2);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
@@ -47,6 +48,7 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent: var(--sidebar-accent);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-hover: var(--sidebar-hover);
   --color-link: var(--link);
   --color-success: var(--success);
   --color-warning: var(--warning);

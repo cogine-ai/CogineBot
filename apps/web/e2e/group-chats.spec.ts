@@ -97,7 +97,7 @@ test("group conversation keeps member avatars, settings and messages in one tran
     .toEqual(memberIds);
   await expect(workingAvatar).toHaveAttribute("data-avatar-identity", memberIds[0]!);
   await expect(workingAvatar.locator(".avatar-activity")).toHaveAttribute("data-motion", "active");
-  await expect(workingAvatar.locator(".avatar-activity-motion > svg")).toBeVisible();
+  await expect(workingAvatar.locator(".avatar-activity-static")).toBeVisible();
   await expect(groupAvatar.locator('[data-working="false"] .rakazo-gaze-avatar')).toBeVisible();
   await expect(workingAvatar.locator(".rakazo-bot-avatar-ring")).toHaveCount(0);
   await captureScreenshot(page, testInfo, "group-avatar-active");
@@ -222,7 +222,8 @@ test("group conversation keeps member avatars, settings and messages in one tran
   await expect(replyButton).toBeVisible();
   await replyButton.click();
   const excerpt = await firstMessage.getByTestId("message-user-bubble").innerText();
-  await expect(page.getByTestId("reply-chip")).toContainText(`You: ${excerpt.split(/\r?\n/u)[0]}`);
+  await expect(page.getByTestId("reply-chip")).toContainText("Replying to You");
+  await expect(page.getByTestId("reply-chip")).toContainText(excerpt.split(/\r?\n/u)[0]!);
   await expect(
     page.getByTestId("reply-chip").getByRole("button", { name: "Cancel reply" }),
   ).toBeVisible();

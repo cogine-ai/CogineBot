@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { activeBotId, captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
 
-test("command palette opens with keyboard, filters, and switches bots", async ({
+test("the sidebar search shortcut focuses search, filters, and switches bots", async ({
   page,
 }, testInfo) => {
   const stamp = Date.now();
@@ -29,30 +29,24 @@ test("command palette opens with keyboard, filters, and switches bots", async ({
   ).toBeVisible();
 
   await page.keyboard.press("ControlOrMeta+K");
-  const palette = page.getByTestId("command-palette");
-  const dialog = page.getByRole("dialog", { name: "Switch bot" });
-  await expect(dialog).toBeVisible();
-  await expect(palette).toBeVisible();
-  await expect(page.getByRole("tab")).toHaveCount(0);
-  await expect(page.getByRole("option", { name: /Chief/ })).toBeVisible();
-  await expect(page.getByRole("option", { name: /Researcher/ })).toBeVisible();
-  await captureScreenshot(page, testInfo, "command-palette-bots");
-
-  const search = page.getByTestId("command-palette-search");
+  const results = page.getByTestId("space-search-results");
+  const search = page.getByTestId("bots-sidebar").getByPlaceholder("Search", { exact: true });
+  await expect(search).toBeFocused();
   await search.fill("Research");
-  await expect(page.getByRole("option", { name: /Researcher/ })).toBeVisible();
-  await expect(page.getByRole("option", { name: /Chief/ })).toHaveCount(0);
-  await captureScreenshot(page, testInfo, "command-palette-filtered");
+  await expect(results.getByRole("button", { name: "Researcher", exact: true })).toBeVisible();
+  await captureScreenshot(page, testInfo, "sidebar-search-filtered");
 
-  await page.getByRole("option", { name: /Researcher/ }).click();
-  await expect(dialog).toBeHidden();
+  await search.press("ArrowDown");
+  await expect(results.getByRole("button", { name: "Researcher", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(results).toBeHidden();
   await page.waitForURL(new RegExp(`/app/${researcher.id}$`));
   expect(activeBotId(page)).toBe(researcher.id);
   await expect(page.getByRole("combobox", { name: "Message Researcher" })).toBeVisible();
 
   await page.keyboard.press("ControlOrMeta+K");
-  await expect(dialog).toBeVisible();
-  await page.getByTestId(`command-palette-bot-${chiefId}`).click();
+  await search.fill("Chief");
+  await results.getByRole("button", { name: "Chief", exact: true }).click();
   await page.waitForURL(new RegExp(`/app/${chiefId}$`));
   expect(activeBotId(page)).toBe(chiefId);
 });

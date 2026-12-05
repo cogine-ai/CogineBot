@@ -127,7 +127,7 @@ async function expectInlineComposerLayout(page: Page, composer: Locator) {
   const bar = page.getByTestId("composer-bar");
   await expect(bar).toHaveAttribute("data-expanded", "false");
   await expectSingleLine(page, composer);
-  await expect.poll(async () => (await bar.boundingBox())?.height).toBe(48);
+  await expect.poll(async () => (await bar.boundingBox())?.height).toBe(54);
   for (const name of ["Attach file", "Send"]) {
     const control = bar.getByRole("button", { name, exact: true });
     await expect

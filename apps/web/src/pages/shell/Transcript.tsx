@@ -1,5 +1,5 @@
 import { i18n } from "@lingui/core";
-import { useLingui } from "@lingui/react/macro";
+import { Trans, useLingui } from "@lingui/react/macro";
 import type {
   Bot,
   DelegatedApproval,
@@ -454,7 +454,7 @@ export const Transcript = memo(function Transcript({
             following.current = false;
           }
         }}
-        className="rk-scroll @container/chat min-h-0 flex-1 overflow-y-auto px-4 py-5 @[480px]/conversation:px-7 @[480px]/conversation:py-6"
+        className="conversation-gutter rk-scroll @container/chat min-h-0 flex-1 overflow-y-auto pt-7 pb-2"
       >
         <div
           data-testid="conversation-column"
@@ -463,21 +463,21 @@ export const Transcript = memo(function Transcript({
           style={
             threadAccent ?? (singleBot ? botAccentStyle(singleBot.id, singleBot.color) : undefined)
           }
-          className={cn("mx-auto flex w-full max-w-[764px] flex-col", !singleChat && "gap-5")}
+          className="conversation-column flex flex-col"
         >
           {olderCursor != null ? (
             <button
               type="button"
               disabled={loadingOlder}
               onClick={() => void loadOlder()}
-              className="self-center rounded-lg px-3 py-1.5 text-[13px] text-muted-foreground hover:bg-muted hover:text-foreground/75 disabled:opacity-50"
+              className="mb-6 h-[30px] self-center rounded-full border border-border bg-card px-3 text-[13px] text-fg2 hover:bg-accent disabled:opacity-50"
             >
               {loadingOlder ? t`Loading…` : t`Load earlier messages`}
             </button>
           ) : null}
           {items.map((item, index) => {
             const hasPreviousRow = index > 0 || olderCursor != null;
-            const separatedSpace = singleChat && hasPreviousRow ? "mt-[22px]" : undefined;
+            const separatedSpace = hasPreviousRow ? "mt-6" : undefined;
             if (item.kind === "voiceChat") {
               return (
                 <div key={item.key} className={separatedSpace}>
@@ -485,7 +485,7 @@ export const Transcript = memo(function Transcript({
                     <TimeSeparator
                       createdAt={item.messages[0].createdAt}
                       locale={i18n.locale || "en"}
-                      className={singleChat ? "mt-0 mb-[22px]" : undefined}
+                      className="mt-0 mb-6"
                     />
                   ) : null}
                   <VoiceChatCard group={item} revealMessageId={scrollRequest?.messageId} />
@@ -495,20 +495,18 @@ export const Transcript = memo(function Transcript({
             const { message } = item;
             const previous = items[index - 1];
             const next = items[index + 1];
-            const continues = singleBot
-              ? continuesSingleBotGroup(
-                  previous?.kind === "message" ? previous.message : undefined,
-                  message,
-                  singleBot.id,
-                  separatorIds,
-                )
-              : false;
+            const continues = continuesSingleBotGroup(
+              previous?.kind === "message" ? previous.message : undefined,
+              message,
+              singleBot?.id,
+              separatorIds,
+            );
             const userContinues =
               singleBot && message.role === "user" && next?.kind === "message"
                 ? continuesSingleBotGroup(message, next.message, singleBot.id, separatorIds)
                 : false;
             const peerReceipt = isPeerReceiptBlocks(message.blocks);
-            const alignedBot = singleChat && message.role === "bot" && !peerReceipt;
+            const alignedBot = message.role === "bot" && !peerReceipt;
             const hasSeparator = separatorIds.has(message.id);
             const messageReactions = reactionView.reactions.get(message.id);
             return (
@@ -517,11 +515,7 @@ export const Transcript = memo(function Transcript({
                   <TimeSeparator
                     createdAt={message.createdAt}
                     locale={i18n.locale || "en"}
-                    className={
-                      singleChat
-                        ? cn(hasPreviousRow ? "mt-[22px]" : "mt-0", "mb-[22px]")
-                        : undefined
-                    }
+                    className={cn(hasPreviousRow ? "mt-6" : "mt-0", "mb-6")}
                   />
                 ) : null}
                 <div
@@ -546,7 +540,7 @@ export const Transcript = memo(function Transcript({
                           : cn(
                               "relative min-w-0",
                               alignedBot
-                                ? "w-full max-w-full @min-[800px]/chat:@max-[960px]/chat:[@media(hover:hover)_and_(pointer:fine)]:max-w-[88%]"
+                                ? "w-full @min-[800px]/chat:@max-[960px]/chat:[@media(hover:hover)_and_(pointer:fine)]:max-w-[88%]"
                                 : message.role === "user"
                                   ? "w-fit max-w-[85%]"
                                   : message.blocks.some((block) => block.kind === "page")
@@ -575,7 +569,7 @@ export const Transcript = memo(function Transcript({
                         onOpenPeerMessages={onOpenPeerMessages}
                         onAnswer={onAnswer}
                         speakerName={
-                          peerReceipt
+                          peerReceipt || continues
                             ? undefined
                             : message.role === "bot"
                               ? (memberName?.(message.botId) ??
@@ -628,7 +622,7 @@ export const Transcript = memo(function Transcript({
                       {delegatedApprovals.get(message.id)?.map((approval) => (
                         <div
                           key={approval.effectId}
-                          className={alignedBot ? "ms-8 mt-2.5" : undefined}
+                          className={alignedBot ? "ms-10 mt-2.5" : undefined}
                         >
                           <DelegatedApprovalCard
                             approval={approval}
@@ -667,7 +661,7 @@ export const Transcript = memo(function Transcript({
                       data-testid="message-reactions"
                       className={cn(
                         "mt-1 flex flex-wrap gap-1",
-                        alignedBot && "ms-8",
+                        alignedBot && "ms-10",
                         message.role === "user" && "justify-end",
                       )}
                     >
@@ -723,11 +717,12 @@ export const Transcript = memo(function Transcript({
         aria-hidden={atEnd}
         tabIndex={atEnd ? -1 : 0}
         onClick={jumpToLatest}
-        className={`absolute bottom-4 left-1/2 z-20 grid h-9 w-9 -translate-x-1/2 place-items-center rounded-full border border-border bg-muted/95 text-foreground/75 shadow-md backdrop-blur transition-[opacity,transform,background-color] duration-200 ease-[cubic-bezier(.22,1,.36,1)] hover:bg-border motion-reduce:transition-none ${
+        className={`absolute bottom-4 left-1/2 z-20 flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-[13px] text-foreground shadow-pop transition-[opacity,transform,background-color] duration-200 ease-[cubic-bezier(.22,1,.36,1)] hover:bg-accent motion-reduce:transition-none ${
           atEnd ? "pointer-events-none translate-y-2 opacity-0" : "translate-y-0 opacity-100"
         }`}
       >
-        <ArrowDown size={17} strokeWidth={1.8} />
+        <ArrowDown size={14} strokeWidth={1.8} />
+        <Trans>Jump to latest</Trans>
       </button>
     </div>
   );

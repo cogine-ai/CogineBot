@@ -8,7 +8,7 @@ import {
   signup,
 } from "./helpers";
 
-async function backgroundToken(page: Page, token: "--sidebar-accent" | "--muted") {
+async function colorToken(page: Page, token: "--sidebar-hover" | "--muted" | "--foreground") {
   return page.evaluate((name) => {
     const probe = document.createElement("span");
     probe.style.backgroundColor = `var(${name})`;
@@ -100,7 +100,7 @@ test("account settings appearance control switches to light mode", async ({ page
     .locator("code")
     .filter({ hasText: "shared/PROJECT_CHECKPOINT_WRAPUP.md" });
   await expect(inlinePath).toBeVisible({ timeout: 30_000 });
-  await expect(inlinePath).toHaveCSS("color", "rgb(26, 26, 26)");
+  await expect(inlinePath).toHaveCSS("color", await colorToken(page, "--foreground"));
   await captureScreenshot(page, testInfo, "inline-code-light");
 
   await page.getByTestId("user-menu-trigger").click();
@@ -131,10 +131,10 @@ test("Bot and group navigation share a hover tone and account menu items are con
   const readChiefBg = () => chief.evaluate((el) => getComputedStyle(el).backgroundColor);
   await expect.poll(readChiefBg).toBe("rgba(0, 0, 0, 0)");
 
-  const sidebarAccent = await backgroundToken(page, "--sidebar-accent");
+  const sidebarHover = await colorToken(page, "--sidebar-hover");
   await chief.hover();
   // Wait for the shared hover token, not an intermediate transition alpha.
-  await expect.poll(readChiefBg).toBe(sidebarAccent);
+  await expect.poll(readChiefBg).toBe(sidebarHover);
   const chiefBg = await readChiefBg();
   await captureScreenshot(page, testInfo, "sidebar-row-hover");
 
@@ -148,7 +148,7 @@ test("Bot and group navigation share a hover tone and account menu items are con
   await page.getByTestId("user-menu-trigger").click();
   const settings = page.getByRole("button", { name: "Settings", exact: true });
   const integrations = page.getByRole("button", { name: "Integrations", exact: true });
-  const mutedBg = await backgroundToken(page, "--muted");
+  const mutedBg = await colorToken(page, "--muted");
   const readSettingsBg = () => settings.evaluate((el) => getComputedStyle(el).backgroundColor);
   await settings.hover();
   await expect.poll(readSettingsBg).toBe(mutedBg);
