@@ -118,17 +118,17 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   await expect(row(4).getByTestId("message-speaker")).toHaveCount(0);
   await expect(row(5).getByTestId("message-speaker")).toHaveCount(0);
   await expect(row(6).getByTestId("message-speaker")).toHaveCount(1);
+  const fileCard = row(3).getByTestId("message-file-card");
   const content = [
     row(2).getByTestId("message-bot-bubble"),
-    row(3).getByRole("button", { name: /ledger-lite\.zip/ }),
+    fileCard,
     row(4).getByTestId("message-bot-bubble"),
-    row(5).getByText("Tests", { exact: true }),
+    row(5).getByTestId("message-summary-card"),
   ];
   const widthOrigin = (await column.boundingBox())!.x;
-  for (const block of content.slice(0, 3)) {
+  for (const block of content) {
     expect((await block.boundingBox())!.x - widthOrigin).toBeCloseTo(40, 0);
   }
-  expect((await content[3]!.locator("../..").boundingBox())!.x - widthOrigin).toBeCloseTo(40, 0);
   const gap = async (before: number, after: number) => {
     const previous = (await row(before).boundingBox())!;
     return (await row(after).boundingBox())!.y - previous.y - previous.height;
@@ -160,9 +160,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   await page.setViewportSize({ width: 1170, height: 1050 });
   const transcript = page.getByTestId("transcript");
   const rail = row(3).getByTestId("message-hover-rail");
-  await row(3)
-    .getByRole("button", { name: /ledger-lite\.zip/ })
-    .hover();
+  await fileCard.getByRole("link", { name: /^ledger-lite\.zip/ }).hover();
   await expect(rail).toHaveCSS("position", "absolute");
   await expect(rail).toHaveCSS("opacity", "1");
   await expect(rail.getByRole("button", { name: "More" })).toBeInViewport({ ratio: 1 });
