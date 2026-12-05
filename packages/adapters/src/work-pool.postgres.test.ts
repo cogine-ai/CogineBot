@@ -22,7 +22,7 @@ const describePostgres =
   process.env.VERIFY_DATABASE === "1" && process.env.DATABASE_URL ? describe : describe.skip;
 
 describePostgres("GitHub Projects work pool", () => {
-  it("polls, claims, hands off and wakes a reviewer without a model", async () => {
+  it("routes review, returns findings to coding, and wakes testing after clearance", async () => {
     const { prisma, pool } = createDb(process.env.DATABASE_URL!);
     const spaceId = randomUUID();
     const organizationId = randomUUID();
@@ -381,6 +381,40 @@ describePostgres("GitHub Projects work pool", () => {
       await prisma.t3ThreadBinding.update({ where: { id: bindingId }, data: { wakeAttempts: 4 } });
       expect(await settleT3WakeDelivery(t3Deps, bindingId)).toBe("settled");
       expect(await prisma.message.count({ where: { threadId: coding.threadId } })).toBe(0);
+
+      const renewedReview = await lease((await runFor("first"))!.runId!);
+      expect(await work.tool(renewedReview, "work_pool_claim", {})).toEqual({ owner: "Review" });
+      expect(
+        await work.tool(renewedReview, "work_pool_move", {
+          stage: stages.development,
+          body: "Fix empty input in original T3 session fixture-t3-thread",
+        }),
+      ).toEqual({ stage: stages.development, owner: null });
+      expect(await work.tick()).toBe(1);
+      const fixAssignment = (await runFor("first"))!;
+      expect(fixAssignment.botId).toBe(coding.botId);
+      expect(fixAssignment.run?.task.prompt).toContain("fixture-t3-thread");
+
+      const fix = await lease(fixAssignment.runId!);
+      expect(await work.tool(fix, "work_pool_claim", {})).toEqual({ owner: "Coding" });
+      expect(
+        await work.tool(fix, "work_pool_move", { stage: stages.review, body: "Fixed; recheck" }),
+      ).toEqual({ stage: stages.review, owner: null });
+      expect(await work.tick()).toBe(1);
+      const recheck = await lease((await runFor("first"))!.runId!);
+      expect(await work.tool(recheck, "work_pool_claim", {})).toEqual({ owner: "Review" });
+      expect(
+        await work.tool(recheck, "work_pool_move", {
+          stage: stages.testing,
+          body: "Original finding cleared; test the reviewed head",
+        }),
+      ).toEqual({ stage: stages.testing, owner: null });
+      expect(await work.tick()).toBe(1);
+      const testing = (await runFor("first"))!;
+      expect(testing.botName).toBe("Testing");
+      expect(testing.run?.task.prompt).toContain(
+        "Original finding cleared; test the reviewed head",
+      );
 
       project.public = true;
       await expect(makePool().tick()).rejects.toThrow("requires a private GitHub Project");

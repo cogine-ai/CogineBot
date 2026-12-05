@@ -1,5 +1,7 @@
 import { buildSkillMd } from "@rakazo/core";
 
+export const CODE_REVIEW_WORKFLOW_SKILL = "Code review workflow";
+
 /**
  * Built-in Agent Skills (SKILL.md recipes) available to every user.
  * Only generic how-tos; no account-specific content.
@@ -20,6 +22,27 @@ const SKILLS: Array<{ name: string; description: string; body: string }> = [
    - Testing: whether the tests that exist (or were added) actually exercise the risky paths above.
 3. Verify before accusing: for each suspected issue, re-read the code and construct the concrete input or state that triggers the failure. Drop anything you cannot substantiate.
 4. Synthesize a verdict: ship, ship after fixes, or do not ship. List the confirmed findings ordered by severity, each with its location and failure scenario, then any open questions. If nothing survived verification, say so plainly instead of inventing nitpicks.`,
+  },
+  {
+    name: CODE_REVIEW_WORKFLOW_SKILL,
+    description: "Coordinate read-only PR review, fixes, and a handoff to testing.",
+    body: `## Review the PR
+
+Take the PR link, exact head, base branch, original coding T3 session and its actual model and effort from the handoff. Read back anything missing before starting. Carry the requirements as written, the affected runtime and whether it has existing data, and the risks that matter. Use the requirements to recognize intended changes and regressions. Product and Testing judge whether the whole requirement was met.
+
+Start the separate read-only T3 session with the review role's model selection. For a Sol or Astra coding run, prefer the other when it appears in that provider's T3 catalog. Ask it to invoke the system skill review-agent and review the PR head against the base branch's merge base. Have it inspect callers, affected data and available automated review feedback. Ask it to report whether the skill loaded and to return findings to you, keeping the session read-only.
+
+When a team review skill matches, refer to its approved .agents/skills/ entry in the project. If the executor cannot load an approved skill and its full content is available to you, include the exact skill text and necessary references in the T3 message. Keep skill files in their existing locations. Label inline use and any unavailable skill in your result. If review-agent and its text are unavailable, load the built-in Interrogate skill and pass its full text as the read-only fallback. Disclose that fallback.
+
+## Return the result
+
+Consolidate actionable findings and relevant automated feedback. Keep findings with a concrete trigger, impact and evidence. Prioritize them, put out-of-scope observations in follow-up, and say when there are no findings. Give a clear verdict of ready for testing, fix before testing, or blocked. Include the reviewed head, review session and model, and any missing evidence.
+
+Publish a single PR comment with the verdict and findings through the authorized GitHub integration or T3 pull_request_respond without a review-thread ID. Use the exact repository and PR from the handoff. Return the same result and comment link to whoever requested it. If comments cannot be published, report that gap and the remaining action.
+
+Coding owns fixes in the original coding T3 session. When it returns a new head, use the review session to compare the old and new heads once. Check that the original findings are fixed and the fixes introduced no new concrete defects. Return the updated verdict to coding for its testing handoff.
+
+On a work pool assignment, use the configured stage names. Move a cleared head to testing; return actionable work to development with the findings and original coding T3 session. For a blocked review, record the missing prerequisite and use the decision stage when it needs the owner.`,
   },
   {
     name: "T3 使用说明",

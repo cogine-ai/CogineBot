@@ -308,6 +308,19 @@ describe("skill tools", () => {
     expect(skill).toMatchObject({ name, source: "builtin", readOnly: true });
   });
 
+  it("makes the PR review workflow available as a Bot skill", async () => {
+    const name = "Code review workflow";
+    expect(
+      formatSkillsCatalogInstruction(await listAgentSkillRecords(prisma as never, owner)),
+    ).toContain(`- ${name}:`);
+    const skill = await skillReadFromTool(prisma as never, owner, { name });
+    expect(skill).toMatchObject({ name, source: "builtin", readOnly: true });
+    expect(skill.content).toEqual(expect.stringContaining("review-agent"));
+    expect(skill.content).toEqual(expect.stringContaining("exact skill text"));
+    expect(skill.content).toEqual(expect.stringContaining("original coding T3 session"));
+    expect(skill.content).toEqual(expect.stringContaining("single PR comment"));
+  });
+
   it.each(["", "SKILL.md", "./SKILL.md"])(
     "reads the main builtin recipe with file %j",
     async (file) => {

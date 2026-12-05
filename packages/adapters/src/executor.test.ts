@@ -1345,17 +1345,20 @@ describe("userTurnInstructions", () => {
       expect(coding).toContain(testingHandoff);
       expect(coding!.indexOf(reviewHandoff)).toBeLessThan(coding!.indexOf(testingHandoff));
       expect(coding).toContain("original coding T3 session");
-      expect(coding).toContain("after review clears the PR");
+      expect(coding).toContain("After review clears the PR");
+      expect(coding).toContain(
+        "If there is no testing teammate, use a separate read-only T3 review",
+      );
     });
 
-    it("gives review its own read-only T3 session and one findings list", () => {
+    it("routes review by trigger and leaves PR procedure in the skill", () => {
       const [, review] = userTurnInstructions({ ...quiet, role: "review" }).filter(Boolean);
+      expect(review).toContain("match the trigger to a review skill");
+      expect(review).toContain("Code review workflow");
       expect(review).toContain("new read-only T3 session");
       expect(review).toContain("different model from the same provider");
       expect(review).toContain("next higher supported thinking effort");
-      expect(review).toContain("automated review");
-      expect(review).toContain("one findings list");
-      expect(review).toContain("recheck only the original findings");
+      expect(review).not.toContain("one findings list");
     });
 
     it("adds no role block for a general Bot or when none is given", () => {

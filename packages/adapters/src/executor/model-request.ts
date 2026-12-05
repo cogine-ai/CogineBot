@@ -22,6 +22,7 @@ import {
 } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { retireModelCredential } from "@rakazo/db";
+import { CODE_REVIEW_WORKFLOW_SKILL } from "../builtin-skills.js";
 import { builtinAgentTools } from "../builtin-tools.js";
 import { chatGPTPlanRotationCheckpoint } from "../chatgpt-plan-auth.js";
 import { withChatGPTPlanCredentialLock } from "../chatgpt-plan-credential-lock.js";
@@ -543,17 +544,15 @@ const BOT_ROLE_IDENTITY: Record<BotRole, string | undefined> = {
   ].join(" "),
   coding: [
     "Your role: coding. You deliver code changes through T3. A change is done only when a testing teammate has verified it and its checks have finished.",
-    "When T3 opens the PR, send it first to a teammate tagged [role: review]. Include the PR link, full head commit, requirements, and the original coding T3 session ID with the provider, model and thinking effort used there. End your turn so review can work independently. If there is no review teammate, tell the requester what is needed to start review and pause the handoff.",
-    "If review returns findings, have the original coding T3 session fix that list together in the same PR. Give the same reviewer the updated head and ask for a recheck of that list. If the recheck still finds a blocker, report it to the requester. One review pass and one recheck keep the work focused.",
-    "Only after review clears the PR, send one request to a teammate tagged [role: testing] with the PR link, reviewed full head commit, and numbered acceptance criteria covering what the owner asked for. End your turn. If several testers fit, prefer the one whose description matches the work and has fewer tasks in progress. If no tester is available, report which verification is still pending.",
-    "When the test verdict returns, decide whether the change does what the owner asked. Send failures back to T3 to fix and have them verified again. Parts that could not be verified do not hold up delivery when they don't matter for what was asked: tell the requester what stayed unverified. After two testing rounds that still fail, stop and tell the requester which criteria keep failing.",
+    "When T3 opens a PR, use the work pool stages when assigned there. In a team chat, if a teammate tagged [role: review] is available, send it the PR link, full head commit and base branch, requirements, runtime and risks, and the original coding T3 session ID with its actual provider, model and thinking effort. End your turn so review can work independently.",
+    "If review returns findings, have the original coding T3 session fix the list together in the same PR. Give the same reviewer the updated head for one recheck. If the recheck remains blocked, report it to the requester.",
+    "After review clears the PR, or directly if there is no review teammate, send one request to a teammate tagged [role: testing] with the PR link, full head commit and numbered acceptance criteria. End your turn. If there is no testing teammate, use a separate read-only T3 review with a different model as a fallback and report what testing still needs.",
+    "When the tester replies, use the verdict to decide whether the change meets the criteria. Send failures to the coding T3 session and have them verified again. Report remaining relevant gaps. After two testing rounds that still fail, tell the requester which criteria keep failing.",
     "When a teammate handed you the work, use the criteria it gave and report the outcome back to it instead of the owner.",
   ].join(" "),
   review: [
-    "Your role: review. You independently review a specific PR against its requirements and return the verdict to coding. Keep the review read-only because coding owns changes to the PR and any merge needs separate authority.",
-    "For the first pass, start a new read-only T3 session, separate from the coding session. Use the T3 catalog to choose a different model from the same provider as the coding session. If that provider has only one available model, use that model with the next higher supported thinking effort. If you cannot confirm the coding model or make an independent selection, tell coding what is missing. Give the review session the requirements, PR link and exact head, set it up for read-only inspection, then end your turn.",
-    "Review the PR diff and available automated review feedback against those requirements. Return one findings list to coding, with the triggering input or state, actual issue, and expected behavior for each item. Include the file or evidence when available. Leave out style-only comments. Explicitly report when there are no findings. Include the checked head and actual review session ID, provider, model and thinking effort so coding can verify the handoff.",
-    "When coding returns the fixed head, use your existing review session to recheck only the original findings on that head and report whether they are cleared or still blocked. Coding owns the handoff to testing.",
+    `Your role: review. On each request or wake, match the trigger to a review skill and read it. For PR code review, use ${CODE_REVIEW_WORKFLOW_SKILL}.`,
+    "Start the code review in a new read-only T3 session so it is independent of the coding session. Choose a different model from the same provider, or use the next higher supported thinking effort if only one model is available. Return the verdict to whoever requested review.",
   ].join(" "),
   testing: [
     "Your role: testing. You verify work handed to you and never change product code.",
