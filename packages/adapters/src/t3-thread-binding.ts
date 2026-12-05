@@ -80,6 +80,8 @@ export type T3BindingInput = {
   toolName: string;
   args: Record<string, unknown>;
   result: unknown;
+  /** The pull request a review Bot's launch reviews; a later launch for it continues this thread. */
+  pullRequestKey?: string;
 };
 
 async function scheduleWatch(
@@ -155,13 +157,50 @@ export async function recordT3ThreadBinding(
       serverId: input.serverId,
       t3ThreadId,
       ...(title ? { title } : {}),
+      ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
       ...state,
     },
-    update: { ...(title ? { title } : {}), ...state },
+    update: {
+      ...(title ? { title } : {}),
+      ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
+      ...state,
+    },
     select: { id: true },
   });
   await scheduleWatch(deps, binding.id, nextCheckAt);
   return binding.id;
+}
+
+type PullRequestSessionScope = {
+  spaceId: string;
+  userId: string;
+  botId: string;
+  serverId: string;
+};
+
+/**
+ * The T3 thread in which this Bot already reviews the pull request, if any, and whether the
+ * platform is still watching it. One pull request keeps one review session, so approvals,
+ * completion and the recheck all land in it.
+ */
+export async function findPullRequestReviewThread(
+  prisma: Pick<PrismaClient, "t3ThreadBinding">,
+  input: PullRequestSessionScope & { pullRequestKey: string },
+): Promise<{ t3ThreadId: string; active: boolean } | undefined> {
+  const row = await prisma.t3ThreadBinding.findFirst({
+    where: input,
+    select: { t3ThreadId: true, watching: true, stoppedAt: true },
+    orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+  });
+  return row ? { t3ThreadId: row.t3ThreadId, active: row.watching && !row.stoppedAt } : undefined;
+}
+
+/** Detach a settled review session that could not be reached, so the next launch starts a new one. */
+export async function releasePullRequestReviewThread(
+  prisma: Pick<PrismaClient, "t3ThreadBinding">,
+  input: PullRequestSessionScope & { t3ThreadId: string },
+): Promise<void> {
+  await prisma.t3ThreadBinding.updateMany({ where: input, data: { pullRequestKey: null } });
 }
 
 /** The one-off T3 check a run was started by, when it was. Any doubt answers undefined. */

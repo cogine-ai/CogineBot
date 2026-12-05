@@ -34,8 +34,8 @@ const bot = {
 };
 
 describe("bot role", () => {
-  it("is one of general, product, coding or testing", () => {
-    expect(BOT_ROLES).toEqual(["general", "product", "coding", "testing"]);
+  it("accepts the built-in roles", () => {
+    expect(BOT_ROLES).toEqual(["general", "product", "coding", "review", "testing"]);
     for (const role of BOT_ROLES) expect(BotRoleSchema.parse(role)).toBe(role);
     expect(BotRoleSchema.safeParse("admin").success).toBe(false);
     expect(BotRoleSchema.safeParse("").success).toBe(false);

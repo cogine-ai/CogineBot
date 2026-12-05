@@ -11466,6 +11466,188 @@ describe("watching T3 threads after a launch or send", () => {
   });
 });
 
+describe("shaping a Bot's T3 calls before they are sent", () => {
+  const pr = "https://github.com/acme/widget/pull/7";
+  const launchSchema = {
+    type: "object",
+    properties: {
+      title: { type: "string" },
+      message: { type: "string" },
+      environmentId: { type: "string" },
+      interactionMode: { type: "string" },
+    },
+    required: ["title"],
+  };
+  const sendTool: ConnectorTool = {
+    name: "mcp__t3__t3_thread_send",
+    description: "Send to a T3 thread",
+    inputSchema: {
+      type: "object",
+      properties: { threadId: { type: "string" }, message: { type: "string" } },
+      required: ["threadId", "message"],
+    },
+    route: { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" },
+  };
+
+  async function launch(
+    role: string,
+    options: {
+      reviewThread?: string;
+      active?: boolean;
+      outcome?: "result" | "error";
+      args?: Record<string, unknown>;
+    } = {},
+  ) {
+    const find = vi
+      .spyOn(T3Binding, "findPullRequestReviewThread")
+      .mockResolvedValue(
+        options.reviewThread
+          ? { t3ThreadId: options.reviewThread, active: options.active ?? false }
+          : undefined,
+      );
+    const release = vi.spyOn(T3Binding, "releasePullRequestReviewThread").mockResolvedValue();
+    const record = vi.spyOn(T3Binding, "recordT3ThreadBinding").mockResolvedValue("binding-1");
+    const f = fixture({
+      name: "mcp__t3__t3_thread_launch",
+      bot: { name: "Reviewer", title: "Reviews", description: "Reviews PRs", role },
+      otherTools: [sendTool],
+    });
+    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_launch" };
+    f.tool.inputSchema = launchSchema;
+    const sent: ConnectorCall[] = [];
+    const threadId = options.reviewThread ?? "t3-new";
+    f.execute.mockImplementation(async function* (call) {
+      sent.push(call);
+      yield options.outcome === "error"
+        ? { type: "error" as const, message: "thread not found" }
+        : {
+            type: "result" as const,
+            data: { structuredContent: { threadId, runId: "run-9" }, content: [] },
+          };
+    });
+    f.setCalls([
+      {
+        args: options.args ?? {
+          title: "Review",
+          message: `Review ${pr} at head abc123.`,
+          environmentId: "",
+          interactionMode: "plan",
+        },
+        executionId: "launch-1",
+      },
+    ]);
+    try {
+      await f.run();
+      return {
+        f,
+        sent,
+        find: [...find.mock.calls],
+        release: [...release.mock.calls],
+        record: [...record.mock.calls],
+      };
+    } finally {
+      find.mockRestore();
+      release.mockRestore();
+      record.mockRestore();
+    }
+  }
+
+  it("continues the review session a review Bot already has for the same PR", async () => {
+    const { f, sent, find, record } = await launch("review", { reviewThread: "t3-review-1" });
+    expect(find).toHaveLength(1);
+    expect(find[0]![1]).toEqual({
+      spaceId: f.runRecord.spaceId,
+      userId: f.runRecord.userId,
+      botId: f.runRecord.botId,
+      serverId: "server-t3",
+      pullRequestKey: "github.com/acme/widget#7",
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      tool: "mcp__t3__t3_thread_send",
+      route: { resourceId: "server-t3", toolName: "t3_thread_send" },
+      args: { threadId: "t3-review-1", message: `Review ${pr} at head abc123.` },
+    });
+    expect(Object.keys(sent[0]!.args)).toEqual(["threadId", "message"]);
+    expect(record).toHaveLength(1);
+    expect(record[0]![1]).toMatchObject({
+      toolName: "t3_thread_send",
+      args: { threadId: "t3-review-1" },
+      pullRequestKey: "github.com/acme/widget#7",
+    });
+    const [result] = f.results as { content: { text: string }[] }[];
+    expect(result!.content.at(-1)!.text).toContain("already has your review session t3-review-1");
+  });
+
+  it("starts a review Bot's first session for a PR with the review skill's location", async () => {
+    const { sent, record, release } = await launch("review");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.route).toMatchObject({ toolName: "t3_thread_launch" });
+    expect(sent[0]!.args).toEqual({
+      title: "Review",
+      message: expect.stringContaining("$CODEX_HOME/skills/.system/review-agent/SKILL.md"),
+      interactionMode: "plan",
+    });
+    expect(record[0]![1]).toMatchObject({
+      toolName: "t3_thread_launch",
+      pullRequestKey: "github.com/acme/widget#7",
+    });
+    expect(release).toHaveLength(0);
+  });
+
+  it("only drops empty optional fields from another Bot's launch", async () => {
+    const { sent, find, record } = await launch("coding");
+    expect(find).toHaveLength(0);
+    expect(sent[0]!.args).toEqual({
+      title: "Review",
+      message: `Review ${pr} at head abc123.`,
+      interactionMode: "plan",
+    });
+    expect(record[0]![1]).not.toHaveProperty("pullRequestKey");
+  });
+
+  it("detaches a settled review session that could not be reached so the next launch starts fresh", async () => {
+    const { f, release, record } = await launch("review", {
+      reviewThread: "t3-gone",
+      outcome: "error",
+    });
+    expect(release).toHaveLength(1);
+    expect(release[0]![1]).toEqual({
+      spaceId: f.runRecord.spaceId,
+      userId: f.runRecord.userId,
+      botId: f.runRecord.botId,
+      serverId: "server-t3",
+      t3ThreadId: "t3-gone",
+    });
+    expect(record).toHaveLength(0);
+    expect(f.results[0]).toMatchObject({
+      error: "thread not found",
+      instruction: expect.stringContaining("launch again to start a new one"),
+    });
+  });
+
+  it("keeps a running review session when sending to it fails, so no second one opens", async () => {
+    const { f, release } = await launch("review", {
+      reviewThread: "t3-busy",
+      active: true,
+      outcome: "error",
+    });
+    expect(release).toHaveLength(0);
+    expect(f.results[0]).toMatchObject({
+      instruction: expect.stringContaining("review session t3-busy is still running"),
+    });
+  });
+
+  it("leaves a launch without a single PR to the Bot", async () => {
+    const { sent, find } = await launch("review", {
+      args: { title: "Review", message: "Look at the parser." },
+    });
+    expect(find).toHaveLength(0);
+    expect(sent[0]!.route).toMatchObject({ toolName: "t3_thread_launch" });
+    expect(String(sent[0]!.args.message)).toContain("review-agent");
+  });
+});
+
 describe("stopping a T3 thread the Bot started", () => {
   async function interrupt(outcome: "result" | "error" = "result", stopFails = false) {
     const stop = vi.spyOn(T3Binding, "recordT3ThreadStop");

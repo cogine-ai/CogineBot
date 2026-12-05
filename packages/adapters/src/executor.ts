@@ -688,9 +688,21 @@ import {
   skillUpdateFromTool,
 } from "./skill-tools.js";
 import {
+  T3_LAUNCH_TOOL,
+  T3_SEND_TOOL,
+  t3PullRequestKey,
+  t3ServerOf,
+  t3ServerTool,
+  withContinuedSessionNote,
+  withoutEmptyOptionalArgs,
+  withReviewAgentHint,
+} from "./t3-dispatch.js";
+import {
+  findPullRequestReviewThread,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
+  releasePullRequestReviewThread,
   runIsT3Check,
   T3_BINDING_TOOLS,
   T3_STOP_TOOL,
@@ -9419,16 +9431,52 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const beforeDispatch = Object.assign(() => verifyDispatch(), {
               [dispatchTransaction]: verifyDispatch,
             });
+            // T3 gets the call without empty optional fields. A review Bot's launch for a pull
+            // request it already reviews continues that session instead of opening another.
+            let dispatchCall: ConnectorCall = { ...connectorCall, tool: name, args };
+            let pullRequestKey: string | undefined;
+            let reviewSession: { t3ThreadId: string; active: boolean } | undefined;
+            const t3ServerId = t3ServerOf(discovered, connectorCall.route);
+            if (t3ServerId) {
+              dispatchCall.args = withoutEmptyOptionalArgs(args, connectorTool?.inputSchema);
+              if (
+                botRoleOf(bot.role) === "review" &&
+                connectorCall.route?.toolName === T3_LAUNCH_TOOL
+              ) {
+                pullRequestKey = t3PullRequestKey(dispatchCall.args);
+                const sendTool = pullRequestKey
+                  ? t3ServerTool(discovered, t3ServerId, T3_SEND_TOOL)
+                  : undefined;
+                reviewSession =
+                  sendTool && pullRequestKey
+                    ? await findPullRequestReviewThread(deps.prisma, {
+                        spaceId: run.spaceId,
+                        userId: run.userId,
+                        botId: bot.id,
+                        serverId: t3ServerId,
+                        pullRequestKey,
+                      }).catch(() => undefined)
+                    : undefined;
+                if (sendTool && reviewSession) {
+                  const { message } = dispatchCall.args;
+                  dispatchCall = {
+                    ...dispatchCall,
+                    tool: sendTool.name,
+                    route: sendTool.route,
+                    args: {
+                      threadId: reviewSession.t3ThreadId,
+                      ...(typeof message === "string" ? { message } : {}),
+                    },
+                  };
+                } else {
+                  dispatchCall.args = withReviewAgentHint(dispatchCall.args);
+                }
+              }
+            }
             let result: unknown = { error: `unknown tool ${name}` };
             let connectorOutcome: "result" | "error" = "error";
             for await (const event of deps.connector.execute(
-              {
-                ...connectorCall,
-                tool: name,
-                args,
-                executionId: effectKey,
-                beforeDispatch,
-              },
+              { ...dispatchCall, executionId: effectKey, beforeDispatch },
               connectorContext,
             )) {
               if (event.type === "result") {
@@ -9506,7 +9554,24 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
             if (!(await persistEffectResult(result, connectorOutcome)))
               return uncertainEffectResult(name);
-            const t3Route = connectorCall.route;
+            const t3Route = dispatchCall.route;
+            if (
+              reviewSession &&
+              !reviewSession.active &&
+              t3ServerId &&
+              connectorOutcome === "error" &&
+              !blockedAtDispatch &&
+              !(result && typeof result === "object" && "uncertain" in result)
+            ) {
+              // A settled session that cannot be reached must not capture every later review.
+              await releasePullRequestReviewThread(deps.prisma, {
+                spaceId: run.spaceId,
+                userId: run.userId,
+                botId: bot.id,
+                serverId: t3ServerId,
+                t3ThreadId: reviewSession.t3ThreadId,
+              }).catch(() => undefined);
+            }
             if (
               connectorOutcome === "result" &&
               !blockedAtDispatch &&
@@ -9525,8 +9590,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   serverId: t3Route.resourceId,
                   workPoolRunId: workPoolRoot,
                   toolName: t3Route.toolName,
-                  args,
+                  args: dispatchCall.args,
                   result,
+                  ...(pullRequestKey ? { pullRequestKey } : {}),
                 },
               )
                 .then(async (bindingId) => {
@@ -9575,7 +9641,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
               approvedActionReceipt(result, connectorOutcome).state === "succeeded"
             )
               await recordReviewPass(autoReviewAdmittedAt);
-            return result;
+            return reviewSession
+              ? withContinuedSessionNote(result, reviewSession, connectorOutcome)
+              : result;
           }
           return finish({ error: `unknown tool ${name}` });
         };

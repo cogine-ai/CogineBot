@@ -29,6 +29,22 @@ describe("bot_role migration text", () => {
   });
 });
 
+const reviewMigrationSql = readFileSync(
+  join(
+    dirname(fileURLToPath(import.meta.url)),
+    "../prisma/migrations/20261205110000_bot_role_review/migration.sql",
+  ),
+  "utf8",
+);
+
+describe("bot_role_review migration text", () => {
+  it("only widens the role check to admit review", () => {
+    expect(reviewMigrationSql.replace(/\s+/g, " ").trim()).toBe(
+      `ALTER TABLE "bots" DROP CONSTRAINT "bots_role_check", ADD CONSTRAINT "bots_role_check" CHECK ("role" IN ('general', 'product', 'coding', 'review', 'testing'));`,
+    );
+  });
+});
+
 const enabled = process.env.VERIFY_DATABASE === "1" && Boolean(process.env.DATABASE_URL);
 
 describe.skipIf(!enabled).sequential("bot_role migration (PostgreSQL)", () => {
@@ -91,5 +107,11 @@ describe.skipIf(!enabled).sequential("bot_role migration (PostgreSQL)", () => {
     expect(column).toEqual([
       { data_type: "text", column_default: "'general'::text", is_nullable: "NO" },
     ]);
+    const [check] = await db.prisma.$queryRawUnsafe<{ definition: string }[]>(
+      `SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint
+       WHERE conname = 'bots_role_check' AND conrelid = 'public.bots'::regclass`,
+    );
+    for (const role of ["general", "product", "coding", "review", "testing"])
+      expect(check?.definition).toContain(`'${role}'`);
   });
 });
