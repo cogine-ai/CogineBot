@@ -2,9 +2,10 @@ import { Trans } from "@lingui/react/macro";
 import type { SkillPlaybook } from "@rakazo/contracts";
 import { formatSkillRunPrompt } from "@rakazo/core";
 import { Button, Input, Label, Textarea } from "@rakazo/ui-web";
-import { cn } from "@rakazo/ui-web/lib/utils";
+import { Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { rpc } from "../../lib/rpc";
+import { ConversationCard, ConversationCardHeader } from "../ai/ConversationCard";
 
 type SkillDraftBlock = {
   kind: "skill_draft";
@@ -25,12 +26,10 @@ function fieldLabel(id: string, title: React.ReactNode) {
 
 export function SkillDraftCard({
   block,
-  className,
   onRefresh,
   onAddRoutine,
 }: {
   block: SkillDraftBlock;
-  className?: string;
   onRefresh: () => Promise<void>;
   onAddRoutine: (name: string, prompt: string) => void;
 }) {
@@ -71,94 +70,115 @@ export function SkillDraftCard({
   const skillName = name || block.name || block.goal.slice(0, 80);
 
   return (
-    <div
-      data-testid="skill-draft-card"
-      className={cn(
-        "w-[min(520px,92%)] rounded-2xl border border-border bg-card px-5 py-4",
-        className && "w-[min(520px,100%)]",
-        className,
-      )}
-    >
-      <div className="text-[15px] font-medium text-foreground">
-        <Trans>Draft skill</Trans>
-      </div>
-      <div className="mt-1 text-[13.5px] text-muted-foreground">{block.goal}</div>
-      {fieldLabel("skill-draft-name", <Trans>Name</Trans>)}
-      <Input id="skill-draft-name" value={name} onChange={(event) => setName(event.target.value)} />
-      {fieldLabel("skill-draft-when", <Trans>When to use</Trans>)}
-      <Textarea
-        id="skill-draft-when"
-        value={playbook.whenToUse}
-        onChange={(event) => setPlaybook({ ...playbook, whenToUse: event.target.value })}
-        rows={2}
+    <ConversationCard data-testid="skill-draft-card">
+      <ConversationCardHeader
+        icon={<Sparkles className="size-5" />}
+        title={<Trans>Draft skill</Trans>}
+        subtitle={block.name}
       />
-      {fieldLabel("skill-draft-inputs", <Trans>Inputs</Trans>)}
-      <Textarea
-        id="skill-draft-inputs"
-        value={playbook.inputs.join("\n")}
-        onChange={(event) =>
-          setPlaybook({
-            ...playbook,
-            inputs: event.target.value.split("\n"),
-          })
-        }
-        rows={2}
-      />
-      {fieldLabel("skill-draft-steps", <Trans>Steps</Trans>)}
-      <Textarea
-        id="skill-draft-steps"
-        value={playbook.steps.join("\n")}
-        onChange={(event) =>
-          setPlaybook({
-            ...playbook,
-            steps: event.target.value.split("\n"),
-          })
-        }
-        rows={5}
-      />
-      {fieldLabel("skill-draft-check", <Trans>How to check</Trans>)}
-      <Textarea
-        id="skill-draft-check"
-        value={playbook.howToCheck}
-        onChange={(event) => setPlaybook({ ...playbook, howToCheck: event.target.value })}
-        rows={2}
-      />
-      {fieldLabel("skill-draft-return", <Trans>What to return</Trans>)}
-      <Textarea
-        id="skill-draft-return"
-        value={playbook.whatToReturn}
-        onChange={(event) => setPlaybook({ ...playbook, whatToReturn: event.target.value })}
-        rows={2}
-      />
-      {fieldLabel("skill-draft-approval", <Trans>Approval boundaries</Trans>)}
-      <Textarea
-        id="skill-draft-approval"
-        value={playbook.approvalBoundaries}
-        onChange={(event) => setPlaybook({ ...playbook, approvalBoundaries: event.target.value })}
-        rows={2}
-      />
-      {fieldLabel("skill-draft-failure", <Trans>Failure handling</Trans>)}
-      <Textarea
-        id="skill-draft-failure"
-        value={playbook.failureHandling}
-        onChange={(event) => setPlaybook({ ...playbook, failureHandling: event.target.value })}
-        rows={2}
-      />
-      <div className="mt-4 flex flex-wrap gap-2">
-        <Button disabled={busy} onClick={() => void saveDraft()}>
+      <p className="text-sm text-muted-foreground">{block.goal}</p>
+      <details>
+        <summary className="cursor-pointer text-sm font-medium">
+          <Trans>Edit</Trans>
+        </summary>
+        <div className="grid">
+          {fieldLabel("skill-draft-name", <Trans>Name</Trans>)}
+          <Input
+            id="skill-draft-name"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+          {fieldLabel("skill-draft-when", <Trans>When to use</Trans>)}
+          <Textarea
+            id="skill-draft-when"
+            value={playbook.whenToUse}
+            onChange={(event) => setPlaybook({ ...playbook, whenToUse: event.target.value })}
+            rows={2}
+          />
+          {fieldLabel("skill-draft-inputs", <Trans>Inputs</Trans>)}
+          <Textarea
+            id="skill-draft-inputs"
+            value={playbook.inputs.join("\n")}
+            onChange={(event) =>
+              setPlaybook({
+                ...playbook,
+                inputs: event.target.value.split("\n"),
+              })
+            }
+            rows={2}
+          />
+          {fieldLabel("skill-draft-steps", <Trans>Steps</Trans>)}
+          <Textarea
+            id="skill-draft-steps"
+            value={playbook.steps.join("\n")}
+            onChange={(event) =>
+              setPlaybook({
+                ...playbook,
+                steps: event.target.value.split("\n"),
+              })
+            }
+            rows={5}
+          />
+          {fieldLabel("skill-draft-check", <Trans>How to check</Trans>)}
+          <Textarea
+            id="skill-draft-check"
+            value={playbook.howToCheck}
+            onChange={(event) => setPlaybook({ ...playbook, howToCheck: event.target.value })}
+            rows={2}
+          />
+          {fieldLabel("skill-draft-return", <Trans>What to return</Trans>)}
+          <Textarea
+            id="skill-draft-return"
+            value={playbook.whatToReturn}
+            onChange={(event) => setPlaybook({ ...playbook, whatToReturn: event.target.value })}
+            rows={2}
+          />
+          {fieldLabel("skill-draft-approval", <Trans>Approval boundaries</Trans>)}
+          <Textarea
+            id="skill-draft-approval"
+            value={playbook.approvalBoundaries}
+            onChange={(event) =>
+              setPlaybook({ ...playbook, approvalBoundaries: event.target.value })
+            }
+            rows={2}
+          />
+          {fieldLabel("skill-draft-failure", <Trans>Failure handling</Trans>)}
+          <Textarea
+            id="skill-draft-failure"
+            value={playbook.failureHandling}
+            onChange={(event) => setPlaybook({ ...playbook, failureHandling: event.target.value })}
+            rows={2}
+          />
+        </div>
+      </details>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          className="h-8 rounded-full"
+          disabled={busy}
+          onClick={() => void saveDraft()}
+        >
           {saved ? <Trans>Saved</Trans> : busy ? <Trans>Saving…</Trans> : <Trans>Save</Trans>}
         </Button>
-        <Button variant="outline" disabled={busy} onClick={() => void testDraft()}>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-8 rounded-full"
+          disabled={busy}
+          onClick={() => void testDraft()}
+        >
           <Trans>Test</Trans>
         </Button>
         <Button
-          variant="outline"
+          variant="ghost"
+          size="sm"
+          className="h-8 rounded-full"
           disabled={busy}
           onClick={() => onAddRoutine(skillName, formatSkillRunPrompt(skillName, playbook))}
         >
           <Trans>Add to routine</Trans>
         </Button>
       </div>
-    </div>
+    </ConversationCard>
   );
 }

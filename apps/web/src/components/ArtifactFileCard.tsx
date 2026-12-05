@@ -3,19 +3,20 @@ import { t } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import { Button, Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
-import { cn } from "@rakazo/ui-web/lib/utils";
-import { Code2, Download, FileText, X } from "lucide-react";
+import { Code2, Download, Eye, FileText, X } from "lucide-react";
 import type { RefObject } from "react";
 import { useEffect, useId, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import type { ArtifactTarget } from "../lib/artifact-open";
 import { downloadArtifact, downloadArtifactBytes, fetchArtifactBytes } from "../lib/artifact-open";
 import { errorText } from "../lib/user-error";
+import { ConversationCard } from "./ai/ConversationCard";
 import { PdfViewer } from "./PdfViewer";
 import { SandboxedHtmlViewer } from "./SandboxedHtmlViewer";
 
 type ArtifactFileCardProps = {
   target: ArtifactTarget;
-  className?: string;
+  filesHref: string;
   artifactId: string;
   name: string;
   description?: string;
@@ -44,93 +45,67 @@ export function ArtifactFileCard(props: ArtifactFileCardProps) {
     }
   }
 
-  if (!previewable) {
-    return (
-      <div className="min-w-0 max-w-full">
-        <button
-          type="button"
-          onClick={() => void startDownload()}
-          className={cn(
-            "block max-w-full rounded-2xl border border-border bg-card px-4 py-3 text-left text-[14px] text-foreground hover:bg-accent",
-            props.className,
-          )}
-        >
-          <div className="truncate font-medium" title={props.name}>
-            {props.name}
-          </div>
-          {props.description ? (
-            <div className="mt-1 wrap-anywhere text-[13px]">{props.description}</div>
-          ) : null}
-          <div className="mt-1 truncate text-muted-foreground">
-            {props.mimeType} · {formatBytes(props.size)}
-          </div>
-        </button>
-        {downloadError ? <DownloadError message={downloadError} /> : null}
-      </div>
-    );
-  }
-
   return (
     <>
-      <div className="min-w-0 max-w-full">
-        <div
-          className={cn(
-            "flex w-80 min-w-0 max-w-full overflow-hidden rounded-2xl border border-border bg-card text-left text-foreground",
-            props.className,
-          )}
-        >
-          <button
-            ref={previewButton}
-            type="button"
-            aria-label={t`Preview ${props.name}`}
-            aria-describedby={props.description ? descriptionId : undefined}
-            onClick={() => setPreviewOpen(true)}
-            className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left hover:bg-accent"
-          >
-            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[10px] bg-muted text-foreground">
-              {props.mimeType === "text/html" ? (
-                <Code2 size={21} strokeWidth={1.8} />
-              ) : (
-                <FileText size={21} strokeWidth={1.8} />
-              )}
-            </span>
+      <ConversationCard data-testid="message-file-card">
+        <div className="flex items-center gap-2">
+          <Link to={props.filesHref} className="flex min-w-0 flex-1 items-center gap-3 text-start">
+            {props.mimeType === "text/html" ? (
+              <Code2 size={20} aria-hidden />
+            ) : (
+              <FileText size={20} aria-hidden />
+            )}
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[14px] font-medium" title={props.name}>
+              <span className="block truncate text-[14.5px] font-medium" title={props.name}>
                 {props.name}
               </span>
               {props.description ? (
-                <span id={descriptionId} className="mt-0.5 block wrap-anywhere text-[13px]">
+                <span id={descriptionId} className="block wrap-anywhere text-[13px]">
                   {props.description}
                 </span>
               ) : null}
-              <span className="mt-0.5 block text-[13px] text-muted-foreground">
+              <span className="block text-[13px] text-muted-foreground">
                 {formatBytes(props.size)}
               </span>
             </span>
-          </button>
+          </Link>
+          {previewable ? (
+            <button
+              ref={previewButton}
+              type="button"
+              title={t`Preview ${props.name}`}
+              aria-label={t`Preview ${props.name}`}
+              onClick={() => setPreviewOpen(true)}
+              className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent"
+            >
+              <Eye size={16} aria-hidden />
+            </button>
+          ) : null}
           <button
             type="button"
             aria-label={t`Download ${props.name}`}
             aria-describedby={props.description ? descriptionId : undefined}
             title={t`Download ${props.name}`}
             onClick={() => void startDownload()}
-            className="grid w-14 shrink-0 place-items-center border-l border-border text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent"
           >
-            <Download size={19} strokeWidth={1.8} />
+            <Download size={16} aria-hidden />
           </button>
         </div>
         {downloadError ? <DownloadError message={downloadError} /> : null}
-      </div>
-      <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
-        <DialogContent
-          showCloseButton={false}
-          initialFocus={closeButton}
-          finalFocus={previewButton}
-          className="flex h-[min(88vh,900px)] w-[min(960px,94vw)] flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
-        >
-          <FilePreview {...props} closeButtonRef={closeButton} />
-        </DialogContent>
-      </Dialog>
+      </ConversationCard>
+      {previewable ? (
+        <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
+          <DialogContent
+            showCloseButton={false}
+            initialFocus={closeButton}
+            finalFocus={previewButton}
+            className="flex h-[min(88vh,900px)] w-[min(960px,94vw)] flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
+          >
+            <FilePreview {...props} closeButtonRef={closeButton} />
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </>
   );
 }

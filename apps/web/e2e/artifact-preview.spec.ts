@@ -12,14 +12,13 @@ test("agent-attached files appear as downloadable cards", async ({ page }, testI
   await composer.fill("write notes/result.txt and attach it to the thread");
   await page.keyboard.press("Enter");
 
-  // Scope to ArtifactFileCard text (name + mime); sidebar bot status can also
-  // include the prompt path notes/result.txt once status syncs immediately.
-  const fileCard = page.getByRole("button", { name: /result\.txt text\/plain/ });
-  await expect(fileCard).toBeVisible({ timeout: 30_000 });
+  const fileCard = page.getByTestId("message-file-card").filter({ hasText: "result.txt" });
+  const downloadButton = fileCard.getByRole("button", { name: "Download result.txt" });
+  await expect(downloadButton).toBeVisible({ timeout: 30_000 });
   await captureScreenshot(page, testInfo, "current-file-card");
 
   const downloadPromise = page.waitForEvent("download");
-  await fileCard.click();
+  await downloadButton.click();
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toBe("result.txt");
 });

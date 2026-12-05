@@ -1,9 +1,10 @@
 import { useLingui } from "@lingui/react/macro";
 import type { VoiceChatGroup } from "@rakazo/core";
 import { speechFromBlocks, voiceChatDuration, voiceChatSummary } from "@rakazo/core";
-import { buttonVariants, cn } from "@rakazo/ui-web";
+import { cn } from "@rakazo/ui-web";
 import { AudioLines, ChevronDown } from "lucide-react";
 import { useState } from "react";
+import { ConversationCard, ConversationCardHeader } from "../ai/ConversationCard";
 
 function clock(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -25,38 +26,35 @@ export function VoiceChatCard({
   if (revealed && !open) setOpen(true);
   const summary = voiceChatSummary(group);
   return (
-    <div
-      data-testid="voice-chat-card"
-      className="w-full max-w-[min(74%,calc(100%_-_6rem))] self-start rounded-[20px] border border-border bg-card"
-    >
+    <ConversationCard data-testid="voice-chat-card">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((wasOpen) => !wasOpen)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-start"
+        className="w-full text-start"
       >
-        <AudioLines className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span className="text-sm font-medium text-foreground">{t`Voice chat`}</span>
-        <span className="text-xs tabular-nums text-muted-foreground">
-          {clock(voiceChatDuration(group))}
-        </span>
-        <span
-          className={cn(
-            buttonVariants({ variant: "ghost", size: "icon-sm" }),
-            "ms-auto pointer-events-none text-muted-foreground",
-          )}
-        >
-          <span className="sr-only">{open ? t`Hide transcript` : t`Show transcript`}</span>
-          <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} />
-        </span>
+        <ConversationCardHeader
+          icon={<AudioLines className="size-5" />}
+          title={t`Voice chat`}
+          subtitle={clock(voiceChatDuration(group))}
+          trailing={
+            <span className="flex shrink-0 items-center text-muted-foreground">
+              <span className="sr-only">{open ? t`Hide transcript` : t`Show transcript`}</span>
+              <ChevronDown
+                aria-hidden
+                className={cn("size-4 transition-transform", open && "rotate-180")}
+              />
+            </span>
+          }
+        />
       </button>
       {!open && summary ? (
-        <p className="truncate px-3 pb-2 text-sm text-muted-foreground" dir="auto">
+        <p className="truncate text-sm text-muted-foreground" dir="auto">
           {summary}
         </p>
       ) : null}
       {open ? (
-        <div className="space-y-1.5 px-3 pb-3 text-sm">
+        <div className="space-y-2 text-sm">
           {group.messages.map((message) => {
             // The marker is the card's summary line, never a transcript turn.
             const text = message === group.marker ? "" : speechFromBlocks(message.blocks).trim();
@@ -69,9 +67,7 @@ export function VoiceChatCard({
                 data-message-id={message.id}
                 dir="auto"
                 className={cn(
-                  message.role === "user"
-                    ? "text-end text-muted-foreground"
-                    : "rounded-md bg-muted/60 px-3 py-2 text-foreground",
+                  message.role === "user" ? "text-end text-muted-foreground" : "text-foreground",
                 )}
               >
                 {text}
@@ -80,6 +76,6 @@ export function VoiceChatCard({
           })}
         </div>
       ) : null}
-    </div>
+    </ConversationCard>
   );
 }
