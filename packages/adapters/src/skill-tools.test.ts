@@ -318,6 +318,8 @@ describe("skill tools", () => {
     expect(skill).toMatchObject({ name, source: "builtin", readOnly: true });
     expect(skill.content).toEqual(expect.stringContaining("review-agent"));
     expect(skill.content).toContain("interactionMode=plan");
+    expect(skill.content).toContain("orchestrator_capabilities with an empty arguments object");
+    expect(skill.content).toContain("skills/.system/review-agent/SKILL.md");
     expect(skill.content).toEqual(expect.stringContaining("exact skill text"));
     expect(skill.content).toEqual(expect.stringContaining("original coding T3 session"));
     expect(skill.content).toEqual(expect.stringContaining("single PR comment"));

@@ -1358,6 +1358,7 @@ describe("userTurnInstructions", () => {
       expect(review).toContain("match the trigger to a review skill");
       expect(review).toContain("Code review workflow");
       expect(review).toContain("new read-only T3 session");
+      expect(review).toContain("Reuse the same review session for approval wakes, completion, and the recheck");
       expect(review).toContain("different model from the same provider");
       expect(review).toContain("next higher supported thinking effort");
       expect(review).not.toContain("one findings list");

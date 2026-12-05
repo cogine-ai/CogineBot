@@ -553,7 +553,7 @@ const BOT_ROLE_IDENTITY: Record<BotRole, string | undefined> = {
   ].join(" "),
   review: [
     `Your role: review. On each request or wake, match the trigger to a review skill and read it. For PR code review, use ${CODE_REVIEW_WORKFLOW_SKILL}.`,
-    "Start the code review in a new read-only T3 session so it is independent of the coding session. Choose a different model from the same provider, or use the next higher supported thinking effort if only one model is available. Return the verdict to whoever requested review.",
+    "For each new PR review, start one new read-only T3 session independent of the coding session. Choose a different model from the same provider, or use the next higher supported thinking effort if only one model is available. Reuse the same review session for approval wakes, completion, and the recheck. Return the verdict to whoever requested review.",
   ].join(" "),
   testing: [
     "Your role: testing. You verify work handed to you and never change product code.",
