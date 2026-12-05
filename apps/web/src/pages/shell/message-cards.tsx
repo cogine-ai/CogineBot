@@ -173,6 +173,7 @@ export function ChoiceCard({
       <ConversationCardHeader
         icon={<Sparkles className="size-5" />}
         title={<OnboardingFocusQuestion question={block.question} />}
+        wrapTitle
         subtitle={block.subtitle}
         trailing={
           block.answerId ? (

@@ -11,6 +11,9 @@ import {
   signup,
 } from "./helpers";
 
+const longChoiceQuestion =
+  "Which receipt should I review first to verify the order totals and reconcile the payments?";
+
 async function cardScreenshot(card: Locator, info: TestInfo, name: string) {
   const path = info.outputPath(`${name}.png`);
   await card.evaluate((element) =>
@@ -175,6 +178,16 @@ async function seedCards(
           {
             kind: "text",
             text: "| Week | Orders |\n| --- | --- |\n| Week 1 | 16 |\n| Week 2 | 24 |",
+          },
+        ],
+        [
+          {
+            kind: "choice",
+            question: longChoiceQuestion,
+            options: [
+              { id: "first", letter: "A", label: "First receipt" },
+              { id: "latest", letter: "B", label: "Latest receipt" },
+            ],
           },
         ],
       ];
@@ -367,6 +380,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.getByRole("heading", { name: "Order review" })).toBeVisible();
     await page.goBack();
     const uploadedImage = page.getByTestId("message-image-card");
+    await uploadedImage.scrollIntoViewIfNeeded();
     await uploadedImage.getByRole("button").click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.getByRole("button", { name: "Close image preview" }).click();
@@ -374,6 +388,24 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.getByRole("button", { name: "Close chart" }).click();
     await expect(page.getByRole("dialog")).toBeHidden();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const choice = page.getByTestId("message-choice-card");
+    const question = choice.getByText(longChoiceQuestion, { exact: true });
+    await expect(question).toBeVisible();
+    await expect(choice.getByRole("button", { name: /First receipt/ })).toBeEnabled();
+    const questionLayout = await question.evaluate((element) => {
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      return {
+        lines: new Set(Array.from(text.getClientRects(), (rect) => rect.top)).size,
+        hasHorizontalOverflow: element.scrollWidth > element.clientWidth,
+      };
+    });
+    expect(questionLayout.lines).toBeGreaterThan(1);
+    expect(questionLayout.hasHorizontalOverflow).toBe(false);
+    await cardScreenshot(choice, testInfo, `b-choice-narrow-${theme}`);
+    await page.setViewportSize({ width: 1280, height: 800 });
 
     await rpc(page, "threads/send", {
       botId,
