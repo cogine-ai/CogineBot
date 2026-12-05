@@ -6,6 +6,7 @@ export type BotTemplateId =
   | "email-draft-v1"
   | "product-v1"
   | "coding-v1"
+  | "review-v1"
   | "testing-v1";
 export type BotTemplateSelection = Readonly<{ templateId: BotTemplateId; version: 1 }>;
 export type BotCreationDraft = {
@@ -95,6 +96,17 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     description: "处理代码任务，提供可复现的验证结果。",
     instructions: "",
     examplePrompt: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
+    requiredApps: Object.freeze([]),
+  }),
+  Object.freeze({
+    templateId: "review-v1",
+    version: 1,
+    role: "review",
+    name: "审查",
+    title: "审查代码改动",
+    description: "对照需求检查 PR，把可复现的问题交回编程。",
+    instructions: "",
+    examplePrompt: "对照需求审查这个 PR，列出会影响结果的问题。",
     requiredApps: Object.freeze([]),
   }),
   Object.freeze({

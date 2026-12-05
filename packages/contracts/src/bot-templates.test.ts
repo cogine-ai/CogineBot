@@ -63,6 +63,17 @@ describe("built-in bot templates", () => {
         requiredApps: [],
       },
       {
+        templateId: "review-v1",
+        version: 1,
+        role: "review",
+        name: "审查",
+        title: "审查代码改动",
+        description: "对照需求检查 PR，把可复现的问题交回编程。",
+        instructions: "",
+        examplePrompt: "对照需求审查这个 PR，列出会影响结果的问题。",
+        requiredApps: [],
+      },
+      {
         templateId: "testing-v1",
         version: 1,
         role: "testing",
@@ -89,6 +100,7 @@ describe("template creation drafts", () => {
   it("carries the template's role into the draft", () => {
     expect(botTemplateDraft(getBotTemplate("product-v1", 1)!).role).toBe("product");
     expect(botTemplateDraft(getBotTemplate("coding-v1", 1)!).role).toBe("coding");
+    expect(botTemplateDraft(getBotTemplate("review-v1", 1)!).role).toBe("review");
     expect(botTemplateDraft(getBotTemplate("testing-v1", 1)!).role).toBe("testing");
     expect(botTemplateDraft(null).role).toBe("general");
   });

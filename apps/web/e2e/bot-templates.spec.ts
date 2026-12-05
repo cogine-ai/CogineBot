@@ -55,6 +55,7 @@ const scenarios = [
   },
   {
     id: "coding-v1",
+    role: "coding",
     name: "编程",
     title: "实现并验证代码改动",
     description: "处理代码任务，提供可复现的验证结果。",
@@ -62,7 +63,17 @@ const scenarios = [
     example: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
   },
   {
+    id: "review-v1",
+    role: "review",
+    name: "审查",
+    title: "审查代码改动",
+    description: "对照需求检查 PR，把可复现的问题交回编程。",
+    instructions: "",
+    example: "对照需求审查这个 PR，列出会影响结果的问题。",
+  },
+  {
     id: "testing-v1",
+    role: "testing",
     name: "测试",
     title: "独立验收并反馈问题",
     description: "按验收标准逐条检查交来的改动，把结论交回请求方。",
@@ -131,8 +142,7 @@ for (const scenario of scenarios) {
     let form = await choose(page, scenario);
     const computerMode = scenario.id === "testing-v1" ? "dedicated" : "team";
     const computerOption = computerMode === "dedicated" ? "private" : "team";
-    const role =
-      scenario.id === "coding-v1" ? "coding" : scenario.id === "testing-v1" ? "testing" : "general";
+    const role = "role" in scenario ? scenario.role : "general";
     await expect(form.getByTestId(`create-bot-${computerOption}`)).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -184,7 +194,7 @@ for (const scenario of scenarios) {
       await expect(create).toBeInViewport({ ratio: 1 });
       await captureScreenshot(page, testInfo, "a6-optional-email-preview");
     }
-    if (["coding-v1", "testing-v1"].includes(scenario.id)) {
+    if (["coding-v1", "review-v1", "testing-v1"].includes(scenario.id)) {
       await captureScreenshot(page, testInfo, `a6-${scenario.id.split("-")[0]}-template-preview`);
     }
     await create.click();

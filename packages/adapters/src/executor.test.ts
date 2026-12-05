@@ -1337,6 +1337,27 @@ describe("userTurnInstructions", () => {
       );
     });
 
+    it("guides coding through review of the PR before independent testing", () => {
+      const [, coding] = userTurnInstructions({ ...quiet, role: "coding" }).filter(Boolean);
+      const reviewHandoff = "a teammate tagged [role: review]";
+      const testingHandoff = "a teammate tagged [role: testing]";
+      expect(coding).toContain(reviewHandoff);
+      expect(coding).toContain(testingHandoff);
+      expect(coding!.indexOf(reviewHandoff)).toBeLessThan(coding!.indexOf(testingHandoff));
+      expect(coding).toContain("original coding T3 session");
+      expect(coding).toContain("after review clears the PR");
+    });
+
+    it("gives review its own read-only T3 session and one findings list", () => {
+      const [, review] = userTurnInstructions({ ...quiet, role: "review" }).filter(Boolean);
+      expect(review).toContain("new read-only T3 session");
+      expect(review).toContain("different model from the same provider");
+      expect(review).toContain("next higher supported thinking effort");
+      expect(review).toContain("automated review");
+      expect(review).toContain("one findings list");
+      expect(review).toContain("recheck only the original findings");
+    });
+
     it("adds no role block for a general Bot or when none is given", () => {
       const none = userTurnInstructions(quiet).filter(Boolean);
       const general = userTurnInstructions({ ...quiet, role: "general" }).filter(Boolean);
@@ -1345,7 +1366,7 @@ describe("userTurnInstructions", () => {
       expect(none.join("\n")).not.toContain("Your role:");
     });
 
-    it.each(["general", "coding", "testing", "product"] as const)(
+    it.each(["general", "coding", "review", "testing", "product"] as const)(
       "adds one model catalog line before the %s Bot's tool guidance",
       (role) => {
         const line = "T3 models: test-model[low/high].";
@@ -1399,6 +1420,7 @@ describe("userTurnInstructions", () => {
         .join("\n\n");
       // Handing off, ending the turn and independent verification: built in.
       expect(prompt).toContain("After handing off, end your turn");
+      expect(prompt).toContain("a teammate tagged [role: review]");
       expect(prompt).toContain("a teammate tagged [role: testing]");
       expect(prompt).toContain("its checks have finished");
       expect(prompt).toContain("State only facts you have just read");

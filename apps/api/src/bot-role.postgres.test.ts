@@ -96,7 +96,7 @@ describePostgres("bot role over HTTP", () => {
     expect((await rpc<Bot>("bots/get", { botId: bot.id })).role).toBe("testing");
   });
 
-  it("rejects a role outside the three built-in ones", async () => {
+  it("rejects an unknown role", async () => {
     await expect(rpc("bots/create", { ...base("Bad"), role: "admin" })).rejects.toThrow();
     const bot = await rpc<Bot>("bots/create", base("Fine"));
     await expect(rpc("bots/update", { botId: bot.id, role: "admin" })).rejects.toThrow();
@@ -109,10 +109,11 @@ describePostgres("bot role over HTTP", () => {
     expect(copy.role).toBe("testing");
   });
 
-  it("creates the product, coding and testing templates with their roles", async () => {
+  it("creates templates with their roles", async () => {
     for (const [templateId, role] of [
       ["product-v1", "product"],
       ["coding-v1", "coding"],
+      ["review-v1", "review"],
       ["testing-v1", "testing"],
       ["research-v1", "general"],
     ] as const) {
