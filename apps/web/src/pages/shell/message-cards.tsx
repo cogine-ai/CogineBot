@@ -48,9 +48,7 @@ const historySourceClient = {
 
 export function HistorySourcesCard({
   block,
-  className,
 }: {
-  className?: string;
   block: Extract<MessageBlock, { kind: "history_sources" }>;
 }) {
   const navigate = useNavigate();
@@ -72,7 +70,7 @@ export function HistorySourcesCard({
   if (!sources.length && !unavailable && !requestFailed) return null;
   const formatDate = new Intl.DateTimeFormat(i18n.locale, { dateStyle: "medium" });
   return (
-    <ConversationCard className={className}>
+    <ConversationCard>
       {sources.map((source) => (
         <div key={source.messageId} className="py-2">
           <div className="truncate text-sm font-medium" dir="auto">
@@ -128,9 +126,7 @@ export function ChoiceCard({
   botId,
   block,
   onBotChanged,
-  className,
 }: {
-  className?: string;
   botId: string;
   block: Extract<MessageBlock, { kind: "choice" }>;
   onBotChanged: () => Promise<void>;
@@ -169,7 +165,7 @@ export function ChoiceCard({
   if (dismissed) return null;
 
   return (
-    <ConversationCard className={className} data-testid="message-choice-card">
+    <ConversationCard data-testid="message-choice-card">
       <ConversationCardHeader
         icon={<Sparkles className="size-5" />}
         title={<OnboardingFocusQuestion question={block.question} />}
@@ -277,9 +273,7 @@ export function AppConnectCard({
   messageId,
   block,
   onConnectionsChanged,
-  className,
 }: {
-  className?: string;
   botId: string;
   messageId: string;
   block: Extract<MessageBlock, { kind: "app_connect" }>;
@@ -314,7 +308,6 @@ export function AppConnectCard({
     <ConversationCard
       role="group"
       aria-label={t`${block.name} connection`}
-      className={className}
       data-testid="message-app-connect-card"
     >
       <ConversationCardHeader
@@ -491,9 +484,7 @@ export function McpApprovalCard({
   botId,
   threadId,
   block,
-  className,
 }: {
-  className?: string;
   botId: string | undefined;
   threadId: string | undefined;
   block: Extract<MessageBlock, { kind: "mcp_approval" }>;
@@ -574,7 +565,7 @@ export function McpApprovalCard({
 
   const summary = endpoint ?? `stdio · ${transport}`;
   return (
-    <ConversationCard data-testid="mcp-approval-card" className={className}>
+    <ConversationCard data-testid="mcp-approval-card">
       <ConversationCardHeader
         icon={<Globe className="size-5" />}
         title={<Trans>Connect MCP server “{name}”</Trans>}

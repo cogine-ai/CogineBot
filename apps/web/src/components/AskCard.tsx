@@ -207,10 +207,8 @@ export function AskCard({
   block,
   canAnswer,
   onAnswer,
-  className,
 }: {
   block: AskBlock;
-  className?: string;
   canAnswer: boolean;
   onAnswer: (text: string, username?: string, login?: WebsiteLoginAnswer) => Promise<void>;
 }) {
@@ -331,7 +329,6 @@ export function AskCard({
             ? "secret-ask-card"
             : "message-ask-card"
       }
-      className={className}
     >
       <div className="flex min-h-8 items-start gap-3">
         {approvalActions ? (
@@ -651,12 +648,10 @@ export function AskBatchCard({
   questions,
   canAnswer,
   onAnswer,
-  className,
 }: {
   questions: AskBlock[];
   canAnswer: boolean;
   onAnswer: (answer: string) => Promise<void>;
-  className?: string;
 }) {
   const { t } = useLingui();
   const { drafts, choose, write, submit, complete, submitting, error } = useAskUserBatch(
@@ -670,7 +665,7 @@ export function AskBatchCard({
   return (
     <form
       data-testid="ask-batch-card"
-      className={cn(conversationCardClass, "w-[440px]", className)}
+      className={conversationCardClass}
       data-conversation-card=""
       onSubmit={(event) => {
         event.preventDefault();

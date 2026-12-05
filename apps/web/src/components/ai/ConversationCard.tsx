@@ -2,7 +2,7 @@ import { cn } from "@rakazo/ui-web/lib/utils";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
 
 export const conversationCardClass =
-  "flex min-w-0 max-w-full flex-col gap-3 rounded-[14px] border border-border bg-card p-4 text-card-foreground";
+  "flex min-w-0 max-w-full flex-col gap-3 rounded-[14px] border border-border bg-card p-4 text-card-foreground w-[440px]";
 
 export function ConversationCard({
   wide,
@@ -13,7 +13,7 @@ export function ConversationCard({
     <div
       {...props}
       data-conversation-card=""
-      className={cn(conversationCardClass, wide ? "w-full" : "w-[440px]", className)}
+      className={cn(conversationCardClass, wide && "w-full", className)}
     />
   );
 }

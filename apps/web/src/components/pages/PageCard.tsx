@@ -138,7 +138,6 @@ function PagePreview({
 /** A page in the chat: its live top and a footer naming it. The whole card opens the page. */
 export function PageCard({
   title,
-  className,
   document,
   documentKey,
   onOpen,
@@ -148,7 +147,6 @@ export function PageCard({
   failed = false,
 }: {
   title: string;
-  className?: string;
   /** When the page last changed, said under its title. */
   updatedAt?: string;
   sharedByLink?: boolean;
@@ -166,8 +164,7 @@ export function PageCard({
   return (
     <ConversationCard
       data-testid="page-card"
-      data-deleted={onOpen === undefined || undefined}
-      className={`relative overflow-hidden has-focus-visible:ring-2 has-focus-visible:ring-ring ${className ?? ""}`}
+      className="relative overflow-hidden has-focus-visible:ring-2 has-focus-visible:ring-ring"
     >
       <ConversationCardHeader
         icon={<PageTileIcon />}

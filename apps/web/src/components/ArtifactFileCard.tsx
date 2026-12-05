@@ -16,7 +16,7 @@ import { SandboxedHtmlViewer } from "./SandboxedHtmlViewer";
 
 type ArtifactFileCardProps = {
   target: ArtifactTarget;
-  filesHref?: string;
+  filesHref: string;
   artifactId: string;
   name: string;
   description?: string;
@@ -45,48 +45,31 @@ export function ArtifactFileCard(props: ArtifactFileCardProps) {
     }
   }
 
-  const label = (
-    <>
-      {props.mimeType === "text/html" ? (
-        <Code2 size={20} aria-hidden />
-      ) : (
-        <FileText size={20} aria-hidden />
-      )}
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-[14.5px] font-medium" title={props.name}>
-          {props.name}
-        </span>
-        {props.description ? (
-          <span id={descriptionId} className="block wrap-anywhere text-[13px]">
-            {props.description}
-          </span>
-        ) : null}
-        <span className="block text-[13px] text-muted-foreground">{formatBytes(props.size)}</span>
-      </span>
-    </>
-  );
-  const labelClass = "flex min-w-0 flex-1 items-center gap-3 text-start";
   return (
     <>
       <ConversationCard data-testid="message-file-card">
         <div className="flex items-center gap-2">
-          {props.filesHref ? (
-            <Link to={props.filesHref} className={labelClass}>
-              {label}
-            </Link>
-          ) : (
-            <button
-              ref={previewable ? previewButton : undefined}
-              type="button"
-              aria-label={previewable ? t`Preview ${props.name}` : undefined}
-              aria-describedby={props.description ? descriptionId : undefined}
-              onClick={previewable ? () => setPreviewOpen(true) : () => void startDownload()}
-              className={labelClass}
-            >
-              {label}
-            </button>
-          )}
-          {props.filesHref && previewable ? (
+          <Link to={props.filesHref} className="flex min-w-0 flex-1 items-center gap-3 text-start">
+            {props.mimeType === "text/html" ? (
+              <Code2 size={20} aria-hidden />
+            ) : (
+              <FileText size={20} aria-hidden />
+            )}
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[14.5px] font-medium" title={props.name}>
+                {props.name}
+              </span>
+              {props.description ? (
+                <span id={descriptionId} className="block wrap-anywhere text-[13px]">
+                  {props.description}
+                </span>
+              ) : null}
+              <span className="block text-[13px] text-muted-foreground">
+                {formatBytes(props.size)}
+              </span>
+            </span>
+          </Link>
+          {previewable ? (
             <button
               ref={previewButton}
               type="button"
@@ -98,31 +81,31 @@ export function ArtifactFileCard(props: ArtifactFileCardProps) {
               <Eye size={16} aria-hidden />
             </button>
           ) : null}
-          {previewable || props.filesHref ? (
-            <button
-              type="button"
-              aria-label={t`Download ${props.name}`}
-              aria-describedby={props.description ? descriptionId : undefined}
-              title={t`Download ${props.name}`}
-              onClick={() => void startDownload()}
-              className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent"
-            >
-              <Download size={16} aria-hidden />
-            </button>
-          ) : null}
+          <button
+            type="button"
+            aria-label={t`Download ${props.name}`}
+            aria-describedby={props.description ? descriptionId : undefined}
+            title={t`Download ${props.name}`}
+            onClick={() => void startDownload()}
+            className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent"
+          >
+            <Download size={16} aria-hidden />
+          </button>
         </div>
         {downloadError ? <DownloadError message={downloadError} /> : null}
       </ConversationCard>
-      <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
-        <DialogContent
-          showCloseButton={false}
-          initialFocus={closeButton}
-          finalFocus={previewButton}
-          className="flex h-[min(88vh,900px)] w-[min(960px,94vw)] flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
-        >
-          <FilePreview {...props} closeButtonRef={closeButton} />
-        </DialogContent>
-      </Dialog>
+      {previewable ? (
+        <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
+          <DialogContent
+            showCloseButton={false}
+            initialFocus={closeButton}
+            finalFocus={previewButton}
+            className="flex h-[min(88vh,900px)] w-[min(960px,94vw)] flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
+          >
+            <FilePreview {...props} closeButtonRef={closeButton} />
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </>
   );
 }
