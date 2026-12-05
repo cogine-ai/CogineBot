@@ -3224,6 +3224,37 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const connectorTools = new Map(
           exposedConnectorTools.map((tool) => [tool.name, tool] as const),
         );
+        // A T3 server's thread tools, from discovery or, when discovery offered only the lazy
+        // catalog, loaded from it once per run.
+        const lazyCatalogOffered = discovered.some(
+          (tool) => !tool.route?.resourceId && tool.route?.toolName === CATALOG_EXECUTE,
+        );
+        const t3ToolsByServer = new Map<string, Promise<ConnectorTool[]>>();
+        const t3ServerTools = (
+          route: ConnectorRoute | undefined,
+          connectorContext: AdapterContext,
+        ): Promise<ConnectorTool[]> => {
+          const serverId = route?.connectorId === "mcp" ? route.resourceId : undefined;
+          if (!serverId) return Promise.resolve([]);
+          let tools = t3ToolsByServer.get(serverId);
+          if (!tools) {
+            const direct = discovered.filter(
+              (tool) => tool.route?.connectorId === "mcp" && tool.route.resourceId === serverId,
+            );
+            const ids = [T3_LAUNCH_TOOL, T3_SEND_TOOL].map((toolName) =>
+              catalogIdForRoute({ connectorId: "mcp", resourceId: serverId, toolName }),
+            );
+            tools =
+              lazyCatalogOffered && deps.connector?.loadTools
+                ? deps.connector
+                    .loadTools(ids, connectorContext)
+                    .then((loaded) => [...direct, ...loaded])
+                    .catch(() => direct)
+                : Promise.resolve(direct);
+            t3ToolsByServer.set(serverId, tools);
+          }
+          return tools;
+        };
         const loadApprovalRules = async (
           store: Pick<Prisma.TransactionClient, "actionApprovalRule"> = deps.prisma,
           effect?: "deny",
@@ -9408,35 +9439,31 @@ export function createRunExecutor(deps: ExecutorDeps) {
               context.signal.throwIfAborted();
             }
             if (accountError !== undefined) return finish({ error: accountError });
-            let blockedAtDispatch = false;
-            let autoReviewAdmittedAt: Date | undefined;
-            const verifyDispatch = async (tx?: Prisma.TransactionClient) => {
-              context.signal.throwIfAborted();
-              if (pendingPeerConnectorClaim) {
-                const scope = delegatedApprovalScope(applied!.effect.id);
-                const allowed = tx
-                  ? await recheckDelegatedApprovalDispatchInTransaction(tx, scope)
-                  : await runAsSystem("recheck the approved peer tool before dispatch", () =>
-                      recheckDelegatedApprovalDispatch(deps.prisma, scope),
-                    );
-                if (!allowed) throw new Error("The delegated action is no longer authorized.");
-              }
-              if (await rulesBlockDispatch(tx)) {
-                blockedAtDispatch = true;
-                throw new ActionRuleDispatchError(policyBlock.error);
-              }
-              context.signal.throwIfAborted();
-              if (viaConnector) autoReviewAdmittedAt ??= appliedReviewAdmission();
-            };
-            const beforeDispatch = Object.assign(() => verifyDispatch(), {
-              [dispatchTransaction]: verifyDispatch,
-            });
             // T3 gets the call without empty optional fields. A review Bot's launch for a pull
             // request it already reviews continues that session instead of opening another.
             let dispatchCall: ConnectorCall = { ...connectorCall, tool: name, args };
             let pullRequestKey: string | undefined;
             let reviewSession: { t3ThreadId: string; active: boolean } | undefined;
-            const t3ServerId = t3ServerOf(discovered, connectorCall.route);
+            let redirectedTool: ConnectorTool | undefined;
+            // The send is checked against the owner's rules like any call it stands in for.
+            const redirectRule = (tool: ConnectorTool, rules: ActionApprovalRule[]) => {
+              const decisions = [...new Set([tool.name, tool.route?.toolName ?? tool.name])].map(
+                (toolName) =>
+                  resolveActionApprovalDetail({
+                    toolName,
+                    connectorKind: connectorKindFromToolName(toolName, connectorProviders),
+                    readOnly: tool.readOnly,
+                    rules,
+                  }).decision,
+              );
+              return decisions.includes("deny")
+                ? "deny"
+                : decisions.includes("ask")
+                  ? "ask"
+                  : "allow";
+            };
+            const t3Tools = await t3ServerTools(connectorCall.route, connectorContext);
+            const t3ServerId = t3ServerOf(t3Tools, connectorCall.route);
             if (t3ServerId) {
               dispatchCall.args = withoutEmptyOptionalArgs(args, connectorTool?.inputSchema);
               if (
@@ -9445,10 +9472,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ) {
                 pullRequestKey = t3PullRequestKey(dispatchCall.args);
                 const sendTool = pullRequestKey
-                  ? t3ServerTool(discovered, t3ServerId, T3_SEND_TOOL)
+                  ? t3ServerTool(t3Tools, t3ServerId, T3_SEND_TOOL)
                   : undefined;
+                const sendAllowed =
+                  sendTool !== undefined &&
+                  redirectRule(sendTool, await loadApprovalRules()) === "allow";
                 reviewSession =
-                  sendTool && pullRequestKey
+                  sendTool && sendAllowed && pullRequestKey
                     ? await findPullRequestReviewThread(deps.prisma, {
                         spaceId: run.spaceId,
                         userId: run.userId,
@@ -9459,6 +9489,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     : undefined;
                 if (sendTool && reviewSession) {
                   const { message } = dispatchCall.args;
+                  redirectedTool = sendTool;
                   dispatchCall = {
                     ...dispatchCall,
                     tool: sendTool.name,
@@ -9473,6 +9504,33 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 }
               }
             }
+            let blockedAtDispatch = false;
+            let autoReviewAdmittedAt: Date | undefined;
+            const verifyDispatch = async (tx?: Prisma.TransactionClient) => {
+              context.signal.throwIfAborted();
+              if (pendingPeerConnectorClaim) {
+                const scope = delegatedApprovalScope(applied!.effect.id);
+                const allowed = tx
+                  ? await recheckDelegatedApprovalDispatchInTransaction(tx, scope)
+                  : await runAsSystem("recheck the approved peer tool before dispatch", () =>
+                      recheckDelegatedApprovalDispatch(deps.prisma, scope),
+                    );
+                if (!allowed) throw new Error("The delegated action is no longer authorized.");
+              }
+              if (
+                (await rulesBlockDispatch(tx)) ||
+                (redirectedTool &&
+                  redirectRule(redirectedTool, await loadApprovalRules(tx, "deny")) === "deny")
+              ) {
+                blockedAtDispatch = true;
+                throw new ActionRuleDispatchError(policyBlock.error);
+              }
+              context.signal.throwIfAborted();
+              if (viaConnector) autoReviewAdmittedAt ??= appliedReviewAdmission();
+            };
+            const beforeDispatch = Object.assign(() => verifyDispatch(), {
+              [dispatchTransaction]: verifyDispatch,
+            });
             let result: unknown = { error: `unknown tool ${name}` };
             let connectorOutcome: "result" | "error" = "error";
             for await (const event of deps.connector.execute(
@@ -9555,11 +9613,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (!(await persistEffectResult(result, connectorOutcome)))
               return uncertainEffectResult(name);
             const t3Route = dispatchCall.route;
+            // T3 answers a refused call as a tool result flagged isError, not as a failed call.
+            const t3Outcome =
+              connectorOutcome === "result" &&
+              !(result && typeof result === "object" && "isError" in result && result.isError)
+                ? "result"
+                : "error";
             if (
               reviewSession &&
               !reviewSession.active &&
               t3ServerId &&
-              connectorOutcome === "error" &&
+              t3Outcome === "error" &&
               !blockedAtDispatch &&
               !(result && typeof result === "object" && "uncertain" in result)
             ) {
@@ -9573,7 +9637,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               }).catch(() => undefined);
             }
             if (
-              connectorOutcome === "result" &&
+              t3Outcome === "result" &&
               !blockedAtDispatch &&
               t3Route?.connectorId === "mcp" &&
               t3Route.resourceId &&
@@ -9642,7 +9706,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             )
               await recordReviewPass(autoReviewAdmittedAt);
             return reviewSession
-              ? withContinuedSessionNote(result, reviewSession, connectorOutcome)
+              ? withContinuedSessionNote(result, reviewSession, t3Outcome)
               : result;
           }
           return finish({ error: `unknown tool ${name}` });
