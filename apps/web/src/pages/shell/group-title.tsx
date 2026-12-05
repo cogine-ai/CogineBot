@@ -54,7 +54,7 @@ export function GroupTitle({
           setError(null);
           setEditing(true);
         }}
-        className={cn("app-no-drag min-w-0 truncate text-start text-[16px] font-medium", className)}
+        className={cn("app-no-drag min-w-0 truncate text-start text-[15px] font-medium", className)}
         dir="auto"
       >
         {name}
@@ -90,7 +90,7 @@ export function GroupTitle({
             void save();
           }
         }}
-        className="h-8 text-[16px] font-medium md:text-[16px]"
+        className="h-8 text-[15px] font-medium"
         dir="auto"
       />
       {error ? (

@@ -13,6 +13,7 @@ import { canReactToThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
 import type { ComposerMention } from "@rakazo/core";
 import {
   askUserBatchQuestions,
+  isPeerReceiptBlocks,
   isToolActivityBlock,
   messageBlocksForQuestionCards,
   modelConnectionPrompt,
@@ -376,11 +377,9 @@ export const MessageView = memo(function MessageView({
 
   const singleChat = Boolean(singleBot);
   const coloredUserBubble = singleChat && hasBotThreadAccent;
-  const alignedBot = singleChat && message.role === "bot";
+  const alignedBot = message.role === "bot" && !isPeerReceiptBlocks(message.blocks);
   const cardClass = singleChat ? singleBotCardClass : undefined;
-  const botTextClass = alignedBot
-    ? "max-w-full text-[14.5px] leading-[1.7] text-foreground"
-    : "ms-8 max-w-full rounded-[18px] rounded-ss-[5px] bg-muted px-[15px] py-2.5 text-[14px] leading-[1.7] text-foreground/90";
+  const botTextClass = "max-w-full text-[15px] leading-[1.65] text-foreground";
   const replyBotId = message.replyPreview?.botId ?? replyParent?.botId;
   const speakerId = message.botId ?? singleBot?.id;
   const speakerBot = speakerId ? peerBot(speakerId) : undefined;
@@ -390,13 +389,10 @@ export const MessageView = memo(function MessageView({
   const header = speakerName ? (
     <div
       data-testid="message-speaker"
-      className={cn(
-        "mb-1.5 flex min-w-0 items-center gap-2 font-medium text-foreground",
-        alignedBot ? "text-[13px]" : "text-[11px]",
-      )}
+      className="mb-1.5 flex min-w-0 items-center gap-3 text-[13px] font-medium text-foreground"
       dir="auto"
     >
-      <BotAvatar color={avatarColor} identity={speakerId} size={24} />
+      <BotAvatar color={avatarColor} identity={speakerId} size={28} />
       <span
         className={cn(
           "min-w-0 truncate",
@@ -410,10 +406,7 @@ export const MessageView = memo(function MessageView({
       {!isLive ? (
         <time
           dateTime={message.createdAt}
-          className={cn(
-            "shrink-0 font-normal text-muted-foreground",
-            alignedBot ? "text-xs" : "text-[10px]",
-          )}
+          className="shrink-0 text-xs font-normal text-muted-foreground"
         >
           {new Date(message.createdAt).toLocaleTimeString(i18n.locale || "en", {
             hour: "2-digit",
@@ -444,7 +437,7 @@ export const MessageView = memo(function MessageView({
       <ChatLinkOpenerProvider value={message.role === "bot" ? onOpenLink : undefined}>
         {header}
         {alignedBot ? (
-          <div data-testid="bot-message-column" className="ms-8 flex min-w-0 flex-col gap-2.5">
+          <div data-testid="bot-message-column" className="ms-10 flex min-w-0 flex-col gap-2.5">
             {reply}
             {content}
           </div>
@@ -541,7 +534,7 @@ export const MessageView = memo(function MessageView({
       <div
         className={cn(
           "relative",
-          singleChat && "flex flex-col gap-2.5",
+          "flex flex-col gap-2.5",
           singleChat && message.role === "user" && "items-end",
           alignedBot && "items-start",
         )}
@@ -880,11 +873,11 @@ export const MessageView = memo(function MessageView({
                   data-testid="message-user-bubble"
                   data-quote-message-id={quoteMessageId}
                   className={cn(
-                    "max-w-full whitespace-pre-wrap wrap-anywhere rounded-[18px] px-[15px] py-2.5 text-[14px] leading-[1.7]",
+                    "max-w-full whitespace-pre-wrap wrap-anywhere rounded-[18px] px-4 py-2.5 text-[15px] leading-[1.65]",
                     coloredUserBubble
                       ? "bg-bot text-white [&_a]:text-inherit"
                       : "bg-chat-user text-chat-user-foreground",
-                    userContinues && "rounded-ee-[5px]",
+                    userContinues && "rounded-ee-md",
                   )}
                   dir="auto"
                 >
@@ -966,19 +959,15 @@ Tell me what you’re building and I’ll set them up.`
             return (
               <div key={i} className="flex justify-start">
                 <div
-                  className={cn("flex flex-col gap-2 rounded-[20px] bg-muted px-5 py-4", cardClass)}
+                  className={cn(
+                    "flex flex-col gap-2 rounded-[14px] border bg-card px-5 py-4",
+                    cardClass,
+                  )}
                 >
                   {block.lines.map((line) => (
                     <div key={line.k} className="flex items-baseline gap-2.5 text-[15px]">
                       <span className="text-success">✓</span>
-                      <span
-                        className={cn(
-                          "font-semibold",
-                          singleChat ? "text-foreground" : "text-white",
-                        )}
-                      >
-                        {line.k}
-                      </span>
+                      <span className="font-semibold text-foreground">{line.k}</span>
                       <span className="text-muted-foreground">→</span>
                       <span>{line.v}</span>
                     </div>

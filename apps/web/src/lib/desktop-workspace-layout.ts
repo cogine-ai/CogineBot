@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 export const DESKTOP_SIDEBAR_WIDTH = 280;
-export const COMPACT_SIDEBAR_WIDTH = 88;
+export const COMPACT_SIDEBAR_WIDTH = 76;
 export const MIN_CHAT_WIDTH = 320;
 export const MIN_PANEL_WIDTH = 320;
 export const DEFAULT_PANEL_WIDTH = 384;

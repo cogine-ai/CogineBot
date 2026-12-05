@@ -33,7 +33,7 @@ export function SidebarSectionHeader({
       }
       data-sidebar-section-header
       className={cn(
-        "group/section-header flex h-8 w-full items-center gap-2 rounded-lg px-2 text-start text-xs font-normal text-muted-foreground outline-none hover:bg-sidebar-accent focus-visible:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring",
+        "group/section-header flex h-[30px] w-full items-center gap-2 rounded-lg px-2 text-start text-xs font-normal text-muted-foreground outline-none hover:bg-sidebar-hover focus-visible:bg-sidebar-hover focus-visible:ring-2 focus-visible:ring-ring",
         className,
       )}
       onClick={onToggle}

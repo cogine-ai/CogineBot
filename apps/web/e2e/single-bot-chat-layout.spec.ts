@@ -114,9 +114,9 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   await expect(row(6)).toBeVisible();
   await expect(column).toHaveAttribute("data-single-bot-thread", "");
   await expect(row(2).getByTestId("message-speaker")).toHaveText(/Coding-1/);
-  await expect(row(3).getByTestId("message-speaker")).toHaveText(/Coding-1/);
-  await expect(row(4).getByTestId("message-speaker")).toHaveText(/Coding-1/);
-  await expect(row(5).getByTestId("message-speaker")).toHaveText(/Coding-1/);
+  await expect(row(3).getByTestId("message-speaker")).toHaveCount(0);
+  await expect(row(4).getByTestId("message-speaker")).toHaveCount(0);
+  await expect(row(5).getByTestId("message-speaker")).toHaveCount(0);
   await expect(row(6).getByTestId("message-speaker")).toHaveCount(1);
   const content = [
     row(2).getByTestId("message-bot-bubble"),
@@ -126,19 +126,19 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   ];
   const widthOrigin = (await column.boundingBox())!.x;
   for (const block of content.slice(0, 3)) {
-    expect((await block.boundingBox())!.x - widthOrigin).toBeCloseTo(32, 0);
+    expect((await block.boundingBox())!.x - widthOrigin).toBeCloseTo(40, 0);
   }
-  expect((await content[3]!.locator("../..").boundingBox())!.x - widthOrigin).toBeCloseTo(32, 0);
+  expect((await content[3]!.locator("../..").boundingBox())!.x - widthOrigin).toBeCloseTo(40, 0);
   const gap = async (before: number, after: number) => {
     const previous = (await row(before).boundingBox())!;
     return (await row(after).boundingBox())!.y - previous.y - previous.height;
   };
   expect(await gap(0, 1)).toBeCloseTo(10, 0);
-  expect(await gap(1, 2)).toBeCloseTo(22, 0);
+  expect(await gap(1, 2)).toBeCloseTo(24, 0);
   expect(await gap(2, 3)).toBeCloseTo(10, 0);
-  expect(await gap(5, 6)).toBeCloseTo(22, 0);
+  expect(await gap(5, 6)).toBeCloseTo(24, 0);
 
-  await expect(bubble(0)).toHaveCSS("border-bottom-right-radius", "5px");
+  await expect(bubble(0)).toHaveCSS("border-bottom-right-radius", "10px");
   await expect(bubble(1)).toHaveCSS("border-bottom-right-radius", "18px");
   await expect(row(2).getByTestId("message-bot-bubble")).toHaveCSS(
     "background-color",
@@ -154,7 +154,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   await expect(markdown.locator("pre")).toHaveCSS("border-top-width", "0px");
   const composer = page.getByTestId("composer-bar");
   await expect(composer).toHaveCSS("background-color", "rgb(255, 255, 255)");
-  await expect(composer).toHaveCSS("border-top-color", "rgb(232, 232, 228)");
+  await expect(composer).toHaveCSS("border-top-color", "rgb(230, 232, 236)");
   await captureLayout("chat-layout-single-chat-layout");
 
   await page.setViewportSize({ width: 1170, height: 1050 });
@@ -182,7 +182,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   await rpc(page, "bots/update", { botId, color: "#FFF::shape_0" });
   await page.reload();
   await expect(row(6)).toBeVisible();
-  await expect(bubble(0)).toHaveCSS("background-color", "rgb(226, 226, 220)");
+  await expect(bubble(0)).toHaveCSS("background-color", "rgb(238, 240, 243)");
   expect(await background(bubble(0))).not.toBe(orange);
   await captureLayout("chat-layout-single-chat-white-accent");
 
@@ -216,7 +216,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   );
   const readAloud = settings.getByRole("switch", { name: "Read replies aloud", exact: true });
   await expect(readAloud).not.toBeChecked();
-  await expect(readAloud).toHaveCSS("background-color", "rgb(24, 25, 30)");
+  await expect(readAloud).toHaveCSS("background-color", "rgb(38, 40, 46)");
   await captureLayout("chat-layout-single-chat-dark-colors");
   await settings.getByRole("button", { name: "Close panel" }).click();
 
@@ -253,7 +253,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
       await page.goto(`/app/${botId}`);
       await expect(bubble(0)).toHaveCSS(
         "background-color",
-        theme === "light" ? "rgb(226, 226, 220)" : "rgb(34, 36, 43)",
+        theme === "light" ? "rgb(238, 240, 243)" : "rgb(34, 36, 43)",
       );
     }
   }

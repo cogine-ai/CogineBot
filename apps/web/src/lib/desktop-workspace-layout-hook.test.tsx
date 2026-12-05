@@ -22,7 +22,7 @@ describe("desktop workspace layout preference", () => {
     try {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
       await act(async () => root.render(<Workspace panelOpen />));
-      expect(current?.layout).toMatchObject({ sidebarCollapsed: true, panelWidth: 392 });
+      expect(current?.layout).toMatchObject({ sidebarCollapsed: true, panelWidth: 404 });
       expect(window.localStorage.getItem("rakazo:right-panel-width")).toBe("700");
       expect(window.localStorage.getItem("rakazo:bots-sidebar-collapsed:user-1")).toBe("0");
 

@@ -8139,6 +8139,35 @@ msgstr "J’ai besoin d’un modèle pour traiter tes demandes. Connecte-en un i
 msgid "Model connected"
 msgstr "Modèle connecté"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Bot settings"
+msgstr "Paramètres du bot"
+
+#: src/pages/Shell.tsx
+msgid "Create your first bot"
+msgstr "Créez votre premier bot"
+
+#: src/pages/Shell.tsx
+msgid "Give it a name and a job."
+msgstr "Donnez-lui un nom et une mission."
+
+#: src/pages/SpaceSearch.tsx
+msgid "Messages"
+msgstr "Messages"
+
+#: src/pages/shell/chat-context.tsx
+msgid "Replying to {author}"
+msgstr "Réponse à {author}"
+
+#: src/pages/Shell.tsx
+msgid "Space settings"
+msgstr "Paramètres de l’espace"
+
+#. placeholder {0}: groupMembers.length
+#: src/pages/Shell.tsx
+msgid "{0, plural, one {# bot} other {# bots}}"
+msgstr "{0, plural, one {# bot} other {# bots}}"
+
 #: src/pages/T3ActivityEntry.tsx
 msgid "File change"
 msgstr "Modification de fichier"

@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="Your team of always-on agents." />
-    <meta name="theme-color" content="#0b0c0e" />
+    <meta name="theme-color" content="__RAKAZO_DARK_BACKGROUND__" />
     <meta name="apple-mobile-web-app-title" content="CogineBot" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
     <link rel="icon" href="/favicon.png" type="image/png" sizes="128x128" />
@@ -25,7 +25,12 @@
         document.documentElement.dataset.theme = theme;
         document.documentElement.style.colorScheme = theme;
         const meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.setAttribute("content", theme === "light" ? "#fafaf8" : "#0b0c0e");
+        if (meta) {
+          meta.setAttribute(
+            "content",
+            theme === "light" ? "__RAKAZO_LIGHT_BACKGROUND__" : "__RAKAZO_DARK_BACKGROUND__",
+          );
+        }
       })();
     </script>
   </head>

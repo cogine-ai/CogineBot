@@ -21,6 +21,8 @@ import { defineConfig, loadEnv } from "vite";
 import * as pageSharePaths from "../../packages/contracts/src/pages.ts";
 import { resolveScreenProxySecret } from "../../packages/core/src/secrets-guard.ts";
 import { createServiceLogger } from "../../packages/logging/src/env.ts";
+import { darkTokens, lightTokens } from "../../packages/ui-tokens/src/index.ts";
+import { applyIndexHtmlTheme } from "./src/index-html-theme.js";
 import { collectNovncHtml, MAX_NOVNC_HTML_BYTES } from "./src/novnc-html.js";
 import { pageShareEdge } from "./src/page-share-edge.js";
 import { createRpcProxy } from "./src/rpc-proxy.js";
@@ -485,6 +487,11 @@ export default defineConfig(({ mode }) => {
   const rpcProxy = createRpcProxy(api, resolveWebClientIp);
   return {
     plugins: [
+      {
+        name: "rakazo-index-html-theme",
+        transformIndexHtml: (html) =>
+          applyIndexHtmlTheme(html, lightTokens.background, darkTokens.background),
+      },
       {
         name: "shared-page-edge",
         configureServer: (server) => {

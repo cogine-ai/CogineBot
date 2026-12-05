@@ -93,10 +93,12 @@ test("sidebar Now and Recent surface active and terminal runs", async ({ page },
     .getByTestId("sidebar-search")
     .getByPlaceholder("Search", { exact: true });
   await sidebarSearch.fill("Chief");
-  await expect(aside.getByText("Recent", { exact: true })).toHaveCount(0);
-  await expect(activityRow(page, "Chief")).toHaveCount(0);
+  await expect(aside.getByTestId("space-search-results")).toBeVisible();
+  await expect(aside.getByText("Recent", { exact: true })).toBeVisible();
+  await expect(activityRow(page, "Chief")).toBeVisible();
 
   await sidebarSearch.fill("");
+  await expect(aside.getByTestId("space-search-results")).toBeHidden();
   await expect(aside.getByText("Recent", { exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(activityRow(page, "Chief")).toBeVisible();
 
