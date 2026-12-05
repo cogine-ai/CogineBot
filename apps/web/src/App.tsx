@@ -5,6 +5,7 @@ import { isPageShareDocumentPath, LOCAL_SETTINGS_PAGE } from "@rakazo/contracts"
 import { parseDeploymentTransferPage } from "@rakazo/core";
 import { Button, CogineBotWordmark, Skeleton } from "@rakazo/ui-web";
 import { PanelLeftClose } from "lucide-react";
+import type { ReactNode } from "react";
 import {
   lazy,
   Suspense,
@@ -14,6 +15,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { createPortal } from "react-dom";
 import { Navigate, Outlet, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
 import { LoadingState } from "./components/ai/primitives";
 import { DesktopUpdatesProvider } from "./components/DesktopUpdates";
@@ -41,6 +43,7 @@ import {
   showSessionUnavailable,
 } from "./lib/session-gate";
 import { completeSsoCallback, SSO_CALLBACK_PATH } from "./lib/sso-flow";
+import { FirstRunPane } from "./pages/first-run-panel";
 import { IntegrationSetupPage } from "./pages/IntegrationSetup";
 import { LocalSettingsPage } from "./pages/LocalSettings";
 import { McpOAuthCallbackPage } from "./pages/McpOAuthCallback";
@@ -169,9 +172,18 @@ function SessionApp() {
   const signInDestination = authDestination(searchParams.get("next"));
   const session = authClient.useSession();
   const gate = sessionGate(session);
+  const firstRun = ["", "/sign-in", "/sign-up", "/forgot-password", "/onboarding"].includes(
+    location.pathname.replace(/\/$/, ""),
+  );
+  const firstRunLoaded = useRef(false);
   const [holdingUnreachable, setHoldingUnreachable] = useState(false);
   const nextHolding = holdUnreachableGate(gate, holdingUnreachable);
   if (nextHolding !== holdingUnreachable) setHoldingUnreachable(nextHolding);
+
+  useLayoutEffect(() => {
+    if (!firstRun) firstRunLoaded.current = false;
+    else if (gate === "authenticated" || gate === "anonymous") firstRunLoaded.current = true;
+  }, [firstRun, gate]);
 
   useLayoutEffect(() => {
     synchronizeRpcSession(gate, session.data?.user.id, session.data?.session?.id);
@@ -192,7 +204,7 @@ function SessionApp() {
   if (showSessionUnavailable(gate, nextHolding)) {
     return <SessionUnavailable refetch={session.refetch} />;
   }
-  if (gate === "loading") {
+  if (gate === "loading" && !(firstRun && firstRunLoaded.current)) {
     return window.location.pathname.startsWith("/app") ? (
       <ShellSkeleton />
     ) : (
@@ -213,19 +225,36 @@ function SessionApp() {
     <div className="h-full" data-rakazo-app-state="ready">
       <Suspense fallback={<div className="h-full bg-background" />}>
         <Routes>
-          <Route path="/" element={user ? <Navigate to="/app" replace /> : <WelcomePage />} />
-          <Route
-            path="/sign-in"
-            element={user ? <SignInRedirect destination={signInDestination} /> : <WelcomePage />}
-          />
-          <Route
-            path="/sign-up"
-            element={user ? <Navigate to="/onboarding" replace /> : <WelcomePage />}
-          />
-          <Route
-            path="/forgot-password"
-            element={user ? <Navigate to="/app" replace /> : <WelcomePage />}
-          />
+          <Route element={<WelcomePage authenticated={Boolean(user)} />}>
+            <Route path="/" element={user ? <Navigate to="/app" replace /> : null} />
+            <Route
+              path="/sign-in"
+              element={user ? <SignInRedirect destination={signInDestination} /> : null}
+            />
+            <Route path="/sign-up" element={user ? <Navigate to="/onboarding" replace /> : null} />
+            <Route path="/forgot-password" element={user ? <Navigate to="/app" replace /> : null} />
+            <Route
+              path="/onboarding"
+              element={
+                user ? (
+                  <SubscriptionGate
+                    key={`${user.id}:${session.data?.session?.id ?? ""}`}
+                    userId={user.id}
+                    fallback={<FirstRunLoading />}
+                    renderInitialPaywall={renderFirstRunPaywall}
+                  >
+                    <Suspense fallback={<FirstRunLoading />}>
+                      <OnboardingPage />
+                    </Suspense>
+                  </SubscriptionGate>
+                ) : gate === "loading" ? (
+                  <FirstRunLoading />
+                ) : (
+                  <Navigate to="/sign-in" replace />
+                )
+              }
+            />
+          </Route>
           <Route path="/reset-password" element={<PasswordResetPage />} />
           <Route
             path="/transfers/*"
@@ -264,7 +293,6 @@ function SessionApp() {
               )
             }
           >
-            <Route path="/onboarding" element={<OnboardingPage />} />
             <Route path="/app" element={<ShellPage key={user?.id} />} />
             <Route path="/app/g/:groupId" element={<ShellPage key={user?.id} />} />
             <Route path="/app/artifacts" element={<ArtifactsPage />} />
@@ -275,6 +303,23 @@ function SessionApp() {
         </Routes>
       </Suspense>
     </div>
+  );
+}
+
+function FirstRunLoading() {
+  return (
+    <FirstRunPane wide>
+      <p role="status">
+        <Trans>Loading…</Trans>
+      </p>
+    </FirstRunPane>
+  );
+}
+
+function renderFirstRunPaywall(content: ReactNode) {
+  return createPortal(
+    <div className="fixed inset-0 z-50 overflow-y-auto">{content}</div>,
+    document.body,
   );
 }
 

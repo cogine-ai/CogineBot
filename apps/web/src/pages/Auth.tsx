@@ -255,7 +255,7 @@ export function AuthPage({
                       </Link>
                     )}
                   </div>
-                  <div className="relative">
+                  <div className="first-run-password-input">
                     <Input
                       id={passwordFieldId}
                       name="password"

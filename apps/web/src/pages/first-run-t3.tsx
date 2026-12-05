@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { IntegrationSetup } from "../components/integrations/IntegrationSetup";
 import { useLocalT3 } from "../lib/use-local-t3";
 import { T3Cable, t3Download } from "./first-run-demo";
-import { FirstRunPanel } from "./Welcome";
+import { FirstRunPane } from "./first-run-panel";
 
 export function FirstRunT3({
   integrations,
@@ -31,8 +31,9 @@ export function FirstRunT3({
 
   if (status === undefined || status === null) {
     return (
-      <FirstRunPanel
+      <FirstRunPane
         wide
+        enter
         step={3}
         footer={
           status === undefined && (
@@ -51,7 +52,7 @@ export function FirstRunT3({
             <Trans>Loading…</Trans>
           </p>
         )}
-      </FirstRunPanel>
+      </FirstRunPane>
     );
   }
 
@@ -113,7 +114,7 @@ export function FirstRunT3({
   );
 
   return (
-    <FirstRunPanel wide expanded={advanced} step={3} footer={footer}>
+    <FirstRunPane wide enter expanded={advanced} step={3} footer={footer}>
       <div className="first-run-t3-summary">
         <T3Cable
           state={pending ? "waiting" : connected ? "connected" : missing ? "missing" : "ready"}
@@ -149,6 +150,6 @@ export function FirstRunT3({
           {error}
         </p>
       )}
-    </FirstRunPanel>
+    </FirstRunPane>
   );
 }
