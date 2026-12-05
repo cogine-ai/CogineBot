@@ -460,6 +460,7 @@ export const Transcript = memo(function Transcript({
           data-testid="conversation-column"
           data-single-bot-thread={singleBot ? "" : undefined}
           data-bot-accent={singleBot ? "" : undefined}
+          data-colored-user-bubble={threadAccent ? "" : undefined}
           style={
             threadAccent ?? (singleBot ? botAccentStyle(singleBot.id, singleBot.color) : undefined)
           }
