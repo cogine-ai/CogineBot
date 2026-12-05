@@ -1,5 +1,6 @@
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
+import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { isConversationalRun } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem, runAsTenant } from "@rakazo/db";
@@ -75,6 +76,7 @@ export type T3BindingInput = {
   /** The chat thread that receives the wake. */
   threadId: string;
   serverId: string;
+  workPoolRunId?: string;
   toolName: string;
   args: Record<string, unknown>;
   result: unknown;
@@ -123,6 +125,7 @@ export async function recordT3ThreadBinding(
   const key = { botId: input.botId, serverId: input.serverId, t3ThreadId };
   const state = {
     threadId: input.threadId,
+    ...(input.toolName === "t3_thread_launch" && { workPoolRunId: input.workPoolRunId ?? null }),
     environmentId,
     runId: runId ?? null,
     status: status ?? "running",
@@ -250,7 +253,9 @@ export async function loadT3ContinuationContext(
     const select = { id: true } as const;
     let binding: { id: string } | null = null;
     const wakeBindingId =
-      run.trigger === "cloud_agent" ? t3WakeBindingId(run.clientNonce) : undefined;
+      run.trigger === "cloud_agent" || run.trigger === WORK_POOL_TRIGGER
+        ? t3WakeBindingId(run.clientNonce)
+        : undefined;
     if (wakeBindingId) {
       binding = await prisma.t3ThreadBinding.findFirst({
         where: { id: wakeBindingId, ...scope },

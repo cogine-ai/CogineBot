@@ -34,9 +34,11 @@ import {
   createT3ThreadReader,
   createTicketChangeNotifier,
   createWebProvider,
+  createWorkPool,
   databaseCapacityBackoffMs,
   drainRuns,
   ExpoPushProvider,
+  GitHubWorkPool,
   GraphileJobPublisher,
   InMemoryJobQueue,
   InstalledConnectorProvider,
@@ -45,6 +47,7 @@ import {
   isPipedreamEnabled,
   LocalAgentHomeStore,
   LocalArtifactStore,
+  loadWorkPoolConfig,
   McpConnector,
   McpOAuthBroker,
   messagingEnvFromProcess,
@@ -91,6 +94,10 @@ import { MarkdownMemoryStore } from "@rakazo/memory";
 const logger = createRootLogger(SERVICE_NAMES.worker);
 
 async function main() {
+  const workPoolConfig = await loadWorkPoolConfig(
+    process.env,
+    process.env.WAKEUP_DRIVER !== "memory",
+  );
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error("DATABASE_URL is required");
   const poolMax = parsePositiveInteger(process.env.DB_POOL_MAX, 8);
@@ -233,6 +240,14 @@ async function main() {
   const runs = new RunStarter(realtime, { signal: shutdown.signal });
   const jobs: JobPublisher =
     inMemoryJobs ?? new RunJobPublisher(prisma, new GraphileJobPublisher(pool, prisma), runs);
+  const workPool =
+    workPoolConfig &&
+    createWorkPool({
+      config: workPoolConfig.config,
+      provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+      prisma,
+      jobs,
+    });
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
     jobs,
@@ -300,6 +315,7 @@ async function main() {
     jobs,
     events,
     onTicketChange: ticketChanges,
+    workPool,
     ticketBoardEnabled,
     messaging: messaging ? createMessagingContextLoader(prisma) : undefined,
     web: createWebProvider(),
@@ -376,6 +392,7 @@ async function main() {
     shutdown.abort();
     stopPromise = (async () => {
       try {
+        await workPool?.stop();
         await reconciler.stop();
         await t3Push.stop();
         await jobHost.stop();
@@ -449,6 +466,7 @@ async function main() {
   }
   if (stopping) return;
   reconciler.start();
+  workPool?.start();
 
   logger.info("worker ready", { degraded: secrets.describe().capabilities.degraded ?? false });
 }

@@ -34,6 +34,68 @@ message the app directly or mention it in channels it has joined. Invite the
 app to private channels from Slack. Workspace membership by itself does not
 authorize another Slack user to send messages to this Bot.
 
+## GitHub Projects work pool
+
+A self-hosted instance can poll one private, organization-owned GitHub Projects v2 board
+and route its issues and drafts to Bots in one Space. Create a single-select field for
+the stages and a text field for ownership. The ownership field shows the Bot's name
+for both issues and drafts.
+
+Set `WORK_POOL_CONFIG_FILE` on the worker. With the in-process memory queue, set it
+on the API instead. For example:
+
+```json
+{
+  "organization": "example-org",
+  "projectNumber": 1,
+  "spaceId": "example-space-id",
+  "stageField": "阶段",
+  "ownerField": "负责人",
+  "stages": {
+    "product": "待产品",
+    "development": "待开发",
+    "review": "待审查",
+    "testing": "待测试",
+    "decision": "等你决定",
+    "acceptance": "等你验收",
+    "done": "完成"
+  },
+  "bots": {
+    "product": "Product",
+    "development": "Coding",
+    "review": "Review",
+    "testing": "Testing"
+  },
+  "repositories": {
+    "example-org/example-repo": "/checkouts/example-repo"
+  },
+  "intervalSeconds": 300,
+  "maxItemsPerBot": 2
+}
+```
+
+The field names, stage options, interval and item limit above are the defaults.
+Match each Bot name exactly to one active Bot in the Space. Repository keys are
+case-insensitive and paths are absolute on the machine running the T3 checkout.
+Drafts and issues without a mapped checkout go to the product Bot when they are
+in a Bot stage. Decision, acceptance and done wait for manual action.
+
+Set either `WORK_POOL_GITHUB_TOKEN` or `WORK_POOL_GITHUB_TOKEN_FILE` on the same
+service. A token file must be a regular file with mode `0600`, outside Bot
+workspaces. Use organization Projects read/write permissions and issue read/write
+access to the repositories on the board. Restart the polling service after
+changing its configuration or token. Configure model access for the assigned Bots
+before enabling the pool. Polling and dispatch use GitHub and Postgres only.
+[GitHub Projects API permissions](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)
+
+A Bot claims an item before starting. A handoff writes its comment, clears
+ownership and moves the stage. Issue comments inherit the issue's visibility.
+Draft comments are appended to the draft body. To release an abandoned claim,
+clear the ownership field. When manually handing a claimed item to another
+stage, clear its owner as part of the handoff. An unchanged item stays
+deduplicated across restarts, so edit the item or move its stage to request a
+fresh wake.
+
 ## Database role preparation
 
 The administrative migration command can prepare a restricted runtime login and

@@ -26,6 +26,8 @@ import {
   MAX_WEB_FETCH_OFFSET,
 } from "./web-limits.js";
 
+import { workPoolTools } from "./work-pool-tools.js";
+
 // The owner flag can land in process.env after static imports run (loadRootEnv
 // parses .env once the entry module is already executing), so the model-facing
 // surface is built lazily on first tool access instead of at module scope.
@@ -180,6 +182,7 @@ const scheduleCreateInputSchema = {
 };
 
 export const builtinAgentTools: ConnectorTool[] = [
+  ...workPoolTools,
   {
     name: "request_t3_connection",
     description:

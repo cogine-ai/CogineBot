@@ -4606,7 +4606,9 @@ describeIntegration("run executor lifecycle", () => {
     ).toEqual([source.id, publicSend.messageId].sort());
   });
 
-  it("keeps Page steering pending for another group bot out of model and searchable history", async () => {
+  it("keeps Page steering pending for another group bot out of model and searchable history", async ({
+    onTestFinished,
+  }) => {
     const seeded = await seedRun("group-page-history", "Unused", { status: "cancelled" });
     const peer = await rpc<{ id: string }>(seeded.cookie, "bots/create", {
       name: "Page group peer",
@@ -4615,6 +4617,9 @@ describeIntegration("run executor lifecycle", () => {
       instructions: "",
       notifyOnFinish: false,
     });
+    // Keep the other Bot's steering pending while this test drives the observing run itself.
+    const held = holdContinuationJobs(seeded.bot.id, peer.id);
+    onTestFinished(() => cleanupHeldRuns([seeded.bot.id, peer.id], held.restore));
     const group = await rpc<{ id: string }>(seeded.cookie, "groups/create", {
       name: "Page history group",
       botIds: [seeded.bot.id, peer.id],
@@ -4940,13 +4945,13 @@ describeIntegration("run executor lifecycle", () => {
     return { published, restore: () => spy.mockRestore() };
   }
 
-  function holdContinuationJobs(botId: string) {
+  function holdContinuationJobs(...botIds: string[]) {
     const published: string[] = [];
     const enqueue = handles.jobs.enqueue.bind(handles.jobs);
     const spy = vi.spyOn(handles.jobs, "enqueue").mockImplementation(async (job) => {
       if (job.name === "run.continue") {
         const run = await handles.prisma.run.findUnique({ where: { id: job.payload.runId } });
-        if (run?.botId === botId) {
+        if (run && botIds.includes(run.botId)) {
           published.push(job.payload.runId);
           return;
         }
@@ -4956,11 +4961,14 @@ describeIntegration("run executor lifecycle", () => {
     return { published, restore: () => spy.mockRestore() };
   }
 
-  async function cleanupHeldRuns(botId: string, restore: () => void) {
+  async function cleanupHeldRuns(botId: string | string[], restore: () => void) {
     // Teardown follows all assertions and cannot turn a non-consuming run into a pass.
     try {
       await handles.prisma.run.updateMany({
-        where: { botId, status: { in: ["queued", "leased", "running"] } },
+        where: {
+          botId: typeof botId === "string" ? botId : { in: botId },
+          status: { in: ["queued", "leased", "running"] },
+        },
         data: {
           status: "cancelled",
           leaseOwner: null,

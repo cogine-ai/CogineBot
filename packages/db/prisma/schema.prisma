@@ -923,6 +923,8 @@ model Run {
   completedAt          DateTime?
   botOutcomeReturnedAt DateTime?
   messagingMirroredAt  DateTime?
+  workPoolDispatch     WorkPoolDispatch?
+  workPoolBindings     T3ThreadBinding[]
   teamChatMirroredAt   DateTime?
   createdAt            DateTime         @default(now())
   updatedAt            DateTime         @updatedAt
@@ -1082,6 +1084,8 @@ model T3ThreadBinding {
   messagesDueAt    DateTime?
   /// Teammate request (the recipient's bot_message run) this thread works on. Its result returns to the requester when the work ends.
   requestRunId     String?
+  workPoolRunId    String?
+  workPoolRun      Run?      @relation(fields: [workPoolRunId], references: [id], onDelete: SetNull)
   nextCheckAt      DateTime? @default(now())
   errorCount       Int       @default(0)
   createdAt        DateTime  @default(now())
@@ -1092,6 +1096,7 @@ model T3ThreadBinding {
   @@index([serverId, t3ThreadId])
   @@index([spaceId, userId, threadId])
   @@index([requestRunId])
+  @@index([workPoolRunId])
   @@map("t3_thread_bindings")
   @@schema("public")
 }
@@ -1119,6 +1124,22 @@ model ExternalEffect {
   @@unique([idempotencyKey])
   @@index([runId, status])
   @@map("external_effects")
+  @@schema("public")
+}
+
+model WorkPoolDispatch {
+  poolId       String
+  itemId       String
+  revision     String
+  stage        String
+  stageVersion String
+  botId        String
+  botName      String
+  runId        String? @unique
+  run          Run?    @relation(fields: [runId], references: [id], onDelete: SetNull)
+
+  @@id([poolId, itemId])
+  @@map("work_pool_dispatches")
   @@schema("public")
 }
 

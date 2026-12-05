@@ -79,6 +79,7 @@ import {
   ThinkingLevelSchema,
   TimeZoneSchema,
   UNAVAILABLE_PERSONAL_MODEL,
+  WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import type {
   ActionApprovalRule,
@@ -749,6 +750,8 @@ import {
 import { createWebProvider } from "./web-provider-factory.js";
 import { withAbort } from "./web-ssrf.js";
 import { webFetchFromTool, webSearchFromTool } from "./web-tools.js";
+import type { WorkPool } from "./work-pool.js";
+import { isWorkPoolTool } from "./work-pool-tools.js";
 
 export {
   APPROVED_EFFECT_REPLAY_ORDER,
@@ -832,6 +835,7 @@ const READ_ONLY_AGENT_TOOLS = new Set([
   "scratchpad_list",
   "board_tickets",
   "ticket_get",
+  "work_pool_read",
   "skill_read",
   "web_search",
   "web_fetch",
@@ -933,6 +937,7 @@ export interface ExecutorDeps {
   jobs: JobPublisher;
   /** Publishes board-change signals and wakes ticket owners; absent disables both. */
   onTicketChange?: TicketChangeNotifier;
+  workPool?: WorkPool;
   ticketBoardEnabled?: boolean;
   /** Messaging surface; absent means zero identity queries and no chat prompts. */
   messaging?: { hasIdentity(botId: string): Promise<boolean> };
@@ -3144,9 +3149,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const allowSchedulePrompts = await runIsT3Check(deps.prisma, run);
         // A run that continues delegated work, or serves a person while some is in flight.
         const continuation = await loadT3ContinuationContext(deps.prisma, run);
+        const workPoolRun = { ...run, workerId, fence };
+        const workPoolBindingId =
+          run.trigger === WORK_POOL_TRIGGER ? continuation?.bindingId : undefined;
+        const workPoolRoot =
+          deps.workPool && run.trigger === WORK_POOL_TRIGGER
+            ? workPoolBindingId
+              ? await deps.workPool.continuationRunId(workPoolRun, workPoolBindingId)
+              : runId
+            : undefined;
         const builtins = [
           ...selectBuiltinToolsForRun({
             allowSchedulePrompts,
+            workPoolEnabled: Boolean(workPoolRoot),
             ticketBoardEnabled: deps.ticketBoardEnabled,
             historyRetrievalEnabled: contextStrategy !== "current",
             toolResultHistoryEnabled,
@@ -7820,6 +7835,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
             });
             return finish(removed);
           }
+          if (isWorkPoolTool(name)) {
+            if (!deps.workPool) return { error: "Work pool unavailable" };
+            return finish(
+              await deps.workPool.tool(workPoolRun, name, args, workPoolBindingId, context.signal),
+            );
+          }
           if (name === "board_tickets") {
             return finish(
               await listBoardTickets(deps, {
@@ -9502,6 +9523,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   botId: bot.id,
                   threadId: thread.id,
                   serverId: t3Route.resourceId,
+                  workPoolRunId: workPoolRoot,
                   toolName: t3Route.toolName,
                   args,
                   result,

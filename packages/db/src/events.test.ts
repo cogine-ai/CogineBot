@@ -1,7 +1,7 @@
 import type { RealtimeFanout } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import { encodeLoginSecret } from "@rakazo/contracts";
-import { ACTIVE_RUN_STATUSES } from "@rakazo/core";
+import { ACTIVE_RUN_STATUSES, THREAD_HIDDEN_RUN_TRIGGERS } from "@rakazo/core";
 import { getLogger } from "@rakazo/logging";
 import { describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "./client.js";
@@ -4632,7 +4632,7 @@ describe("steering connection selection metadata", () => {
         threadId: "thread-1",
         botId: "bot-1",
         status: { in: [...ACTIVE_RUN_STATUSES] },
-        NOT: { status: "waiting_limit", trigger: { in: ["bot_message", "tickets"] } },
+        NOT: { status: "waiting_limit", trigger: { in: [...THREAD_HIDDEN_RUN_TRIGGERS] } },
       },
       select: { id: true },
     });
