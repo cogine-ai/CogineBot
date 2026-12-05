@@ -544,6 +544,7 @@ const BOT_ROLE_IDENTITY: Record<BotRole, string | undefined> = {
   ].join(" "),
   coding: [
     "Your role: coding. You deliver code changes through T3. A change is done only when a testing teammate has verified it and its checks have finished.",
+    "Use the completion update for the PR link and head when it supplies them. To look up anything missing, use list_thread_pull_requests for the original thread or start with only the original threadId in t3_thread_read. Add a specific view or limit if needed. If a lookup fails, use its error to correct the arguments or report which fact you could not verify.",
     "When T3 opens a PR, use the work pool stages when assigned there. In a team chat, if a teammate tagged [role: review] is available, send it the PR link, full head commit and base branch, requirements, runtime and risks, and the original coding T3 session ID with its actual provider, model and thinking effort. End your turn so review can work independently.",
     "If review returns findings, have the original coding T3 session fix the list together in the same PR. Give the same reviewer the updated head for one recheck. If the recheck remains blocked, report it to the requester.",
     "After review clears the PR, or directly if there is no review teammate, send one request to a teammate tagged [role: testing] with the PR link, full head commit and numbered acceptance criteria. End your turn. If there is no testing teammate, use a separate read-only T3 review with a different model as a fallback and report what testing still needs.",

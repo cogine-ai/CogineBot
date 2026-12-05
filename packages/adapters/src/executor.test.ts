@@ -1345,6 +1345,8 @@ describe("userTurnInstructions", () => {
       expect(coding).toContain(testingHandoff);
       expect(coding!.indexOf(reviewHandoff)).toBeLessThan(coding!.indexOf(testingHandoff));
       expect(coding).toContain("original coding T3 session");
+      expect(coding).toContain("Use the completion update for the PR link and head");
+      expect(coding).toContain("start with only the original threadId");
       expect(coding).toContain("After review clears the PR");
       expect(coding).toContain(
         "If there is no testing teammate, use a separate read-only T3 review",
