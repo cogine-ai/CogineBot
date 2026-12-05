@@ -7,9 +7,10 @@ import { NativeAppIdSchema } from "@rakazo/contracts";
 import { MANAGED_APP_OAUTH_POPUP_NAME } from "@rakazo/contracts/connection-popup";
 import { Button, Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
 import { cn } from "@rakazo/ui-web/lib/utils";
-import { X } from "lucide-react";
+import { ChartColumn, X } from "lucide-react";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { ConversationCard, ConversationCardHeader } from "../../components/ai/ConversationCard";
 import { BuiCard, SuccessPop } from "../../components/ai/primitives";
 import { lazyOverlay } from "../../components/ErrorBoundary";
 import type { ArtifactTarget } from "../../lib/artifact-open";
@@ -411,11 +412,13 @@ function ChartCanvas({
   data,
   width,
   height,
+  showTitle = true,
 }: {
   spec: Record<string, unknown>;
   data: unknown[];
   width: number;
   height?: number;
+  showTitle?: boolean;
 }) {
   const { t } = useLingui();
   const ref = useRef<HTMLDivElement>(null);
@@ -465,7 +468,7 @@ function ChartCanvas({
     );
   return (
     <div className="text-foreground/75">
-      {meta.title ? (
+      {showTitle && meta.title ? (
         <div className="mb-1 text-[14.5px] font-semibold text-foreground">{meta.title}</div>
       ) : null}
       {meta.swatches.length > 0 ? (
@@ -485,7 +488,7 @@ function ChartCanvas({
           ))}
         </div>
       ) : null}
-      <div ref={ref} className="[&_svg]:max-w-full" />
+      <div ref={ref} className="[&_svg]:h-auto [&_svg]:max-w-full" />
     </div>
   );
 }
@@ -660,9 +663,7 @@ export function ChartBlockView({
   name,
   spec,
   data,
-  className,
 }: {
-  className?: string;
   name: string;
   spec: Record<string, unknown>;
   data: unknown[];
@@ -681,25 +682,26 @@ export function ChartBlockView({
     return () => window.removeEventListener("resize", onResize);
   }, [expanded]);
   const expandedViewport = chartViewport(viewport.width, viewport.height);
+  const title = typeof spec.title === "string" && spec.title ? spec.title : name;
   return (
     <>
-      <div
-        className={cn(
-          "group relative max-w-[74%] rounded-[20px] bg-muted p-4",
-          className && "max-w-full",
-          className,
-        )}
-      >
-        <ChartCanvas spec={spec} data={data} width={520} />
-        <Button
-          variant="outline"
-          size="xs"
-          onClick={() => setExpanded(true)}
-          className="absolute end-3 top-3 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-        >
-          <Trans>Expand</Trans>
-        </Button>
-      </div>
+      <ConversationCard wide data-testid="message-chart-card">
+        <ConversationCardHeader
+          icon={<ChartColumn className="size-5" />}
+          title={title}
+          trailing={
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setExpanded(true)}
+              className="h-8 shrink-0 rounded-full"
+            >
+              <Trans>Expand</Trans>
+            </Button>
+          }
+        />
+        <ChartCanvas spec={spec} data={data} width={720} showTitle={false} />
+      </ConversationCard>
       <Dialog open={expanded} onOpenChange={setExpanded}>
         <DialogContent
           showCloseButton={false}

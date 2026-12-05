@@ -35,12 +35,13 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@rakazo/ui-web";
-import { Copy, MoreHorizontal, Reply, Smile } from "lucide-react";
+import { Check, Copy, MoreHorizontal, Reply, Smile } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { memo, useRef, useState } from "react";
 import { ArtifactFileCard } from "../../components/ArtifactFileCard";
 import { AskBatchCard, AskCard } from "../../components/AskCard";
 import { CollaborationMarker } from "../../components/ai/CollaborationMarker";
+import { ConversationCard } from "../../components/ai/ConversationCard";
 import { CloudAgentCard } from "../../components/CloudAgentCard";
 import { MessageHoverMetadata } from "../../components/MessageHoverMetadata";
 import { PageBlockCard } from "../../components/pages/PageBlockCard";
@@ -793,18 +794,8 @@ export const MessageView = memo(function MessageView({
               </div>
             );
           }
-          if (block.kind === "chart") {
-            return (
-              <div key={i} className="flex max-w-full justify-start">
-                <ChartBlockView
-                  name={block.name}
-                  spec={block.spec}
-                  data={block.data}
-                  className={cardClass}
-                />
-              </div>
-            );
-          }
+          if (block.kind === "chart")
+            return <ChartBlockView key={i} name={block.name} spec={block.spec} data={block.data} />;
           if (block.kind === "mcp_approval") {
             const botId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
             if (!botId) return null;
@@ -957,23 +948,24 @@ Tell me what you’re building and I’ll set them up.`
           }
           if (block.kind === "card") {
             return (
-              <div key={i} className="flex justify-start">
-                <div
-                  className={cn(
-                    "flex flex-col gap-2 rounded-[14px] border bg-card px-5 py-4",
-                    cardClass,
-                  )}
-                >
+              <ConversationCard key={i} data-testid="message-summary-card">
+                <ul className="grid gap-2 text-sm">
                   {block.lines.map((line) => (
-                    <div key={line.k} className="flex items-baseline gap-2.5 text-[15px]">
-                      <span className="text-success">✓</span>
-                      <span className="font-semibold text-foreground">{line.k}</span>
-                      <span className="text-muted-foreground">→</span>
-                      <span>{line.v}</span>
-                    </div>
+                    <li key={line.k} className="flex min-w-0 items-start gap-2.5">
+                      <Check aria-hidden className="mt-0.5 size-4 shrink-0 text-success" />
+                      <span className="wrap-anywhere font-medium" dir="auto">
+                        {line.k}
+                      </span>
+                      <span aria-hidden className="text-muted-foreground">
+                        →
+                      </span>
+                      <span className="min-w-0 wrap-anywhere" dir="auto">
+                        {line.v}
+                      </span>
+                    </li>
                   ))}
-                </div>
-              </div>
+                </ul>
+              </ConversationCard>
             );
           }
           if (block.kind === "ask") {
@@ -987,8 +979,7 @@ Tell me what you’re building and I’ll set them up.`
               />
             );
           }
-          if (block.kind === "cloud_agent")
-            return <CloudAgentCard key={i} block={block} className={cardClass} />;
+          if (block.kind === "cloud_agent") return <CloudAgentCard key={i} block={block} />;
           if (block.kind === "skill_draft") {
             return (
               <div key={i} className="flex justify-start">
