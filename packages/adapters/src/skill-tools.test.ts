@@ -308,6 +308,24 @@ describe("skill tools", () => {
     expect(skill).toMatchObject({ name, source: "builtin", readOnly: true });
   });
 
+  it("lets a Bot discover and read the code review workflow", async () => {
+    const name = "Code review workflow";
+    const records = await listAgentSkillRecords(prisma as never, owner);
+    expect(formatSkillsCatalogInstruction(records)).toContain(`- ${name}:`);
+    const skill = await skillReadFromTool(prisma as never, owner, { name });
+    expect(skill).toMatchObject({ name, source: "builtin", readOnly: true });
+    for (const step of [
+      "original coding T3 session",
+      "review-agent",
+      "merge base",
+      "existing automated PR comments",
+      "ready for testing, fix before testing, or blocked",
+      "one PR comment",
+      "compare the old head with the new one once",
+    ])
+      expect(skill.content).toContain(step);
+  });
+
   it.each(["", "SKILL.md", "./SKILL.md"])(
     "reads the main builtin recipe with file %j",
     async (file) => {

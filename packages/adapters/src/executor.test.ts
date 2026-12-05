@@ -1314,6 +1314,10 @@ describe("userTurnInstructions", () => {
         "Your role: coding. You deliver code changes through T3. A change is done only when a testing teammate has verified it and its checks have finished.",
       ],
       [
+        "review",
+        "Your role: review. You own an independent verdict on each change handed to you and never change product code.",
+      ],
+      [
         "testing",
         "Your role: testing. You verify work handed to you and never change product code.",
       ],
@@ -1340,6 +1344,34 @@ describe("userTurnInstructions", () => {
       );
     });
 
+    it("has the coding role hand a PR to review before testing and answer every finding", () => {
+      const [, coding] = userTurnInstructions({ ...quiet, role: "coding" }).filter(Boolean);
+      const toReview = "a teammate tagged [role: review]";
+      const toTesting = "a teammate tagged [role: testing]";
+      expect(coding!.indexOf(toReview)).toBeGreaterThan(0);
+      expect(coding!.indexOf(toReview)).toBeLessThan(coding!.indexOf(toTesting));
+      expect(coding).toContain("the original coding T3 session with its model, then end your turn");
+      expect(coding).toContain("Review findings are not yours to dismiss");
+      expect(coding).toContain("reply on the PR to each finding with your reason");
+      expect(coding).toContain("give the same reviewer the new head for one recheck");
+      expect(coding).toContain("When review clears the change, or you have no review teammate");
+      expect(coding).toContain(
+        "With no testing teammate, launch a read-only T3 review on a different model instead.",
+      );
+    });
+
+    it("has the review role pick a skill per trigger and review apart from the author", () => {
+      const [, review] = userTurnInstructions({ ...quiet, role: "review" }).filter(Boolean);
+      expect(review).toContain("match the trigger to a review skill");
+      expect(review).toContain("Code review workflow");
+      expect(review).toContain("one new read-only T3 session, separate from the coding session");
+      expect(review).toContain("a different model of the same provider");
+      expect(review).toContain("the next higher thinking effort");
+      expect(review).toContain("Return the verdict to whoever asked.");
+      // Session reuse and tool arguments are the platform's job, not the prompt's.
+      expect(review).not.toMatch(/environmentId|same review session/);
+    });
+
     it("adds no role block for a general Bot or when none is given", () => {
       const none = userTurnInstructions(quiet).filter(Boolean);
       const general = userTurnInstructions({ ...quiet, role: "general" }).filter(Boolean);
@@ -1348,7 +1380,7 @@ describe("userTurnInstructions", () => {
       expect(none.join("\n")).not.toContain("Your role:");
     });
 
-    it.each(["general", "coding", "testing", "product"] as const)(
+    it.each(["general", "coding", "review", "testing", "product"] as const)(
       "adds one model catalog line before the %s Bot's tool guidance",
       (role) => {
         const line = "T3 models: test-model[low/high].";

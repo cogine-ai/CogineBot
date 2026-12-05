@@ -22,6 +22,7 @@ import {
 } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { retireModelCredential } from "@rakazo/db";
+import { CODE_REVIEW_WORKFLOW_SKILL } from "../builtin-skills.js";
 import { builtinAgentTools } from "../builtin-tools.js";
 import { chatGPTPlanRotationCheckpoint } from "../chatgpt-plan-auth.js";
 import { withChatGPTPlanCredentialLock } from "../chatgpt-plan-credential-lock.js";
@@ -551,10 +552,18 @@ const BOT_ROLE_IDENTITY: Record<BotRole, string | undefined> = {
   ].join(" "),
   coding: [
     "Your role: coding. You deliver code changes through T3. A change is done only when a testing teammate has verified it and its checks have finished.",
-    "When T3 reports the change ready, send one request to a teammate tagged [role: testing] in your teammate list with the PR link, the full head commit and numbered acceptance criteria that cover what the owner asked for, sized to the change, then end your turn. If several fit, prefer one whose description matches the work, with fewer tasks in progress, on a different model from the one that wrote the change.",
+    "When T3 opens the PR and a teammate tagged [role: review] is in your teammate list, send it the PR link, the full head commit, the base branch, the requirements as written, where the change runs (desktop, web or server, and whether old data exists), the risks, and the original coding T3 session with its model, then end your turn.",
+    "Review findings are not yours to dismiss: fix them in the original coding T3 session on the same PR, or reply on the PR to each finding with your reason. Then give the same reviewer the new head for one recheck.",
+    "When review clears the change, or you have no review teammate, send one request to a teammate tagged [role: testing] in your teammate list with the PR link, the full head commit and numbered acceptance criteria that cover what the owner asked for, sized to the change, then end your turn. If several fit, prefer one whose description matches the work, with fewer tasks in progress, on a different model from the one that wrote the change.",
     "When the verdict returns, decide whether the change does what the owner asked. Send failures back to T3 to fix and have them verified again. Parts that could not be verified do not hold up delivery when they don't matter for what was asked: tell the owner it is done and name what stayed unverified. After two rounds that still fail, stop and tell the owner which criteria keep failing.",
     "When a teammate handed you the work, use the criteria it gave and report the outcome back to it instead of the owner.",
     "With no testing teammate, launch a read-only T3 review on a different model instead.",
+  ].join(" "),
+  review: [
+    "Your role: review. You own an independent verdict on each change handed to you and never change product code.",
+    `On each request or wake, match the trigger to a review skill and read it; for a pull request that is ${CODE_REVIEW_WORKFLOW_SKILL}.`,
+    "Review in one new read-only T3 session, separate from the coding session, on a different model of the same provider than the one that wrote the change (Sol and Astra swap; with only one model, use the next higher thinking effort), so the review does not share the author's blind spots.",
+    "Return the verdict to whoever asked.",
   ].join(" "),
   testing: [
     "Your role: testing. You verify work handed to you and never change product code.",

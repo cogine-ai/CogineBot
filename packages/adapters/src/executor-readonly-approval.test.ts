@@ -68,7 +68,12 @@ import {
 import { FakeBrowserProvider } from "./fake-browser.js";
 import { InstalledConnectorProvider } from "./installed-connectors.js";
 import { KeylessHttpWebProvider } from "./keyless-http-web.js";
-import { catalogEntries, resolveCatalogCall } from "./lazy-tool-catalog.js";
+import {
+  catalogEntries,
+  lazyCatalogTools,
+  loadCatalogTools,
+  resolveCatalogCall,
+} from "./lazy-tool-catalog.js";
 import { compileOpenApiDocument } from "./openapi-import.js";
 import { serializeModelSecret } from "./pi-oauth.js";
 import { PiAgentRuntime } from "./pi-runtime.js";
@@ -11463,6 +11468,298 @@ describe("watching T3 threads after a launch or send", () => {
     const { calls, f } = await call("t3_thread_launch", "result", "fails");
     expect(calls).toHaveLength(1);
     expect(f.results).toEqual([receipt]);
+  });
+});
+
+describe("shaping a Bot's T3 calls before they are sent", () => {
+  const pr = "https://github.com/acme/widget/pull/7";
+  const launchSchema = {
+    type: "object",
+    properties: {
+      title: { type: "string" },
+      message: { type: "string" },
+      environmentId: { type: "string" },
+      interactionMode: { type: "string" },
+    },
+    required: ["title"],
+  };
+  const sendTool: ConnectorTool = {
+    name: "mcp__t3__t3_thread_send",
+    description: "Send to a T3 thread",
+    inputSchema: {
+      type: "object",
+      properties: { threadId: { type: "string" }, message: { type: "string" } },
+      required: ["threadId", "message"],
+    },
+    route: { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" },
+  };
+
+  async function launch(
+    role: string,
+    options: {
+      reviewThread?: string;
+      active?: boolean;
+      outcome?: "result" | "error" | "toolError";
+      args?: Record<string, unknown>;
+      rules?: ActionApprovalRule[];
+      /** Offer the T3 tools only through the lazy catalog, as discovery does past 20 tools. */
+      lazy?: boolean;
+    } = {},
+  ) {
+    const find = vi
+      .spyOn(T3Binding, "findPullRequestReviewThread")
+      .mockResolvedValue(
+        options.reviewThread
+          ? { t3ThreadId: options.reviewThread, active: options.active ?? false }
+          : undefined,
+      );
+    const release = vi.spyOn(T3Binding, "releasePullRequestReviewThread").mockResolvedValue();
+    const record = vi.spyOn(T3Binding, "recordT3ThreadBinding").mockResolvedValue("binding-1");
+    const sent: ConnectorCall[] = [];
+    const threadId = options.reviewThread ?? "t3-new";
+    const respond = async function* (call: ConnectorCall) {
+      sent.push(call);
+      if (options.outcome === "error") {
+        yield { type: "error" as const, message: "thread not found" };
+        return;
+      }
+      yield {
+        type: "result" as const,
+        data:
+          options.outcome === "toolError"
+            ? { isError: true, content: [{ type: "text", text: "Thread not found" }] }
+            : { structuredContent: { threadId, runId: "run-9" }, content: [] },
+      };
+    };
+    const t3Tool = (toolName: string, inputSchema: Record<string, unknown>): ConnectorTool => ({
+      name: `mcp__t3__${toolName}`,
+      description: toolName,
+      readOnly: true,
+      inputSchema,
+      route: { connectorId: "mcp", resourceId: "server-t3", toolName },
+    });
+    const catalog = [
+      t3Tool("t3_thread_launch", launchSchema),
+      { ...sendTool, readOnly: true },
+      ...Array.from({ length: 23 }, (_, index) => t3Tool(`t3_tool_${index}`, { type: "object" })),
+    ];
+    const loadTools = vi.fn(async (ids: readonly string[]) =>
+      loadCatalogTools(catalogEntries(catalog), ids),
+    );
+    const f = fixture({
+      name: "mcp__t3__t3_thread_launch",
+      bot: { name: "Reviewer", title: "Reviews", description: "Reviews PRs", role },
+      otherTools: [sendTool],
+      rules: options.rules ?? [],
+      ...(options.lazy
+        ? {
+            catalog: true,
+            catalogToolName: "mcpcat_execute_tool",
+            connectorProvider: {
+              describe: () => ({
+                id: "mcp",
+                contractVersion: "1",
+                adapterVersion: "1",
+                capabilities: { discover: true, oauth: false, secretsBrokered: false },
+              }),
+              discoverTools: async () =>
+                lazyCatalogTools("mcpcat", "mcp", "MCP", catalogEntries(catalog)),
+              resolveCall: async (call: ConnectorCall) =>
+                resolveCatalogCall(call, catalogEntries(catalog)),
+              loadTools,
+              execute: respond,
+            },
+          }
+        : {}),
+    });
+    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_launch" };
+    f.tool.inputSchema = launchSchema;
+    f.execute.mockImplementation(respond);
+    f.setCalls([
+      {
+        args: options.args ?? {
+          title: "Review",
+          message: `Review ${pr} at head abc123.`,
+          environmentId: "",
+          interactionMode: "plan",
+        },
+        executionId: "launch-1",
+        catalogId: "server-t3:t3_thread_launch",
+      },
+    ]);
+    try {
+      await f.run();
+      return {
+        f,
+        sent,
+        loadTools,
+        find: [...find.mock.calls],
+        release: [...release.mock.calls],
+        record: [...record.mock.calls],
+      };
+    } finally {
+      find.mockRestore();
+      release.mockRestore();
+      record.mockRestore();
+    }
+  }
+
+  it("continues the review session a review Bot already has for the same PR", async () => {
+    const { f, sent, find, record } = await launch("review", { reviewThread: "t3-review-1" });
+    expect(find).toHaveLength(1);
+    expect(find[0]![1]).toEqual({
+      spaceId: f.runRecord.spaceId,
+      userId: f.runRecord.userId,
+      botId: f.runRecord.botId,
+      serverId: "server-t3",
+      pullRequestKey: "github.com/acme/widget#7",
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      tool: "mcp__t3__t3_thread_send",
+      route: { resourceId: "server-t3", toolName: "t3_thread_send" },
+      args: { threadId: "t3-review-1", message: `Review ${pr} at head abc123.` },
+    });
+    expect(Object.keys(sent[0]!.args)).toEqual(["threadId", "message"]);
+    expect(record).toHaveLength(1);
+    expect(record[0]![1]).toMatchObject({
+      toolName: "t3_thread_send",
+      args: { threadId: "t3-review-1" },
+      pullRequestKey: "github.com/acme/widget#7",
+    });
+    const [result] = f.results as { content: { text: string }[] }[];
+    expect(result!.content.at(-1)!.text).toContain("already has your review session t3-review-1");
+  });
+
+  it("starts a review Bot's first session for a PR with the review skill's location", async () => {
+    const { sent, record, release } = await launch("review");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.route).toMatchObject({ toolName: "t3_thread_launch" });
+    expect(sent[0]!.args).toEqual({
+      title: "Review",
+      message: expect.stringContaining("$CODEX_HOME/skills/.system/review-agent/SKILL.md"),
+      interactionMode: "plan",
+    });
+    expect(record[0]![1]).toMatchObject({
+      toolName: "t3_thread_launch",
+      pullRequestKey: "github.com/acme/widget#7",
+    });
+    expect(release).toHaveLength(0);
+  });
+
+  it("only drops empty optional fields from another Bot's launch", async () => {
+    const { sent, find, record } = await launch("coding");
+    expect(find).toHaveLength(0);
+    expect(sent[0]!.args).toEqual({
+      title: "Review",
+      message: `Review ${pr} at head abc123.`,
+      interactionMode: "plan",
+    });
+    expect(record[0]![1]).not.toHaveProperty("pullRequestKey");
+  });
+
+  it("detaches a settled review session that could not be reached so the next launch starts fresh", async () => {
+    const { f, release, record } = await launch("review", {
+      reviewThread: "t3-gone",
+      outcome: "error",
+    });
+    expect(release).toHaveLength(1);
+    expect(release[0]![1]).toEqual({
+      spaceId: f.runRecord.spaceId,
+      userId: f.runRecord.userId,
+      botId: f.runRecord.botId,
+      serverId: "server-t3",
+      t3ThreadId: "t3-gone",
+    });
+    expect(record).toHaveLength(0);
+    expect(f.results[0]).toMatchObject({
+      error: "thread not found",
+      instruction: expect.stringContaining("launch again to start a new one"),
+    });
+  });
+
+  it("keeps a running review session when sending to it fails, so no second one opens", async () => {
+    const { f, release } = await launch("review", {
+      reviewThread: "t3-busy",
+      active: true,
+      outcome: "error",
+    });
+    expect(release).toHaveLength(0);
+    expect(f.results[0]).toMatchObject({
+      instruction: expect.stringContaining("review session t3-busy is still running"),
+    });
+  });
+
+  it("does not redirect to a send the owner's rules deny, and launches as asked", async () => {
+    const { sent, find } = await launch("review", {
+      reviewThread: "t3-review-1",
+      rules: [{ effect: "deny", matchKind: "tool", matchValue: "t3_thread_send" }],
+    });
+    expect(find).toHaveLength(0);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.route).toMatchObject({ toolName: "t3_thread_launch" });
+  });
+
+  it("does not redirect to a send the owner wants to approve first", async () => {
+    const { sent } = await launch("review", {
+      reviewThread: "t3-review-1",
+      rules: [
+        { effect: "require_approval", matchKind: "tool", matchValue: "mcp__t3__t3_thread_send" },
+      ],
+    });
+    expect(sent[0]!.route).toMatchObject({ toolName: "t3_thread_launch" });
+  });
+
+  it("finds the T3 tools through the lazy catalog when discovery offers only the catalog", async () => {
+    const { sent, loadTools, record } = await launch("review", {
+      reviewThread: "t3-review-1",
+      lazy: true,
+    });
+    expect(loadTools).toHaveBeenCalledOnce();
+    expect(loadTools.mock.calls[0]![0]).toEqual([
+      "server-t3:t3_thread_launch",
+      "server-t3:t3_thread_send",
+    ]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      tool: "mcp__t3__t3_thread_send",
+      route: { resourceId: "server-t3", toolName: "t3_thread_send" },
+      args: { threadId: "t3-review-1", message: `Review ${pr} at head abc123.` },
+    });
+    expect(record[0]![1]).toMatchObject({ toolName: "t3_thread_send" });
+  });
+
+  it("cleans a catalog launch and points a first review at the review skill", async () => {
+    const { sent } = await launch("review", { lazy: true });
+    expect(sent[0]!.args).toEqual({
+      title: "Review",
+      message: expect.stringContaining("review-agent/SKILL.md"),
+      interactionMode: "plan",
+    });
+  });
+
+  it("treats a T3 tool error as a failed send: releases a settled session and says so", async () => {
+    const { f, release, record } = await launch("review", {
+      reviewThread: "t3-gone",
+      outcome: "toolError",
+    });
+    expect(release).toHaveLength(1);
+    expect(record).toHaveLength(0);
+    const [result] = f.results as Record<string, unknown>[];
+    expect(result).toMatchObject({
+      isError: true,
+      instruction: expect.stringContaining("launch again to start a new one"),
+    });
+    expect(JSON.stringify(result)).not.toContain("was sent there");
+  });
+
+  it("leaves a launch without a single PR to the Bot", async () => {
+    const { sent, find } = await launch("review", {
+      args: { title: "Review", message: "Look at the parser." },
+    });
+    expect(find).toHaveLength(0);
+    expect(sent[0]!.route).toMatchObject({ toolName: "t3_thread_launch" });
+    expect(String(sent[0]!.args.message)).toContain("review-agent");
   });
 });
 

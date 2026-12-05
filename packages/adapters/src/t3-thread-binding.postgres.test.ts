@@ -8,9 +8,11 @@ import {
   applyT3Observation,
   applyT3PushObservation,
   cancelT3CheckSchedules,
+  findPullRequestReviewThread,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
+  releasePullRequestReviewThread,
   runIsT3Check,
 } from "./t3-thread-binding.js";
 import {
@@ -264,6 +266,95 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         title: "Fix the parser",
       });
       expect(await prisma.t3ThreadBinding.count({ where: { spaceId: t.id } })).toBe(1);
+    });
+  });
+
+  describe("one review session per pull request", () => {
+    const pullRequestKey = "github.com/acme/widget#7";
+
+    it("finds the session a launch for the PR started, and keeps it through a send", async () => {
+      const t = await setup();
+      const scope = { spaceId: t.id, userId: t.id, botId: t.bot.id, serverId: t.serverId };
+      expect(await findPullRequestReviewThread(prisma, { ...scope, pullRequestKey })).toBe(
+        undefined,
+      );
+      const bindingId = await recordT3ThreadBinding(t.deps, {
+        ...scope,
+        threadId: t.thread.id,
+        toolName: "t3_thread_launch",
+        args: { title: "Review", message: "Review https://github.com/acme/widget/pull/7" },
+        result: { structuredContent: { threadId: "t3-review", runId: "run-1" } },
+        pullRequestKey,
+      });
+      expect(await findPullRequestReviewThread(prisma, { ...scope, pullRequestKey })).toEqual({
+        t3ThreadId: "t3-review",
+        active: true,
+      });
+
+      // The review finished; the recheck continues the same session.
+      await applyT3Observation(
+        t.deps,
+        bindingId!,
+        observation({ status: "completed", activeRunId: null }),
+      );
+      await t.deliverWakes(bindingId!);
+      await applyT3Observation(
+        t.deps,
+        bindingId!,
+        observation({ source: "read", status: "completed", activeRunId: null }),
+      );
+      expect(await findPullRequestReviewThread(prisma, { ...scope, pullRequestKey })).toEqual({
+        t3ThreadId: "t3-review",
+        active: false,
+      });
+      const again = await recordT3ThreadBinding(t.deps, {
+        ...scope,
+        threadId: t.thread.id,
+        toolName: "t3_thread_send",
+        args: { threadId: "t3-review", message: "Recheck the new head" },
+        result: { structuredContent: { threadId: "t3-review", runId: "run-2" } },
+        pullRequestKey,
+      });
+      expect(again).toBe(bindingId);
+      expect(await t.state(bindingId!)).toMatchObject({
+        pullRequestKey,
+        runId: "run-2",
+        watching: true,
+      });
+      expect(await prisma.t3ThreadBinding.count({ where: { spaceId: t.id } })).toBe(1);
+    });
+
+    it("does not hand the session to another Bot, server or PR, and lets go of it on release", async () => {
+      const t = await setup();
+      const scope = { spaceId: t.id, userId: t.id, botId: t.bot.id, serverId: t.serverId };
+      await recordT3ThreadBinding(t.deps, {
+        ...scope,
+        threadId: t.thread.id,
+        toolName: "t3_thread_launch",
+        args: { title: "Review" },
+        result: { structuredContent: { threadId: "t3-review", runId: "run-1" } },
+        pullRequestKey,
+      });
+      const other = await prisma.bot.create({
+        data: { spaceId: t.id, userId: t.id, name: "Other reviewer", color: "test-color" },
+      });
+      expect(
+        await findPullRequestReviewThread(prisma, { ...scope, botId: other.id, pullRequestKey }),
+      ).toBeUndefined();
+      expect(
+        await findPullRequestReviewThread(prisma, { ...scope, serverId: "other", pullRequestKey }),
+      ).toBeUndefined();
+      expect(
+        await findPullRequestReviewThread(prisma, {
+          ...scope,
+          pullRequestKey: "github.com/acme/widget#8",
+        }),
+      ).toBeUndefined();
+
+      await releasePullRequestReviewThread(prisma, { ...scope, t3ThreadId: "t3-review" });
+      expect(await findPullRequestReviewThread(prisma, { ...scope, pullRequestKey })).toBe(
+        undefined,
+      );
     });
   });
 

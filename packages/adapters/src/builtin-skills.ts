@@ -1,5 +1,7 @@
 import { buildSkillMd } from "@rakazo/core";
 
+export const CODE_REVIEW_WORKFLOW_SKILL = "Code review workflow";
+
 /**
  * Built-in Agent Skills (SKILL.md recipes) available to every user.
  * Only generic how-tos; no account-specific content.
@@ -20,6 +22,17 @@ const SKILLS: Array<{ name: string; description: string; body: string }> = [
    - Testing: whether the tests that exist (or were added) actually exercise the risky paths above.
 3. Verify before accusing: for each suspected issue, re-read the code and construct the concrete input or state that triggers the failure. Drop anything you cannot substantiate.
 4. Synthesize a verdict: ship, ship after fixes, or do not ship. List the confirmed findings ordered by severity, each with its location and failure scenario, then any open questions. If nothing survived verification, say so plainly instead of inventing nitpicks.`,
+  },
+  {
+    name: CODE_REVIEW_WORKFLOW_SKILL,
+    description: "Review a PR in a separate T3 session and return one verdict.",
+    body: `1. From the handoff, collect the PR link, full head commit and base branch; the requirements as written; where the change runs (desktop, web or server) and whether old data exists; the risks; and the original coding T3 session with its model. Ask the requester for anything missing.
+2. Launch one read-only T3 session (plan mode) on the other model. Ask it to use Codex's review-agent on the head against its merge base with the base branch, starting from how the users in the requirement will use the change and where it runs, and reading callers, affected data and the existing automated PR comments. End your turn; T3 wakes you.
+3. Keep only verified findings: a concrete trigger that leads to a wrong result, with its severity and whether this change introduced it or it was already there.
+4. Give one verdict: ready for testing, fix before testing, or blocked. Publish it with the findings as one PR comment (T3 pull_request_respond without a review thread, or the GitHub integration) and return the same to whoever asked.
+5. When coding returns a new head, ask the same review session to compare the old head with the new one once: are the original findings fixed, and did the fixes add new defects? Return the updated verdict; the review is then done.
+
+On a work pool item, move a cleared PR to the testing stage, or return it to development with the findings.`,
   },
   {
     name: "T3 使用说明",
