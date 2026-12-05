@@ -50,6 +50,10 @@ body,
   @apply h-14 shrink-0 border-b border-border;
 }
 
+.conversation-chart g[aria-label="bar"]:not([fill]) > rect:not([fill]) {
+  fill: color-mix(in oklab, var(--foreground) 16%, transparent);
+}
+
 @utility conversation-gutter {
   @apply px-4 @[480px]/conversation:px-8;
 }

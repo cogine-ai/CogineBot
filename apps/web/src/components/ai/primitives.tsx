@@ -1,4 +1,3 @@
-import { cn } from "@rakazo/ui-web";
 import { useEffect, useState } from "react";
 import "./beautiful-ui.css";
 
@@ -119,15 +118,5 @@ export function SuccessPop({ label }: { label: string }) {
         {label}
       </span>
     </span>
-  );
-}
-
-/** Card shell. */
-export function BuiCard({ className, ...props }: React.ComponentPropsWithoutRef<"div">) {
-  return (
-    <div
-      {...props}
-      className={cn("rounded-2xl border border-border bg-card shadow-sm", className)}
-    />
   );
 }

@@ -1,5 +1,8 @@
-import { cn } from "@rakazo/ui-web";
+import { cn } from "@rakazo/ui-web/lib/utils";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
+
+export const conversationCardClass =
+  "flex min-w-0 max-w-full flex-col gap-3 rounded-[14px] border border-border bg-card p-4 text-card-foreground";
 
 export function ConversationCard({
   wide,
@@ -9,12 +12,33 @@ export function ConversationCard({
   return (
     <div
       {...props}
-      className={cn(
-        "flex min-w-0 max-w-full flex-col gap-3 rounded-[14px] border border-border bg-card p-4 text-card-foreground",
-        wide ? "w-full" : "w-[440px]",
-        className,
-      )}
+      data-conversation-card=""
+      className={cn(conversationCardClass, wide ? "w-full" : "w-[440px]", className)}
     />
+  );
+}
+
+export function ConversationCardStatus({
+  children,
+  tone,
+}: {
+  children: ReactNode;
+  tone: "pending" | "success" | "error" | "neutral";
+}) {
+  return (
+    <span
+      className={cn(
+        "max-w-[45%] shrink-0 wrap-anywhere text-end text-[13px] font-medium",
+        {
+          pending: "text-warning",
+          success: "text-success",
+          error: "text-destructive",
+          neutral: "text-muted-foreground",
+        }[tone],
+      )}
+    >
+      {children}
+    </span>
   );
 }
 
@@ -31,7 +55,10 @@ export function ConversationCardHeader({
 }) {
   return (
     <div className="flex min-h-8 min-w-0 items-center gap-3">
-      <span aria-hidden className="grid h-8 w-5 shrink-0 place-items-center text-muted-foreground">
+      <span
+        aria-hidden
+        className="grid h-8 w-5 shrink-0 place-items-center text-muted-foreground [&_svg]:h-auto [&_svg]:max-w-full"
+      >
         {icon}
       </span>
       <div className="min-w-0 flex-1">

@@ -380,7 +380,8 @@ export const MessageView = memo(function MessageView({
   const coloredUserBubble = singleChat && hasBotThreadAccent;
   const alignedBot = message.role === "bot" && !isPeerReceiptBlocks(message.blocks);
   const cardClass = singleChat ? singleBotCardClass : undefined;
-  const botTextClass = "max-w-full text-[15px] leading-[1.65] text-foreground";
+  const botTextClass =
+    "min-w-0 max-w-full text-[15px] leading-[1.65] text-foreground has-[.rk-table-card]:w-full";
   const replyBotId = message.replyPreview?.botId ?? replyParent?.botId;
   const speakerId = message.botId ?? singleBot?.id;
   const speakerBot = speakerId ? peerBot(speakerId) : undefined;
@@ -463,7 +464,7 @@ export const MessageView = memo(function MessageView({
       );
     }
     return withContext(
-      <div className="relative w-fit max-w-full [@media(hover:none)]:w-full">
+      <div className="relative w-fit max-w-full has-[.rk-table-card]:w-full [@media(hover:none)]:w-full">
         <div
           data-testid="message-bot-bubble"
           className={cn(botTextClass, "space-y-2.5")}
@@ -526,7 +527,6 @@ export const MessageView = memo(function MessageView({
         <AskBatchCard
           questions={questions}
           canAnswer={canAnswer && !readOnly}
-          className={cardClass}
           onAnswer={(answer) => onAnswer(message, answer)}
         />
       );
@@ -541,17 +541,9 @@ export const MessageView = memo(function MessageView({
         )}
       >
         {renderMessageBlocks(blocks, readOnly, (block, i) => {
-          if (block.kind === "history_sources")
-            return <HistorySourcesCard key={i} block={block} className={cardClass} />;
+          if (block.kind === "history_sources") return <HistorySourcesCard key={i} block={block} />;
           if (block.kind === "page")
-            return (
-              <PageBlockCard
-                key={i}
-                block={block}
-                updated={pageUpdated?.(block)}
-                className={cardClass}
-              />
-            );
+            return <PageBlockCard key={i} block={block} updated={pageUpdated?.(block)} />;
           if (block.kind === "steps" && shouldRenderToolCard(block, showToolActivity)) {
             return (
               <StandaloneToolActivity
@@ -647,7 +639,7 @@ export const MessageView = memo(function MessageView({
             return (
               <div
                 key={i}
-                className="flex w-fit max-w-full justify-start [@media(hover:none)]:w-full"
+                className="flex w-fit max-w-full justify-start has-[.rk-table-card]:w-full [@media(hover:none)]:w-full"
               >
                 <div data-testid="message-bot-bubble" className={botTextClass} dir="auto">
                   <ChatMarkdown onOpenPage={openPage} streaming>
@@ -747,15 +739,7 @@ export const MessageView = memo(function MessageView({
           if (block.kind === "choice") {
             const botId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
             if (!botId) return null;
-            return (
-              <ChoiceCard
-                key={i}
-                botId={botId}
-                block={block}
-                onBotChanged={onBotChanged}
-                className={cardClass}
-              />
-            );
+            return <ChoiceCard key={i} botId={botId} block={block} onBotChanged={onBotChanged} />;
           }
           if (block.kind === "first_run_action") {
             if (message.role !== "bot") return null;
@@ -783,13 +767,12 @@ export const MessageView = memo(function MessageView({
             const botId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
             if (!botId) return null;
             return (
-              <div key={i} className={cn("flex max-w-full justify-start", !singleChat && "py-1")}>
+              <div key={i} className="flex w-full max-w-full justify-start">
                 <AppConnectCard
                   botId={botId}
                   messageId={message.id}
                   block={block}
                   onConnectionsChanged={onConnectionsChanged}
-                  className={cardClass}
                 />
               </div>
             );
@@ -800,13 +783,8 @@ export const MessageView = memo(function MessageView({
             const botId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
             if (!botId) return null;
             return (
-              <div key={i} className="flex max-w-full justify-start">
-                <McpApprovalCard
-                  botId={botId}
-                  threadId={message.threadId}
-                  block={block}
-                  className={cardClass}
-                />
+              <div key={i} className="flex w-full max-w-full justify-start">
+                <McpApprovalCard botId={botId} threadId={message.threadId} block={block} />
               </div>
             );
           }
@@ -814,7 +792,7 @@ export const MessageView = memo(function MessageView({
             return (
               <div
                 key={i}
-                className={`flex max-w-full flex-col ${message.role === "user" ? "items-end" : "items-start"}`}
+                className={`flex w-full max-w-full flex-col ${message.role === "user" ? "items-end" : "items-start"}`}
               >
                 {artifactDescriptions.has(block.artifactId) ? (
                   <span className="max-w-full wrap-anywhere text-xs text-muted-foreground">
@@ -833,16 +811,16 @@ export const MessageView = memo(function MessageView({
             return (
               <div
                 key={i}
-                className={`flex max-w-full ${message.role === "user" ? "justify-end" : "justify-start"}`}
+                className={`flex w-full max-w-full ${message.role === "user" ? "justify-end" : "justify-start"}`}
               >
                 <ArtifactFileCard
                   target={artifactTarget}
                   artifactId={block.artifactId}
+                  filesHref={`/app/artifacts/${encodeURIComponent(block.artifactId)}`}
                   name={block.name}
                   mimeType={block.mimeType}
                   size={block.size}
                   description={artifactDescriptions.get(block.artifactId)}
-                  className={cardClass}
                 />
               </div>
             );
@@ -922,7 +900,7 @@ Tell me what you’re building and I’ll set them up.`
             return (
               <div
                 key={i}
-                className="flex w-fit max-w-full justify-start [@media(hover:none)]:w-full"
+                className="flex w-fit max-w-full justify-start has-[.rk-table-card]:w-full [@media(hover:none)]:w-full"
               >
                 <div
                   data-testid={chiefWelcome ? "chief-welcome-bubble" : "message-bot-bubble"}
@@ -974,7 +952,6 @@ Tell me what you’re building and I’ll set them up.`
                 key={i}
                 block={block}
                 canAnswer={canAnswer}
-                className={cardClass}
                 onAnswer={(text, username, login) => onAnswer(message, text, username, login)}
               />
             );
@@ -982,13 +959,8 @@ Tell me what you’re building and I’ll set them up.`
           if (block.kind === "cloud_agent") return <CloudAgentCard key={i} block={block} />;
           if (block.kind === "skill_draft") {
             return (
-              <div key={i} className="flex justify-start">
-                <SkillDraftCard
-                  block={block}
-                  onRefresh={onRefresh}
-                  onAddRoutine={onAddRoutine}
-                  className={cardClass}
-                />
+              <div key={i} className="flex w-full justify-start">
+                <SkillDraftCard block={block} onRefresh={onRefresh} onAddRoutine={onAddRoutine} />
               </div>
             );
           }
