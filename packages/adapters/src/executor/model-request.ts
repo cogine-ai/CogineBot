@@ -482,6 +482,9 @@ function toolUsageLine(parts: {
 }
 
 const EXECUTOR_MODEL_CONDUCT =
+  " Before handing off, judge how hard and risky the work is and choose the executor's model and thinking effort to match: stronger or higher for multi-part, risky or hard-to-verify work, lighter for small, well-defined work; say in one line which you chose and why. If the executor's available models are missing from your context, confirm them with the executor before choosing.";
+// The previous wording, so a copy an owner pasted into stored instructions is still recognized.
+const PREVIOUS_EXECUTOR_MODEL_CONDUCT =
   " If the executor's available models are missing from your context, confirm them with the executor before choosing.";
 
 const SILENT_WAKE_CONDUCT = ` If a wake gives you nothing worth saying, reply exactly ${NO_RESPONSE}.`;
@@ -520,11 +523,16 @@ When you help a teammate, do that one job, stay quiet meanwhile, and return one 
 If a wake has nothing worth saying, your final reply is exactly ${NO_RESPONSE}.`;
 
 const PASTED_PLATFORM_FORMULAS = [
-  BOT_CONDUCT,
+  ...[EXECUTOR_MODEL_CONDUCT, PREVIOUS_EXECUTOR_MODEL_CONDUCT].flatMap((modelConduct) => {
+    const conduct = BOT_CONDUCT.replace(EXECUTOR_MODEL_CONDUCT, modelConduct);
+    return [
+      conduct,
+      conduct.replace(SILENT_WAKE_CONDUCT, ""),
+      conduct.replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT),
+    ];
+  }),
   BOT_CONDUCT.replace(EXECUTOR_MODEL_CONDUCT, ""),
-  BOT_CONDUCT.replace(SILENT_WAKE_CONDUCT, ""),
   BOT_CONDUCT.replace(EXECUTOR_MODEL_CONDUCT, "").replace(SILENT_WAKE_CONDUCT, ""),
-  BOT_CONDUCT.replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT),
   BOT_CONDUCT.replace(EXECUTOR_MODEL_CONDUCT, "").replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT),
   [LEGACY_FORMULA_HEAD, LEGACY_CONDUCT, LEGACY_FORMULA_TAIL].join("\n\n"),
   [LEGACY_FORMULA_HEAD, LEGACY_FORMULA_TAIL].join("\n\n"),

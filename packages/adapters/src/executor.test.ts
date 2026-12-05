@@ -1267,6 +1267,9 @@ describe("userTurnInstructions", () => {
         "Tell the owner briefly whenever something material changes, and when it stops making progress.",
       );
       expect(formula).toContain(
+        "Before handing off, judge how hard and risky the work is and choose the executor's model and thinking effort to match: stronger or higher for multi-part, risky or hard-to-verify work, lighter for small, well-defined work; say in one line which you chose and why.",
+      );
+      expect(formula).toContain(
         "If the executor's available models are missing from your context, confirm them with the executor before choosing.",
       );
       expect(formula).toContain(
@@ -1433,6 +1436,28 @@ Report with evidence. Say plainly what failed and what you will do next. Ask bef
         const kept = runIdentityInstruction(pasted, "user");
         expect(kept).toContain("Keep project-specific rules.");
         expect(kept).not.toContain("You own outcomes, not tasks.");
+      }
+    });
+
+    it("strips a pasted copy of the conduct from before the model choice sentence", () => {
+      const current = userTurnInstructions(quiet)[0]!;
+      const choice = current.slice(
+        current.indexOf(" Before handing off, judge how hard"),
+        current.indexOf(" If the executor's available models"),
+      );
+      expect(choice).toContain("say in one line which you chose and why.");
+      for (const pasted of [current, current.replace(choice, "")]) {
+        const kept = runIdentityInstruction(
+          {
+            name: "Ada",
+            title: "",
+            description: "",
+            instructions: `${pasted}\n\nKeep project-specific rules.`,
+          },
+          "user",
+        );
+        expect(kept).toContain("Keep project-specific rules.");
+        expect(kept).not.toContain("You own the outcome the owner asked for");
       }
     });
   });
