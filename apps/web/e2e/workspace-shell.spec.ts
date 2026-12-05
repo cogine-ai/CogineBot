@@ -187,7 +187,7 @@ for (const theme of ["light", "dark"] as const) {
 
     await sidebar.locator(`[data-roster-group-id="${group.id}"]`).click();
     await expect(page.getByText("2 bots", { exact: true })).toBeVisible();
-    await expect(page.getByText("The preview is ready.")).toBeVisible();
+    await expect(column.getByText("The preview is ready.", { exact: true })).toBeVisible();
     await image("workspace-group");
     await sidebar.locator(`[data-roster-bot-id="${botId}"]`).click();
     await expect(message).toBeVisible();
