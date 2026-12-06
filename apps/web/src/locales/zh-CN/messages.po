@@ -8674,3 +8674,13 @@ msgstr "计划"
 #: src/pages/T3ActivityEntry.tsx
 msgid "To-do list"
 msgstr "待办列表"
+
+#. js-lingui-explicit-id
+#: src/pages/shell/bot-settings.tsx
+msgid "botSettings.role.product"
+msgstr "产品"
+
+#. js-lingui-explicit-id
+#: src/pages/shell/bot-settings.tsx
+msgid "botSettings.role.review"
+msgstr "审查"

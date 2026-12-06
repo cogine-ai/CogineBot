@@ -8503,3 +8503,13 @@ msgstr "Plan"
 #: src/pages/T3ActivityEntry.tsx
 msgid "To-do list"
 msgstr "To-do list"
+
+#. js-lingui-explicit-id
+#: src/pages/shell/bot-settings.tsx
+msgid "botSettings.role.product"
+msgstr "Product"
+
+#. js-lingui-explicit-id
+#: src/pages/shell/bot-settings.tsx
+msgid "botSettings.role.review"
+msgstr "Review"

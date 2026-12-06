@@ -19,8 +19,13 @@ vi.mock("../../lib/rpc", () => ({
   },
 }));
 vi.mock("@lingui/react/macro", () => {
-  const t = (parts: TemplateStringsArray, ...values: unknown[]) =>
-    parts.reduce((text, part, index) => `${text}${index > 0 ? values[index - 1] : ""}${part}`, "");
+  const t = (parts: TemplateStringsArray | { message: string }, ...values: unknown[]) =>
+    "message" in parts
+      ? parts.message
+      : parts.reduce(
+          (text, part, index) => `${text}${index > 0 ? values[index - 1] : ""}${part}`,
+          "",
+        );
   return { useLingui: () => ({ t }), Trans: ({ children }: { children: ReactNode }) => children };
 });
 vi.mock("@rakazo/ui-web", () => ({
@@ -201,36 +206,42 @@ async function renderMainSettings(
 describe("BotSettings role", () => {
   const select = () => container.querySelector<HTMLSelectElement>('select[id$="-role"]')!;
 
-  it("shows the Bot's role and offers the three built-in roles", async () => {
-    await renderMainSettings(async () => undefined, { ...bot, role: "coding" });
+  const roles = ["general", "product", "coding", "review", "testing"] as const;
 
-    expect(select().value).toBe("coding");
-    expect([...select().options].map((option) => option.value)).toEqual([
-      "general",
-      "coding",
-      "testing",
+  it.each(roles)("opens and closes a %s Bot without saving", async (role) => {
+    const onSave = vi.fn(async () => undefined);
+    await renderMainSettings(onSave, { ...bot, role });
+
+    expect(select().value).toBe(role);
+    expect([...select().options].map((option) => option.value)).toEqual(roles);
+    expect([...select().options].map((option) => option.textContent)).toEqual([
+      "General",
+      "Product",
+      "Coding",
+      "Review",
+      "Testing",
     ]);
+    await act(async () => root.render(null));
+    expect(onSave).not.toHaveBeenCalled();
   });
 
-  it("saves only the role when it is changed", async () => {
-    const onSave = vi.fn<(patch: SavePatch & { role?: string }) => Promise<void>>(
-      async () => undefined,
-    );
-    await renderMainSettings(onSave, { ...bot, role: "general" });
+  it.each(roles)("saves only the role when changed to %s", async (role) => {
+    const onSave = vi.fn(async () => undefined);
+    await renderMainSettings(onSave, { ...bot, role: role === "general" ? "testing" : "general" });
 
     await act(async () => {
       const element = select();
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(
         element,
-        "testing",
+        role,
       );
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await flush();
 
     expect(onSave).toHaveBeenCalledTimes(1);
-    expect(onSave).toHaveBeenCalledWith({ role: "testing" });
-    expect(select().value).toBe("testing");
+    expect(onSave).toHaveBeenCalledWith({ role });
+    expect(select().value).toBe(role);
   });
 });
 
