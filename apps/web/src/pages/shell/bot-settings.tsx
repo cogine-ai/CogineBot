@@ -1019,7 +1019,13 @@ function SettingsContent({
                 }}
               >
                 <NativeSelectOption value="general">{t`General`}</NativeSelectOption>
+                <NativeSelectOption value="product">
+                  {t({ id: "botSettings.role.product", message: "Product" })}
+                </NativeSelectOption>
                 <NativeSelectOption value="coding">{t`Coding`}</NativeSelectOption>
+                <NativeSelectOption value="review">
+                  {t({ id: "botSettings.role.review", message: "Review" })}
+                </NativeSelectOption>
                 <NativeSelectOption value="testing">{t`Testing`}</NativeSelectOption>
               </NativeSelect>
             </SettingRow>

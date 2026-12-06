@@ -8531,3 +8531,13 @@ msgstr "Authentication"
 #: src/pages/McpServersOverlay.tsx
 msgid "Header"
 msgstr "Header"
+
+#. js-lingui-explicit-id
+#: src/pages/shell/bot-settings.tsx
+msgid "botSettings.role.product"
+msgstr "Product"
+
+#. js-lingui-explicit-id
+#: src/pages/shell/bot-settings.tsx
+msgid "botSettings.role.review"
+msgstr "Review"

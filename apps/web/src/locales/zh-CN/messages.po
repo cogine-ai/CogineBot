@@ -8702,3 +8702,13 @@ msgstr "身份验证"
 #: src/pages/McpServersOverlay.tsx
 msgid "Header"
 msgstr "请求头"
+
+#. js-lingui-explicit-id
+#: src/pages/shell/bot-settings.tsx
+msgid "botSettings.role.product"
+msgstr "产品"
+
+#. js-lingui-explicit-id
+#: src/pages/shell/bot-settings.tsx
+msgid "botSettings.role.review"
+msgstr "审查"
