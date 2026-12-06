@@ -484,7 +484,9 @@ export function McpApprovalCard({
   botId,
   threadId,
   block,
+  onReviewMcp,
 }: {
+  onReviewMcp?: (serverId?: string) => void;
   botId: string | undefined;
   threadId: string | undefined;
   block: Extract<MessageBlock, { kind: "mcp_approval" }>;
@@ -507,6 +509,11 @@ export function McpApprovalCard({
   const state =
     savedStatus === "connected" || savedStatus === "dismissed" ? savedStatus : localStatus;
 
+  function reviewToolAccess() {
+    if (onReviewMcp) onReviewMcp(block.serverRevision === undefined ? serverId : undefined);
+    else setSettingsOpen(true);
+  }
+
   async function authorize() {
     if (!botId || busy) {
       if (!botId) setError(t`This server cannot be assigned without a bot.`);
@@ -518,7 +525,7 @@ export function McpApprovalCard({
     try {
       if (block.serverRevision === undefined) {
         setLocalStatus("pending");
-        setSettingsOpen(true);
+        reviewToolAccess();
         return;
       }
       if (needsOAuth) {
@@ -528,7 +535,7 @@ export function McpApprovalCard({
           return;
         }
         setLocalStatus("pending");
-        setSettingsOpen(true);
+        reviewToolAccess();
         return;
       }
       await rpc.mcp.assignments.approve({
@@ -614,7 +621,7 @@ export function McpApprovalCard({
             </Button>
           </div>
           {error ? (
-            <Button variant="link" onClick={() => setSettingsOpen(true)}>
+            <Button variant="link" onClick={reviewToolAccess}>
               <Trans>Review tool access</Trans>
             </Button>
           ) : null}

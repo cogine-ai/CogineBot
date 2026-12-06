@@ -37,7 +37,6 @@ export function SpaceCollaborationSettings({
       );
       if (!parsed.success) throw new Error("Incomplete collaboration policy");
       setPolicy(parsed.data);
-      setDraft((intent) => intent ?? parsed.data.allowBotCollaboration);
       setNeedsRefresh(false);
     } catch {
       if (isCurrent() && request === generation.current) setNotice("load");
@@ -54,20 +53,19 @@ export function SpaceCollaborationSettings({
   }, [refresh]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
-  async function save() {
+  async function save(intended: boolean) {
     if (
       !policy?.canManageCollaboration ||
       loading ||
       savePending.current ||
       needsRefresh ||
-      draft === undefined ||
-      draft === policy.allowBotCollaboration ||
+      intended === policy.allowBotCollaboration ||
       !isCurrent()
     )
       return;
     savePending.current = true;
     const request = ++generation.current;
-    const intended = draft;
+    setDraft(intended);
     setSaving(true);
     onBusyChange?.(true);
     setNotice(null);
@@ -87,7 +85,7 @@ export function SpaceCollaborationSettings({
       )
         throw new Error("Unconfirmed collaboration update");
       setPolicy(parsed.data);
-      setDraft(parsed.data.allowBotCollaboration);
+      setDraft(undefined);
       setNotice("saved");
     } catch (error) {
       if (!isCurrent() || request !== generation.current) return;
@@ -96,6 +94,7 @@ export function SpaceCollaborationSettings({
         typeof error === "object" &&
         (("code" in error && error.code === "CONFLICT") ||
           ("status" in error && error.status === 409));
+      setDraft(undefined);
       setNotice(conflict ? "conflict" : "save");
       setNeedsRefresh(true);
     } finally {
@@ -136,10 +135,7 @@ export function SpaceCollaborationSettings({
                   : policy.allowBotCollaboration
               }
               disabled={!policy.canManageCollaboration || saving || needsRefresh}
-              onCheckedChange={(next) => {
-                setDraft(next);
-                setNotice(null);
-              }}
+              onCheckedChange={(next) => void save(next)}
             />
           </div>
           {!policy.canManageCollaboration ? (
@@ -147,18 +143,10 @@ export function SpaceCollaborationSettings({
               <Trans>Only the Space owner can change this.</Trans>
             </p>
           ) : null}
-          {policy.canManageCollaboration && policy.allowBotCollaboration && draft === false ? (
+          {policy.canManageCollaboration && !(draft ?? policy.allowBotCollaboration) ? (
             <p className="text-[13px] text-muted-foreground">
               <Trans>Work already running may finish.</Trans>
             </p>
-          ) : null}
-          {policy.canManageCollaboration ? (
-            <Button
-              onClick={() => void save()}
-              disabled={saving || needsRefresh || draft === policy.allowBotCollaboration}
-            >
-              {saving ? <Trans>Saving…</Trans> : <Trans>Save</Trans>}
-            </Button>
           ) : null}
         </>
       ) : null}

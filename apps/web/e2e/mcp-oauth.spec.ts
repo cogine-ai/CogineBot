@@ -5,6 +5,7 @@ import {
   captureScreenshot,
   completeOnboarding,
   createNamedBot,
+  openIntegrationAdd,
   openIntegrations,
   signup,
 } from "./helpers";
@@ -100,11 +101,8 @@ test("connects an MCP server through the OAuth popup callback", async ({ page },
   });
 
   await openIntegrations(page);
-  await page.getByTestId("integrations-advanced").evaluate((element) => {
-    (element as HTMLDetailsElement).open = true;
-  });
-  await page.getByRole("button", { name: "Manage MCP servers", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "MCP servers" })).toBeVisible();
+  await page.getByRole("tab", { name: "Tool sources", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Configured servers" })).toBeVisible();
   await expect(page.getByText("Linear MCP", { exact: true })).toBeVisible();
   await expect(page.getByText("Connection status unavailable.", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Disconnect", exact: true })).toHaveCount(0);
@@ -116,9 +114,10 @@ test("connects an MCP server through the OAuth popup callback", async ({ page },
   await expect(page.getByLabel("Access token (optional)")).toBeHidden();
   await captureScreenshot(page, testInfo, "mcp-oauth-ready");
 
-  await page.getByText("Advanced", { exact: true }).click();
+  await openIntegrationAdd(page, "Add MCP server");
+  await page.getByLabel("Authentication", { exact: true }).selectOption("bearer");
   await expect(page.getByLabel("Access token (optional)")).toBeVisible();
-  await page.getByText("Advanced", { exact: true }).click();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
 
   const popupPromise = page.waitForEvent("popup");
   await page.getByRole("button", { name: "Connect OAuth", exact: true }).click();
@@ -269,10 +268,7 @@ test("offers OAuth only for enabled stdio servers with a registered client", asy
   });
 
   await openIntegrations(page);
-  await page.getByTestId("integrations-advanced").evaluate((element) => {
-    (element as HTMLDetailsElement).open = true;
-  });
-  await page.getByRole("button", { name: "Manage MCP servers", exact: true }).click();
+  await page.getByRole("tab", { name: "Tool sources", exact: true }).click();
   await expect(page.getByText("Static MCP", { exact: true })).toBeVisible();
   await expect(page.getByText("Disabled MCP", { exact: true })).toBeVisible();
   const connect = page.getByRole("button", { name: "Connect OAuth", exact: true });

@@ -318,6 +318,7 @@ export const MessageView = memo(function MessageView({
   onConnectionsChanged,
   modelConnected,
   onConnectModel,
+  onReviewMcp,
   onAddRoutine,
   voiceReady,
   speaking,
@@ -355,6 +356,7 @@ export const MessageView = memo(function MessageView({
   onConnectionsChanged: () => void;
   modelConnected?: boolean;
   onConnectModel?: () => void;
+  onReviewMcp?: (serverId?: string) => void;
   onAddRoutine: (name: string, prompt: string) => void;
   voiceReady: boolean;
   speaking: boolean;
@@ -784,7 +786,12 @@ export const MessageView = memo(function MessageView({
             if (!botId) return null;
             return (
               <div key={i} className="flex w-full max-w-full justify-start">
-                <McpApprovalCard botId={botId} threadId={message.threadId} block={block} />
+                <McpApprovalCard
+                  botId={botId}
+                  threadId={message.threadId}
+                  block={block}
+                  onReviewMcp={onReviewMcp}
+                />
               </div>
             );
           }

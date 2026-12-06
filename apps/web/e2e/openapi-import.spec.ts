@@ -1,6 +1,12 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import { captureScreenshot, completeOnboarding, openIntegrations, signup } from "./helpers";
+import {
+  captureScreenshot,
+  completeOnboarding,
+  openIntegrationAdd,
+  openIntegrations,
+  signup,
+} from "./helpers";
 
 // Synthetic responses isolate the review UI; API/transaction coverage lives in API tests.
 const mixedPreview = {
@@ -38,9 +44,8 @@ async function openImport(page: Page) {
   await signup(page, `openapi-${stamp}@rakazo.test`, "password12", `OpenAPI ${stamp}`);
   await completeOnboarding(page);
   await openIntegrations(page);
-  const advanced = page.getByTestId("integrations-advanced");
-  await advanced.locator("summary").click();
-  await advanced.getByRole("button", { name: "Add OpenAPI", exact: true }).click();
+  await openIntegrationAdd(page, "Add OpenAPI");
+  const advanced = page.locator("#integration-list");
   await advanced.getByPlaceholder("Display name").fill(install.name);
   await advanced.getByPlaceholder("https://example.com/openapi.json").fill(install.source);
   return advanced;

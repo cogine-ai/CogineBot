@@ -18,8 +18,9 @@ export type McpOauthResult =
 export async function connectMcpOauth(
   serverId: string,
   openedPopup?: Window,
+  client = rpc,
 ): Promise<McpOauthResult> {
-  const started = await rpc.mcp.oauth.begin({
+  const started = await client.mcp.oauth.begin({
     serverId,
     redirectUri: `${window.location.origin}/mcp/oauth/callback`,
   });

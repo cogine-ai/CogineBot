@@ -258,6 +258,7 @@ import { ActivityList } from "./ActivityList";
 import type { ContextMenuPosition } from "./BotContextMenu";
 import { GroupSettings, memberName } from "./GroupPanel";
 import { HostComputerPrompt } from "./HostComputerPrompt";
+import type { IntegrationView } from "./PluginsOverlay";
 import { ResizableSidePanel } from "./ResizableSidePanel";
 import type { RoutineDraftState } from "./RoutineEditor";
 import {
@@ -317,24 +318,12 @@ const BotContextMenu = lazyOverlay(() =>
   import("./BotContextMenu").then((module) => module.BotContextMenu),
 );
 
-const MessagingSettingsOverlay = lazyOverlay(() =>
-  import("./MessagingSettingsOverlay").then((module) => module.MessagingSettingsOverlay),
-);
-
 const SettingsOverlay = lazyOverlay(() =>
   import("./SettingsOverlay").then((module) => module.SettingsOverlay),
 );
 
 const PeerMessagesOverlay = lazyOverlay(() =>
   import("./PeerMessagesOverlay").then((module) => module.PeerMessagesOverlay),
-);
-
-const PluginsOverlay = lazyOverlay(() =>
-  import("./PluginsOverlay").then((module) => module.PluginsOverlay),
-);
-
-const McpServersOverlay = lazyOverlay(() =>
-  import("./McpServersOverlay").then((module) => module.McpServersOverlay),
 );
 
 type PendingBrowserNotification = {
@@ -711,12 +700,18 @@ export function ShellPage() {
   function updateSnapshot(update: (prev: ThreadSnapshot | null) => ThreadSnapshot | null) {
     commitSnapshot(update(snapshotRef.current));
   }
-  const [pluginsOpen, setPluginsOpen] = useState(false);
   const [connectionsRevision, setConnectionsRevision] = useState(0);
   const connectionsChanged = useCallback(() => setConnectionsRevision((value) => value + 1), []);
-  const [mcpOpen, setMcpOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const [settingsOpen, setSettingsOpen] = useState(() => {
+    const entry = searchParams.get("slackInstallation");
+    return Boolean(entry && !(entry === "settings" && searchParams.get("spaceId")));
+  });
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(() =>
+    searchParams.has("slackInstallation") ? "messaging" : "general",
+  );
+  const [integrationView, setIntegrationView] = useState<IntegrationView>("all");
+  const [integrationEntry, setIntegrationEntry] = useState(0);
+  const [mcpReviewId, setMcpReviewId] = useState<string>();
   const [settingsSpaceId, setSettingsSpaceId] = useState<string | null>(null);
   const [slackOutcome, setSlackOutcome] = useState(
     () => searchParams.get("slackInstallation") ?? undefined,
@@ -725,9 +720,7 @@ export function ShellPage() {
     slackOutcome === "settings" ? searchParams.get("spaceId") : null,
   );
   const [slackEntryUnavailable, setSlackEntryUnavailable] = useState(false);
-  const [messagingSettingsOpen, setMessagingSettingsOpen] = useState(
-    Boolean(slackOutcome && !slackEntrySpaceId),
-  );
+  const messagingSettingsOpen = settingsOpen && settingsSection === "messaging";
   useEffect(() => {
     if (!searchParams.has("slackInstallation")) return;
     const cleaned = new URLSearchParams(searchParams);
@@ -1205,7 +1198,7 @@ export function ShellPage() {
     setSlackEntrySpaceId(null);
     if (spaces.some(({ id }) => id === slackEntrySpaceId)) {
       if (slackEntrySpaceId === creationSpaceId) {
-        setMessagingSettingsOpen(true);
+        openSettings("messaging");
         return;
       }
       if (selectSpace(slackEntrySpaceId)) {
@@ -1224,8 +1217,6 @@ export function ShellPage() {
     spaceId: creationSpaceId,
     enabled: panel === "create",
   });
-  const [creationAppsEditor, setCreationAppsEditor] = useState<typeof botCreationEditor>(null);
-  const [creationMcpEditor, setCreationMcpEditor] = useState<typeof botCreationEditor>(null);
   const [, refreshTemplateExample] = useState(0);
 
   const saveAccountTimezone = useAccountTimezone({
@@ -1280,9 +1271,9 @@ export function ShellPage() {
           setSettingsOpen(true);
         }
       } else if (saved.targetId === targetId) {
-        if (saved.overlayKind === "messaging") setMessagingSettingsOpen(true);
-        if (saved.overlayKind === "plugins") setPluginsOpen(true);
-        if (saved.overlayKind === "mcp") setMcpOpen(true);
+        if (saved.overlayKind === "messaging") openSettings("messaging");
+        if (saved.overlayKind === "plugins") openSettings("integrations");
+        if (saved.overlayKind === "mcp") openSettings("integrations", "sources");
       }
     }
     const selection = selectedSpaceId();
@@ -1298,19 +1289,7 @@ export function ShellPage() {
               targetId: `space:${settingsTargetId ?? creationSpaceId}`,
               section: settingsSection,
             }
-          : messagingSettingsOpen || pluginsOpen || mcpOpen
-            ? {
-                ...scope,
-                version: 1 as const,
-                overlayKind: messagingSettingsOpen
-                  ? ("messaging" as const)
-                  : mcpOpen
-                    ? ("mcp" as const)
-                    : ("plugins" as const),
-                targetId,
-                section: null,
-              }
-            : null;
+          : null;
     return registerPreloadRecoverySnapshot(
       snapshot,
       () =>
@@ -1334,8 +1313,6 @@ export function ShellPage() {
     settingsSection,
     settingsTargetId,
     messagingSettingsOpen,
-    pluginsOpen,
-    mcpOpen,
   ]);
   const groupEditorBinding = useMemo(
     () => ({
@@ -3851,7 +3828,7 @@ export function ShellPage() {
     return () => {
       cancelled = true;
     };
-  }, [initialBotsLoaded, mentionBotsKey, pluginsOpen, connectionsRevision]);
+  }, [initialBotsLoaded, mentionBotsKey, connectionsRevision]);
 
   useLayoutEffect(() => {
     if (initialBotsLoaded) {
@@ -4555,8 +4532,15 @@ export function ShellPage() {
     writeBotsSidebarCollapsed(userId, collapsed);
   }
 
-  function openSettings(section: SettingsSection = "general") {
+  function openSettings(
+    section: SettingsSection = "general",
+    view: IntegrationView = "all",
+    reviewServerId?: string,
+  ) {
     setSettingsSpaceId(null);
+    setIntegrationView(view);
+    setIntegrationEntry((value) => value + 1);
+    setMcpReviewId(reviewServerId);
     setSettingsSection(section);
     setSettingsOpen(true);
   }
@@ -6323,7 +6307,7 @@ export function ShellPage() {
                   className="h-9 w-full justify-start gap-2 text-[12px] font-normal"
                   onClick={() => {
                     setMenuOpen(false);
-                    setPluginsOpen(true);
+                    openSettings("integrations");
                   }}
                 >
                   <LayoutGrid size={16} className="text-muted-foreground" />
@@ -6762,6 +6746,7 @@ export function ShellPage() {
                 bootstrapMe?.needsModel === false && !bootstrapMe.defaultModelUnavailable
               }
               onConnectModel={() => openSettings("models")}
+              onReviewMcp={(serverId) => openSettings("integrations", "sources", serverId)}
               onAddRoutine={addSkillRoutine}
               canSpeakBot={canSpeakBot}
               speakingMessageId={speakingMessageId}
@@ -7276,7 +7261,7 @@ export function ShellPage() {
                 creation={botCreationEditor.creation}
                 onCreated={publishCreatedBot}
                 onOpen={openCreatedBot}
-                onConnectEmail={() => setCreationAppsEditor(botCreationEditor)}
+                onConnectEmail={() => openSettings("integrations")}
                 packageImport={
                   creationSpaceId
                     ? {
@@ -7290,7 +7275,7 @@ export function ShellPage() {
                           navigate(`/app/${botId}`);
                           setPanel(null);
                         },
-                        onConnections: () => setCreationAppsEditor(botCreationEditor),
+                        onConnections: () => openSettings("integrations"),
                       }
                     : undefined
                 }
@@ -7332,7 +7317,7 @@ export function ShellPage() {
                 }}
                 connectionsRevision={connectionsRevision}
                 scopeKey={active.id}
-                onOpenApplications={() => setPluginsOpen(true)}
+                onOpenApplications={() => openSettings("integrations")}
                 onAddKey={() => openSettings("models")}
                 saving={savingRoutine}
                 running={runningRoutine}
@@ -8069,50 +8054,6 @@ export function ShellPage() {
             }}
           />
         ) : null}
-
-        {creationAppsEditor && creationAppsEditor === botCreationEditor && panel === "create" ? (
-          <PluginsOverlay
-            key={`${settingsOwnerKey}:${creationSpaceId}:${currentSpaceSelectionGeneration()}`}
-            ownerKey={userId ? settingsOwnerKey : null}
-            spaceId={creationSpaceId}
-            onConnectionsChanged={connectionsChanged}
-            onClose={() => setCreationAppsEditor(null)}
-            onOpenMcp={() => {
-              setCreationAppsEditor(null);
-              setCreationMcpEditor(botCreationEditor);
-            }}
-          />
-        ) : null}
-        {creationMcpEditor && creationMcpEditor === botCreationEditor && panel === "create" ? (
-          <McpServersOverlay onClose={() => setCreationMcpEditor(null)} />
-        ) : null}
-        {pluginsOpen ? (
-          <PluginsOverlay
-            key={`${settingsOwnerKey}:${creationSpaceId}:${currentSpaceSelectionGeneration()}`}
-            ownerKey={userId ? settingsOwnerKey : null}
-            spaceId={creationSpaceId}
-            activeBotId={activeBotId.current}
-            onConnectionsChanged={connectionsChanged}
-            onClose={() => setPluginsOpen(false)}
-            onOpenMcp={() => {
-              setPluginsOpen(false);
-              setMcpOpen(true);
-            }}
-          />
-        ) : null}
-        {mcpOpen ? <McpServersOverlay onClose={() => setMcpOpen(false)} /> : null}
-        {messagingSettingsOpen ? (
-          <MessagingSettingsOverlay
-            slackOutcome={slackOutcome}
-            key={`${settingsOwnerKey}:${creationSpaceId}:${currentSpaceSelectionGeneration()}`}
-            ownerKey={userId ? settingsOwnerKey : null}
-            spaceId={creationSpaceId}
-            onClose={() => {
-              setSlackOutcome(undefined);
-              setMessagingSettingsOpen(false);
-            }}
-          />
-        ) : null}
       </Suspense>
 
       <Suspense fallback={null}>
@@ -8138,11 +8079,12 @@ export function ShellPage() {
             onSandboxProviderChange={(sandboxProvider) =>
               setBootstrapMe((prev) => (prev ? { ...prev, sandboxProvider } : prev))
             }
-            messagingEnabled={messagingSurfaceEnabled}
-            onOpenMessaging={() => {
-              setSettingsOpen(false);
-              setMessagingSettingsOpen(true);
-            }}
+            messagingEnabled={messagingSurfaceEnabled || Boolean(slackOutcome)}
+            slackOutcome={slackOutcome}
+            integrationView={integrationView}
+            integrationEntry={integrationEntry}
+            mcpReviewId={mcpReviewId}
+            onConnectionsChanged={connectionsChanged}
             memoryConfig={memoryProviderConfig}
             onMemoryConfigChange={(config) => {
               memoryProviderConfigRevision.current += 1;
@@ -8168,6 +8110,7 @@ export function ShellPage() {
               }
             }}
             onClose={() => {
+              setSlackOutcome(undefined);
               setSettingsOpen(false);
               setSettingsSection("general");
               void refreshModelConnection().catch(() => undefined);

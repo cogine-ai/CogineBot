@@ -5,6 +5,7 @@ import { Button, Label, Switch } from "@rakazo/ui-web";
 import { useEffect, useId, useRef, useState } from "react";
 import { useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
+import { SettingsGroup, SettingsRow } from "./SettingsGroup";
 
 function describeRule(rule: ActionApprovalRule): string {
   if (rule.effect === "deny") return `${t`Blocked`} · ${rule.matchValue}`;
@@ -35,7 +36,7 @@ export function ApprovalRulesSettings() {
   const [rules, setRules] = useState<ActionApprovalRule[]>([]);
   const [autoReview, setAutoReview] = useState<ActionAutoReviewSettings | null>(null);
   const [loading, setLoading] = useState(true);
-  const [savingPreset, setSavingPreset] = useState<"email" | "purchase" | null>(null);
+  const [savingPreset, setSavingPreset] = useState({ email: false, purchase: false });
   const [savingAutoReview, setSavingAutoReview] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -67,21 +68,28 @@ export function ApprovalRulesSettings() {
     };
   }, [rpc]);
 
-  async function setPreset(matchValue: "email" | "purchase") {
-    if (!scopeCurrent() || loading || savingPreset) return;
-    if (
-      rules.some(
-        (rule) =>
-          rule.effect === "require_approval" &&
-          rule.matchKind === "category" &&
-          rule.matchValue === matchValue,
-      )
-    ) {
-      return;
-    }
-    setSavingPreset(matchValue);
+  function preset(matchValue: "email" | "purchase") {
+    return rules.find(
+      (rule) =>
+        rule.effect === "require_approval" &&
+        rule.matchKind === "category" &&
+        rule.matchValue === matchValue,
+    );
+  }
+
+  async function setPreset(matchValue: "email" | "purchase", enabled: boolean) {
+    if (!scopeCurrent() || loading || savingPreset[matchValue]) return;
+    const existing = preset(matchValue);
+    if (enabled === Boolean(existing)) return;
+    setSavingPreset((current) => ({ ...current, [matchValue]: true }));
     setError(null);
     try {
+      if (existing) {
+        await rpc.approvalRules.remove({ id: existing.id });
+        if (scopeCurrent())
+          setRules((current) => current.filter((rule) => rule.id !== existing.id));
+        return;
+      }
       const saved = await rpc.approvalRules.set({
         effect: "require_approval",
         matchKind: "category",
@@ -93,7 +101,7 @@ export function ApprovalRulesSettings() {
       if (!scopeCurrent()) return;
       setError(errorText(err, t`Could not save rule`));
     } finally {
-      if (scopeCurrent()) setSavingPreset(null);
+      if (scopeCurrent()) setSavingPreset((current) => ({ ...current, [matchValue]: false }));
     }
   }
 
@@ -128,45 +136,49 @@ export function ApprovalRulesSettings() {
 
   return (
     <div data-testid="action-confirmation-settings" className="pt-5">
-      <h3 className="text-[15px] font-medium text-foreground">
-        <Trans>Action confirmations</Trans>
-      </h3>
-      <div className="mt-4 flex flex-col items-start gap-2">
-        <Button
-          variant="outline"
-          disabled={loading || savingPreset !== null}
-          onClick={() => void setPreset("email")}
-        >
-          <Trans>Ask before sending external email</Trans>
-        </Button>
-        <Button
-          variant="outline"
-          disabled={loading || savingPreset !== null}
-          onClick={() => void setPreset("purchase")}
-        >
-          <Trans>Ask before purchases</Trans>
-        </Button>
-      </div>
-      <div className="mt-5 flex items-start gap-3">
-        <Switch
-          id={autoReviewId}
-          data-testid="auto-review-toggle"
-          className="mt-0.5"
-          checked={autoReview?.enabled ?? false}
-          disabled={loading || savingAutoReview || !autoReview}
-          onCheckedChange={(checked) => void toggleAutoReview(checked)}
-        />
-        <div>
-          <Label htmlFor={autoReviewId} className="text-[14px] font-normal text-foreground/75">
-            <Trans>Flag unexpected actions</Trans>
-          </Label>
-          {autoReview?.enabled && !autoReview.checkerAvailable ? (
-            <p className="mt-1 text-[13px] text-muted-foreground">
-              <Trans>Add a model in Settings to use this.</Trans>
-            </p>
-          ) : null}
-        </div>
-      </div>
+      <SettingsGroup title={<Trans>Action confirmations</Trans>}>
+        <SettingsRow>
+          <span>
+            <Trans>Ask before sending external email</Trans>
+          </span>
+          <Switch
+            aria-label={t`Ask before sending external email`}
+            checked={Boolean(preset("email"))}
+            disabled={loading || savingPreset.email}
+            onCheckedChange={(checked) => void setPreset("email", checked)}
+          />
+        </SettingsRow>
+        <SettingsRow>
+          <span>
+            <Trans>Ask before purchases</Trans>
+          </span>
+          <Switch
+            aria-label={t`Ask before purchases`}
+            checked={Boolean(preset("purchase"))}
+            disabled={loading || savingPreset.purchase}
+            onCheckedChange={(checked) => void setPreset("purchase", checked)}
+          />
+        </SettingsRow>
+        <SettingsRow>
+          <div>
+            <Label htmlFor={autoReviewId}>
+              <Trans>Flag unexpected actions</Trans>
+            </Label>
+            {autoReview?.enabled && !autoReview.checkerAvailable ? (
+              <p className="mt-1 text-xs text-muted-foreground">
+                <Trans>Add a model in Settings to use this.</Trans>
+              </p>
+            ) : null}
+          </div>
+          <Switch
+            id={autoReviewId}
+            data-testid="auto-review-toggle"
+            checked={autoReview?.enabled ?? false}
+            disabled={loading || savingAutoReview || !autoReview}
+            onCheckedChange={(checked) => void toggleAutoReview(checked)}
+          />
+        </SettingsRow>
+      </SettingsGroup>
       {error ? (
         <div>
           <p className="mt-3 text-[13px] text-destructive">{error}</p>
@@ -180,23 +192,22 @@ export function ApprovalRulesSettings() {
           <Trans>Loading rules…</Trans>
         </p>
       ) : rules.length > 0 ? (
-        <ul className="mt-4 space-y-2">
-          {rules.map((rule) => (
-            <li
-              key={rule.id}
-              className="flex items-center justify-between gap-3 rounded-lg border border-border px-3.5 py-2"
-            >
-              <span className="text-[13.5px] text-foreground/75">{describeRule(rule)}</span>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-muted-foreground"
-                onClick={() => void removeRule(rule.id)}
-              >
-                <Trans>Remove</Trans>
-              </Button>
-            </li>
-          ))}
+        <ul className="mt-4 divide-y divide-border">
+          {rules
+            .filter((rule) => rule.id !== preset("email")?.id && rule.id !== preset("purchase")?.id)
+            .map((rule) => (
+              <li key={rule.id} className="flex items-center justify-between gap-3 py-2">
+                <span className="text-[13.5px] text-foreground/75">{describeRule(rule)}</span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-muted-foreground"
+                  onClick={() => void removeRule(rule.id)}
+                >
+                  <Trans>Remove</Trans>
+                </Button>
+              </li>
+            ))}
         </ul>
       ) : null}
     </div>

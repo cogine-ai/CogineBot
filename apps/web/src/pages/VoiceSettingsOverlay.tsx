@@ -14,6 +14,9 @@ import {
 } from "@rakazo/ui-web";
 import { XIcon } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { DisconnectProviderButton } from "../components/DisconnectProviderButton";
+import type { SettingsSubpage } from "../components/SettingsGroup";
+import { SettingsGroup } from "../components/SettingsGroup";
 import { useBoundSpaceId, useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
 
@@ -25,6 +28,7 @@ type VoiceSettingsProps = {
   /** Render panel body only for the shared Settings shell. */
   embedded?: boolean;
   onBusyChange?: (busy: boolean) => void;
+  onSubpageChange?: (page: SettingsSubpage | null) => void;
 };
 
 export function VoiceSettingsOverlay(props: VoiceSettingsProps) {
@@ -32,7 +36,12 @@ export function VoiceSettingsOverlay(props: VoiceSettingsProps) {
   return <VoiceSettingsForm key={spaceId ?? "selected"} {...props} />;
 }
 
-function VoiceSettingsForm({ onClose, embedded = false, onBusyChange }: VoiceSettingsProps) {
+function VoiceSettingsForm({
+  onClose,
+  embedded = false,
+  onBusyChange,
+  onSubpageChange,
+}: VoiceSettingsProps) {
   const rpc = useSpaceRpc();
   const spaceId = useBoundSpaceId();
   const scopeCurrent = useSpaceRpcCurrent();
@@ -55,6 +64,7 @@ function VoiceSettingsForm({ onClose, embedded = false, onBusyChange }: VoiceSet
   const [defaultsRevision, setDefaultsRevision] = useState(0);
   const [voices, setVoices] = useState<VoiceInfo[]>([]);
   const [provider, setProvider] = useState("");
+  const [detailProvider, setDetailProvider] = useState<string>();
   const [apiKey, setApiKey] = useState("");
   const [voiceId, setVoiceId] = useState("");
   const [speechModel, setSpeechModel] = useState("");
@@ -267,6 +277,14 @@ function VoiceSettingsForm({ onClose, embedded = false, onBusyChange }: VoiceSet
     }
   }
 
+  const separate = Boolean(onSubpageChange);
+  const detailTitle = catalog.find(({ id }) => id === detailProvider)?.name;
+  useLayoutEffect(() => {
+    if (!onSubpageChange || !detailTitle) return;
+    onSubpageChange({ title: detailTitle, back: () => setDetailProvider(undefined) });
+    return () => onSubpageChange(null);
+  }, [onSubpageChange, detailTitle]);
+
   const body = (
     <>
       {!embedded ? (
@@ -286,12 +304,18 @@ function VoiceSettingsForm({ onClose, embedded = false, onBusyChange }: VoiceSet
         </div>
       ) : null}
 
-      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-hidden px-6 py-6 sm:px-8 md:flex-row">
-        <div className="flex min-h-0 shrink-0 flex-col md:w-[280px]">
-          <div className="mb-3 text-[13.5px] text-muted-foreground">
-            <Trans>Providers</Trans>
-          </div>
-          <div className="rk-scroll overflow-y-auto rounded-xl border border-border">
+      <div
+        className={
+          separate
+            ? "rk-scroll flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6 py-5 sm:px-8"
+            : "flex min-h-0 flex-1 flex-col gap-6 overflow-hidden px-6 py-6 sm:px-8 md:flex-row"
+        }
+      >
+        {!detailProvider ? (
+          <SettingsGroup
+            title={<Trans>Providers</Trans>}
+            className={separate ? undefined : "flex min-h-0 shrink-0 flex-col md:w-[280px]"}
+          >
             {catalog.map((entry) => {
               const connected = credentials.some((cred) => cred.provider === entry.id);
               return (
@@ -299,9 +323,12 @@ function VoiceSettingsForm({ onClose, embedded = false, onBusyChange }: VoiceSet
                   key={entry.id}
                   type="button"
                   disabled={busy}
-                  onClick={() => void retryLoad(entry.id)}
-                  className={`flex w-full items-center gap-3 border-b border-border px-3.5 py-3 text-start transition-colors last:border-0 disabled:pointer-events-none disabled:opacity-50 ${
-                    entry.id === provider ? "bg-muted" : "hover:bg-accent"
+                  onClick={() => {
+                    if (separate) setDetailProvider(entry.id);
+                    void retryLoad(entry.id);
+                  }}
+                  className={`flex w-full items-center gap-3 min-h-[50px] px-1 py-2 text-start transition-colors last:border-0 disabled:pointer-events-none disabled:opacity-50 ${
+                    !separate && entry.id === provider ? "bg-muted" : "hover:bg-accent"
                   }`}
                 >
                   <span className="min-w-0 flex-1">
@@ -322,12 +349,12 @@ function VoiceSettingsForm({ onClose, embedded = false, onBusyChange }: VoiceSet
                 </button>
               );
             })}
-          </div>
-        </div>
+          </SettingsGroup>
+        ) : null}
 
-        <div className="rk-scroll min-h-0 min-w-0 flex-1 overflow-y-auto">
-          <ReadAloudSettings />
-          {status ? (
+        <div className={separate ? "min-w-0" : "rk-scroll min-h-0 min-w-0 flex-1 overflow-y-auto"}>
+          {!detailProvider ? <ReadAloudSettings /> : null}
+          {status && !detailProvider ? (
             <VoiceDefaultSettings
               key={defaultsRevision}
               busy={busy}
@@ -352,13 +379,13 @@ function VoiceSettingsForm({ onClose, embedded = false, onBusyChange }: VoiceSet
               type="button"
               variant="outline"
               disabled={busy}
-              onClick={() => void retryLoad()}
+              onClick={() => void retryLoad(detailProvider)}
             >
               <Trans>Retry</Trans>
             </Button>
           ) : null}
           {notice ? <p className="mb-4 text-sm text-success">{notice}</p> : null}
-          {selected ? (
+          {selected && (!separate || selected.id === detailProvider) ? (
             <>
               <Field className="mt-5">
                 <FieldLabel htmlFor={apiKeyId}>
@@ -388,20 +415,13 @@ function VoiceSettingsForm({ onClose, embedded = false, onBusyChange }: VoiceSet
                 )}
               </Button>
               {credential ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
+                <DisconnectProviderButton
+                  disconnectName={selected.name}
                   className="mt-3"
                   disabled={busy}
-                  onClick={() => void disconnectProvider()}
-                >
-                  {pending === "disconnect" ? (
-                    <Trans>Disconnecting…</Trans>
-                  ) : (
-                    <Trans>Disconnect</Trans>
-                  )}
-                </Button>
+                  pending={pending === "disconnect"}
+                  onDisconnect={() => void disconnectProvider()}
+                />
               ) : null}
 
               {credential ? (

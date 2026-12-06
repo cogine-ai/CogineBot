@@ -1,7 +1,13 @@
 import { expect, test } from "@playwright/test";
 import type { ConnectionCatalogItem } from "@rakazo/contracts";
 import { NATIVE_APPLICATIONS } from "../src/components/integrations/native-application-options";
-import { captureScreenshot, completeOnboarding, openIntegrations, signup } from "./helpers";
+import {
+  captureScreenshot,
+  completeOnboarding,
+  openIntegrationAdd,
+  openIntegrations,
+  signup,
+} from "./helpers";
 
 test("integration brands render locally in both themes and in MCP discovery", async ({
   page,
@@ -61,6 +67,8 @@ test("integration brands render locally in both themes and in MCP discovery", as
   const dialog = page.getByRole("dialog", { name: "Integrations" });
   const catalog = dialog.locator("#integration-list");
   const github = catalog.getByTestId("connection-tile-github").locator("img");
+  await expect(github).toBeVisible();
+  const githubSrc = (await github.getAttribute("src"))!;
   const brandedTiles = NATIVE_APPLICATIONS.filter(({ id }) => id !== "knowai").map(
     ({ id }) => `[data-testid="connection-tile-${id}"] img`,
   );
@@ -82,7 +90,6 @@ test("integration brands render locally in both themes and in MCP discovery", as
     catalog.getByTestId("connection-tile-knowai").getByText("K", { exact: true }),
   ).toBeVisible();
 
-  const browse = dialog.getByRole("button", { name: "Browse MCP servers" });
   for (const theme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: theme });
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
@@ -100,18 +107,18 @@ test("integration brands render locally in both themes and in MCP discovery", as
       await captureScreenshot(page, testInfo, `integration-brands-${theme}-${section + 1}`);
     }
 
-    await browse.click();
+    await openIntegrationAdd(page, "Browse MCP servers");
     const search = dialog.getByRole("button", { name: "Search integrations.sh" });
     await dialog.getByRole("textbox", { name: "Search apps", exact: true }).last().fill("github");
     await search.click();
     const result = dialog.getByText("github.com", { exact: true }).locator("..").locator("img");
-    await expect(result).toHaveAttribute("src", (await github.getAttribute("src"))!);
+    await expect(result).toHaveAttribute("src", githubSrc);
     await expect(result).toHaveCSS("filter", githubFilter);
     const unknown = dialog.getByText("Example", { exact: true }).locator("..");
     await expect(unknown.getByText("E", { exact: true })).toBeVisible();
     await result.scrollIntoViewIfNeeded();
     await captureScreenshot(page, testInfo, `integration-brands-${theme}-mcp`);
-    await browse.click();
+    await dialog.getByRole("tab", { name: /^All apps/ }).click();
   }
 });
 

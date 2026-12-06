@@ -30,11 +30,13 @@ function hasRequestVersion({ requestVersion }: MessagingAgentConnection): boolea
 
 export function MessagingSettingsOverlay({
   onClose,
+  embedded = false,
   ownerKey,
   spaceId,
   slackOutcome,
 }: {
   onClose: () => void;
+  embedded?: boolean;
   ownerKey: string | null;
   spaceId: string | null;
   slackOutcome?: string;
@@ -267,6 +269,336 @@ export function MessagingSettingsOverlay({
       .join(" · ");
   }
 
+  const content = (
+    <div data-testid={embedded ? "messaging-settings" : undefined}>
+      {error ? <p className="mt-4 text-[13px] text-destructive">{error}</p> : null}
+      <SlackWorkspaceSettings
+        key={`${ownerKey}:${spaceId}:${generation}`}
+        api={installationApi}
+        bots={bots}
+        current={isCurrent}
+        outcome={slackOutcome}
+      />
+
+      <section className="mt-6 min-w-0">
+        <h3 className="text-sm font-semibold text-foreground">
+          <Trans>Chat apps</Trans>
+        </h3>
+        {status ? (
+          <p className="mt-3 text-[13px] text-muted-foreground/70">
+            {status.providers.map(providerLabel).join(" · ")}
+          </p>
+        ) : null}
+        {status?.identities.length ? (
+          <ul className="mt-3 space-y-3">
+            {status.identities.map((identity) => (
+              <li
+                key={identity.id}
+                className="flex items-center justify-between gap-3 text-[14px] text-foreground/75"
+              >
+                <span>
+                  {providerLabel(identity.provider)} · {identity.address}{" "}
+                  <span className="text-[12px] text-muted-foreground/70">→ {identity.botName}</span>
+                </span>
+                <Button
+                  variant="secondary"
+                  className="rounded-full"
+                  onClick={() =>
+                    void act(() => rpc.messaging.identities.unlink({ identityId: identity.id }))
+                  }
+                >
+                  <Trans>Unlink</Trans>
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-3 text-[14px] text-foreground/75">
+            <Trans>No chat apps linked yet.</Trans>
+          </p>
+        )}
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <NativeSelect
+            aria-label={t`Bot to link`}
+            value={linkBotId}
+            onChange={(event) => {
+              linkVersion.current += 1;
+              linkActionController.current?.abort();
+              pollController.current?.abort();
+              setLinkBotId(event.target.value);
+              setLinkCode(null);
+            }}
+          >
+            <NativeSelectOption value="">{t`Choose a bot…`}</NativeSelectOption>
+            {bots.map((bot) => (
+              <NativeSelectOption key={bot.id} value={bot.id}>
+                {bot.name}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          <Button
+            className="rounded-full"
+            disabled={!linkBotId || !status?.providers.length || actionBusy}
+            onClick={() =>
+              void act(async () => {
+                const version = linkVersion.current;
+                const issued = await rpc.messaging.link.start(
+                  { botId: linkBotId },
+                  { signal: actionController.current?.signal },
+                );
+                if (
+                  isCurrent() &&
+                  version === linkVersion.current &&
+                  !actionController.current?.signal.aborted
+                ) {
+                  setPollError(false);
+                  setLinkCode({
+                    ...issued,
+                    binding,
+                    botId: linkBotId,
+                    identityIds:
+                      status?.identities
+                        .filter((identity) => identity.botId === linkBotId)
+                        .map((identity) => identity.id) ?? [],
+                  });
+                }
+              }, "link")
+            }
+          >
+            <Trans>Link a chat app</Trans>
+          </Button>
+        </div>
+        {linkCode ? (
+          <p className="mt-3 text-[14px] text-foreground/75" data-testid="messaging-link-code">
+            <Trans>
+              Send <span className="font-mono text-foreground">{linkCode.code}</span> to the line
+              from your chat app within 10 minutes. You'll get a confirmation reply once linked.
+            </Trans>
+          </p>
+        ) : null}
+        {linkCode && pollError ? (
+          <div role="status" className="mt-2 text-[13px] text-muted-foreground">
+            <Trans>Could not check the connection.</Trans>{" "}
+            <Button variant="ghost" size="xs" onClick={() => setPollRevision((value) => value + 1)}>
+              <Trans>Retry</Trans>
+            </Button>
+          </div>
+        ) : null}
+      </section>
+
+      <section className="mt-5 rounded-xl border border-border px-4 py-4">
+        <h3 className="text-sm font-semibold text-foreground">
+          <Trans>Channels</Trans>
+        </h3>
+        {channels.length === 0 ? (
+          <p className="mt-3 text-[13px] text-muted-foreground/70">
+            <Trans>No group chats yet.</Trans>
+          </p>
+        ) : (
+          <ul className="mt-3 space-y-3">
+            {channels.map((channel) => (
+              <li
+                key={channel.id}
+                className="flex items-center justify-between gap-3 text-[14px] text-foreground/75"
+              >
+                <span>
+                  {channel.name ?? t`Group`}{" "}
+                  <span className="text-[12px] text-muted-foreground/70">
+                    {channelMeta(channel)}
+                  </span>
+                </span>
+                <span className="flex gap-2">
+                  {channel.status === "invited" ? (
+                    <>
+                      <Button
+                        className="rounded-full"
+                        onClick={() =>
+                          void act(() =>
+                            rpc.messaging.channels.respond({
+                              membershipId: channel.id,
+                              accept: true,
+                            }),
+                          )
+                        }
+                      >
+                        <Trans>Approve</Trans>
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        className="rounded-full"
+                        onClick={() =>
+                          void act(() =>
+                            rpc.messaging.channels.respond({
+                              membershipId: channel.id,
+                              accept: false,
+                            }),
+                          )
+                        }
+                      >
+                        <Trans>Decline</Trans>
+                      </Button>
+                    </>
+                  ) : null}
+                  {channel.status === "approved" ? (
+                    <Button
+                      variant="secondary"
+                      className="rounded-full"
+                      onClick={() =>
+                        void act(() => rpc.messaging.channels.leave({ membershipId: channel.id }))
+                      }
+                    >
+                      <Trans>Leave</Trans>
+                    </Button>
+                  ) : null}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="mt-5 rounded-xl border border-border px-4 py-4">
+        <h3 className="text-sm font-semibold text-foreground">
+          <Trans>Agent connections</Trans>
+        </h3>
+        {connections.length === 0 ? (
+          <p className="mt-3 text-[13px] text-muted-foreground/70">
+            <Trans>No agent connections yet.</Trans>
+          </p>
+        ) : (
+          <ul className="mt-3 space-y-3">
+            {connections.map((connection) => (
+              <li
+                key={connection.id}
+                className="flex items-center justify-between gap-3 text-[14px] text-foreground/75"
+              >
+                <span>
+                  {connection.peerOwnerLabel}
+                  {"'s "}
+                  {connection.peerBotName}{" "}
+                  <span className="text-[12px] text-muted-foreground/70">{connection.status}</span>
+                </span>
+                <span className="flex gap-2">
+                  {connection.status === "pending" && connection.incoming ? (
+                    <>
+                      <Button
+                        className="rounded-full"
+                        disabled={!hasRequestVersion(connection)}
+                        onClick={() =>
+                          void act(
+                            () =>
+                              rpc.messaging.connections.respond({
+                                connectionId: connection.id,
+                                requestVersion: connection.requestVersion,
+                                accept: true,
+                              }),
+                            "connection",
+                          )
+                        }
+                      >
+                        <Trans>Approve</Trans>
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        className="rounded-full"
+                        disabled={!hasRequestVersion(connection)}
+                        onClick={() =>
+                          void act(
+                            () =>
+                              rpc.messaging.connections.respond({
+                                connectionId: connection.id,
+                                requestVersion: connection.requestVersion,
+                                accept: false,
+                              }),
+                            "connection",
+                          )
+                        }
+                      >
+                        <Trans>Decline</Trans>
+                      </Button>
+                    </>
+                  ) : null}
+                  {connection.status === "approved" ? (
+                    <Button
+                      variant="secondary"
+                      className="rounded-full"
+                      disabled={!hasRequestVersion(connection)}
+                      onClick={() =>
+                        void act(
+                          () =>
+                            rpc.messaging.connections.revoke({
+                              connectionId: connection.id,
+                              requestVersion: connection.requestVersion,
+                            }),
+                          "connection",
+                        )
+                      }
+                    >
+                      <Trans>Revoke</Trans>
+                    </Button>
+                  ) : null}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="mt-5 rounded-xl border border-border px-4 py-4">
+        <h3 className="text-sm font-semibold text-foreground">
+          <Trans>Team conversations</Trans>
+        </h3>
+        {externalConversations.length === 0 ? (
+          <p className="mt-3 text-[13px] text-muted-foreground/70">
+            <Trans>No team conversations yet.</Trans>
+          </p>
+        ) : (
+          <ul className="mt-3 space-y-3">
+            {externalConversations.map((conversation) => {
+              const bot = bots.find((candidate) => candidate.id === conversation.botId);
+              const open = settingsConversationId === conversation.id;
+              return (
+                <li key={conversation.id} className="text-[14px] text-foreground/75">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="min-w-0 truncate">
+                      {conversation.displayName || t`External conversation`}
+                      <span className="ml-2 text-[12px] text-muted-foreground/70">
+                        {providerLabel(conversation.provider)}
+                      </span>
+                    </span>
+                    <Button
+                      variant="secondary"
+                      className="rounded-full"
+                      onClick={() => setSettingsConversationId(open ? null : conversation.id)}
+                    >
+                      {open ? <Trans>Close</Trans> : <Trans>Settings</Trans>}
+                    </Button>
+                  </div>
+                  {open && bot ? (
+                    <div className="mt-4 rounded-lg border border-border px-3 py-3">
+                      <ExternalConversationSettings
+                        conversation={conversation}
+                        bot={bot}
+                        onSave={async (policy) => {
+                          await rpc.externalConversations.updatePolicy({
+                            externalConversationId: conversation.id,
+                            ...policy,
+                          });
+                          await refresh();
+                        }}
+                      />
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+  if (embedded) return content;
+
   return (
     <Dialog
       open
@@ -291,338 +623,7 @@ export function MessagingSettingsOverlay({
           </DialogClose>
         </div>
 
-        {error ? <p className="mt-4 text-[13px] text-destructive">{error}</p> : null}
-        <SlackWorkspaceSettings
-          key={`${ownerKey}:${spaceId}:${generation}`}
-          api={installationApi}
-          bots={bots}
-          current={isCurrent}
-          outcome={slackOutcome}
-        />
-
-        <section className="mt-8 rounded-xl border border-border px-4 py-4">
-          <h3 className="text-[15px] font-medium text-foreground">
-            <Trans>Chat apps</Trans>
-          </h3>
-          {status ? (
-            <p className="mt-3 text-[13px] text-muted-foreground/70">
-              {status.providers.map(providerLabel).join(" · ")}
-            </p>
-          ) : null}
-          {status?.identities.length ? (
-            <ul className="mt-3 space-y-3">
-              {status.identities.map((identity) => (
-                <li
-                  key={identity.id}
-                  className="flex items-center justify-between gap-3 text-[14px] text-foreground/75"
-                >
-                  <span>
-                    {providerLabel(identity.provider)} · {identity.address}{" "}
-                    <span className="text-[12px] text-muted-foreground/70">
-                      → {identity.botName}
-                    </span>
-                  </span>
-                  <Button
-                    variant="secondary"
-                    className="rounded-full"
-                    onClick={() =>
-                      void act(() => rpc.messaging.identities.unlink({ identityId: identity.id }))
-                    }
-                  >
-                    <Trans>Unlink</Trans>
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-3 text-[14px] text-foreground/75">
-              <Trans>No chat apps linked yet.</Trans>
-            </p>
-          )}
-          <div className="mt-4 flex flex-wrap items-center gap-2">
-            <NativeSelect
-              aria-label={t`Bot to link`}
-              value={linkBotId}
-              onChange={(event) => {
-                linkVersion.current += 1;
-                linkActionController.current?.abort();
-                pollController.current?.abort();
-                setLinkBotId(event.target.value);
-                setLinkCode(null);
-              }}
-            >
-              <NativeSelectOption value="">{t`Choose a bot…`}</NativeSelectOption>
-              {bots.map((bot) => (
-                <NativeSelectOption key={bot.id} value={bot.id}>
-                  {bot.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            <Button
-              className="rounded-full"
-              disabled={!linkBotId || !status?.providers.length || actionBusy}
-              onClick={() =>
-                void act(async () => {
-                  const version = linkVersion.current;
-                  const issued = await rpc.messaging.link.start(
-                    { botId: linkBotId },
-                    { signal: actionController.current?.signal },
-                  );
-                  if (
-                    isCurrent() &&
-                    version === linkVersion.current &&
-                    !actionController.current?.signal.aborted
-                  ) {
-                    setPollError(false);
-                    setLinkCode({
-                      ...issued,
-                      binding,
-                      botId: linkBotId,
-                      identityIds:
-                        status?.identities
-                          .filter((identity) => identity.botId === linkBotId)
-                          .map((identity) => identity.id) ?? [],
-                    });
-                  }
-                }, "link")
-              }
-            >
-              <Trans>Link a chat app</Trans>
-            </Button>
-          </div>
-          {linkCode ? (
-            <p className="mt-3 text-[14px] text-foreground/75" data-testid="messaging-link-code">
-              <Trans>
-                Send <span className="font-mono text-foreground">{linkCode.code}</span> to the line
-                from your chat app within 10 minutes. You'll get a confirmation reply once linked.
-              </Trans>
-            </p>
-          ) : null}
-          {linkCode && pollError ? (
-            <div role="status" className="mt-2 text-[13px] text-muted-foreground">
-              <Trans>Could not check the connection.</Trans>{" "}
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => setPollRevision((value) => value + 1)}
-              >
-                <Trans>Retry</Trans>
-              </Button>
-            </div>
-          ) : null}
-        </section>
-
-        <section className="mt-5 rounded-xl border border-border px-4 py-4">
-          <h3 className="text-[15px] font-medium text-foreground">
-            <Trans>Channels</Trans>
-          </h3>
-          {channels.length === 0 ? (
-            <p className="mt-3 text-[13px] text-muted-foreground/70">
-              <Trans>No group chats yet.</Trans>
-            </p>
-          ) : (
-            <ul className="mt-3 space-y-3">
-              {channels.map((channel) => (
-                <li
-                  key={channel.id}
-                  className="flex items-center justify-between gap-3 text-[14px] text-foreground/75"
-                >
-                  <span>
-                    {channel.name ?? t`Group`}{" "}
-                    <span className="text-[12px] text-muted-foreground/70">
-                      {channelMeta(channel)}
-                    </span>
-                  </span>
-                  <span className="flex gap-2">
-                    {channel.status === "invited" ? (
-                      <>
-                        <Button
-                          className="rounded-full"
-                          onClick={() =>
-                            void act(() =>
-                              rpc.messaging.channels.respond({
-                                membershipId: channel.id,
-                                accept: true,
-                              }),
-                            )
-                          }
-                        >
-                          <Trans>Approve</Trans>
-                        </Button>
-                        <Button
-                          variant="secondary"
-                          className="rounded-full"
-                          onClick={() =>
-                            void act(() =>
-                              rpc.messaging.channels.respond({
-                                membershipId: channel.id,
-                                accept: false,
-                              }),
-                            )
-                          }
-                        >
-                          <Trans>Decline</Trans>
-                        </Button>
-                      </>
-                    ) : null}
-                    {channel.status === "approved" ? (
-                      <Button
-                        variant="secondary"
-                        className="rounded-full"
-                        onClick={() =>
-                          void act(() => rpc.messaging.channels.leave({ membershipId: channel.id }))
-                        }
-                      >
-                        <Trans>Leave</Trans>
-                      </Button>
-                    ) : null}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        <section className="mt-5 rounded-xl border border-border px-4 py-4">
-          <h3 className="text-[15px] font-medium text-foreground">
-            <Trans>Agent connections</Trans>
-          </h3>
-          {connections.length === 0 ? (
-            <p className="mt-3 text-[13px] text-muted-foreground/70">
-              <Trans>No agent connections yet.</Trans>
-            </p>
-          ) : (
-            <ul className="mt-3 space-y-3">
-              {connections.map((connection) => (
-                <li
-                  key={connection.id}
-                  className="flex items-center justify-between gap-3 text-[14px] text-foreground/75"
-                >
-                  <span>
-                    {connection.peerOwnerLabel}
-                    {"'s "}
-                    {connection.peerBotName}{" "}
-                    <span className="text-[12px] text-muted-foreground/70">
-                      {connection.status}
-                    </span>
-                  </span>
-                  <span className="flex gap-2">
-                    {connection.status === "pending" && connection.incoming ? (
-                      <>
-                        <Button
-                          className="rounded-full"
-                          disabled={!hasRequestVersion(connection)}
-                          onClick={() =>
-                            void act(
-                              () =>
-                                rpc.messaging.connections.respond({
-                                  connectionId: connection.id,
-                                  requestVersion: connection.requestVersion,
-                                  accept: true,
-                                }),
-                              "connection",
-                            )
-                          }
-                        >
-                          <Trans>Approve</Trans>
-                        </Button>
-                        <Button
-                          variant="secondary"
-                          className="rounded-full"
-                          disabled={!hasRequestVersion(connection)}
-                          onClick={() =>
-                            void act(
-                              () =>
-                                rpc.messaging.connections.respond({
-                                  connectionId: connection.id,
-                                  requestVersion: connection.requestVersion,
-                                  accept: false,
-                                }),
-                              "connection",
-                            )
-                          }
-                        >
-                          <Trans>Decline</Trans>
-                        </Button>
-                      </>
-                    ) : null}
-                    {connection.status === "approved" ? (
-                      <Button
-                        variant="secondary"
-                        className="rounded-full"
-                        disabled={!hasRequestVersion(connection)}
-                        onClick={() =>
-                          void act(
-                            () =>
-                              rpc.messaging.connections.revoke({
-                                connectionId: connection.id,
-                                requestVersion: connection.requestVersion,
-                              }),
-                            "connection",
-                          )
-                        }
-                      >
-                        <Trans>Revoke</Trans>
-                      </Button>
-                    ) : null}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        <section className="mt-5 rounded-xl border border-border px-4 py-4">
-          <h3 className="text-[15px] font-medium text-foreground">
-            <Trans>Team conversations</Trans>
-          </h3>
-          {externalConversations.length === 0 ? (
-            <p className="mt-3 text-[13px] text-muted-foreground/70">
-              <Trans>No team conversations yet.</Trans>
-            </p>
-          ) : (
-            <ul className="mt-3 space-y-3">
-              {externalConversations.map((conversation) => {
-                const bot = bots.find((candidate) => candidate.id === conversation.botId);
-                const open = settingsConversationId === conversation.id;
-                return (
-                  <li key={conversation.id} className="text-[14px] text-foreground/75">
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="min-w-0 truncate">
-                        {conversation.displayName || t`External conversation`}
-                        <span className="ml-2 text-[12px] text-muted-foreground/70">
-                          {providerLabel(conversation.provider)}
-                        </span>
-                      </span>
-                      <Button
-                        variant="secondary"
-                        className="rounded-full"
-                        onClick={() => setSettingsConversationId(open ? null : conversation.id)}
-                      >
-                        {open ? <Trans>Close</Trans> : <Trans>Settings</Trans>}
-                      </Button>
-                    </div>
-                    {open && bot ? (
-                      <div className="mt-4 rounded-lg border border-border px-3 py-3">
-                        <ExternalConversationSettings
-                          conversation={conversation}
-                          bot={bot}
-                          onSave={async (policy) => {
-                            await rpc.externalConversations.updatePolicy({
-                              externalConversationId: conversation.id,
-                              ...policy,
-                            });
-                            await refresh();
-                          }}
-                        />
-                      </div>
-                    ) : null}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
+        {content}
       </DialogContent>
     </Dialog>
   );

@@ -49,7 +49,8 @@ for (const colorScheme of ["light", "dark"] as const) {
     await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
     await openUserSettings(page, "usage");
     const usage = page.getByTestId("usage-settings");
-    await expect(usage.getByText("2 runs · 201 tokens", { exact: true })).toBeVisible();
+    await expect(usage.getByText("Runs", { exact: true })).toBeVisible();
+    await expect(usage.getByText("201", { exact: true })).toBeVisible();
     await expect(
       usage.getByText("Token totals missing for 1 of 3 model calls", { exact: true }),
     ).toBeVisible();

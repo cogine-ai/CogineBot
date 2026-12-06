@@ -18,16 +18,18 @@ import {
   FieldGroup,
   FieldLabel,
   Input,
+  NativeSelect,
+  NativeSelectOption,
   Switch,
   Tabs,
   TabsList,
   TabsTrigger,
 } from "@rakazo/ui-web";
 import { X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { McpToolAccess } from "../components/integrations/McpToolAccess";
 import { connectMcpOauth, MCP_OAUTH_CHANNEL } from "../lib/mcp-connect";
-import { rpc } from "../lib/rpc";
+import { useSpaceRpc } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
 
 function oauthStatusText(server: McpServer): string | null {
@@ -46,11 +48,16 @@ function oauthActionLabel(server: McpServer, pending: boolean): string {
 export function McpServersOverlay({
   onClose,
   reviewServerId,
+  view,
+  onAdded,
 }: {
   onClose: () => void;
   reviewServerId?: string;
+  view?: "list" | "add";
+  onAdded?: () => void;
 }) {
   const { t } = useLingui();
+  const rpc = useSpaceRpc();
   const [servers, setServers] = useState<McpServer[]>([]);
   const displayedServers = reviewServerId
     ? servers.filter(({ id }) => id === reviewServerId)
@@ -60,6 +67,7 @@ export function McpServersOverlay({
   const [name, setName] = useState("");
   const [endpoint, setEndpoint] = useState("");
   const [secret, setSecret] = useState("");
+  const [authentication, setAuthentication] = useState<"none" | "bearer" | "header">("none");
   const [headerName, setHeaderName] = useState("Authorization");
   const [headerValue, setHeaderValue] = useState("");
   const [command, setCommand] = useState("");
@@ -68,6 +76,15 @@ export function McpServersOverlay({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [oauthPending, setOauthPending] = useState<string | null>(null);
+  const mounted = useRef(false);
+  const adding = useRef(false);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   async function refresh() {
     setServers(await rpc.mcp.servers.list());
@@ -75,7 +92,7 @@ export function McpServersOverlay({
 
   useEffect(() => {
     void refresh().catch((err: unknown) => setError(errorText(err, t`Could not load MCP servers`)));
-  }, []);
+  }, [rpc]);
 
   useEffect(() => {
     // BroadcastChannel instead of window.opener messaging: provider login
@@ -88,9 +105,10 @@ export function McpServersOverlay({
       void refresh().catch(() => undefined);
     };
     return () => channel.close();
-  }, []);
+  }, [rpc]);
 
   async function addServer() {
+    if (adding.current) return;
     setError(null);
     if (!name.trim()) {
       setError(t`Add a server name.`);
@@ -104,12 +122,15 @@ export function McpServersOverlay({
       setError(t`Add a stdio command.`);
       return;
     }
+    adding.current = true;
     setSaving(true);
     try {
       const slug = deriveMcpSlug(name);
-      const headers = headerValue.trim()
-        ? { [headerName.trim() || "Authorization"]: headerValue.trim() }
-        : {};
+      const headers =
+        (!view || authentication === "header") && headerValue.trim()
+          ? { [headerName.trim() || "Authorization"]: headerValue.trim() }
+          : {};
+      const accessToken = (!view || authentication === "bearer") && secret ? secret : undefined;
       await (transport === "stdio"
         ? rpc.mcp.servers.create({
             slug,
@@ -118,7 +139,7 @@ export function McpServersOverlay({
             command: command.trim(),
             args: args.split(/\s+/).filter(Boolean),
             env: {},
-            secret: secret || undefined,
+            secret: accessToken,
             enabled: true,
             verbatimResults,
           })
@@ -128,21 +149,30 @@ export function McpServersOverlay({
             transport,
             endpoint: endpoint.trim(),
             headers,
-            secret: secret || undefined,
+            secret: accessToken,
             enabled: true,
             verbatimResults,
           }));
-      await refresh();
+      if (!mounted.current) return;
+      if (onAdded) {
+        onAdded();
+        return;
+      }
       setName("");
       setEndpoint("");
       setSecret("");
+      setAuthentication("none");
       setHeaderValue("");
       setCommand("");
       setArgs("");
       setVerbatimResults(false);
+      await refresh().catch((err: unknown) =>
+        setError(errorText(err, t`Could not load MCP servers`)),
+      );
     } catch (err) {
       setError(errorText(err, t`Could not add MCP server`));
     } finally {
+      adding.current = false;
       setSaving(false);
     }
   }
@@ -156,7 +186,7 @@ export function McpServersOverlay({
         setOauthPending(null);
         return;
       }
-      const result = await connectMcpOauth(server.id);
+      const result = await connectMcpOauth(server.id, undefined, rpc);
       if (result !== "cancelled") setOauthPending(null);
       await refresh();
       if (result === "connected") return;
@@ -203,6 +233,299 @@ export function McpServersOverlay({
     }
   }
 
+  const secretField = (
+    <Field>
+      <FieldLabel htmlFor="mcp-secret">
+        <Trans>Access token (optional)</Trans>
+      </FieldLabel>
+      <Input
+        id="mcp-secret"
+        type="password"
+        value={secret}
+        onChange={(e) => setSecret(e.target.value)}
+        placeholder={t`Stored encrypted`}
+      />
+    </Field>
+  );
+  const headerFields =
+    transport !== "stdio" && (!view || authentication === "header") ? (
+      <div className="grid grid-cols-[.7fr_1fr] gap-2">
+        <Input
+          aria-label={t`Header name`}
+          value={headerName}
+          onChange={(e) => setHeaderName(e.target.value)}
+        />
+        <Input
+          aria-label={t`Header value`}
+          type="password"
+          value={headerValue}
+          onChange={(e) => setHeaderValue(e.target.value)}
+          placeholder={t`Optional header value`}
+        />
+      </div>
+    ) : null;
+  const content = (
+    <div className={view ? undefined : "flex min-h-0 flex-col"}>
+      {error ? (
+        <p
+          role="alert"
+          className="mx-6 mt-5 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+        >
+          {error}
+        </p>
+      ) : null}
+      <div
+        className={[
+          "grid min-h-0 auto-rows-max grid-cols-1 gap-5",
+          !view && "rk-scroll overflow-y-auto p-6",
+          !view && !reviewServerId && "lg:grid-cols-2",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+      >
+        <Card
+          hidden={Boolean(reviewServerId) || view === "list"}
+          className={view ? "max-w-xl self-start bg-transparent shadow-none ring-0" : "self-start"}
+        >
+          {!view ? (
+            <CardHeader>
+              <CardTitle>
+                <Trans>Add server</Trans>
+              </CardTitle>
+            </CardHeader>
+          ) : null}
+          <CardContent className={view ? "px-0" : undefined}>
+            <FieldGroup className="gap-4">
+              <Field>
+                <FieldLabel htmlFor="mcp-name">
+                  <Trans>Server name</Trans>
+                </FieldLabel>
+                <Input
+                  id="mcp-name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Mobbin"
+                />
+              </Field>
+              <Tabs
+                value={transport}
+                onValueChange={(value) => {
+                  setTransport(value as McpTransport);
+                  if (value === "stdio" && authentication === "header") setAuthentication("none");
+                }}
+              >
+                <TabsList className="w-full">
+                  <TabsTrigger value="streamable_http">HTTP</TabsTrigger>
+                  <TabsTrigger value="sse">SSE</TabsTrigger>
+                  <TabsTrigger value="stdio">STDIO</TabsTrigger>
+                </TabsList>
+              </Tabs>
+              {transport === "stdio" ? (
+                <>
+                  <Field>
+                    <FieldLabel htmlFor="mcp-command">
+                      <Trans>Command</Trans>
+                    </FieldLabel>
+                    <Input
+                      id="mcp-command"
+                      value={command}
+                      onChange={(e) => setCommand(e.target.value)}
+                      placeholder="/opt/mcp-server"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="mcp-args">
+                      <Trans>Arguments</Trans>
+                    </FieldLabel>
+                    <Input
+                      id="mcp-args"
+                      value={args}
+                      onChange={(e) => setArgs(e.target.value)}
+                      placeholder="--stdio"
+                    />
+                  </Field>
+                </>
+              ) : (
+                <Field>
+                  <FieldLabel htmlFor="mcp-endpoint">
+                    <Trans>Server URL</Trans>
+                  </FieldLabel>
+                  <Input
+                    id="mcp-endpoint"
+                    value={endpoint}
+                    onChange={(e) => setEndpoint(e.target.value)}
+                    placeholder="https://api.mobbin.com/mcp"
+                  />
+                </Field>
+              )}
+              {view ? (
+                <>
+                  <Field>
+                    <FieldLabel htmlFor="mcp-authentication">
+                      <Trans>Authentication</Trans>
+                    </FieldLabel>
+                    <NativeSelect
+                      id="mcp-authentication"
+                      value={authentication}
+                      className="w-full"
+                      disabled={saving}
+                      onChange={(event) => {
+                        setAuthentication(event.target.value as typeof authentication);
+                        setSecret("");
+                        setHeaderValue("");
+                      }}
+                    >
+                      <NativeSelectOption value="none">{t`No authentication`}</NativeSelectOption>
+                      <NativeSelectOption value="bearer">{t`Bearer token`}</NativeSelectOption>
+                      {transport !== "stdio" ? (
+                        <NativeSelectOption value="header">{t`Header`}</NativeSelectOption>
+                      ) : null}
+                    </NativeSelect>
+                  </Field>
+                  {authentication === "bearer" ? secretField : null}
+                  {headerFields}
+                  <p className="text-xs text-muted-foreground">
+                    <Trans>Credentials are encrypted and never sent to the model.</Trans>
+                  </p>
+                </>
+              ) : null}
+              <details className="group rounded-xl border border-border">
+                <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2.5 text-sm text-foreground">
+                  <span>
+                    <Trans>Advanced</Trans>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="text-muted-foreground transition-transform group-open:rotate-90"
+                  >
+                    ›
+                  </span>
+                </summary>
+                <div className="space-y-4 border-t border-border p-3">
+                  <Field orientation="horizontal">
+                    <Switch
+                      id="mcp-verbatim-results"
+                      checked={verbatimResults}
+                      disabled={saving}
+                      onCheckedChange={setVerbatimResults}
+                    />
+                    <FieldLabel htmlFor="mcp-verbatim-results">
+                      <Trans>Keep tool results whole</Trans>
+                    </FieldLabel>
+                  </Field>
+                  {!view ? (
+                    <>
+                      {secretField}
+                      {headerFields}
+                    </>
+                  ) : null}
+                </div>
+              </details>
+            </FieldGroup>
+            <div className={view ? "mt-5 flex gap-2" : "mt-5"}>
+              <Button
+                type="button"
+                className={view ? undefined : "w-full"}
+                disabled={saving}
+                onClick={() => void addServer()}
+              >
+                {saving ? <Trans>Adding…</Trans> : <Trans>Add server</Trans>}
+              </Button>
+              {view ? (
+                <Button type="button" variant="ghost" onClick={onClose}>
+                  <Trans>Cancel</Trans>
+                </Button>
+              ) : null}
+            </div>
+          </CardContent>
+        </Card>
+        <div hidden={view === "add"}>
+          <h2 className="text-sm font-semibold text-foreground">
+            <Trans>Configured servers</Trans>
+          </h2>
+          <div className={view ? "mt-2 divide-y divide-border" : "mt-3 space-y-2"}>
+            {displayedServers.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-border p-5 text-sm text-muted-foreground">
+                <Trans>No MCP servers yet.</Trans>
+              </p>
+            ) : (
+              displayedServers.map((server) => {
+                const statusText = oauthStatusText(server);
+                const oauthAvailable = server.transport !== "stdio" || server.stdioOAuthConfigured;
+                return (
+                  <Card
+                    key={server.id}
+                    size="sm"
+                    className={view ? "rounded-none bg-transparent shadow-none ring-0" : undefined}
+                  >
+                    <CardContent className={view ? "px-0" : undefined}>
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium text-foreground">{server.name}</span>
+                        <Badge variant="secondary" className="uppercase">
+                          {server.transport.replace("_", " ")}
+                        </Badge>
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {server.endpoint ?? server.command ?? server.slug}
+                      </p>
+                      {statusText ? (
+                        <p
+                          className={`mt-2 text-[11px] ${server.oauthStatus === "reconnect" ? "text-warning" : "text-muted-foreground"}`}
+                        >
+                          {statusText}
+                        </p>
+                      ) : null}
+                      <McpToolAccess server={server} onSaved={refresh} />
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {oauthAvailable && (server.enabled || server.transport !== "stdio") ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={oauthPending === server.id}
+                            onClick={() => void connectOAuth(server)}
+                          >
+                            {oauthActionLabel(server, oauthPending === server.id)}
+                          </Button>
+                        ) : null}
+                        {oauthAvailable &&
+                        (server.oauthStatus === "connected" ||
+                          server.oauthStatus === "reconnect") ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={oauthPending === server.id}
+                            onClick={() => void disconnectOAuth(server)}
+                          >
+                            <Trans>Disconnect</Trans>
+                          </Button>
+                        ) : null}
+                        <Button
+                          type="button"
+                          variant={confirmingDelete === server.id ? "destructive" : "outline"}
+                          size="sm"
+                          className="ml-auto"
+                          onClick={() => void deleteServer(server)}
+                        >
+                          {confirmingDelete === server.id ? (
+                            <Trans>Confirm delete</Trans>
+                          ) : (
+                            <Trans>Delete</Trans>
+                          )}
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+  if (view) return content;
+
   return (
     <Dialog
       open
@@ -224,234 +547,7 @@ export function McpServersOverlay({
             <X />
           </DialogClose>
         </DialogHeader>
-        {error ? (
-          <p
-            role="alert"
-            className="mx-6 mt-5 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
-          >
-            {error}
-          </p>
-        ) : null}
-        <div
-          className={[
-            "rk-scroll grid min-h-0 auto-rows-max grid-cols-1 gap-5 overflow-y-auto p-6",
-            !reviewServerId && "lg:grid-cols-2",
-          ]
-            .filter(Boolean)
-            .join(" ")}
-        >
-          <Card hidden={Boolean(reviewServerId)} className="self-start">
-            <CardHeader>
-              <CardTitle>
-                <Trans>Add server</Trans>
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <FieldGroup className="gap-4">
-                <Field>
-                  <FieldLabel htmlFor="mcp-name">
-                    <Trans>Server name</Trans>
-                  </FieldLabel>
-                  <Input
-                    id="mcp-name"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Mobbin"
-                  />
-                </Field>
-                <Tabs
-                  value={transport}
-                  onValueChange={(value) => setTransport(value as McpTransport)}
-                >
-                  <TabsList className="w-full">
-                    <TabsTrigger value="streamable_http">HTTP</TabsTrigger>
-                    <TabsTrigger value="sse">SSE</TabsTrigger>
-                    <TabsTrigger value="stdio">STDIO</TabsTrigger>
-                  </TabsList>
-                </Tabs>
-                {transport === "stdio" ? (
-                  <>
-                    <Field>
-                      <FieldLabel htmlFor="mcp-command">
-                        <Trans>Command</Trans>
-                      </FieldLabel>
-                      <Input
-                        id="mcp-command"
-                        value={command}
-                        onChange={(e) => setCommand(e.target.value)}
-                        placeholder="/opt/mcp-server"
-                      />
-                    </Field>
-                    <Field>
-                      <FieldLabel htmlFor="mcp-args">
-                        <Trans>Arguments</Trans>
-                      </FieldLabel>
-                      <Input
-                        id="mcp-args"
-                        value={args}
-                        onChange={(e) => setArgs(e.target.value)}
-                        placeholder="--stdio"
-                      />
-                    </Field>
-                  </>
-                ) : (
-                  <Field>
-                    <FieldLabel htmlFor="mcp-endpoint">
-                      <Trans>Server URL</Trans>
-                    </FieldLabel>
-                    <Input
-                      id="mcp-endpoint"
-                      value={endpoint}
-                      onChange={(e) => setEndpoint(e.target.value)}
-                      placeholder="https://api.mobbin.com/mcp"
-                    />
-                  </Field>
-                )}
-                <details className="group rounded-xl border border-border">
-                  <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2.5 text-sm text-foreground">
-                    <span>
-                      <Trans>Advanced</Trans>
-                    </span>
-                    <span
-                      aria-hidden="true"
-                      className="text-muted-foreground transition-transform group-open:rotate-90"
-                    >
-                      ›
-                    </span>
-                  </summary>
-                  <div className="space-y-4 border-t border-border p-3">
-                    <Field orientation="horizontal">
-                      <Switch
-                        id="mcp-verbatim-results"
-                        checked={verbatimResults}
-                        disabled={saving}
-                        onCheckedChange={setVerbatimResults}
-                      />
-                      <FieldLabel htmlFor="mcp-verbatim-results">
-                        <Trans>Keep tool results whole</Trans>
-                      </FieldLabel>
-                    </Field>
-                    <Field>
-                      <FieldLabel htmlFor="mcp-secret">
-                        <Trans>Access token (optional)</Trans>
-                      </FieldLabel>
-                      <Input
-                        id="mcp-secret"
-                        type="password"
-                        value={secret}
-                        onChange={(e) => setSecret(e.target.value)}
-                        placeholder={t`Stored encrypted`}
-                      />
-                    </Field>
-                    {transport !== "stdio" ? (
-                      <div className="grid grid-cols-[.7fr_1fr] gap-2">
-                        <Input
-                          aria-label={t`Header name`}
-                          value={headerName}
-                          onChange={(e) => setHeaderName(e.target.value)}
-                        />
-                        <Input
-                          aria-label={t`Header value`}
-                          type="password"
-                          value={headerValue}
-                          onChange={(e) => setHeaderValue(e.target.value)}
-                          placeholder={t`Optional header value`}
-                        />
-                      </div>
-                    ) : null}
-                  </div>
-                </details>
-              </FieldGroup>
-              <Button
-                type="button"
-                className="mt-5 w-full"
-                disabled={saving}
-                onClick={() => void addServer()}
-              >
-                {saving ? <Trans>Adding…</Trans> : <Trans>Add server</Trans>}
-              </Button>
-            </CardContent>
-          </Card>
-          <div>
-            <h2 className="text-[15px] font-medium text-foreground">
-              <Trans>Configured servers</Trans>
-            </h2>
-            <div className="mt-3 space-y-2">
-              {displayedServers.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-border p-5 text-sm text-muted-foreground">
-                  <Trans>No MCP servers yet.</Trans>
-                </p>
-              ) : (
-                displayedServers.map((server) => {
-                  const statusText = oauthStatusText(server);
-                  const oauthAvailable =
-                    server.transport !== "stdio" || server.stdioOAuthConfigured;
-                  return (
-                    <Card key={server.id} size="sm">
-                      <CardContent>
-                        <div className="flex items-center justify-between">
-                          <span className="font-medium text-foreground">{server.name}</span>
-                          <Badge variant="secondary" className="uppercase">
-                            {server.transport.replace("_", " ")}
-                          </Badge>
-                        </div>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          {server.endpoint ?? server.command ?? server.slug}
-                        </p>
-                        {statusText ? (
-                          <p
-                            className={`mt-2 text-[11px] ${server.oauthStatus === "reconnect" ? "text-warning" : "text-muted-foreground"}`}
-                          >
-                            {statusText}
-                          </p>
-                        ) : null}
-                        <McpToolAccess server={server} onSaved={refresh} />
-                        <div className="mt-3 flex flex-wrap gap-2">
-                          {oauthAvailable && (server.enabled || server.transport !== "stdio") ? (
-                            <Button
-                              type="button"
-                              size="sm"
-                              disabled={oauthPending === server.id}
-                              onClick={() => void connectOAuth(server)}
-                            >
-                              {oauthActionLabel(server, oauthPending === server.id)}
-                            </Button>
-                          ) : null}
-                          {oauthAvailable &&
-                          (server.oauthStatus === "connected" ||
-                            server.oauthStatus === "reconnect") ? (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              disabled={oauthPending === server.id}
-                              onClick={() => void disconnectOAuth(server)}
-                            >
-                              <Trans>Disconnect</Trans>
-                            </Button>
-                          ) : null}
-                          <Button
-                            type="button"
-                            variant={confirmingDelete === server.id ? "destructive" : "outline"}
-                            size="sm"
-                            className="ml-auto"
-                            onClick={() => void deleteServer(server)}
-                          >
-                            {confirmingDelete === server.id ? (
-                              <Trans>Confirm delete</Trans>
-                            ) : (
-                              <Trans>Delete</Trans>
-                            )}
-                          </Button>
-                        </div>
-                      </CardContent>
-                    </Card>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
+        {content}
       </DialogContent>
     </Dialog>
   );

@@ -8187,3 +8187,31 @@ msgstr "Plano"
 #: src/pages/T3ActivityEntry.tsx
 msgid "To-do list"
 msgstr "Lista de tarefas"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Theme"
+msgstr "Tema"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Runs"
+msgstr "Execuções"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Tokens"
+msgstr "Tokens"
+
+#: src/pages/BillingSettingsPanel.tsx
+msgid "Price"
+msgstr "Preço"
+
+#: src/pages/shell/bot-credentials.tsx
+msgid "Credential actions"
+msgstr "Ações da credencial"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Authentication"
+msgstr "Autenticação"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Header"
+msgstr "Cabeçalho"

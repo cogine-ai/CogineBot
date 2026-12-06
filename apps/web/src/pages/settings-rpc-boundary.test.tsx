@@ -34,6 +34,7 @@ vi.mock("./AccountSettingsOverlay", () => ({
 }));
 vi.mock("./BillingSettingsPanel", () => ({ BillingSettingsPanel: () => null }));
 vi.mock("./KnowledgeSection", () => ({ SpaceMemorySection: () => null }));
+vi.mock("../components/DisconnectProviderButton", () => ({ DisconnectProviderButton: () => null }));
 vi.mock("@rakazo/ui-web", async (importOriginal) => {
   const actual = await importOriginal<typeof UiWeb>();
   const Pass = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
@@ -247,9 +248,9 @@ async function setup() {
     );
   };
   const click = async (name: string) => {
-    const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
-      (node) => node.textContent?.trim() === name,
-    );
+    const button = [
+      ...container.querySelectorAll<HTMLElement>('button, input[type="checkbox"], [role="switch"]'),
+    ].find((node) => node.textContent?.trim() === name || node.getAttribute("aria-label") === name);
     if (!button) throw new Error(`Missing ${name}`);
     await act(async () => button.click());
   };
@@ -369,7 +370,7 @@ it("uses the edited memory and never publishes a previous target's late save", a
   }
 });
 
-it("keeps navigation and the target locked while the edited memory save is pending", async () => {
+it("keeps a pending memory save scoped while allowing navigation", async () => {
   const h = await setup();
   const pending = deferred<unknown>();
   h.held.set("memory/setDefaultScope", pending.promise);
@@ -396,14 +397,16 @@ it("keeps navigation and the target locked while the edited memory save is pendi
     expect(h.calls.find((call) => call.path === "memory/setDefaultScope")?.space).toBe("space-b");
     expect(
       h.container.querySelector<HTMLButtonElement>('[data-testid="settings-space"]')?.disabled,
-    ).toBe(true);
-    expect(
-      h.container.querySelector<HTMLButtonElement>('[data-testid="settings-nav-models"]')?.disabled,
-    ).toBe(true);
+    ).toBe(false);
+    await act(async () =>
+      h.container.querySelector<HTMLButtonElement>('[data-testid="settings-nav-models"]')!.click(),
+    );
     await act(async () => pending.resolve({ ...memory, defaultMemoryScope: "shared" }));
     expect(
-      h.container.querySelector<HTMLButtonElement>('[data-testid="settings-space"]')?.disabled,
-    ).toBe(false);
+      h.container
+        .querySelector('[data-testid="settings-nav-models"]')
+        ?.getAttribute("aria-current"),
+    ).toBe("page");
   } finally {
     await h.close();
   }

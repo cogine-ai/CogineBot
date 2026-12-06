@@ -456,7 +456,6 @@ for (const copy of [
   {
     id: "de",
     locale: "Deutsch",
-    manage: "Manage messaging settings",
     bot: "Bot to link",
     link: "Link a chat app",
     instruction:
@@ -465,7 +464,6 @@ for (const copy of [
   {
     id: "ru",
     locale: "Русский",
-    manage: "Управление настройками обмена сообщениями",
     bot: "Бот для ссылки",
     link: "Связать приложение чата",
     instruction:
@@ -507,7 +505,7 @@ for (const copy of [
     const overlay = await settings(page, name);
     await overlay.getByTestId("ui-locale-select").click();
     await overlay.getByRole("option", { name: copy.locale, exact: true }).click();
-    await overlay.getByRole("button", { name: copy.manage, exact: true }).click();
+    await overlay.getByTestId("settings-nav-messaging").click();
     const messaging = page.getByTestId("messaging-settings");
     await messaging.getByLabel(copy.bot).selectOption(botId);
     await messaging.getByRole("button", { name: copy.link, exact: true }).click();
@@ -568,7 +566,7 @@ test("an identity reassigned to the selected bot completes its original link cod
   });
   const { name, botId } = await account(page, "link-recovery");
   const overlay = await settings(page, name);
-  await overlay.getByRole("button", { name: "Manage messaging settings" }).click();
+  await overlay.getByTestId("settings-nav-messaging").click();
   const messaging = page.getByTestId("messaging-settings");
   await messaging.getByLabel("Bot to link").selectOption(botId);
   await messaging.getByRole("button", { name: "Link a chat app" }).click();
@@ -647,7 +645,7 @@ test("changing the link Bot preserves a completed messaging mutation refresh", a
     await page.reload();
     await expect(page.getByTestId("shell-root")).toHaveAttribute("data-ready", "true");
     const overlay = await settings(page, name);
-    await overlay.getByRole("button", { name: "Manage messaging settings", exact: true }).click();
+    await overlay.getByTestId("settings-nav-messaging").click();
     const messaging = page.getByTestId("messaging-settings");
     await expect(messaging.getByText("Telegram · synthetic-line")).toBeVisible();
     await messaging.getByLabel("Bot to link").selectOption(botId);

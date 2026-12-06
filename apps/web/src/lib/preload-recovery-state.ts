@@ -1,6 +1,8 @@
 export const PRELOAD_RECOVERY_STATE_KEY = "rk:preload-recovery-state";
 const sections = [
   "general",
+  "messaging",
+  "integrations",
   "models",
   "memory",
   "voice",

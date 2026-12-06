@@ -10,6 +10,7 @@ import {
   KeyRound,
   MessagesSquare,
   Monitor,
+  Plug,
   Settings,
   ShieldCheck,
   Volume2,
@@ -20,6 +21,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ApprovalRulesSettings } from "../components/ApprovalRulesSettings";
 import { computersAreUnavailable } from "../components/ComputersUnavailableHint";
 import { ListboxSelect } from "../components/ListboxSelect";
+import type { SettingsSubpage } from "../components/SettingsGroup";
 import { SpaceCollaborationSettings } from "../components/SpaceCollaborationSettings";
 import { SpaceWebsiteAccessSettings } from "../components/SpaceWebsiteAccessSettings";
 import { createSpaceRpc } from "../lib/rpc";
@@ -33,13 +35,18 @@ import {
 } from "./AccountSettingsOverlay";
 import { BillingSettingsPanel } from "./BillingSettingsPanel";
 import { MemorySettingsOverlay } from "./MemorySettingsOverlay";
+import { MessagingSettingsOverlay } from "./MessagingSettingsOverlay";
 import { ModelSettingsOverlay } from "./ModelSettingsOverlay";
 import { ModelSettingsTitle } from "./ModelSettingsTitle";
+import type { IntegrationView } from "./PluginsOverlay";
+import { PluginsOverlay } from "./PluginsOverlay";
 import { BotCredentialsSection } from "./shell/bot-credentials";
 import { VoiceSettingsOverlay } from "./VoiceSettingsOverlay";
 
 export type SettingsSection =
   | "general"
+  | "messaging"
+  | "integrations"
   | "models"
   | "memory"
   | "voice"
@@ -77,7 +84,11 @@ export function SettingsOverlay({
   sandboxProvider,
   onSandboxProviderChange,
   messagingEnabled = false,
-  onOpenMessaging,
+  slackOutcome,
+  integrationView,
+  integrationEntry,
+  mcpReviewId,
+  onConnectionsChanged,
   memoryConfig,
   onMemoryConfigChange,
   onClose,
@@ -102,7 +113,11 @@ export function SettingsOverlay({
   sandboxProvider?: string | null;
   onSandboxProviderChange?: (sandboxProvider: string) => void;
   messagingEnabled?: boolean;
-  onOpenMessaging?: () => void;
+  slackOutcome?: string;
+  integrationView?: IntegrationView;
+  integrationEntry?: number;
+  mcpReviewId?: string;
+  onConnectionsChanged?: () => void;
   memoryConfig: SpaceMemoryConfig | null | undefined;
   onMemoryConfigChange: (config: SpaceMemoryConfig | null) => void;
   onClose: () => void;
@@ -112,14 +127,17 @@ export function SettingsOverlay({
   const panelRef = useRef<HTMLDivElement>(null);
   const usageRef = useRef<HTMLDivElement>(null);
   const [section, setSection] = useState<SettingsSection>(initialSection);
-  const [modelSubpage, setModelSubpage] = useState<{ title: string; back: () => void } | null>(
-    null,
-  );
+  const [modelSubpage, setModelSubpage] = useState<SettingsSubpage | null>(null);
   const [modelScrolled, setModelScrolled] = useState(false);
+  const [subpage, setSubpage] = useState<SettingsSubpage | null>(null);
+  const [scrolled, setScrolled] = useState(false);
+  const [headerActions, setHeaderActions] = useState<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    bodyRef.current?.scrollTo?.({ top: 0 });
+    setScrolled(false);
+  }, [section, subpage?.title]);
   useLayoutEffect(() => onSectionChange?.(section), [section, onSectionChange]);
-  const [memoryBusy, setMemoryBusy] = useState(false);
-  const [voiceBusy, setVoiceBusy] = useState(false);
-  const [collaborationBusy, setCollaborationBusy] = useState(false);
   const [keepComputerRecovery, setKeepComputerRecovery] = useState(false);
   const recoveryHoldTimer = useRef<number | undefined>(undefined);
   const showComputer =
@@ -130,9 +148,6 @@ export function SettingsOverlay({
   useLayoutEffect(() => {
     committedTarget.current = targetBinding;
     leaveRevision.current++;
-    setMemoryBusy(false);
-    setVoiceBusy(false);
-    setCollaborationBusy(false);
     return () => {
       if (committedTarget.current === targetBinding) committedTarget.current = null;
       leaveRevision.current++;
@@ -142,29 +157,22 @@ export function SettingsOverlay({
     () => committedTarget.current === targetBinding,
     [targetBinding],
   );
+  const accountBinding = useMemo(() => ({ ownerKey, currentSpaceId }), [ownerKey, currentSpaceId]);
+  const committedAccount = useRef<typeof accountBinding | null>(null);
+  useLayoutEffect(() => {
+    committedAccount.current = accountBinding;
+    return () => {
+      committedAccount.current = null;
+    };
+  }, [accountBinding]);
+  const accountCurrent = useCallback(
+    () => committedAccount.current === accountBinding,
+    [accountBinding],
+  );
   const billingClient = useMemo(
-    () => createSpaceRpc(space?.id ?? null, targetCurrent),
-    [space?.id, targetCurrent],
+    () => createSpaceRpc(currentSpaceId ?? null, accountCurrent),
+    [currentSpaceId, accountCurrent],
   );
-  const handleMemoryBusy = useCallback(
-    (busy: boolean) => {
-      if (targetCurrent()) setMemoryBusy(busy);
-    },
-    [targetCurrent],
-  );
-  const handleVoiceBusy = useCallback(
-    (busy: boolean) => {
-      if (targetCurrent()) setVoiceBusy(busy);
-    },
-    [targetCurrent],
-  );
-  const handleCollaborationBusy = useCallback(
-    (busy: boolean) => {
-      if (targetCurrent()) setCollaborationBusy(busy);
-    },
-    [targetCurrent],
-  );
-  const panelBusy = memoryBusy || voiceBusy || collaborationBusy;
   const releaseComputerRecovery = useCallback(() => {
     window.clearTimeout(recoveryHoldTimer.current);
     recoveryHoldTimer.current = undefined;
@@ -205,6 +213,9 @@ export function SettingsOverlay({
 
   const navItems: NavItem[] = [
     { id: "general", label: t`General`, icon: Settings },
+    ...(messagingEnabled
+      ? [{ id: "messaging" as const, label: t`Messaging`, icon: MessagesSquare }]
+      : []),
     { id: "models", label: t`Models`, icon: Cpu },
     { id: "memory", label: t`Memory`, icon: Brain },
     { id: "voice", label: t`Voice`, icon: Volume2 },
@@ -215,6 +226,7 @@ export function SettingsOverlay({
     ...(showComputer ? [{ id: "computer" as const, label: t`Computer`, icon: Monitor }] : []),
     ...(billingEnabled ? [{ id: "billing" as const, label: t`Billing`, icon: CreditCard }] : []),
     { id: "updates", label: t`Updates`, icon: CloudDownload },
+    { id: "integrations", label: t`Integrations`, icon: Plug },
   ];
 
   const sectionTitle =
@@ -228,14 +240,17 @@ export function SettingsOverlay({
         ? t`Close memory settings`
         : section === "voice"
           ? t`Close voice settings`
-          : t`Close user settings`;
+          : section === "messaging"
+            ? t`Close messaging settings`
+            : section === "integrations"
+              ? t`Close integrations`
+              : t`Close user settings`;
 
   async function refreshVoiceStatus() {
     await onVoiceStatusMaybeChanged?.();
   }
 
   function leaveSettings(next: () => void) {
-    if (panelBusy) return;
     const revision = ++leaveRevision.current;
     void refreshVoiceStatus()
       .catch(() => undefined)
@@ -248,20 +263,43 @@ export function SettingsOverlay({
     leaveSettings(onClose);
   }
 
-  const widePane = section === "models" || section === "voice";
+  const activeSubpage = section === "models" ? modelSubpage : subpage;
+
+  function renderNavItem(item: NavItem) {
+    const Icon = item.icon;
+    const active = item.id === section;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        data-testid={`settings-nav-${item.id}`}
+        aria-current={active ? "page" : undefined}
+        onClick={() => {
+          if (active) return;
+          leaveRevision.current++;
+          setSubpage(null);
+          setSection(item.id);
+        }}
+        className={`flex h-9 shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-start text-sm transition-colors disabled:pointer-events-none disabled:opacity-50 ${
+          active
+            ? "bg-muted text-foreground"
+            : "text-muted-foreground hover:bg-accent hover:text-foreground"
+        }`}
+      >
+        <Icon className="size-4 shrink-0" strokeWidth={1.75} />
+        <span className="whitespace-nowrap">{item.label}</span>
+      </button>
+    );
+  }
 
   return (
     <Dialog
       open
       onOpenChange={(open, details) => {
         if (open) return;
-        if (details.reason === "escape-key" && section === "models" && modelSubpage) {
+        if (details.reason === "escape-key" && activeSubpage) {
           details.cancel();
-          modelSubpage.back();
-          return;
-        }
-        if (panelBusy) {
-          details.cancel();
+          activeSubpage.back();
           return;
         }
         requestClose();
@@ -275,83 +313,67 @@ export function SettingsOverlay({
         initialFocus={() =>
           section === "usage" ? (usageRef.current ?? panelRef.current) : panelRef.current
         }
-        className={`flex max-h-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-h-[calc(100%-5rem)] ${
-          widePane
-            ? "h-[min(760px,calc(100%-2rem))] w-[min(1080px,calc(100%-2rem))] sm:max-w-[1080px]"
-            : "h-[min(720px,calc(100%-2rem))] w-[min(920px,calc(100%-2rem))] sm:max-w-[920px]"
-        }`}
+        className="flex h-[720px] max-h-[calc(100%-2rem)] w-[1040px] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-[18px] bg-card p-0 sm:max-w-[1040px]"
       >
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           <nav
             data-testid="settings-nav"
             aria-label={t`Settings`}
-            className="flex shrink-0 flex-row gap-1 overflow-x-auto border-b border-border px-3 py-3 md:w-[200px] md:flex-col md:overflow-y-auto md:border-b-0 md:border-e md:px-3 md:py-4"
+            className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-background px-3 py-3 md:w-[220px] md:flex-col md:items-stretch md:overflow-y-auto md:border-b-0 md:border-e md:px-3 md:py-4"
           >
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = item.id === section;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={`settings-nav-${item.id}`}
-                  aria-current={active ? "page" : undefined}
-                  disabled={panelBusy}
-                  onClick={() => {
+            <div className="hidden px-2.5 pb-2 text-sm font-semibold md:block">
+              <Trans>Settings</Trans>
+            </div>
+            <div className="hidden px-2.5 pb-1 text-xs font-medium text-muted-foreground md:block">
+              <Trans>Account</Trans>
+            </div>
+            {navItems.filter(({ id }) => !SPACE_SECTIONS.has(id)).map(renderNavItem)}
+            <div className="mt-3 hidden px-2.5 text-xs font-medium text-muted-foreground md:block">
+              <Trans>Space</Trans>
+            </div>
+            {space && spaces.length > 0 ? (
+              <ListboxSelect
+                options={spaces.map((entry) => ({ value: entry.id, label: entry.name }))}
+                value={space.id}
+                label={t`Space`}
+                testId="settings-space"
+                className="w-32 shrink-0 md:mb-1 md:w-full"
+                onChange={(id) => {
+                  if (targetCurrent()) {
                     leaveRevision.current++;
-                    setSection(item.id);
-                  }}
-                  className={`flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-2 text-start text-[13.5px] transition-colors disabled:pointer-events-none disabled:opacity-50 ${
-                    active
-                      ? "bg-muted text-foreground"
-                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                  }`}
-                >
-                  <Icon className="size-4 shrink-0" strokeWidth={1.75} />
-                  <span className="whitespace-nowrap">{item.label}</span>
-                </button>
-              );
-            })}
+                    if (SPACE_SECTIONS.has(section)) setSubpage(null);
+                    onSpaceChange?.(id);
+                  }
+                }}
+              />
+            ) : null}
+            {navItems.filter(({ id }) => SPACE_SECTIONS.has(id)).map(renderNavItem)}
           </nav>
 
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div
-              className={`flex justify-between gap-4 px-6 pt-6 sm:px-8 sm:pt-7 ${
-                section === "models"
-                  ? `items-center border-b bg-popover pb-4 ${modelScrolled ? "border-border" : "border-transparent"}`
-                  : "items-start"
+              className={`flex min-h-16 shrink-0 items-center justify-between gap-4 border-b px-6 sm:px-8 ${
+                scrolled || (section === "models" && modelScrolled)
+                  ? "border-border"
+                  : "border-transparent"
               }`}
             >
-              {section === "models" ? (
+              {activeSubpage ? (
                 <ModelSettingsTitle
-                  title={modelSubpage?.title ?? sectionTitle}
-                  back={modelSubpage?.back}
+                  title={activeSubpage.title}
+                  back={activeSubpage.back}
+                  icon={activeSubpage.icon}
+                  backLabel={section === "models" ? undefined : t`Back`}
                 />
               ) : (
-                <DialogTitle className="min-w-0 wrap-anywhere text-2xl font-medium text-foreground">
+                <DialogTitle className="min-w-0 wrap-anywhere text-2xl font-semibold text-foreground">
                   {sectionTitle}
                 </DialogTitle>
               )}
-              <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-                {SPACE_SECTIONS.has(section) && space && spaces.length > 0 ? (
-                  <ListboxSelect
-                    options={spaces.map((entry) => ({ value: entry.id, label: entry.name }))}
-                    value={space.id}
-                    label={t`Space`}
-                    testId="settings-space"
-                    disabled={panelBusy}
-                    className="w-28 sm:w-40"
-                    onChange={(id) => {
-                      if (!panelBusy && targetCurrent()) {
-                        leaveRevision.current++;
-                        onSpaceChange?.(id);
-                      }
-                    }}
-                  />
-                ) : null}
+              <div className="flex shrink-0 items-center gap-2">
+                <div ref={setHeaderActions} className="flex items-center" />
                 <DialogClose
                   aria-label={closeLabel}
-                  disabled={panelBusy}
                   render={<Button variant="ghost" size="icon-sm" />}
                 >
                   <XIcon />
@@ -360,8 +382,16 @@ export function SettingsOverlay({
             </div>
 
             <div
+              ref={bodyRef}
+              data-testid="settings-pane"
+              onScrollCapture={(event) => {
+                if (event.target instanceof HTMLElement) setScrolled(event.target.scrollTop > 0);
+              }}
               className={`min-h-0 flex-1 ${
-                section === "models" || section === "voice" || section === "memory"
+                section === "models" ||
+                section === "voice" ||
+                section === "memory" ||
+                section === "integrations"
                   ? "flex flex-col overflow-hidden"
                   : "rk-scroll overflow-y-auto overscroll-contain px-6 pb-6 pt-5 sm:px-8 sm:pb-8"
               }`}
@@ -373,11 +403,17 @@ export function SettingsOverlay({
                   name={name}
                   timezone={timezone}
                   onTimezoneChange={onTimezoneChange}
-                  messagingEnabled={messagingEnabled}
-                  onOpenMessaging={
-                    onOpenMessaging ? () => leaveSettings(onOpenMessaging) : undefined
-                  }
+                  onSubpageChange={setSubpage}
                   isDeploymentOwner={isDeploymentOwner}
+                />
+              ) : null}
+              {section === "messaging" && messagingEnabled ? (
+                <MessagingSettingsOverlay
+                  embedded
+                  ownerKey={ownerKey ?? null}
+                  spaceId={currentSpaceId ?? null}
+                  slackOutcome={slackOutcome}
+                  onClose={requestClose}
                 />
               ) : null}
               {section === "usage" ? (
@@ -395,21 +431,36 @@ export function SettingsOverlay({
               ) : null}
               {section === "billing" && billingEnabled ? (
                 <BillingSettingsPanel
-                  key={`${ownerKey}:${space?.id}`}
+                  key={`${ownerKey}:${currentSpaceId}`}
                   client={billingClient}
-                  isCurrent={targetCurrent}
+                  isCurrent={accountCurrent}
                 />
               ) : null}
               {section === "updates" ? (
                 <UpdatesSettingsPanel isDeploymentOwner={isDeploymentOwner} />
               ) : null}
               <SpaceRpcProvider
-                key={`${ownerKey ?? ""}/${space?.id ?? "default"}`}
+                key={`${ownerKey ?? ""}/${space?.id ?? "default"}/${section}`}
                 spaceId={space?.id}
                 ownerKey={ownerKey}
               >
                 {!SPACE_SECTIONS.has(section) || space || !onSpaceChange ? (
                   <>
+                    {section === "integrations" ? (
+                      <PluginsOverlay
+                        key={integrationEntry}
+                        embedded
+                        initialView={integrationView}
+                        headerActions={headerActions}
+                        reviewServerId={mcpReviewId}
+                        onSubpageChange={setSubpage}
+                        onClose={requestClose}
+                        ownerKey={ownerKey}
+                        spaceId={space?.id ?? null}
+                        activeBotId={space?.id === currentSpaceId ? currentBotId : undefined}
+                        onConnectionsChanged={onConnectionsChanged}
+                      />
+                    ) : null}
                     {section === "models" ? (
                       <ModelSettingsOverlay
                         embedded
@@ -429,14 +480,13 @@ export function SettingsOverlay({
                             onMemoryConfigChange(config);
                         }}
                         onClose={requestClose}
-                        onBusyChange={handleMemoryBusy}
                       />
                     ) : null}
                     {section === "voice" ? (
                       <VoiceSettingsOverlay
                         embedded
                         onClose={requestClose}
-                        onBusyChange={handleVoiceBusy}
+                        onSubpageChange={setSubpage}
                       />
                     ) : null}
                     {section === "confirmations" ? (
@@ -446,11 +496,13 @@ export function SettingsOverlay({
                       </div>
                     ) : null}
                     {section === "credentials" ? (
-                      <BotCredentialsSection defaultBotId={currentBotId} />
+                      <BotCredentialsSection
+                        defaultBotId={currentBotId}
+                        onSubpageChange={setSubpage}
+                        headerActions={headerActions}
+                      />
                     ) : null}
-                    {section === "collaboration" ? (
-                      <SpaceCollaborationSettings onBusyChange={handleCollaborationBusy} />
-                    ) : null}
+                    {section === "collaboration" ? <SpaceCollaborationSettings /> : null}
                   </>
                 ) : (
                   <p>
@@ -467,6 +519,7 @@ export function SettingsOverlay({
 }
 
 const SPACE_SECTIONS = new Set<SettingsSection>([
+  "integrations",
   "models",
   "memory",
   "voice",
@@ -478,12 +531,10 @@ function TargetMemorySettings({
   initialConfig,
   onConfigChange,
   onClose,
-  onBusyChange,
 }: {
   initialConfig: SpaceMemoryConfig | null | undefined;
   onConfigChange: (config: SpaceMemoryConfig | null) => void;
   onClose: () => void;
-  onBusyChange: (busy: boolean) => void;
 }) {
   const { t } = useLingui();
   const rpc = useSpaceRpc();
@@ -524,7 +575,6 @@ function TargetMemorySettings({
           embedded
           config={config}
           onClose={onClose}
-          onBusyChange={onBusyChange}
           onConfigChange={(next) => {
             if (current()) {
               setConfig(next);

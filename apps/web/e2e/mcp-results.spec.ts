@@ -1,6 +1,12 @@
 import { expect, test } from "@playwright/test";
 import type { McpServer } from "@rakazo/contracts";
-import { captureScreenshot, completeOnboarding, openIntegrations, signup } from "./helpers";
+import {
+  captureScreenshot,
+  completeOnboarding,
+  openIntegrationAdd,
+  openIntegrations,
+  signup,
+} from "./helpers";
 
 for (const width of [1280, 390]) {
   test(`saves whole MCP results only after reviewing the existing server at ${width}px`, async ({
@@ -71,12 +77,10 @@ for (const width of [1280, 390]) {
     if (width === 390)
       await page.getByRole("button", { name: "Open navigation", exact: true }).click();
     await openIntegrations(page);
-    await page.getByTestId("integrations-advanced").evaluate((element) => {
-      (element as HTMLDetailsElement).open = true;
-    });
-    await page.getByRole("button", { name: "Manage MCP servers", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "MCP servers" });
+    await page.getByRole("tab", { name: "Tool sources", exact: true }).click();
+    const dialog = page.getByTestId("user-settings");
     await expect(dialog.getByText("Research MCP", { exact: true })).toBeVisible();
+    await openIntegrationAdd(page, "Add MCP server");
     await dialog.getByText("Advanced", { exact: true }).click();
     const wholeResultSwitches = dialog.getByRole("switch", {
       name: "Keep tool results whole",
@@ -86,10 +90,12 @@ for (const width of [1280, 390]) {
     await expect(createPreference).not.toBeChecked();
     await createPreference.scrollIntoViewIfNeeded();
     await captureScreenshot(page, testInfo, `mcp-results-default-${width}`);
+    await dialog.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(dialog.getByText("Research MCP", { exact: true })).toBeVisible();
 
     await dialog.getByRole("button", { name: "Tool access", exact: true }).click();
-    await expect(wholeResultSwitches).toHaveCount(2);
-    const preference = wholeResultSwitches.nth(1);
+    await expect(wholeResultSwitches).toHaveCount(1);
+    const preference = wholeResultSwitches.first();
     await expect(preference).toBeChecked();
     await preference.click();
     await expect(preference).not.toBeChecked();
@@ -101,19 +107,6 @@ for (const width of [1280, 390]) {
     await expect(preference).toBeChecked();
     await preference.scrollIntoViewIfNeeded();
     if (width === 390) {
-      await expect
-        .poll(async () => {
-          const createCard = await dialog.locator('[data-slot="card"]').first().boundingBox();
-          const configuredHeading = await dialog
-            .getByRole("heading", { name: "Configured servers", exact: true })
-            .boundingBox();
-          return Boolean(
-            createCard &&
-              configuredHeading &&
-              configuredHeading.y >= createCard.y + createCard.height - 1,
-          );
-        })
-        .toBe(true);
       await dialog
         .getByRole("button", { name: "Save tool access", exact: true })
         .scrollIntoViewIfNeeded();
