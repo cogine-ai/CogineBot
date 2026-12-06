@@ -280,5 +280,113 @@ describePostgres(
         await processHoldingWake(t.deps, holding.id, new Date("2026-12-06T12:15:00.000Z")),
       ).toBe("idle");
     });
+
+    it("claims only the 20 events shown in a wake prompt and delivers the overflow on the next wake", async () => {
+      const t = await setup();
+      const holding = await prisma.scratchpadItem.create({
+        data: {
+          spaceId: t.spaceId,
+          userId: t.userId,
+          botId: t.botId,
+          title: "Busy PR",
+          status: "open",
+        },
+      });
+      await prisma.holdingEvent.createMany({
+        data: Array.from({ length: 25 }, (_, index) => ({
+          spaceId: t.spaceId,
+          userId: t.userId,
+          botId: t.botId,
+          holdingId: holding.id,
+          key: `ev-${String(index).padStart(2, "0")}`,
+          facts: { summary: `event ${index}` },
+          createdAt: new Date(Date.UTC(2026, 11, 6, 12, 0, index)),
+        })),
+      });
+
+      await processHoldingWake(t.deps, holding.id, new Date("2026-12-06T12:01:00.000Z"));
+      const first = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holding.id } });
+      expect(first.wakeRunId).toBeTruthy();
+
+      // Complete first wake -> only the 20 claimed events settle as delivered.
+      await prisma.run.update({
+        where: { id: first.wakeRunId! },
+        data: { status: "completed", completedAt: new Date("2026-12-06T12:01:10.000Z") },
+      });
+      await processHoldingWake(t.deps, holding.id, new Date("2026-12-06T12:01:15.000Z"));
+
+      const remainingAfterFirst = await prisma.holdingEvent.count({
+        where: { holdingId: holding.id, deliveredRunId: null },
+      });
+      expect(remainingAfterFirst).toBe(5);
+
+      // Next wake delivers the remaining 5 events cleanly.
+      await processHoldingWake(t.deps, holding.id, new Date("2026-12-06T12:01:20.000Z"));
+      const second = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holding.id } });
+      expect(second.wakeRunId).toBeTruthy();
+      expect(second.wakeRunId).not.toBe(first.wakeRunId);
+
+      await prisma.run.update({
+        where: { id: second.wakeRunId! },
+        data: { status: "completed", completedAt: new Date("2026-12-06T12:01:30.000Z") },
+      });
+      await processHoldingWake(t.deps, holding.id, new Date("2026-12-06T12:01:35.000Z"));
+
+      expect(
+        await prisma.holdingEvent.count({
+          where: { holdingId: holding.id, deliveredRunId: null },
+        }),
+      ).toBe(0);
+    });
+
+    it("does not restart an exhausted event wake or repost stall notices on subsequent passes", async () => {
+      const t = await setup();
+      const holding = await prisma.scratchpadItem.create({
+        data: {
+          spaceId: t.spaceId,
+          userId: t.userId,
+          botId: t.botId,
+          title: "Event retry exhaustion",
+          status: "open",
+        },
+      });
+      await prisma.holdingEvent.create({
+        data: {
+          spaceId: t.spaceId,
+          userId: t.userId,
+          botId: t.botId,
+          holdingId: holding.id,
+          key: "pr:checks:1",
+          facts: { summary: "checks failed" },
+        },
+      });
+
+      let clock = new Date("2026-12-06T12:00:00.000Z");
+      await processHoldingWake(t.deps, holding.id, clock);
+
+      for (let attempt = 1; attempt <= WAKE_MAX_ATTEMPTS; attempt += 1) {
+        const current = await prisma.scratchpadItem.findUniqueOrThrow({
+          where: { id: holding.id },
+        });
+        expect(current.wakeAttempts).toBe(attempt);
+        const failedAt = new Date(clock.getTime() + 1_000);
+        await prisma.run.update({
+          where: { id: current.wakeRunId! },
+          data: { status: "failed", completedAt: failedAt },
+        });
+        clock = new Date(failedAt.getTime() + wakeRetryDelayMs(attempt) + 1_000);
+        await processHoldingWake(t.deps, holding.id, clock);
+      }
+
+      const stalled = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holding.id } });
+      expect(stalled.attentionAt).not.toBeNull();
+      expect(stalled.wakeKey).toBeNull();
+
+      // Next reconcile pass must NOT restart retries or repost stall notice.
+      clock = new Date(clock.getTime() + 5 * 60_000);
+      expect(await reconcileHoldings(t.deps, clock)).toBe(0);
+      expect(await prisma.run.count({ where: { holdingId: holding.id } })).toBe(4);
+      expect(await prisma.message.count({ where: { threadId: t.threadId, role: "bot" } })).toBe(1);
+    });
   },
 );

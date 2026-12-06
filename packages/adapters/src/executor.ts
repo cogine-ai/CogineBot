@@ -7864,53 +7864,45 @@ export function createRunExecutor(deps: ExecutorDeps) {
               }),
             );
           }
+          const holdingToolDeps = {
+            prisma: deps.prisma,
+            validateWatch: async ({ watch }: { watch: { kind: string } }) => ({
+              ok: false as const,
+              error: `Event watch "${watch.kind}" is not enabled yet; set next.at or next.afterMinutes to schedule a follow-up.`,
+            }),
+            onNextWakeScheduled: async (holdingId: string, nextWakeAt: Date) => {
+              await deps.jobs.enqueue(holdingWakeJob({ holdingId }, nextWakeAt)).catch(() => {
+                getLogger().warn("Holding wake scheduling deferred to reconciliation");
+              });
+            },
+          };
           if (name === "holding_add") {
-            const created = await addHoldingFromTool(
-              {
-                prisma: deps.prisma,
-                onNextWakeScheduled: async (holdingId, nextWakeAt) => {
-                  await deps.jobs.enqueue(holdingWakeJob({ holdingId }, nextWakeAt)).catch(() => {
-                    getLogger().warn("Holding wake scheduling deferred to reconciliation");
-                  });
-                },
-              },
-              {
-                spaceId: run.spaceId,
-                botId: bot.id,
-                userId: run.userId,
-                title: String(args.title ?? ""),
-                notes: args.notes !== undefined ? String(args.notes) : undefined,
-                forBotId: args.forBotId !== undefined ? String(args.forBotId) : undefined,
-                threadId: thread.groupId ? null : thread.id,
-                status: args.status !== undefined ? String(args.status) : undefined,
-                next: args.next as HoldingNextInput | undefined,
-              },
-            );
+            const created = await addHoldingFromTool(holdingToolDeps, {
+              spaceId: run.spaceId,
+              botId: bot.id,
+              userId: run.userId,
+              title: String(args.title ?? ""),
+              notes: args.notes !== undefined ? String(args.notes) : undefined,
+              forBotId: args.forBotId !== undefined ? String(args.forBotId) : undefined,
+              threadId: thread.groupId ? null : thread.id,
+              status: args.status !== undefined ? String(args.status) : undefined,
+              next: args.next as HoldingNextInput | undefined,
+            });
             return finish(created);
           }
           if (name === "holding_update") {
-            const updated = await updateHoldingFromTool(
-              {
-                prisma: deps.prisma,
-                onNextWakeScheduled: async (holdingId, nextWakeAt) => {
-                  await deps.jobs.enqueue(holdingWakeJob({ holdingId }, nextWakeAt)).catch(() => {
-                    getLogger().warn("Holding wake scheduling deferred to reconciliation");
-                  });
-                },
-              },
-              {
-                spaceId: run.spaceId,
-                botId: bot.id,
-                userId: run.userId,
-                id: String(args.id ?? ""),
-                title: args.title !== undefined ? String(args.title) : undefined,
-                status: args.status !== undefined ? String(args.status) : undefined,
-                notes: args.notes !== undefined ? String(args.notes) : undefined,
-                appendNotes: args.appendNotes !== undefined ? String(args.appendNotes) : undefined,
-                replaceInNotes: args.replaceInNotes as { old: string; new: string } | undefined,
-                next: args.next as HoldingNextInput | undefined,
-              },
-            );
+            const updated = await updateHoldingFromTool(holdingToolDeps, {
+              spaceId: run.spaceId,
+              botId: bot.id,
+              userId: run.userId,
+              id: String(args.id ?? ""),
+              title: args.title !== undefined ? String(args.title) : undefined,
+              status: args.status !== undefined ? String(args.status) : undefined,
+              notes: args.notes !== undefined ? String(args.notes) : undefined,
+              appendNotes: args.appendNotes !== undefined ? String(args.appendNotes) : undefined,
+              replaceInNotes: args.replaceInNotes as { old: string; new: string } | undefined,
+              next: args.next as HoldingNextInput | undefined,
+            });
             return finish(updated);
           }
           if (name === "holding_close") {

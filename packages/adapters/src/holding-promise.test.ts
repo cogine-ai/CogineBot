@@ -141,8 +141,17 @@ describe("decideHoldingWake and holding trigger policies", () => {
         now,
       ),
     ).toEqual({ action: "none" });
-    // Legacy rows (planRequired=false) and archived bots are never bothered.
+    // Legacy rows (planRequired=false), stalled items (attentionAt!=null), and archived bots are never bothered.
     expect(decideHoldingWake(item({ planRequired: false }), waits(), now)).toEqual({
+      action: "none",
+    });
+    expect(
+      decideHoldingWake(
+        item({ attentionAt: now, nextWakeAt: new Date(now.getTime() - 60_000) }),
+        waits({ hasUndeliveredNowEvents: true }),
+        now,
+      ),
+    ).toEqual({
       action: "none",
     });
     expect(decideHoldingWake(item(), waits({ botArchived: true }), now)).toEqual({

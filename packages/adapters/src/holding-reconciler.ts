@@ -7,6 +7,7 @@ import {
   buildHoldingWakePrompt,
   buildMissingPlanPrompt,
   decideHoldingWake,
+  HOLDING_PROMPT_EVENT_LIMIT,
   holdingWakeNonce,
   MISSING_PLAN_GRACE_MS,
 } from "./holding-promise.js";
@@ -286,6 +287,12 @@ export async function processHoldingWake(
       if (holding.wakeAttempts >= WAKE_MAX_ATTEMPTS) {
         const noticeText = formatWakeStallNotice(holding.title, "an item on my list");
         const noticeSeq = await postStallNoticeInTransaction(tx, target, noticeText);
+        if (holding.wakeRunId) {
+          await tx.holdingEvent.updateMany({
+            where: { holdingId: holding.id, claimedRunId: holding.wakeRunId, deliveredRunId: null },
+            data: { claimedRunId: null },
+          });
+        }
         await tx.scratchpadItem.update({
           where: { id: holding.id },
           data: { ...NO_WAKE_DELIVERY, attentionAt: now },
@@ -356,12 +363,14 @@ export async function processHoldingWake(
     if (!(await lockReachableWakeTarget(tx, target))) return null;
 
     if (decision.action === "deliver_events") {
-      const events = await tx.holdingEvent.findMany({
+      const rawEvents = await tx.holdingEvent.findMany({
         where: { holdingId: holding.id, deliveredRunId: null },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        take: 50,
+        take: HOLDING_PROMPT_EVENT_LIMIT + 1,
       });
-      if (events.length === 0) return null;
+      if (rawEvents.length === 0) return null;
+      const events = rawEvents.slice(0, HOLDING_PROMPT_EVENT_LIMIT);
+      const hasMoreEvents = rawEvents.length > HOLDING_PROMPT_EVENT_LIMIT;
       const maxEventId = events[events.length - 1]!.id;
       const wakeKey = `events:${maxEventId}`;
       const nonce = holdingWakeNonce(holding.id, wakeKey, 1);
@@ -372,6 +381,7 @@ export async function processHoldingWake(
         why: "events arrived since your last look",
         wakeNote: holding.wakeNote,
         events,
+        hasMoreEvents,
       });
       const createdRunId = await createOutboxWakeRun(tx, {
         ...target,
@@ -406,11 +416,13 @@ export async function processHoldingWake(
     }
 
     if (decision.action === "deliver_timer") {
-      const pendingEvents = await tx.holdingEvent.findMany({
+      const rawPendingEvents = await tx.holdingEvent.findMany({
         where: { holdingId: holding.id, deliveredRunId: null },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        take: 50,
+        take: HOLDING_PROMPT_EVENT_LIMIT + 1,
       });
+      const pendingEvents = rawPendingEvents.slice(0, HOLDING_PROMPT_EVENT_LIMIT);
+      const hasMoreEvents = rawPendingEvents.length > HOLDING_PROMPT_EVENT_LIMIT;
 
       let deferredNote: string | undefined;
       if (deps.beforeTimerWake) {
@@ -448,6 +460,7 @@ export async function processHoldingWake(
         why: `your planned look at ${decision.scheduledFor.toISOString()}`,
         wakeNote: holding.wakeNote,
         events: pendingEvents,
+        hasMoreEvents,
         budgetDeferredNote: deferredNote,
       });
 
@@ -587,41 +600,102 @@ export async function reconcileHoldings(
   now: Date = new Date(),
 ): Promise<number> {
   const graceCutoff = new Date(now.getTime() - MISSING_PLAN_GRACE_MS);
-  const candidates = await deps.prisma.scratchpadItem.findMany({
-    where: {
-      status: "open",
-      bot: { archivedAt: null },
-      OR: [
-        { wakeKey: { not: null } },
-        { nextWakeAt: { lte: now } },
-        {
-          events: {
-            some: {
-              deliveredRunId: null,
-              OR: [{ watchId: null }, { watch: { deliver: "now" } }],
-            },
+  const [inFlight, dueTimers, immediateEvents] = await Promise.all([
+    deps.prisma.scratchpadItem.findMany({
+      where: { status: "open", bot: { archivedAt: null }, wakeKey: { not: null } },
+      select: { id: true },
+      orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+      take: RECONCILE_BATCH_SIZE,
+    }),
+    deps.prisma.scratchpadItem.findMany({
+      where: {
+        status: "open",
+        bot: { archivedAt: null },
+        wakeKey: null,
+        attentionAt: null,
+        nextWakeAt: { lte: now },
+      },
+      select: { id: true },
+      orderBy: [{ nextWakeAt: "asc" }, { id: "asc" }],
+      take: RECONCILE_BATCH_SIZE,
+    }),
+    deps.prisma.scratchpadItem.findMany({
+      where: {
+        status: "open",
+        bot: { archivedAt: null },
+        wakeKey: null,
+        attentionAt: null,
+        events: {
+          some: {
+            deliveredRunId: null,
+            OR: [{ watchId: null }, { watch: { deliver: "now" } }],
           },
         },
-        {
-          planRequired: true,
-          nextWakeAt: null,
-          attentionAt: null,
-          updatedAt: { lte: graceCutoff },
-        },
-      ],
-    },
-    select: { id: true },
-    orderBy: [{ updatedAt: "asc" }],
-    take: RECONCILE_BATCH_SIZE,
-  });
+      },
+      select: { id: true },
+      orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+      take: RECONCILE_BATCH_SIZE,
+    }),
+  ]);
+
+  const seen = new Set<string>();
+  const priorityIds: string[] = [];
+  for (const row of [...inFlight, ...dueTimers, ...immediateEvents]) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    priorityIds.push(row.id);
+  }
 
   let acted = 0;
-  for (const row of candidates) {
-    const result = await processHoldingWake(deps, row.id, now).catch((error) => {
-      getLogger().error("holding reconciliation item failed", { holdingId: row.id, error });
+  for (const id of priorityIds) {
+    const result = await processHoldingWake(deps, id, now).catch((error) => {
+      getLogger().error("holding reconciliation item failed", { holdingId: id, error });
       return "idle" as const;
     });
     if (result === "acted") acted += 1;
+  }
+
+  // Paginate missing-plan candidates (excluding rows with active watches) so idle holdings waiting
+  // on a bot run cannot starve newer actionable missing-plan items behind a fixed LIMIT.
+  let missingPlanCursor: string | undefined;
+  let missingPlanActed = 0;
+  const maxMissingPlanPages = 10;
+  for (
+    let page = 0;
+    page < maxMissingPlanPages && missingPlanActed < RECONCILE_BATCH_SIZE;
+    page++
+  ) {
+    const batch = await deps.prisma.scratchpadItem.findMany({
+      where: {
+        status: "open",
+        bot: { archivedAt: null },
+        wakeKey: null,
+        planRequired: true,
+        nextWakeAt: null,
+        attentionAt: null,
+        updatedAt: { lte: graceCutoff },
+        watches: { none: { active: true } },
+      },
+      select: { id: true },
+      orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+      ...(missingPlanCursor ? { cursor: { id: missingPlanCursor }, skip: 1 } : {}),
+      take: RECONCILE_BATCH_SIZE,
+    });
+    if (batch.length === 0) break;
+    missingPlanCursor = batch[batch.length - 1]!.id;
+    for (const row of batch) {
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      const result = await processHoldingWake(deps, row.id, now).catch((error) => {
+        getLogger().error("holding reconciliation item failed", { holdingId: row.id, error });
+        return "idle" as const;
+      });
+      if (result === "acted") {
+        acted += 1;
+        missingPlanActed += 1;
+      }
+    }
+    if (batch.length < RECONCILE_BATCH_SIZE) break;
   }
 
   if (now.getTime() - lastPrunedAtMs >= PRUNE_INTERVAL_MS) {
