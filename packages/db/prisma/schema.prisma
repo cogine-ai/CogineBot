@@ -1091,6 +1091,8 @@ model T3ThreadBinding {
   pullRequestKey   String?
   workPoolRunId    String?
   workPoolRun      Run?      @relation(fields: [workPoolRunId], references: [id], onDelete: SetNull)
+  /// Latest Work Pool carrier, independent of whether wake delivery has been acknowledged.
+  workPoolWakeRunId String?
   nextCheckAt      DateTime? @default(now())
   errorCount       Int       @default(0)
   createdAt        DateTime  @default(now())

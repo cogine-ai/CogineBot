@@ -2,7 +2,11 @@ import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
-import { appendEventInTransaction, createThreadMessageInTransaction } from "@rakazo/db";
+import {
+  appendEventInTransaction,
+  createThreadMessageInTransaction,
+  runAsSystemInTransaction,
+} from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import {
   isT3CheckRoutine,
@@ -35,6 +39,31 @@ type DeliveryBinding = {
   threadId: string;
   workPoolRunId: string | null;
 };
+
+export async function currentWorkPoolRoot(
+  tx: Prisma.TransactionClient,
+  identity: Pick<DeliveryBinding, "spaceId" | "userId" | "botId" | "threadId">,
+  id: string,
+) {
+  const { spaceId, userId, botId, threadId } = identity;
+  return await runAsSystemInTransaction(
+    tx,
+    "verify the current work pool assignment for a T3 wake",
+    () =>
+      tx.run.findFirst({
+        where: {
+          id,
+          spaceId,
+          userId,
+          botId,
+          threadId,
+          origin: WORK_POOL_TRIGGER,
+          workPoolDispatch: { isNot: null },
+        },
+        select: { workPoolScope: true },
+      }),
+  );
+}
 
 /**
  * Run states that delivered the wake: the run finished, or it was stopped (by the owner, or after
@@ -89,25 +118,16 @@ export async function createT3WakeRun(
   binding: DeliveryBinding,
   clientNonce: string,
   prompt: string,
-): Promise<string | undefined> {
+): Promise<string | null | undefined> {
+  const workPoolAssignment = binding.workPoolRunId
+    ? await currentWorkPoolRoot(tx, binding, binding.workPoolRunId)
+    : null;
+  if (binding.workPoolRunId && !workPoolAssignment) return null;
   const existing = await tx.run.findUnique({
     where: { spaceId_clientNonce: { spaceId: binding.spaceId, clientNonce } },
     select: { id: true },
   });
   if (existing) return undefined;
-  const workPoolAssignment = binding.workPoolRunId
-    ? await tx.run.findFirst({
-        where: {
-          id: binding.workPoolRunId,
-          spaceId: binding.spaceId,
-          botId: binding.botId,
-          userId: binding.userId,
-          threadId: binding.threadId,
-          origin: WORK_POOL_TRIGGER,
-        },
-        select: { workPoolScope: true },
-      })
-    : null;
   const task = await tx.task.create({
     data: {
       spaceId: binding.spaceId,
@@ -255,6 +275,13 @@ export async function settleT3WakeDelivery(
     await tx.$queryRaw`SELECT id FROM t3_thread_bindings WHERE id = ${bindingId} FOR UPDATE`;
     const binding = await tx.t3ThreadBinding.findUnique({ where: { id: bindingId } });
     if (!binding?.wakeKey) return { settled: true };
+    if (binding.workPoolRunId && !(await currentWorkPoolRoot(tx, binding, binding.workPoolRunId))) {
+      await tx.t3ThreadBinding.update({
+        where: { id: binding.id },
+        data: { ...NO_DELIVERY, workPoolWakeRunId: null, watching: false, nextCheckAt: null },
+      });
+      return { settled: true };
+    }
     const key = binding.wakeKey;
     const wait = async (at: Date): Promise<Settled> => {
       // The thread's own look may already be due sooner; the earlier one wins.
@@ -330,6 +357,13 @@ export async function settleT3WakeDelivery(
     const nonce = t3WakeAttemptNonce(binding.id, key, attempt);
     const prompt = await redeliveryPrompt(tx, binding, key, carrier.task.prompt);
     const wakeRunId = await createT3WakeRun(tx, binding, nonce, prompt);
+    if (wakeRunId === null) {
+      await tx.t3ThreadBinding.update({
+        where: { id: binding.id },
+        data: { ...NO_DELIVERY, workPoolWakeRunId: null, watching: false, nextCheckAt: null },
+      });
+      return { settled: true };
+    }
     const retry =
       wakeRunId ??
       (
@@ -341,7 +375,13 @@ export async function settleT3WakeDelivery(
     const nextCheckAt = new Date(now.getTime() + T3_WAKE_SETTLE_MS);
     await tx.t3ThreadBinding.update({
       where: { id: binding.id },
-      data: { wakeRunId: retry, wakeAttempts: attempt, watching: true, nextCheckAt },
+      data: {
+        wakeRunId: retry,
+        wakeAttempts: attempt,
+        watching: true,
+        nextCheckAt,
+        ...(binding.workPoolRunId && { workPoolWakeRunId: retry }),
+      },
     });
     return { settled: false, nextCheckAt, ...(wakeRunId ? { wakeRunId } : {}) };
   });

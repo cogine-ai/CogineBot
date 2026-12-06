@@ -9487,6 +9487,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                         botId: bot.id,
                         serverId: t3ServerId,
                         pullRequestKey,
+                        workPoolRunId: workPoolRoot,
                       }).catch(() => undefined)
                     : undefined;
                 if (sendTool && reviewSession) {

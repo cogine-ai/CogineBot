@@ -30,6 +30,18 @@ function listResponse() {
 }
 
 describe("GitHub work pool transport", () => {
+  it("allows a request to take the normal 25-second response budget", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const outer = new AbortController();
+      const board = new GitHubWorkPool(config, "fixture-token", async () => listResponse());
+      await expect(board.list(outer.signal)).resolves.toEqual([]);
+      expect(timeout.mock.calls[0]?.[0]).toBeGreaterThan(25_000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it("backs off across a read timeout and a server error", async () => {
     const fetcher = vi
       .fn<typeof fetch>()

@@ -16,7 +16,9 @@ import { WORK_POOL_COMMENT_SUFFIX, WorkPoolRequestError } from "./work-pool-prov
 import type { WorkPoolTool } from "./work-pool-tools.js";
 import { NEEDS_VERIFICATION, sameWorkPoolStage, workPoolWrites } from "./work-pool-writes.js";
 
-const OPERATION_MS = 25_000;
+const POLL_MS = 90_000;
+// A handoff has separate guarded comment, owner and stage writes plus readback.
+const TOOL_MS = 8 * 60_000;
 const MAX_REDISPATCHES = 2;
 
 type WorkPoolRun = {
@@ -32,6 +34,23 @@ type WorkPoolRun = {
 
 function digest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function itemScope(
+  poolId: string,
+  itemId: string,
+  identity: {
+    spaceId: string;
+    botId: string;
+    userId: string;
+    threadId: string;
+  },
+  revision?: string,
+) {
+  const { spaceId, botId, userId, threadId } = identity;
+  const scope = [poolId, itemId, { spaceId, botId, userId, threadId }];
+  // The first recovery workers included the item's revision in this digest.
+  return digest(revision === undefined ? ["work-pool-item", ...scope] : [...scope, revision]);
 }
 
 function revision(item: WorkPoolItem) {
@@ -117,15 +136,15 @@ export function createWorkPool(deps: {
     const receipt = await writes(entry, signal).step(
       { step: "notice", key, target: null },
       item,
-      () =>
+      (guard) =>
         provider.comment(
           item.id,
           {
             key,
             author: entry.botName,
             body: "I stopped after two retries without progress. Update the item or reopen it to resume.",
-            expected: item,
           },
+          guard,
           signal,
         ),
       async (latest) => revision(latest) === entry.revision,
@@ -134,8 +153,9 @@ export function createWorkPool(deps: {
   }
 
   async function locked<T>(
+    budgetMs: number,
+    stopping: AbortSignal | undefined,
     operation: (tx: Prisma.TransactionClient, signal: AbortSignal) => Promise<T>,
-    stopping?: AbortSignal,
   ) {
     return runAsSystem("coordinate the configured work pool", () =>
       prisma.$transaction(
@@ -144,17 +164,17 @@ export function createWorkPool(deps: {
             SELECT pg_try_advisory_xact_lock(hashtextextended(${`work-pool:${poolId}`}, 0)) AS acquired
           `;
           if (!lock?.acquired) return undefined;
-          const timeout = AbortSignal.timeout(OPERATION_MS);
+          const timeout = AbortSignal.timeout(budgetMs);
           const signal = stopping ? AbortSignal.any([timeout, stopping]) : timeout;
           return await operation(tx, signal);
         },
-        { timeout: OPERATION_MS + 5000 },
+        { timeout: budgetMs + 5000 },
       ),
     );
   }
 
   async function tick(stopping?: AbortSignal): Promise<number> {
-    const ids = await locked(async (tx, signal) => {
+    const ids = await locked(POLL_MS, stopping, async (tx, signal) => {
       const bots = await tx.bot.findMany({
         where: {
           spaceId: config.spaceId,
@@ -192,22 +212,57 @@ export function createWorkPool(deps: {
             select: {
               status: true,
               spaceId: true,
+              botId: true,
               userId: true,
+              threadId: true,
+              origin: true,
+              workPoolScope: true,
               workPoolBindings: {
-                where: { watching: true, stoppedAt: null },
-                select: { id: true },
-                take: 1,
+                where: { stoppedAt: null },
+                select: {
+                  watching: true,
+                  wakeKey: true,
+                  wakeRunId: true,
+                  workPoolWakeRunId: true,
+                },
               },
             },
           },
         },
       });
+      const carrierIds = previous.flatMap(({ run }) =>
+        (run?.workPoolBindings ?? []).flatMap(
+          (binding) => binding.workPoolWakeRunId ?? binding.wakeRunId ?? [],
+        ),
+      );
+      const activeCarriers = new Set(
+        carrierIds.length
+          ? (
+              await tx.run.findMany({
+                where: {
+                  id: { in: carrierIds },
+                  origin: WORK_POOL_TRIGGER,
+                  status: { in: [...ACTIVE_RUN_STATUSES] },
+                },
+                select: { id: true },
+              })
+            ).map(({ id }) => id)
+          : [],
+      );
       const byItem = new Map(previous.map((entry) => [entry.itemId, entry]));
+      const eligibleById = new Map(
+        [...botByName.values()].flatMap((bot) => (bot ? [[bot.id, bot] as const] : [])),
+      );
       const slots = new Map<string, number>();
       const holds = new Map<string, string>();
       const active = new Set<string>();
+      const legacyBot = (entry: (typeof previous)[number]) => {
+        const bot = eligibleById.get(entry.botId);
+        return bot?.name === entry.botName ? bot : undefined;
+      };
       const matchesScope = (entry: (typeof previous)[number]) =>
-        (entry.spaceId ?? entry.run?.spaceId) === config.spaceId;
+        (entry.spaceId ?? entry.run?.spaceId ?? legacyBot(entry)?.thread?.spaceId) ===
+        config.spaceId;
       const reserve = (itemId: string, botName: string) => {
         holds.set(itemId, botName);
         slots.set(botName, (slots.get(botName) ?? 0) + 1);
@@ -218,7 +273,12 @@ export function createWorkPool(deps: {
           entry?.run &&
           matchesScope(entry) &&
           sameStage(entry, item) &&
-          (entry.run.workPoolBindings.length > 0 ||
+          (entry.run.workPoolBindings.some(
+            (binding) =>
+              binding.watching ||
+              binding.wakeKey ||
+              activeCarriers.has(binding.workPoolWakeRunId ?? binding.wakeRunId ?? ""),
+          ) ||
             ACTIVE_RUN_STATUSES.some((status) => status === entry.run?.status))
         ) {
           active.add(item.id);
@@ -236,6 +296,23 @@ export function createWorkPool(deps: {
         const bot = stage && botByName.get(config.bots[stage]);
         const entry = byItem.get(item.id);
         if (entry && !matchesScope(entry)) continue;
+        if (entry?.run?.origin === WORK_POOL_TRIGGER && entry.run.workPoolScope) {
+          const identity = entry.run;
+          const oldScope = itemScope(poolId, item.id, identity, entry.revision);
+          if (identity.workPoolScope === oldScope) {
+            await tx.run.updateMany({
+              where: {
+                spaceId: identity.spaceId,
+                botId: identity.botId,
+                userId: identity.userId,
+                threadId: identity.threadId,
+                origin: WORK_POOL_TRIGGER,
+                workPoolScope: oldScope,
+              },
+              data: { workPoolScope: itemScope(poolId, item.id, identity) },
+            });
+          }
+        }
         const fingerprint = revision(item);
         if (entry?.pendingWrite && !(item.reopenId && item.reopenId !== entry.reopenId)) {
           if (!(await writes(entry, signal).reconcile()))
@@ -247,7 +324,7 @@ export function createWorkPool(deps: {
           item.owner &&
           !(
             entry?.botId === bot.id &&
-            (entry.userId ?? entry.run?.userId) === bot.userId &&
+            (entry.userId ?? entry.run?.userId ?? legacyBot(entry)?.userId) === bot.userId &&
             entry.botName === item.owner &&
             sameStage(entry, item)
           )
@@ -260,7 +337,7 @@ export function createWorkPool(deps: {
             where: { poolId_itemId: { poolId, itemId: item.id } },
             data: {
               spaceId: config.spaceId,
-              userId: entry.run?.userId,
+              userId: entry.run?.userId ?? legacyBot(entry)?.userId,
               revision: `legacy:${fingerprint}`,
               reopenId: item.reopenId,
               claimed: entry.claimed || item.owner === entry.botName,
@@ -295,8 +372,8 @@ export function createWorkPool(deps: {
           userId: bot.userId,
           threadId: bot.thread.id,
         };
-        const workPoolScope = digest([poolId, item.id, identity, fingerprint]);
-        const answers = retry ? await inheritedWorkPoolAnswers(tx, identity, workPoolScope) : "";
+        const workPoolScope = itemScope(poolId, item.id, identity);
+        const answers = await inheritedWorkPoolAnswers(tx, identity, workPoolScope);
         const task = await tx.task.create({
           data: {
             ...identity,
@@ -340,7 +417,7 @@ export function createWorkPool(deps: {
         queued.push(run.id);
       }
       return queued;
-    }, stopping);
+    });
     if (!ids) return 0;
     for (const id of ids) {
       await runAsSystem("publish a work pool wake", () => jobs.enqueue(runContinueJob(id))).catch(
@@ -398,10 +475,14 @@ export function createWorkPool(deps: {
     const binding = bindingId
       ? await store.t3ThreadBinding.findFirst({
           where: { ...identity, id: bindingId, stoppedAt: null },
-          select: { workPoolRunId: true },
+          select: { workPoolRunId: true, workPoolWakeRunId: true, wakeRunId: true },
         })
       : undefined;
-    const id = bindingId ? binding?.workPoolRunId : run.id;
+    const id = bindingId
+      ? (binding?.workPoolWakeRunId ?? binding?.wakeRunId) === run.id
+        ? binding?.workPoolRunId
+        : undefined
+      : run.id;
     if (!id) return undefined;
     return (
       (await store.workPoolDispatch.findFirst({
@@ -435,10 +516,12 @@ export function createWorkPool(deps: {
   ) {
     let outcome = "error";
     try {
-      const result = (await locked(async (tx, signal) => {
+      const result = (await locked(TOOL_MS, stopping, async (tx, signal) => {
         const entry = await assignment(tx, run, bindingId);
         if (!entry) return { error: "This run has no current work pool assignment" };
         const item = await provider.read(entry.itemId, signal);
+        if (name === "work_pool_read" && item && entry.pendingWrite)
+          return { ...facts(item), moveTargets: [], status: "needs_verification" };
         if (!assignedStage(entry, item))
           return { error: "The work pool item has changed stages or is unavailable" };
         if (name === "work_pool_read")
@@ -453,20 +536,20 @@ export function createWorkPool(deps: {
         const stillCurrent = async () => Boolean(await assignment(tx, run, bindingId));
         const effects = writes(entry, signal);
         if (name === "work_pool_claim") {
-          if (
-            !item.owner &&
-            !(await effects.step(
+          if (!item.owner) {
+            const claim = await effects.step(
               {
                 step: "claim",
                 key: digest([poolId, item.id, entry.stageVersion, "claim"]),
                 target: null,
               },
               item,
-              () => provider.setOwner(item.id, entry.botName, signal),
+              (guard) => provider.setOwner(item.id, entry.botName, guard, signal),
               stillCurrent,
-            ))
-          )
-            return NEEDS_VERIFICATION;
+            );
+            if (claim === "rejected") return { error: "GitHub rejected the work pool claim" };
+            if (!claim) return NEEDS_VERIFICATION;
+          }
           return { owner: entry.botName };
         }
         if (!item.owner) return { error: "Claim this work pool item first" };
@@ -492,36 +575,36 @@ export function createWorkPool(deps: {
           : await effects.step(
               { step: "comment", key, target },
               item,
-              () =>
+              (guard) =>
                 provider.comment(
                   item.id,
                   {
                     author: entry.botName,
                     body,
                     key,
-                    expected: item,
                   },
+                  guard,
                   signal,
                 ),
               stillCurrent,
             );
-        if (!commented) return NEEDS_VERIFICATION;
+        if (!commented || commented === "rejected") return NEEDS_VERIFICATION;
         if (!target) return { commented: true };
         const cleared = await effects.step(
           { step: "clear_owner", key, target },
           commented,
-          () => provider.setOwner(item.id, null, signal),
+          (guard) => provider.setOwner(item.id, null, guard, signal),
           stillCurrent,
         );
-        if (!cleared) return NEEDS_VERIFICATION;
+        if (!cleared || cleared === "rejected") return NEEDS_VERIFICATION;
         const moved = await effects.step(
           { step: "stage", key, target },
           cleared,
-          () => provider.setStage(item.id, target, signal),
+          (guard) => provider.setStage(item.id, target, guard, signal),
           stillCurrent,
         );
-        return moved ? { stage: target, owner: null } : NEEDS_VERIFICATION;
-      }, stopping)) ?? { error: "The work pool is busy. Try again shortly" };
+        return moved && moved !== "rejected" ? { stage: target, owner: null } : NEEDS_VERIFICATION;
+      })) ?? { error: "The work pool is busy. Try again shortly" };
       outcome =
         "status" in result ? String(result.status) : "error" in result ? "rejected" : "confirmed";
       return result;
@@ -556,7 +639,7 @@ export function createWorkPool(deps: {
         );
         if (!entry?.runId) return undefined;
         assignedRunId = entry.runId;
-        const deadline = AbortSignal.timeout(OPERATION_MS);
+        const deadline = AbortSignal.timeout(POLL_MS);
         const signal = stopping ? AbortSignal.any([deadline, stopping]) : deadline;
         const item = await provider.read(entry.itemId, signal);
         return assignedStage(entry, item)

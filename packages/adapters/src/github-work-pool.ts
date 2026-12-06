@@ -1,18 +1,26 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { WorkPoolConfig } from "./work-pool-config.js";
-import type { WorkPoolComment, WorkPoolItem, WorkPoolProvider } from "./work-pool-provider.js";
+import type {
+  WorkPoolComment,
+  WorkPoolItem,
+  WorkPoolProvider,
+  WorkPoolWriteGuard,
+} from "./work-pool-provider.js";
 import {
+  matchesWorkPoolPlacement,
   WORK_POOL_COMMENT_SUFFIX,
+  WorkPoolPlacementChanged,
   WorkPoolRequestError,
   workPoolCommentMarker,
 } from "./work-pool-provider.js";
 
 const RECENT_COMMENTS = 5;
+const REQUEST_MS = 30_000;
 const DRAFT_COMMENT =
   /\n\n<!-- work-pool-comment:([a-f0-9]{64}) -->\n\*\*([^\n]+)\*\*\n([\s\S]*?)\n<!-- \/work-pool-comment -->/g;
 
-const itemFields = `
-  id fullDatabaseId isArchived
+const placementFields = `
+  id isArchived
   project { id url public }
   stage: fieldValueByName(name: $stageField) {
     ... on ProjectV2ItemFieldSingleSelectValue { name id updatedAt }
@@ -20,6 +28,10 @@ const itemFields = `
   owner: fieldValueByName(name: $ownerField) {
     ... on ProjectV2ItemFieldTextValue { text id updatedAt }
   }
+`;
+const itemFields = `
+  ${placementFields}
+  fullDatabaseId
   content {
     __typename
     ... on DraftIssue { id title body }
@@ -45,6 +57,7 @@ const projectFields = `
   }
 `;
 const configVariables = "$org: String!, $number: Int!, $stageField: String!, $ownerField: String!";
+const placementVariables = "$stageField: String!, $ownerField: String!";
 
 type Project = {
   id: string;
@@ -95,6 +108,15 @@ function fieldVersion(field: { id?: string; updatedAt?: string } | null | undefi
   return field?.id ? `${field.id}:${field.updatedAt}` : null;
 }
 
+function placement(node: ProjectItem) {
+  return {
+    stage: node.stage?.name ?? "",
+    stageVersion: fieldVersion(node.stage) ?? "",
+    owner: node.owner?.text?.trim() || null,
+    ownerVersion: fieldVersion(node.owner),
+  };
+}
+
 export class GitHubWorkPool implements WorkPoolProvider {
   #token: string;
   #fields?: BoundFields;
@@ -117,12 +139,19 @@ export class GitHubWorkPool implements WorkPoolProvider {
     };
   }
 
-  private async request<T>(query: string, variables: object, signal: AbortSignal): Promise<T> {
+  private async request<T>(
+    query: string,
+    variables: object,
+    signal: AbortSignal,
+    beforeSend?: () => Promise<void>,
+  ): Promise<T> {
     const read = query.startsWith("query ");
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
       const wait = this.#retryAt - Date.now();
       if (wait > 0) await sleep(wait, undefined, { signal });
+      await beforeSend?.();
+      signal.throwIfAborted();
       try {
         return await this.requestOnce<T>(query, variables, signal);
       } catch (error) {
@@ -140,7 +169,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
 
   private async requestOnce<T>(query: string, variables: object, signal: AbortSignal): Promise<T> {
     let response: Response;
-    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(REQUEST_MS)]);
     try {
       response = await this.fetcher("https://api.github.com/graphql", {
         method: "POST",
@@ -183,8 +212,27 @@ export class GitHubWorkPool implements WorkPoolProvider {
       this.#retryAt = Math.max(this.#retryAt, wait || (rateLimited ? now + 60_000 : 0));
     }
     if (rateLimited) throw new WorkPoolRequestError("rate_limited", response.status, !result?.data);
-    if (!response.ok) throw new WorkPoolRequestError("http", response.status);
-    if (result?.errors?.length) throw new WorkPoolRequestError("graphql");
+    if (!response.ok)
+      throw new WorkPoolRequestError(
+        "http",
+        response.status,
+        [400, 401, 403, 404, 422].includes(response.status),
+      );
+    if (result?.errors?.length)
+      throw new WorkPoolRequestError(
+        "graphql",
+        response.status,
+        !result.data &&
+          result.errors.every(({ type }) =>
+            [
+              "FORBIDDEN",
+              "UNAUTHORIZED",
+              "NOT_FOUND",
+              "UNPROCESSABLE",
+              "VALIDATION_FAILED",
+            ].includes(type ?? ""),
+          ),
+      );
     if (!result?.data)
       throw new WorkPoolRequestError(requestSignal.aborted ? "network" : "invalid_response");
     return result.data;
@@ -360,10 +408,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
       body,
       repository: issue?.repository.nameWithOwner ?? null,
       url: issue?.url ?? `${node.project.url}?pane=issue&itemId=${node.fullDatabaseId}`,
-      stage: node.stage?.name ?? "",
-      stageVersion: fieldVersion(node.stage) ?? "",
-      owner: node.owner?.text?.trim() || null,
-      ownerVersion: fieldVersion(node.owner),
+      ...placement(node),
       reopenId: reopen?.id ?? null,
       comments,
       revisionComments: revisionComments.slice(-RECENT_COMMENTS),
@@ -397,26 +442,86 @@ export class GitHubWorkPool implements WorkPoolProvider {
     return await this.normalize(await this.node(itemId, signal), fields, signal);
   }
 
-  async setOwner(itemId: string, owner: string | null, signal: AbortSignal) {
-    const fields = await this.fields(signal);
-    if (owner === null) {
-      await this.request(
-        `mutation WorkPoolClearOwner($input: ClearProjectV2ItemFieldValueInput!) {
-          clearProjectV2ItemFieldValue(input: $input) { projectV2Item { id } }
-        }`,
-        { input: { projectId: fields.projectId, itemId, fieldId: fields.ownerId } },
-        signal,
-      );
-      return;
-    }
-    await this.setField(fields, itemId, fields.ownerId, { text: owner }, signal);
+  private requirePlacement(
+    node: ProjectItem | null,
+    fields: BoundFields,
+    guard: WorkPoolWriteGuard,
+  ) {
+    if (
+      !this.belongsToPool(node, fields) ||
+      !matchesWorkPoolPlacement(guard.expected, placement(node))
+    )
+      throw new WorkPoolPlacementChanged();
+    return node;
   }
 
-  async setStage(itemId: string, stage: string, signal: AbortSignal) {
+  private boundary(
+    fields: BoundFields,
+    itemId: string,
+    guard: WorkPoolWriteGuard,
+    signal: AbortSignal,
+  ) {
+    return async () => {
+      this.requirePlacement(await this.node(itemId, signal), fields, guard);
+      await guard.check();
+    };
+  }
+
+  private fieldReceipt(fields: BoundFields, itemId: string, node: ProjectItem | null | undefined) {
+    if (
+      !node ||
+      !this.belongsToPool(node, fields) ||
+      node.id !== itemId ||
+      node.stage === undefined ||
+      node.owner === undefined
+    )
+      throw new WorkPoolRequestError("invalid_response");
+    const receipt = placement(node);
+    return {
+      ...receipt,
+      stage: receipt.stage.replaceAll(this.#token, "[redacted]"),
+      owner: receipt.owner?.replaceAll(this.#token, "[redacted]") ?? null,
+    };
+  }
+
+  async setOwner(
+    itemId: string,
+    owner: string | null,
+    guard: WorkPoolWriteGuard,
+    signal: AbortSignal,
+  ) {
+    const fields = await this.fields(signal);
+    if (owner === null) {
+      const result = await this.request<{
+        clearProjectV2ItemFieldValue?: { projectV2Item?: ProjectItem };
+      }>(
+        `mutation WorkPoolClearOwner($input: ClearProjectV2ItemFieldValueInput!, ${placementVariables}) {
+          clearProjectV2ItemFieldValue(input: $input) { projectV2Item { ${placementFields} } }
+        }`,
+        {
+          ...this.variables(),
+          input: { projectId: fields.projectId, itemId, fieldId: fields.ownerId },
+        },
+        signal,
+        this.boundary(fields, itemId, guard, signal),
+      );
+      return this.fieldReceipt(fields, itemId, result.clearProjectV2ItemFieldValue?.projectV2Item);
+    }
+    return await this.setField(fields, itemId, fields.ownerId, { text: owner }, guard, signal);
+  }
+
+  async setStage(itemId: string, stage: string, guard: WorkPoolWriteGuard, signal: AbortSignal) {
     const fields = await this.fields(signal);
     const optionId = fields.stages.get(stage);
     if (!optionId) throw new Error("Unknown work pool stage");
-    await this.setField(fields, itemId, fields.stageId, { singleSelectOptionId: optionId }, signal);
+    return await this.setField(
+      fields,
+      itemId,
+      fields.stageId,
+      { singleSelectOptionId: optionId },
+      guard,
+      signal,
+    );
   }
 
   private async setField(
@@ -424,15 +529,20 @@ export class GitHubWorkPool implements WorkPoolProvider {
     itemId: string,
     fieldId: string,
     value: { singleSelectOptionId: string } | { text: string },
+    guard: WorkPoolWriteGuard,
     signal: AbortSignal,
   ) {
-    await this.request(
-      `mutation WorkPoolUpdateField($input: UpdateProjectV2ItemFieldValueInput!) {
-        updateProjectV2ItemFieldValue(input: $input) { projectV2Item { id } }
+    const result = await this.request<{
+      updateProjectV2ItemFieldValue?: { projectV2Item?: ProjectItem };
+    }>(
+      `mutation WorkPoolUpdateField($input: UpdateProjectV2ItemFieldValueInput!, ${placementVariables}) {
+        updateProjectV2ItemFieldValue(input: $input) { projectV2Item { ${placementFields} } }
       }`,
-      { input: { projectId: fields.projectId, itemId, fieldId, value } },
+      { ...this.variables(), input: { projectId: fields.projectId, itemId, fieldId, value } },
       signal,
+      this.boundary(fields, itemId, guard, signal),
     );
+    return this.fieldReceipt(fields, itemId, result.updateProjectV2ItemFieldValue?.projectV2Item);
   }
 
   async hasComment(itemId: string, key: string, signal: AbortSignal) {
@@ -454,21 +564,14 @@ export class GitHubWorkPool implements WorkPoolProvider {
 
   async comment(
     itemId: string,
-    comment: { key: string; author: string; body: string; expected: WorkPoolItem },
+    comment: { key: string; author: string; body: string },
+    guard: WorkPoolWriteGuard,
     signal: AbortSignal,
-  ) {
+  ): Promise<undefined> {
     const fields = await this.fields(signal);
-    const node = await this.node(itemId, signal);
-    const content = node?.content;
-    if (!this.belongsToPool(node, fields) || !content)
-      throw new Error("Work pool item is unavailable");
-    if (
-      node.stage?.name !== comment.expected.stage ||
-      fieldVersion(node.stage) !== comment.expected.stageVersion ||
-      (node.owner?.text?.trim() || null) !== comment.expected.owner ||
-      fieldVersion(node.owner) !== comment.expected.ownerVersion
-    )
-      throw new Error("Work pool placement changed before commenting");
+    const node = this.requirePlacement(await this.node(itemId, signal), fields, guard);
+    const content = node.content;
+    if (!content) throw new WorkPoolPlacementChanged();
     const marker = workPoolCommentMarker(comment.key);
     const body = `**${comment.author.replace(/[^\p{L}\p{N} ._()-]/gu, "\\$&")}**\n${comment.body}`;
     if (content.__typename === "Issue") {
@@ -479,6 +582,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
         }`,
         { input: { subjectId: content.id, body: `${body}\n\n${marker}` } },
         signal,
+        guard.check,
       );
     } else if (content.__typename === "DraftIssue") {
       if (content.body.includes(marker)) return;
@@ -493,6 +597,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
           },
         },
         signal,
+        guard.check,
       );
     }
   }

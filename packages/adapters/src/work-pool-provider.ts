@@ -15,6 +15,24 @@ export class WorkPoolRequestError extends Error {
   }
 }
 
+export class WorkPoolPlacementChanged extends Error {}
+
+export type WorkPoolPlacement = Pick<
+  WorkPoolItem,
+  "stage" | "stageVersion" | "owner" | "ownerVersion"
+>;
+
+export function matchesWorkPoolPlacement(expected: WorkPoolPlacement, current: WorkPoolPlacement) {
+  return (
+    expected.stage === current.stage &&
+    expected.stageVersion === current.stageVersion &&
+    expected.owner === current.owner &&
+    expected.ownerVersion === current.ownerVersion
+  );
+}
+
+export type WorkPoolWriteGuard = { expected: WorkPoolPlacement; check: () => Promise<void> };
+
 export type WorkPoolItem = {
   id: string;
   title: string;
@@ -35,13 +53,24 @@ export interface WorkPoolProvider {
   read(itemId: string, signal: AbortSignal): Promise<WorkPoolItem | null>;
   stages(signal: AbortSignal): Promise<readonly string[]>;
   hasComment(itemId: string, key: string, signal: AbortSignal): Promise<boolean>;
-  setOwner(itemId: string, owner: string | null, signal: AbortSignal): Promise<void>;
-  setStage(itemId: string, stage: string, signal: AbortSignal): Promise<void>;
+  setOwner(
+    itemId: string,
+    owner: string | null,
+    guard: WorkPoolWriteGuard,
+    signal: AbortSignal,
+  ): Promise<WorkPoolPlacement>;
+  setStage(
+    itemId: string,
+    stage: string,
+    guard: WorkPoolWriteGuard,
+    signal: AbortSignal,
+  ): Promise<WorkPoolPlacement>;
   comment(
     itemId: string,
-    comment: { key: string; author: string; body: string; expected: WorkPoolItem },
+    comment: { key: string; author: string; body: string },
+    guard: WorkPoolWriteGuard,
     signal: AbortSignal,
-  ): Promise<void>;
+  ): Promise<undefined>;
 }
 
 export function workPoolCommentMarker(key: string) {

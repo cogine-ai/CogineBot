@@ -24,7 +24,12 @@ import {
   t3WakeNonce,
   waitingT3ChecksWhere,
 } from "./t3-thread-wake.js";
-import { createT3WakeRun, lockReachableBinding, NO_DELIVERY } from "./t3-wake-delivery.js";
+import {
+  createT3WakeRun,
+  currentWorkPoolRoot,
+  lockReachableBinding,
+  NO_DELIVERY,
+} from "./t3-wake-delivery.js";
 
 export type T3WatchDeps = {
   prisma: PrismaClient;
@@ -127,7 +132,6 @@ export async function recordT3ThreadBinding(
   const key = { botId: input.botId, serverId: input.serverId, t3ThreadId };
   const state = {
     threadId: input.threadId,
-    ...(input.toolName === "t3_thread_launch" && { workPoolRunId: input.workPoolRunId ?? null }),
     environmentId,
     runId: runId ?? null,
     status: status ?? "running",
@@ -148,25 +152,66 @@ export async function recordT3ThreadBinding(
     errorCount: 0,
     nextCheckAt,
   };
-  const binding = await deps.prisma.t3ThreadBinding.upsert({
-    where: { botId_serverId_t3ThreadId: key },
-    create: {
-      spaceId: input.spaceId,
-      userId: input.userId,
-      botId: input.botId,
-      serverId: input.serverId,
-      t3ThreadId,
-      ...(title ? { title } : {}),
-      ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
-      ...state,
-    },
-    update: {
-      ...(title ? { title } : {}),
-      ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
-      ...state,
-    },
-    select: { id: true },
-  });
+  const write = async (
+    store: Pick<PrismaClient, "t3ThreadBinding">,
+    workPoolRunId?: string,
+    rebound = false,
+  ) =>
+    await store.t3ThreadBinding.upsert({
+      where: { botId_serverId_t3ThreadId: key },
+      create: {
+        spaceId: input.spaceId,
+        userId: input.userId,
+        botId: input.botId,
+        serverId: input.serverId,
+        t3ThreadId,
+        ...(title ? { title } : {}),
+        ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
+        ...state,
+        ...(workPoolRunId && { workPoolRunId }),
+      },
+      update: {
+        ...(title ? { title } : {}),
+        ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
+        ...state,
+        ...(workPoolRunId && { workPoolRunId }),
+        ...(rebound && { workPoolWakeRunId: null }),
+      },
+      select: { id: true },
+    });
+  const binding = input.workPoolRunId
+    ? await deps.prisma.$transaction(async (tx) => {
+        const root = input.workPoolRunId!;
+        const scope = await currentWorkPoolRoot(tx, input, root);
+        if (!scope) return undefined;
+        await tx.$queryRaw`SELECT id FROM t3_thread_bindings
+          WHERE "botId" = ${key.botId} AND "serverId" = ${key.serverId} AND "t3ThreadId" = ${key.t3ThreadId}
+          FOR UPDATE`;
+        const existing = await tx.t3ThreadBinding.findUnique({
+          where: { botId_serverId_t3ThreadId: key },
+          select: {
+            spaceId: true,
+            userId: true,
+            threadId: true,
+            workPoolRunId: true,
+            workPoolRun: { select: { workPoolScope: true } },
+          },
+        });
+        if (
+          existing &&
+          (existing.spaceId !== input.spaceId ||
+            existing.userId !== input.userId ||
+            existing.threadId !== input.threadId ||
+            (existing.workPoolRunId !== root &&
+              (!scope.workPoolScope ||
+                scope.workPoolScope !== existing.workPoolRun?.workPoolScope)))
+        )
+          return undefined;
+        if (!existing && input.toolName !== "t3_thread_launch") return undefined;
+        return await write(tx, root, existing !== null && existing.workPoolRunId !== root);
+      })
+    : await write(deps.prisma);
+  if (!binding) return undefined;
   await scheduleWatch(deps, binding.id, nextCheckAt);
   return binding.id;
 }
@@ -184,11 +229,31 @@ type PullRequestSessionScope = {
  * completion and the recheck all land in it.
  */
 export async function findPullRequestReviewThread(
-  prisma: Pick<PrismaClient, "t3ThreadBinding">,
-  input: PullRequestSessionScope & { pullRequestKey: string },
+  prisma: Pick<PrismaClient, "t3ThreadBinding" | "run">,
+  input: PullRequestSessionScope & { pullRequestKey: string; workPoolRunId?: string },
 ): Promise<{ t3ThreadId: string; active: boolean } | undefined> {
+  const { workPoolRunId, ...scope } = input;
+  const root = workPoolRunId
+    ? await prisma.run.findFirst({
+        where: {
+          id: workPoolRunId,
+          spaceId: scope.spaceId,
+          userId: scope.userId,
+          botId: scope.botId,
+        },
+        select: { workPoolScope: true },
+      })
+    : null;
   const row = await prisma.t3ThreadBinding.findFirst({
-    where: input,
+    where: {
+      ...scope,
+      ...(workPoolRunId && {
+        OR: [
+          { workPoolRunId },
+          ...(root?.workPoolScope ? [{ workPoolRun: { workPoolScope: root.workPoolScope } }] : []),
+        ],
+      }),
+    },
     select: { t3ThreadId: true, watching: true, stoppedAt: true },
     orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
   });
@@ -443,12 +508,20 @@ export async function applyT3Observation(
     if (reachable && wake) {
       // The nonce is built from the event, so a push repeat, a poll and a retry share it.
       const clientNonce = t3WakeNonce(binding.id, wake.key);
-      wakeRunId = await createT3WakeRun(
+      const candidate = await createT3WakeRun(
         tx,
         binding,
         clientNonce,
         buildT3WakePrompt(binding, wake, observation, messages.deliver),
       );
+      if (candidate === null) {
+        await tx.t3ThreadBinding.update({
+          where: { id: binding.id },
+          data: { ...NO_DELIVERY, workPoolWakeRunId: null, watching: false, nextCheckAt: null },
+        });
+        return undefined;
+      }
+      wakeRunId = candidate;
       // A new event replaces one still undelivered: the Bot reads the thread as it is now.
       if (wakeRunId) delivery = { wakeKey: wake.key, wakeRunId, wakeAttempts: 1 };
     }
@@ -475,6 +548,7 @@ export async function applyT3Observation(
         nextCheckAt,
         errorCount: 0,
         ...delivery,
+        ...(binding.workPoolRunId && wakeRunId && { workPoolWakeRunId: wakeRunId }),
         ...messages.patch,
       },
     });
