@@ -121,7 +121,12 @@ export function formatHoldingContext(
     } else if (item.status === "open" && waitParts.length === 0) {
       detailParts.push("no next wake set");
     }
-    if (item.notes.trim()) detailParts.push(escapePromptData(item.notes.trim()));
+    if (item.notes.trim()) {
+      const trimmedNotes = item.notes.trim();
+      const cappedNotes =
+        trimmedNotes.length > 240 ? `${trimmedNotes.slice(0, 240)}…` : trimmedNotes;
+      detailParts.push(escapePromptData(cappedNotes));
+    }
 
     const details = detailParts.length > 0 ? ` — ${detailParts.join(" · ")}` : "";
     const idLabel = item.kind === "standing" ? "standing" : escapePromptData(item.id);

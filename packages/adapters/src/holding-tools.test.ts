@@ -1,4 +1,4 @@
-import { disabledBuiltinToolSet } from "@rakazo/contracts";
+import { DisabledBuiltinToolsSchema, disabledBuiltinToolSet } from "@rakazo/contracts";
 import {
   toolRequiresApproval,
   toolResultTaintsRun,
@@ -7,9 +7,11 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   formatHoldingCommitment,
+  MAX_WAKE_MINUTES,
   normalizeHoldingWatchTarget,
   parseHoldingNext,
   standingInitialNextWakeAt,
+  updateHoldingFromTool,
 } from "./holding-tools.js";
 
 describe("holding tools parsing and policy", () => {
@@ -128,10 +130,57 @@ describe("holding tools parsing and policy", () => {
     expect(unattendedTriggerToolRequiresApproval("webhook", "holding_close", false)).toBe(true);
   });
 
-  it("maps legacy disabled scratchpad tool names to holding tool names", () => {
-    const disabled = disabledBuiltinToolSet(["scratchpad_add", "scratchpad_complete"]);
+  it("maps legacy disabled scratchpad tool names without disabling holding_close for scratchpad_remove", () => {
+    expect(
+      DisabledBuiltinToolsSchema.parse([
+        "scratchpad_add",
+        "scratchpad_complete",
+        "scratchpad_remove",
+      ]),
+    ).toEqual(["scratchpad_add", "scratchpad_complete", "scratchpad_remove"]);
+    const disabled = disabledBuiltinToolSet([
+      "scratchpad_add",
+      "scratchpad_complete",
+      "scratchpad_remove",
+    ]);
     expect(disabled.has("holding_add")).toBe(true);
     expect(disabled.has("holding_close")).toBe(true);
     expect(disabled.has("holding_update")).toBe(false);
+
+    const removeOnly = disabledBuiltinToolSet(["scratchpad_remove"]);
+    expect(removeOnly.has("holding_close")).toBe(false);
+  });
+
+  it("rejects afterMinutes and at beyond the 90-day horizon", () => {
+    expect("error" in parseHoldingNext({ afterMinutes: 1e13 }, now)).toBe(true);
+    expect("error" in parseHoldingNext({ afterMinutes: MAX_WAKE_MINUTES + 1 }, now)).toBe(true);
+    expect("error" in parseHoldingNext({ at: "2027-06-01T00:00:00.000Z" }, now)).toBe(true);
+    expect("parsed" in parseHoldingNext({ afterMinutes: MAX_WAKE_MINUTES }, now)).toBe(true);
+  });
+
+  it("refuses scheduling next on a parked item unless status is explicitly reopened", async () => {
+    const fakePrisma = {
+      scratchpadItem: {
+        findFirst: async () => ({
+          id: "h-parked",
+          kind: "held",
+          status: "parked",
+          notes: "",
+        }),
+      },
+    } as unknown as Parameters<typeof updateHoldingFromTool>[0]["prisma"];
+    const result = await updateHoldingFromTool(
+      { prisma: fakePrisma, now: () => now },
+      {
+        spaceId: "s-1",
+        botId: "b-1",
+        userId: "u-1",
+        id: "h-parked",
+        next: { afterMinutes: 30 },
+      },
+    );
+    expect(result).toEqual({
+      error: 'Item is parked; pass status: "open" to schedule a next wake.',
+    });
   });
 });
