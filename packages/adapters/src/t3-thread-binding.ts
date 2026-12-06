@@ -82,6 +82,8 @@ export type T3BindingInput = {
   result: unknown;
   /** The pull request a review Bot's launch reviews; a later launch for it continues this thread. */
   pullRequestKey?: string;
+  /** Optional holding this T3 work belongs to, so holding reconciler & summary see the live wait. */
+  holdingId?: string;
 };
 
 async function scheduleWatch(
@@ -158,11 +160,13 @@ export async function recordT3ThreadBinding(
       t3ThreadId,
       ...(title ? { title } : {}),
       ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
+      ...(input.holdingId ? { holdingId: input.holdingId } : {}),
       ...state,
     },
     update: {
       ...(title ? { title } : {}),
       ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
+      ...(input.holdingId ? { holdingId: input.holdingId } : {}),
       ...state,
     },
     select: { id: true },

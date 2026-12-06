@@ -254,5 +254,22 @@ describePostgres("Holdings persistence, standing uniqueness, and handoffs (Postg
     expect(targetItem.forBotId).toBe(scope.botAId);
     expect(targetItem.notes).toContain("PR #441 ready for independent test");
     expect(targetItem.notes).toContain(created.item.id);
+
+    // Repeating close/handoff on an already closed item must be rejected atomically without duplicates.
+    const duplicate = await closeHoldingFromTool(deps, {
+      spaceId: scope.spaceId,
+      botId: scope.botAId,
+      userId: scope.userId,
+      id: created.item.id,
+      outcome: "handed_off",
+      summary: "Duplicate handoff attempt",
+      toBotId: scope.botBId,
+    });
+    expect("error" in duplicate).toBe(true);
+    expect(handoffs).toHaveLength(1);
+    const recipientCount = await prisma.scratchpadItem.count({
+      where: { botId: scope.botBId, kind: "held" },
+    });
+    expect(recipientCount).toBe(1);
   });
 });

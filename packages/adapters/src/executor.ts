@@ -2673,6 +2673,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 context,
               )
             : Promise.resolve(null);
+        const userTimezonePromise = savedUserTimezone(deps.prisma, bot.userId);
         const [
           discovered,
           currentTurnImages,
@@ -2688,7 +2689,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             : loadAgentMemoryDocuments(deps.memory, bot.id, context),
           messagingChannelRun
             ? Promise.resolve("")
-            : savedUserTimezone(deps.prisma, bot.userId).then((timeZone) =>
+            : userTimezonePromise.then((timeZone) =>
                 loadAgentScratchpadContext(deps, {
                   spaceId: run.spaceId,
                   botId: bot.id,
@@ -9719,6 +9720,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   args: dispatchCall.args,
                   result,
                   ...(pullRequestKey ? { pullRequestKey } : {}),
+                  ...(run.holdingId ? { holdingId: run.holdingId } : {}),
                 },
               )
                 .then(async (bindingId) => {
@@ -9928,7 +9930,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 `${USE_TOOL}: ${JSON.stringify({ name: SAVE_PAGE_TOOL, arguments: markerOnlyPageEffect.pageUpdateArgs })}`,
               ].join("\n")
             : undefined;
-        const userTimezone = await savedUserTimezone(deps.prisma, bot.userId);
+        const userTimezone = await userTimezonePromise;
         const prompt = [
           pendingPageSource || (scripted && sourceReply?.includesPage)
             ? undefined
