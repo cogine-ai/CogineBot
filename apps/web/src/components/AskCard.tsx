@@ -15,12 +15,12 @@ import {
   isApprovalAskBlock,
   isSecretAskBlock,
   multipleAskChoiceAnswer,
+  resolveAskUserCardAnswer,
   selectedAskActionLabel,
   WebsiteLoginAnswerUnconfirmed,
 } from "@rakazo/core";
 import { Button, Checkbox, Input, Switch } from "@rakazo/ui-web";
-import { cn } from "@rakazo/ui-web/lib/utils";
-import { Check, ShieldCheck, Sparkles } from "lucide-react";
+import { ShieldCheck, Sparkles } from "lucide-react";
 import type { ReactNode } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { errorText } from "../lib/user-error";
@@ -29,6 +29,7 @@ import {
   ConversationCardStatus,
   conversationCardClass,
 } from "./ai/ConversationCard";
+import { QuestionCardHeader, QuestionOption, questionBodyClass } from "./ai/QuestionCard";
 import { BotSettingsCardDetails } from "./BotSettingsCardDetails";
 
 export type AskBlock = Extract<ThreadMessage["blocks"][number], { kind: "ask" }>;
@@ -231,14 +232,14 @@ export function AskCard({
   const approvalActions = isApprovalAskBlock(block) ? block.actions : undefined;
   const askActions = block.actions;
   const secretInput = isSecretAskBlock(block);
-  const choiceMode =
+  const ordinaryQuestion = !(
     approvalActions ||
     secretInput ||
     block.approvalEffectId ||
     block.botSettings ||
     block.reviewMode
-      ? null
-      : askUserSelectionMode(askActions);
+  );
+  const choiceMode = ordinaryQuestion ? askUserSelectionMode(askActions) : null;
   const loginInput = secretInput && block.credential?.auth.type === "login";
   const namedFields = loginInput ? block.loginFields : undefined;
   const secretLabel = loginInput ? t`Password` : secretFieldLabel(block.purpose);
@@ -275,7 +276,7 @@ export function AskCard({
 
   const answered = block.status === "answered" || loginProvided;
   const result =
-    answered && !block.botSettings
+    answered && !block.botSettings && !ordinaryQuestion
       ? namedFields
         ? t`Information provided`
         : formatAnsweredState(
@@ -286,6 +287,12 @@ export function AskCard({
             askActions,
           )
       : null;
+  const question =
+    block.reviewMode === "screen" || namedFields ? (
+      block.text
+    ) : (
+      <ChatMarkdown>{block.text}</ChatMarkdown>
+    );
 
   const answerForm = editing ? (
     <form
@@ -331,34 +338,39 @@ export function AskCard({
             : "message-ask-card"
       }
     >
-      <div className="flex min-h-8 items-start gap-3">
-        {approvalActions ? (
-          <ShieldCheck aria-hidden className="mt-1 size-5 shrink-0 text-muted-foreground" />
-        ) : (
-          <Sparkles aria-hidden className="mt-1 size-5 shrink-0 text-muted-foreground" />
-        )}
-        <div className="min-w-0 flex-1 text-[14.5px] leading-normal font-medium text-foreground">
-          {namedFields && block.loginBotName ? (
-            <div className="mb-1 text-sm font-medium">{block.loginBotName}</div>
-          ) : null}
-          {block.reviewMode === "screen" || namedFields ? (
-            block.text
+      {ordinaryQuestion ? (
+        <>
+          <QuestionCardHeader answered={answered} waiting={canAnswer} />
+          <div className={questionBodyClass} data-question-body="">
+            {question}
+          </div>
+        </>
+      ) : (
+        <div className="flex min-h-8 items-start gap-3">
+          {approvalActions ? (
+            <ShieldCheck aria-hidden className="mt-1 size-5 shrink-0 text-muted-foreground" />
           ) : (
-            <ChatMarkdown>{block.text}</ChatMarkdown>
+            <Sparkles aria-hidden className="mt-1 size-5 shrink-0 text-muted-foreground" />
           )}
+          <div className="min-w-0 flex-1 text-[14.5px] leading-normal font-medium text-foreground">
+            {namedFields && block.loginBotName ? (
+              <div className="mb-1 text-sm font-medium">{block.loginBotName}</div>
+            ) : null}
+            {question}
+          </div>
+          {result ? (
+            <ConversationCardStatus
+              tone={block.answer === "deny" && approvalActions ? "error" : "success"}
+            >
+              {result}
+            </ConversationCardStatus>
+          ) : !answered && canAnswer && !secretInput ? (
+            <ConversationCardStatus tone="pending">
+              <Trans>Waiting…</Trans>
+            </ConversationCardStatus>
+          ) : null}
         </div>
-        {result ? (
-          <ConversationCardStatus
-            tone={block.answer === "deny" && approvalActions ? "error" : "success"}
-          >
-            {result}
-          </ConversationCardStatus>
-        ) : !answered && canAnswer && !secretInput ? (
-          <ConversationCardStatus tone="pending">
-            <Trans>Waiting…</Trans>
-          </ConversationCardStatus>
-        ) : null}
-      </div>
+      )}
       {block.botSettings ? (
         <BotSettingsCardDetails
           settings={block.botSettings}
@@ -402,34 +414,40 @@ export function AskCard({
           <p className="text-sm text-muted-foreground">
             {block.answer === "allow" ? t`Confirmed` : t`Cancelled`}
           </p>
-        ) : choiceMode === "single" && askActions?.some(({ id }) => id === block.answer) ? (
-          <ul className="divide-y divide-border text-sm">
-            {askActions.map((action, index) => (
-              <li
-                key={action.id}
-                className={cn(
-                  "flex min-h-11 items-center gap-2 px-2",
-                  action.id === block.answer ? "font-medium" : "text-muted-foreground",
-                )}
-              >
-                <span
-                  aria-hidden
-                  className="w-4 shrink-0 text-xs font-semibold text-muted-foreground"
-                >
-                  {String.fromCharCode(65 + index)}
-                </span>
-                {action.label}
-                {action.id === block.answer ? (
-                  <Check aria-hidden className="ms-auto size-4" />
-                ) : null}
-              </li>
-            ))}
-          </ul>
+        ) : ordinaryQuestion && block.answer ? (
+          <AskAnswerRows answer={block.answer} actions={askActions} />
         ) : null
       ) : !canAnswer ? (
         <div className="mt-3.5 text-[13.5px] font-medium text-muted-foreground">
           <Trans>No longer active</Trans>
         </div>
+      ) : choiceMode === "single" && askActions ? (
+        <>
+          <div data-testid="ask-options" className="divide-y divide-border">
+            {askActions.map((action, index) => (
+              <QuestionOption
+                key={action.id}
+                letter={String.fromCharCode(65 + index)}
+                disabled={submitting}
+                onSelect={() => void submitAnswer(action.id)}
+              >
+                {pendingAction === action.id ? <Trans>Sending…</Trans> : action.label}
+              </QuestionOption>
+            ))}
+            <QuestionOption
+              custom
+              disabled={submitting}
+              expanded={editing}
+              onSelect={() => {
+                setEditing(true);
+                customAnswerInput.current?.focus();
+              }}
+            >
+              <Trans>Other, I’ll answer</Trans>
+            </QuestionOption>
+          </div>
+          {answerForm}
+        </>
       ) : askActions?.length ? (
         <div
           data-testid="ask-options"
@@ -479,6 +497,7 @@ export function AskCard({
               ) : (
                 <Button
                   type="button"
+                  className="rounded-full"
                   disabled={selected.size === 0 || submitting}
                   onClick={() => void submitAnswer(multipleAskChoiceAnswer(askActions, selected))}
                 >
@@ -487,7 +506,7 @@ export function AskCard({
               )}
             </>
           ) : (
-            askActions.map((action, index) => (
+            askActions.map((action) => (
               <Button
                 key={action.id}
                 variant={approvalActions && action.id === "allow" ? "default" : "ghost"}
@@ -495,19 +514,11 @@ export function AskCard({
                 className={
                   approvalActions
                     ? "h-8 rounded-full"
-                    : "h-auto min-h-11 w-full justify-start whitespace-normal rounded-none border-b border-border text-start font-normal last:border-b-0"
+                    : "h-auto min-h-11 w-full justify-start whitespace-normal rounded-none text-start font-normal"
                 }
                 disabled={submitting}
                 onClick={() => void submitAnswer(action.id)}
               >
-                {choiceMode === "single" ? (
-                  <span
-                    aria-hidden
-                    className="w-4 shrink-0 text-xs font-semibold text-muted-foreground"
-                  >
-                    {String.fromCharCode(65 + index)}
-                  </span>
-                ) : null}
                 {pendingAction === action.id ? (
                   <Trans>Sending…</Trans>
                 ) : block.botSettings ? (
@@ -530,24 +541,6 @@ export function AskCard({
               </Button>
             ))
           )}
-          {choiceMode === "single" ? (
-            <>
-              <Button
-                type="button"
-                variant="ghost"
-                className="h-auto min-h-9 w-full justify-start whitespace-normal text-start"
-                disabled={submitting}
-                aria-expanded={editing}
-                onClick={() => {
-                  setEditing(true);
-                  customAnswerInput.current?.focus();
-                }}
-              >
-                <Trans>Other, I’ll answer</Trans>
-              </Button>
-              {answerForm}
-            </>
-          ) : null}
         </div>
       ) : namedFields && loginUnconfirmed ? (
         <div className="mt-3.5 flex flex-col items-start gap-2 text-sm">
@@ -636,6 +629,38 @@ export function AskCard({
       )}
       {error ? <p className="mt-3 text-[13px] text-destructive">{error}</p> : null}
     </ConversationCard>
+  );
+}
+
+function AskAnswerRows({
+  answer,
+  actions = [],
+}: {
+  answer: string;
+  actions?: AskBlock["actions"];
+}) {
+  const parsed = resolveAskUserCardAnswer(answer, actions);
+  const selected = new Set(
+    parsed?.kind === "multiple" ? parsed.selected.map(({ id }) => id) : [answer],
+  );
+  const showLetters = askUserSelectionMode(actions) === "single";
+  const hasOption = actions.some(({ id }) => selected.has(id));
+
+  return (
+    <div data-testid="ask-options" className="divide-y divide-border">
+      {actions.map((action, index) => (
+        <QuestionOption
+          key={action.id}
+          letter={showLetters ? String.fromCharCode(65 + index) : undefined}
+          selected={selected.has(action.id)}
+        >
+          {action.label}
+        </QuestionOption>
+      ))}
+      {!hasOption ? (
+        <QuestionOption selected>{selectedAskActionLabel(answer, actions)}</QuestionOption>
+      ) : null}
+    </div>
   );
 }
 
@@ -732,6 +757,7 @@ export function AskBatchCard({
         if (canAnswer && !answered) void submit();
       }}
     >
+      <QuestionCardHeader answered={answered} waiting={canAnswer} />
       {questions.map((question, index) => {
         const draft = drafts[index];
         const actions = question.actions ?? [];
@@ -744,18 +770,18 @@ export function AskBatchCard({
             className="min-w-0 space-y-1.5"
             disabled={submitting}
           >
-            <legend className="mb-1.5 text-[15.5px] leading-normal">
+            <legend className={questionBodyClass} data-question-body="">
               {question.text}
               {multiple && canAnswer && !answered ? (
-                <span className="ms-1.5 text-[13px] text-muted-foreground">
+                <span className="ms-1.5 text-[13px] whitespace-nowrap text-muted-foreground">
                   <Trans>Pick any</Trans>
                 </span>
               ) : null}
             </legend>
             {answered ? (
-              <p className="text-sm font-medium text-success">
-                {formatAnsweredState(question.answer, false, false, undefined, actions)}
-              </p>
+              question.answer ? (
+                <AskAnswerRows answer={question.answer} actions={actions} />
+              ) : null
             ) : canAnswer ? (
               <>
                 <div className="ask-choice-list">
@@ -814,7 +840,11 @@ export function AskBatchCard({
         );
       })}
       {canAnswer && !answered ? (
-        <Button type="submit" disabled={!complete || submitting}>
+        <Button
+          type="submit"
+          className="self-start rounded-full"
+          disabled={!complete || submitting}
+        >
           {submitting ? <Trans>Sending…</Trans> : <Trans>Confirm</Trans>}
         </Button>
       ) : !answered ? (

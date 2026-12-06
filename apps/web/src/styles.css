@@ -76,6 +76,7 @@ body,
   gap: 12px;
   padding: 4px 10px;
   margin-inline: -10px;
+  border: 0;
   border-radius: 10px;
   background: transparent;
   color: var(--foreground);
@@ -106,7 +107,7 @@ body,
 .ask-choice-row[data-selected] {
   background: var(--ask-choice-fill);
   color: var(--ask-choice-ink);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .ask-choice-row[data-selected] + .ask-choice-row[data-selected] {
