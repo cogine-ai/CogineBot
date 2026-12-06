@@ -91,6 +91,19 @@ export type HoldingWatchValidator = (input: {
   watch: ParsedHoldingWatch;
 }) => Promise<{ ok: true; target?: string } | { ok: false; error: string }>;
 
+export type HoldingHandoffCreated = {
+  spaceId: string;
+  userId: string;
+  fromBotId: string;
+  fromBotName: string;
+  toBotId: string;
+  toBotName: string;
+  sourceHoldingId: string;
+  newHoldingId: string;
+  title: string;
+  summary: string;
+};
+
 export type HoldingToolDeps = {
   prisma: PrismaClient;
   now?: () => Date;
@@ -103,6 +116,7 @@ export type HoldingToolDeps = {
     holdingId: string;
     watch: ParsedHoldingWatch;
   }) => Promise<void>;
+  onHandoffCreated?: (handoff: HoldingHandoffCreated) => Promise<void>;
 };
 
 function isHoldingWatchKind(value: string): value is HoldingWatchKind {
@@ -866,6 +880,7 @@ export async function closeHoldingFromTool(
     id: string;
     outcome: string;
     summary: string;
+    toBotId?: string;
   },
 ) {
   const id = input.id.trim();
@@ -882,37 +897,127 @@ export async function closeHoldingFromTool(
   if (summary.length > CLOSE_SUMMARY_MAX) {
     return { error: `summary must be at most ${CLOSE_SUMMARY_MAX} characters.` };
   }
-
-  const scope = { id, spaceId: input.spaceId, botId: input.botId, userId: input.userId };
-  const existing = await deps.prisma.scratchpadItem.findFirst({ where: scope });
-  if (!existing) return { error: "Holding item not found." };
-  if (existing.kind === "standing") {
-    return { error: "Your standing item stays open; update its next wake instead." };
+  const toBotId = input.toBotId?.trim() || undefined;
+  if (toBotId && outcome !== "handed_off") {
+    return { error: 'toBotId is only valid when outcome is "handed_off".' };
+  }
+  if (toBotId && toBotId === input.botId) {
+    return { error: "Cannot hand off an item to yourself." };
   }
 
+  const scope = { id, spaceId: input.spaceId, botId: input.botId, userId: input.userId };
   const closedOutcome = `${outcome}: ${summary}`;
-  const updated = await deps.prisma.scratchpadItem.update({
-    where: { id: existing.id },
-    data: {
-      status: "done",
-      closedOutcome,
-      nextWakeAt: null,
-      missedPlans: 0,
-      attentionAt: null,
-      wakeKey: null,
-      wakeRunId: null,
-      wakeAttempts: 0,
-    },
+
+  const committed = await inHoldingTransaction(deps.prisma, async (tx) => {
+    const existing = await tx.scratchpadItem.findFirst({ where: scope });
+    if (!existing) return { error: "Holding item not found." } as const;
+    if (existing.kind === "standing") {
+      return { error: "Your standing item stays open; update its next wake instead." } as const;
+    }
+
+    let recipient:
+      | {
+          id: string;
+          name: string;
+          userId: string;
+          thread: { id: string } | null;
+        }
+      | undefined;
+    let senderName = input.botId;
+
+    if (toBotId) {
+      const targetBot = await tx.bot.findFirst({
+        where: { id: toBotId, spaceId: input.spaceId, archivedAt: null },
+        select: {
+          id: true,
+          name: true,
+          userId: true,
+          thread: { select: { id: true } },
+        },
+      });
+      if (!targetBot) {
+        return {
+          error:
+            "Target bot is archived or not in this space; hand off to another active teammate or notify the owner instead.",
+        } as const;
+      }
+      recipient = targetBot;
+      const sender = await tx.bot.findUnique({
+        where: { id: input.botId },
+        select: { name: true },
+      });
+      if (sender?.name) senderName = sender.name;
+    }
+
+    const updated = await tx.scratchpadItem.update({
+      where: { id: existing.id },
+      data: {
+        status: "done",
+        closedOutcome,
+        nextWakeAt: null,
+        missedPlans: 0,
+        attentionAt: null,
+        wakeKey: null,
+        wakeRunId: null,
+        wakeAttempts: 0,
+      },
+    });
+    await tx.holdingWatch.updateMany({
+      where: { holdingId: existing.id, active: true },
+      data: { active: false },
+    });
+
+    let handoff: HoldingHandoffCreated | undefined;
+    if (recipient) {
+      const header = `Handoff from ${senderName} (source item ${existing.id}): ${summary}`;
+      const combinedNotes = existing.notes.trim()
+        ? `${header}\n${existing.notes.trim()}`.slice(0, NOTES_MAX)
+        : header.slice(0, NOTES_MAX);
+      const created = await tx.scratchpadItem.create({
+        data: {
+          spaceId: input.spaceId,
+          userId: recipient.userId,
+          botId: recipient.id,
+          threadId: recipient.thread?.id ?? null,
+          kind: "held",
+          title: existing.title,
+          status: "open",
+          notes: combinedNotes,
+          forBotId: input.botId,
+          planRequired: true,
+          nextWakeAt: null,
+        },
+      });
+      handoff = {
+        spaceId: input.spaceId,
+        userId: recipient.userId,
+        fromBotId: input.botId,
+        fromBotName: senderName,
+        toBotId: recipient.id,
+        toBotName: recipient.name,
+        sourceHoldingId: existing.id,
+        newHoldingId: created.id,
+        title: existing.title,
+        summary,
+      };
+    }
+
+    return { updated, handoff } as const;
   });
-  await deps.prisma.holdingWatch.updateMany({
-    where: { holdingId: existing.id, active: true },
-    data: { active: false },
-  });
+
+  if ("error" in committed) return committed;
+
+  if (committed.handoff) {
+    await deps.onHandoffCreated?.(committed.handoff);
+  }
 
   const now = deps.now ? deps.now() : new Date();
   return {
-    item: mapScratchpadItem({ ...updated, watches: [] }),
-    summary: `closed (${closedOutcome})`,
+    item: mapScratchpadItem({ ...committed.updated, watches: [] }),
+    summary: committed.handoff
+      ? `closed (handed_off to ${committed.handoff.toBotName}, new item ${committed.handoff.newHoldingId})`
+      : `closed (${closedOutcome})`,
+    ...(committed.handoff ? { handedOffHoldingId: committed.handoff.newHoldingId } : {}),
     closedAt: now.toISOString(),
   };
 }

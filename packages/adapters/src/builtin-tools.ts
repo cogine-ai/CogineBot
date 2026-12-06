@@ -999,13 +999,18 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "holding_close",
     description:
-      "Close an item once the result or handoff has actually been delivered. Give a one-line outcome. Use handed_off when someone else now owns it and dropped when it no longer needs doing.",
+      "Close an item once the result or handoff has actually been delivered. Give a one-line outcome. Use handed_off when someone else now owns it (pass toBotId for a teammate bot in this space to put it on their list and wake them immediately) and dropped when it no longer needs doing.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string" },
         outcome: { type: "string", enum: ["done", "handed_off", "dropped"] },
         summary: { type: "string", description: "One-line summary of the outcome." },
+        toBotId: {
+          type: "string",
+          description:
+            'Optional teammate bot id when outcome is "handed_off"; adds the item to their list and wakes them immediately.',
+        },
       },
       required: ["id", "outcome", "summary"],
     },
