@@ -71,7 +71,20 @@ export function parseHoldingNext(
   }
   const next = rawNext as Record<string, unknown>;
 
-  if (next.at !== undefined && next.afterMinutes !== undefined) {
+  // OpenAI Responses strict tool calls represent omitted optional fields as null (or empty string for at).
+  const rawAt =
+    next.at === undefined || next.at === null || (typeof next.at === "string" && !next.at.trim())
+      ? undefined
+      : next.at;
+  const rawAfterMinutes =
+    next.afterMinutes === undefined || next.afterMinutes === null ? undefined : next.afterMinutes;
+  const rawNote = next.note === undefined || next.note === null ? undefined : next.note;
+  const rawQuiet =
+    next.quietIfNothingNew === undefined || next.quietIfNothingNew === null
+      ? undefined
+      : next.quietIfNothingNew;
+
+  if (rawAt !== undefined && rawAfterMinutes !== undefined) {
     return { error: "Provide either next.at or next.afterMinutes, not both." };
   }
 
@@ -79,29 +92,29 @@ export function parseHoldingNext(
   let nextWakeAt: Date | undefined;
   let cadenceMinutes: number | undefined;
 
-  if (next.afterMinutes !== undefined) {
-    if (typeof next.afterMinutes !== "number" || !Number.isFinite(next.afterMinutes)) {
+  if (rawAfterMinutes !== undefined) {
+    if (typeof rawAfterMinutes !== "number" || !Number.isFinite(rawAfterMinutes)) {
       return { error: "next.afterMinutes must be a finite number." };
     }
-    if (next.afterMinutes < MIN_WAKE_MINUTES) {
+    if (rawAfterMinutes < MIN_WAKE_MINUTES) {
       return { error: `next.afterMinutes must be at least ${MIN_WAKE_MINUTES} minute.` };
     }
-    if (next.afterMinutes > MAX_WAKE_MINUTES) {
+    if (rawAfterMinutes > MAX_WAKE_MINUTES) {
       return {
         error: `next.afterMinutes must be at most ${MAX_WAKE_HORIZON_DAYS} days (${MAX_WAKE_MINUTES} minutes).`,
       };
     }
-    const minutes = Math.round(next.afterMinutes);
+    const minutes = Math.round(rawAfterMinutes);
     hasTimer = true;
     cadenceMinutes = Math.max(MIN_WAKE_MINUTES, minutes);
     nextWakeAt = new Date(now.getTime() + cadenceMinutes * 60_000);
   }
 
-  if (next.at !== undefined) {
-    if (typeof next.at !== "string" || !next.at.trim()) {
+  if (rawAt !== undefined) {
+    if (typeof rawAt !== "string" || !rawAt.trim()) {
       return { error: "next.at must be an ISO-8601 timestamp." };
     }
-    const parsedAt = new Date(next.at.trim());
+    const parsedAt = new Date(rawAt.trim());
     if (Number.isNaN(parsedAt.getTime())) {
       return { error: "next.at must be a valid ISO-8601 timestamp." };
     }
@@ -122,18 +135,18 @@ export function parseHoldingNext(
   }
 
   let note: string | undefined;
-  if (next.note !== undefined) {
-    if (typeof next.note !== "string") {
+  if (rawNote !== undefined) {
+    if (typeof rawNote !== "string") {
       return { error: "next.note must be a string." };
     }
-    const trimmed = next.note.trim();
+    const trimmed = rawNote.trim();
     if (trimmed.length > WAKE_NOTE_MAX) {
       return { error: `next.note must be at most ${WAKE_NOTE_MAX} characters.` };
     }
     note = trimmed;
   }
 
-  if (next.quietIfNothingNew !== undefined && typeof next.quietIfNothingNew !== "boolean") {
+  if (rawQuiet !== undefined && typeof rawQuiet !== "boolean") {
     return { error: "next.quietIfNothingNew must be a boolean." };
   }
 
@@ -143,7 +156,7 @@ export function parseHoldingNext(
       nextWakeAt,
       cadenceMinutes,
       note,
-      quietIfNothingNew: next.quietIfNothingNew,
+      quietIfNothingNew: rawQuiet,
     },
   };
 }
@@ -557,8 +570,8 @@ export async function closeHoldingFromTool(
       if (sender?.name) senderName = sender.name;
     }
 
-    const updated = await tx.scratchpadItem.update({
-      where: { id: existing.id },
+    const transitioned = await tx.scratchpadItem.updateMany({
+      where: { id: existing.id, status: { not: "done" } },
       data: {
         status: "done",
         closedOutcome,
@@ -570,6 +583,10 @@ export async function closeHoldingFromTool(
         wakeAttempts: 0,
       },
     });
+    if (transitioned.count === 0) {
+      return { error: "Holding item is already closed." } as const;
+    }
+    const updated = await tx.scratchpadItem.findUniqueOrThrow({ where: { id: existing.id } });
 
     let handoff: HoldingHandoffCreated | undefined;
     if (recipient) {

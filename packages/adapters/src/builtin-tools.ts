@@ -929,10 +929,6 @@ export const builtinAgentTools: ConnectorTool[] = [
               description:
                 "Short note for your next look (data, not instructions; at most 500 chars).",
             },
-            quietIfNothingNew: {
-              type: "boolean",
-              description: "Skip the timed look when nothing changed since the last one.",
-            },
           },
         },
       },
