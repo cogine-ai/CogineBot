@@ -24,6 +24,10 @@ const APPROVAL_EXEMPT_TOOLS = new Set([
   "schedule_list",
   "schedule_update",
   "schedule_cancel",
+  "holding_list",
+  "holding_add",
+  "holding_update",
+  "holding_close",
 ]);
 
 const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
@@ -57,6 +61,7 @@ const UNATTENDED_SAFE_BUILTIN_TOOLS = new Set([
   "run_subagent",
   "task_catalog",
   "schedule_list",
+  "holding_list",
   "scratchpad_list",
   "skill_read",
   "web_fetch",
@@ -164,6 +169,10 @@ const OWN_STATE_RESULT_TOOLS = new Set([
   "schedule_create",
   "schedule_list",
   "schedule_update",
+  "holding_add",
+  "holding_close",
+  "holding_list",
+  "holding_update",
   "scratchpad_add",
   "scratchpad_complete",
   "scratchpad_list",
