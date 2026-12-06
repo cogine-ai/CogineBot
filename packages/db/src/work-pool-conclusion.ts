@@ -24,6 +24,7 @@ export function workPoolItemLink(value: string): string | null {
 }
 
 type WorkPoolOutcome = "completed" | "failed" | "cancelled";
+const DELIVERY_OUTCOMES = ["no_work", "completed", "cancelled", "failed"] as const;
 
 /**
  * The caller holds the thread row lock. A dispatch and its T3 deliveries share
@@ -50,20 +51,34 @@ export async function writeWorkPoolConclusionInTransaction(
       origin: WORK_POOL_TRIGGER,
       workPoolItemUrl: { not: null },
       workPoolConclusionMessageId: null,
-      status: { in: ["completed", "failed", "cancelled"] },
     },
     select: {
       workPoolItemUrl: true,
       workPoolFinalText: true,
+      workPoolDeliveryOutcome: true,
       status: true,
       error: true,
       userId: true,
     },
   });
   if (!run) return;
-  const outcome =
-    delivery?.outcome ?? (run.status === "completed" && run.error ? "failed" : run.status);
-  if (outcome === "completed" || delivery) {
+  const delivered =
+    delivery?.outcome === "completed" && delivery.finalText === WORK_POOL_NO_WORK
+      ? "no_work"
+      : delivery?.outcome;
+  // Record settlement before checking for siblings. Later deliveries can clear their own
+  // wake state in any order, including while the dispatch's original run is still active.
+  const deliveryOutcome = DELIVERY_OUTCOMES.findLast(
+    (candidate) => candidate === delivered || candidate === run.workPoolDeliveryOutcome,
+  );
+  if (deliveryOutcome && deliveryOutcome !== run.workPoolDeliveryOutcome) {
+    await tx.run.update({
+      where: { id: input.runId },
+      data: { workPoolDeliveryOutcome: deliveryOutcome },
+    });
+  }
+  if (run.status !== "completed" && run.status !== "failed" && run.status !== "cancelled") return;
+  if (run.status === "completed" && !run.error) {
     const outstanding = await tx.t3ThreadBinding.findFirst({
       where: {
         spaceId: input.spaceId,
@@ -81,13 +96,19 @@ export async function writeWorkPoolConclusionInTransaction(
   }
   const link = run.workPoolItemUrl && workPoolItemLink(run.workPoolItemUrl);
   const item = link ? `[work item](${link})` : "work item";
-  const noWork = (delivery ? delivery.finalText : run.workPoolFinalText) === WORK_POOL_NO_WORK;
+  const outcome =
+    run.status === "completed"
+      ? run.error
+        ? "failed"
+        : (deliveryOutcome ??
+          (run.workPoolFinalText === WORK_POOL_NO_WORK ? "no_work" : "completed"))
+      : run.status;
   const text =
     outcome === "failed"
       ? `I couldn't finish processing the ${item}.`
       : outcome === "cancelled"
         ? `I stopped processing the ${item}.`
-        : noWork
+        : outcome === "no_work"
           ? `No action was needed on the ${item}.`
           : `I finished processing the ${item}.`;
   const blocks: MessageBlock[] = [{ kind: "text", text }];

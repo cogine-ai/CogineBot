@@ -899,6 +899,33 @@ describe("thread event reduction", () => {
     expect(started?.run?.trigger).toBe("bot_message");
   });
 
+  it("promotes a work pool run that starts waiting behind another active run", () => {
+    const queued = (runId: string, seq: number) =>
+      event({ type: "run.queued", runId, seq, payload: { trigger: "work_pool" } });
+    const first = reduceThreadSnapshot(snapshot([]), queued("pool-a", 7));
+    const both = reduceThreadSnapshot(first, queued("pool-b", 8));
+    const waiting = reduceThreadSnapshot(
+      both,
+      event({ type: "run.waiting_input", runId: "pool-a", seq: 9 }),
+    );
+    const running = reduceThreadSnapshot(
+      waiting,
+      event({
+        type: "run.started",
+        runId: "pool-b",
+        seq: 10,
+        payload: { trigger: "work_pool" },
+      }),
+    );
+    expect(running?.run).toMatchObject({ id: "pool-a", status: "waiting_input" });
+    expect(running?.activeRuns).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "pool-a", status: "waiting_input" }),
+        expect.objectContaining({ id: "pool-b", status: "running" }),
+      ]),
+    );
+  });
+
   it("preserves webhook when event-sourcing an inbound wake", () => {
     const started = reduceThreadSnapshot(
       snapshot([]),

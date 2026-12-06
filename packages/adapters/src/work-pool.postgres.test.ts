@@ -22,7 +22,7 @@ const describePostgres =
   process.env.VERIFY_DATABASE === "1" && process.env.DATABASE_URL ? describe : describe.skip;
 
 describePostgres("GitHub Projects work pool", () => {
-  it("routes review, returns findings to coding, and wakes testing after clearance", async () => {
+  it.each(["failure", "success"])("routes work with %s settling first", async (order) => {
     const { prisma, pool } = createDb(process.env.DATABASE_URL!);
     const spaceId = randomUUID();
     const organizationId = randomUUID();
@@ -199,7 +199,12 @@ describePostgres("GitHub Projects work pool", () => {
         data: { id: userId, name: "Fixture", email: `${userId}@example.test` },
       });
       await prisma.organization.create({
-        data: { id: organizationId, name: "Fixture", slug: organizationId, createdAt: new Date() },
+        data: {
+          id: organizationId,
+          name: "Fixture",
+          slug: organizationId,
+          createdAt: new Date(),
+        },
       });
       await prisma.member.create({
         data: { id: randomUUID(), organizationId, userId, role: "owner", createdAt: new Date() },
@@ -217,7 +222,13 @@ describePostgres("GitHub Projects work pool", () => {
       });
       for (const name of Object.values(config.bots)) {
         await prisma.bot.create({
-          data: { spaceId, userId, name, color: "slate", thread: { create: { spaceId, userId } } },
+          data: {
+            spaceId,
+            userId,
+            name,
+            color: "slate",
+            thread: { create: { spaceId, userId } },
+          },
         });
       }
       expect(await work.tick()).toBe(4);
@@ -228,7 +239,11 @@ describePostgres("GitHub Projects work pool", () => {
       expect((await runFor("unknown"))?.botName).toBe("Product");
       expect(await runFor("held")).toBeNull();
 
-      first.stage = { ...first.stage, name: stages.development, updatedAt: "entered-development" };
+      first.stage = {
+        ...first.stage,
+        name: stages.development,
+        updatedAt: "entered-development",
+      };
       expect(await work.tick()).toBe(0);
       expect(await runFor("first")).toBeNull();
       const oldSlot = (await runFor("second"))!.runId!;
@@ -391,6 +406,44 @@ describePostgres("GitHub Projects work pool", () => {
       expect(draft.content.body.match(/Draft needs a decision/g)).toHaveLength(1);
       expect(await makePool().tick()).toBe(0);
 
+      const secondBindingId = (await recordT3ThreadBinding(
+        { prisma, jobs },
+        {
+          spaceId,
+          userId,
+          botId: coding.botId,
+          threadId: coding.threadId,
+          serverId: "fixture-server",
+          workPoolRunId: coding.id,
+          toolName: "t3_thread_launch",
+          args: {},
+          result: { threadId: "second-fixture-t3-thread", runId: "second-executor-run" },
+        },
+      ))!;
+      await applyT3Observation(t3Deps, secondBindingId, {
+        source: "read",
+        status: "completed",
+        latestRunId: "second-executor-run",
+        activeRunId: null,
+        pending: null,
+        latestMessage: null,
+      });
+      const secondWake = await prisma.run.findUniqueOrThrow({
+        where: {
+          spaceId_clientNonce: {
+            spaceId,
+            clientNonce: t3WakeNonce(secondBindingId, "terminal:second-executor-run"),
+          },
+        },
+      });
+      const finishSecondDelivery = async () => {
+        await prisma.run.update({ where: { id: secondWake.id }, data: { status: "completed" } });
+        expect(await settleT3WakeDelivery(t3Deps, secondBindingId)).toBe("settled");
+      };
+      if (order === "success") {
+        await finishSecondDelivery();
+        expect(await prisma.message.count({ where: { threadId: coding.threadId } })).toBe(0);
+      }
       const past = new Date(Date.now() - 120_000);
       await prisma.run.update({
         where: { id: t3Wake.id },
@@ -398,21 +451,31 @@ describePostgres("GitHub Projects work pool", () => {
       });
       expect(await settleT3WakeDelivery(t3Deps, bindingId)).toBe("waiting");
       expect(await prisma.message.count({ where: { threadId: coding.threadId } })).toBe(0);
-      const binding = await prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: bindingId } });
+      const binding = await prisma.t3ThreadBinding.findUniqueOrThrow({
+        where: { id: bindingId },
+      });
       const retry = await prisma.run.findUniqueOrThrow({ where: { id: binding.wakeRunId! } });
       expect(retry).toMatchObject({ trigger: WORK_POOL_TRIGGER, origin: WORK_POOL_TRIGGER });
       await prisma.run.update({
         where: { id: retry.id },
         data: { status: "failed", completedAt: past },
       });
-      await prisma.t3ThreadBinding.update({ where: { id: bindingId }, data: { wakeAttempts: 4 } });
+      await prisma.t3ThreadBinding.update({
+        where: { id: bindingId },
+        data: { wakeAttempts: 4 },
+      });
       expect(
         await Promise.all([
           settleT3WakeDelivery(t3Deps, bindingId),
           settleT3WakeDelivery(t3Deps, bindingId),
         ]),
       ).toEqual(["settled", "settled"]);
+      if (order === "failure") {
+        expect(await prisma.message.count({ where: { threadId: coding.threadId } })).toBe(0);
+        await finishSecondDelivery();
+      }
       const closed = await prisma.run.findUniqueOrThrow({ where: { id: coding.id } });
+      expect(closed.workPoolDeliveryOutcome).toBe("failed");
       expect(closed.workPoolConclusionMessageId).toBeTruthy();
       await expect(
         prisma.message.findMany({

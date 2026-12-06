@@ -927,6 +927,8 @@ model Run {
   workPoolItemUrl      String?
   /// Redacted diagnostic text. Never projected into conversation history or events.
   workPoolFinalText    String?
+  /// Strongest settled terminal outcome across this dispatch's T3 deliveries.
+  workPoolDeliveryOutcome String?
   workPoolConclusionMessageId String?
   workPoolDispatch     WorkPoolDispatch?
   workPoolBindings     T3ThreadBinding[]

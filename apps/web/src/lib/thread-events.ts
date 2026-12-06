@@ -503,7 +503,8 @@ export function reduceThreadSnapshot(
         (run.trigger === WORK_POOL_TRIGGER &&
           isActive(prev.run.status) &&
           prev.run.trigger !== WORK_POOL_TRIGGER) ||
-        (prev.run.status === "waiting_input" && prev.run.trigger === WORK_POOL_TRIGGER));
+        (prev.run.trigger === WORK_POOL_TRIGGER &&
+          (prev.run.status === "waiting_input" || prev.run.status === "waiting_takeover")));
     return {
       ...prev,
       cursor,
@@ -610,17 +611,28 @@ export function reduceThreadSnapshot(
         activeRuns,
       };
     }
+    const primary: Run | null = runChanged && prev.run ? { ...prev.run, status } : prev.run;
+    const activeRuns = activeRunChanged
+      ? prev.activeRuns?.map<Run>((candidate) =>
+          candidate.id === runId ? { ...candidate, status } : candidate,
+        )
+      : prev.activeRuns;
+    const waitingPoolRun =
+      !prev.groupId &&
+      activeRunChanged &&
+      primary?.status !== "waiting_input" &&
+      primary?.status !== "waiting_takeover"
+        ? activeRuns?.find(
+            (candidate) => candidate.id === runId && candidate.trigger === WORK_POOL_TRIGGER,
+          )
+        : undefined;
     return {
       ...prev,
       cursor,
       members,
       messages,
-      run: runChanged && prev.run ? { ...prev.run, status } : prev.run,
-      activeRuns: activeRunChanged
-        ? prev.activeRuns?.map((candidate) =>
-            candidate.id === runId ? { ...candidate, status } : candidate,
-          )
-        : prev.activeRuns,
+      run: waitingPoolRun ?? primary,
+      activeRuns,
     };
   }
   if (event.type === "computer.takeover.released") {
