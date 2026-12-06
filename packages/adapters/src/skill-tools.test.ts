@@ -323,7 +323,9 @@ describe("skill tools", () => {
       "verify the new head, including whether the original findings are fixed",
       "full reviewed SHA, CI status, executor choice and findings",
       "ready for testing, fix before testing, pending CI, or blocked",
-      "same verdict on the PR itself and the linked issue",
+      "Always post the verdict on the PR itself and verify it was published",
+      "If a linked issue exists, post and verify the same verdict there",
+      "A standalone PR only needs the verified PR post",
       "report which destination failed and withhold a ready handoff",
     ])
       expect(skill.content).toContain(step);

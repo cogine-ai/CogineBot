@@ -1364,13 +1364,15 @@ describe("userTurnInstructions", () => {
       const [, review] = userTurnInstructions({ ...quiet, role: "review" }).filter(Boolean);
       expect(review).toContain("match the trigger to a review skill");
       expect(review).toContain("Code review workflow");
-      expect(review).toContain("one new read-only T3 session, separate from the coding session");
+      expect(review).toContain("one read-only T3 session for the review and its rechecks");
+      expect(review).toContain("separate from the coding session");
       expect(review).toContain("a different model of the same provider");
       expect(review).toContain("the next higher thinking effort");
       expect(review).toContain("Before dispatch, announce the chosen model and thinking effort");
+      expect(review).toContain("always post and verify the head-specific verdict on the PR");
+      expect(review).toContain("If a linked issue exists");
       expect(review).toContain("Return the verdict to whoever asked.");
-      // Session reuse and tool arguments are the platform's job, not the prompt's.
-      expect(review).not.toMatch(/environmentId|same review session/);
+      expect(review).not.toContain("environmentId");
     });
 
     it.each(["review", "testing", "review skill"] as const)(
@@ -1381,7 +1383,16 @@ describe("userTurnInstructions", () => {
             ? BUILTIN_AGENT_SKILLS.find(({ name }) => name === "Code review workflow")?.content
             : userTurnInstructions({ ...quiet, role: surface })[1];
 
-        expect(guidance).toContain("read the current full PR head SHA");
+        expect(guidance).toContain(
+          "read the current full PR head SHA before dispatch when you have direct access",
+        );
+        expect(guidance).toContain("If only T3 can read GitHub");
+        expect(guidance).toContain("start or reuse one read-only T3 session");
+        expect(guidance).toContain("expected SHA as a hint");
+        expect(guidance).toContain("its first step must be to read the actual full PR head SHA");
+        expect(guidance).toContain(
+          "At handoff, independently reread the live full PR head SHA and CI for that exact SHA",
+        );
         expect(guidance).toContain("recheck the new head");
         expect(guidance).toContain("read CI again before handing off");
         expect(guidance).toContain("CI result");
