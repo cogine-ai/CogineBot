@@ -111,8 +111,9 @@ test("native connection chooses a method and Back cancels only the late new atte
   await expect(page.getByRole("heading", { name: "Knowai", exact: true })).toHaveCount(1);
   await page
     .getByTestId("connection-account-old-account")
-    .getByRole("button", { name: "Authorize again", exact: true })
+    .getByTestId("connection-account-menu")
     .click();
+  await page.getByRole("menuitem", { name: "Authorize again", exact: true }).click();
   await form.getByLabel("Connection method", { exact: true }).selectOption("Team knowledge");
   await expect(
     form.getByLabel("Connection method", { exact: true }).locator("option:checked"),

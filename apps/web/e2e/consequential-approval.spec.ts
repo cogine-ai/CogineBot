@@ -115,8 +115,9 @@ test("actions run by default while optional confirmations live in Space settings
   await expect(settings.getByTestId("auto-review-toggle")).toBeVisible();
   await expect(settings.getByTestId("auto-review-toggle")).not.toBeChecked();
   await expect(settings.getByText("Flag unexpected actions")).toBeVisible();
-  await settings.getByRole("button", { name: "Ask before sending external email" }).click();
-  await expect(settings.getByText("Ask before email actions", { exact: true })).toBeVisible();
+  const confirmEmail = settings.getByRole("switch", { name: "Ask before sending external email" });
+  await confirmEmail.click();
+  await expect(confirmEmail).toBeChecked();
   await captureScreenshot(page, testInfo, "52-advanced-action-confirmations");
   await settings.getByRole("button", { name: "Close user settings" }).click();
 

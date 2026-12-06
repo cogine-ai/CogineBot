@@ -1,5 +1,14 @@
+import type { Locator, Page, TestInfo } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import { captureScreenshot, completeOnboarding, openUserSettings, signup } from "./helpers";
+import type { McpServer } from "@rakazo/contracts";
+import {
+  activeBotId,
+  captureScreenshot,
+  completeOnboarding,
+  openUserSettings,
+  rpc,
+  signup,
+} from "./helpers";
 
 for (const totalTokens of [201, null]) {
   test(`usage shows ${totalTokens === null ? "unknown" : "complete"} token totals`, async ({
@@ -15,11 +24,11 @@ for (const totalTokens of [201, null]) {
     await completeOnboarding(page);
     await openUserSettings(page, "usage");
     const usage = page.getByTestId("usage-settings");
-    await expect(
-      usage.getByText(totalTokens === null ? "2 runs" : `2 runs · ${totalTokens} tokens`, {
-        exact: true,
-      }),
-    ).toBeVisible();
+    await expect(usage.getByText("Runs", { exact: true })).toBeVisible();
+    await expect(usage.getByText("2", { exact: true })).toBeVisible();
+    if (totalTokens === null)
+      await expect(usage.getByText("Tokens", { exact: true })).toHaveCount(0);
+    else await expect(usage.getByText(String(totalTokens), { exact: true })).toBeVisible();
     await captureScreenshot(
       page,
       testInfo,
@@ -99,3 +108,316 @@ test("settings shell is two-pane and deep-links Models Memory Voice Usage", asyn
   await expect(page.getByTestId("usage-settings")).toBeVisible();
   await captureScreenshot(page, testInfo, "settings-shell-usage");
 });
+
+async function settingsScreenshot(
+  page: Page,
+  settings: Locator,
+  info: TestInfo,
+  name: string,
+  cropHeight?: number,
+) {
+  const path = info.outputPath(`settings-window-${name}.png`);
+  if (cropHeight) {
+    const box = await settings.boundingBox();
+    expect(box).not.toBeNull();
+    await page.screenshot({
+      path,
+      animations: "disabled",
+      caret: "hide",
+      clip: { x: box!.x + 220, y: box!.y, width: 820, height: cropHeight },
+    });
+  } else {
+    await settings.screenshot({ path, animations: "disabled", caret: "hide" });
+  }
+  await info.attach(name, { path, contentType: "image/png" });
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test(`settings window design states in ${theme}`, async ({ page }, info) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.emulateMedia({ colorScheme: theme });
+
+    for (const endpoint of ["me", "bootstrap"] as const) {
+      await page.route(`**/rpc/${endpoint}`, async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        const me = endpoint === "me" ? body.json : body.json?.me;
+        if (me)
+          Object.assign(me, {
+            billingEnabled: true,
+            sandboxProvider: "none",
+            isDeploymentOwner: true,
+          });
+        await route.fulfill({ response, json: body });
+      });
+    }
+    await page.route("**/api/auth/account-security", (route) =>
+      route.fulfill({
+        json: {
+          hasPassword: true,
+          passwordChangeEnabled: true,
+          freshOidcAuth: false,
+          ssoLinked: false,
+          emailDeletion: false,
+          sso: { name: "Example SSO" },
+        },
+      }),
+    );
+    const fixture = (endpoint: string, json: unknown) =>
+      page.route(`**/rpc/${endpoint}`, (route) => route.fulfill({ json: { json } }));
+    const date = "2099-01-01T12:00:00.000Z";
+    await fixture("billing/status", {
+      access: true,
+      canManage: true,
+      trialAvailable: false,
+      trialDays: 7,
+      state: "active",
+      price: { amount: 1200, currency: "usd", interval: "month", intervalCount: 1 },
+      seats: 1,
+      trialEndsAt: null,
+      currentPeriodEndsAt: date,
+      cancelAtPeriodEnd: false,
+      hasCustomer: true,
+    });
+    await fixture("usage/summary", {
+      runs: 42,
+      inputTokens: 120000,
+      outputTokens: 63920,
+      totalTokens: 183920,
+    });
+    await fixture("messaging/status", {
+      enabled: true,
+      providers: ["slack"],
+      openSignup: false,
+      identities: [],
+    });
+    await fixture("messaging/channels/list", []);
+    await fixture("messaging/connections/list", []);
+
+    await fixture("memory/providerConfig", {
+      provider: "serenity",
+      settings: { brainLabel: "Research memory", allowWrites: "false" },
+      defaultMemoryScope: "shared",
+      updatedAt: date,
+    });
+    await fixture("memory/list", [
+      {
+        id: "sample-memory",
+        path: "notes/research.md",
+        content: "Research notes",
+        revision: 3,
+        updatedAt: date,
+      },
+    ]);
+
+    await signup(
+      page,
+      `settings-window-${theme}-${Date.now()}@example.test`,
+      "password12",
+      "Settings Review",
+    );
+    await completeOnboarding(page);
+    await rpc(page, "voice/connect", { provider: "scripted", apiKey: "offline-voice-fixture" });
+    await fixture("messaging/installations/list", {
+      available: true,
+      workspaces: [
+        {
+          id: "sample-workspace",
+          botId: activeBotId(page),
+          workspaceName: "Example Studio",
+          installerName: "Workspace admin",
+          status: "active",
+          revision: 1,
+        },
+      ],
+    });
+    await fixture("connections/list", [
+      {
+        id: "sample-connection",
+        connectorId: "native",
+        provider: "github",
+        displayName: "Work",
+        status: "connected",
+        capabilities: [],
+        createdAt: date,
+        remoteAccountId: null,
+      },
+    ]);
+    await fixture("connections/tools", [
+      { name: "list-issues", description: "List issues for the workspace." },
+    ]);
+    await fixture("capabilities/list", [
+      {
+        id: "sample-source",
+        kind: "api",
+        name: "Inventory API",
+        source: "https://api.example.test/openapi.json",
+        version: "1.0.0",
+        digest: "fixture-digest",
+        secretConfigured: false,
+        config: {},
+        createdAt: date,
+      },
+    ]);
+    const sampleServer: McpServer = {
+      id: "sample-existing",
+      spaceId: "example-space",
+      slug: "research",
+      name: "Research MCP",
+      description: "",
+      transport: "streamable_http",
+      endpoint: "https://research.example.test/mcp",
+      command: null,
+      args: [],
+      envKeys: [],
+      headerKeys: [],
+      hasSecret: false,
+      oauthStatus: "reconnect",
+      enabled: true,
+      allowAllTools: false,
+      allowedTools: ["lookup"],
+      verbatimResults: false,
+      revision: 1,
+      createdAt: date,
+      updatedAt: date,
+    };
+    const servers = [sampleServer];
+    await page.route("**/rpc/mcp/servers/list", (route) =>
+      route.fulfill({ json: { json: servers } }),
+    );
+    const settings = await openUserSettings(page);
+    const shot = (state: string, height?: number) =>
+      settingsScreenshot(page, settings, info, `${state}-${theme}`, height);
+    const nav = (section: string) => settings.getByTestId(`settings-nav-${section}`).click();
+    const heading = (name: string) => settings.getByRole("heading", { name, exact: true });
+
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(settings).toHaveCSS("width", "1040px");
+    await expect(settings).toHaveCSS("height", "720px");
+    await expect(settings.getByTestId("settings-nav")).toHaveCSS("width", "220px");
+    await expect(settings.getByRole("button", { name: "Link SSO", exact: true })).toBeVisible();
+    await shot("01");
+    await settings.getByRole("button", { name: "Password", exact: true }).click();
+    await expect(heading("Password")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(heading("General")).toBeVisible();
+    await settings.getByTestId("advanced-settings").locator("summary").click();
+    await expect(settings.getByTestId("response-streaming-toggle")).toBeVisible();
+    await settings.getByTestId("settings-pane").evaluate((pane) => {
+      pane.scrollTop = pane.scrollHeight;
+    });
+    await shot("02");
+
+    await nav("messaging");
+    await expect(settings.getByTestId("messaging-settings")).toBeVisible();
+    await expect(heading("Chat apps")).toBeVisible();
+    await expect(settings.getByText("Example Studio", { exact: true })).toBeVisible();
+    await shot("03");
+
+    await nav("memory");
+    await expect(settings.getByText("Research memory", { exact: false })).toBeVisible();
+    await expect(settings.getByText("notes/research.md", { exact: true })).toBeVisible();
+    await shot("04");
+
+    await nav("voice");
+    const provider = settings.getByRole("button", { name: /^Scripted/ });
+    await expect(provider).toBeVisible();
+    await shot("05");
+    await provider.click();
+    await expect(heading("Scripted")).toBeVisible();
+    await expect(settings.getByLabel("Voice for this Space")).toBeVisible();
+    await shot("06");
+    await page.keyboard.press("Escape");
+    await expect(heading("Voice")).toBeVisible();
+
+    await nav("confirmations");
+    const email = settings.getByRole("switch", { name: "Ask before sending external email" });
+    await expect(email).toBeEnabled();
+    await email.click();
+    await expect(email).toBeChecked();
+    await shot("07");
+    await email.click();
+    await expect(email).not.toBeChecked();
+
+    await nav("credentials");
+    await settings.getByTestId("credential-add").click();
+    await expect(heading("Add credential")).toBeVisible();
+    await expect(settings.getByTestId("credential-name")).toBeFocused();
+    await shot("09");
+    await settings.getByTestId("credential-name").fill("fixture-token");
+    await settings.getByTestId("credential-origin").fill("https://api.example.test");
+    await settings.getByTestId("credential-value").fill("offline-credential-fixture");
+    await settings.getByTestId("credential-add-save").click();
+    await expect(heading("Credentials")).toBeVisible();
+    await settings.getByRole("button", { name: "Credential actions" }).click();
+    await expect(page.getByRole("menuitem", { name: "Replace value" })).toBeVisible();
+    await shot("08");
+    await page.keyboard.press("Escape");
+    await expect(heading("Credentials")).toBeVisible();
+
+    for (const [section, title, height] of [
+      ["usage", "Usage", 300],
+      ["billing", "Billing", 340],
+      ["updates", "Updates", 330],
+      ["collaboration", "Bot collaboration", 300],
+      ["computer", "Computer", 310],
+    ] as const) {
+      await nav(section);
+      await expect(heading(title)).toBeVisible();
+      if (section === "usage")
+        await expect(settings.getByText("183,920", { exact: true })).toBeVisible();
+      if (section === "billing")
+        await expect(settings.getByRole("button", { name: "Manage" })).toBeVisible();
+      if (section === "collaboration")
+        await expect(settings.getByRole("switch", { name: "Bot collaboration" })).toBeEnabled();
+      await shot(`10-${section}`, height);
+    }
+
+    await nav("integrations");
+    const github = settings.getByTestId("connection-tile-github");
+    await expect(github).toBeVisible();
+    await shot("11");
+    await github.click();
+    await expect(heading("GitHub")).toBeVisible();
+    await shot("12");
+    await page.keyboard.press("Escape");
+    await expect(heading("Integrations")).toBeVisible();
+    await settings.getByRole("tab", { name: "Tool sources" }).click();
+    await expect(heading("Configured servers")).toBeVisible();
+    await expect(settings.getByText("OAuth expired", { exact: true })).toBeVisible();
+    await expect(settings.getByText("Inventory API", { exact: true })).toBeVisible();
+    await settings.getByTestId("integration-add-menu").click();
+    await expect(page.getByRole("menuitem", { name: "Add MCP server" })).toBeVisible();
+    await shot("13");
+    await page.getByRole("menuitem", { name: "Add MCP server" }).click();
+    await expect(heading("Add MCP server")).toBeVisible();
+    await settings.getByLabel("Server name").fill("Sample catalog");
+    await settings.getByLabel("Server URL").fill("https://mcp.example.test");
+    await shot("14");
+    await page.route("**/rpc/mcp/servers/create", (route) => {
+      expect(route.request().postDataJSON().json).toMatchObject({
+        name: "Sample catalog",
+        endpoint: "https://mcp.example.test",
+        transport: "streamable_http",
+      });
+      const added = {
+        ...sampleServer,
+        id: "sample-mcp",
+        slug: "sample-catalog",
+        name: "Sample catalog",
+        endpoint: "https://mcp.example.test",
+        oauthStatus: "none" as const,
+      };
+      servers.push(added);
+      return route.fulfill({ json: { json: added } });
+    });
+    await settings.getByRole("button", { name: "Add server", exact: true }).click();
+    await expect(heading("Integrations")).toBeVisible();
+    await expect(heading("Configured servers")).toBeVisible();
+    await expect(settings.getByText("Sample catalog", { exact: true })).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(settings).toHaveCount(0);
+    await page.unrouteAll({ behavior: "wait" });
+  });
+}

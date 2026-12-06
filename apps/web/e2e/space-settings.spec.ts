@@ -295,7 +295,6 @@ test("uses personal voice defaults for new playback and keeps Space and Bot choi
   const prepare = (botId?: string) =>
     rpc(page, "voice/prepare", { text: "A new playback.", botId });
   const dialog = page.getByRole("alertdialog", { name: "Change my default voice?" });
-  const sample = page.getByRole("button", { name: "Hear a sample" });
   await expect(account).toHaveValue("");
   await account.selectOption({ label: "Scripted Ember" });
   await expect(dialog).toContainText("Voice Lab");
@@ -303,7 +302,6 @@ test("uses personal voice defaults for new playback and keeps Space and Bot choi
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(account).toHaveValue("");
   expect(await prepare()).toMatchObject({ ready: true, voice: { voiceId: "alloy-test" } });
-  await expect(sample).toBeDisabled();
   await account.selectOption({ label: "Scripted Ember" });
   const snapshot = await rpc<VoiceDefaults>(page, "voice/defaults", {});
   expect(
@@ -319,7 +317,6 @@ test("uses personal voice defaults for new playback and keeps Space and Bot choi
   await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
   await expect(defaults.getByRole("alert")).toContainText("Settings changed elsewhere.");
   await expect(account).toHaveValue("voice:alloy-test");
-  await expect(sample).toBeEnabled();
   await expect(defaults.getByRole("alert")).toContainText("Settings changed elsewhere.");
   await account.selectOption({ label: "Scripted Ember" });
   await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
@@ -346,9 +343,12 @@ test("uses personal voice defaults for new playback and keeps Space and Bot choi
   await expect(defaults.getByText("My default", { exact: true })).toBeVisible();
   expect(await prepare()).toMatchObject({ ready: true, voice: { voiceId: "alloy-test" } });
   expect((await rpc<VoiceDefaults>(page, "voice/defaults", {})).space.revision).toBe(2);
+  await page.getByRole("button", { name: /^Scripted/ }).click();
   const spaceVoice = page.getByLabel("Voice for this Space");
   await expect(spaceVoice).toHaveValue("");
   await spaceVoice.selectOption("ember-test");
+  await expect(spaceVoice).toHaveValue("ember-test");
+  await page.getByRole("button", { name: "Back", exact: true }).click();
   await expect(override).toBeChecked();
   expect(await prepare()).toMatchObject({ ready: true, voice: { voiceId: "ember-test" } });
 });
@@ -413,9 +413,7 @@ test("editing another Space saves its models and confirmations without moving th
     await page.keyboard.press("Tab");
     await expect(spacePicker).toHaveAttribute("aria-expanded", "false");
     await expect(page.getByRole("listbox")).toHaveCount(0);
-    await expect(
-      settings.getByRole("button", { name: "Close model settings", exact: true }),
-    ).toBeFocused();
+    await expect(settings.getByTestId("settings-nav-models")).toBeFocused();
     await spacePicker.focus();
     await page.keyboard.press("ArrowDown");
     await expect(page.getByRole("option", { name: "Personal", exact: true })).toBeFocused();
@@ -515,7 +513,7 @@ test("editing another Space saves its models and confirmations without moving th
   const ruleSaved = page.waitForResponse(
     (response) => response.url().endsWith("/rpc/approvalRules/set") && response.ok(),
   );
-  await settings.getByRole("button", { name: "Ask before purchases", exact: true }).click();
+  await settings.getByRole("switch", { name: "Ask before purchases", exact: true }).click();
   expect((await ruleSaved).request().headers()["x-rakazo-space-id"]).toBe(personal.id);
   expect(await inSpace<ActionApprovalRule[]>(page, personal.id, "approvalRules/list")).toEqual(
     expect.arrayContaining([
@@ -537,6 +535,11 @@ test("editing another Space saves its models and confirmations without moving th
     expect((await loaded).headers()["x-rakazo-space-id"]).toBe(personal.id);
     await expect(settings.getByTestId(`${section}-settings`)).toBeVisible();
   }
+  const catalog = page.waitForRequest((request) =>
+    request.url().endsWith("/rpc/connections/catalog"),
+  );
+  await settings.getByTestId("settings-nav-integrations").click();
+  expect((await catalog).headers()["x-rakazo-space-id"]).toBe(personal.id);
   await settings.getByTestId("settings-space").click();
   await page.getByRole("option", { name: "Support", exact: true }).click();
   await expect(
@@ -544,7 +547,7 @@ test("editing another Space saves its models and confirmations without moving th
   ).toHaveText("Support");
   await captureScreenshot(page, testInfo, "space-settings-target-support-current-chat-retained");
   await settings.getByTestId("settings-nav-general").click();
-  await expect(settings.getByTestId("settings-space")).toHaveCount(0);
+  await expect(settings.getByTestId("settings-nav").getByTestId("settings-space")).toBeVisible();
   await expect(settings.getByRole("heading", { name: "Account", exact: true })).toBeVisible();
   await settings.getByRole("button", { name: "Close user settings", exact: true }).click();
   expect(page.url()).toBe(chatUrl);
@@ -567,18 +570,17 @@ test("the Space owner can disable Bot collaboration while the active chat and dr
   expect(target.canManageCollaboration).toBe(true);
   expect(target.collaborationRevision).toEqual(expect.any(Number));
   const current = before.spaces.find((space) => space.id === support.id)!;
+  const saved = page.waitForResponse(
+    (response) => response.url().endsWith("/rpc/spaces/update") && response.ok(),
+  );
   await toggle.click();
   await expect(settings.getByText("Work already running may finish.")).toBeVisible();
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 840 });
     await expect(toggle).toBeVisible();
-    await expect(settings.getByRole("button", { name: "Save", exact: true })).toBeVisible();
+    await expect(settings.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
     await captureScreenshot(page, testInfo, `space-collaboration-owner-${width}`);
   }
-  const saved = page.waitForResponse(
-    (response) => response.url().endsWith("/rpc/spaces/update") && response.ok(),
-  );
-  await settings.getByRole("button", { name: "Save", exact: true }).click();
   const reply = await saved;
   expect(reply.request().headers()["x-rakazo-space-id"]).toBe(personal.id);
   expect(reply.request().postDataJSON()).toEqual({

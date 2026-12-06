@@ -1,6 +1,7 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { AccountSecurity } from "@rakazo/contracts";
-import { Button, Input, Label } from "@rakazo/ui-web";
+import { Button, Dialog, DialogContent, DialogTitle, Input, Label } from "@rakazo/ui-web";
+import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { fetchAccountSecurity, requestAccountDeletionCode } from "../lib/account-security";
 import { authClient } from "../lib/auth";
@@ -9,8 +10,12 @@ import { authErrorText } from "../lib/user-error";
 
 export function AccountAccess({
   onSecurity,
+  identity,
+  passwordAction,
 }: {
   onSecurity?: (security: AccountSecurity) => void;
+  identity?: ReactNode;
+  passwordAction?: ReactNode;
 }) {
   const { t } = useLingui();
   const [security, setSecurity] = useState<AccountSecurity | null>(null);
@@ -52,140 +57,179 @@ export function AccountAccess({
     }
   }
   return (
-    <div className="mt-3 space-y-3">
-      {security?.sso && !security.ssoLinked ? (
-        <Button
-          variant="outline"
-          disabled={pending}
-          onClick={() =>
-            void action(async () => {
-              const result = await runSsoFlow(
-                (disableRedirect, callbackURL) =>
-                  authClient.linkSocial({
-                    disableRedirect,
-                    provider: "oidc",
-                    callbackURL: callbackURL(window.location.href),
-                    errorCallbackURL: callbackURL(window.location.href),
-                  }),
-                [window.location.href],
-              );
-              if (result.error) throw new Error(authErrorText(result.error, t`Could not continue`));
-            }, true)
-          }
-        >
-          <Trans>Link SSO</Trans>
-        </Button>
-      ) : null}
-      <Button variant="ghost" onClick={() => setOpen((value) => !value)}>
-        <Trans>Delete account</Trans>
-      </Button>
-      {open ? (
-        <div className="space-y-3">
-          <p className="text-sm">
-            <Trans>This permanently deletes your account and data.</Trans>
-          </p>
-          {!security ? (
-            <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>
-              <Trans>Retry</Trans>
-            </Button>
-          ) : security.hasPassword ? (
-            <div>
-              <Label htmlFor="delete-password">
-                <Trans>Current password</Trans>
-              </Label>
-              <Input
-                id="delete-password"
-                type="password"
-                autoComplete="current-password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-              />
-            </div>
-          ) : (
-            <>
-              {security.sso ? (
-                <Button
-                  variant="outline"
-                  disabled={pending}
-                  onClick={() =>
-                    void action(async () => {
-                      const result = await runSsoFlow(
-                        (disableRedirect, callbackURL) =>
-                          authClient.signIn.social({
-                            disableRedirect,
-                            provider: "oidc",
-                            additionalData: { reauthenticate: true },
-                            callbackURL: callbackURL(window.location.href),
-                            errorCallbackURL: callbackURL(window.location.href),
-                          }),
-                        [window.location.href],
-                      );
-                      if (result.error)
-                        throw new Error(authErrorText(result.error, t`Could not continue`));
-                    }, true)
-                  }
-                >
-                  <Trans>Sign in again</Trans>
-                </Button>
-              ) : null}
-              {security.emailDeletion ? (
-                <Button
-                  variant="outline"
-                  disabled={pending}
-                  onClick={() =>
-                    void action(async () => {
-                      await requestAccountDeletionCode();
-                      setSent(true);
-                    })
-                  }
-                >
-                  <Trans>Send deletion code</Trans>
-                </Button>
-              ) : null}
-              {sent ? (
-                <div>
-                  <Label htmlFor="deletion-code">
-                    <Trans>Deletion code</Trans>
-                  </Label>
-                  <Input
-                    id="deletion-code"
-                    autoComplete="one-time-code"
-                    value={code}
-                    onChange={(event) => setCode(event.target.value)}
-                  />
-                </div>
-              ) : null}
-            </>
-          )}
+    <div className="divide-y divide-border">
+      <div className="flex min-h-[50px] items-center justify-between gap-3 py-2">
+        {identity}
+        {security?.sso && !security.ssoLinked ? (
           <Button
-            variant="destructive"
-            disabled={
-              pending ||
-              !security ||
-              (security.hasPassword && !password) ||
-              (!security.hasPassword && !security.freshOidcAuth && !code.trim())
-            }
+            variant="outline"
+            disabled={pending}
             onClick={() =>
               void action(async () => {
-                const current = await fetchAccountSecurity();
-                setSecurity(current);
-                onSecurity?.(current);
-                if (!current.hasPassword && !current.freshOidcAuth && !code.trim()) return;
-                if (current.hasPassword && !password) return;
-                const result = await authClient.deleteUser(
-                  current.hasPassword ? { password } : code.trim() ? { token: code.trim() } : {},
+                const result = await runSsoFlow(
+                  (disableRedirect, callbackURL) =>
+                    authClient.linkSocial({
+                      disableRedirect,
+                      provider: "oidc",
+                      callbackURL: callbackURL(window.location.href),
+                      errorCallbackURL: callbackURL(window.location.href),
+                    }),
+                  [window.location.href],
                 );
                 if (result.error)
                   throw new Error(authErrorText(result.error, t`Could not continue`));
-                window.location.assign("/sign-in");
-              })
+              }, true)
             }
           >
-            <Trans>Delete account</Trans>
+            <Trans>Link SSO</Trans>
           </Button>
-        </div>
+        ) : null}
+      </div>
+      {passwordAction}
+      <Button
+        variant="ghost"
+        className="h-[50px] w-full justify-start px-0 text-destructive hover:text-destructive"
+        onClick={() => setOpen(true)}
+      >
+        <Trans>Delete account</Trans>
+      </Button>
+      {open ? (
+        <Dialog
+          open
+          onOpenChange={(next) => {
+            if (!next && !pending) {
+              setOpen(false);
+              setPassword("");
+              setCode("");
+            }
+          }}
+        >
+          <DialogContent>
+            <DialogTitle>
+              <Trans>Delete account</Trans>
+            </DialogTitle>
+            <p className="text-sm">
+              <Trans>This permanently deletes your account and data.</Trans>
+            </p>
+            {!security ? (
+              <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>
+                <Trans>Retry</Trans>
+              </Button>
+            ) : security.hasPassword ? (
+              <div>
+                <Label htmlFor="delete-password">
+                  <Trans>Current password</Trans>
+                </Label>
+                <Input
+                  id="delete-password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                />
+              </div>
+            ) : (
+              <>
+                {security.sso ? (
+                  <Button
+                    variant="outline"
+                    disabled={pending}
+                    onClick={() =>
+                      void action(async () => {
+                        const result = await runSsoFlow(
+                          (disableRedirect, callbackURL) =>
+                            authClient.signIn.social({
+                              disableRedirect,
+                              provider: "oidc",
+                              additionalData: { reauthenticate: true },
+                              callbackURL: callbackURL(window.location.href),
+                              errorCallbackURL: callbackURL(window.location.href),
+                            }),
+                          [window.location.href],
+                        );
+                        if (result.error)
+                          throw new Error(authErrorText(result.error, t`Could not continue`));
+                      }, true)
+                    }
+                  >
+                    <Trans>Sign in again</Trans>
+                  </Button>
+                ) : null}
+                {security.emailDeletion ? (
+                  <Button
+                    variant="outline"
+                    disabled={pending}
+                    onClick={() =>
+                      void action(async () => {
+                        await requestAccountDeletionCode();
+                        setSent(true);
+                      })
+                    }
+                  >
+                    <Trans>Send deletion code</Trans>
+                  </Button>
+                ) : null}
+                {sent ? (
+                  <div>
+                    <Label htmlFor="deletion-code">
+                      <Trans>Deletion code</Trans>
+                    </Label>
+                    <Input
+                      id="deletion-code"
+                      autoComplete="one-time-code"
+                      value={code}
+                      onChange={(event) => setCode(event.target.value)}
+                    />
+                  </div>
+                ) : null}
+              </>
+            )}
+            <Button
+              variant="destructive"
+              disabled={
+                pending ||
+                !security ||
+                (security.hasPassword && !password) ||
+                (!security.hasPassword && !security.freshOidcAuth && !code.trim())
+              }
+              onClick={() =>
+                void action(async () => {
+                  const current = await fetchAccountSecurity();
+                  setSecurity(current);
+                  onSecurity?.(current);
+                  if (!current.hasPassword && !current.freshOidcAuth && !code.trim()) return;
+                  if (current.hasPassword && !password) return;
+                  const result = await authClient.deleteUser(
+                    current.hasPassword ? { password } : code.trim() ? { token: code.trim() } : {},
+                  );
+                  if (result.error)
+                    throw new Error(authErrorText(result.error, t`Could not continue`));
+                  window.location.assign("/sign-in");
+                })
+              }
+            >
+              <Trans>Delete account</Trans>
+            </Button>
+            {error ? (
+              <p role="alert" className="text-sm text-destructive">
+                {error}
+              </p>
+            ) : null}
+            <Button
+              variant="outline"
+              disabled={pending}
+              onClick={() => {
+                setOpen(false);
+                setPassword("");
+                setCode("");
+              }}
+            >
+              <Trans>Cancel</Trans>
+            </Button>
+          </DialogContent>
+        </Dialog>
       ) : null}
-      {error ? (
+      {error && !open ? (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>

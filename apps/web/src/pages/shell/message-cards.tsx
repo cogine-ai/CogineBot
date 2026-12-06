@@ -7,7 +7,7 @@ import { NativeAppIdSchema } from "@rakazo/contracts";
 import { MANAGED_APP_OAUTH_POPUP_NAME } from "@rakazo/contracts/connection-popup";
 import { Button, Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
 import { cn } from "@rakazo/ui-web/lib/utils";
-import { ChartColumn, Globe, Image as ImageIcon, Plug, Sparkles, X } from "lucide-react";
+import { ChartColumn, Globe, Image as ImageIcon, Plug, X } from "lucide-react";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -15,6 +15,11 @@ import {
   ConversationCardHeader,
   ConversationCardStatus,
 } from "../../components/ai/ConversationCard";
+import {
+  QuestionCardHeader,
+  QuestionOption,
+  questionBodyClass,
+} from "../../components/ai/QuestionCard";
 import { lazyOverlay } from "../../components/ErrorBoundary";
 import type { ArtifactTarget } from "../../lib/artifact-open";
 import { chartViewport } from "../../lib/chart-viewport";
@@ -28,7 +33,6 @@ import {
 } from "../../lib/rpc";
 import { useArtifactImage } from "../../lib/use-artifact-image";
 import { errorText } from "../../lib/user-error";
-import { McpServersOverlay } from "../McpServersOverlay";
 
 const AppIntegrationsOverlay = lazyOverlay(() =>
   import("../PluginsOverlay").then((module) => module.PluginsOverlay),
@@ -166,59 +170,42 @@ export function ChoiceCard({
 
   return (
     <ConversationCard data-testid="message-choice-card">
-      <ConversationCardHeader
-        icon={<Sparkles className="size-5" />}
-        title={<OnboardingFocusQuestion question={block.question} />}
-        wrapTitle
-        subtitle={block.subtitle}
-        trailing={
-          block.answerId ? (
-            <ConversationCardStatus tone="success">
-              <Trans>Answered</Trans>
-            </ConversationCardStatus>
-          ) : (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t`Dismiss`}
-              disabled={pending}
-              onClick={() => void dismiss()}
-              className="shrink-0 rounded-full text-muted-foreground"
-            >
-              <X size={16} strokeWidth={1.8} />
-            </Button>
-          )
-        }
-      />
+      <QuestionCardHeader answered={Boolean(block.answerId)} waiting />
+      <div className={questionBodyClass} data-question-body="">
+        <OnboardingFocusQuestion question={block.question} />
+        {block.subtitle ? (
+          <p className="mt-1 text-sm text-muted-foreground">{block.subtitle}</p>
+        ) : null}
+      </div>
       <div className="divide-y divide-border">
         {block.options.map((option) => (
-          <button
+          <QuestionOption
             key={option.id}
-            type="button"
-            disabled={Boolean(block.answerId) || pending}
-            onClick={() => void choose(option.id)}
-            className={cn(
-              "flex min-h-11 w-full items-center gap-2.5 px-0.5 text-start text-sm enabled:hover:bg-accent",
-              block.answerId === option.id && "font-medium",
-              block.answerId && block.answerId !== option.id && "text-muted-foreground",
-            )}
+            letter={option.letter}
+            disabled={pending}
+            selected={block.answerId ? block.answerId === option.id : undefined}
+            onSelect={block.answerId ? undefined : () => void choose(option.id)}
           >
-            <span className="w-4 shrink-0 text-xs font-semibold text-muted-foreground">
-              {option.letter}
-            </span>
-            <span className="min-w-0 flex-1">
-              <OnboardingFocusOptionLabel
-                id={option.id}
-                label={option.label}
-                question={block.question}
-              />
-            </span>
-            {block.answerId === option.id ? (
-              <span className="mt-0.5 text-foreground/75">✓</span>
-            ) : null}
-          </button>
+            <OnboardingFocusOptionLabel
+              id={option.id}
+              label={option.label}
+              question={block.question}
+            />
+          </QuestionOption>
         ))}
       </div>
+      {!block.answerId ? (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t`Dismiss`}
+          disabled={pending}
+          onClick={() => void dismiss()}
+          className="self-end rounded-full text-muted-foreground"
+        >
+          <X size={16} strokeWidth={1.8} />
+        </Button>
+      ) : null}
       {error ? <p className="mt-2 text-xs text-destructive">{error}</p> : null}
     </ConversationCard>
   );
@@ -484,7 +471,9 @@ export function McpApprovalCard({
   botId,
   threadId,
   block,
+  onReviewMcp,
 }: {
+  onReviewMcp: (serverId?: string) => void;
   botId: string | undefined;
   threadId: string | undefined;
   block: Extract<MessageBlock, { kind: "mcp_approval" }>;
@@ -494,7 +483,6 @@ export function McpApprovalCard({
   const [localStatus, setLocalStatus] = useState<McpApprovalState>("pending");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   // A removal repaints the block to pending. Drop an in-session connected
   // override so the card does not keep the old decision.
   useEffect(() => {
@@ -507,6 +495,10 @@ export function McpApprovalCard({
   const state =
     savedStatus === "connected" || savedStatus === "dismissed" ? savedStatus : localStatus;
 
+  function reviewToolAccess() {
+    onReviewMcp(block.serverRevision === undefined ? serverId : undefined);
+  }
+
   async function authorize() {
     if (!botId || busy) {
       if (!botId) setError(t`This server cannot be assigned without a bot.`);
@@ -518,7 +510,7 @@ export function McpApprovalCard({
     try {
       if (block.serverRevision === undefined) {
         setLocalStatus("pending");
-        setSettingsOpen(true);
+        reviewToolAccess();
         return;
       }
       if (needsOAuth) {
@@ -528,7 +520,7 @@ export function McpApprovalCard({
           return;
         }
         setLocalStatus("pending");
-        setSettingsOpen(true);
+        reviewToolAccess();
         return;
       }
       await rpc.mcp.assignments.approve({
@@ -614,7 +606,7 @@ export function McpApprovalCard({
             </Button>
           </div>
           {error ? (
-            <Button variant="link" onClick={() => setSettingsOpen(true)}>
+            <Button variant="link" onClick={reviewToolAccess}>
               <Trans>Review tool access</Trans>
             </Button>
           ) : null}
@@ -631,12 +623,6 @@ export function McpApprovalCard({
         <p className="mt-2 text-[13px] text-muted-foreground">
           <Trans>Dismissed. Reconnect anytime from MCP settings.</Trans>
         </p>
-      ) : null}
-      {settingsOpen ? (
-        <McpServersOverlay
-          onClose={() => setSettingsOpen(false)}
-          reviewServerId={block.serverRevision === undefined ? serverId : undefined}
-        />
       ) : null}
     </ConversationCard>
   );

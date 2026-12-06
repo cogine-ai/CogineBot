@@ -8691,6 +8691,34 @@ msgstr "{count, plural, other {运行了 # 条命令}}"
 msgid "{failures, plural, one {# failed} other {# failed}}"
 msgstr "{failures, plural, other {# 条失败}}"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Theme"
+msgstr "主题"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Runs"
+msgstr "运行次数"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Tokens"
+msgstr "令牌数"
+
+#: src/pages/BillingSettingsPanel.tsx
+msgid "Price"
+msgstr "价格"
+
+#: src/pages/shell/bot-credentials.tsx
+msgid "Credential actions"
+msgstr "凭据操作"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Authentication"
+msgstr "身份验证"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Header"
+msgstr "请求头"
+
 #. js-lingui-explicit-id
 #: src/pages/shell/bot-settings.tsx
 msgid "botSettings.role.product"

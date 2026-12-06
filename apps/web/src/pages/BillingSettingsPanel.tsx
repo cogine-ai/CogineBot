@@ -2,6 +2,7 @@ import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import type { BillingStatus } from "@rakazo/contracts";
 import { Button, Skeleton } from "@rakazo/ui-web";
 import { useEffect, useRef, useState } from "react";
+import { SettingsGroup, SettingsRow } from "../components/SettingsGroup";
 import { BILLING_REQUEST_TIMEOUT_MS, formatBillingDate, formatBillingPrice } from "../lib/billing";
 import type { RpcClient } from "../lib/rpc";
 
@@ -110,16 +111,24 @@ export function BillingSettingsPanel({
   const seats = status?.seats ?? 0;
 
   return (
-    <div data-testid="billing-settings" className="rounded-xl border border-border px-4 py-4">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          {status ? (
-            <h3 className="text-[15px] font-medium text-foreground">{stateLabel}</h3>
-          ) : error ? null : (
-            <Skeleton className="h-5 w-24" />
-          )}
-          {price ? (
-            <p className="mt-3 text-[14px] text-foreground/75">
+    <div data-testid="billing-settings">
+      <SettingsGroup>
+        {status ? (
+          <SettingsRow>
+            <span>
+              <Trans>Status</Trans>
+            </span>
+            <span>{stateLabel}</span>
+          </SettingsRow>
+        ) : error ? null : (
+          <Skeleton className="h-5 w-24" />
+        )}
+        {price ? (
+          <SettingsRow>
+            <span>
+              <Trans>Price</Trans>
+            </span>
+            <span>
               {price}
               {seats > 1 ? (
                 <>
@@ -127,23 +136,22 @@ export function BillingSettingsPanel({
                   <Plural value={seats} one="# seat" other="# seats" />
                 </>
               ) : null}
-            </p>
-          ) : null}
-          {dateLabel ? (
-            <p className="mt-2 text-[12.5px] text-muted-foreground/80">{dateLabel}</p>
-          ) : null}
-        </div>
-        {status?.canManage && status.hasCustomer ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={pending}
-            onClick={() => void openPortal()}
-          >
-            <Trans>Manage</Trans>
-          </Button>
+            </span>
+          </SettingsRow>
         ) : null}
-      </div>
+        {dateLabel ? <SettingsRow>{dateLabel}</SettingsRow> : null}
+      </SettingsGroup>
+      {status?.canManage && status.hasCustomer ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          className="mt-4"
+          disabled={pending}
+          onClick={() => void openPortal()}
+        >
+          <Trans>Manage</Trans>
+        </Button>
+      ) : null}
       {error ? (
         <p role="alert" className="mt-3 text-sm text-destructive">
           {error}

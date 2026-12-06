@@ -8203,3 +8203,31 @@ msgstr "{count, plural, one {Se ejecutó # comando} other {Se ejecutaron # coman
 #: src/pages/T3ActivityEntry.tsx
 msgid "{failures, plural, one {# failed} other {# failed}}"
 msgstr "{failures, plural, other {# con error}}"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Theme"
+msgstr "Tema"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Runs"
+msgstr "Ejecuciones"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Tokens"
+msgstr "Tokens"
+
+#: src/pages/BillingSettingsPanel.tsx
+msgid "Price"
+msgstr "Precio"
+
+#: src/pages/shell/bot-credentials.tsx
+msgid "Credential actions"
+msgstr "Acciones de credencial"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Authentication"
+msgstr "Autenticación"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Header"
+msgstr "Cabecera"

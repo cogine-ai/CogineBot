@@ -266,6 +266,10 @@ for (const scenario of scenarios) {
       await form.getByRole("button", { name: "Connect an email account", exact: true }).click();
       const integrations = page.getByRole("dialog", { name: "Integrations", exact: true });
       await expect(integrations).toBeVisible();
+      await expect(integrations.getByTestId("settings-nav-integrations")).toHaveAttribute(
+        "aria-current",
+        "page",
+      );
       await expect(
         integrations.getByRole("textbox", { name: "Search apps", exact: true }),
       ).toBeVisible();

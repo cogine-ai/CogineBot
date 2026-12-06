@@ -880,7 +880,7 @@ test("reviews an imported remote connection before sharing any tools", async ({
     expect(dismissBounds!.x + dismissBounds!.width).toBeLessThanOrEqual(bounds!.x + bounds!.width);
     await captureScreenshot(page, testInfo, "d021-package-backup-mcp-pending");
     await card.getByRole("button", { name: "Review tool access" }).click();
-    const settings = page.getByRole("dialog", { name: "MCP servers" });
+    const settings = page.getByTestId("user-settings");
     await expect(settings.getByText(endpoint, { exact: true })).toBeVisible();
     await expect(settings.getByText("No tools shared in this space")).toBeVisible();
     await settings.getByRole("button", { name: "Tool access", exact: true }).click();

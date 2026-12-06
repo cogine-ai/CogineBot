@@ -8259,3 +8259,31 @@ msgstr "{count, plural, one {Выполнена # команда} few {Выпо�
 #: src/pages/T3ActivityEntry.tsx
 msgid "{failures, plural, one {# failed} other {# failed}}"
 msgstr "{failures, plural, other {# с ошибкой}}"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Theme"
+msgstr "Тема"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Runs"
+msgstr "Запуски"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Tokens"
+msgstr "Токены"
+
+#: src/pages/BillingSettingsPanel.tsx
+msgid "Price"
+msgstr "Цена"
+
+#: src/pages/shell/bot-credentials.tsx
+msgid "Credential actions"
+msgstr "Действия с данными доступа"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Authentication"
+msgstr "Аутентификация"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Header"
+msgstr "Заголовок"

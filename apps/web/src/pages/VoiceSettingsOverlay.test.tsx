@@ -1,5 +1,6 @@
 vi.mock("./ReadAloudSettings", () => ({ ReadAloudSettings: () => null }));
 vi.mock("./VoiceDefaultSettings", () => ({ VoiceDefaultSettings: () => null }));
+vi.mock("../components/DisconnectProviderButton", () => ({ DisconnectProviderButton: () => null }));
 
 // @vitest-environment jsdom
 

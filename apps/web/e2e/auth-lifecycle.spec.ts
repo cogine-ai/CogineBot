@@ -218,6 +218,7 @@ test("changes and recovers an email password", async ({ page }, testInfo) => {
     "name",
     "sidebar-search",
   );
+  await settings.getByRole("button", { name: "Password", exact: true }).click();
   await expect(settings.locator('input[name="username"]')).toHaveAttribute(
     "autocomplete",
     "username",
@@ -313,8 +314,9 @@ test("password-off account settings hide password changes and retain password de
     0,
   );
   await settings.getByRole("button", { name: "Delete account", exact: true }).click();
-  await expect(settings.getByLabel("Current password", { exact: true })).toBeVisible();
-  await expect(settings.getByLabel("New password", { exact: true })).toHaveCount(0);
+  const deletion = page.getByRole("dialog", { name: "Delete account", exact: true });
+  await expect(deletion.getByLabel("Current password", { exact: true })).toBeVisible();
+  await expect(deletion.getByLabel("New password", { exact: true })).toHaveCount(0);
   await expect(settings.getByRole("button", { name: "Send deletion code" })).toHaveCount(0);
   await captureScreenshot(page, testInfo, "password-off-account-settings");
 });

@@ -5,11 +5,7 @@ import { Button, Label, Switch } from "@rakazo/ui-web";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useBoundSpaceId, useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
 
-export function SpaceCollaborationSettings({
-  onBusyChange,
-}: {
-  onBusyChange?: (busy: boolean) => void;
-}) {
+export function SpaceCollaborationSettings() {
   const client = useSpaceRpc();
   const isCurrent = useSpaceRpcCurrent();
   const spaceId = useBoundSpaceId();
@@ -37,7 +33,6 @@ export function SpaceCollaborationSettings({
       );
       if (!parsed.success) throw new Error("Incomplete collaboration policy");
       setPolicy(parsed.data);
-      setDraft((intent) => intent ?? parsed.data.allowBotCollaboration);
       setNeedsRefresh(false);
     } catch {
       if (isCurrent() && request === generation.current) setNotice("load");
@@ -52,24 +47,20 @@ export function SpaceCollaborationSettings({
       generation.current++;
     };
   }, [refresh]);
-  useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
-  async function save() {
+  async function save(intended: boolean) {
     if (
       !policy?.canManageCollaboration ||
       loading ||
       savePending.current ||
       needsRefresh ||
-      draft === undefined ||
-      draft === policy.allowBotCollaboration ||
       !isCurrent()
     )
       return;
     savePending.current = true;
     const request = ++generation.current;
-    const intended = draft;
+    setDraft(intended);
     setSaving(true);
-    onBusyChange?.(true);
     setNotice(null);
     try {
       const receipt = await client.spaces.update({
@@ -87,7 +78,7 @@ export function SpaceCollaborationSettings({
       )
         throw new Error("Unconfirmed collaboration update");
       setPolicy(parsed.data);
-      setDraft(parsed.data.allowBotCollaboration);
+      setDraft(undefined);
       setNotice("saved");
     } catch (error) {
       if (!isCurrent() || request !== generation.current) return;
@@ -96,14 +87,12 @@ export function SpaceCollaborationSettings({
         typeof error === "object" &&
         (("code" in error && error.code === "CONFLICT") ||
           ("status" in error && error.status === 409));
+      setDraft(undefined);
       setNotice(conflict ? "conflict" : "save");
       setNeedsRefresh(true);
     } finally {
       savePending.current = false;
-      if (isCurrent() && request === generation.current) {
-        setSaving(false);
-        onBusyChange?.(false);
-      }
+      if (isCurrent() && request === generation.current) setSaving(false);
     }
   }
 
@@ -136,10 +125,7 @@ export function SpaceCollaborationSettings({
                   : policy.allowBotCollaboration
               }
               disabled={!policy.canManageCollaboration || saving || needsRefresh}
-              onCheckedChange={(next) => {
-                setDraft(next);
-                setNotice(null);
-              }}
+              onCheckedChange={(next) => void save(next)}
             />
           </div>
           {!policy.canManageCollaboration ? (
@@ -147,18 +133,10 @@ export function SpaceCollaborationSettings({
               <Trans>Only the Space owner can change this.</Trans>
             </p>
           ) : null}
-          {policy.canManageCollaboration && policy.allowBotCollaboration && draft === false ? (
+          {policy.canManageCollaboration && !(draft ?? policy.allowBotCollaboration) ? (
             <p className="text-[13px] text-muted-foreground">
               <Trans>Work already running may finish.</Trans>
             </p>
-          ) : null}
-          {policy.canManageCollaboration ? (
-            <Button
-              onClick={() => void save()}
-              disabled={saving || needsRefresh || draft === policy.allowBotCollaboration}
-            >
-              {saving ? <Trans>Saving…</Trans> : <Trans>Save</Trans>}
-            </Button>
           ) : null}
         </>
       ) : null}

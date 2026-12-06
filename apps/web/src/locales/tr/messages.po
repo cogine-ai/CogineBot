@@ -8203,3 +8203,31 @@ msgstr "{count, plural, other {# komut çalıştırıldı}}"
 #: src/pages/T3ActivityEntry.tsx
 msgid "{failures, plural, one {# failed} other {# failed}}"
 msgstr "{failures, plural, other {# başarısız}}"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Theme"
+msgstr "Tema"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Runs"
+msgstr "Çalıştırmalar"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Tokens"
+msgstr "Belirteçler"
+
+#: src/pages/BillingSettingsPanel.tsx
+msgid "Price"
+msgstr "Fiyat"
+
+#: src/pages/shell/bot-credentials.tsx
+msgid "Credential actions"
+msgstr "Kimlik bilgisi işlemleri"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Authentication"
+msgstr "Kimlik doğrulama"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Header"
+msgstr "Başlık"
