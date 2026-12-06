@@ -8243,3 +8243,31 @@ msgstr "Plan"
 #: src/pages/T3ActivityEntry.tsx
 msgid "To-do list"
 msgstr "Aufgabenliste"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Theme"
+msgstr "Design"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Runs"
+msgstr "Ausführungen"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Tokens"
+msgstr "Token"
+
+#: src/pages/BillingSettingsPanel.tsx
+msgid "Price"
+msgstr "Preis"
+
+#: src/pages/shell/bot-credentials.tsx
+msgid "Credential actions"
+msgstr "Aktionen für Zugangsdaten"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Authentication"
+msgstr "Authentifizierung"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Header"
+msgstr "Header"

@@ -24,12 +24,19 @@ import {
   Dialog,
   DialogContent,
   DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   Input,
   NativeSelect,
   NativeSelectOption,
 } from "@rakazo/ui-web";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Ellipsis, KeyRound } from "lucide-react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ConfirmIdentityDialog } from "../../components/ConfirmIdentityDialog";
+import type { SettingsSubpage } from "../../components/SettingsGroup";
 import { rpc } from "../../lib/rpc";
 import { useSpaceRpc, useSpaceRpcCurrent } from "../../lib/space-rpc";
 import { errorCode, errorText } from "../../lib/user-error";
@@ -38,8 +45,13 @@ type ReadableCredentialAuth = NonNullable<BotSecretMetadata["auth"]>;
 type CredentialAuthType = ReadableCredentialAuth["type"];
 type CredentialRow = BotSecretMetadata & { botId: string; botName?: string };
 type EditorProps =
-  | { botId: string; defaultBotId?: never }
-  | { botId?: never; defaultBotId?: string };
+  | { botId: string; defaultBotId?: never; onSubpageChange?: never; headerActions?: never }
+  | {
+      botId?: never;
+      defaultBotId?: string;
+      onSubpageChange?: (page: SettingsSubpage | null) => void;
+      headerActions?: HTMLElement | null;
+    };
 
 function credentialKey(credential: CredentialRow) {
   return JSON.stringify([credential.botId, credential.name]);
@@ -74,7 +86,12 @@ async function readCredentials(botId: string) {
   }
 }
 
-export function BotCredentialsSection({ botId, defaultBotId }: EditorProps) {
+export function BotCredentialsSection({
+  botId,
+  defaultBotId,
+  onSubpageChange,
+  headerActions,
+}: EditorProps) {
   const { t } = useLingui();
   const ids = useId();
   const spaceView = botId === undefined;
@@ -559,6 +576,45 @@ export function BotCredentialsSection({ botId, defaultBotId }: EditorProps) {
     (authType !== "basic" || basicUsername.trim().length > 0) &&
     valueReady(authType);
 
+  const separate = Boolean(onSubpageChange);
+  const addTitle = t`Add credential`;
+  const nameInput = useRef<HTMLInputElement>(null);
+  const cancelAdd = useCallback(() => {
+    setLoginUsername("");
+    setValue("");
+    setFields([]);
+    setAdding(false);
+  }, []);
+  useLayoutEffect(() => {
+    if (!onSubpageChange || !adding) return;
+    onSubpageChange({ title: addTitle, back: cancelAdd });
+    nameInput.current?.focus();
+    return () => onSubpageChange(null);
+  }, [onSubpageChange, adding, addTitle, cancelAdd]);
+  const showList = !separate || !adding;
+  const addButton = (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      data-testid="credential-add"
+      disabled={busy}
+      onClick={() => {
+        clearProtectedFields();
+        setReplacing(null);
+        setConfirmingRemove(null);
+        setAdding(true);
+        if (spaceView && authType === "login")
+          setFields([
+            { label: t`Username`, value: "", hidden: false },
+            { label: t`Password`, value: "", hidden: true },
+          ]);
+      }}
+    >
+      <Trans>Add credential</Trans>
+    </Button>
+  );
+
   return (
     <section data-testid={spaceView ? "space-credentials" : "bot-credentials"}>
       {loadFailed ? (
@@ -582,7 +638,7 @@ export function BotCredentialsSection({ botId, defaultBotId }: EditorProps) {
           <Trans>Credential changes are unavailable on this server.</Trans>
         </p>
       ) : null}
-      {secrets && secrets.length === 0 ? (
+      {showList && secrets && secrets.length === 0 ? (
         <p data-testid="bot-credentials-empty" className="mt-3 text-[13px] text-muted-foreground">
           {spaceView ? (
             <Trans>No credentials saved in this Space.</Trans>
@@ -591,8 +647,8 @@ export function BotCredentialsSection({ botId, defaultBotId }: EditorProps) {
           )}
         </p>
       ) : null}
-      {secrets?.length ? (
-        <ul className="mt-3 space-y-2">
+      {showList && secrets?.length ? (
+        <ul className={separate ? "divide-y divide-border" : "mt-3 space-y-2"}>
           {secrets.map((secret) => {
             const secretName = secret.name;
             const key = credentialKey(secret);
@@ -609,9 +665,19 @@ export function BotCredentialsSection({ botId, defaultBotId }: EditorProps) {
               <li
                 key={key}
                 data-testid="bot-credential-row"
-                className="rounded-lg border border-border/40 px-3 py-2.5"
+                className={
+                  separate
+                    ? "relative min-h-[50px] py-2 pe-12 ps-8"
+                    : "rounded-lg border border-border/40 px-3 py-2.5"
+                }
               >
-                <div className="truncate text-[13.5px] font-medium text-foreground">
+                {separate ? (
+                  <KeyRound
+                    aria-hidden
+                    className="absolute start-0 top-3 size-4 text-muted-foreground"
+                  />
+                ) : null}
+                <div className="truncate text-sm font-medium text-foreground">
                   {spaceView && secret.origin ? secret.origin : secret.name}
                 </div>
                 {spaceView && secret.botName ? (
@@ -625,7 +691,7 @@ export function BotCredentialsSection({ botId, defaultBotId }: EditorProps) {
                   </div>
                 ) : null}
                 {readableAuth === null ? (
-                  <div className="text-[12px] text-destructive">
+                  <div className="text-xs text-warning">
                     <Trans>These saved settings can't be read. Remove it and add it again.</Trans> ·{" "}
                     {t`Updated ${updated}`}
                   </div>
@@ -701,6 +767,48 @@ export function BotCredentialsSection({ botId, defaultBotId }: EditorProps) {
                       </Button>
                     </div>
                   </div>
+                ) : editable && separate ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          disabled={busy}
+                          aria-label={t`Credential actions`}
+                          className="absolute top-2 end-0"
+                        />
+                      }
+                    >
+                      <Ellipsis />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      {readableAuth ? (
+                        <DropdownMenuItem onClick={() => void reveal(secret)}>
+                          <Trans>Show value</Trans>
+                        </DropdownMenuItem>
+                      ) : null}
+                      {canReplace ? (
+                        <DropdownMenuItem
+                          data-testid={`credential-replace-${secret.name}`}
+                          onClick={() => void beginReplace(secret)}
+                        >
+                          <Trans>Replace value</Trans>
+                        </DropdownMenuItem>
+                      ) : null}
+                      <DropdownMenuItem
+                        data-testid={`credential-remove-${secret.name}`}
+                        className="text-destructive"
+                        onClick={() => {
+                          clearProtectedFields();
+                          setReplacing(null);
+                          setConfirmingRemove(revisionKey);
+                        }}
+                      >
+                        <Trans>Remove</Trans>
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 ) : editable ? (
                   <div className="mt-1.5 flex flex-wrap gap-1">
                     {spaceView && readableAuth ? (
@@ -788,6 +896,7 @@ export function BotCredentialsSection({ botId, defaultBotId }: EditorProps) {
           <label htmlFor={`${ids}-name`} className={fieldLabelClass}>
             <Trans>Name</Trans>
             <Input
+              ref={nameInput}
               id={`${ids}-name`}
               data-testid="credential-name"
               autoComplete="off"
@@ -907,27 +1016,11 @@ export function BotCredentialsSection({ botId, defaultBotId }: EditorProps) {
           </div>
         </form>
       ) : editable && (!spaceView || bots.length > 0) ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="mt-3"
-          data-testid="credential-add"
-          disabled={busy}
-          onClick={() => {
-            clearProtectedFields();
-            setReplacing(null);
-            setConfirmingRemove(null);
-            setAdding(true);
-            if (spaceView && authType === "login")
-              setFields([
-                { label: t`Username`, value: "", hidden: false },
-                { label: t`Password`, value: "", hidden: true },
-              ]);
-          }}
-        >
-          <Trans>Add credential</Trans>
-        </Button>
+        headerActions ? (
+          createPortal(addButton, headerActions)
+        ) : (
+          <div className="mt-3">{addButton}</div>
+        )
       ) : null}
       {challenge ? (
         <ConfirmIdentityDialog

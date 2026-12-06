@@ -57,13 +57,11 @@ export function SpaceMemorySection() {
   const rpc = useSpaceRpc();
   return (
     <div className="mt-6" data-testid="space-memory-documents">
-      <div className="mb-2 text-[12.5px] uppercase tracking-[0.08em] text-muted-foreground">
-        <Trans>Shared documents</Trans>
-      </div>
       <MemoryDocumentList
         load={() => rpc.memory.list({ scope: "user" })}
         exportFilename="space-memory.md"
         testId="space-memory-list"
+        shared
       />
     </div>
   );
@@ -73,11 +71,13 @@ function MemoryDocumentList({
   load,
   exportFilename,
   testId,
+  shared = false,
   checkRevision = false,
 }: {
   load: () => Promise<MemoryDocument[]>;
   exportFilename: string;
   testId: string;
+  shared?: boolean;
   checkRevision?: boolean;
 }) {
   const { t } = useLingui();
@@ -182,8 +182,28 @@ function MemoryDocumentList({
     }
   }
 
+  const exportAction = docs.length ? (
+    <Button
+      variant="ghost"
+      type="button"
+      disabled={busy || loading}
+      onClick={() => void exportMarkdown()}
+      size="sm"
+    >
+      <Trans>Download as markdown</Trans>
+    </Button>
+  ) : null;
+
   return (
     <div data-testid={testId}>
+      {shared ? (
+        <div className="flex min-h-9 items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold">
+            <Trans>Shared documents</Trans>
+          </h3>
+          {exportAction}
+        </div>
+      ) : null}
       {conflict ? (
         <div role="alert" className="px-2.5 pb-2 text-[13px] text-destructive">
           <Trans>
@@ -264,17 +284,8 @@ function MemoryDocumentList({
           ) : null}
         </div>
       ))}
-      {docs.length ? (
-        <Button
-          variant="ghost"
-          type="button"
-          disabled={busy || loading}
-          onClick={() => void exportMarkdown()}
-          className="mt-2 px-2.5 text-[13px] text-muted-foreground hover:text-foreground"
-        >
-          <Trans>Download as markdown</Trans>
-        </Button>
-      ) : null}
+
+      {!shared ? exportAction : null}
     </div>
   );
 }

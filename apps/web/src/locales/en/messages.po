@@ -8504,6 +8504,34 @@ msgstr "Plan"
 msgid "To-do list"
 msgstr "To-do list"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Theme"
+msgstr "Theme"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Runs"
+msgstr "Runs"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Tokens"
+msgstr "Tokens"
+
+#: src/pages/BillingSettingsPanel.tsx
+msgid "Price"
+msgstr "Price"
+
+#: src/pages/shell/bot-credentials.tsx
+msgid "Credential actions"
+msgstr "Credential actions"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Authentication"
+msgstr "Authentication"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Header"
+msgstr "Header"
+
 #. js-lingui-explicit-id
 #: src/pages/shell/bot-settings.tsx
 msgid "botSettings.role.product"

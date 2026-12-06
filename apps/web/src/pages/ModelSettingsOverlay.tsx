@@ -280,10 +280,11 @@ export function ModelSettingsOverlay({
   >(null);
   const [preflightSuccess, setPreflightSuccess] = useState<string | null>(null);
   const [preflightFailure, setPreflightFailure] = useState<ModelPreflightFailure | null>(null);
-  const inferenceFeedbackRef = useRef<HTMLDivElement | null>(null);
+  const modelCheckFeedbackRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (preflightTarget === "inference" && (preflightSuccess || preflightFailure))
-      inferenceFeedbackRef.current?.scrollIntoView?.({ block: "center" });
+    if (preflightFailure || (preflightTarget === "inference" && preflightSuccess)) {
+      modelCheckFeedbackRef.current?.scrollIntoView?.({ block: "center" });
+    }
   }, [preflightTarget, preflightSuccess, preflightFailure]);
   const preflightRevisionRef = useRef(0);
   const checkedConnectionRef = useRef<{ credentialId: string; expectedRevision: number } | null>(
@@ -1686,7 +1687,7 @@ export function ModelSettingsOverlay({
             </div>
           ) : null}
           {selected?.auth === "oauth" && preflightTarget === "inference" ? (
-            <div ref={inferenceFeedbackRef}>
+            <div ref={modelCheckFeedbackRef}>
               <ModelPreflightFeedback success={preflightSuccess} failure={preflightFailure} />
             </div>
           ) : null}
@@ -1832,7 +1833,7 @@ export function ModelSettingsOverlay({
                 </div>
               </div>
               {preflightTarget === "api-key" || preflightTarget === "inference" ? (
-                <div ref={preflightTarget === "inference" ? inferenceFeedbackRef : undefined}>
+                <div ref={modelCheckFeedbackRef}>
                   <ModelPreflightFeedback success={preflightSuccess} failure={preflightFailure} />
                 </div>
               ) : null}

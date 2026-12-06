@@ -92,6 +92,11 @@ export async function openIntegrations(page: Page) {
   await page.getByRole("button", { name: "Integrations", exact: true }).click();
 }
 
+export async function openIntegrationAdd(page: Page, action: string) {
+  await page.getByTestId("integration-add-menu").click();
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
 export async function openActivityMenu(page: Page) {
   await page.getByTestId("user-menu-trigger").click();
   const activity = page.locator("button[data-activity-mode]");

@@ -10,9 +10,14 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   NativeSelect,
   NativeSelectOption,
 } from "@rakazo/ui-web";
+import { Ellipsis } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { createSpaceRpc } from "../lib/rpc";
 
@@ -154,8 +159,8 @@ export function SlackWorkspaceSettings({
 
   if (!api) return null;
   return (
-    <section aria-label="Slack" className="mt-6 space-y-4 rounded-xl border border-border p-4">
-      <h3 className="text-[15px] font-medium">Slack</h3>
+    <section aria-label="Slack" className="space-y-3">
+      <h3 className="text-sm font-semibold">Slack</h3>
       {!loaded?.available && loaded ? (
         <p className="text-sm text-muted-foreground">
           <Trans>Slack installation is unavailable.</Trans>
@@ -180,79 +185,93 @@ export function SlackWorkspaceSettings({
         </p>
       ) : null}
       {loaded?.workspaces.map((row) => (
-        <div key={row.id} className="space-y-2 border-t border-border pt-3">
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-sm font-medium">{row.workspaceName}</span>
-            <span className="text-xs text-muted-foreground">
-              {!loaded.available
-                ? t`Unavailable`
-                : row.status === "active"
-                  ? t`Connected`
-                  : row.status === "paused"
-                    ? t`Paused`
-                    : row.status === "unavailable"
-                      ? t`Bot unavailable`
-                      : t`Reconnect required`}
-            </span>
+        <div
+          key={row.id}
+          className="flex min-h-[50px] items-center gap-3 border-b border-border py-2"
+        >
+          <div
+            aria-hidden
+            className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted font-semibold"
+          >
+            S
           </div>
-          <p className="text-sm text-muted-foreground">
-            {bots.find((bot) => bot.id === row.botId)?.name ?? t`Bot unavailable`}
-            {row.installerName ? ` · ${row.installerName}` : ""}
-          </p>
-          {loaded.available && row.status === "active" ? (
-            <p className="text-sm text-muted-foreground">
-              <Trans>
-                The bot replies to your direct messages and mentions in channels the app has joined.
-                Invite the app to private channels first.
-              </Trans>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium">{row.workspaceName}</p>
+            <p className="truncate text-xs text-muted-foreground">
+              {bots.find((bot) => bot.id === row.botId)?.name ?? t`Bot unavailable`}
+              {row.installerName ? ` · ${row.installerName}` : ""}
             </p>
-          ) : null}
-          <div className="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={
-                busy ||
-                readFailed ||
-                Boolean(attempt) ||
-                !loaded.available ||
-                row.status === "unavailable"
-              }
-              onClick={() => void perform(() => start(row.botId, row))}
-            >
-              <Trans>Reconnect</Trans>
-            </Button>
-            {loaded.available && (row.status === "active" || row.status === "paused") ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy || readFailed || Boolean(attempt)}
-                onClick={() =>
-                  void perform(() =>
-                    update(() =>
-                      api.pause({
-                        id: row.id,
-                        expectedRevision: row.revision,
-                        paused: row.status === "active",
-                      }),
-                    ),
-                  )
-                }
-              >
-                {row.status === "active" ? t`Pause` : t`Resume`}
-              </Button>
-            ) : null}
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy || readFailed || Boolean(attempt)}
-              onClick={() => setConfirm(row)}
-            >
-              <Trans>Disconnect</Trans>
-            </Button>
           </div>
+          <span
+            className={
+              row.status === "active" && loaded.available
+                ? "text-xs text-success"
+                : "text-xs text-muted-foreground"
+            }
+          >
+            {!loaded.available
+              ? t`Unavailable`
+              : row.status === "active"
+                ? t`Connected`
+                : row.status === "paused"
+                  ? t`Paused`
+                  : row.status === "unavailable"
+                    ? t`Bot unavailable`
+                    : t`Reconnect required`}
+          </span>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  aria-label={t`Manage`}
+                  variant="ghost"
+                  size="icon-sm"
+                  data-testid="slack-workspace-menu"
+                  disabled={busy || readFailed || Boolean(attempt)}
+                />
+              }
+            >
+              <Ellipsis />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                disabled={!loaded.available || row.status === "unavailable"}
+                onClick={() => void perform(() => start(row.botId, row))}
+              >
+                <Trans>Reconnect</Trans>
+              </DropdownMenuItem>
+              {loaded.available && (row.status === "active" || row.status === "paused") ? (
+                <DropdownMenuItem
+                  onClick={() =>
+                    void perform(() =>
+                      update(() =>
+                        api.pause({
+                          id: row.id,
+                          expectedRevision: row.revision,
+                          paused: row.status === "active",
+                        }),
+                      ),
+                    )
+                  }
+                >
+                  {row.status === "active" ? t`Pause` : t`Resume`}
+                </DropdownMenuItem>
+              ) : null}
+              <DropdownMenuItem className="text-destructive" onClick={() => setConfirm(row)}>
+                <Trans>Disconnect</Trans>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       ))}
+      {loaded?.available && loaded.workspaces.some((row) => row.status === "active") ? (
+        <p className="text-xs text-muted-foreground">
+          <Trans>
+            The bot replies to your direct messages and mentions in channels the app has joined.
+            Invite the app to private channels first.
+          </Trans>
+        </p>
+      ) : null}
       {loaded?.available && !attempt ? (
         <div className="flex flex-wrap gap-2">
           <NativeSelect

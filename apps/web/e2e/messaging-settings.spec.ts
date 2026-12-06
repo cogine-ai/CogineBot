@@ -97,8 +97,8 @@ test("Korean messaging settings show linked chat apps, channels, and connections
   const settings = page.getByTestId("user-settings");
   await settings.getByTestId("ui-locale-select").click();
   await settings.getByRole("option", { name: "한국어", exact: true }).click();
+  await settings.getByTestId("settings-nav-messaging").click();
   await expect(settings.getByRole("heading", { name: "메시징", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "메시징 설정 관리" }).click();
 
   await expect(page.getByTestId("messaging-settings")).toBeVisible();
   await expect(page.getByText("iMessage · Slack · WhatsApp · Telegram · Feishu")).toBeVisible();
@@ -163,7 +163,7 @@ test("a reopened connection requires a fresh decision in settings", async ({ pag
   await signup(page, `connection-version-${Date.now()}@example.test`, "password12", "Messenger");
   await completeOnboarding(page);
   const settings = await openUserSettings(page);
-  await settings.getByRole("button", { name: "Manage messaging settings" }).click();
+  await settings.getByTestId("settings-nav-messaging").click();
   const overlay = page.getByTestId("messaging-settings");
   await expect(overlay.getByText("Dana's Original helper", { exact: false })).toBeVisible();
 
@@ -279,10 +279,10 @@ test("team conversation settings open from messaging overlay", async ({ page }, 
 
   await page.getByRole("button", { name: new RegExp(userName) }).click();
   await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByTestId("settings-nav-messaging").click();
   await expect(
     page.getByTestId("user-settings").getByRole("heading", { name: "Messaging" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Manage messaging settings" }).click();
 
   const messagingSettings = page.getByTestId("messaging-settings");
   await expect(messagingSettings).toBeVisible();
@@ -446,7 +446,7 @@ test("Slack workspace installation uses a chosen bot and manages the confirmed c
   await completeOnboarding(page);
   const chosenBot = await createNamedBot(page, "Research Bot");
   const account = await openUserSettings(page);
-  await account.getByRole("button", { name: "Manage messaging settings" }).click();
+  await account.getByTestId("settings-nav-messaging").click();
   await expect(page.getByTestId("messaging-settings")).toBeVisible();
   await page.goto("/app?slackInstallation=failed");
   const settings = page.getByTestId("messaging-settings");
@@ -479,15 +479,17 @@ test("Slack workspace installation uses a chosen bot and manages the confirmed c
   attemptStatus = "connected";
   await expect(slack.getByText("Design Studio")).toBeVisible();
   await expect(slack.getByText("Connected", { exact: true })).toBeVisible();
-  await slack.getByRole("button", { name: "Reconnect" }).click();
+  await slack.getByTestId("slack-workspace-menu").click();
+  await page.getByRole("menuitem", { name: "Reconnect", exact: true }).click();
   await expect(slack.getByText("Waiting for Slack authorization")).toBeVisible();
   expect(reconnect).toEqual({ id: "slack-fixture", expectedRevision: 1 });
   workspace = { ...workspace, revision: 2 };
   attemptStatus = "connected";
   await expect(slack.getByText("Waiting for Slack authorization")).toHaveCount(0);
   await captureScreenshot(page, testInfo, "slack-workspace-settings");
-  await slack.getByRole("button", { name: "Pause" }).click();
-  await expect(slack.getByRole("button", { name: "Pause" })).toBeDisabled();
+  await slack.getByTestId("slack-workspace-menu").click();
+  await page.getByRole("menuitem", { name: "Pause", exact: true }).click();
+  await expect(slack.getByTestId("slack-workspace-menu")).toBeDisabled();
   await expect(slack.getByRole("alert")).toContainText("Couldn't load messaging settings");
   // A background read can clear the error before the user reaches Retry.
   // Hold recovery responses until this test has actually clicked the button.
@@ -502,9 +504,11 @@ test("Slack workspace installation uses a chosen bot and manages the confirmed c
   }
   await expect(slack.getByText("Paused", { exact: true })).toBeVisible();
   expect(pauseCalls).toBe(1);
-  await slack.getByRole("button", { name: "Resume" }).click();
+  await slack.getByTestId("slack-workspace-menu").click();
+  await page.getByRole("menuitem", { name: "Resume", exact: true }).click();
   await expect(slack.getByText("Connected", { exact: true })).toBeVisible();
-  await slack.getByRole("button", { name: "Disconnect" }).click();
+  await slack.getByTestId("slack-workspace-menu").click();
+  await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
   const confirm = page.getByRole("alertdialog", { name: "Disconnect Slack?" });
   await expect(confirm).toContainText("Conversation history stays in CogineBot.");
   await confirm.getByRole("button", { name: "Disconnect" }).click();
