@@ -9317,6 +9317,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     [{ kind: "text", text: `[${kind}] ${text}` }],
                     true,
                     `notify-owner:${effectKey}`,
+                    { allowBackgroundText: true },
                   );
                 },
                 sendNotification: async (mappedKind, text) => {

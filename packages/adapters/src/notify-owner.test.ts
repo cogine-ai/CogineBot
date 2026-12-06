@@ -11,6 +11,7 @@ import {
   NotifyOwnerDeduper,
   notifyOwnerFromTool,
 } from "./notify-owner.js";
+import { publishMessage } from "./run-messages.js";
 
 describe("notify_owner", () => {
   it("maps decide to help and preserves ready, stuck, and proposal kinds", () => {
@@ -115,5 +116,73 @@ describe("notify_owner", () => {
 
     expect(runSendsFinishNotification("holding")).toBe(false);
     expect(runSendsFinishNotification("user")).toBe(true);
+  });
+
+  it("releases the dedupe slot when delivery throws so a retry succeeds", async () => {
+    const deduper = new NotifyOwnerDeduper();
+    const publishChatLine = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error("transient db error"))
+      .mockResolvedValueOnce(undefined);
+    const sendNotification = vi.fn(async () => undefined);
+    const deps = { deduper, now: () => 2_000_000, sendNotification, publishChatLine };
+
+    await expect(
+      notifyOwnerFromTool(deps, {
+        spaceId: "s-1",
+        botId: "b-1",
+        kind: "stuck",
+        text: "Needs retry.",
+        holdingId: "h-2",
+      }),
+    ).rejects.toThrow("transient db error");
+
+    const retry = await notifyOwnerFromTool(deps, {
+      spaceId: "s-1",
+      botId: "b-1",
+      kind: "stuck",
+      text: "Needs retry.",
+      holdingId: "h-2",
+    });
+    expect(retry).toEqual({ ok: true, notified: true, kind: "stuck" });
+    expect(sendNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it("publishes text blocks on background runs only when allowBackgroundText is set", async () => {
+    const tx = vi.fn(async () => ({
+      message: { id: "m-1", seq: 1 },
+      eventSeq: 1,
+      firstResponseRunId: undefined,
+    }));
+    const notify = vi.fn(async () => undefined);
+    const fakeDeps = {
+      prisma: { $transaction: tx },
+      events: { notify },
+    } as unknown as Parameters<typeof publishMessage>[0];
+    const backgroundRun = {
+      id: "r-1",
+      spaceId: "s-1",
+      threadId: "t-1",
+      botId: "b-1",
+      trigger: "tickets",
+    };
+
+    const dropped = await publishMessage(fakeDeps, backgroundRun, "bot", [
+      { kind: "text", text: "ignored" },
+    ]);
+    expect(dropped).toBeNull();
+    expect(tx).not.toHaveBeenCalled();
+
+    const persisted = await publishMessage(
+      fakeDeps,
+      backgroundRun,
+      "bot",
+      [{ kind: "text", text: "[ready] PR merged" }],
+      true,
+      "notify-owner:k1",
+      { allowBackgroundText: true },
+    );
+    expect(persisted).toEqual({ id: "m-1", seq: 1 });
+    expect(tx).toHaveBeenCalledTimes(1);
   });
 });

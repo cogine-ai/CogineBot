@@ -15,23 +15,47 @@ export function mapNotifyOwnerKind(kind: NotifyOwnerKind): NotificationMessage["
   return kind;
 }
 
+export type NotifyOwnerDedupeKey = {
+  spaceId: string;
+  botId: string;
+  kind: NotifyOwnerKind;
+  holdingId?: string;
+};
+
+export type NotifyOwnerDedupeLease = {
+  commit: () => void;
+  release: () => void;
+};
+
 export class NotifyOwnerDeduper {
   private readonly lastSent = new Map<string, number>();
+  private readonly inFlight = new Set<string>();
 
   constructor(private readonly windowMs = NOTIFY_OWNER_DEDUPE_MS) {}
 
-  shouldSend(
-    key: { spaceId: string; botId: string; kind: NotifyOwnerKind; holdingId?: string },
-    nowMs: number,
-  ): boolean {
+  begin(key: NotifyOwnerDedupeKey, nowMs: number): NotifyOwnerDedupeLease | null {
     const mapKey = `${key.spaceId}:${key.botId}:${key.kind}:${key.holdingId ?? ""}`;
     this.prune(nowMs);
+    if (this.inFlight.has(mapKey)) return null;
     const previous = this.lastSent.get(mapKey);
     if (previous !== undefined && nowMs - previous < this.windowMs) {
-      return false;
+      return null;
     }
-    this.lastSent.set(mapKey, nowMs);
-    return true;
+    this.inFlight.add(mapKey);
+    let settled = false;
+    return {
+      commit: () => {
+        if (settled) return;
+        settled = true;
+        this.inFlight.delete(mapKey);
+        this.lastSent.set(mapKey, nowMs);
+      },
+      release: () => {
+        if (settled) return;
+        settled = true;
+        this.inFlight.delete(mapKey);
+      },
+    };
   }
 
   private prune(nowMs: number): void {
@@ -79,11 +103,21 @@ export async function notifyOwnerFromTool(
   const holdingId = input.holdingId?.trim() || undefined;
   const deduper = deps.deduper ?? defaultNotifyOwnerDeduper;
   const nowMs = deps.now ? deps.now() : Date.now();
-  if (!deduper.shouldSend({ spaceId: input.spaceId, botId: input.botId, kind, holdingId }, nowMs)) {
+  const lease = deduper.begin(
+    { spaceId: input.spaceId, botId: input.botId, kind, holdingId },
+    nowMs,
+  );
+  if (!lease) {
     return { ok: true, notified: false, deduplicated: true, kind };
   }
 
-  await deps.publishChatLine(kind, text);
-  await deps.sendNotification(mapNotifyOwnerKind(kind), text);
+  try {
+    await deps.publishChatLine(kind, text);
+    await deps.sendNotification(mapNotifyOwnerKind(kind), text);
+    lease.commit();
+  } catch (error) {
+    lease.release();
+    throw error;
+  }
   return { ok: true, notified: true, kind };
 }
