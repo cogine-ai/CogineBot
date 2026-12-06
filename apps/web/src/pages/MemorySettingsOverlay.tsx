@@ -61,12 +61,14 @@ export function MemorySettingsOverlay({
   onClose,
   config,
   onConfigChange,
+  onDetachedSaveSettled,
   embedded = false,
   onBusyChange,
 }: {
   onClose: () => void;
   config: SpaceMemoryConfig | null | undefined;
   onConfigChange: (config: SpaceMemoryConfig | null) => void;
+  onDetachedSaveSettled?: () => void;
   /** Render panel body only for the shared Settings shell. */
   embedded?: boolean;
   onBusyChange?: (busy: boolean) => void;
@@ -108,6 +110,11 @@ export function MemorySettingsOverlay({
     onBusyChange?.(next !== null);
   }
 
+  function finishSave() {
+    if (current()) markPending(null);
+    else onDetachedSaveSettled?.();
+  }
+
   async function connect(draft: MemoryProviderConnectionDraft) {
     if (!registration || !current()) return false;
     setError(null);
@@ -126,7 +133,7 @@ export function MemorySettingsOverlay({
       setError(errorText(err, t`Could not connect ${registration.name}`));
       return false;
     } finally {
-      if (current()) markPending(null);
+      finishSave();
     }
   }
 
@@ -142,7 +149,7 @@ export function MemorySettingsOverlay({
       if (!current()) return false;
       setError(errorText(err, t`Could not disconnect memory provider`));
     } finally {
-      if (current()) markPending(null);
+      finishSave();
     }
   }
 
@@ -158,7 +165,7 @@ export function MemorySettingsOverlay({
       if (!current()) return false;
       setError(errorText(err, t`Could not update the default memory scope`));
     } finally {
-      if (current()) markPending(null);
+      finishSave();
     }
   }
 

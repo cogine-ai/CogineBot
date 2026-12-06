@@ -152,12 +152,6 @@ async function setup(initialSection: "models" | "memory" | "general" = "models")
           onSpaceChange={onSpaceChange}
           name="Example"
           onUsageOpen={() => undefined}
-          memoryConfig={{
-            provider: "space-a",
-            defaultMemoryScope: "shared",
-            settings: {},
-            updatedAt: "2026-10-23T00:00:00Z",
-          }}
           onMemoryConfigChange={onMemoryConfigChange}
           onClose={() => undefined}
           initialSection={initialSection}

@@ -89,8 +89,9 @@ export function SettingsOverlay({
   integrationEntry,
   mcpReviewId,
   onConnectionsChanged,
-  memoryConfig,
+  memoryReloadRevision = 0,
   onMemoryConfigChange,
+  onDetachedMemorySaveSettled,
   onClose,
   onVoiceStatusMaybeChanged,
 }: {
@@ -118,8 +119,9 @@ export function SettingsOverlay({
   integrationEntry?: number;
   mcpReviewId?: string;
   onConnectionsChanged?: () => void;
-  memoryConfig: SpaceMemoryConfig | null | undefined;
+  memoryReloadRevision?: number;
   onMemoryConfigChange: (config: SpaceMemoryConfig | null) => void;
+  onDetachedMemorySaveSettled?: () => void;
   onClose: () => void;
   onVoiceStatusMaybeChanged?: () => void | Promise<void>;
 }) {
@@ -472,14 +474,13 @@ export function SettingsOverlay({
                     ) : null}
                     {section === "memory" ? (
                       <TargetMemorySettings
-                        initialConfig={
-                          space?.id === currentSpaceId || !onSpaceChange ? memoryConfig : undefined
-                        }
+                        reloadRevision={memoryReloadRevision}
                         onConfigChange={(config) => {
                           if (targetCurrent() && (!onSpaceChange || space?.id === currentSpaceId))
                             onMemoryConfigChange(config);
                         }}
                         onClose={requestClose}
+                        onDetachedSaveSettled={onDetachedMemorySaveSettled}
                       />
                     ) : null}
                     {section === "voice" ? (
@@ -528,18 +529,20 @@ const SPACE_SECTIONS = new Set<SettingsSection>([
   "collaboration",
 ]);
 function TargetMemorySettings({
-  initialConfig,
+  reloadRevision,
   onConfigChange,
   onClose,
+  onDetachedSaveSettled,
 }: {
-  initialConfig: SpaceMemoryConfig | null | undefined;
+  reloadRevision: number;
   onConfigChange: (config: SpaceMemoryConfig | null) => void;
   onClose: () => void;
+  onDetachedSaveSettled?: () => void;
 }) {
   const { t } = useLingui();
   const rpc = useSpaceRpc();
   const current = useSpaceRpcCurrent();
-  const [config, setConfig] = useState(initialConfig);
+  const [config, setConfig] = useState<SpaceMemoryConfig | null>();
   const [error, setError] = useState<string | null>(null);
   const request = useRef(0);
   async function refresh() {
@@ -555,11 +558,11 @@ function TargetMemorySettings({
     }
   }
   useEffect(() => {
-    if (initialConfig === undefined) void refresh();
+    void refresh();
     return () => {
       request.current++;
     };
-  }, [rpc]);
+  }, [rpc, reloadRevision]);
   return (
     <>
       {error ? (
@@ -575,8 +578,10 @@ function TargetMemorySettings({
           embedded
           config={config}
           onClose={onClose}
+          onDetachedSaveSettled={onDetachedSaveSettled}
           onConfigChange={(next) => {
             if (current()) {
+              request.current++;
               setConfig(next);
               onConfigChange(next);
             }

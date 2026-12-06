@@ -734,6 +734,7 @@ export function ShellPage() {
     SpaceMemoryConfig | null | undefined
   >(undefined);
   const memoryProviderConfigRevision = useRef(0);
+  const [memoryReloadRevision, setMemoryReloadRevision] = useState(0);
   const call = useCallSession();
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
@@ -2128,18 +2129,32 @@ export function ShellPage() {
   useEffect(() => {
     let cancelled = false;
     const providerConfigRevision = memoryProviderConfigRevision.current;
-    void rpc.memory
+    const selection = currentSpaceSelectionGeneration();
+    const current = () =>
+      !cancelled &&
+      committedSettingsOwner.current === settingsOwner &&
+      currentSpaceSelectionGeneration() === selection &&
+      (selectedSpaceId() ?? groupSettingsActor.current.spaceId ?? null) === settingsCurrentSpaceId;
+    const client = createSpaceRpc(settingsCurrentSpaceId, current);
+    void client.memory
       .providerConfig()
       .then((providerConfig) => {
-        if (!cancelled && memoryProviderConfigRevision.current === providerConfigRevision) {
+        if (current() && memoryProviderConfigRevision.current === providerConfigRevision) {
           setMemoryProviderConfig(providerConfig);
         }
       })
       .catch(() => {
-        if (!cancelled && memoryProviderConfigRevision.current === providerConfigRevision) {
+        if (current() && memoryProviderConfigRevision.current === providerConfigRevision) {
           setMemoryProviderConfig(null);
         }
       });
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsOwner, settingsCurrentSpaceId, memoryReloadRevision]);
+
+  useEffect(() => {
+    let cancelled = false;
     let bootstrapInFlight = false;
     let bootstrapReady = false;
     let bootstrapBlocked = false;
@@ -8085,10 +8100,14 @@ export function ShellPage() {
             integrationEntry={integrationEntry}
             mcpReviewId={mcpReviewId}
             onConnectionsChanged={connectionsChanged}
-            memoryConfig={memoryProviderConfig}
+            memoryReloadRevision={memoryReloadRevision}
             onMemoryConfigChange={(config) => {
               memoryProviderConfigRevision.current += 1;
               setMemoryProviderConfig(config);
+            }}
+            onDetachedMemorySaveSettled={() => {
+              if (settingsOwner === committedSettingsOwner.current)
+                setMemoryReloadRevision((revision) => revision + 1);
             }}
             onVoiceStatusMaybeChanged={async () => {
               const owner = settingsOwner;

@@ -2,7 +2,7 @@
 
 import type * as UiWeb from "@rakazo/ui-web";
 import type { ComponentProps, ReactNode } from "react";
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -387,7 +387,6 @@ it("keeps a pending memory save scoped while allowing navigation", async () => {
         ownerKey="account-a/session-1"
         onSpaceChange={() => undefined}
         onUsageOpen={() => undefined}
-        memoryConfig={null}
         onMemoryConfigChange={() => undefined}
         onClose={() => undefined}
         initialSection="memory"
@@ -407,6 +406,50 @@ it("keeps a pending memory save scoped while allowing navigation", async () => {
         .querySelector('[data-testid="settings-nav-models"]')
         ?.getAttribute("aria-current"),
     ).toBe("page");
+  } finally {
+    await h.close();
+  }
+});
+
+it("refreshes the reopened Memory pane after a detached save settles", async () => {
+  const h = await setup();
+  const pending = deferred<unknown>();
+  const saved = vi.fn();
+  h.held.set("memory/setDefaultScope", pending.promise);
+  function SettingsWithReload() {
+    const [revision, setRevision] = useState(0);
+    return (
+      <SettingsOverlay
+        name="Example"
+        space={{ id: "space-a", name: "Alpha" }}
+        currentSpaceId="space-a"
+        ownerKey="account-a/session-1"
+        onUsageOpen={() => undefined}
+        memoryReloadRevision={revision}
+        onMemoryConfigChange={saved}
+        onDetachedMemorySaveSettled={() => setRevision((value) => value + 1)}
+        onClose={() => undefined}
+        initialSection="memory"
+      />
+    );
+  }
+  const scopeButton = (label: string) =>
+    [...h.container.querySelectorAll("button")].find((button) => button.textContent === label);
+  try {
+    await h.render(<SettingsWithReload />);
+    await h.click("Shared");
+    await h.click("General");
+    await h.click("Memory");
+    expect(scopeButton("Isolated")?.getAttribute("aria-pressed")).toBe("true");
+
+    const next = { ...memory, defaultMemoryScope: "shared" };
+    h.held.set("memory/providerConfig", Promise.resolve(next));
+    await act(async () => pending.resolve(next));
+    expect(scopeButton("Shared")?.getAttribute("aria-pressed")).toBe("true");
+    expect(saved).not.toHaveBeenCalled();
+    expect(
+      h.calls.filter(({ path }) => path === "memory/providerConfig").map(({ space }) => space),
+    ).toEqual(["space-a", "space-a", "space-a"]);
   } finally {
     await h.close();
   }
