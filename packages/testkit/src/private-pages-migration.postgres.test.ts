@@ -94,6 +94,8 @@ postgres("private Pages migration (isolated PostgreSQL)", () => {
       "messaging_credential_cleanups",
       "t3_thread_bindings",
       "work_pool_dispatches",
+      "holding_watches",
+      "holding_events",
     ];
     const pool = owner!.pool;
     await pool.query(
