@@ -643,15 +643,7 @@ export const ScratchpadItemSchema = z.object({
 });
 export type ScratchpadItem = z.infer<typeof ScratchpadItemSchema>;
 
-export const BotHoldingWaitKindSchema = z.enum([
-  "github_pr",
-  "board_item",
-  "ticket",
-  "t3_thread",
-  "teammate_reply",
-  "owner",
-  "running",
-]);
+export const BotHoldingWaitKindSchema = z.enum(["t3_thread", "owner", "running"]);
 export type BotHoldingWaitKind = z.infer<typeof BotHoldingWaitKindSchema>;
 
 export const BotHoldingSummarySchema = z.object({

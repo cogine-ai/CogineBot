@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { BotHoldingSummary, BotHoldingWaitKind } from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import type { ScratchpadNotesEdit } from "./scratchpad-tools.js";
 import {
@@ -623,4 +624,131 @@ export async function closeHoldingFromTool(
     ...(committed.handoff ? { handedOffHoldingId: committed.handoff.newHoldingId } : {}),
     closedAt: now.toISOString(),
   };
+}
+
+/**
+ * Aggregates open/parked holdings, earliest wake time, attention title, and live wait kinds per bot
+ * for the owner's sidebar and chat header summary.
+ */
+export async function summarizeBotHoldings(
+  prisma: PrismaClient,
+  scope: { spaceId: string; userId: string },
+): Promise<BotHoldingSummary[]> {
+  const items = await prisma.scratchpadItem.findMany({
+    where: {
+      spaceId: scope.spaceId,
+      userId: scope.userId,
+      status: { in: ["open", "parked"] },
+      bot: { archivedAt: null },
+    },
+    select: {
+      id: true,
+      botId: true,
+      title: true,
+      status: true,
+      kind: true,
+      nextWakeAt: true,
+      attentionAt: true,
+    },
+    orderBy: [{ attentionAt: "asc" }, { nextWakeAt: "asc" }, { updatedAt: "desc" }],
+  });
+
+  if (items.length === 0) return [];
+
+  const openHeldIds = items
+    .filter((item) => item.status === "open" && item.kind !== "standing")
+    .map((item) => item.id);
+
+  const [t3Bindings, activeRuns] =
+    openHeldIds.length > 0
+      ? await Promise.all([
+          prisma.t3ThreadBinding.findMany({
+            where: {
+              spaceId: scope.spaceId,
+              holdingId: { in: openHeldIds },
+              OR: [{ watching: true, stoppedAt: null }, { wakeKey: { not: null } }],
+            },
+            select: { botId: true },
+          }),
+          prisma.run.findMany({
+            where: {
+              spaceId: scope.spaceId,
+              holdingId: { in: openHeldIds },
+              status: { in: ["running", "leased", "queued", "waiting_input", "waiting_takeover"] },
+            },
+            select: { botId: true, status: true },
+          }),
+        ])
+      : [[], []];
+
+  type Acc = {
+    botId: string;
+    openCount: number;
+    parkedCount: number;
+    nextWakeAt: Date | null;
+    standingNextWakeAt: Date | null;
+    attentionTitle: string | null;
+    waitKinds: Set<BotHoldingWaitKind>;
+  };
+
+  const byBot = new Map<string, Acc>();
+  const ensure = (botId: string): Acc => {
+    let acc = byBot.get(botId);
+    if (!acc) {
+      acc = {
+        botId,
+        openCount: 0,
+        parkedCount: 0,
+        nextWakeAt: null,
+        standingNextWakeAt: null,
+        attentionTitle: null,
+        waitKinds: new Set<BotHoldingWaitKind>(),
+      };
+      byBot.set(botId, acc);
+    }
+    return acc;
+  };
+
+  for (const item of items) {
+    const acc = ensure(item.botId);
+    if (item.kind === "standing") {
+      if (item.nextWakeAt) {
+        acc.standingNextWakeAt = item.nextWakeAt;
+      }
+      continue;
+    }
+    if (item.status === "open") {
+      acc.openCount += 1;
+      if (item.attentionAt && acc.attentionTitle === null) {
+        acc.attentionTitle = item.title;
+      }
+      if (item.nextWakeAt && (!acc.nextWakeAt || item.nextWakeAt < acc.nextWakeAt)) {
+        acc.nextWakeAt = item.nextWakeAt;
+      }
+    } else if (item.status === "parked") {
+      acc.parkedCount += 1;
+    }
+  }
+
+  for (const binding of t3Bindings) {
+    ensure(binding.botId).waitKinds.add("t3_thread");
+  }
+  for (const run of activeRuns) {
+    const acc = ensure(run.botId);
+    if (run.status === "waiting_input" || run.status === "waiting_takeover") {
+      acc.waitKinds.add("owner");
+    } else {
+      acc.waitKinds.add("running");
+    }
+  }
+
+  return [...byBot.values()].map((acc) => ({
+    botId: acc.botId,
+    openCount: acc.openCount,
+    parkedCount: acc.parkedCount,
+    nextWakeAt: acc.nextWakeAt ? acc.nextWakeAt.toISOString() : null,
+    standingNextWakeAt: acc.standingNextWakeAt ? acc.standingNextWakeAt.toISOString() : null,
+    attentionTitle: acc.attentionTitle,
+    waitKinds: [...acc.waitKinds],
+  }));
 }

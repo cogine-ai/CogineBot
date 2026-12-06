@@ -262,6 +262,7 @@ type Props = {
   onReloadInstructions?: () => Promise<string>;
   onClear: () => void;
   onClose?: () => void;
+  onHoldingsMutate?: () => void;
   packageTools?: ReactNode;
   packageSkills?: ReactNode;
   transferTools?: ReactNode;
@@ -288,6 +289,7 @@ function SettingsContent({
   onReloadInstructions,
   onClear,
   onClose,
+  onHoldingsMutate,
   packageTools,
   packageSkills,
   transferTools,
@@ -363,7 +365,9 @@ function SettingsContent({
     void rpc.scratchpad
       .list({ botId: bot.id }, { signal: controller.signal })
       .then((items) => {
-        if (!controller.signal.aborted) setWorkCount(items.length);
+        if (!controller.signal.aborted) {
+          setWorkCount(items.filter((item) => item.kind !== "standing").length);
+        }
       })
       .catch(() => undefined);
     return () => controller.abort();
@@ -1193,7 +1197,11 @@ function SettingsContent({
             {page === "work" ? (
               <ErrorBoundary fallback={<SectionLoadFailed />}>
                 <Suspense fallback={null}>
-                  <ScratchpadSection botId={bot.id} onCountChange={setWorkCount} />
+                  <ScratchpadSection
+                    botId={bot.id}
+                    onCountChange={setWorkCount}
+                    onMutate={onHoldingsMutate}
+                  />
                 </Suspense>
               </ErrorBoundary>
             ) : null}

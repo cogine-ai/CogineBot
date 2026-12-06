@@ -44,7 +44,7 @@ export type HoldingTimerPrecheckDeps = {
 
 async function hasUnrespondedAmbientGroupMessage(
   tx: Prisma.TransactionClient,
-  input: { spaceId: string; botId: string; since: Date },
+  input: { botId: string; since: Date },
 ): Promise<boolean> {
   const bot = await tx.bot.findUnique({
     where: { id: input.botId },
@@ -57,7 +57,7 @@ async function hasUnrespondedAmbientGroupMessage(
     select: {
       group: {
         select: {
-          threads: {
+          thread: {
             select: {
               messages: {
                 orderBy: [{ seq: "desc" }],
@@ -72,12 +72,10 @@ async function hasUnrespondedAmbientGroupMessage(
   });
 
   for (const membership of memberships) {
-    for (const thread of membership.group.threads) {
-      const latest = thread.messages[0];
-      if (!latest) continue;
-      if (latest.createdAt > input.since && latest.botId !== input.botId) {
-        return true;
-      }
+    const latest = membership.group.thread?.messages[0];
+    if (!latest) continue;
+    if (latest.createdAt > input.since && latest.botId !== input.botId) {
+      return true;
     }
   }
   return false;
@@ -86,8 +84,8 @@ async function hasUnrespondedAmbientGroupMessage(
 /**
  * Creates the `beforeTimerWake` hook for `reconcileHoldings` / `processHoldingWake`:
  * 1. Zero-model precheck for `quietIfNothingNew=true` holdings (skips model call and advances
- *    `nextWakeAt` by `cadenceMinutes` when no events, due/stuck holdings, or ambient group
- *    messages arrived since `lastLookAt`).
+ *    `nextWakeAt` by `cadenceMinutes` when no other due/stuck holdings or unresponded ambient
+ *    group messages exist since `lastLookAt`).
  * 2. Standing minimum interval guardrail (default 30 min between real standing wakes).
  * 3. Per-bot hourly holding wake budget (default 6 wakes/hour, deferring overflow and reporting
  *    `wake budget reached; deferred N` on the next wake).
@@ -105,48 +103,27 @@ export function createHoldingTimerPrecheck(
     60_000;
   const deferredByBot = new Map<string, number>();
 
-  return async ({ tx, holding, hasUndeliveredEvents, now }) => {
+  return async ({ tx, holding, now }) => {
     const cadenceMinutes = Math.max(1, holding.cadenceMinutes ?? DEFAULT_STANDING_CADENCE_MINUTES);
 
     if (holding.quietIfNothingNew) {
-      let hasSomethingNew = hasUndeliveredEvents;
-      if (!hasSomethingNew) {
-        const otherActionable = await tx.scratchpadItem.findFirst({
-          where: {
-            spaceId: holding.spaceId,
-            botId: holding.botId,
-            id: { not: holding.id },
-            status: "open",
-            OR: [{ nextWakeAt: { lte: now } }, { attentionAt: { not: null } }],
-          },
-          select: { id: true },
-        });
-        hasSomethingNew = Boolean(otherActionable);
-      }
-      if (!hasSomethingNew) {
-        const since = holding.lastLookAt ?? new Date(now.getTime() - cadenceMinutes * 60_000);
-        hasSomethingNew = await hasUnrespondedAmbientGroupMessage(tx, {
+      const otherActionable = await tx.scratchpadItem.findFirst({
+        where: {
           spaceId: holding.spaceId,
           botId: holding.botId,
-          since,
-        });
-      }
+          id: { not: holding.id },
+          status: "open",
+          OR: [{ nextWakeAt: { lte: now } }, { attentionAt: { not: null } }],
+        },
+        select: { id: true },
+      });
+      const since = holding.lastLookAt ?? new Date(now.getTime() - cadenceMinutes * 60_000);
+      const hasSomethingNew =
+        Boolean(otherActionable) ||
+        (await hasUnrespondedAmbientGroupMessage(tx, { botId: holding.botId, since }));
+
       if (!hasSomethingNew) {
         const nextWakeAt = new Date(now.getTime() + cadenceMinutes * 60_000);
-        const skipKey = `holding.skipped:${now.toISOString()}`;
-        await tx.holdingEvent
-          .create({
-            data: {
-              spaceId: holding.spaceId,
-              userId: holding.userId,
-              botId: holding.botId,
-              holdingId: holding.id,
-              key: skipKey,
-              facts: { kind: "holding.skipped", nextWakeAt: nextWakeAt.toISOString() },
-              deliveredRunId: "skipped",
-            },
-          })
-          .catch(() => undefined);
         getLogger().info("holding.skipped", {
           holdingId: holding.id,
           botId: holding.botId,
