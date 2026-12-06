@@ -259,5 +259,81 @@ describePostgres(
       });
       expect(count).toBe(2);
     });
+
+    it("hands off a holding atomically to an active teammate in the same space and refuses archived targets", async () => {
+      const scope = await createScope();
+      const now = new Date("2026-12-06T12:00:00.000Z");
+      const handoffs: unknown[] = [];
+      const deps = {
+        prisma,
+        now: () => now,
+        onHandoffCreated: async (handoff: unknown) => {
+          handoffs.push(handoff);
+        },
+      };
+
+      const created = await addHoldingFromTool(deps, {
+        spaceId: scope.spaceId,
+        botId: scope.botAId,
+        userId: scope.userId,
+        title: "Verify PR #441",
+        notes: "Head commit abc123",
+        next: { afterMinutes: 15 },
+      });
+      expect("item" in created).toBe(true);
+      if (!("item" in created)) return;
+
+      // Archived target is refused with fallback guidance and leaves source item open.
+      const archived = await prisma.bot.create({
+        data: {
+          spaceId: scope.spaceId,
+          userId: scope.userId,
+          name: "ArchivedBot",
+          color: "gray",
+          archivedAt: now,
+        },
+      });
+      const refused = await closeHoldingFromTool(deps, {
+        spaceId: scope.spaceId,
+        botId: scope.botAId,
+        userId: scope.userId,
+        id: created.item.id,
+        outcome: "handed_off",
+        summary: "Ready for testing",
+        toBotId: archived.id,
+      });
+      expect("error" in refused).toBe(true);
+      const stillOpen = await prisma.scratchpadItem.findUniqueOrThrow({
+        where: { id: created.item.id },
+      });
+      expect(stillOpen.status).toBe("open");
+
+      // Active teammate in same space receives a new open planRequired item in the same transaction.
+      const handed = await closeHoldingFromTool(deps, {
+        spaceId: scope.spaceId,
+        botId: scope.botAId,
+        userId: scope.userId,
+        id: created.item.id,
+        outcome: "handed_off",
+        summary: "PR #441 ready for independent test",
+        toBotId: scope.botBId,
+      });
+      expect("item" in handed).toBe(true);
+      if (!("item" in handed)) return;
+      expect(handed.item.status).toBe("done");
+      expect(handed.handedOffHoldingId).toBeTruthy();
+      expect(handoffs).toHaveLength(1);
+
+      const targetItem = await prisma.scratchpadItem.findUniqueOrThrow({
+        where: { id: handed.handedOffHoldingId! },
+      });
+      expect(targetItem.botId).toBe(scope.botBId);
+      expect(targetItem.status).toBe("open");
+      expect(targetItem.planRequired).toBe(true);
+      expect(targetItem.nextWakeAt).toBeNull();
+      expect(targetItem.forBotId).toBe(scope.botAId);
+      expect(targetItem.notes).toContain("PR #441 ready for independent test");
+      expect(targetItem.notes).toContain(created.item.id);
+    });
   },
 );

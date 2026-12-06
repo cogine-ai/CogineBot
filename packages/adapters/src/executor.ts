@@ -7883,6 +7883,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               id: String(args.id ?? ""),
               outcome: String(args.outcome ?? ""),
               summary: String(args.summary ?? ""),
+              toBotId: args.toBotId !== undefined ? String(args.toBotId) : undefined,
             });
             return finish(closed);
           }
