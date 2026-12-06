@@ -139,7 +139,6 @@ export function getBotTemplate(templateId: string, version: number): BotTemplate
 export function botTemplateDraft(template: BotTemplate | null): BotCreationDraft {
   return {
     name: template?.name ?? "",
-    ...(template?.color ? { color: template.color } : {}),
     title: template?.title ?? "",
     description: template?.description ?? "",
     instructions: template?.instructions ?? "",

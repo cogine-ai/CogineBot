@@ -116,7 +116,6 @@ describe("template creation drafts", () => {
     const draft = botTemplateDraft(template);
     expect(draft).toEqual({
       name: "资料研究",
-      color: "#6AA8F0::shape_3",
       title: "查证资料并给出来源",
       description: "围绕问题检索资料、核对关键事实，整理有出处的结论。",
       instructions:

@@ -125,6 +125,7 @@ export function CreateBotForm({
       ? { templateId: choice.templateId, version: choice.version }
       : null;
     const next = botTemplateDraft(choice);
+    if (choice?.color) next.color = choice.color;
     draftRef.current = next;
     version.current += 1;
     setDraft(next);
