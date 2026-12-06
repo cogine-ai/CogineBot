@@ -7,9 +7,54 @@ import {
   completeOnboarding,
   createBotFromPicker,
   openNewBot,
+  openUserSettings,
   rpc,
   signup,
 } from "./helpers";
+
+for (const locale of ["en", "zh-CN"] as const) {
+  test(`Bot settings role options and persistence (${locale})`, async ({ page }, testInfo) => {
+    await signup(page, `bot-role-${locale}-${Date.now()}@rakazo.test`, "password12", "Bot Roles");
+    await completeOnboarding(page);
+    await page.goto("/app");
+    await page.waitForURL(/\/app\/[^/]+$/);
+    const botId = activeBotId(page);
+
+    if (locale === "zh-CN") {
+      const account = await openUserSettings(page);
+      await account.getByTestId("ui-locale-select").click();
+      await account.getByRole("option", { name: "简体中文", exact: true }).click();
+      await expect(page.locator("html")).toHaveAttribute("lang", locale);
+      await page.reload();
+    }
+
+    const settings = page.getByTestId("bot-settings");
+    const role = settings.getByLabel(locale === "en" ? "Role" : "角色", { exact: true });
+    const openSettings = () =>
+      page.locator("main").getByRole("button", { name: "Chief", exact: true }).click();
+
+    await openSettings();
+    await expect(role.locator("option")).toHaveText(
+      locale === "en"
+        ? ["General", "Product", "Coding", "Review", "Testing"]
+        : ["通用", "产品", "编程", "审查", "测试"],
+    );
+    await captureScreenshot(page, testInfo, `bot-role-before-${locale}`);
+
+    for (const value of ["product", "review"] as const) {
+      const saved = page.waitForResponse(
+        (response) => response.ok() && new URL(response.url()).pathname === "/rpc/bots/update",
+      );
+      await role.selectOption(value);
+      await saved;
+      expect((await rpc<Bot>(page, "bots/get", { botId })).role).toBe(value);
+      await page.reload();
+      await openSettings();
+      await expect(role).toHaveValue(value);
+      await captureScreenshot(page, testInfo, `bot-role-${value}-${locale}`);
+    }
+  });
+}
 
 test("bot creation, editing, and deletion persist", async ({ page }, testInfo) => {
   const stamp = Date.now();

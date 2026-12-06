@@ -8519,3 +8519,13 @@ msgstr "{count, plural, one {Ran # command} other {Ran # commands}}"
 #: src/pages/T3ActivityEntry.tsx
 msgid "{failures, plural, one {# failed} other {# failed}}"
 msgstr "{failures, plural, one {# failed} other {# failed}}"
+
+#. js-lingui-explicit-id
+#: src/pages/shell/bot-settings.tsx
+msgid "botSettings.role.product"
+msgstr "Product"
+
+#. js-lingui-explicit-id
+#: src/pages/shell/bot-settings.tsx
+msgid "botSettings.role.review"
+msgstr "Review"

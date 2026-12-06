@@ -8690,3 +8690,13 @@ msgstr "{count, plural, other {运行了 # 条命令}}"
 #: src/pages/T3ActivityEntry.tsx
 msgid "{failures, plural, one {# failed} other {# failed}}"
 msgstr "{failures, plural, other {# 条失败}}"
+
+#. js-lingui-explicit-id
+#: src/pages/shell/bot-settings.tsx
+msgid "botSettings.role.product"
+msgstr "产品"
+
+#. js-lingui-explicit-id
+#: src/pages/shell/bot-settings.tsx
+msgid "botSettings.role.review"
+msgstr "审查"
