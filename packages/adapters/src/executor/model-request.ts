@@ -186,6 +186,7 @@ export function selectBuiltinToolsForRun(options: {
           "task_catalog",
           "board_tickets",
           "generate_secret",
+          "notify_owner",
         ].includes(tool.name) &&
           !tool.name.startsWith("scratchpad_") &&
           !tool.name.startsWith("ticket_"))),

@@ -35,8 +35,9 @@ export async function publishMessage(
   blocks: MessageBlock[],
   markUnread?: boolean,
   clientNonce?: string,
+  options?: { allowBackgroundText?: boolean },
 ) {
-  if (isBackgroundRunTrigger(run.trigger)) {
+  if (isBackgroundRunTrigger(run.trigger) && !options?.allowBackgroundText) {
     blocks = blocks.filter((block) => block.kind === "ask" || block.kind === "computer");
     if (blocks.length === 0) return null;
   }

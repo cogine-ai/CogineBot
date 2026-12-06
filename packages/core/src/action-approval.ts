@@ -24,6 +24,7 @@ const APPROVAL_EXEMPT_TOOLS = new Set([
   "schedule_list",
   "schedule_update",
   "schedule_cancel",
+  "notify_owner",
 ]);
 
 const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
@@ -152,6 +153,7 @@ const OWN_STATE_RESULT_TOOLS = new Set([
   "generate_secret",
   "list_secrets",
   "message_user",
+  "notify_owner",
   "recall_memory",
   "remember",
   "render_plot",
