@@ -45,11 +45,6 @@ export const BUILTIN_TOOL_NAMES = [
   "holding_add",
   "holding_update",
   "holding_close",
-  "scratchpad_list",
-  "scratchpad_add",
-  "scratchpad_update",
-  "scratchpad_complete",
-  "scratchpad_remove",
   "board_tickets",
   "ticket_get",
   "ticket_create",
@@ -100,12 +95,16 @@ const LEGACY_BUILTIN_TOOL_ALIASES: Readonly<Record<string, BuiltinToolName>> = {
   scratchpad_remove: "holding_close",
 };
 
+function isKnownOrLegacyBuiltinToolName(name: string): boolean {
+  return isBuiltinToolName(name) || Object.hasOwn(LEGACY_BUILTIN_TOOL_ALIASES, name);
+}
+
 export function disabledBuiltinToolSet(names: readonly string[] | undefined): Set<string> {
   const disabled = new Set<string>();
   if (!names) return disabled;
   for (const raw of names) {
     const name = raw.trim();
-    if (!isBuiltinToolName(name)) continue;
+    if (!isKnownOrLegacyBuiltinToolName(name)) continue;
     disabled.add(name);
     const mapped = LEGACY_BUILTIN_TOOL_ALIASES[name];
     if (mapped) disabled.add(mapped);
@@ -115,10 +114,10 @@ export function disabledBuiltinToolSet(names: readonly string[] | undefined): Se
 
 export const DisabledBuiltinToolsSchema = z
   .array(z.string().trim().min(1).max(64))
-  .max(BUILTIN_TOOL_NAMES.length)
+  .max(BUILTIN_TOOL_NAMES.length + Object.keys(LEGACY_BUILTIN_TOOL_ALIASES).length)
   .superRefine((names, ctx) => {
     names.forEach((name, index) => {
-      if (!isBuiltinToolName(name)) {
+      if (!isKnownOrLegacyBuiltinToolName(name)) {
         ctx.addIssue({
           code: "custom",
           message: `Unknown built-in tool: ${name}`,
