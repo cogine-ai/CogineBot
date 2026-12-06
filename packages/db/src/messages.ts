@@ -1,5 +1,5 @@
 import type { MessageBlock } from "@rakazo/contracts";
-import { MessageBlock as MessageBlockSchema } from "@rakazo/contracts";
+import { MessageBlock as MessageBlockSchema, WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "./client.js";
 import { withTransactionRetry } from "./transaction-retry.js";
 
@@ -31,13 +31,14 @@ export async function findPendingAsk(
 /** Group turns use channel inputs and their own outputs, never private thread history. */
 export function loadRunHistoryMessages(
   prisma: PrismaClient,
-  run: { id: string; threadId: string; botId: string },
+  run: { id: string; threadId: string; botId: string; trigger?: string },
   limit: number,
   channelId?: string,
 ) {
   return prisma.message.findMany({
     where: {
       threadId: run.threadId,
+      ...(run.trigger === WORK_POOL_TRIGGER && { runId: run.id }),
       ...(channelId
         ? {
             OR: [

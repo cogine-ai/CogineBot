@@ -3164,18 +3164,20 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const workPoolRun = { ...run, workerId, fence };
         const workPoolBindingId =
           run.trigger === WORK_POOL_TRIGGER ? continuation?.bindingId : undefined;
-        const workPoolRoot =
-          deps.workPool && run.trigger === WORK_POOL_TRIGGER
-            ? workPoolBindingId
-              ? await deps.workPool.continuationRunId(workPoolRun, workPoolBindingId)
-              : runId
-            : undefined;
+        const workPoolAssignment = await deps.workPool?.describeAssignment(
+          workPoolRun,
+          workPoolBindingId,
+          context.signal,
+        );
+        const workPoolRoot = workPoolAssignment?.runId;
         const builtins = [
           ...selectBuiltinToolsForRun({
             allowSchedulePrompts,
             workPoolEnabled: Boolean(workPoolRoot),
+            workPoolMoveTargets: workPoolAssignment?.moveTargets,
             ticketBoardEnabled: deps.ticketBoardEnabled,
-            historyRetrievalEnabled: contextStrategy !== "current",
+            historyRetrievalEnabled:
+              run.trigger !== WORK_POOL_TRIGGER && contextStrategy !== "current",
             toolResultHistoryEnabled,
             graphicalToolsAllowed,
             pageBrowserAllowed,
@@ -10058,7 +10060,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   operationId: runId,
                 });
               },
-              prompt,
+              prompt:
+                run.trigger === WORK_POOL_TRIGGER ? redactSecrets(prompt, runSecrets) : prompt,
               userTimezone,
               // Keep an explicit executor override, but let the runtime select
               // cache-aware context for connections declaring a cache window.
@@ -10086,7 +10089,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   ? redactSecrets(t3ModelContext, runSecrets)
                   : undefined,
                 hasHistoricalContext: historicalContext.length > 0,
-                historyRetrievalEnabled: contextStrategy !== "current",
+                historyRetrievalEnabled:
+                  run.trigger !== WORK_POOL_TRIGGER && contextStrategy !== "current",
                 crossChatHistory: directHistorySource,
                 computerInstruction,
                 pageBrowserAllowed,
@@ -10549,6 +10553,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       ? { scriptedState: scriptedStateJson(lastScriptedState) }
                       : {}),
                     blocks,
+                    workPoolQuestion: Boolean(workPoolRoot && run.workPoolScope),
                     // Keep unredacted labels on the run for resume; message blocks stay redacted.
                     offeredActions: questions.flatMap(({ actions }) => actions ?? []),
                   },

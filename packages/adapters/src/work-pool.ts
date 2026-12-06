@@ -4,16 +4,20 @@ import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { ACTIVE_RUN_STATUSES } from "@rakazo/core";
-import type { Prisma, PrismaClient, WorkPoolDispatch } from "@rakazo/db";
-import { runAsSystem } from "@rakazo/db";
+import type { PrismaClient, WorkPoolDispatch } from "@rakazo/db";
+import { Prisma, runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { t3WakeBindingId } from "./t3-thread-wake.js";
+import { inheritedWorkPoolAnswers } from "./work-pool-answers.js";
 import type { WorkPoolBotStage, WorkPoolConfig } from "./work-pool-config.js";
 import { workPoolBotStages } from "./work-pool-config.js";
 import type { WorkPoolItem, WorkPoolProvider } from "./work-pool-provider.js";
-
+import { WORK_POOL_COMMENT_SUFFIX, WorkPoolRequestError } from "./work-pool-provider.js";
 import type { WorkPoolTool } from "./work-pool-tools.js";
+import { NEEDS_VERIFICATION, sameWorkPoolStage, workPoolWrites } from "./work-pool-writes.js";
 
 const OPERATION_MS = 25_000;
+const MAX_REDISPATCHES = 2;
 
 type WorkPoolRun = {
   id: string;
@@ -37,13 +41,13 @@ function revision(item: WorkPoolItem) {
     item.title,
     item.body,
     item.repository,
-    item.commentCount,
-    item.comments,
+    item.reopenId,
+    item.revisionComments,
   ]);
 }
 
 function sameStage(dispatch: WorkPoolDispatch | undefined, item: WorkPoolItem) {
-  return dispatch?.stage === item.stage && dispatch.stageVersion === item.stageVersion;
+  return dispatch !== undefined && sameWorkPoolStage(dispatch, item);
 }
 
 export function createWorkPool(deps: {
@@ -54,7 +58,8 @@ export function createWorkPool(deps: {
 }) {
   const { config, provider, prisma, jobs } = deps;
   const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
-  const stageByName = new Map(Object.entries(config.stages).map(([key, value]) => [value, key]));
+  const moveTargets = async (stage: string, signal: AbortSignal) =>
+    (await provider.stages(signal)).filter((name) => name !== stage);
   const botNames = new Set(Object.values(config.bots));
   const logger = getLogger();
 
@@ -77,12 +82,55 @@ export function createWorkPool(deps: {
       comments: item.comments.map((comment) => ({
         author: comment.author,
         at: comment.at || null,
-        body: comment.body
-          .replace(/\n\n<!-- work-pool-comment:[a-f0-9]{64} -->$/, "")
-          .slice(0, 3000),
+        body: comment.body.replace(WORK_POOL_COMMENT_SUFFIX, "").slice(0, 3000),
       })),
       checkoutDirectory: checkoutFor(item),
     };
+  }
+
+  function writes(entry: WorkPoolDispatch, signal: AbortSignal) {
+    return workPoolWrites(
+      provider,
+      entry,
+      async (data) => {
+        await prisma.workPoolDispatch.update({
+          where: { poolId_itemId: { poolId, itemId: entry.itemId } },
+          data,
+        });
+      },
+      signal,
+    );
+  }
+
+  async function sendExhaustionNotice(entry: WorkPoolDispatch, signal: AbortSignal) {
+    const item = await provider.read(entry.itemId, signal);
+    if (!item || revision(item) !== entry.revision || (item.owner && item.owner !== entry.botName))
+      return;
+    const key = digest(["work-pool-exhausted", poolId, item.id, entry.revision]);
+    if (await provider.hasComment(item.id, key, signal)) {
+      await prisma.workPoolDispatch.update({
+        where: { poolId_itemId: { poolId, itemId: item.id } },
+        data: { noticed: true },
+      });
+      return;
+    }
+    const receipt = await writes(entry, signal).step(
+      { step: "notice", key, target: null },
+      item,
+      () =>
+        provider.comment(
+          item.id,
+          {
+            key,
+            author: entry.botName,
+            body: "I stopped after two retries without progress. Update the item or reopen it to resume.",
+            expected: item,
+          },
+          signal,
+        ),
+      async (latest) => revision(latest) === entry.revision,
+    );
+    if (!receipt) logger.warn("Work pool notice needs verification", { "run.id": entry.runId });
   }
 
   async function locked<T>(
@@ -143,6 +191,8 @@ export function createWorkPool(deps: {
           run: {
             select: {
               status: true,
+              spaceId: true,
+              userId: true,
               workPoolBindings: {
                 where: { watching: true, stoppedAt: null },
                 select: { id: true },
@@ -156,6 +206,8 @@ export function createWorkPool(deps: {
       const slots = new Map<string, number>();
       const holds = new Map<string, string>();
       const active = new Set<string>();
+      const matchesScope = (entry: (typeof previous)[number]) =>
+        (entry.spaceId ?? entry.run?.spaceId) === config.spaceId;
       const reserve = (itemId: string, botName: string) => {
         holds.set(itemId, botName);
         slots.set(botName, (slots.get(botName) ?? 0) + 1);
@@ -164,6 +216,7 @@ export function createWorkPool(deps: {
         const entry = byItem.get(item.id);
         if (
           entry?.run &&
+          matchesScope(entry) &&
           sameStage(entry, item) &&
           (entry.run.workPoolBindings.length > 0 ||
             ACTIVE_RUN_STATUSES.some((status) => status === entry.run?.status))
@@ -181,21 +234,60 @@ export function createWorkPool(deps: {
         signal.throwIfAborted();
         const stage = route(item);
         const bot = stage && botByName.get(config.bots[stage]);
-        if (!bot?.thread || active.has(item.id)) continue;
         const entry = byItem.get(item.id);
+        if (entry && !matchesScope(entry)) continue;
+        const fingerprint = revision(item);
+        if (entry?.pendingWrite && !(item.reopenId && item.reopenId !== entry.reopenId)) {
+          if (!(await writes(entry, signal).reconcile()))
+            logger.warn("Work pool write needs verification", { "run.id": entry.runId });
+          continue;
+        }
+        if (!bot?.thread || active.has(item.id)) continue;
         if (
           item.owner &&
-          !(entry?.botId === bot.id && entry.botName === item.owner && sameStage(entry, item))
+          !(
+            entry?.botId === bot.id &&
+            (entry.userId ?? entry.run?.userId) === bot.userId &&
+            entry.botName === item.owner &&
+            sameStage(entry, item)
+          )
         )
           continue;
-        const fingerprint = revision(item);
-        if (entry?.revision === fingerprint) continue;
+        if (entry && !entry.spaceId && sameStage(entry, item)) {
+          // Historical assignments have no confirmed progress or answer receipts. Keep
+          // their current revision dormant until a new revision is observed.
+          await tx.workPoolDispatch.update({
+            where: { poolId_itemId: { poolId, itemId: item.id } },
+            data: {
+              spaceId: config.spaceId,
+              userId: entry.run?.userId,
+              revision: `legacy:${fingerprint}`,
+              reopenId: item.reopenId,
+              claimed: entry.claimed || item.owner === entry.botName,
+            },
+          });
+          continue;
+        }
+        if (entry?.revision === `legacy:${fingerprint}`) continue;
+        const retry = entry?.revision === fingerprint;
+        if (retry) {
+          if (
+            !entry.run ||
+            entry.progressed ||
+            entry.noticed ||
+            !["completed", "failed", "cancelled"].includes(entry.run.status)
+          )
+            continue;
+          if (entry.redispatches >= MAX_REDISPATCHES) {
+            await sendExhaustionNotice(entry, signal).catch(() => {
+              logger.warn("Work pool exhaustion notice deferred", { "run.id": entry.runId });
+            });
+            continue;
+          }
+        }
         const hasSlot = holds.get(item.id) === bot.name;
         if (!hasSlot && (slots.get(bot.name) ?? 0) >= config.maxItemsPerBot) continue;
 
-        const labels = Object.entries(config.stages)
-          .map(([key, name]) => `${key}: ${name}`)
-          .join(", ");
         const itemFacts = JSON.stringify(facts(item), null, 2).replaceAll("<", "\\u003c");
         const identity = {
           spaceId: config.spaceId,
@@ -203,11 +295,13 @@ export function createWorkPool(deps: {
           userId: bot.userId,
           threadId: bot.thread.id,
         };
+        const workPoolScope = digest([poolId, item.id, identity, fingerprint]);
+        const answers = retry ? await inheritedWorkPoolAnswers(tx, identity, workPoolScope) : "";
         const task = await tx.task.create({
           data: {
             ...identity,
             status: "queued",
-            prompt: `Work pool stages: ${labels}.\n<work_pool_item>\n${itemFacts}\n</work_pool_item>`,
+            prompt: `<work_pool_item>\n${itemFacts}\n</work_pool_item>${answers}`,
           },
         });
         const run = await tx.run.create({
@@ -217,6 +311,7 @@ export function createWorkPool(deps: {
             status: "queued",
             trigger: WORK_POOL_TRIGGER,
             origin: WORK_POOL_TRIGGER,
+            workPoolScope,
             wakeAt: new Date(),
           },
         });
@@ -226,6 +321,14 @@ export function createWorkPool(deps: {
           stageVersion: item.stageVersion,
           botId: bot.id,
           botName: bot.name,
+          spaceId: config.spaceId,
+          userId: bot.userId,
+          redispatches: retry ? entry.redispatches + 1 : 0,
+          progressed: false,
+          claimed: sameStage(entry, item) ? (entry?.claimed ?? false) : false,
+          noticed: false,
+          pendingWrite: Prisma.DbNull,
+          reopenId: item.reopenId,
           runId: run.id,
         };
         await tx.workPoolDispatch.upsert({
@@ -249,29 +352,78 @@ export function createWorkPool(deps: {
     return ids.length;
   }
 
-  async function assignmentRunId(
-    store: Pick<Prisma.TransactionClient, "workPoolDispatch" | "t3ThreadBinding">,
-    run: Pick<WorkPoolRun, "id" | "spaceId" | "botId" | "userId" | "threadId" | "trigger">,
-    bindingId?: string,
-  ): Promise<string | undefined> {
-    if (run.spaceId !== config.spaceId || run.trigger !== WORK_POOL_TRIGGER) return undefined;
-    if (!bindingId) return run.id;
-    const binding = await store.t3ThreadBinding.findFirst({
+  function liveRun(store: Pick<Prisma.TransactionClient, "run">, run: WorkPoolRun) {
+    return store.run.findFirst({
       where: {
-        id: bindingId,
-        spaceId: run.spaceId,
-        userId: run.userId,
+        id: run.id,
+        spaceId: config.spaceId,
         botId: run.botId,
+        userId: run.userId,
         threadId: run.threadId,
+        trigger: WORK_POOL_TRIGGER,
+        origin: WORK_POOL_TRIGGER,
+        status: "running",
+        leaseOwner: run.workerId,
+        leaseFence: run.fence,
+        leaseExpiresAt: { gt: new Date() },
+        bot: { archivedAt: null, userId: run.userId, name: { in: [...botNames] } },
+        space: { deletingAt: null },
       },
-      select: { workPoolRunId: true },
+      select: { clientNonce: true },
     });
-    if (!binding?.workPoolRunId) return undefined;
-    const assignment = await store.workPoolDispatch.findFirst({
-      where: { poolId, runId: binding.workPoolRunId, botId: run.botId },
-      select: { runId: true },
+  }
+
+  async function assignment(
+    store: Pick<
+      Prisma.TransactionClient,
+      "workPoolDispatch" | "t3ThreadBinding" | "run" | "spaceMember"
+    >,
+    run: WorkPoolRun,
+    bindingId?: string,
+  ) {
+    if (run.spaceId !== config.spaceId || run.trigger !== WORK_POOL_TRIGGER) return undefined;
+    const current = await liveRun(store, run);
+    if (!current || t3WakeBindingId(current.clientNonce) !== bindingId) return undefined;
+    const identity = {
+      spaceId: run.spaceId,
+      userId: run.userId,
+      botId: run.botId,
+      threadId: run.threadId,
+    };
+    const member = await store.spaceMember.findUnique({
+      where: { spaceId_userId: { spaceId: run.spaceId, userId: run.userId } },
+      select: { id: true },
     });
-    return assignment?.runId ?? undefined;
+    if (!member) return undefined;
+    const binding = bindingId
+      ? await store.t3ThreadBinding.findFirst({
+          where: { ...identity, id: bindingId, stoppedAt: null },
+          select: { workPoolRunId: true },
+        })
+      : undefined;
+    const id = bindingId ? binding?.workPoolRunId : run.id;
+    if (!id) return undefined;
+    return (
+      (await store.workPoolDispatch.findFirst({
+        where: {
+          poolId,
+          runId: id,
+          botId: run.botId,
+          run: { ...identity, origin: WORK_POOL_TRIGGER },
+        },
+      })) ?? undefined
+    );
+  }
+
+  function assignedStage(entry: WorkPoolDispatch, item: WorkPoolItem | null): item is WorkPoolItem {
+    const stage = item && route(item);
+    return Boolean(item && stage && config.bots[stage] === entry.botName && sameStage(entry, item));
+  }
+
+  function diagnostic(error: unknown) {
+    if (error instanceof WorkPoolRequestError)
+      return error.status ? `${error.reason}:${error.status}` : error.reason;
+    return error instanceof Error && error.name === "TimeoutError" ? "timeout" : "unavailable";
   }
 
   async function tool(
@@ -281,51 +433,40 @@ export function createWorkPool(deps: {
     bindingId?: string,
     stopping?: AbortSignal,
   ) {
-    return (
-      (await locked(async (tx, signal) => {
-        const current = await tx.run.findFirst({
-          where: {
-            id: run.id,
-            spaceId: config.spaceId,
-            botId: run.botId,
-            userId: run.userId,
-            threadId: run.threadId,
-            ...(bindingId && { clientNonce: { startsWith: `t3-wake:${bindingId}:` } }),
-            trigger: run.trigger,
-            status: "running",
-            leaseOwner: run.workerId,
-            leaseFence: run.fence,
-            leaseExpiresAt: { gt: new Date() },
-            bot: { archivedAt: null, name: { in: [...botNames] } },
-          },
-          select: { id: true },
-        });
-        const root = current && (await assignmentRunId(tx, run, bindingId));
-        const entry =
-          root &&
-          (await tx.workPoolDispatch.findFirst({
-            where: {
-              poolId,
-              runId: root,
-              botId: run.botId,
-              run: { spaceId: run.spaceId, userId: run.userId, origin: WORK_POOL_TRIGGER },
-            },
-          }));
+    let outcome = "error";
+    try {
+      const result = (await locked(async (tx, signal) => {
+        const entry = await assignment(tx, run, bindingId);
         if (!entry) return { error: "This run has no current work pool assignment" };
-        const member = await tx.spaceMember.findUnique({
-          where: { spaceId_userId: { spaceId: run.spaceId, userId: run.userId } },
-          select: { id: true },
-        });
-        if (!member) return { error: "The Bot owner no longer has access to the work pool Space" };
         const item = await provider.read(entry.itemId, signal);
-        const stage = item && route(item);
-        if (!item || !stage || config.bots[stage] !== entry.botName || !sameStage(entry, item))
+        if (!assignedStage(entry, item))
           return { error: "The work pool item has changed stages or is unavailable" };
-        if (name === "work_pool_read") return facts(item);
+        if (name === "work_pool_read")
+          return {
+            ...facts(item),
+            moveTargets: entry.pendingWrite ? [] : await moveTargets(item.stage, signal),
+            ...(entry.pendingWrite && { status: "needs_verification" }),
+          };
+        if (entry.pendingWrite) return NEEDS_VERIFICATION;
         if (item.owner && item.owner !== entry.botName)
           return { error: "The work pool item already has an owner" };
+        const stillCurrent = async () => Boolean(await assignment(tx, run, bindingId));
+        const effects = writes(entry, signal);
         if (name === "work_pool_claim") {
-          if (!item.owner) await provider.setOwner(item.id, entry.botName, signal);
+          if (
+            !item.owner &&
+            !(await effects.step(
+              {
+                step: "claim",
+                key: digest([poolId, item.id, entry.stageVersion, "claim"]),
+                target: null,
+              },
+              item,
+              () => provider.setOwner(item.id, entry.botName, signal),
+              stillCurrent,
+            ))
+          )
+            return NEEDS_VERIFICATION;
           return { owner: entry.botName };
         }
         if (!item.owner) return { error: "Claim this work pool item first" };
@@ -337,31 +478,69 @@ export function createWorkPool(deps: {
           body.includes("<!-- /work-pool-comment")
         )
           return { error: "Provide a work pool comment of 1 to 4000 characters" };
-        const next = args.stage;
-        if (
-          name === "work_pool_move" &&
-          (typeof next !== "string" || !stageByName.has(next) || item.stage === next)
-        )
-          return { error: "Choose a different configured work pool stage", stages: config.stages };
-        await provider.comment(
-          item.id,
-          {
-            author: entry.botName,
-            body,
-            key: digest([item.id, entry.stageVersion, entry.botId, body]),
-          },
-          signal,
-        );
-        if (name === "work_pool_move" && typeof next === "string") {
-          // Publish the handoff before making the next stage visible. If the last
-          // write fails the item stays in its current stage and can be reclaimed.
-          await provider.setOwner(item.id, null, signal);
-          await provider.setStage(item.id, next, signal);
-          return { stage: next, owner: null };
+        const target =
+          name === "work_pool_move" && typeof args.stage === "string" ? args.stage : null;
+        if (name === "work_pool_move") {
+          const targets = await moveTargets(item.stage, signal);
+          if (!target || !targets.includes(target))
+            return { error: "Choose an available work pool stage", stages: targets };
         }
-        return { commented: true };
-      }, stopping)) ?? { error: "The work pool is busy. Try again shortly" }
-    );
+        // Keep the marker identity compatible with comments posted before recovery was added.
+        const key = digest([item.id, entry.stageVersion, entry.botId, body]);
+        const commented = (await effects.hasComment(key))
+          ? item
+          : await effects.step(
+              { step: "comment", key, target },
+              item,
+              () =>
+                provider.comment(
+                  item.id,
+                  {
+                    author: entry.botName,
+                    body,
+                    key,
+                    expected: item,
+                  },
+                  signal,
+                ),
+              stillCurrent,
+            );
+        if (!commented) return NEEDS_VERIFICATION;
+        if (!target) return { commented: true };
+        const cleared = await effects.step(
+          { step: "clear_owner", key, target },
+          commented,
+          () => provider.setOwner(item.id, null, signal),
+          stillCurrent,
+        );
+        if (!cleared) return NEEDS_VERIFICATION;
+        const moved = await effects.step(
+          { step: "stage", key, target },
+          cleared,
+          () => provider.setStage(item.id, target, signal),
+          stillCurrent,
+        );
+        return moved ? { stage: target, owner: null } : NEEDS_VERIFICATION;
+      }, stopping)) ?? { error: "The work pool is busy. Try again shortly" };
+      outcome =
+        "status" in result ? String(result.status) : "error" in result ? "rejected" : "confirmed";
+      return result;
+    } catch (error) {
+      outcome = diagnostic(error);
+      return {
+        error: "Could not verify the current work pool item. Try again after checking the board.",
+      };
+    } finally {
+      const stageKey =
+        name === "work_pool_move" &&
+        Object.entries(config.stages).find(([, value]) => value === args.stage)?.[0];
+      logger.info("Work pool tool", {
+        "run.id": run.id,
+        tool: name,
+        ...(name === "work_pool_move" && { stage: stageKey || "[invalid]" }),
+        outcome,
+      });
+    }
   }
 
   let task: Promise<void> | undefined;
@@ -369,10 +548,32 @@ export function createWorkPool(deps: {
   return {
     tick,
     tool,
-    continuationRunId(run: WorkPoolRun, bindingId: string) {
-      return runAsSystem("read the work pool assignment linked to a T3 wake", () =>
-        assignmentRunId(prisma, run, bindingId),
-      );
+    async describeAssignment(run: WorkPoolRun, bindingId?: string, stopping?: AbortSignal) {
+      let assignedRunId: string | undefined;
+      try {
+        const entry = await runAsSystem("read the current work pool assignment", () =>
+          assignment(prisma, run, bindingId),
+        );
+        if (!entry?.runId) return undefined;
+        assignedRunId = entry.runId;
+        const deadline = AbortSignal.timeout(OPERATION_MS);
+        const signal = stopping ? AbortSignal.any([deadline, stopping]) : deadline;
+        const item = await provider.read(entry.itemId, signal);
+        return assignedStage(entry, item)
+          ? {
+              runId: entry.runId,
+              moveTargets: entry.pendingWrite ? [] : await moveTargets(item.stage, signal),
+            }
+          : undefined;
+      } catch (error) {
+        logger.warn("Work pool tool discovery failed", {
+          "run.id": run.id,
+          outcome: diagnostic(error),
+        });
+        // Delegated work still belongs to this assignment during a board outage.
+        // Each invocation rechecks the live item, and no move target is offered.
+        if (assignedRunId) return { runId: assignedRunId, moveTargets: [] };
+      }
     },
     start() {
       task ??= (async () => {
@@ -380,8 +581,9 @@ export function createWorkPool(deps: {
           const started = Date.now();
           try {
             await tick(stopping.signal);
-          } catch {
-            if (!stopping.signal.aborted) logger.warn("Work pool heartbeat failed");
+          } catch (error) {
+            if (!stopping.signal.aborted)
+              logger.warn("Work pool heartbeat failed", { outcome: diagnostic(error) });
           }
           await sleep(
             Math.max(1, config.intervalSeconds * 1000 - (Date.now() - started)),

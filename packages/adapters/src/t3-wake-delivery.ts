@@ -95,6 +95,19 @@ export async function createT3WakeRun(
     select: { id: true },
   });
   if (existing) return undefined;
+  const workPoolAssignment = binding.workPoolRunId
+    ? await tx.run.findFirst({
+        where: {
+          id: binding.workPoolRunId,
+          spaceId: binding.spaceId,
+          botId: binding.botId,
+          userId: binding.userId,
+          threadId: binding.threadId,
+          origin: WORK_POOL_TRIGGER,
+        },
+        select: { workPoolScope: true },
+      })
+    : null;
   const task = await tx.task.create({
     data: {
       spaceId: binding.spaceId,
@@ -114,7 +127,11 @@ export async function createT3WakeRun(
       taskId: task.id,
       status: "queued",
       ...(binding.workPoolRunId
-        ? { trigger: WORK_POOL_TRIGGER, origin: WORK_POOL_TRIGGER }
+        ? {
+            trigger: WORK_POOL_TRIGGER,
+            origin: WORK_POOL_TRIGGER,
+            workPoolScope: workPoolAssignment?.workPoolScope,
+          }
         : { trigger: "cloud_agent" }),
       clientNonce,
     },
