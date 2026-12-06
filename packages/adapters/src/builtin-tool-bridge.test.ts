@@ -39,6 +39,7 @@ describe("built-in tool bridge", () => {
       "find_tool",
       "list_files",
       "message_user",
+      "notify_owner",
       "read_file",
       "read_history",
       "remember",
@@ -57,7 +58,7 @@ describe("built-in tool bridge", () => {
       "web_search",
       "write_file",
     ]);
-    expect(definitionBytes(listed)).toBeLessThanOrEqual(30_550);
+    expect(definitionBytes(listed)).toBeLessThanOrEqual(31_500);
     expect(definitionBytes(listed)).toBeLessThan(definitionBytes(ownerChat));
     expect(deferred.map((tool) => tool.name)).toEqual(
       expect.arrayContaining(["render_plot", "create_space", "list_secrets", "scratchpad_add"]),
