@@ -105,6 +105,39 @@ describeIntegration("run executor lifecycle", () => {
       await handles.executor.continueRun(run.id, "first-worker");
       const waiting = await snapshot();
       expect(waiting.run).toMatchObject({ id: run.id, status: "waiting_input" });
+      const ordinaryTask = await handles.prisma.task.create({
+        data: {
+          spaceId: seeded.me.spaceId,
+          userId: seeded.me.userId,
+          botId: bot.id,
+          threadId: seeded.thread.id,
+          prompt: "Concurrent conversation",
+          status: "running",
+        },
+      });
+      const ordinaryRun = await handles.prisma.run.create({
+        data: {
+          spaceId: seeded.me.spaceId,
+          userId: seeded.me.userId,
+          botId: bot.id,
+          threadId: seeded.thread.id,
+          taskId: ordinaryTask.id,
+          trigger: "user",
+          status: "running",
+        },
+      });
+      try {
+        const refreshed = await snapshot();
+        expect(refreshed.run).toMatchObject({ id: run.id, status: "waiting_input" });
+        expect(refreshed.activeRuns).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: ordinaryRun.id, status: "running" }),
+          ]),
+        );
+      } finally {
+        await handles.prisma.run.delete({ where: { id: ordinaryRun.id } });
+        await handles.prisma.task.delete({ where: { id: ordinaryTask.id } });
+      }
       const card = waiting.messages.find(
         (message) =>
           message.runId === run.id && message.blocks.some((block) => block.kind === "ask"),
@@ -137,7 +170,12 @@ describeIntegration("run executor lifecycle", () => {
       expect(replies).toMatchObject([
         {
           id: ended.workPoolConclusionMessageId,
-          blocks: [{ kind: "text", text: `I finished processing the [work item](${poolIssue}).` }],
+          blocks: [
+            {
+              kind: "text",
+              text: `I ended the run without recording a result on the [work item](${poolIssue}).`,
+            },
+          ],
         },
       ]);
       expect(finished.messages.find((message) => message.id === card.id)?.blocks).toContainEqual(
@@ -214,6 +252,38 @@ describeIntegration("run executor lifecycle", () => {
       expect(JSON.stringify(view)).not.toMatch(/Early failure|Partial diagnosis|SYNTHETIC_/);
     },
   );
+
+  it("keeps the fenced pool diagnostic when Stop commits as the Model returns", async () => {
+    const { bot, run, cookie } = await seedPoolRun("pool-stop-final", "Review the work item");
+    const runtime = vi.spyOn(handles.runtime, "run").mockImplementation(async function* () {
+      const text = "Review result was ready, password=SYNTHETIC_POOL_PASSWORD";
+      await rpc(cookie, "threads/stop", { botId: bot.id });
+      yield { type: "done", text };
+    });
+    try {
+      await handles.executor.continueRun(run.id, "stopped-before-finalization");
+      const ended = await handles.prisma.run.findUniqueOrThrow({ where: { id: run.id } });
+      expect(ended).toMatchObject({
+        status: "cancelled",
+        error: "cancelled_by_owner",
+        workPoolFinalText: expect.stringContaining("Review result was ready"),
+        workPoolConclusionMessageId: expect.any(String),
+      });
+      expect(ended.workPoolFinalText).not.toContain("SYNTHETIC_POOL_PASSWORD");
+      const view = await rpc<ThreadSnapshot>(cookie, "threads/get", { botId: bot.id });
+      expect(JSON.stringify(view)).not.toContain("Review result was ready");
+      expect(
+        view.messages.filter((message) => JSON.stringify(message.blocks).includes(poolIssue)),
+      ).toMatchObject([
+        {
+          id: ended.workPoolConclusionMessageId,
+          blocks: [{ kind: "text", text: expect.stringContaining("I stopped processing") }],
+        },
+      ]);
+    } finally {
+      runtime.mockRestore();
+    }
+  });
 
   it("records memory review evidence only for the bound direct messaging sender", async () => {
     const seeded = await seedRun("memory-messaging-authorship", "Initial reply");

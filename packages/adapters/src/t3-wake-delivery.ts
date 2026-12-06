@@ -1,7 +1,7 @@
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
-import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
+import type { Prisma, PrismaClient, ThreadEvents, WorkPoolDeliveryOutcome } from "@rakazo/db";
 import {
   appendEventInTransaction,
   createThreadMessageInTransaction,
@@ -58,13 +58,34 @@ const REDELIVERY_NOTE =
 /** The wake the binding is delivering, or nothing. */
 export const NO_DELIVERY = { wakeKey: null, wakeRunId: null, wakeAttempts: 0 } as const;
 
+/** The caller has locked the binding and its reachable chat and recorded the end of the watch or wake. */
+export async function concludeWorkPoolDelivery(
+  tx: Prisma.TransactionClient,
+  binding: DeliveryBinding,
+  outcome: WorkPoolDeliveryOutcome,
+  finalText: string | null = null,
+) {
+  if (!binding.workPoolRunId) return;
+  const seq = await writeWorkPoolConclusionInTransaction(
+    tx,
+    {
+      runId: binding.workPoolRunId,
+      spaceId: binding.spaceId,
+      threadId: binding.threadId,
+      botId: binding.botId,
+    },
+    { bindingId: binding.id, userId: binding.userId, outcome, finalText },
+  );
+  return seq === undefined ? undefined : { threadId: binding.threadId, seq };
+}
+
 /**
  * Take the chat thread's row lock and say whether the chat, its owner and the Bot are all still
  * there. The lock order is the one a wake always used: thread first, then the rows it writes.
  */
 export async function lockReachableBinding(
   tx: Prisma.TransactionClient,
-  binding: DeliveryBinding,
+  binding: Pick<DeliveryBinding, "spaceId" | "userId" | "threadId" | "botId">,
 ): Promise<boolean> {
   const scope = { spaceId: binding.spaceId, userId: binding.userId };
   const thread = await tx.thread.updateMany({
@@ -118,7 +139,11 @@ export async function createT3WakeRun(
       taskId: task.id,
       status: "queued",
       ...(binding.workPoolRunId
-        ? { trigger: WORK_POOL_TRIGGER, origin: WORK_POOL_TRIGGER }
+        ? {
+            trigger: WORK_POOL_TRIGGER,
+            origin: WORK_POOL_TRIGGER,
+            workPoolSourceRunId: binding.workPoolRunId,
+          }
         : { trigger: "cloud_agent" }),
       clientNonce,
     },
@@ -274,25 +299,9 @@ export async function settleT3WakeDelivery(
           },
         })
       : null;
-    const closeAssignment = async (outcome: "completed" | "cancelled" | "failed") => {
-      if (!binding.workPoolRunId) return;
-      const seq = await writeWorkPoolConclusionInTransaction(
-        tx,
-        {
-          runId: binding.workPoolRunId,
-          spaceId: binding.spaceId,
-          threadId: binding.threadId,
-          botId: binding.botId,
-        },
-        {
-          bindingId: binding.id,
-          userId: binding.userId,
-          outcome,
-          finalText: carrier?.workPoolFinalText ?? null,
-        },
-      );
-      return seq === undefined ? undefined : { threadId: binding.threadId, seq };
-    };
+    const closeAssignment = (outcome: WorkPoolDeliveryOutcome) =>
+      concludeWorkPoolDelivery(tx, binding, outcome, carrier?.workPoolFinalText);
+    const executorStopped = binding.status === "interrupted" || binding.status === "cancelled";
     if (!carrier || DELIVERED.has(carrier.status)) {
       // Pending wakes are internal. A delivered terminal observation, or an explicit
       // owner stop of a wake, can settle the work that the original dispatch started.
@@ -303,16 +312,18 @@ export async function settleT3WakeDelivery(
           binding.workPoolRunId && carrier && (key.startsWith("terminal:") || ownerStopped),
         ) && (await lockReachableBinding(tx, binding));
       await tx.t3ThreadBinding.update({ where: { id: binding.id }, data: NO_DELIVERY });
-      const noticeSeq =
-        reachable && carrier
-          ? await closeAssignment(
-              carrier.status === "completed"
-                ? carrier.error
-                  ? "failed"
-                  : "completed"
-                : "cancelled",
-            )
-          : undefined;
+      let noticeSeq: Awaited<ReturnType<typeof concludeWorkPoolDelivery>>;
+      if (reachable && carrier) {
+        const outcome =
+          ownerStopped || executorStopped
+            ? "cancelled"
+            : binding.status === "failed" || binding.status === "rolled_back" || carrier.error
+              ? "failed"
+              : carrier.status === "completed"
+                ? "completed"
+                : "cancelled";
+        noticeSeq = await closeAssignment(outcome);
+      }
       return { settled: true, noticeSeq };
     }
     if (carrier.status !== "failed") {
@@ -328,7 +339,9 @@ export async function settleT3WakeDelivery(
       if (binding.workPoolRunId) {
         await tx.t3ThreadBinding.update({ where: { id: binding.id }, data: NO_DELIVERY });
         getLogger().warn("Work pool T3 wake could not be delivered");
-        const noticeSeq = key.startsWith("terminal:") ? await closeAssignment("failed") : undefined;
+        const noticeSeq = key.startsWith("terminal:")
+          ? await closeAssignment(executorStopped ? "cancelled" : "failed")
+          : undefined;
         return { settled: true, noticeSeq };
       }
       const blocks = [{ kind: "text" as const, text: t3StallNotice(binding.title) }];

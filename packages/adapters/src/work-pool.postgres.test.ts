@@ -502,6 +502,32 @@ describePostgres("GitHub Projects work pool", () => {
           body: "Fix empty input in original T3 session fixture-t3-thread",
         }),
       ).toEqual({ stage: stages.development, owner: null });
+      const reviewAttempt = await prisma.attempt.create({
+        data: { runId: renewedReview.id, fence: renewedReview.fence, status: "running" },
+      });
+      await finalizeRun(prisma, {
+        spaceId,
+        botId: renewedReview.botId,
+        threadId: renewedReview.threadId,
+        runId: renewedReview.id,
+        taskId: renewedReview.taskId,
+        attemptId: reviewAttempt.id,
+        leaseOwner: renewedReview.workerId,
+        leaseFence: renewedReview.fence,
+        outcome: "completed",
+        blocks: [],
+      });
+      const sentBack = await prisma.run.findUniqueOrThrow({ where: { id: renewedReview.id } });
+      await expect(
+        prisma.message.findUnique({ where: { id: sentBack.workPoolConclusionMessageId! } }),
+      ).resolves.toMatchObject({
+        blocks: [
+          {
+            kind: "text",
+            text: "I returned the [work item](https://github.com/fixture/repo/issues/1) to development for changes.",
+          },
+        ],
+      });
       expect(await work.tick()).toBe(1);
       const fixAssignment = (await runFor("first"))!;
       expect(fixAssignment.botId).toBe(coding.botId);

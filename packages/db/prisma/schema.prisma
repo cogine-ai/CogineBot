@@ -927,6 +927,10 @@ model Run {
   workPoolItemUrl      String?
   /// Redacted diagnostic text. Never projected into conversation history or events.
   workPoolFinalText    String?
+  /// The confirmed work pool operation, using a canonical stage or action.
+  workPoolResult       String?
+  /// The dispatch this T3 wake was queued for, independent of later thread reuse.
+  workPoolSourceRunId  String?
   /// Strongest settled terminal outcome across this dispatch's T3 deliveries.
   workPoolDeliveryOutcome String?
   workPoolConclusionMessageId String?
@@ -1094,6 +1098,8 @@ model T3ThreadBinding {
   /// Pull request a review Bot's thread reviews (`<host>/<owner>/<repo>#<number>`). A later launch for the same pull request continues this thread.
   pullRequestKey   String?
   workPoolRunId    String?
+  /// Ignore terminal observations from the previous dispatch after reusing this T3 thread.
+  workPoolSupersededT3RunId String?
   workPoolRun      Run?      @relation(fields: [workPoolRunId], references: [id], onDelete: SetNull)
   nextCheckAt      DateTime? @default(now())
   errorCount       Int       @default(0)

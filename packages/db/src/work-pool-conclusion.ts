@@ -2,12 +2,40 @@ import type { MessageBlock } from "@rakazo/contracts";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { sanitizeJsonValue, WORK_POOL_NO_WORK } from "@rakazo/core";
 import { redactSensitiveText } from "@rakazo/logging/redaction";
-import type { Prisma } from "./client.js";
+import type { Prisma, PrismaClient } from "./client.js";
 import { appendEventInTransaction } from "./events/stream.js";
 import { createThreadMessageInTransaction } from "./messages.js";
 
 export function workPoolDiagnostic(text: string): string {
   return sanitizeJsonValue(redactSensitiveText(text).replaceAll("\0", "\uFFFD")).trim();
+}
+
+/** A Stop can win finalization after the model returns. The same attempt may still save its diagnostic. */
+export async function recordWorkPoolFinalDiagnostic(
+  prisma: PrismaClient,
+  run: { id: string; spaceId: string; userId: string; threadId: string; botId: string },
+  leaseOwner: string,
+  leaseFence: number,
+  text: string,
+): Promise<void> {
+  const safeText = workPoolDiagnostic(text);
+  if (!safeText) return;
+  const { id, spaceId, userId, threadId, botId } = run;
+  await prisma.run.updateMany({
+    where: {
+      id,
+      spaceId,
+      userId,
+      threadId,
+      botId,
+      trigger: WORK_POOL_TRIGGER,
+      origin: WORK_POOL_TRIGGER,
+      leaseOwner,
+      leaseFence,
+      OR: [{ status: "running" }, { status: "cancelled", error: "cancelled_by_owner" }],
+    },
+    data: { workPoolFinalText: safeText },
+  });
 }
 
 /** Only provider item URLs may become chat links, with no credentials or arbitrary query. */
@@ -23,8 +51,33 @@ export function workPoolItemLink(value: string): string | null {
   return null;
 }
 
-type WorkPoolOutcome = "completed" | "failed" | "cancelled";
-const DELIVERY_OUTCOMES = ["no_work", "completed", "cancelled", "failed"] as const;
+export type WorkPoolDeliveryOutcome = "completed" | "failed" | "cancelled" | "unverified";
+const DELIVERY_OUTCOMES = ["no_work", "completed", "unverified", "cancelled", "failed"] as const;
+
+function recordedResult(result: string | null, item: string): string {
+  switch (result) {
+    case "product":
+      return `I sent the ${item} for product review.`;
+    case "development":
+      return `I handed the ${item} off to development.`;
+    case "changes_requested":
+      return `I returned the ${item} to development for changes.`;
+    case "review":
+      return `I sent the ${item} for review.`;
+    case "testing":
+      return `I sent the ${item} for testing.`;
+    case "decision":
+      return `I marked the ${item} as waiting for your decision.`;
+    case "acceptance":
+      return `I marked the ${item} as ready for your acceptance.`;
+    case "done":
+      return `I marked the ${item} as done.`;
+    case "commented":
+      return `I posted an update on the ${item}.`;
+    default:
+      return `I ended the run without recording a result on the ${item}.`;
+  }
+}
 
 /**
  * The caller holds the thread row lock. A dispatch and its T3 deliveries share
@@ -36,7 +89,7 @@ export async function writeWorkPoolConclusionInTransaction(
   delivery?: {
     bindingId: string;
     userId: string;
-    outcome: WorkPoolOutcome;
+    outcome: WorkPoolDeliveryOutcome;
     finalText: string | null;
   },
 ): Promise<number | undefined> {
@@ -55,6 +108,7 @@ export async function writeWorkPoolConclusionInTransaction(
     select: {
       workPoolItemUrl: true,
       workPoolFinalText: true,
+      workPoolResult: true,
       workPoolDeliveryOutcome: true,
       status: true,
       error: true,
@@ -108,9 +162,11 @@ export async function writeWorkPoolConclusionInTransaction(
       ? `I couldn't finish processing the ${item}.`
       : outcome === "cancelled"
         ? `I stopped processing the ${item}.`
-        : outcome === "no_work"
-          ? `No action was needed on the ${item}.`
-          : `I finished processing the ${item}.`;
+        : outcome === "unverified"
+          ? `I couldn't verify the executor result for the ${item}.`
+          : outcome === "no_work" && !run.workPoolResult
+            ? `No action was needed on the ${item}.`
+            : recordedResult(run.workPoolResult, item);
   const blocks: MessageBlock[] = [{ kind: "text", text }];
   const message = await createThreadMessageInTransaction(tx, {
     threadId: input.threadId,

@@ -503,15 +503,32 @@ export async function threadSnapshot(
                 })
               : null;
           const currentRun = run?.status === "failed" && newestTerminal?.id !== run.id ? null : run;
+          const concurrentRuns =
+            currentRun?.trigger === WORK_POOL_TRIGGER &&
+            (currentRun.status === "waiting_input" || currentRun.status === "waiting_takeover")
+              ? await tx.run.findMany({
+                  where: {
+                    botId: target.botId,
+                    threadId: target.threadId,
+                    trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] },
+                    status: { in: ["queued", "leased", "running"] },
+                  },
+                  orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+                })
+              : [];
+          const liveRun =
+            concurrentRuns.find(({ status }) => status === "running") ??
+            concurrentRuns[0] ??
+            currentRun;
           const liveEvents =
-            currentRun &&
-            currentRun.trigger !== WORK_POOL_TRIGGER &&
-            currentRun.status !== "waiting_limit" &&
-            isActive(currentRun.status as RunStatus)
+            liveRun &&
+            liveRun.trigger !== WORK_POOL_TRIGGER &&
+            liveRun.status !== "waiting_limit" &&
+            isActive(liveRun.status as RunStatus)
               ? await tx.event.findMany({
                   where: {
                     threadId: target.threadId,
-                    runId: currentRun.id,
+                    runId: liveRun.id,
                     type: { in: eventTypes },
                   },
                   orderBy: { seq: "asc" },
@@ -521,7 +538,8 @@ export async function threadSnapshot(
             messagePage,
             last,
             run: currentRun,
-            supplementalRuns: [...quotaRuns, ...poolRuns],
+            supplementalRuns: [...concurrentRuns, ...quotaRuns, ...poolRuns],
+            liveRun,
             liveEvents,
             attention,
             cleanupUnconfirmed: cleanupState?.memoryCleanupUnconfirmed === true,
@@ -551,7 +569,10 @@ export async function threadSnapshot(
       run,
       ...(includeRunActivity
         ? {
-            runActivities: projectRunActivities(core.liveEvents, core.run ? [core.run] : []),
+            runActivities: projectRunActivities(
+              core.liveEvents,
+              core.liveRun ? [core.liveRun] : [],
+            ),
           }
         : {}),
       ...(supplementalRuns.length ? { activeRuns } : {}),

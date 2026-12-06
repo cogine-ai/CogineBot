@@ -22,6 +22,7 @@ type WorkPoolRun = {
   userId: string;
   threadId: string;
   trigger: string;
+  workPoolSourceRunId?: string | null;
   workerId: string;
   fence: number;
 };
@@ -262,7 +263,10 @@ export function createWorkPool(deps: {
 
   async function assignmentRunId(
     store: Pick<Prisma.TransactionClient, "workPoolDispatch" | "t3ThreadBinding">,
-    run: Pick<WorkPoolRun, "id" | "spaceId" | "botId" | "userId" | "threadId" | "trigger">,
+    run: Pick<
+      WorkPoolRun,
+      "id" | "spaceId" | "botId" | "userId" | "threadId" | "trigger" | "workPoolSourceRunId"
+    >,
     bindingId?: string,
   ): Promise<string | undefined> {
     if (run.spaceId !== config.spaceId || run.trigger !== WORK_POOL_TRIGGER) return undefined;
@@ -274,6 +278,11 @@ export function createWorkPool(deps: {
         userId: run.userId,
         botId: run.botId,
         threadId: run.threadId,
+        watching: true,
+        stoppedAt: null,
+        ...(run.workPoolSourceRunId
+          ? { workPoolRunId: run.workPoolSourceRunId }
+          : { wakeRunId: run.id }),
       },
       select: { workPoolRunId: true },
     });
@@ -322,7 +331,7 @@ export function createWorkPool(deps: {
               run: { spaceId: run.spaceId, userId: run.userId, origin: WORK_POOL_TRIGGER },
             },
           }));
-        if (!entry) return { error: "This run has no current work pool assignment" };
+        if (!root || !entry) return { error: "This run has no current work pool assignment" };
         const member = await tx.spaceMember.findUnique({
           where: { spaceId_userId: { spaceId: run.spaceId, userId: run.userId } },
           select: { id: true },
@@ -364,12 +373,40 @@ export function createWorkPool(deps: {
           signal,
         );
         if (name === "work_pool_move" && typeof next === "string") {
+          const sourceStage = item.stage;
           // Publish the handoff before making the next stage visible. If the last
           // write fails the item stays in its current stage and can be reclaimed.
           await provider.setOwner(item.id, null, signal);
           await provider.setStage(item.id, next, signal);
+          const destination = stageByName.get(next);
+          const result =
+            destination === "development" &&
+            (sourceStage === config.stages.review || sourceStage === config.stages.testing)
+              ? "changes_requested"
+              : destination;
+          await tx.run.updateMany({
+            where: {
+              id: root,
+              spaceId: run.spaceId,
+              userId: run.userId,
+              threadId: run.threadId,
+              botId: run.botId,
+            },
+            data: { workPoolResult: result },
+          });
           return { stage: next, owner: null };
         }
+        await tx.run.updateMany({
+          where: {
+            id: root,
+            spaceId: run.spaceId,
+            userId: run.userId,
+            threadId: run.threadId,
+            botId: run.botId,
+            workPoolResult: null,
+          },
+          data: { workPoolResult: "commented" },
+        });
         return { commented: true };
       }, stopping)) ?? { error: "The work pool is busy. Try again shortly" }
     );

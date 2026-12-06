@@ -169,9 +169,48 @@ test("a work pool dispatch shows its status, waits for an answer and leaves one 
     await expect(answer).toBeVisible();
     await expect(status).toHaveCount(0);
     await captureScreenshot(page, info, "work-pool-waiting-for-answer");
+
+    const ordinaryTask = await db.prisma.task.create({
+      data: {
+        spaceId,
+        userId,
+        botId,
+        threadId,
+        prompt: "Concurrent conversation",
+        status: "running",
+      },
+    });
+    const ordinaryRun = await db.prisma.run.create({
+      data: {
+        spaceId,
+        userId,
+        botId,
+        threadId,
+        taskId: ordinaryTask.id,
+        trigger: "user",
+        status: "running",
+        leaseOwner,
+        leaseFence,
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    try {
+      await page.reload();
+      await expect(answer).toBeVisible();
+      await expect(status).toHaveText("Working");
+      await captureScreenshot(page, info, "work-pool-concurrent-refresh");
+    } finally {
+      await db.prisma.run.delete({ where: { id: ordinaryRun.id } });
+      await db.prisma.task.delete({ where: { id: ordinaryTask.id } });
+    }
+    await page.reload();
+    await expect(status).toHaveCount(0);
     await answer.click();
     const conclusion = transcript.getByRole("link", { name: "work item", exact: true });
     await expect(conclusion).toHaveAttribute("href", itemUrl);
+    await expect(
+      transcript.getByText("I ended the run without recording a result on the", { exact: false }),
+    ).toBeVisible();
     await expect(status).toHaveCount(0);
     await page.reload();
     await expect(conclusion).toHaveCount(1);
