@@ -42,6 +42,15 @@ describe("holding tools parsing and policy", () => {
     expect("error" in parseHoldingNext({ afterMinutes: MAX_WAKE_MINUTES + 1 }, now)).toBe(true);
     expect("error" in parseHoldingNext({ at: "2027-06-01T00:00:00.000Z" }, now)).toBe(true);
     expect("parsed" in parseHoldingNext({ afterMinutes: MAX_WAKE_MINUTES }, now)).toBe(true);
+
+    // Strict Responses tool calls represent omitted optional fields as null or empty string.
+    const strictNulls = parseHoldingNext(
+      { at: null, afterMinutes: 30, note: null, quietIfNothingNew: null },
+      now,
+    );
+    expect("parsed" in strictNulls && strictNulls.parsed.cadenceMinutes).toBe(30);
+    const emptyAt = parseHoldingNext({ at: "", afterMinutes: 45 }, now);
+    expect("parsed" in emptyAt && emptyAt.parsed.cadenceMinutes).toBe(45);
   });
 
   it("formats a human-readable commitment echo", () => {
