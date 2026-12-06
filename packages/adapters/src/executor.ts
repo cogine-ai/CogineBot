@@ -7870,10 +7870,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           const holdingToolDeps = {
             prisma: deps.prisma,
-            validateWatch: async ({ watch }: { watch: { kind: string } }) => ({
-              ok: false as const,
-              error: `Event watch "${watch.kind}" is not enabled yet; set next.at or next.afterMinutes to schedule a follow-up.`,
-            }),
             onNextWakeScheduled: async (holdingId: string, nextWakeAt: Date) => {
               await deps.jobs.enqueue(holdingWakeJob({ holdingId }, nextWakeAt)).catch(() => {
                 getLogger().warn("Holding wake scheduling deferred to reconciliation");

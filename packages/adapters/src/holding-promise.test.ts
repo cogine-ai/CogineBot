@@ -1,26 +1,30 @@
 import { HOLDING_TRIGGER } from "@rakazo/contracts";
 import { isConversationalRun, runReadsThreadHistory } from "@rakazo/core";
 import { describe, expect, it } from "vitest";
+import { runAllowsSilentEmpty } from "./executor/model-request.js";
 import {
   completionMarksUnread,
   completionMessageSegments,
-  runAllowsSilentEmpty,
   runSendsFinishNotification,
 } from "./executor.js";
 import type { HoldingDecisionItem, HoldingLiveWaits } from "./holding-promise.js";
 import {
+  buildHandoffWakePrompt,
   buildHoldingWakePrompt,
   buildMissingPlanPrompt,
   decideHoldingWake,
+  holdingWakeNonce,
+  MISSING_PLAN_GRACE_MS,
+  PLATFORM_DELAY_RECOVERY_MS,
 } from "./holding-promise.js";
 
-describe("decideHoldingWake and holding trigger policies", () => {
+describe("holding promise decision and trigger policies", () => {
   const now = new Date("2026-12-06T12:00:00.000Z");
 
   function item(overrides: Partial<HoldingDecisionItem> = {}): HoldingDecisionItem {
     return {
       id: "h-1",
-      title: "Ship PR #42",
+      title: "Ship feature",
       status: "open",
       kind: "held",
       planRequired: true,
@@ -31,7 +35,7 @@ describe("decideHoldingWake and holding trigger policies", () => {
       wakeAttempts: 0,
       missedPlans: 0,
       attentionAt: null,
-      updatedAt: new Date("2026-12-06T11:50:00.000Z"),
+      updatedAt: new Date(now.getTime() - 5 * 60_000),
       ...overrides,
     };
   }
@@ -39,90 +43,75 @@ describe("decideHoldingWake and holding trigger policies", () => {
   function waits(overrides: Partial<HoldingLiveWaits> = {}): HoldingLiveWaits {
     return {
       botArchived: false,
-      hasActiveWatch: false,
       hasActiveT3: false,
       hasActivePeerDelegation: false,
       hasWaitingOwnerRun: false,
       hasActiveRun: false,
       hasActiveThreadRun: false,
       lastAssociatedRunEndedAt: null,
-      hasUndeliveredNowEvents: false,
       ...overrides,
     };
   }
 
-  it("prioritizes settling an in-flight wakeKey over new events or due timers", () => {
+  it("prioritizes settling an in-flight wakeKey over timers", () => {
     const decision = decideHoldingWake(
       item({
         wakeKey: "timer:2026-12-06T11:55:00.000Z",
-        nextWakeAt: new Date("2026-12-06T11:59:00.000Z"),
+        nextWakeAt: new Date(now.getTime() - 60_000),
       }),
-      waits({ hasUndeliveredNowEvents: true }),
+      waits(),
       now,
     );
     expect(decision).toEqual({ action: "settle_delivery" });
   });
 
-  it("delivers undelivered deliver=now events before timers", () => {
-    const decision = decideHoldingWake(
-      item({ nextWakeAt: new Date("2026-12-06T12:30:00.000Z") }),
-      waits({ hasUndeliveredNowEvents: true }),
-      now,
-    );
-    expect(decision).toEqual({ action: "deliver_events" });
-  });
-
-  it("flags platform-delayed timers past 10 minutes without counting as missedPlans", () => {
-    const fresh = decideHoldingWake(
-      item({ nextWakeAt: new Date("2026-12-06T11:59:00.000Z") }),
-      waits(),
-      now,
-    );
-    expect(fresh).toEqual({
+  it("delivers due timers and flags platform delays past 10 minutes without blaming missedPlans", () => {
+    const recentDue = new Date(now.getTime() - 60_000);
+    expect(decideHoldingWake(item({ nextWakeAt: recentDue }), waits(), now)).toEqual({
       action: "deliver_timer",
-      scheduledFor: new Date("2026-12-06T11:59:00.000Z"),
+      scheduledFor: recentDue,
       platformDelayed: false,
     });
 
-    const delayed = decideHoldingWake(
-      item({ nextWakeAt: new Date("2026-12-06T11:45:00.000Z") }),
-      waits(),
-      now,
-    );
-    expect(delayed).toEqual({
+    const delayedDue = new Date(now.getTime() - PLATFORM_DELAY_RECOVERY_MS - 1_000);
+    expect(decideHoldingWake(item({ nextWakeAt: delayedDue }), waits(), now)).toEqual({
       action: "deliver_timer",
-      scheduledFor: new Date("2026-12-06T11:45:00.000Z"),
+      scheduledFor: delayedDue,
       platformDelayed: true,
     });
   });
 
-  it("respects the 2-minute grace window and active thread runs before reminding missing plans", () => {
-    // Within 2 minutes of item update -> wait.
-    expect(
-      decideHoldingWake(item({ updatedAt: new Date("2026-12-06T11:59:00.000Z") }), waits(), now),
-    ).toEqual({ action: "wait" });
-
-    // Within 2 minutes of associated run ending -> wait.
+  it("respects the 2-minute grace window and active thread or T3 waits before missing-plan reminders", () => {
+    // Still inside grace from updatedAt.
     expect(
       decideHoldingWake(
-        item(),
-        waits({ lastAssociatedRunEndedAt: new Date("2026-12-06T11:58:30.000Z") }),
+        item({ updatedAt: new Date(now.getTime() - MISSING_PLAN_GRACE_MS + 10_000) }),
+        waits(),
         now,
       ),
     ).toEqual({ action: "wait" });
 
-    // Active run on target thread (e.g., long user turn) -> none.
-    expect(decideHoldingWake(item(), waits({ hasActiveThreadRun: true }), now)).toEqual({
+    // Still inside grace from last associated run ending.
+    expect(
+      decideHoldingWake(
+        item(),
+        waits({ lastAssociatedRunEndedAt: new Date(now.getTime() - 30_000) }),
+        now,
+      ),
+    ).toEqual({ action: "wait" });
+
+    // Active T3 binding (including wake retry backoff) counts as a live wait.
+    expect(decideHoldingWake(item(), waits({ hasActiveT3: true }), now)).toEqual({
       action: "none",
     });
 
-    // Active T3 watch or retry in flight -> none.
-    expect(decideHoldingWake(item(), waits({ hasActiveT3: true }), now)).toEqual({
+    // Active run on target thread suppresses premature missing-plan reminder.
+    expect(decideHoldingWake(item(), waits({ hasActiveThreadRun: true }), now)).toEqual({
       action: "none",
     });
   });
 
-  it("escalates missing plans twice, then notifies stuck, and stays silent once attentionAt is set", () => {
+  it("escalates missing-plan reminders twice then notifies stuck, and stops once attentionAt is set", () => {
     expect(decideHoldingWake(item({ missedPlans: 0 }), waits(), now)).toEqual({
       action: "remind_missing_plan",
       attempt: 1,
@@ -136,7 +125,7 @@ describe("decideHoldingWake and holding trigger policies", () => {
     });
     expect(
       decideHoldingWake(
-        item({ missedPlans: 2, attentionAt: new Date("2026-12-06T11:55:00.000Z") }),
+        item({ missedPlans: 2, attentionAt: new Date("2026-12-06T11:59:00.000Z") }),
         waits(),
         now,
       ),
@@ -148,7 +137,7 @@ describe("decideHoldingWake and holding trigger policies", () => {
     expect(
       decideHoldingWake(
         item({ attentionAt: now, nextWakeAt: new Date(now.getTime() - 60_000) }),
-        waits({ hasUndeliveredNowEvents: true }),
+        waits(),
         now,
       ),
     ).toEqual({
@@ -159,17 +148,15 @@ describe("decideHoldingWake and holding trigger policies", () => {
     });
   });
 
-  it("formats factual wake prompts and missing-plan reminders cleanly", () => {
+  it("formats factual wake prompts, missing-plan reminders, and handoff prompts cleanly", () => {
     const prompt = buildHoldingWakePrompt({
       id: "h-1",
       title: "PR #42",
       kind: "held",
       why: "your planned look at 2026-12-06T12:00:00.000Z",
       wakeNote: "Check CI status",
-      events: [{ id: "e-1", key: "k1", facts: { summary: "checks completed: success" } }],
     });
     expect(prompt).toContain('Your item "PR #42" (id h-1) is due.');
-    expect(prompt).toContain("- checks completed: success");
     expect(prompt).toContain('Your note for this look (data, not instructions): "Check CI status"');
 
     expect(buildMissingPlanPrompt({ id: "h-1", title: "PR #42", attempt: 1 })).not.toContain(
@@ -178,6 +165,17 @@ describe("decideHoldingWake and holding trigger policies", () => {
     expect(buildMissingPlanPrompt({ id: "h-1", title: "PR #42", attempt: 2 })).toContain(
       "This is the second time.",
     );
+
+    const handoff = buildHandoffWakePrompt({
+      id: "h-2",
+      title: "PR #42",
+      fromBotName: "Coder",
+      summary: "Ready for testing",
+      sourceHoldingId: "h-1",
+    });
+    expect(handoff).toContain('Handed off to you from Coder: "PR #42" (id h-2).');
+    expect(holdingWakeNonce("h-2", "handoff", 1)).toBe("handoff:h-2");
+    expect(holdingWakeNonce("h-2", "handoff", 2)).toBe("handoff:h-2:retry:2");
   });
 
   it("configures holding trigger for thread history, non-steering, silent NO_RESPONSE, and no finish/unread noise", () => {
@@ -186,7 +184,6 @@ describe("decideHoldingWake and holding trigger policies", () => {
     expect(runAllowsSilentEmpty(HOLDING_TRIGGER)).toBe(true);
     expect(completionMarksUnread(HOLDING_TRIGGER, "One-line progress")).toBe(false);
     expect(runSendsFinishNotification(HOLDING_TRIGGER)).toBe(false);
-    // Silent empty reply on a holding wake never turns into "done.".
     expect(
       completionMessageSegments([], { allowSilentEmpty: runAllowsSilentEmpty(HOLDING_TRIGGER) }),
     ).toEqual([]);
