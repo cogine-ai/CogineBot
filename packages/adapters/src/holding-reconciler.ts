@@ -11,6 +11,7 @@ import {
   holdingWakeNonce,
   MISSING_PLAN_GRACE_MS,
 } from "./holding-promise.js";
+import { DEFAULT_STANDING_CADENCE_MINUTES, standingInitialNextWakeAt } from "./holding-tools.js";
 import {
   buildWakeRedeliveryPrompt,
   createOutboxWakeRun,
@@ -33,8 +34,9 @@ export type HoldingReconcilerDeps = {
   jobs: JobPublisher;
   events: Pick<ThreadEvents, "notify">;
   notifications?: Pick<NotificationProvider, "send">;
-  /** Optional hook (wired in PR-6) to evaluate zero-model precheck and hourly wake budgets before timer wakes. */
+  /** Optional hook to evaluate zero-model precheck and hourly wake budgets before timer wakes. */
   beforeTimerWake?: (input: {
+    tx: Prisma.TransactionClient;
     holding: {
       id: string;
       spaceId: string;
@@ -268,11 +270,23 @@ export async function processHoldingWake(
             data: { deliveredRunId: holding.wakeRunId },
           });
         }
+        // Standing duties stay scheduled even when the bot stays silent (NO_RESPONSE) without calling holding_update.
+        const standingReschedule =
+          holding.kind === "standing" && holding.status === "open" && holding.nextWakeAt === null
+            ? new Date(
+                now.getTime() +
+                  Math.max(1, holding.cadenceMinutes ?? DEFAULT_STANDING_CADENCE_MINUTES) * 60_000,
+              )
+            : undefined;
         await tx.scratchpadItem.update({
           where: { id: holding.id },
-          data: { ...NO_WAKE_DELIVERY, updatedAt: holding.updatedAt },
+          data: {
+            ...NO_WAKE_DELIVERY,
+            ...(standingReschedule ? { nextWakeAt: standingReschedule } : {}),
+            updatedAt: holding.updatedAt,
+          },
         });
-        return {};
+        return standingReschedule ? { scheduleRetryAt: standingReschedule } : {};
       }
 
       if (carrier.status !== "failed") {
@@ -427,6 +441,7 @@ export async function processHoldingWake(
       let deferredNote: string | undefined;
       if (deps.beforeTimerWake) {
         const precheck = await deps.beforeTimerWake({
+          tx,
           holding,
           hasUndeliveredEvents: pendingEvents.length > 0,
           now,
@@ -698,6 +713,10 @@ export async function reconcileHoldings(
     if (batch.length < RECONCILE_BATCH_SIZE) break;
   }
 
+  await backfillStandingHoldings(deps.prisma, now).catch((error) => {
+    getLogger().warn("standing holding backfill failed", error);
+  });
+
   if (now.getTime() - lastPrunedAtMs >= PRUNE_INTERVAL_MS) {
     lastPrunedAtMs = now.getTime();
     await pruneHoldingHistory(deps.prisma, now).catch((error) => {
@@ -706,6 +725,64 @@ export async function reconcileHoldings(
   }
 
   return acted;
+}
+
+const STANDING_BACKFILL_BATCH_SIZE = 50;
+
+/**
+ * Lazily creates the singleton `standing` holding for unarchived bots created before standing
+ * duties existed (up to 50 per reconcile pass).
+ */
+export async function backfillStandingHoldings(
+  prisma: PrismaClient,
+  now: Date = new Date(),
+  limit = STANDING_BACKFILL_BATCH_SIZE,
+): Promise<number> {
+  const missing = await prisma.bot.findMany({
+    where: {
+      archivedAt: null,
+      scratchpadItems: { none: { kind: "standing" } },
+    },
+    select: {
+      id: true,
+      spaceId: true,
+      userId: true,
+      threads: {
+        where: { groupId: null },
+        select: { id: true },
+        orderBy: [{ createdAt: "asc" }],
+        take: 1,
+      },
+    },
+    orderBy: [{ createdAt: "asc" }],
+    take: limit,
+  });
+
+  let created = 0;
+  for (const bot of missing) {
+    try {
+      await prisma.scratchpadItem.create({
+        data: {
+          spaceId: bot.spaceId,
+          userId: bot.userId,
+          botId: bot.id,
+          threadId: bot.threads[0]?.id ?? null,
+          title: "Standing duties",
+          kind: "standing",
+          status: "open",
+          notes: "",
+          planRequired: false,
+          quietIfNothingNew: true,
+          cadenceMinutes: DEFAULT_STANDING_CADENCE_MINUTES,
+          nextWakeAt: standingInitialNextWakeAt(bot.id, now),
+        },
+      });
+      created += 1;
+    } catch {
+      // Unique partial index (botId WHERE kind='standing') guards against races.
+    }
+  }
+  return created;
 }
 
 export async function pruneHoldingHistory(

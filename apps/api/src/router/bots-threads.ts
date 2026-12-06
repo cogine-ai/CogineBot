@@ -19,6 +19,7 @@ import {
   requestClaimedComputerStop,
   saveComputerBeforeStop,
   stoppedComputerControl,
+  summarizeBotHoldings,
   toComputerRef,
 } from "@rakazo/adapters";
 import type { Actor, Bot, ProductEvent } from "@rakazo/contracts";
@@ -394,6 +395,9 @@ export function createBotAndThreadRoutes({
       list: authed.bots.list.handler(async ({ context }) => repos.listBots(context.actor)),
       listArchived: authed.bots.listArchived.handler(async ({ context }) =>
         repos.listBots(context.actor, { archived: true }),
+      ),
+      holdingSummary: authed.bots.holdingSummary.handler(async ({ context }) =>
+        summarizeBotHoldings(deps.prisma, context.actor),
       ),
       get: authed.bots.get.handler(async ({ context, input }) => {
         const found = (await repos.listBots(context.actor)).find((bot) => bot.id === input.botId);

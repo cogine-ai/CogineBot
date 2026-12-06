@@ -98,6 +98,7 @@ export * from "./holding-context.js";
 export * from "./holding-promise.js";
 export * from "./holding-reconciler.js";
 export * from "./holding-tools.js";
+export * from "./standing-precheck.js";
 export * from "./home.js";
 export * from "./host-aware-sandbox.js";
 export * from "./infisical-secret-store.js";

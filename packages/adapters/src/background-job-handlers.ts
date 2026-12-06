@@ -6,6 +6,7 @@ import type {
   BackgroundJobHandlers,
   JobPublisher,
   MessagingSurface,
+  NotificationProvider,
   SandboxProvider,
   SecretStore,
 } from "@rakazo/adapter-kit";
@@ -21,6 +22,7 @@ import { scheduleComputerSleep, sleepComputerIfIdle } from "./computer-idle.js";
 import { performComputerUpdate } from "./computer-update.js";
 import type { createRunExecutor } from "./executor.js";
 import { compactHistory } from "./history-compaction.js";
+import type { HoldingReconcilerDeps } from "./holding-reconciler.js";
 import { processHoldingWake } from "./holding-reconciler.js";
 import type { MemoryProviderResolver } from "./memory-provider-factory.js";
 import { deliverMessagingOutbound, mirrorMessagingOutbound } from "./messaging-delivery.js";
@@ -69,6 +71,8 @@ export function createBackgroundJobHandlers(deps: {
   cloudAgent?: CloudAgentConnection | null;
   /** Reads a watched T3 thread; without it a watch job has nothing to look at. */
   t3Watch?: { readThread: T3ThreadReader; pushHealthy?: () => boolean };
+  notifications?: Pick<NotificationProvider, "send">;
+  holdingBeforeTimerWake?: HoldingReconcilerDeps["beforeTimerWake"];
   nativeEvents?: Pick<NativeRoutineEventService, "poll" | "notionSignal"> &
     Partial<Pick<NativeRoutineEventService, "slackSignal" | "slackLifecycle" | "discordSignal">>;
 }): BackgroundJobHandlers {
@@ -241,6 +245,8 @@ export function createBackgroundJobHandlers(deps: {
           prisma: deps.prisma,
           jobs: deps.jobs,
           events: deps.events,
+          notifications: deps.notifications,
+          beforeTimerWake: deps.holdingBeforeTimerWake,
         },
         payload.holdingId,
       );

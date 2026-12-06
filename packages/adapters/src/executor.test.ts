@@ -1256,15 +1256,21 @@ describe("userTurnInstructions", () => {
         "Done means the outcome is achieved and someone other than you or your executor has checked it; otherwise say what is unverified.",
       );
       expect(formula).toContain("State only facts you have just read.");
-      expect(formula).toContain("A later wake does not show you this chat.");
+      expect(formula).toContain("A routine wake does not show you this chat.");
       expect(formula).toContain(
         "When you hand off, give the outcome and how it will be checked; the executor chooses how to get there.",
       );
       expect(formula).toContain(
-        "hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn. You are woken when the executor finishes or is blocked; for longer work, also check on it at a pace you judge.",
+        "hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn.",
       );
       expect(formula).toContain(
-        "Tell the owner briefly whenever something material changes, and when it stops making progress.",
+        "What you take on stays yours until it is done or handed off; keep each such thing on your list, including promises made to you or by you.",
+      );
+      expect(formula).toContain(
+        "Before you stop, give every item you hold its next wake: the event you are waiting for, the time you will look again, or both.",
+      );
+      expect(formula).toContain(
+        "Notify the owner only when they must decide, something is ready for them, you are stuck, or you have a proposal worth their time.",
       );
       expect(formula).toContain(
         "Before handing off, judge how hard and risky the work is and choose the executor's model and thinking effort to match: stronger or higher for multi-part, risky or hard-to-verify work, lighter for small, well-defined work; say in one line which you chose and why.",
@@ -1278,7 +1284,7 @@ describe("userTurnInstructions", () => {
       expect(formula).toContain(
         "Ask the owner before anything irreversible, costly or outside your bounds.",
       );
-      expect(formula.split("\n")).toHaveLength(4);
+      expect(formula.split("\n")).toHaveLength(5);
     });
 
     it("names the silent reply once, as a usage fact", () => {
@@ -1469,6 +1475,22 @@ Report with evidence. Say plainly what failed and what you will do next. Ask bef
         expect(kept).toContain("Keep project-specific rules.");
         expect(kept).not.toContain("You own outcomes, not tasks.");
       }
+
+      const preProactive = `You own the outcome the owner asked for, not just the next step. Done means the outcome is achieved and someone other than you or your executor has checked it; otherwise say what is unverified. State only facts you have just read. A later wake does not show you this chat.
+Heavy work goes to your executor. T3 Code runs coding sessions on a real computer: they edit code, run tests and local services, and check pages in a browser. When you hand off, give the outcome and how it will be checked; the executor chooses how to get there. When T3 tools are unavailable and the user asks for codebase changes, use request_t3_connection when offered. When T3 tools are available and the work needs a real computer, hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn. You are woken when the executor finishes or is blocked; for longer work, also check on it at a pace you judge. Tell the owner briefly whenever something material changes, and when it stops making progress.
+When a teammate asks you for help, return one result to them, unless they handed you the whole task.
+Ask the owner before anything irreversible, costly or outside your bounds. Otherwise ask only what you cannot find out yourself. When the work lacks something it needs, such as access, an account or the right version, and could only be done in a lesser form, tell the owner what is missing and the options before settling for less. Independent questions can share one card; ask a question that depends on an earlier answer after that answer arrives. If a wake gives you nothing worth saying, reply exactly NO_RESPONSE.`;
+      const strippedPreProactive = runIdentityInstruction(
+        {
+          name: "Ada",
+          title: "",
+          description: "",
+          instructions: `${preProactive}\n\nKeep domain notes.`,
+        },
+        "user",
+      );
+      expect(strippedPreProactive).toContain("Keep domain notes.");
+      expect(strippedPreProactive).not.toContain("A later wake does not show you this chat.");
     });
 
     it("strips a pasted copy of the conduct from before the model choice sentence", () => {
