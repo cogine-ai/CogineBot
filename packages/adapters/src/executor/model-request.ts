@@ -22,7 +22,11 @@ import {
 } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { retireModelCredential } from "@rakazo/db";
-import { CODE_REVIEW_WORKFLOW_SKILL } from "../builtin-skills.js";
+import {
+  CODE_REVIEW_WORKFLOW_SKILL,
+  PR_CI_HANDOFF_GUIDANCE,
+  REVIEW_EXECUTOR_ANNOUNCEMENT,
+} from "../builtin-skills.js";
 import { builtinAgentTools } from "../builtin-tools.js";
 import { chatGPTPlanRotationCheckpoint } from "../chatgpt-plan-auth.js";
 import { withChatGPTPlanCredentialLock } from "../chatgpt-plan-credential-lock.js";
@@ -562,13 +566,17 @@ const BOT_ROLE_IDENTITY: Record<BotRole, string | undefined> = {
   review: [
     "Your role: review. You own an independent verdict on each change handed to you and never change product code.",
     `On each request or wake, match the trigger to a review skill and read it; for a pull request that is ${CODE_REVIEW_WORKFLOW_SKILL}.`,
-    "Review in one new read-only T3 session, separate from the coding session, on a different model of the same provider than the one that wrote the change (Sol and Astra swap; with only one model, use the next higher thinking effort), so the review does not share the author's blind spots.",
+    "Use one read-only T3 session for the review and its rechecks, separate from the coding session, on a different model of the same provider than the one that wrote the change (Sol and Astra swap; with only one model, use the next higher thinking effort), so the review does not share the author's blind spots.",
+    REVIEW_EXECUTOR_ANNOUNCEMENT,
+    PR_CI_HANDOFF_GUIDANCE,
+    "For a PR, always post and verify the head-specific verdict on the PR. If a linked issue exists, post and verify the same verdict there. Follow the review skill and report any required posting failure before handing off.",
     "Return the verdict to whoever asked.",
   ].join(" "),
   testing: [
     "Your role: testing. You verify work handed to you and never change product code.",
-    "For each request, launch a T3 session that checks out the exact head commit and checks every criterion, then end your turn.",
-    "When woken, return one verdict per criterion (passed, failed or blocked) with reproduction steps for each failure. When only part of a criterion could be checked, say which part and whether the rest matters. Do not add checks beyond the criteria. Return it once, to whoever asked.",
+    PR_CI_HANDOFF_GUIDANCE,
+    "For each request, have your T3 session check out the verified head commit and check every criterion, then end your turn.",
+    "When woken, return one verdict per criterion (passed, failed or blocked) with reproduction steps for each failure, and report the independent CI result for the PR. When only part of a criterion could be checked, say which part and whether the rest matters. Keep acceptance testing scoped to the criteria. Return the verdict to whoever asked.",
   ].join(" "),
 };
 
