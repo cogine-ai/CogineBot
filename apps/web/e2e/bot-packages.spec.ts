@@ -670,7 +670,10 @@ test("agent backup folder previews only selected content and preserves the draft
       modelKey: { provider: "anthropic", modelId: "claude-sonnet-4-6" },
     });
     await page.unroute("**/rpc/botPackages/import", capture);
-    await panel.getByRole("button", { name: "Close", exact: true }).click();
+    await page
+      .getByTestId("create-bot-form")
+      .getByRole("button", { name: "Back", exact: true })
+      .click();
     await page
       .getByTestId("create-bot-form")
       .getByRole("button", { name: "Import bot", exact: true })
@@ -782,7 +785,10 @@ test("package import survives a committed reply loss and can be recovered explic
   expect(importCalls).toBe(1);
   expect(await rpc<Bot[]>(page, "bots/list", {})).toHaveLength(before.length + 1);
   expect(accepted).not.toBeNull();
-  await panel.getByRole("button", { name: "Close", exact: true }).click();
+  await page
+    .getByTestId("create-bot-form")
+    .getByRole("button", { name: "Back", exact: true })
+    .click();
   await page
     .getByTestId("create-bot-form")
     .getByRole("button", { name: "Import bot", exact: true })

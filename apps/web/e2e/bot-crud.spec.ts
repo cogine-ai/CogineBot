@@ -33,6 +33,7 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
   });
   await openNewBot(page);
   const form = page.getByTestId("create-bot-form");
+  await form.getByRole("button", { name: "Blank bot", exact: true }).click();
   await form.locator("label:has-text('Name') input").fill("New Bot");
   await form.getByRole("button", { name: "Create", exact: true }).click();
   await createAborted;

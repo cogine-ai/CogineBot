@@ -8503,3 +8503,19 @@ msgstr "Plan"
 #: src/pages/T3ActivityEntry.tsx
 msgid "To-do list"
 msgstr "To-do list"
+
+#: src/pages/shell/bot-panel.tsx
+msgid "Templates"
+msgstr "Templates"
+
+#: src/pages/shell/bot-panel.tsx
+msgid "Bot package, Grok JSON, or Agent backup"
+msgstr "Bot package, Grok JSON, or Agent backup"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "{count, plural, one {Ran # command} other {Ran # commands}}"
+msgstr "{count, plural, one {Ran # command} other {Ran # commands}}"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "{failures, plural, one {# failed} other {# failed}}"
+msgstr "{failures, plural, one {# failed} other {# failed}}"

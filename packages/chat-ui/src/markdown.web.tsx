@@ -84,6 +84,25 @@ function normalizeInlineCodeSpacing() {
   };
 }
 
+function localPathLinksAsCode() {
+  return (tree: HastNode) => {
+    const walk = (node: HastNode) => {
+      if (node.tagName === "a") {
+        const href = node.properties?.href;
+        if (
+          typeof href === "string" &&
+          /^(?:file:\/|\/(?!\/)|~\/|\.\.?\/|[a-z]:[\\/])/i.test(href)
+        ) {
+          node.tagName = "code";
+          node.properties = {};
+        }
+      }
+      node.children?.forEach(walk);
+    };
+    walk(tree);
+  };
+}
+
 const markdownOptions = {
   remarkPlugins: [remarkGfm],
   rehypePlugins: [preserveSkippedTableText, normalizeInlineCodeSpacing],
@@ -91,6 +110,11 @@ const markdownOptions = {
   // Images own their source policy; links receive the same safe destination as the UI.
   urlTransform: (url: string, key: string) =>
     key === "src" || markdownPageId(url) ? url : (sanitizeMarkdownUrl(url, true) ?? ""),
+};
+
+const localPathMarkdownOptions = {
+  ...markdownOptions,
+  rehypePlugins: [preserveSkippedTableText, localPathLinksAsCode, normalizeInlineCodeSpacing],
 };
 
 /** Read this renderer's content without mounting components or loading remote resources. */
@@ -837,7 +861,8 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   children,
   streaming = false,
   onOpenPage,
-}: ChatMarkdownProps) {
+  localPathsAsCode = false,
+}: ChatMarkdownProps & { localPathsAsCode?: boolean }) {
   const { request, dialog } = useExternalLinkConfirm();
   const source = streaming ? closeUnterminatedFence(children) : children;
 
@@ -850,7 +875,10 @@ export const ChatMarkdown = memo(function ChatMarkdown({
           <LinkFaviconsPausedContext.Provider value={streaming}>
             <StreamingSourceContext.Provider value={streaming ? children : undefined}>
               <MarkdownTableSourceContext.Provider value={source}>
-                <ReactMarkdown {...markdownOptions} components={components}>
+                <ReactMarkdown
+                  {...(localPathsAsCode ? localPathMarkdownOptions : markdownOptions)}
+                  components={components}
+                >
                   {source}
                 </ReactMarkdown>
               </MarkdownTableSourceContext.Provider>
