@@ -9,6 +9,7 @@ export const runAttemptModelSchema = z.object({
 });
 
 export const WORK_POOL_TRIGGER = "work_pool";
+export const HOLDING_TRIGGER = "holding";
 
 export const RUN_TRIGGERS = [
   "user",
@@ -26,6 +27,7 @@ export const RUN_TRIGGERS = [
   "created",
   "tickets",
   WORK_POOL_TRIGGER,
+  HOLDING_TRIGGER,
 ] as const;
 export const RunTriggerSchema = z.enum(RUN_TRIGGERS);
 export type RunTrigger = z.infer<typeof RunTriggerSchema>;
