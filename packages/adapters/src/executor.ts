@@ -200,6 +200,7 @@ import {
   recordCredentialAudit,
   recordToolCompletionAudit,
   recordUsage,
+  recordWorkPoolFinalDiagnostic,
   reparkRunQuotaWaitForComputer,
   reserveRunSelfRecovery,
   retryWhileDatabaseUnavailable,
@@ -641,6 +642,7 @@ import {
 import { withRuntimeCleanup } from "./runtime-stream.js";
 import {
   cancelScheduleFromTool,
+  canSkipBotScheduleProvenanceApproval,
   createScheduleFromTool,
   isRoutinePromptTool,
   isScheduleTimingOnlyUpdate,
@@ -707,6 +709,7 @@ import {
   T3_BINDING_TOOLS,
   T3_STOP_TOOL,
 } from "./t3-thread-binding.js";
+import { t3WakeBindingId } from "./t3-thread-wake.js";
 import { recordT3CheckFailure } from "./t3-wake-delivery.js";
 import {
   continueRunClaimFence,
@@ -2105,6 +2108,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         knownBot?: { id: string; name: string },
         {
           partialText,
+          workPoolFinalText,
           retryRoutine,
           failureCause,
           failureNotice,
@@ -2112,6 +2116,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           unstartedComputerEffectId,
         }: {
           partialText?: string;
+          workPoolFinalText?: string;
           retryRoutine?: boolean;
           failureCause?: string;
           failureNotice?: string;
@@ -2131,6 +2136,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           outcome: "failed",
           error: message,
           ...(partialText ? { partialText } : {}),
+          ...(workPoolFinalText ? { workPoolFinalText } : {}),
           ...(failureNotice ? { failureNotice } : {}),
           ...(retryRoutine ? { retryRoutine } : {}),
           ...(unstartedComputerToolId ? { unstartedComputerToolId } : {}),
@@ -3163,7 +3169,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const continuation = await loadT3ContinuationContext(deps.prisma, run);
         const workPoolRun = { ...run, workerId, fence };
         const workPoolBindingId =
-          run.trigger === WORK_POOL_TRIGGER ? continuation?.bindingId : undefined;
+          run.trigger === WORK_POOL_TRIGGER ? t3WakeBindingId(run.clientNonce) : undefined;
         const workPoolRoot =
           deps.workPool && run.trigger === WORK_POOL_TRIGGER
             ? workPoolBindingId
@@ -5179,7 +5185,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   routineId: String(args.id ?? "").trim(),
                 }
               : undefined;
-          // Only timing changes can skip this provenance gate.
           const routineUpdateNeedsProvenanceApproval =
             scheduleUpdateTarget !== undefined &&
             (BOT_COLLABORATION_ORIGINS.some((origin) => origin === run.origin) ||
@@ -5191,8 +5196,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
             !viaConnector &&
             isScheduleTimingOnlyUpdate(args) &&
             (await ownsRecurringScheduleUpdateTarget(deps.prisma, scheduleUpdateTarget));
+          const botScheduleUpdateAuthorized =
+            routineUpdateNeedsProvenanceApproval &&
+            !recurringScheduleUpdateAuthorized &&
+            !viaConnector &&
+            !connectorCall.route &&
+            (await trust.isTainted()) &&
+            (await canSkipBotScheduleProvenanceApproval(deps.prisma, scheduleUpdateTarget, args));
           const routineUpdateGated =
-            routineUpdateNeedsProvenanceApproval && !recurringScheduleUpdateAuthorized;
+            routineUpdateNeedsProvenanceApproval &&
+            !recurringScheduleUpdateAuthorized &&
+            !botScheduleUpdateAuthorized;
           if (SEMANTIC_MEMORY_MUTATION_TOOLS.has(name) && semanticMemoryTarget) {
             effectRequest = { memoryWrite: 1, args, target: semanticMemoryTarget };
           }
@@ -6071,7 +6085,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
           };
 
           const priorDecision = applied?.effect.reviewDecision;
-          if (
+          // A pending approval can predate the exemption or a change in schedule author.
+          const pendingScheduleApproval =
+            botScheduleUpdateAuthorized &&
+            applied?.duplicate &&
+            applied.effect.status === "intended";
+          if (pendingScheduleApproval) {
+            gateDecision = "ask";
+          } else if (
             applied?.duplicate &&
             applied.effect.status === "intended" &&
             (priorDecision === "ask" || priorDecision === "error") &&
@@ -6555,6 +6576,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 allowToolAlways:
                   !historyActionNeedsApproval &&
                   !routineUpdateGated &&
+                  !pendingScheduleApproval &&
                   !(
                     generation?.success &&
                     (loginApproval ||
@@ -7977,6 +7999,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               await updateScheduleFromTool(deps, {
                 ...scheduleUpdateTarget,
                 requireRecurring: recurringScheduleUpdateAuthorized,
+                requireBotSchedule: botScheduleUpdateAuthorized,
                 name: typeof args.name === "string" ? args.name : undefined,
                 prompt: typeof args.prompt === "string" ? args.prompt : undefined,
                 active: typeof args.active === "boolean" ? args.active : undefined,
@@ -9508,6 +9531,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
             let autoReviewAdmittedAt: Date | undefined;
             const verifyDispatch = async (tx?: Prisma.TransactionClient) => {
               context.signal.throwIfAborted();
+              const t3Tool = dispatchCall.route?.toolName;
+              if (
+                t3ServerId &&
+                t3Tool &&
+                workPoolBindingId &&
+                (T3_BINDING_TOOLS.has(t3Tool) || t3Tool === T3_STOP_TOOL) &&
+                (!workPoolRoot ||
+                  (await deps.workPool?.continuationRunId(workPoolRun, workPoolBindingId)) !==
+                    workPoolRoot)
+              ) {
+                blockedAtDispatch = true;
+                throw new ActionRuleDispatchError(
+                  "This work pool assignment no longer owns the executor thread.",
+                );
+              }
               if (pendingPeerConnectorClaim) {
                 const scope = delegatedApprovalScope(applied!.effect.id);
                 const allowed = tx
@@ -9645,7 +9683,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ) {
               // Watching is best effort; a failure here must not undo the finished call.
               await recordT3ThreadBinding(
-                { prisma: deps.prisma, jobs: deps.jobs },
+                { prisma: deps.prisma, jobs: deps.jobs, events: deps.events },
                 {
                   spaceId: run.spaceId,
                   userId: run.userId,
@@ -9653,6 +9691,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   threadId: thread.id,
                   serverId: t3Route.resourceId,
                   workPoolRunId: workPoolRoot,
+                  ...(workPoolBindingId && { workPoolWakeBindingId: workPoolBindingId }),
                   toolName: t3Route.toolName,
                   args: dispatchCall.args,
                   result,
@@ -9684,10 +9723,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ) {
               // A thread the Bot stopped itself must not wake it; losing this only costs a wake.
               await recordT3ThreadStop(
-                { prisma: deps.prisma },
+                { prisma: deps.prisma, events: deps.events },
                 {
                   botId: bot.id,
                   serverId: t3Route.resourceId,
+                  ...(workPoolBindingId && { workPoolWake: true, workPoolRunId: workPoolRoot }),
                   toolName: t3Route.toolName,
                   args,
                   result,
@@ -10430,6 +10470,24 @@ export function createRunExecutor(deps: ExecutorDeps) {
             context,
           );
           for await (const event of withRuntimeCleanup(runtimeEvents, runtimeAbortController)) {
+            if (
+              event.type === "done" &&
+              run.trigger === WORK_POOL_TRIGGER &&
+              historyEvidence === undefined
+            ) {
+              const finalText =
+                assembled ||
+                (!publishedMidTurnUserMessage && !discardedMidTurnNarration ? event.text : "");
+              if (finalText) {
+                await recordWorkPoolFinalDiagnostic(
+                  deps.prisma,
+                  run,
+                  workerId,
+                  fence,
+                  redactInterruptedOutput(finalText, runSecrets, precedingProgress()),
+                );
+              }
+            }
             if (deps.shutdownSignal?.aborted) return;
             if (approvalPausePending) return;
             if (!leaseValid) return;
@@ -10817,6 +10875,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
               leaseFence: fence,
               outcome: "completed",
               ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
+              ...(run.trigger === WORK_POOL_TRIGGER && {
+                workPoolStopReason: redactSecrets(toolLoopStopText, runSecrets),
+                ...(historyEvidence === undefined &&
+                  assembled && {
+                    workPoolFinalText: redactInterruptedOutput(
+                      assembled,
+                      runSecrets,
+                      precedingProgress(),
+                    ),
+                  }),
+              }),
               blocks: isBackgroundRunTrigger(run.trigger)
                 ? []
                 : [{ kind: "text", text: toolLoopStopText }],
@@ -11017,6 +11086,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
             outcome: "completed",
             ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
             blocks,
+            ...(run.trigger === WORK_POOL_TRIGGER &&
+              !historyRevoked &&
+              historyEvidence === undefined && {
+                workPoolFinalText: redactInterruptedOutput(
+                  assembled,
+                  runSecrets,
+                  precedingProgress(),
+                ),
+              }),
             markUnread: !acknowledgedOnly && completionMarksUnread(run.trigger, text),
             ...(historyEvidence !== undefined && !historyRevoked
               ? { historyGrantSourceId: run.sourceMessageId }
@@ -11163,6 +11241,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
             error instanceof TransientModelError || routineError?.kind === "model";
           await settleRunFailure(message, bot, {
             partialText,
+            ...(run.trigger === WORK_POOL_TRIGGER &&
+              historyEvidence === undefined &&
+              assembled && {
+                workPoolFinalText: redactInterruptedOutput(
+                  assembled,
+                  runSecrets,
+                  precedingProgress(),
+                ),
+              }),
             retryRoutine:
               run.trigger === "routine" &&
               modelUnavailable &&

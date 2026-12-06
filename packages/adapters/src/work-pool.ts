@@ -4,8 +4,8 @@ import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { ACTIVE_RUN_STATUSES } from "@rakazo/core";
-import type { Prisma, PrismaClient, WorkPoolDispatch } from "@rakazo/db";
-import { runAsSystem } from "@rakazo/db";
+import type { Prisma, PrismaClient, ThreadEvents, WorkPoolDispatch } from "@rakazo/db";
+import { appendEventInTransaction, runAsSystem, workPoolItemLink } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { WorkPoolBotStage, WorkPoolConfig } from "./work-pool-config.js";
 import { workPoolBotStages } from "./work-pool-config.js";
@@ -22,6 +22,7 @@ type WorkPoolRun = {
   userId: string;
   threadId: string;
   trigger: string;
+  workPoolSourceRunId?: string | null;
   workerId: string;
   fence: number;
 };
@@ -51,6 +52,7 @@ export function createWorkPool(deps: {
   provider: WorkPoolProvider;
   prisma: PrismaClient;
   jobs: JobPublisher;
+  events: Pick<ThreadEvents, "notify">;
 }) {
   const { config, provider, prisma, jobs } = deps;
   const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
@@ -176,7 +178,7 @@ export function createWorkPool(deps: {
         }
       }
 
-      const queued: string[] = [];
+      const queued: Array<{ runId: string; threadId: string; seq: number }> = [];
       for (const item of items) {
         signal.throwIfAborted();
         const stage = route(item);
@@ -217,6 +219,7 @@ export function createWorkPool(deps: {
             status: "queued",
             trigger: WORK_POOL_TRIGGER,
             origin: WORK_POOL_TRIGGER,
+            workPoolItemUrl: workPoolItemLink(item.url),
             wakeAt: new Date(),
           },
         });
@@ -234,24 +237,36 @@ export function createWorkPool(deps: {
           update: dispatch,
         });
         if (!hasSlot) reserve(item.id, bot.name);
-        queued.push(run.id);
+        const event = await appendEventInTransaction(tx, {
+          ...identity,
+          runId: run.id,
+          type: "run.queued",
+          payload: { trigger: WORK_POOL_TRIGGER },
+        });
+        queued.push({ runId: run.id, threadId: event.threadId, seq: event.seq });
       }
       return queued;
     }, stopping);
     if (!ids) return 0;
-    for (const id of ids) {
-      await runAsSystem("publish a work pool wake", () => jobs.enqueue(runContinueJob(id))).catch(
-        () => {
-          logger.warn("Work pool wake deferred to run recovery");
-        },
-      );
+    for (const { runId, threadId, seq } of ids) {
+      await deps.events.notify(threadId, seq).catch(() => {
+        logger.warn("Work pool dispatch notification deferred to catch-up");
+      });
+      await runAsSystem("publish a work pool wake", () =>
+        jobs.enqueue(runContinueJob(runId)),
+      ).catch(() => {
+        logger.warn("Work pool wake deferred to run recovery");
+      });
     }
     return ids.length;
   }
 
   async function assignmentRunId(
     store: Pick<Prisma.TransactionClient, "workPoolDispatch" | "t3ThreadBinding">,
-    run: Pick<WorkPoolRun, "id" | "spaceId" | "botId" | "userId" | "threadId" | "trigger">,
+    run: Pick<
+      WorkPoolRun,
+      "id" | "spaceId" | "botId" | "userId" | "threadId" | "trigger" | "workPoolSourceRunId"
+    >,
     bindingId?: string,
   ): Promise<string | undefined> {
     if (run.spaceId !== config.spaceId || run.trigger !== WORK_POOL_TRIGGER) return undefined;
@@ -263,6 +278,11 @@ export function createWorkPool(deps: {
         userId: run.userId,
         botId: run.botId,
         threadId: run.threadId,
+        watching: true,
+        stoppedAt: null,
+        ...(run.workPoolSourceRunId
+          ? { workPoolRunId: run.workPoolSourceRunId }
+          : { wakeRunId: run.id }),
       },
       select: { workPoolRunId: true },
     });
@@ -311,7 +331,7 @@ export function createWorkPool(deps: {
               run: { spaceId: run.spaceId, userId: run.userId, origin: WORK_POOL_TRIGGER },
             },
           }));
-        if (!entry) return { error: "This run has no current work pool assignment" };
+        if (!root || !entry) return { error: "This run has no current work pool assignment" };
         const member = await tx.spaceMember.findUnique({
           where: { spaceId_userId: { spaceId: run.spaceId, userId: run.userId } },
           select: { id: true },
@@ -362,12 +382,40 @@ export function createWorkPool(deps: {
         );
         if (posted && "error" in posted) return posted;
         if (name === "work_pool_move" && typeof next === "string") {
+          const sourceStage = item.stage;
           // Publish the handoff before making the next stage visible. If the last
           // write fails the item stays in its current stage and can be reclaimed.
           await provider.setOwner(item.id, null, signal);
           await provider.setStage(item.id, next, signal);
+          const destination = stageByName.get(next);
+          const result =
+            destination === "development" &&
+            (sourceStage === config.stages.review || sourceStage === config.stages.testing)
+              ? "changes_requested"
+              : destination;
+          await tx.run.updateMany({
+            where: {
+              id: root,
+              spaceId: run.spaceId,
+              userId: run.userId,
+              threadId: run.threadId,
+              botId: run.botId,
+            },
+            data: { workPoolResult: result },
+          });
           return { stage: next, owner: null };
         }
+        await tx.run.updateMany({
+          where: {
+            id: root,
+            spaceId: run.spaceId,
+            userId: run.userId,
+            threadId: run.threadId,
+            botId: run.botId,
+            workPoolResult: null,
+          },
+          data: { workPoolResult: "commented" },
+        });
         return { commented: true, ...posted };
       }, stopping)) ?? { error: "The work pool is busy. Try again shortly" }
     );
