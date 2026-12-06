@@ -21,10 +21,10 @@ describe("notify_owner", () => {
     expect(mapNotifyOwnerKind("proposal")).toBe("proposal");
   });
 
-  it("deduplicates same bot, kind, and holding within 10 minutes", async () => {
+  it("deduplicates pushes per holding within 10 minutes while still publishing the chat line", async () => {
     let clock = 1_000_000;
     const deduper = new NotifyOwnerDeduper();
-    const sendNotification = vi.fn(async () => undefined);
+    const sendNotification = vi.fn(async () => true);
     const publishChatLine = vi.fn(async () => undefined);
     const deps = { deduper, now: () => clock, sendNotification, publishChatLine };
 
@@ -37,9 +37,12 @@ describe("notify_owner", () => {
     });
     expect(first).toEqual({ ok: true, notified: true, kind: "ready" });
     expect(sendNotification).toHaveBeenCalledWith("ready", "PR #42 is ready for review.");
-    expect(publishChatLine).toHaveBeenCalledWith("ready", "PR #42 is ready for review.");
+    expect(publishChatLine).toHaveBeenCalledWith("ready", "PR #42 is ready for review.", {
+      pushed: true,
+      dedupeScope: "ready:h:h-1",
+    });
 
-    // Duplicate within 10 minutes is suppressed.
+    // Duplicate push within 10 minutes is suppressed, but the chat line is still written.
     clock += 60_000;
     const second = await notifyOwnerFromTool(deps, {
       spaceId: "s-1",
@@ -50,8 +53,13 @@ describe("notify_owner", () => {
     });
     expect(second).toEqual({ ok: true, notified: false, deduplicated: true, kind: "ready" });
     expect(sendNotification).toHaveBeenCalledTimes(1);
+    expect(publishChatLine).toHaveBeenCalledTimes(2);
+    expect(publishChatLine).toHaveBeenLastCalledWith("ready", "PR #42 is ready for review.", {
+      pushed: false,
+      dedupeScope: "ready:h:h-1",
+    });
 
-    // Different kind on same holding still sends.
+    // Different kind on same holding still pushes.
     const differentKind = await notifyOwnerFromTool(deps, {
       spaceId: "s-1",
       botId: "b-1",
@@ -62,7 +70,7 @@ describe("notify_owner", () => {
     expect(differentKind).toEqual({ ok: true, notified: true, kind: "stuck" });
     expect(sendNotification).toHaveBeenCalledTimes(2);
 
-    // Past 10-minute window sends again.
+    // Past 10-minute window pushes again.
     clock += NOTIFY_OWNER_DEDUPE_MS;
     const afterWindow = await notifyOwnerFromTool(deps, {
       spaceId: "s-1",
@@ -75,11 +83,55 @@ describe("notify_owner", () => {
     expect(sendNotification).toHaveBeenCalledTimes(3);
   });
 
-  it("rejects invalid kind and overly long text", async () => {
+  it("hashes text when holdingId is omitted so unrelated notices do not collide", async () => {
+    const deduper = new NotifyOwnerDeduper();
+    const sendNotification = vi.fn(async () => true);
+    const publishChatLine = vi.fn(async () => undefined);
+    const deps = { deduper, now: () => 5_000_000, sendNotification, publishChatLine };
+
+    const a = await notifyOwnerFromTool(deps, {
+      spaceId: "s-1",
+      botId: "b-1",
+      kind: "ready",
+      text: "PR #10 is ready.",
+    });
+    const b = await notifyOwnerFromTool(deps, {
+      spaceId: "s-1",
+      botId: "b-1",
+      kind: "ready",
+      text: "PR #11 is ready.",
+    });
+    const aDup = await notifyOwnerFromTool(deps, {
+      spaceId: "s-1",
+      botId: "b-1",
+      kind: "ready",
+      text: "  PR #10   is ready. ",
+    });
+
+    expect(a).toEqual({ ok: true, notified: true, kind: "ready" });
+    expect(b).toEqual({ ok: true, notified: true, kind: "ready" });
+    expect(aDup).toEqual({ ok: true, notified: false, deduplicated: true, kind: "ready" });
+    expect(sendNotification).toHaveBeenCalledTimes(2);
+    expect(publishChatLine).toHaveBeenCalledTimes(3);
+  });
+
+  it("rejects unknown holdingId, invalid kind, and overly long text", async () => {
     const deps = {
-      sendNotification: vi.fn(async () => undefined),
+      validateHoldingId: vi.fn(async (id: string) => id === "known-holding"),
+      sendNotification: vi.fn(async () => true),
       publishChatLine: vi.fn(async () => undefined),
     };
+    expect(
+      await notifyOwnerFromTool(deps, {
+        spaceId: "s-1",
+        botId: "b-1",
+        kind: "ready",
+        text: "Done.",
+        holdingId: "random-forged-id",
+      }),
+    ).toEqual({ error: "Unknown holdingId for this bot." });
+    expect(deps.sendNotification).not.toHaveBeenCalled();
+
     expect(
       "error" in
         (await notifyOwnerFromTool(deps, {
@@ -98,6 +150,45 @@ describe("notify_owner", () => {
           text: "x".repeat(301),
         })),
     ).toBe(true);
+  });
+
+  it("honors durable cross-worker hasRecentPush and reports notified=false when push did not send", async () => {
+    const sendNotification = vi.fn(async () => false);
+    const publishChatLine = vi.fn(async () => undefined);
+    const notDelivered = await notifyOwnerFromTool(
+      {
+        deduper: new NotifyOwnerDeduper(),
+        now: () => 1_000_000,
+        sendNotification,
+        publishChatLine,
+      },
+      {
+        spaceId: "s-1",
+        botId: "b-1",
+        kind: "ready",
+        text: "Ready.",
+        holdingId: "h-disabled",
+      },
+    );
+    expect(notDelivered).toEqual({ ok: true, notified: false, kind: "ready" });
+
+    const durableDup = await notifyOwnerFromTool(
+      {
+        deduper: new NotifyOwnerDeduper(),
+        now: () => 1_000_000,
+        hasRecentPush: async () => true,
+        sendNotification: vi.fn(async () => true),
+        publishChatLine,
+      },
+      {
+        spaceId: "s-1",
+        botId: "b-1",
+        kind: "ready",
+        text: "Ready.",
+        holdingId: "h-durable",
+      },
+    );
+    expect(durableDup).toEqual({ ok: true, notified: false, deduplicated: true, kind: "ready" });
   });
 
   it("blocks notify_owner on unattended webhooks and external messaging channels, and suppresses finish notifications for holding runs", () => {
@@ -124,7 +215,7 @@ describe("notify_owner", () => {
       .fn<() => Promise<void>>()
       .mockRejectedValueOnce(new Error("transient db error"))
       .mockResolvedValueOnce(undefined);
-    const sendNotification = vi.fn(async () => undefined);
+    const sendNotification = vi.fn(async () => true);
     const deps = { deduper, now: () => 2_000_000, sendNotification, publishChatLine };
 
     await expect(
@@ -145,7 +236,7 @@ describe("notify_owner", () => {
       holdingId: "h-2",
     });
     expect(retry).toEqual({ ok: true, notified: true, kind: "stuck" });
-    expect(sendNotification).toHaveBeenCalledTimes(1);
+    expect(sendNotification).toHaveBeenCalledTimes(2);
   });
 
   it("publishes text blocks on background runs only when allowBackgroundText is set", async () => {

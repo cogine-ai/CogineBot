@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { NotificationMessage } from "@rakazo/adapter-kit";
 
 export const NOTIFY_OWNER_KINDS = ["decide", "ready", "stuck", "proposal"] as const;
@@ -5,6 +6,7 @@ export type NotifyOwnerKind = (typeof NOTIFY_OWNER_KINDS)[number];
 
 export const NOTIFY_OWNER_TEXT_MAX = 300;
 export const NOTIFY_OWNER_DEDUPE_MS = 10 * 60_000;
+export const NOTIFY_OWNER_PUSH_NONCE_PREFIX = "notify-owner-pushed:";
 
 export function isNotifyOwnerKind(value: string): value is NotifyOwnerKind {
   return (NOTIFY_OWNER_KINDS as readonly string[]).includes(value);
@@ -15,11 +17,23 @@ export function mapNotifyOwnerKind(kind: NotifyOwnerKind): NotificationMessage["
   return kind;
 }
 
+export function notifyOwnerDedupeScope(input: {
+  kind: NotifyOwnerKind;
+  text: string;
+  holdingId?: string;
+}): string {
+  if (input.holdingId) {
+    return `${input.kind}:h:${input.holdingId}`;
+  }
+  const normalized = input.text.trim().toLowerCase().replace(/\s+/g, " ");
+  const digest = createHash("sha256").update(normalized).digest("hex").slice(0, 12);
+  return `${input.kind}:t:${digest}`;
+}
+
 export type NotifyOwnerDedupeKey = {
   spaceId: string;
   botId: string;
-  kind: NotifyOwnerKind;
-  holdingId?: string;
+  scope: string;
 };
 
 export type NotifyOwnerDedupeLease = {
@@ -34,7 +48,7 @@ export class NotifyOwnerDeduper {
   constructor(private readonly windowMs = NOTIFY_OWNER_DEDUPE_MS) {}
 
   begin(key: NotifyOwnerDedupeKey, nowMs: number): NotifyOwnerDedupeLease | null {
-    const mapKey = `${key.spaceId}:${key.botId}:${key.kind}:${key.holdingId ?? ""}`;
+    const mapKey = `${key.spaceId}:${key.botId}:${key.scope}`;
     this.prune(nowMs);
     if (this.inFlight.has(mapKey)) return null;
     const previous = this.lastSent.get(mapKey);
@@ -73,8 +87,18 @@ export const defaultNotifyOwnerDeduper = new NotifyOwnerDeduper();
 export type NotifyOwnerDeps = {
   deduper?: NotifyOwnerDeduper;
   now?: () => number;
-  sendNotification: (kind: NotificationMessage["kind"], text: string) => Promise<void>;
-  publishChatLine: (kind: NotifyOwnerKind, text: string) => Promise<void>;
+  /** Validates that a supplied holdingId belongs to this bot in this space. */
+  validateHoldingId?: (holdingId: string) => Promise<boolean>;
+  /** Durable cross-worker check for whether a push with this scope was sent after `cutoff`. */
+  hasRecentPush?: (dedupeScope: string, cutoff: Date) => Promise<boolean>;
+  /** Returns true if a push notification was actually delivered, false if skipped or disabled. */
+  sendNotification: (kind: NotificationMessage["kind"], text: string) => Promise<boolean>;
+  /** Persists the marked chat line; always called even when duplicate push is suppressed. */
+  publishChatLine: (
+    kind: NotifyOwnerKind,
+    text: string,
+    meta: { pushed: boolean; dedupeScope: string },
+  ) => Promise<void>;
 };
 
 export type NotifyOwnerInput = {
@@ -101,23 +125,46 @@ export async function notifyOwnerFromTool(
     return { error: `text must be at most ${NOTIFY_OWNER_TEXT_MAX} characters.` };
   }
   const holdingId = input.holdingId?.trim() || undefined;
+  if (holdingId && deps.validateHoldingId) {
+    const valid = await deps.validateHoldingId(holdingId);
+    if (!valid) {
+      return { error: "Unknown holdingId for this bot." };
+    }
+  }
+
+  const dedupeScope = notifyOwnerDedupeScope({ kind, text, holdingId });
   const deduper = deps.deduper ?? defaultNotifyOwnerDeduper;
   const nowMs = deps.now ? deps.now() : Date.now();
   const lease = deduper.begin(
-    { spaceId: input.spaceId, botId: input.botId, kind, holdingId },
+    { spaceId: input.spaceId, botId: input.botId, scope: dedupeScope },
     nowMs,
   );
   if (!lease) {
+    await deps.publishChatLine(kind, text, { pushed: false, dedupeScope });
     return { ok: true, notified: false, deduplicated: true, kind };
   }
 
   try {
-    await deps.publishChatLine(kind, text);
-    await deps.sendNotification(mapNotifyOwnerKind(kind), text);
-    lease.commit();
+    if (deps.hasRecentPush) {
+      const cutoff = new Date(nowMs - NOTIFY_OWNER_DEDUPE_MS);
+      const recentlyPushed = await deps.hasRecentPush(dedupeScope, cutoff);
+      if (recentlyPushed) {
+        lease.release();
+        await deps.publishChatLine(kind, text, { pushed: false, dedupeScope });
+        return { ok: true, notified: false, deduplicated: true, kind };
+      }
+    }
+
+    const pushed = await deps.sendNotification(mapNotifyOwnerKind(kind), text);
+    await deps.publishChatLine(kind, text, { pushed, dedupeScope });
+    if (pushed) {
+      lease.commit();
+    } else {
+      lease.release();
+    }
+    return { ok: true, notified: pushed, kind };
   } catch (error) {
     lease.release();
     throw error;
   }
-  return { ok: true, notified: true, kind };
 }

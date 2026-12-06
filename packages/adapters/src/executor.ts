@@ -517,7 +517,7 @@ import {
 } from "./model-vision.js";
 import { nativeCheckpointRecovery } from "./native-connectors/effect.js";
 import { verifyRoutineRetryNativeSource } from "./native-connectors/events/store.js";
-import { notifyOwnerFromTool } from "./notify-owner.js";
+import { NOTIFY_OWNER_PUSH_NONCE_PREFIX, notifyOwnerFromTool } from "./notify-owner.js";
 import type { OwnSettingsRequest } from "./own-bot-settings.js";
 import {
   hasOwnSettingsWrite,
@@ -1586,6 +1586,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
         takeoverAdmission !== quotaResumeKind
           ? { ...quotaWait, humanResume: takeoverAdmission }
           : quotaWait;
+      const resumedFromHumanWait =
+        run.status === "waiting_input" ||
+        run.status === "waiting_takeover" ||
+        Boolean(takeoverResume);
       const scripted = deps.runtime.describe().capabilities.scripted;
       const isSteeringContinuation =
         scripted &&
@@ -2727,14 +2731,26 @@ export function createRunExecutor(deps: ExecutorDeps) {
               }),
           recallPromise,
         ]);
-        const whileYouWaited =
-          fence > 1 && !messagingChannelRun && run.startedAt
-            ? await loadWhileYouWaitedSummary(deps.prisma, {
-                spaceId: run.spaceId,
-                botId: bot.id,
-                since: run.startedAt,
-              }).catch(() => undefined)
-            : undefined;
+        let whileYouWaited: string | undefined;
+        if (resumedFromHumanWait && !messagingChannelRun) {
+          const pauseEvent = await deps.prisma.event
+            .findFirst({
+              where: {
+                runId: run.id,
+                type: { in: ["run.waiting_input", "computer.takeover.requested"] },
+              },
+              orderBy: [{ seq: "desc" }],
+              select: { createdAt: true },
+            })
+            .catch(() => null);
+          if (pauseEvent) {
+            whileYouWaited = await loadWhileYouWaitedSummary(deps.prisma, {
+              spaceId: run.spaceId,
+              botId: bot.id,
+              since: pauseEvent.createdAt,
+            }).catch(() => undefined);
+          }
+        }
         const semanticMemoryEnabled = Boolean(semanticMemory) && !messagingChannelRun;
         const recallSucceeded = recalled?.ok === true && recalled.value.length > 0;
         let recalledMemory = "";
@@ -9409,26 +9425,49 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
             const result = await notifyOwnerFromTool(
               {
-                publishChatLine: async (kind, text) => {
+                validateHoldingId: async (holdingId) => {
+                  const found = await deps.prisma.scratchpadItem.findFirst({
+                    where: { id: holdingId, spaceId: run.spaceId, botId: bot.id },
+                    select: { id: true },
+                  });
+                  return found !== null;
+                },
+                hasRecentPush: async (dedupeScope, cutoff) => {
+                  const recent = await deps.prisma.message.findFirst({
+                    where: {
+                      botId: bot.id,
+                      role: "bot",
+                      createdAt: { gt: cutoff },
+                      clientNonce: {
+                        startsWith: `${NOTIFY_OWNER_PUSH_NONCE_PREFIX}${dedupeScope}:`,
+                      },
+                    },
+                    select: { id: true },
+                  });
+                  return recent !== null;
+                },
+                publishChatLine: async (kind, text, meta) => {
+                  const nonce = meta.pushed
+                    ? `${NOTIFY_OWNER_PUSH_NONCE_PREFIX}${meta.dedupeScope}:${effectKey}`
+                    : `notify-owner-chat:${effectKey}`;
                   await publishMessage(
                     deps,
                     run,
                     "bot",
                     [{ kind: "text", text: `[${kind}] ${text}` }],
                     true,
-                    `notify-owner:${effectKey}`,
+                    nonce,
                     { allowBackgroundText: true },
                   );
                 },
-                sendNotification: async (mappedKind, text) => {
-                  await notifyRun(deps, run, {
+                sendNotification: async (mappedKind, text) =>
+                  notifyRun(deps, run, {
                     kind: mappedKind,
                     title: bot.name,
                     body: text,
                     botId: bot.id,
                     threadId: thread.id,
-                  });
-                },
+                  }),
               },
               {
                 spaceId: run.spaceId,
@@ -11541,7 +11580,7 @@ async function notifyRun(
   deps: ExecutorDeps,
   run: { spaceId: string; userId: string; botId: string; threadId: string; trigger: string },
   message: NotificationMessage,
-) {
+): Promise<boolean> {
   if (
     !deps.notifications ||
     (isBackgroundRunTrigger(run.trigger) &&
@@ -11551,13 +11590,13 @@ async function notifyRun(
       message.kind !== "stuck" &&
       message.kind !== "proposal")
   )
-    return;
+    return false;
   const notice = await runNotice(deps.prisma, run).catch((error) => {
     getLogger().error("notification preference lookup", error);
     return null;
   });
-  if (!notice?.enabled) return;
-  await deps.notifications
+  if (!notice?.enabled) return false;
+  return deps.notifications
     .send(notice.groupId ? { ...message, groupId: notice.groupId } : message, {
       operationId: "notify",
       traceId: run.botId,
@@ -11566,8 +11605,10 @@ async function notifyRun(
       botId: run.botId,
       signal: new AbortController().signal,
     })
+    .then(() => true)
     .catch((error) => {
       getLogger().error("run notification", error);
+      return false;
     });
 }
 

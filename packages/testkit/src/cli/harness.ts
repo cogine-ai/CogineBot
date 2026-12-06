@@ -189,6 +189,8 @@ async function main() {
     "packages/adapters/src/work-pool.postgres.test.ts",
     "packages/adapters/src/holding-tools.postgres.test.ts",
     "packages/adapters/src/holding-reconciler.postgres.test.ts",
+    "packages/adapters/src/bot-messages.postgres.test.ts",
+    "packages/adapters/src/standing-precheck.postgres.test.ts",
   ];
   const selectedSuites = integration ? selectIntegrationSuites(suites, e2eSpec, shard) : [];
   const mode = integration ? "integration" : "e2e";
