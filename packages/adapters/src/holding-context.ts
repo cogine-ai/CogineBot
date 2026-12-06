@@ -3,14 +3,6 @@ import type { PrismaClient } from "@rakazo/db";
 const MAX_HOLDING_CONTEXT_BYTES = 4 * 1024;
 const MAX_OPEN_ITEMS = 40;
 
-export type HoldingContextWatch = {
-  kind: string;
-  target: string;
-  events: string[];
-  deliver: string;
-  active: boolean;
-};
-
 export type HoldingContextItem = {
   id: string;
   title: string;
@@ -22,14 +14,12 @@ export type HoldingContextItem = {
   attentionAt?: Date | null;
   planRequired?: boolean;
   updatedAt: Date;
-  watches?: HoldingContextWatch[];
   /** Live wait labels derived from external structures (T3 bindings, peer delegations, active runs). */
   extraWaits?: string[];
 };
 
 export function holdingHasLiveWait(item: HoldingContextItem): boolean {
   if (item.nextWakeAt) return true;
-  if ((item.watches ?? []).some((watch) => watch.active)) return true;
   if ((item.extraWaits ?? []).length > 0) return true;
   return false;
 }
@@ -56,23 +46,6 @@ export function sortHoldingsByUrgency<T extends HoldingContextItem>(items: reado
     }
     return right.updatedAt.getTime() - left.updatedAt.getTime();
   });
-}
-
-function formatWatchLabel(watch: HoldingContextWatch): string {
-  const prefix =
-    watch.kind === "github_pr"
-      ? "PR"
-      : watch.kind === "t3_thread"
-        ? "T3"
-        : watch.kind === "board_item"
-          ? "board"
-          : watch.kind === "ticket"
-            ? "ticket"
-            : watch.kind === "teammate_reply"
-              ? "teammate"
-              : watch.kind;
-  const suffix = watch.deliver === "next_look" ? " (next look)" : "";
-  return `${prefix} ${escapePromptData(watch.target)}${suffix}`;
 }
 
 export function formatHoldingContext(
@@ -104,9 +77,6 @@ export function formatHoldingContext(
   for (const item of visible) {
     const tag = item.kind === "standing" ? "standing" : item.status;
     const waitParts: string[] = [];
-    for (const watch of item.watches ?? []) {
-      if (watch.active) waitParts.push(formatWatchLabel(watch));
-    }
     for (const extra of item.extraWaits ?? []) {
       waitParts.push(escapePromptData(extra));
     }
@@ -161,7 +131,6 @@ export async function loadAgentHoldingContext(
       botId: input.botId,
       status: { in: ["open", "parked"] },
     },
-    include: { watches: { where: { active: true } } },
     orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
   });
   if (rows.length === 0) return undefined;

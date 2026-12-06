@@ -621,16 +621,6 @@ export type ScratchpadItemStatus = z.infer<typeof ScratchpadItemStatusSchema>;
 export const HoldingKindSchema = z.enum(["held", "standing"]);
 export type HoldingKind = z.infer<typeof HoldingKindSchema>;
 
-export const HoldingWatchSummarySchema = z.object({
-  id: Id,
-  kind: z.string(),
-  target: z.string(),
-  events: z.array(z.string()),
-  deliver: z.string(),
-  active: z.boolean(),
-});
-export type HoldingWatchSummary = z.infer<typeof HoldingWatchSummarySchema>;
-
 export const ScratchpadItemSchema = z.object({
   id: Id,
   botId: Id,
@@ -650,7 +640,6 @@ export const ScratchpadItemSchema = z.object({
   attentionAt: z.string().nullable().optional(),
   closedOutcome: z.string().nullable().optional(),
   planRequired: z.boolean().optional(),
-  watches: z.array(HoldingWatchSummarySchema).optional(),
 });
 export type ScratchpadItem = z.infer<typeof ScratchpadItemSchema>;
 

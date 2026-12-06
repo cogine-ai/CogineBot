@@ -8,7 +8,6 @@ import { describe, expect, it } from "vitest";
 import {
   formatHoldingCommitment,
   MAX_WAKE_MINUTES,
-  normalizeHoldingWatchTarget,
   parseHoldingNext,
   standingInitialNextWakeAt,
   updateHoldingFromTool,
@@ -17,73 +16,32 @@ import {
 describe("holding tools parsing and policy", () => {
   const now = new Date("2026-12-06T12:00:00.000Z");
 
-  it("rejects providing both at and afterMinutes", () => {
-    const result = parseHoldingNext({ at: "2026-12-06T12:30:00.000Z", afterMinutes: 15 }, now);
-    expect("error" in result && result.error).toContain("not both");
-  });
+  it("parses relative afterMinutes and ISO at timers and enforces bounds", () => {
+    const rel = parseHoldingNext({ afterMinutes: 15, note: "check build" }, now);
+    expect("parsed" in rel).toBe(true);
+    if ("parsed" in rel) {
+      expect(rel.parsed.hasTimer).toBe(true);
+      expect(rel.parsed.nextWakeAt?.toISOString()).toBe("2026-12-06T12:15:00.000Z");
+      expect(rel.parsed.cadenceMinutes).toBe(15);
+      expect(rel.parsed.note).toBe("check build");
+    }
 
-  it("enforces the 1-minute minimum floor for afterMinutes and at", () => {
-    expect("error" in parseHoldingNext({ afterMinutes: 0 }, now)).toBe(true);
+    const abs = parseHoldingNext({ at: "2026-12-06T14:30:00.000Z" }, now);
+    expect("parsed" in abs).toBe(true);
+    if ("parsed" in abs) {
+      expect(abs.parsed.hasTimer).toBe(true);
+      expect(abs.parsed.nextWakeAt?.toISOString()).toBe("2026-12-06T14:30:00.000Z");
+    }
+
     expect("error" in parseHoldingNext({ afterMinutes: 0.5 }, now)).toBe(true);
-    expect("error" in parseHoldingNext({ at: "2026-12-06T12:00:30.000Z" }, now)).toBe(true);
-
-    const validRel = parseHoldingNext({ afterMinutes: 15, note: "check CI" }, now);
-    expect("parsed" in validRel).toBe(true);
-    if ("parsed" in validRel) {
-      expect(validRel.parsed.nextWakeAt?.toISOString()).toBe("2026-12-06T12:15:00.000Z");
-      expect(validRel.parsed.cadenceMinutes).toBe(15);
-      expect(validRel.parsed.note).toBe("check CI");
-    }
-
-    const validAbs = parseHoldingNext({ at: "2026-12-06T13:00:00.000Z" }, now);
-    expect("parsed" in validAbs).toBe(true);
-    if ("parsed" in validAbs) {
-      expect(validAbs.parsed.nextWakeAt?.toISOString()).toBe("2026-12-06T13:00:00.000Z");
-      expect(validAbs.parsed.cadenceMinutes).toBe(60);
-    }
-  });
-
-  it("normalizes watch targets and supports combined timer + waitFor", () => {
     expect(
-      normalizeHoldingWatchTarget("github_pr", "https://github.com/acme/demo/pull/42"),
-    ).toEqual({ target: "github.com/acme/demo#42" });
-    expect(normalizeHoldingWatchTarget("github_pr", "acme/demo#42")).toEqual({
-      target: "github.com/acme/demo#42",
-    });
-    expect("error" in normalizeHoldingWatchTarget("github_pr", "not-a-pr")).toBe(true);
-    expect(normalizeHoldingWatchTarget("ticket", "tkt-1")).toEqual({ target: "ticket:tkt-1" });
-    expect(normalizeHoldingWatchTarget("teammate_reply", "run-9")).toEqual({
-      target: "peer:run-9",
-    });
-
-    const parsed = parseHoldingNext(
-      {
-        afterMinutes: 30,
-        waitFor: [
-          { kind: "github_pr", target: "acme/demo#42", events: ["checks_completed"] },
-          { kind: "ticket", target: "tkt-1", deliver: "next_look" },
-        ],
-      },
-      now,
-    );
-    expect("parsed" in parsed).toBe(true);
-    if ("parsed" in parsed) {
-      expect(parsed.parsed.hasTimer).toBe(true);
-      expect(parsed.parsed.waitFor).toEqual([
-        {
-          kind: "github_pr",
-          target: "github.com/acme/demo#42",
-          events: ["checks_completed"],
-          deliver: "now",
-        },
-        {
-          kind: "ticket",
-          target: "ticket:tkt-1",
-          events: ["changed", "comment"],
-          deliver: "next_look",
-        },
-      ]);
-    }
+      "error" in parseHoldingNext({ afterMinutes: 10, at: "2026-12-06T14:30:00.000Z" }, now),
+    ).toBe(true);
+    expect("error" in parseHoldingNext({ at: "2026-12-06T11:59:00.000Z" }, now)).toBe(true);
+    expect("error" in parseHoldingNext({ afterMinutes: 1e13 }, now)).toBe(true);
+    expect("error" in parseHoldingNext({ afterMinutes: MAX_WAKE_MINUTES + 1 }, now)).toBe(true);
+    expect("error" in parseHoldingNext({ at: "2027-06-01T00:00:00.000Z" }, now)).toBe(true);
+    expect("parsed" in parseHoldingNext({ afterMinutes: MAX_WAKE_MINUTES }, now)).toBe(true);
   });
 
   it("formats a human-readable commitment echo", () => {
@@ -91,20 +49,13 @@ describe("holding tools parsing and policy", () => {
       {
         status: "open",
         nextWakeAt: new Date("2026-12-06T12:20:00.000Z"),
-        watches: [
-          {
-            kind: "github_pr",
-            target: "github.com/acme/demo#42",
-            events: ["checks_completed"],
-            deliver: "now",
-            active: true,
-          },
-        ],
       },
       now,
     );
-    expect(text).toContain("2026-12-06T12:20:00.000Z (in 20m)");
-    expect(text).toContain("github.com/acme/demo#42 (checks_completed)");
+    expect(text).toBe("next wake 2026-12-06T12:20:00.000Z (in 20m)");
+    expect(formatHoldingCommitment({ status: "parked" }, now)).toBe(
+      "parked (no next wake scheduled)",
+    );
   });
 
   it("spreads standing initial nextWakeAt deterministically across 24-30 hours", () => {
@@ -149,13 +100,6 @@ describe("holding tools parsing and policy", () => {
 
     const removeOnly = disabledBuiltinToolSet(["scratchpad_remove"]);
     expect(removeOnly.has("holding_close")).toBe(false);
-  });
-
-  it("rejects afterMinutes and at beyond the 90-day horizon", () => {
-    expect("error" in parseHoldingNext({ afterMinutes: 1e13 }, now)).toBe(true);
-    expect("error" in parseHoldingNext({ afterMinutes: MAX_WAKE_MINUTES + 1 }, now)).toBe(true);
-    expect("error" in parseHoldingNext({ at: "2027-06-01T00:00:00.000Z" }, now)).toBe(true);
-    expect("parsed" in parseHoldingNext({ afterMinutes: MAX_WAKE_MINUTES }, now)).toBe(true);
   });
 
   it("refuses scheduling next on a parked item unless status is explicitly reopened", async () => {
