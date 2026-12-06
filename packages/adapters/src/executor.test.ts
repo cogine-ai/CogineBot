@@ -1367,10 +1367,30 @@ describe("userTurnInstructions", () => {
       expect(review).toContain("one new read-only T3 session, separate from the coding session");
       expect(review).toContain("a different model of the same provider");
       expect(review).toContain("the next higher thinking effort");
+      expect(review).toContain("Before dispatch, announce the chosen model and thinking effort");
       expect(review).toContain("Return the verdict to whoever asked.");
       // Session reuse and tool arguments are the platform's job, not the prompt's.
       expect(review).not.toMatch(/environmentId|same review session/);
     });
+
+    it.each(["review", "testing", "review skill"] as const)(
+      "gives %s independent, head-specific CI handoff guidance",
+      (surface) => {
+        const guidance =
+          surface === "review skill"
+            ? BUILTIN_AGENT_SKILLS.find(({ name }) => name === "Code review workflow")?.content
+            : userTurnInstructions({ ...quiet, role: surface })[1];
+
+        expect(guidance).toContain("read the current full PR head SHA");
+        expect(guidance).toContain("recheck the new head");
+        expect(guidance).toContain("read CI again before handing off");
+        expect(guidance).toContain("CI result");
+        expect(guidance).toContain("failed checks as failed");
+        expect(guidance).toContain("running required or expected checks as pending");
+        expect(guidance).toContain("missing, unknown, or unverifiable results as blocked");
+        expect(guidance).toContain("every required or expected check is confirmed passing");
+      },
+    );
 
     it("adds no role block for a general Bot or when none is given", () => {
       const none = userTurnInstructions(quiet).filter(Boolean);

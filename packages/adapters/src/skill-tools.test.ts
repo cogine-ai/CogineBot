@@ -319,9 +319,12 @@ describe("skill tools", () => {
       "review-agent",
       "merge base",
       "existing automated PR comments",
-      "ready for testing, fix before testing, or blocked",
-      "one PR comment",
-      "compare the old head with the new one once",
+      "Before dispatch, announce the chosen model and thinking effort with a one-line reason",
+      "verify the new head, including whether the original findings are fixed",
+      "full reviewed SHA, CI status, executor choice and findings",
+      "ready for testing, fix before testing, pending CI, or blocked",
+      "same verdict on the PR itself and the linked issue",
+      "report which destination failed and withhold a ready handoff",
     ])
       expect(skill.content).toContain(step);
   });
