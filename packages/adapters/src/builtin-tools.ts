@@ -916,29 +916,13 @@ export const builtinAgentTools: ConnectorTool[] = [
         next: {
           type: "object",
           description:
-            "When to come back to this item. at or afterMinutes is when you will look again; waitFor names events that wake you sooner, such as a pull request's checks finishing, a new review or comment, a merge or close, a board item or ticket changing, a teammate's reply, or a T3 thread finishing or blocking. Use both when the event may never come. Choose the time by how soon something can change: far apart early on, closer together near the end.",
+            "When to come back to this item. Provide at or afterMinutes so you wake on schedule. Choose the time by how soon something can change: far apart early on, closer together near the end.",
           properties: {
             at: { type: "string", description: "ISO-8601 timestamp when you will look again." },
             afterMinutes: {
               type: "number",
               minimum: 1,
               description: "Relative minutes until you look again (at least 1).",
-            },
-            waitFor: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: {
-                  kind: {
-                    type: "string",
-                    enum: ["github_pr", "board_item", "ticket", "t3_thread", "teammate_reply"],
-                  },
-                  target: { type: "string" },
-                  events: { type: "array", items: { type: "string" } },
-                  deliver: { type: "string", enum: ["now", "next_look"] },
-                },
-                required: ["kind", "target"],
-              },
             },
             note: {
               type: "string",
@@ -958,7 +942,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "holding_update",
     description:
-      'Change an item: title, notes, status (open or parked) or its next wake. Use id "standing" for your standing duties: the owner\'s goals, the sources and channels you serve, and anything you noticed earlier. Passing at/afterMinutes updates only the timer and keeps existing waitFor watches; pass waitFor explicitly to replace them (or [] to clear). Holding wakes are capped at 6 per bot per hour, and standing wakes are at least 30 minutes apart. Change notes with the smallest edit that works: appendNotes adds a line, replaceInNotes swaps one exact substring, and notes replaces all notes.',
+      'Change an item: title, notes, status (open or parked) or its next wake. Use id "standing" for your standing duties: the owner\'s goals, the sources and channels you serve, and anything you noticed earlier. Holding wakes are capped at 6 per bot per hour, and standing wakes are at least 30 minutes apart. Change notes with the smallest edit that works: appendNotes adds a line, replaceInNotes swaps one exact substring, and notes replaces all notes.',
     inputSchema: {
       type: "object",
       properties: {
@@ -981,30 +965,13 @@ export const builtinAgentTools: ConnectorTool[] = [
         },
         next: {
           type: "object",
-          description:
-            "Update when to come back to this item. Passing at or afterMinutes keeps existing waitFor watches; passing waitFor replaces them (pass [] to clear).",
+          description: "Update when to come back to this item (at or afterMinutes).",
           properties: {
             at: { type: "string", description: "ISO-8601 timestamp when you will look again." },
             afterMinutes: {
               type: "number",
               minimum: 1,
               description: "Relative minutes until you look again (at least 1).",
-            },
-            waitFor: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: {
-                  kind: {
-                    type: "string",
-                    enum: ["github_pr", "board_item", "ticket", "t3_thread", "teammate_reply"],
-                  },
-                  target: { type: "string" },
-                  events: { type: "array", items: { type: "string" } },
-                  deliver: { type: "string", enum: ["now", "next_look"] },
-                },
-                required: ["kind", "target"],
-              },
             },
             note: {
               type: "string",
@@ -1024,13 +991,18 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "holding_close",
     description:
-      "Close an item once the result or handoff has actually been delivered. Give a one-line outcome. Use handed_off when someone else now owns it and dropped when it no longer needs doing.",
+      "Close an item once the result or handoff has actually been delivered. Give a one-line outcome. Use handed_off when someone else now owns it (pass toBotId for a teammate bot in this space to put it on their list and wake them immediately) and dropped when it no longer needs doing.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string" },
         outcome: { type: "string", enum: ["done", "handed_off", "dropped"] },
         summary: { type: "string", description: "One-line summary of the outcome." },
+        toBotId: {
+          type: "string",
+          description:
+            'Optional teammate bot id when outcome is "handed_off"; adds the item to their list and wakes them immediately.',
+        },
       },
       required: ["id", "outcome", "summary"],
     },

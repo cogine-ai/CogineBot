@@ -460,6 +460,7 @@ import {
   selectCompactedHistory,
   shouldEnqueueCompaction,
 } from "./history-compaction.js";
+import { deliverHandoffWake } from "./holding-reconciler.js";
 import type { HoldingNextInput } from "./holding-tools.js";
 import {
   addHoldingFromTool,
@@ -2711,10 +2712,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
             : loadAgentMemoryDocuments(deps.memory, bot.id, context),
           messagingChannelRun
             ? Promise.resolve("")
-            : loadAgentScratchpadContext(deps, {
-                spaceId: run.spaceId,
-                botId: bot.id,
-              }),
+            : savedUserTimezone(deps.prisma, bot.userId).then((timeZone) =>
+                loadAgentScratchpadContext(deps, {
+                  spaceId: run.spaceId,
+                  botId: bot.id,
+                  timeZone: timeZone ?? undefined,
+                }),
+              ),
           messagingChannelRun || !deps.ticketBoardEnabled
             ? Promise.resolve(undefined)
             : loadAgentTicketContext(deps, {
@@ -7876,10 +7880,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           const holdingToolDeps = {
             prisma: deps.prisma,
-            validateWatch: async ({ watch }: { watch: { kind: string } }) => ({
-              ok: false as const,
-              error: `Event watch "${watch.kind}" is not enabled yet; set next.at or next.afterMinutes to schedule a follow-up.`,
-            }),
             onNextWakeScheduled: async (holdingId: string, nextWakeAt: Date) => {
               await deps.jobs.enqueue(holdingWakeJob({ holdingId }, nextWakeAt)).catch(() => {
                 getLogger().warn("Holding wake scheduling deferred to reconciliation");
@@ -7916,14 +7916,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return finish(updated);
           }
           if (name === "holding_close") {
-            const closed = await closeHoldingFromTool(deps, {
-              spaceId: run.spaceId,
-              botId: bot.id,
-              userId: run.userId,
-              id: String(args.id ?? ""),
-              outcome: String(args.outcome ?? ""),
-              summary: String(args.summary ?? ""),
-            });
+            const closed = await closeHoldingFromTool(
+              {
+                prisma: deps.prisma,
+                onHandoffCreated: async (handoff) => {
+                  await deliverHandoffWake({ prisma: deps.prisma, jobs: deps.jobs }, handoff);
+                },
+              },
+              {
+                spaceId: run.spaceId,
+                botId: bot.id,
+                userId: run.userId,
+                id: String(args.id ?? ""),
+                outcome: String(args.outcome ?? ""),
+                summary: String(args.summary ?? ""),
+                toBotId: args.toBotId !== undefined ? String(args.toBotId) : undefined,
+              },
+            );
             return finish(closed);
           }
           if (name === "scratchpad_list") {

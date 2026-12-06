@@ -12,15 +12,6 @@ export type ScratchpadToolDeps = {
   prisma: PrismaClient;
 };
 
-export type HoldingWatchRow = {
-  id: string;
-  kind: string;
-  target: string;
-  events: string[];
-  deliver: string;
-  active: boolean;
-};
-
 export type ScratchpadRow = {
   id: string;
   botId: string;
@@ -40,7 +31,6 @@ export type ScratchpadRow = {
   attentionAt?: Date | null;
   closedOutcome?: string | null;
   planRequired?: boolean;
-  watches?: HoldingWatchRow[];
 };
 
 export function mapScratchpadItem(row: ScratchpadRow) {
@@ -71,18 +61,6 @@ export function mapScratchpadItem(row: ScratchpadRow) {
       : {}),
     ...(row.closedOutcome !== undefined ? { closedOutcome: row.closedOutcome } : {}),
     ...(row.planRequired !== undefined ? { planRequired: row.planRequired } : {}),
-    ...(row.watches !== undefined
-      ? {
-          watches: row.watches.map((watch) => ({
-            id: watch.id,
-            kind: watch.kind,
-            target: watch.target,
-            events: watch.events,
-            deliver: watch.deliver,
-            active: watch.active,
-          })),
-        }
-      : {}),
   };
 }
 

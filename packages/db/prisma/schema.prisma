@@ -1233,64 +1233,11 @@ model ScratchpadItem {
   planRequired      Boolean        @default(true)
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
-  watches           HoldingWatch[]
-  events            HoldingEvent[]
 
   @@index([spaceId, botId, status])
   @@index([spaceId, botId, updatedAt])
-  @@index([status, nextWakeAt])
+  // Partial index "scratchpad_items_due_idx" (WHERE status = 'open' AND nextWakeAt IS NOT NULL) is maintained in SQL migrations.
   @@map("scratchpad_items")
-  @@schema("public")
-}
-
-model HoldingWatch {
-  id         String         @id @default(cuid())
-  spaceId    String
-  userId     String
-  botId      String
-  holdingId  String
-  holding    ScratchpadItem @relation(fields: [holdingId], references: [id], onDelete: Cascade)
-  kind       String
-  target     String
-  events     String[]       @default([])
-  deliver    String         @default("now")
-  state      Json           @default("{}")
-  active     Boolean        @default(true)
-  nextPollAt DateTime?
-  leaseId    String?
-  leaseUntil DateTime?
-  errorCount Int            @default(0)
-  expiresAt  DateTime
-  createdAt  DateTime       @default(now())
-  updatedAt  DateTime       @updatedAt
-  emitted    HoldingEvent[]
-
-  @@unique([holdingId, kind, target])
-  @@index([active, nextPollAt])
-  @@index([kind, target])
-  @@map("holding_watches")
-  @@schema("public")
-}
-
-model HoldingEvent {
-  id             String         @id @default(cuid())
-  spaceId        String
-  userId         String
-  botId          String
-  holdingId      String
-  holding        ScratchpadItem @relation(fields: [holdingId], references: [id], onDelete: Cascade)
-  watchId        String?
-  watch          HoldingWatch?  @relation(fields: [watchId], references: [id], onDelete: SetNull)
-  key            String
-  facts          Json
-  claimedRunId   String?
-  deliveredRunId String?
-  createdAt      DateTime       @default(now())
-
-  @@unique([holdingId, key])
-  @@index([holdingId, deliveredRunId])
-  @@index([deliveredRunId, createdAt])
-  @@map("holding_events")
   @@schema("public")
 }
 
