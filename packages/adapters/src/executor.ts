@@ -2733,16 +2733,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
         ]);
         let whileYouWaited: string | undefined;
         if (resumedFromHumanWait && !messagingChannelRun) {
-          const pauseEvent = await deps.prisma.event
-            .findFirst({
-              where: {
-                runId: run.id,
-                type: { in: ["run.waiting_input", "computer.takeover.requested"] },
-              },
-              orderBy: [{ seq: "desc" }],
-              select: { createdAt: true },
-            })
-            .catch(() => null);
+          const pauseEvent =
+            typeof deps.prisma.event?.findFirst === "function"
+              ? await deps.prisma.event
+                  .findFirst({
+                    where: {
+                      runId: run.id,
+                      type: { in: ["run.waiting_input", "computer.takeover.requested"] },
+                    },
+                    orderBy: [{ seq: "desc" }],
+                    select: { createdAt: true },
+                  })
+                  .catch(() => null)
+              : null;
           if (pauseEvent) {
             whileYouWaited = await loadWhileYouWaitedSummary(deps.prisma, {
               spaceId: run.spaceId,
