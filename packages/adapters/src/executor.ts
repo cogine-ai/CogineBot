@@ -9673,7 +9673,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   threadId: thread.id,
                   serverId: t3Route.resourceId,
                   workPoolRunId: workPoolRoot,
-                  workPoolWake: Boolean(workPoolBindingId),
+                  ...(workPoolBindingId && { workPoolWake: true }),
                   toolName: t3Route.toolName,
                   args: dispatchCall.args,
                   result,
@@ -9709,8 +9709,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 {
                   botId: bot.id,
                   serverId: t3Route.resourceId,
-                  workPoolWake: Boolean(workPoolBindingId),
-                  workPoolRunId: workPoolRoot,
+                  ...(workPoolBindingId && { workPoolWake: true, workPoolRunId: workPoolRoot }),
                   toolName: t3Route.toolName,
                   args,
                   result,
