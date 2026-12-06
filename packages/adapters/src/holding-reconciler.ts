@@ -80,7 +80,7 @@ async function sendStuckNotification(
   await deps.notifications
     .send(
       {
-        kind: "help",
+        kind: "stuck",
         title: target.botName,
         body,
         botId: target.botId,

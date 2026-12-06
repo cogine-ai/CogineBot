@@ -106,7 +106,8 @@ export function createHoldingTimerPrecheck(
   return async ({ tx, holding, now }) => {
     const cadenceMinutes = Math.max(1, holding.cadenceMinutes ?? DEFAULT_STANDING_CADENCE_MINUTES);
 
-    if (holding.quietIfNothingNew) {
+    // Zero-model quiet skip applies only to standing duties so held items never skip into oblivion.
+    if (holding.kind === "standing" && holding.quietIfNothingNew) {
       const otherActionable = await tx.scratchpadItem.findFirst({
         where: {
           spaceId: holding.spaceId,
