@@ -24,6 +24,13 @@ it("keeps late thread message and Run classification reads in the authenticated 
     createdAt: "2026-01-01T00:00:00.000Z",
     payload: { messageId: "message-late" },
   };
+  const nextEvent = {
+    ...event,
+    id: "event-next-message",
+    seq: 2,
+    runId: "run-late",
+    payload: { messageId: "message-next" },
+  };
   const prisma = {
     bot: {
       findFirst: vi.fn(async () => {
@@ -46,8 +53,9 @@ it("keeps late thread message and Run classification reads in the authenticated 
       }),
     },
   };
+  const pending = [event, nextEvent];
   const follow = {
-    next: vi.fn(async () => ({ done: false as const, value: event })),
+    next: vi.fn(async () => ({ done: false as const, value: pending.shift()! })),
     return: vi.fn(async () => {
       capture("cleanup");
       return { done: true as const, value: undefined };
@@ -65,16 +73,12 @@ it("keeps late thread message and Run classification reads in the authenticated 
   const ambient = { spaceId: "space-observer", userId: "user-observer" };
   await runAsTenant(ambient, async () => {
     expect((await stream.next()).value).toEqual(event);
+    expect((await stream.next()).value).toEqual(nextEvent);
     await stream.return?.(undefined);
     expect(currentDbContext()).toEqual({ kind: "tenant", ...ambient });
   });
-  expect(observed.map((entry) => entry.step)).toEqual([
-    "target",
-    "message",
-    "run",
-    "run",
-    "cleanup",
-  ]);
+  expect(observed.map((entry) => entry.step)).toEqual(["target", "message", "run", "cleanup"]);
+  expect(prisma.run.findUnique).toHaveBeenCalledOnce();
   for (const entry of observed)
     expect(entry.context).toEqual({ kind: "tenant", spaceId: actor.spaceId, userId: actor.userId });
   expect(prisma.bot.findFirst).toHaveBeenCalledWith(

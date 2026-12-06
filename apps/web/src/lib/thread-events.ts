@@ -13,6 +13,7 @@ import {
   IsoDate,
   MessagingDeliverySchema,
   RUN_TRIGGERS,
+  WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import {
   applyThreadClearReceipt,
@@ -70,14 +71,14 @@ function observeThreadClear(snapshot: ThreadSnapshot, seq: number | undefined): 
 
 const runTriggers = new Set<string>(RUN_TRIGGERS);
 
-function runFromStartedEvent(event: ProductEvent, previous: Run | undefined): Run {
+function runFromLifecycleEvent(event: ProductEvent, previous: Run | undefined): Run {
   const trigger = event.payload.trigger;
   return {
     id: event.runId ?? previous?.id ?? event.id,
     botId: event.botId,
     threadId: event.threadId,
     taskId: previous?.taskId ?? event.runId ?? event.id,
-    status: "running",
+    status: event.type === "run.queued" ? "queued" : "running",
     trigger:
       typeof trigger === "string" && runTriggers.has(trigger)
         ? (trigger as RunTrigger)
@@ -338,6 +339,7 @@ export function isThreadSnapshotEvent(event: ProductEvent): boolean {
     event.type === "group.handoff" ||
     event.type === "thread.message.delivery" ||
     event.type === "thread.message.reaction" ||
+    event.type === "run.queued" ||
     event.type === "run.started" ||
     event.type === "run.activity" ||
     event.type === "run.waiting_input" ||
@@ -462,10 +464,9 @@ export function reduceThreadSnapshot(
       event.seq,
     );
   }
-  if (event.type === "run.started") {
-    // Background runs (ticket work) stay invisible in the transcript; the server
-    // already filters their events and snapshots, this guards a late arrival.
-    if (isBackgroundRunTrigger(event.payload.trigger as string | undefined)) {
+  if (event.type === "run.queued" || event.type === "run.started") {
+    const trigger = event.payload.trigger as string | undefined;
+    if (isBackgroundRunTrigger(trigger) && trigger !== WORK_POOL_TRIGGER) {
       return { ...prev, cursor };
     }
     if (!event.runId) {
@@ -478,21 +479,39 @@ export function reduceThreadSnapshot(
     const previousRun =
       prev.activeRuns?.find((candidate) => candidate.id === event.runId) ??
       (prev.run?.id === event.runId ? prev.run : undefined);
-    const run = runFromStartedEvent(event, previousRun);
+    const run = runFromLifecycleEvent(event, previousRun);
     const without = (prev.activeRuns ?? (prev.run ? [prev.run] : [])).filter(
       (candidate) => candidate.id !== run.id,
     );
     // Keep parked waits visible while another Run starts in the same bot thread.
     const activeRuns = prev.groupId
       ? [...without, run]
-      : [run, ...without.filter((candidate) => candidate.status === "waiting_limit")];
+      : [
+          run,
+          ...without.filter(
+            (candidate) =>
+              isActive(candidate.status) &&
+              (candidate.status === "waiting_limit" ||
+                candidate.trigger === WORK_POOL_TRIGGER ||
+                run.trigger === WORK_POOL_TRIGGER),
+          ),
+        ];
+    const preservePrimary =
+      prev.run &&
+      prev.run.id !== run.id &&
+      ((prev.groupId && prev.run.status === "failed") ||
+        (run.trigger === WORK_POOL_TRIGGER &&
+          isActive(prev.run.status) &&
+          prev.run.trigger !== WORK_POOL_TRIGGER) ||
+        (prev.run.trigger === WORK_POOL_TRIGGER &&
+          (prev.run.status === "waiting_input" || prev.run.status === "waiting_takeover")));
     return {
       ...prev,
       cursor,
-      members: updateMemberStatus(prev.members, event.botId, "running"),
+      members: updateMemberStatus(prev.members, event.botId, run.status),
       // A group failure lives only in run; keep it until dismiss so a late member start
       // cannot wipe the banner (activeRuns still tracks the new work).
-      run: prev.groupId && prev.run?.status === "failed" && prev.run.id !== run.id ? prev.run : run,
+      run: preservePrimary ? prev.run : run,
       activeRuns,
     };
   }
@@ -508,7 +527,7 @@ export function reduceThreadSnapshot(
     const previousRuns = activeThreadRuns(prev);
     const known = previousRuns.find((candidate) => candidate.id === runId);
     const waiting: Run = {
-      ...runFromStartedEvent(event, known),
+      ...runFromLifecycleEvent(event, known),
       status: "waiting_limit",
       quotaWaitUntil: until.data,
       ...(event.payload.waitingForComputer === true ? { quotaWaitForComputer: true } : {}),
@@ -592,17 +611,28 @@ export function reduceThreadSnapshot(
         activeRuns,
       };
     }
+    const primary: Run | null = runChanged && prev.run ? { ...prev.run, status } : prev.run;
+    const activeRuns = activeRunChanged
+      ? prev.activeRuns?.map<Run>((candidate) =>
+          candidate.id === runId ? { ...candidate, status } : candidate,
+        )
+      : prev.activeRuns;
+    const waitingPoolRun =
+      !prev.groupId &&
+      activeRunChanged &&
+      primary?.status !== "waiting_input" &&
+      primary?.status !== "waiting_takeover"
+        ? activeRuns?.find(
+            (candidate) => candidate.id === runId && candidate.trigger === WORK_POOL_TRIGGER,
+          )
+        : undefined;
     return {
       ...prev,
       cursor,
       members,
       messages,
-      run: runChanged && prev.run ? { ...prev.run, status } : prev.run,
-      activeRuns: activeRunChanged
-        ? prev.activeRuns?.map((candidate) =>
-            candidate.id === runId ? { ...candidate, status } : candidate,
-          )
-        : prev.activeRuns,
+      run: waitingPoolRun ?? primary,
+      activeRuns,
     };
   }
   if (event.type === "computer.takeover.released") {
@@ -647,7 +677,7 @@ export function reduceThreadSnapshot(
       // A failed run stays in run (activeRuns already excludes it) so the transcript can say
       // why it stopped, matching what threads.get returns on the next load.
       run:
-        endedRun && failure
+        endedRun && failure && endedRun.trigger !== WORK_POOL_TRIGGER
           ? {
               ...endedRun,
               status: "failed",
