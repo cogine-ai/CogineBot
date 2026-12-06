@@ -2,7 +2,11 @@ import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
-import { appendEventInTransaction, createThreadMessageInTransaction } from "@rakazo/db";
+import {
+  appendEventInTransaction,
+  createThreadMessageInTransaction,
+  writeWorkPoolConclusionInTransaction,
+} from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import {
   isT3CheckRoutine,
@@ -253,19 +257,63 @@ export async function settleT3WakeDelivery(
     };
     const carrier = binding.wakeRunId
       ? await tx.run.findUnique({
-          where: { id: binding.wakeRunId },
+          where: {
+            id: binding.wakeRunId,
+            spaceId: binding.spaceId,
+            userId: binding.userId,
+            botId: binding.botId,
+            threadId: binding.threadId,
+          },
           select: {
             status: true,
+            error: true,
+            workPoolFinalText: true,
             completedAt: true,
             updatedAt: true,
             task: { select: { prompt: true } },
           },
         })
       : null;
+    const closeAssignment = async (outcome: "completed" | "cancelled" | "failed") => {
+      if (!binding.workPoolRunId) return;
+      const seq = await writeWorkPoolConclusionInTransaction(
+        tx,
+        {
+          runId: binding.workPoolRunId,
+          spaceId: binding.spaceId,
+          threadId: binding.threadId,
+          botId: binding.botId,
+        },
+        {
+          bindingId: binding.id,
+          userId: binding.userId,
+          outcome,
+          finalText: carrier?.workPoolFinalText ?? null,
+        },
+      );
+      return seq === undefined ? undefined : { threadId: binding.threadId, seq };
+    };
     if (!carrier || DELIVERED.has(carrier.status)) {
-      // Delivered, stopped, or gone with the chat it was in.
+      // Pending wakes are internal. A delivered terminal observation, or an explicit
+      // owner stop of a wake, can settle the work that the original dispatch started.
+      const ownerStopped =
+        carrier?.status === "cancelled" && carrier.error === "cancelled_by_owner";
+      const reachable =
+        Boolean(
+          binding.workPoolRunId && carrier && (key.startsWith("terminal:") || ownerStopped),
+        ) && (await lockReachableBinding(tx, binding));
       await tx.t3ThreadBinding.update({ where: { id: binding.id }, data: NO_DELIVERY });
-      return { settled: true };
+      const noticeSeq =
+        reachable && carrier
+          ? await closeAssignment(
+              carrier.status === "completed"
+                ? carrier.error
+                  ? "failed"
+                  : "completed"
+                : "cancelled",
+            )
+          : undefined;
+      return { settled: true, noticeSeq };
     }
     if (carrier.status !== "failed") {
       // Not started yet, running, or parked on the owner or a model limit.
@@ -280,7 +328,8 @@ export async function settleT3WakeDelivery(
       if (binding.workPoolRunId) {
         await tx.t3ThreadBinding.update({ where: { id: binding.id }, data: NO_DELIVERY });
         getLogger().warn("Work pool T3 wake could not be delivered");
-        return { settled: true };
+        const noticeSeq = key.startsWith("terminal:") ? await closeAssignment("failed") : undefined;
+        return { settled: true, noticeSeq };
       }
       const blocks = [{ kind: "text" as const, text: t3StallNotice(binding.title) }];
       const message = await createThreadMessageInTransaction(tx, {
@@ -331,7 +380,7 @@ export async function settleT3WakeDelivery(
   if (result.settled) {
     if (result.noticeSeq) {
       await deps.events.notify(result.noticeSeq.threadId, result.noticeSeq.seq).catch(() => {
-        getLogger().warn("T3 stall notice was committed but not announced");
+        getLogger().warn("T3 delivery notice was committed but not announced");
       });
     }
     return "settled";

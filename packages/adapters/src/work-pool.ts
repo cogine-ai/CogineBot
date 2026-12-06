@@ -4,8 +4,8 @@ import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { ACTIVE_RUN_STATUSES } from "@rakazo/core";
-import type { Prisma, PrismaClient, WorkPoolDispatch } from "@rakazo/db";
-import { runAsSystem } from "@rakazo/db";
+import type { Prisma, PrismaClient, ThreadEvents, WorkPoolDispatch } from "@rakazo/db";
+import { appendEventInTransaction, runAsSystem, workPoolItemLink } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { WorkPoolBotStage, WorkPoolConfig } from "./work-pool-config.js";
 import { workPoolBotStages } from "./work-pool-config.js";
@@ -51,6 +51,7 @@ export function createWorkPool(deps: {
   provider: WorkPoolProvider;
   prisma: PrismaClient;
   jobs: JobPublisher;
+  events: Pick<ThreadEvents, "notify">;
 }) {
   const { config, provider, prisma, jobs } = deps;
   const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
@@ -176,7 +177,7 @@ export function createWorkPool(deps: {
         }
       }
 
-      const queued: string[] = [];
+      const queued: Array<{ runId: string; threadId: string; seq: number }> = [];
       for (const item of items) {
         signal.throwIfAborted();
         const stage = route(item);
@@ -217,6 +218,7 @@ export function createWorkPool(deps: {
             status: "queued",
             trigger: WORK_POOL_TRIGGER,
             origin: WORK_POOL_TRIGGER,
+            workPoolItemUrl: workPoolItemLink(item.url),
             wakeAt: new Date(),
           },
         });
@@ -234,17 +236,26 @@ export function createWorkPool(deps: {
           update: dispatch,
         });
         if (!hasSlot) reserve(item.id, bot.name);
-        queued.push(run.id);
+        const event = await appendEventInTransaction(tx, {
+          ...identity,
+          runId: run.id,
+          type: "run.queued",
+          payload: { trigger: WORK_POOL_TRIGGER },
+        });
+        queued.push({ runId: run.id, threadId: event.threadId, seq: event.seq });
       }
       return queued;
     }, stopping);
     if (!ids) return 0;
-    for (const id of ids) {
-      await runAsSystem("publish a work pool wake", () => jobs.enqueue(runContinueJob(id))).catch(
-        () => {
-          logger.warn("Work pool wake deferred to run recovery");
-        },
-      );
+    for (const { runId, threadId, seq } of ids) {
+      await deps.events.notify(threadId, seq).catch(() => {
+        logger.warn("Work pool dispatch notification deferred to catch-up");
+      });
+      await runAsSystem("publish a work pool wake", () =>
+        jobs.enqueue(runContinueJob(runId)),
+      ).catch(() => {
+        logger.warn("Work pool wake deferred to run recovery");
+      });
     }
     return ids.length;
   }

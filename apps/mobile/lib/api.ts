@@ -26,6 +26,7 @@ import {
   legacyAuthCapabilitiesSchema,
   MessagingDeliverySchema,
   WEBSITE_LOGIN_CARD_HEADER,
+  WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import {
   aiConsentTarget,
@@ -1854,14 +1855,15 @@ export function applyMobileThreadEvent(
       activeRuns,
     };
   }
-  if (event.type === "run.started" && event.runId) {
+  if ((event.type === "run.queued" || event.type === "run.started") && event.runId) {
     const runId = event.runId;
+    const status = event.type === "run.queued" ? "queued" : "running";
     const pendingRuns = prev.activeRuns ?? (prev.run ? [prev.run] : []);
     if (prev.run?.id !== runId && !pendingRuns.some((run) => run.id === runId)) {
       const run: MobileRun = {
         id: runId,
         botId: event.botId,
-        status: "running",
+        status,
         observedEventSeq: event.seq,
       };
       return {
@@ -1874,7 +1876,9 @@ export function applyMobileThreadEvent(
       };
     }
     const isResuming = (run: MobileRun | null): boolean =>
-      run?.id === runId && run.status === "waiting_limit";
+      run?.id === runId &&
+      (run.status === "waiting_limit" || event.payload?.trigger === WORK_POOL_TRIGGER) &&
+      run.status !== status;
     if (!isResuming(prev.run) && !prev.activeRuns?.some(isResuming)) {
       return prev.runActivities === original.runActivities
         ? original
@@ -1882,7 +1886,7 @@ export function applyMobileThreadEvent(
     }
     const resume = (run: MobileRun): MobileRun =>
       isResuming(run)
-        ? { ...run, status: "running", quotaWaitUntil: undefined, quotaWaitForComputer: undefined }
+        ? { ...run, status, quotaWaitUntil: undefined, quotaWaitForComputer: undefined }
         : run;
     return {
       ...prev,

@@ -923,6 +923,11 @@ model Run {
   completedAt          DateTime?
   botOutcomeReturnedAt DateTime?
   messagingMirroredAt  DateTime?
+  /// Assignment link captured before a question answer replaces the Task prompt.
+  workPoolItemUrl      String?
+  /// Redacted diagnostic text. Never projected into conversation history or events.
+  workPoolFinalText    String?
+  workPoolConclusionMessageId String?
   workPoolDispatch     WorkPoolDispatch?
   workPoolBindings     T3ThreadBinding[]
   teamChatMirroredAt   DateTime?

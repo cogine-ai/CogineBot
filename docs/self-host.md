@@ -96,6 +96,13 @@ stage, clear its owner as part of the handoff. An unchanged item stays
 deduplicated across restarts, so edit the item or move its stage to request a
 fresh wake.
 
+The Bot's conversation shows when a work pool run is queued or working. A
+question pauses the working indicator until the owner answers. New assignments
+leave one short, linked conclusion per dispatch. Work details stay on the issue
+or draft. Redacted final assistant text is stored with the run for diagnosis and
+is excluded from the conversation API. Upgrading does not reconstruct prior
+conclusions or recover discarded replies.
+
 ## Database role preparation
 
 The administrative migration command can prepare a restricted runtime login and

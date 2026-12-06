@@ -2105,6 +2105,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         knownBot?: { id: string; name: string },
         {
           partialText,
+          workPoolFinalText,
           retryRoutine,
           failureCause,
           failureNotice,
@@ -2112,6 +2113,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           unstartedComputerEffectId,
         }: {
           partialText?: string;
+          workPoolFinalText?: string;
           retryRoutine?: boolean;
           failureCause?: string;
           failureNotice?: string;
@@ -2131,6 +2133,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           outcome: "failed",
           error: message,
           ...(partialText ? { partialText } : {}),
+          ...(workPoolFinalText ? { workPoolFinalText } : {}),
           ...(failureNotice ? { failureNotice } : {}),
           ...(retryRoutine ? { retryRoutine } : {}),
           ...(unstartedComputerToolId ? { unstartedComputerToolId } : {}),
@@ -10817,6 +10820,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
               leaseFence: fence,
               outcome: "completed",
               ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
+              ...(run.trigger === WORK_POOL_TRIGGER && {
+                workPoolStopReason: redactSecrets(toolLoopStopText, runSecrets),
+                ...(historyEvidence === undefined &&
+                  assembled && {
+                    workPoolFinalText: redactInterruptedOutput(
+                      assembled,
+                      runSecrets,
+                      precedingProgress(),
+                    ),
+                  }),
+              }),
               blocks: isBackgroundRunTrigger(run.trigger)
                 ? []
                 : [{ kind: "text", text: toolLoopStopText }],
@@ -11017,6 +11031,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
             outcome: "completed",
             ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
             blocks,
+            ...(run.trigger === WORK_POOL_TRIGGER &&
+              !historyRevoked &&
+              historyEvidence === undefined && {
+                workPoolFinalText: redactInterruptedOutput(
+                  assembled,
+                  runSecrets,
+                  precedingProgress(),
+                ),
+              }),
             markUnread: !acknowledgedOnly && completionMarksUnread(run.trigger, text),
             ...(historyEvidence !== undefined && !historyRevoked
               ? { historyGrantSourceId: run.sourceMessageId }
@@ -11163,6 +11186,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
             error instanceof TransientModelError || routineError?.kind === "model";
           await settleRunFailure(message, bot, {
             partialText,
+            ...(run.trigger === WORK_POOL_TRIGGER &&
+              historyEvidence === undefined &&
+              assembled && {
+                workPoolFinalText: redactInterruptedOutput(
+                  assembled,
+                  runSecrets,
+                  precedingProgress(),
+                ),
+              }),
             retryRoutine:
               run.trigger === "routine" &&
               modelUnavailable &&

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { BackgroundJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { isBackgroundRunTrigger } from "@rakazo/core";
-import { createDb } from "@rakazo/db";
+import { createDb, finalizeRun } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { selectBuiltinToolsForRun } from "./executor/model-request.js";
 import { GitHubWorkPool } from "./github-work-pool.js";
@@ -81,6 +81,7 @@ describePostgres("GitHub Projects work pool", () => {
       },
     });
     const first = item("first", stages.decision);
+    first.content.url = "https://github.com/fixture/repo/issues/1";
     const second = item("second", stages.development);
     const third = item("third", stages.development);
     const draft = item("draft", stages.development, "DraftIssue");
@@ -171,6 +172,7 @@ describePostgres("GitHub Projects work pool", () => {
         config,
         prisma,
         jobs,
+        events: { notify: vi.fn(async () => {}) },
         provider: new GitHubWorkPool(config, fakeToken, fakeGitHub),
       });
     const work = makePool();
@@ -241,6 +243,11 @@ describePostgres("GitHub Projects work pool", () => {
       expect(overlapping.reduce((sum, value) => sum + value, 0)).toBe(1);
       const coding = (await runFor("first"))!.run!;
       expect(coding.trigger).toBe(WORK_POOL_TRIGGER);
+      expect(coding.workPoolItemUrl).toBe("https://github.com/fixture/repo/issues/1");
+      await expect(prisma.event.findFirst({ where: { runId: coding.id } })).resolves.toMatchObject({
+        threadId: coding.threadId,
+        type: "run.queued",
+      });
       expect(coding.task.prompt).toContain("/checkouts/fixture");
       expect(coding.task.prompt).toContain("fixture/repo");
       expect(coding.task.prompt).toContain("Reproduction notes");
@@ -273,11 +280,27 @@ describePostgres("GitHub Projects work pool", () => {
           result: { threadId: "fixture-t3-thread", runId: "executor-run" },
         },
       ))!;
-      await prisma.run.update({ where: { id: coding.id }, data: { status: "completed" } });
+      const attempt = await prisma.attempt.create({
+        data: { runId: coding.id, fence: 1, status: "running" },
+      });
+      await finalizeRun(prisma, {
+        spaceId,
+        threadId: coding.threadId,
+        botId: coding.botId,
+        runId: coding.id,
+        taskId: coding.taskId,
+        attemptId: attempt.id,
+        leaseFence: 1,
+        leaseOwner: "fixture-worker",
+        outcome: "completed",
+        blocks: [],
+        workPoolFinalText: "Delegated to executor",
+      });
+      expect(await prisma.message.count({ where: { threadId: coding.threadId } })).toBe(0);
       const t3Deps = {
         prisma,
         jobs,
-        events: { append: vi.fn(async () => ({}) as never), notify: vi.fn() },
+        events: { append: vi.fn(async () => ({}) as never), notify: vi.fn(async () => {}) },
       };
       const result = await applyT3Observation(t3Deps, bindingId, {
         source: "read",
@@ -324,6 +347,9 @@ describePostgres("GitHub Projects work pool", () => {
       ).toEqual({ stage: stages.review, owner: null });
       expect(writes).toEqual(["claim", "comment", "release", "stage"]);
       expect(await work.tool(continuing, "work_pool_claim", {}, bindingId)).toHaveProperty("error");
+      await expect(prisma.run.findUnique({ where: { id: coding.id } })).resolves.toMatchObject({
+        workPoolConclusionMessageId: null,
+      });
 
       // Use the scheduler here so the proof includes waking after a timed poll.
       resumedProcess.start();
@@ -371,6 +397,7 @@ describePostgres("GitHub Projects work pool", () => {
         data: { status: "failed", completedAt: past },
       });
       expect(await settleT3WakeDelivery(t3Deps, bindingId)).toBe("waiting");
+      expect(await prisma.message.count({ where: { threadId: coding.threadId } })).toBe(0);
       const binding = await prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: bindingId } });
       const retry = await prisma.run.findUniqueOrThrow({ where: { id: binding.wakeRunId! } });
       expect(retry).toMatchObject({ trigger: WORK_POOL_TRIGGER, origin: WORK_POOL_TRIGGER });
@@ -379,8 +406,30 @@ describePostgres("GitHub Projects work pool", () => {
         data: { status: "failed", completedAt: past },
       });
       await prisma.t3ThreadBinding.update({ where: { id: bindingId }, data: { wakeAttempts: 4 } });
-      expect(await settleT3WakeDelivery(t3Deps, bindingId)).toBe("settled");
-      expect(await prisma.message.count({ where: { threadId: coding.threadId } })).toBe(0);
+      expect(
+        await Promise.all([
+          settleT3WakeDelivery(t3Deps, bindingId),
+          settleT3WakeDelivery(t3Deps, bindingId),
+        ]),
+      ).toEqual(["settled", "settled"]);
+      const closed = await prisma.run.findUniqueOrThrow({ where: { id: coding.id } });
+      expect(closed.workPoolConclusionMessageId).toBeTruthy();
+      await expect(
+        prisma.message.findMany({
+          where: { threadId: coding.threadId },
+          select: { id: true, blocks: true },
+        }),
+      ).resolves.toEqual([
+        {
+          id: closed.workPoolConclusionMessageId,
+          blocks: [
+            {
+              kind: "text",
+              text: "I couldn't finish processing the [work item](https://github.com/fixture/repo/issues/1).",
+            },
+          ],
+        },
+      ]);
 
       const renewedReview = await lease((await runFor("first"))!.runId!);
       expect(await work.tool(renewedReview, "work_pool_claim", {})).toEqual({ owner: "Review" });

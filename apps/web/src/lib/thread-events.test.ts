@@ -830,6 +830,62 @@ describe("thread event reduction", () => {
     expect(started?.cursor).toBe(7);
   });
 
+  it("shows a pool run immediately when dispatched and when the same run is queued after an answer", () => {
+    const runId = "pool-run-1";
+    const queued = (seq: number) =>
+      event({ type: "run.queued", seq, runId, payload: { trigger: "work_pool" } });
+    const dispatched = reduceThreadSnapshot(snapshot([]), queued(7));
+    expect(dispatched?.run).toMatchObject({ id: runId, status: "queued" });
+    const waiting = reduceThreadSnapshot(
+      dispatched,
+      event({ type: "run.waiting_input", seq: 8, runId, payload: {} }),
+    );
+    expect(waiting?.run).toMatchObject({ id: runId, status: "waiting_input" });
+    const resumed = reduceThreadSnapshot(waiting, queued(9));
+    expect(resumed?.run).toMatchObject({ id: runId, status: "queued" });
+    const running = reduceThreadSnapshot(
+      resumed,
+      event({ type: "run.started", seq: 10, runId, payload: { trigger: "work_pool" } }),
+    );
+    expect(running?.run).toMatchObject({ id: runId, status: "running" });
+    expect(running?.activeRuns).toHaveLength(1);
+    expect(
+      reconcileRefreshedThread(running, { ...waiting!, cursor: 8 }, null).snapshot.run,
+    ).toMatchObject({
+      id: runId,
+      status: "running",
+    });
+    const closing = event({
+      type: "thread.message.created",
+      seq: 11,
+      payload: {
+        messageId: "pool-conclusion",
+        messageSeq: 1,
+        role: "bot",
+        blocks: [{ kind: "text", text: "Finished." }],
+      },
+    });
+    const replied = reduceThreadSnapshot(running, closing);
+    const failed = reduceThreadSnapshot(
+      replied,
+      event({
+        type: "run.failed",
+        seq: 12,
+        runId,
+        payload: {},
+      }),
+    );
+    expect(failed?.run).toBeNull();
+    const { snapshot: refreshed } = reconcileRefreshedThread(
+      failed,
+      { ...failed!, messages: [...failed!.messages] },
+      null,
+    );
+    expect(reduceThreadSnapshot(refreshed, closing)?.messages).toMatchObject([
+      { id: "pool-conclusion", blocks: [{ kind: "text", text: "Finished." }] },
+    ]);
+  });
+
   it("preserves bot_message when event-sourcing a peer run", () => {
     const started = reduceThreadSnapshot(
       snapshot([]),

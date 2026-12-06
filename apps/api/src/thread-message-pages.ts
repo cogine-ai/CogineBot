@@ -1,5 +1,5 @@
 import type { MessageBlock, ThreadMessage, ThreadMessagePage } from "@rakazo/contracts";
-import { MessageBlock as MessageBlockSchema } from "@rakazo/contracts";
+import { MessageBlock as MessageBlockSchema, WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import {
   BACKGROUND_RUN_TRIGGERS,
   callIdFromClientNonce,
@@ -211,12 +211,19 @@ async function withoutPeerRunMessages<
   const backgroundRunIds = new Set(
     runs.filter((run) => isBackgroundRunTrigger(run.trigger)).map((r) => r.id),
   );
+  const workPoolRunIds = new Set(
+    runs.filter((run) => run.trigger === WORK_POOL_TRIGGER).map((run) => run.id),
+  );
   const peerRunIds = new Set(
     runs.filter((run) => !backgroundRunIds.has(run.id)).map((run) => run.id),
   );
   return rows.flatMap((row) => {
     if (!row.runId) return [row];
     const original = row.blocks as MessageBlock[];
+    if (workPoolRunIds.has(row.runId)) {
+      const blocks = original.filter(isBackgroundInputBlock);
+      return blocks.length ? [{ ...row, blocks }] : [];
+    }
     if (backgroundRunIds.has(row.runId)) {
       return original.some(isBackgroundInputBlock) ? [row] : [];
     }
@@ -226,36 +233,45 @@ async function withoutPeerRunMessages<
   });
 }
 
-export async function isPeerRun(
+export async function threadEventRunTrigger(
   prisma: MessageDb,
   runId: string | undefined,
-  cache: Map<string, Promise<boolean>>,
-): Promise<boolean> {
-  if (!runId) return false;
-  let peerRun = cache.get(runId);
-  if (!peerRun) {
-    peerRun = prisma.run
+  cache: Map<string, Promise<string | undefined>>,
+): Promise<string | undefined> {
+  if (!runId) return undefined;
+  let trigger = cache.get(runId);
+  if (!trigger) {
+    trigger = prisma.run
       .findUnique({ where: { id: runId }, select: { trigger: true } })
-      .then((run) => run?.trigger === "bot_message");
-    cache.set(runId, peerRun);
+      .then((run) => run?.trigger);
+    cache.set(runId, trigger);
   }
-  return peerRun;
+  return trigger;
 }
 
-export async function isBackgroundRun(
-  prisma: MessageDb,
-  runId: string | undefined,
-  cache: Map<string, Promise<boolean>>,
-): Promise<boolean> {
-  if (!runId) return false;
-  let backgroundRun = cache.get(runId);
-  if (!backgroundRun) {
-    backgroundRun = prisma.run
-      .findUnique({ where: { id: runId }, select: { trigger: true } })
-      .then((run) => isBackgroundRunTrigger(run?.trigger));
-    cache.set(runId, backgroundRun);
+/** A pool run publishes lifecycle state and actionable cards, even on replay. */
+export function projectWorkPoolThreadEvent<
+  T extends { type: string; payload: Record<string, unknown> },
+>(event: T): T | null {
+  switch (event.type) {
+    case "run.queued":
+    case "run.started":
+      return { ...event, payload: { trigger: WORK_POOL_TRIGGER } };
+    case "run.waiting_limit":
+    case "computer.takeover.released":
+      return event;
+    case "run.failed":
+      return { ...event, payload: {} };
+    case "thread.message.created":
+    case "thread.message.updated": {
+      const blocks = Array.isArray(event.payload.blocks)
+        ? event.payload.blocks.filter(isBackgroundInputBlock)
+        : [];
+      return blocks.length ? { ...event, payload: { ...event.payload, blocks } } : null;
+    }
+    default:
+      return shouldForwardBackgroundThreadEvent(event) ? event : null;
   }
-  return backgroundRun;
 }
 
 /** Peer-run SSE events that must still reach an open thread (terminals, waits, receipts, asks, text). */

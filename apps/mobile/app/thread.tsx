@@ -2323,6 +2323,7 @@ function Thread({
                 event.type === "thread.cleared" ||
                 event.type === "run.waiting_input" ||
                 event.type === "run.waiting_limit" ||
+                event.type === "run.queued" ||
                 event.type === "run.started" ||
                 event.type === "run.activity" ||
                 event.type === "computer.takeover.requested" ||
