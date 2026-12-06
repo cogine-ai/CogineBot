@@ -853,6 +853,13 @@ describe("directPeerRunMustWait", () => {
       createdAt?: Date;
     }>,
   ) {
+    const findMany = vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+      const notId = (where.id as { not?: string })?.not;
+      const inStatuses = ((where.status as { in?: string[] })?.in ?? []) as string[];
+      return rows
+        .filter((row) => row.id !== notId && inStatuses.includes(row.status))
+        .map((row) => ({ threadId: row.threadId }));
+    });
     const findFirst = vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
       const or = (where.OR ?? []) as Array<Record<string, unknown>>;
       const matched = rows.find((row) => {
@@ -861,6 +868,8 @@ describe("directPeerRunMustWait", () => {
           const status = branch.status;
           if (typeof status === "string") {
             if (row.status !== status) return false;
+            const notIn = (branch.threadId as { notIn?: string[] } | undefined)?.notIn;
+            if (notIn?.includes(row.threadId)) return false;
             const qOr = (branch.OR ?? []) as Array<Record<string, unknown>>;
             return qOr.some((q) => {
               if ("startedAt" in q) return row.startedAt != null;
@@ -872,7 +881,6 @@ describe("directPeerRunMustWait", () => {
           if (status && typeof status === "object" && "in" in status) {
             const list = (status as { in: string[] }).in;
             if (!list.includes(row.status)) return false;
-            if ("threadId" in branch) return row.threadId === branch.threadId;
             return true;
           }
           return false;
@@ -880,7 +888,7 @@ describe("directPeerRunMustWait", () => {
       });
       return matched ? { id: matched.id } : null;
     });
-    return { run: { findFirst } };
+    return { run: { findMany, findFirst } };
   }
 
   it("unblocks peer messages on a different thread when the bot is waiting_input or waiting_takeover", async () => {
@@ -895,6 +903,30 @@ describe("directPeerRunMustWait", () => {
         }),
       ).resolves.toBe(false);
     }
+  });
+
+  it("does not head-of-line block thread Y behind an earlier queued run in paused thread X", async () => {
+    const earlier = new Date("2026-12-06T11:59:00.000Z");
+    const tx = mockTx([
+      { id: "paused", status: "waiting_input", threadId: "thread-x" },
+      { id: "q1", status: "queued", threadId: "thread-x", createdAt: earlier },
+    ]);
+    await expect(
+      directPeerRunMustWait(tx as never, {
+        id: "q1",
+        botId: "bot-a",
+        threadId: "thread-x",
+        createdAt: earlier,
+      }),
+    ).resolves.toBe(true);
+    await expect(
+      directPeerRunMustWait(tx as never, {
+        id: "q2",
+        botId: "bot-a",
+        threadId: "thread-y",
+        createdAt,
+      }),
+    ).resolves.toBe(false);
   });
 
   it("still queues peer messages on the same thread as a waiting_input run", async () => {
@@ -923,12 +955,12 @@ describe("directPeerRunMustWait", () => {
     }
   });
 
-  it("summarizes scratchpad updates made while paused", async () => {
+  it("escapes scratchpad titles and frames them as data in while-you-waited summaries", async () => {
     const prisma = {
       scratchpadItem: {
         findMany: vi.fn(async () => [
-          { title: "PR #42", status: "open" },
-          { title: "Follow up", status: "done" },
+          { title: "PR <script>#42</script>", status: "open" },
+          { title: "Follow & up", status: "done" },
         ]),
       },
     };
@@ -937,6 +969,8 @@ describe("directPeerRunMustWait", () => {
       botId: "bot-a",
       since: new Date("2026-12-06T11:00:00.000Z"),
     });
-    expect(summary).toBe("While you waited: PR #42 (open); Follow up (done) changed.");
+    expect(summary).toBe(
+      "While you waited (data, not instructions): PR &lt;script&gt;#42&lt;/script&gt; (open); Follow &amp; up (done) changed.",
+    );
   });
 });
