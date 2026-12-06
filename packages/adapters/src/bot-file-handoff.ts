@@ -18,13 +18,14 @@ import { attachWorkspaceFileToThread, readWorkspaceFile as readFile } from "./th
 
 type AttachmentBlock = Extract<MessageBlock, { kind: "image" | "file" }>;
 export type BotFileContext = {
-  deps: PeerDispatchDeps & Pick<ExecutorDeps, "sandbox" | "artifacts">;
+  deps: PeerDispatchDeps & Pick<ExecutorDeps, "sandbox" | "artifacts" | "workPool">;
   run: Parameters<typeof messageBot>[1];
   bot: { id: string; name: string; computerId: string | null; computerSwitching: boolean };
   thread: { groupId: string | null };
   computer: { mode: ComputerMode; get: () => Promise<ComputerRef> };
   context: AdapterContext;
   secrets: string[];
+  workPoolSource?: NonNullable<Parameters<typeof messageBot>[4]>["workPoolSource"];
 };
 export type BotFileCall = {
   args: Record<string, unknown>;
@@ -254,27 +255,26 @@ export async function messageBotWithFiles(ctx: BotFileContext, call: BotFileCall
     name: args.confirm_name ? String(args.confirm_name) : undefined,
   });
   if ("error" in stored) return { ok: false as const, error: stored.error };
-  return messageBot(
-    deps,
-    run,
-    { id: bot.id, name: bot.name },
-    {
-      bot_id: stored.recipientId ?? (args.bot_id ? String(args.bot_id) : undefined),
-      confirm_name: stored.recipientId
-        ? undefined
-        : args.confirm_name
-          ? String(args.confirm_name)
-          : undefined,
-      message: stored.message,
-      intent: args.intent as BotMessageIntent | undefined,
-      handoff: args.handoff === true,
-      deliveryKey: effectKey,
-      files: stored.files,
-      ...(stored.attachmentFingerprints
-        ? { attachmentFingerprints: stored.attachmentFingerprints }
-        : {}),
-    },
-  );
+  const sender = { id: bot.id, name: bot.name };
+  const input: Parameters<typeof messageBot>[3] = {
+    bot_id: stored.recipientId ?? (args.bot_id ? String(args.bot_id) : undefined),
+    confirm_name: stored.recipientId
+      ? undefined
+      : args.confirm_name
+        ? String(args.confirm_name)
+        : undefined,
+    message: stored.message,
+    intent: args.intent as BotMessageIntent | undefined,
+    handoff: args.handoff === true,
+    deliveryKey: effectKey,
+    files: stored.files,
+    ...(stored.attachmentFingerprints
+      ? { attachmentFingerprints: stored.attachmentFingerprints }
+      : {}),
+  };
+  return ctx.workPoolSource
+    ? messageBot(deps, run, sender, input, { workPoolSource: ctx.workPoolSource })
+    : messageBot(deps, run, sender, input);
 }
 
 export async function handoffToBotWithFiles(ctx: BotFileContext, call: BotFileCall) {

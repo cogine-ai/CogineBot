@@ -88,13 +88,34 @@ changing its configuration or token. Configure model access for the assigned Bot
 before enabling the pool. Polling and dispatch use GitHub and Postgres only.
 [GitHub Projects API permissions](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)
 
-A Bot claims an item before starting. A handoff writes its comment, clears
-ownership and moves the stage. Issue comments inherit the issue's visibility.
-Draft comments are appended to the draft body. To release an abandoned claim,
-clear the ownership field. When manually handing a claimed item to another
-stage, clear its owner as part of the handoff. An unchanged item stays
-deduplicated across restarts, so edit the item or move its stage to request a
-fresh wake.
+A Bot can work on an item at its assigned stage and append issue comments,
+which inherit the issue's visibility. GitHub Projects has no shared write
+boundary for manual edits and automation. The GitHub adapter therefore leaves
+claims, owner clears, stage moves and draft body updates to humans. The Bot
+conversation shows when placement needs manual review, once per item revision.
+
+For an item that needs verification, inspect its comment, owner and stage, then
+complete the handoff on the board or explicitly reopen the issue if the Bot
+should resume. If the owner clear was verified and the Run ended before the
+stage change was sent, the conversation receives one notice with those details.
+For a draft that must restart after review, retire the old item and continue on
+a fresh one. Automatic placement has no configuration switch.
+A provider would need to enforce one serialized write path for every human,
+worker and automation that can change placement, including recovery, and
+verify that exclusivity through each write. Losing that guarantee requires
+manual review before any further placement changes.
+
+After two retries without progress on a revision, the work pool posts one
+exhaustion notice on the issue. If a draft cannot be written safely, or an
+explicit rejection and readback confirm the issue notice did not land, the Bot
+conversation receives the notice instead. A board outage defers delivery.
+An uncertain write stays in verification before any other notice is sent.
+
+Before upgrading the work pool, stop the old workers for the board, apply the
+database migrations, then start workers on the new version. Keep one worker
+version per board. A legacy item whose original Bot and Space cannot be verified
+stays dormant. Review the old board item and use a fresh item if it still needs
+dispatch.
 
 ## Database role preparation
 
