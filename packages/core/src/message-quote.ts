@@ -2,13 +2,10 @@ import type { MessageBlock, ReplyPreview } from "@rakazo/contracts";
 import { droppedTableHtmlText, truncateReplyQuote } from "@rakazo/contracts";
 import { toText } from "hast-util-to-text";
 import { toHast } from "mdast-util-to-hast";
-import remarkGfm from "remark-gfm";
-import remarkParse from "remark-parse";
-import { unified } from "unified";
 import { blocksToAgentHistoryText } from "./attachments.js";
+import { parseMarkdown } from "./markdown.js";
 import { replyAttachment } from "./message-replies.js";
 
-const markdownParser = unified().use(remarkParse).use(remarkGfm);
 /** Past this much source text in one message, quote derivation refuses to run. */
 export const MAX_QUOTABLE_SOURCE_LENGTH = 100_000;
 
@@ -39,7 +36,7 @@ type NormalizedText = {
 
 /** Render Markdown to the text exposed by the web renderer, without UI chrome. */
 export function visibleTextFromMarkdown(markdown: string): string {
-  const mdast = markdownParser.parse(markdown);
+  const mdast = parseMarkdown(markdown);
   salvageSkippedTableHtml(mdast as MdastNode);
   return toText(toHast(mdast));
 }

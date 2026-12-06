@@ -68,6 +68,7 @@ describePostgres("GitHub Projects work pool", () => {
         repository: { nameWithOwner: repo },
         comments: {
           totalCount: 1,
+          pageInfo: { hasPreviousPage: false, startCursor: null as string | null },
           nodes: [
             {
               id: "first-comment",
@@ -89,6 +90,12 @@ describePostgres("GitHub Projects work pool", () => {
     held.owner = { text: "Someone else" };
     const items = [first, second, third, draft, unknown, held];
     const writes: string[] = [];
+    const pullRequests = {
+      21: { id: "pr-21", comments: { nodes: [] as { body: string; url: string }[] } },
+      22: { id: "pr-22", comments: { nodes: [] as { body: string; url: string }[] } },
+    };
+    const pagedCursors: string[] = [];
+    let denyPullRequestWrite = false;
     function addComment(entry: ReturnType<typeof item>, body: string) {
       const { comments } = entry.content;
       comments.totalCount++;
@@ -121,6 +128,37 @@ describePostgres("GitHub Projects work pool", () => {
           return Response.json({ data: { organization: { projectV2: project } } });
         case "WorkPoolItem":
           return Response.json({ data: { node: items.find(({ id }) => id === variables.id) } });
+        case "WorkPoolIssueComments": {
+          expect(variables.id).toBe(first.content.id);
+          pagedCursors.push(variables.cursor);
+          const hasPreviousPage = variables.cursor === "recent";
+          const nodes = hasPreviousPage
+            ? [{ body: "Earlier discussion" }]
+            : [{ body: "Patch: https://github.com/Fixture/Repo/pull/22#discussion" }];
+          return Response.json({
+            data: {
+              node: {
+                comments: {
+                  nodes,
+                  pageInfo: {
+                    hasPreviousPage,
+                    startCursor: hasPreviousPage ? "earlier" : null,
+                  },
+                },
+              },
+            },
+          });
+        }
+        case "WorkPoolPullRequest":
+          expect(variables).toMatchObject({ owner: "fixture", name: "repo" });
+          return Response.json({
+            data: {
+              repository: {
+                nameWithOwner: "fixture/repo",
+                pullRequest: pullRequests[variables.number as keyof typeof pullRequests] ?? null,
+              },
+            },
+          });
         case "WorkPoolUpdateField": {
           const entry = items.find(({ id }) => id === input.itemId)!;
           if (input.fieldId === "owner") {
@@ -146,12 +184,28 @@ describePostgres("GitHub Projects work pool", () => {
             data: { clearProjectV2ItemFieldValue: { projectV2Item: { id: entry.id } } },
           });
         }
-        case "WorkPoolAddComment":
+        case "WorkPoolAddComment": {
+          const pullRequest = Object.values(pullRequests).find(({ id }) => id === input.subjectId);
+          if (pullRequest) {
+            if (denyPullRequestWrite)
+              return Response.json({
+                data: { addComment: null },
+                errors: [{ message: fakeToken }],
+              });
+            const number = pullRequest.id.slice(3);
+            const url = `https://github.com/fixture/repo/pull/${number}#issuecomment-${number}`;
+            writes.push("pr-comment");
+            pullRequest.comments.nodes.push({ body: input.body, url });
+            return Response.json({
+              data: { addComment: { commentEdge: { node: { id: "pr-comment", url } } } },
+            });
+          }
           writes.push("comment");
           addComment(items.find(({ content }) => content.id === input.subjectId)!, input.body);
           return Response.json({
             data: { addComment: { commentEdge: { node: { id: "comment" } } } },
           });
+        }
         case "WorkPoolDraftComment":
           draft.content.body = input.body;
           return Response.json({
@@ -402,7 +456,105 @@ describePostgres("GitHub Projects work pool", () => {
       ).toEqual({ stage: stages.review, owner: null });
       expect(await work.tick()).toBe(1);
       const recheck = await lease((await runFor("first"))!.runId!);
+      const pullRequest = "https://github.com/fixture/repo/pull/21";
+      first.content.body += `\n\nReview [the pull request](${pullRequest}).`;
+      const verdict = { body: "Review passed", pullRequest };
+      const beforeReview = writes.length;
+      expect(await work.tool(recheck, "work_pool_comment", verdict)).toEqual({
+        error: "Claim this work pool item first",
+      });
       expect(await work.tool(recheck, "work_pool_claim", {})).toEqual({ owner: "Review" });
+      await expect(
+        work.tool({ ...recheck, fence: recheck.fence + 1 }, "work_pool_comment", verdict),
+      ).resolves.toMatchObject({
+        error: expect.stringContaining("no current work pool assignment"),
+      });
+      expect(writes.slice(beforeReview)).toEqual(["claim"]);
+
+      expect(await work.tool(recheck, "work_pool_comment", verdict)).toEqual({
+        commented: true,
+        url: `${pullRequest}#issuecomment-21`,
+      });
+      expect(await work.tool(recheck, "work_pool_comment", verdict)).toEqual({
+        commented: true,
+        url: `${pullRequest}#issuecomment-21`,
+      });
+      expect(pullRequests[21].comments.nodes).toEqual([
+        {
+          body: expect.stringMatching(/^\*\*Review\*\*\nReview passed\n\n<!-- work-pool-comment:/),
+          url: `${pullRequest}#issuecomment-21`,
+        },
+      ]);
+      expect(first.content.comments.nodes.some(({ body }) => body.includes("Review passed"))).toBe(
+        false,
+      );
+      expect(await work.tool(recheck, "work_pool_comment", { body: verdict.body })).toEqual({
+        commented: true,
+      });
+      expect(await work.tool(recheck, "work_pool_read", {})).toMatchObject({
+        stage: stages.review,
+        owner: "Review",
+        comments: expect.arrayContaining([
+          expect.objectContaining({ body: expect.stringContaining(verdict.body) }),
+        ]),
+      });
+
+      first.content.body += [
+        "",
+        "#32 and fixture/repo#32 are bare references.",
+        "https://github.com/fixture/repo/issues/32",
+        "https://github.com/other/repo/pull/32",
+        "https://github.com.example/fixture/repo/pull/32",
+        "https://example.com/?next=https://github.com/fixture/repo/pull/32",
+        "[https://github.com/fixture/repo/pull/32](https://example.com)",
+        "`https://github.com/fixture/repo/pull/32`",
+        "https://github.com/fixture/repo/pull/33",
+      ].join("\n");
+      const beforeRejections = writes.length;
+      expect(
+        await work.tool(recheck, "work_pool_comment", {
+          ...verdict,
+          pullRequest: "https://github.com/other/repo/pull/21",
+        }),
+      ).toMatchObject({ error: expect.stringContaining("item's repository") });
+      for (const invalid of [
+        "https://github.com.example/fixture/repo/pull/21",
+        "https://github.com@other.example/fixture/repo/pull/21",
+        "https://github.com/fixture/repo/issues/21",
+        2.5,
+        2 ** 31,
+      ]) {
+        expect(
+          await work.tool(recheck, "work_pool_comment", { ...verdict, pullRequest: invalid }),
+        ).toMatchObject({
+          error: expect.stringContaining(
+            "GitHub pull request URL or a positive pull request number",
+          ),
+        });
+      }
+      expect(
+        await work.tool(recheck, "work_pool_comment", { ...verdict, pullRequest: 32 }),
+      ).toMatchObject({ error: expect.stringContaining("URL in the item's body or comments") });
+      expect(
+        await work.tool(recheck, "work_pool_comment", { ...verdict, pullRequest: 33 }),
+      ).toMatchObject({ error: expect.stringContaining("linked pull request is unavailable") });
+      expect(writes).toHaveLength(beforeRejections);
+
+      first.content.comments.pageInfo = { hasPreviousPage: true, startCursor: "recent" };
+      const olderVerdict = { body: "Test result for the earlier patch", pullRequest: 22 };
+      denyPullRequestWrite = true;
+      await expect(work.tool(recheck, "work_pool_comment", olderVerdict)).rejects.toThrow(
+        /^GitHub Projects request failed$/,
+      );
+      expect(writes).toHaveLength(beforeRejections);
+      expect(pagedCursors).toEqual(["recent", "earlier"]);
+      denyPullRequestWrite = false;
+      expect(await work.tool(recheck, "work_pool_comment", olderVerdict)).toEqual({
+        commented: true,
+        url: "https://github.com/fixture/repo/pull/22#issuecomment-22",
+      });
+      expect(pullRequests[22].comments.nodes).toHaveLength(1);
+      expect(writes.slice(beforeReview)).toEqual(["claim", "pr-comment", "comment", "pr-comment"]);
       expect(
         await work.tool(recheck, "work_pool_move", {
           stage: stages.testing,

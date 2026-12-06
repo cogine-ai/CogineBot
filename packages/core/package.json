@@ -13,6 +13,10 @@
       "types": "./src/agent-backup/index.ts",
       "default": "./src/agent-backup/index.ts"
     },
+    "./markdown": {
+      "types": "./src/markdown.ts",
+      "default": "./src/markdown.ts"
+    },
     "./message-quote": {
       "types": "./src/message-quote.ts",
       "development": "./src/message-quote.ts",
