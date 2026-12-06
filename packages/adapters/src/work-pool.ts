@@ -26,6 +26,7 @@ import {
 } from "./work-pool-provider.js";
 import type { WorkPoolTool } from "./work-pool-tools.js";
 import {
+  confirmedOwnerClear,
   NEEDS_VERIFICATION,
   sameWorkPoolStage,
   savedHandoff,
@@ -38,6 +39,8 @@ const TOOL_MS = 12 * 60_000;
 const LOCK_WAIT_MS = 15_000;
 const LOCK_RETRY_MS = 250;
 const MAX_REDISPATCHES = 2;
+const EXHAUSTION_NOTICE =
+  "I stopped after two retries without progress. Update the item or reopen it to resume.";
 
 export type WorkPoolRun = {
   id: string;
@@ -49,6 +52,8 @@ export type WorkPoolRun = {
   workerId: string;
   fence: number;
 };
+
+type WorkPoolNoticeRecipient = Pick<WorkPoolRun, "threadId" | "spaceId" | "botId">;
 
 function digest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -142,11 +147,7 @@ export function createWorkPool(deps: {
     );
   }
 
-  async function sendExhaustionNotice(
-    tx: Prisma.TransactionClient,
-    entry: WorkPoolDispatch,
-    signal: AbortSignal,
-  ) {
+  async function sendExhaustionNotice(entry: WorkPoolDispatch, signal: AbortSignal) {
     const item = await provider.read(entry.itemId, signal);
     if (!item || revision(item) !== entry.revision || (item.owner && item.owner !== entry.botName))
       return;
@@ -167,31 +168,32 @@ export function createWorkPool(deps: {
           {
             key,
             author: entry.botName,
-            body: "I stopped after two retries without progress. Update the item or reopen it to resume.",
+            body: EXHAUSTION_NOTICE,
           },
           guard,
           signal,
         ),
       async (latest) => revision(latest) === entry.revision,
     );
-    if (receipt === "manual" && entry.runId) {
-      const run = await tx.run.findUnique({
-        where: { id: entry.runId },
-        select: { threadId: true, spaceId: true, botId: true },
-      });
-      if (run) {
-        await tx.workPoolDispatch.update({
-          where: { poolId_itemId: { poolId, itemId: entry.itemId } },
-          data: { noticed: true },
-        });
-        return await recordNotice(
-          tx,
-          run,
-          `Work pool retries stopped after two attempts without progress.\n${item.url}`,
-        );
-      }
-    }
+    if (receipt === "manual") return item;
     if (!receipt) logger.warn("Work pool notice needs verification", { "run.id": entry.runId });
+  }
+
+  async function recordExhaustionFallback(
+    tx: Prisma.TransactionClient,
+    entry: WorkPoolDispatch,
+    item: WorkPoolItem,
+    recipient: WorkPoolNoticeRecipient,
+  ) {
+    await tx.workPoolDispatch.update({
+      where: { poolId_itemId: { poolId, itemId: entry.itemId } },
+      data: { noticed: true, pendingWrite: Prisma.DbNull },
+    });
+    return await recordNotice(
+      tx,
+      recipient,
+      `${EXHAUSTION_NOTICE}\nThe notice could not be posted safely on the board.\n${item.url}`,
+    );
   }
 
   async function locked<T>(
@@ -344,6 +346,16 @@ export function createWorkPool(deps: {
       const matchesScope = (entry: (typeof previous)[number]) =>
         (entry.spaceId ?? entry.run?.spaceId ?? legacyBot(entry)?.thread?.spaceId) ===
         config.spaceId;
+      const noticeRecipient = (entry: (typeof previous)[number]) => {
+        const bot = legacyBot(entry);
+        if (
+          bot?.thread &&
+          (entry.spaceId ?? entry.run?.spaceId) === config.spaceId &&
+          bot.userId === (entry.userId ?? entry.run?.userId)
+        ) {
+          return { spaceId: config.spaceId, botId: bot.id, threadId: bot.thread.id };
+        }
+      };
       const reserve = (itemId: string, botName: string) => {
         holds.set(itemId, botName);
         slots.set(botName, (slots.get(botName) ?? 0) + 1);
@@ -397,8 +409,45 @@ export function createWorkPool(deps: {
         }
         const fingerprint = revision(item);
         if (entry?.pendingWrite && !(item.reopenId && item.reopenId !== entry.reopenId)) {
-          if (!(await writes(entry, signal).reconcile()))
+          const cleared = confirmedOwnerClear(entry);
+          if (cleared && !active.has(item.id)) {
+            if (!cleared.partialHandoffNoticed) {
+              const recipient = noticeRecipient(entry);
+              if (recipient) {
+                await tx.workPoolDispatch.update({
+                  where: { poolId_itemId: { poolId, itemId: item.id } },
+                  data: { pendingWrite: { ...cleared, partialHandoffNoticed: true } },
+                });
+                const text =
+                  "Work pool handoff requires manual review. The owner field was cleared and verified. The stage change was not sent. Check the comment, owner and stage on the board before continuing.";
+                notices.push(await recordNotice(tx, recipient, `${text}\n${item.url}`));
+              } else {
+                logger.warn("Work pool handoff has no verified notice recipient", {
+                  "run.id": entry.runId,
+                });
+              }
+            }
+            continue;
+          }
+          const reconciled = await writes(entry, signal).reconcile();
+          if (reconciled === "notice_fallback") {
+            if (fingerprint !== entry.revision) {
+              await tx.workPoolDispatch.update({
+                where: { poolId_itemId: { poolId, itemId: item.id } },
+                data: { pendingWrite: Prisma.DbNull },
+              });
+            } else {
+              const recipient = noticeRecipient(entry);
+              if (recipient)
+                notices.push(await recordExhaustionFallback(tx, entry, item, recipient));
+              else
+                logger.warn("Work pool exhaustion notice has no verified recipient", {
+                  "run.id": entry.runId,
+                });
+            }
+          } else if (!reconciled) {
             logger.warn("Work pool write needs verification", { "run.id": entry.runId });
+          }
           continue;
         }
         if (!bot?.thread || active.has(item.id)) continue;
@@ -438,11 +487,12 @@ export function createWorkPool(deps: {
           )
             continue;
           if (entry.redispatches >= MAX_REDISPATCHES) {
-            if (entry.manualReviewRevision === fingerprint) continue;
-            const notice = await sendExhaustionNotice(tx, entry, signal).catch(() => {
+            const fallback = await sendExhaustionNotice(entry, signal).catch(() => {
               logger.warn("Work pool exhaustion notice deferred", { "run.id": entry.runId });
             });
-            if (notice) notices.push(notice);
+            const recipient = fallback && noticeRecipient(entry);
+            if (fallback && recipient)
+              notices.push(await recordExhaustionFallback(tx, entry, fallback, recipient));
             continue;
           }
         }
@@ -763,21 +813,19 @@ export function createWorkPool(deps: {
 
   async function recordNotice(
     tx: Prisma.TransactionClient,
-    run: Pick<WorkPoolRun, "threadId" | "spaceId" | "botId">,
+    recipient: WorkPoolNoticeRecipient,
     text: string,
   ) {
     const blocks = [{ kind: "text" as const, text }];
     const message = await createThreadMessageInTransaction(tx, {
-      threadId: run.threadId,
-      botId: run.botId,
+      threadId: recipient.threadId,
+      botId: recipient.botId,
       role: "system",
       blocks,
       markUnread: true,
     });
     const event = await appendEventInTransaction(tx, {
-      spaceId: run.spaceId,
-      threadId: run.threadId,
-      botId: run.botId,
+      ...recipient,
       type: "thread.message.created",
       payload: { messageId: message.id, messageSeq: message.seq, role: "system", blocks },
     });
@@ -897,7 +945,6 @@ export function createWorkPool(deps: {
           resumed &&
           (resumed.key !== key ||
             resumed.target !== target ||
-            !resumed.ready ||
             !matchesWorkPoolPlacement(resumed.ready, item))
         )
           return NEEDS_VERIFICATION;
@@ -923,6 +970,8 @@ export function createWorkPool(deps: {
                   check,
                 );
           if (commented === "manual") return undefined;
+          if (commented === "rejected" && !target)
+            return { error: "GitHub rejected the work pool comment", status: "rejected" };
           if (!commented || typeof commented === "string") return unconfirmed(commented);
           if (!target) return { commented: true };
           const cleared =

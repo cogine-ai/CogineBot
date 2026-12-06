@@ -126,6 +126,9 @@ describePostgres("GitHub Projects work pool", () => {
     const writes: string[] = [];
     let listAvailable = true;
     let noticeRateLimited = false;
+    let rejectComment = false;
+    let keepRejectedMarker = false;
+    let loseCommentWithoutMarker = false;
     let loseCommentResponse = false;
     let loseOwnerResponse = false;
     let loseStageResponse = false;
@@ -255,8 +258,11 @@ describePostgres("GitHub Projects work pool", () => {
           if (noticeRateLimited && input.body.includes("two retries"))
             return new Response(null, { status: 429, headers: { "retry-after": "0" } });
           writes.push("comment");
-          addComment(items.find(({ content }) => content.id === input.subjectId)!, input.body);
+          if (loseCommentWithoutMarker) throw new DOMException("fixture timeout", "TimeoutError");
+          if (!rejectComment || keepRejectedMarker)
+            addComment(items.find(({ content }) => content.id === input.subjectId)!, input.body);
           onComment?.();
+          if (rejectComment) return new Response(fakeToken, { status: 403 });
           if (loseCommentResponse) throw new DOMException("fixture timeout", "TimeoutError");
           const receipt = Response.json({
             data: { addComment: { commentEdge: { node: { id: "comment" } } } },
@@ -1425,6 +1431,206 @@ describePostgres("GitHub Projects work pool", () => {
       expect(lostAuthority.stage.name).toBe(stages.review);
       fixtureWriterValid = true;
       onComment = undefined;
+
+      const dispatch = async (entry: ReturnType<typeof item>) => {
+        items.splice(0, items.length, entry);
+        expect(await makePool(false).tick()).toBe(1);
+        return lease((await runFor(entry.id))!.runId!);
+      };
+      const finish = async (id: string) => {
+        await prisma.run.update({ where: { id }, data: { status: "completed" } });
+      };
+      const noticesWith = (threadId: string, snippet: string) =>
+        prisma.message
+          .findMany({ where: { threadId, role: "system" }, select: { blocks: true } })
+          .then((messages) =>
+            messages.filter(({ blocks }) => JSON.stringify(blocks).includes(snippet)),
+          );
+
+      const stopped = item("stopped-after-clear", stages.review);
+      const stoppedRun = await dispatch(stopped);
+      expect(await makePool(false).tool(stoppedRun, "work_pool_read", {})).toMatchObject({
+        status: "manual_review",
+      });
+      expect(await work.tool(stoppedRun, "work_pool_claim", {})).toEqual({ owner: "Review" });
+      afterOwnerReceipt = () => {
+        let readsAfterClear = 0;
+        beforeItemRead = async () => {
+          if (++readsAfterClear === 2) {
+            beforeItemRead = undefined;
+            failItemReads = 3;
+          }
+        };
+      };
+      writes.length = 0;
+      const stoppedMove = await work.tool(stoppedRun, "work_pool_move", {
+        stage: stages.decision,
+        body: "Stopped partial handoff",
+      });
+      afterOwnerReceipt = undefined;
+      expect(stoppedMove).toMatchObject({ status: "retryable" });
+      expect(await runFor(stopped.id)).toMatchObject({
+        pendingWrite: { step: "clear_owner", ready: { owner: null } },
+      });
+      await finish(stoppedRun.id);
+      await prisma.run.delete({ where: { id: stoppedRun.id } });
+      expect(await Promise.all([makePool(false).tick(), makePool(false).tick()])).toEqual([0, 0]);
+      expect(await makePool(false).tick()).toBe(0);
+      const partialNotices = await noticesWith(
+        stoppedRun.threadId,
+        "owner field was cleared and verified",
+      );
+      expect.soft(partialNotices).toHaveLength(1);
+      expect.soft(JSON.stringify(partialNotices)).toContain("stage change was not sent");
+      expect.soft(JSON.stringify(partialNotices)).toContain("Check the comment, owner and stage");
+      expect(writes).toEqual(["comment", "release"]);
+      expect(stopped).toMatchObject({ owner: null, stage: { name: stages.review } });
+
+      const rejected = item("ordinary-comment-rejected", stages.review);
+      const rejectedRun = await dispatch(rejected);
+      rejectComment = true;
+      const denied = await makePool(false).tool(rejectedRun, "work_pool_comment", {
+        body: "Private fixture comment text",
+      });
+      expect.soft(denied).toEqual({
+        error: "GitHub rejected the work pool comment",
+        status: "rejected",
+      });
+      expect(JSON.stringify(denied)).not.toContain(fakeToken);
+      expect
+        .soft(await runFor(rejected.id))
+        .toMatchObject({ pendingWrite: null, progressed: false });
+      await finish(rejectedRun.id);
+      await makePool(false).tick();
+      expect.soft(await runFor(rejected.id)).toMatchObject({ redispatches: 1 });
+
+      const later = item("ordinary-comment-rejected-read-failed", stages.review);
+      const laterRun = await dispatch(later);
+      onComment = () => {
+        failItemReads = 3;
+      };
+      expect(
+        await makePool(false).tool(laterRun, "work_pool_comment", { body: "Retry readback" }),
+      ).toMatchObject({ status: "needs_verification" });
+      onComment = undefined;
+      expect.soft(await runFor(later.id)).toMatchObject({
+        pendingWrite: { step: "comment", rejectedComment: true },
+        progressed: false,
+      });
+      await finish(laterRun.id);
+      writes.length = 0;
+      await makePool(false).tick();
+      await makePool(false).tick();
+      expect.soft(await runFor(later.id)).toMatchObject({ pendingWrite: null, redispatches: 1 });
+      expect(writes).toEqual([]);
+
+      const marked = item("ordinary-comment-confirmed-marker", stages.review);
+      const markedRun = await dispatch(marked);
+      keepRejectedMarker = true;
+      expect(
+        await makePool(false).tool(markedRun, "work_pool_comment", { body: "Has a marker" }),
+      ).toEqual({ commented: true });
+      expect(await runFor(marked.id)).toMatchObject({ pendingWrite: null, progressed: true });
+      keepRejectedMarker = false;
+
+      const changedPlacement = item("ordinary-comment-rejected-owner-changed", stages.review);
+      const changedPlacementRun = await dispatch(changedPlacement);
+      onComment = () => {
+        changedPlacement.owner = { text: "Human fixture owner" };
+      };
+      expect(
+        await makePool(false).tool(changedPlacementRun, "work_pool_comment", {
+          body: "Changed owner",
+        }),
+      ).toMatchObject({ status: "needs_verification" });
+      onComment = undefined;
+      rejectComment = false;
+      await finish(changedPlacementRun.id);
+      expect(await makePool(false).tick()).toBe(0);
+      expect(await runFor(changedPlacement.id)).toMatchObject({
+        pendingWrite: { step: "comment", conflict: true },
+        redispatches: 0,
+      });
+
+      const unknownComment = item("ordinary-comment-no-response", stages.review);
+      const unknownCommentRun = await dispatch(unknownComment);
+      loseCommentWithoutMarker = true;
+      writes.length = 0;
+      expect(
+        await makePool(false).tool(unknownCommentRun, "work_pool_comment", { body: "No receipt" }),
+      ).toMatchObject({ status: "needs_verification" });
+      loseCommentWithoutMarker = false;
+      await finish(unknownCommentRun.id);
+      expect(await makePool(false).tick()).toBe(0);
+      expect(await makePool(false).tick()).toBe(0);
+      expect(await runFor(unknownComment.id)).toMatchObject({
+        pendingWrite: { step: "comment" },
+        redispatches: 0,
+      });
+      expect((await runFor(unknownComment.id))?.pendingWrite).not.toHaveProperty("rejectedComment");
+      expect(writes).toEqual(["comment"]);
+
+      const exhaustAfterReading = async (entry: ReturnType<typeof item>) => {
+        const first = await dispatch(entry);
+        expect(await makePool(false).tool(first, "work_pool_read", {})).toMatchObject({
+          status: "manual_review",
+        });
+        for (let retry = 1; retry <= 2; retry++) {
+          await finish((await runFor(entry.id))!.runId!);
+          expect(await makePool(false).tick()).toBe(1);
+          expect(await runFor(entry.id)).toMatchObject({ redispatches: retry });
+        }
+        await finish((await runFor(entry.id))!.runId!);
+        return first.threadId;
+      };
+      const exhaustedIssue = item("issue-after-read", stages.review);
+      await exhaustAfterReading(exhaustedIssue);
+      expect(await Promise.all([makePool(false).tick(), makePool(false).tick()])).toEqual([0, 0]);
+      expect(await makePool(false).tick()).toBe(0);
+      expect
+        .soft(await runFor(exhaustedIssue.id))
+        .toMatchObject({ redispatches: 2, noticed: true });
+      expect
+        .soft(
+          exhaustedIssue.content.comments.nodes.filter(({ body }) => body.includes("two retries")),
+        )
+        .toHaveLength(1);
+
+      const exhaustedDraft = item("draft-after-read", stages.review, "DraftIssue");
+      const draftThread = await exhaustAfterReading(exhaustedDraft);
+      expect(await makePool(false).tick()).toBe(0);
+      expect(await makePool(false).tick()).toBe(0);
+      const draftNotices = await noticesWith(draftThread, "I stopped after two retries");
+      expect.soft(draftNotices).toHaveLength(1);
+      expect.soft(JSON.stringify(draftNotices)).toContain("Update the item or reopen it to resume");
+      expect
+        .soft(JSON.stringify(draftNotices))
+        .toContain("could not be posted safely on the board");
+      expect
+        .soft(await runFor(exhaustedDraft.id))
+        .toMatchObject({ redispatches: 2, noticed: true });
+
+      const deniedIssue = item("issue-notice-denied", stages.review);
+      const deniedThread = await exhaustAfterReading(deniedIssue);
+      rejectComment = true;
+      onComment = () => {
+        failItemReads = 3;
+      };
+      expect(await makePool(false).tick()).toBe(0);
+      onComment = undefined;
+      expect(await makePool(false).tick()).toBe(0);
+      expect(await makePool(false).tick()).toBe(0);
+      const denialNotices = (await noticesWith(deniedThread, "I stopped after two retries")).filter(
+        ({ blocks }) => JSON.stringify(blocks).includes(deniedIssue.content.url),
+      );
+      expect.soft(denialNotices).toHaveLength(1);
+      expect.soft(deniedIssue.content.comments.nodes).toHaveLength(1);
+      expect.soft(await runFor(deniedIssue.id)).toMatchObject({
+        noticed: true,
+        pendingWrite: null,
+        redispatches: 2,
+      });
+      rejectComment = false;
 
       project.public = true;
       await expect(makePool().tick()).rejects.toThrow("requires a private GitHub Project");

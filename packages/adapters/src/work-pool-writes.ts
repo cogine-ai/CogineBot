@@ -31,6 +31,9 @@ const pendingWrite = z.object({
   conflict: z.boolean().optional(),
   rejectedNotice: z.boolean().optional(),
   rejectedClaim: z.boolean().optional(),
+  rejectedComment: z.boolean().optional(),
+  noticeFallback: z.boolean().optional(),
+  partialHandoffNoticed: z.boolean().optional(),
   receipt: placement.optional(),
   ready: placement.optional(),
   runId: z.string().optional(),
@@ -51,12 +54,27 @@ export const NEEDS_VERIFICATION = {
 export function savedHandoff(entry: WorkPoolDispatch) {
   const parsed = pendingWrite.safeParse(entry.pendingWrite);
   if (!parsed.success || parsed.data.conflict || !parsed.data.ready) return;
-  return parsed.data;
+  return { ...parsed.data, ready: parsed.data.ready };
+}
+
+export function confirmedOwnerClear(entry: WorkPoolDispatch) {
+  const write = savedHandoff(entry);
+  if (
+    write?.step === "clear_owner" &&
+    write.target &&
+    write.runId &&
+    write.exclusive &&
+    write.ready.owner === null &&
+    write.receipt &&
+    sameWorkPoolStage(entry, write.ready) &&
+    matchesWorkPoolPlacement(write.receipt, write.ready)
+  )
+    return write;
 }
 
 export function sameWorkPoolStage(
   entry: { stage: string; stageVersion: string },
-  item: WorkPoolItem,
+  item: Pick<WorkPoolPlacement, "stage" | "stageVersion">,
 ) {
   return entry.stage === item.stage && entry.stageVersion === item.stageVersion;
 }
@@ -85,18 +103,23 @@ export function workPoolWrites(
   const read = () => provider.read(entry.itemId, signal);
   const hasComment = (key: string) => provider.hasComment(entry.itemId, key, signal);
   let previousIntent = pendingWrite.safeParse(entry.pendingWrite).data;
-  async function inspect(write: PendingWrite): Promise<WorkPoolItem | "rejected" | null> {
+  async function inspect(
+    write: PendingWrite,
+  ): Promise<WorkPoolItem | "rejected" | "notice_fallback" | null> {
     const needsComment = ["comment", "stage", "notice"].includes(write.step);
     const hasMarker = !needsComment || (await hasComment(write.key));
     const item = await read();
     if (!item) return null;
     const sameStage = sameWorkPoolStage(entry, item);
     const unchanged = matchesWorkPoolPlacement({ ...entry, ...write }, item);
-    if (unchanged && (write.rejectedClaim || (write.rejectedNotice && !hasMarker))) {
+    const rejected = write.rejectedNotice || write.rejectedClaim || write.rejectedComment;
+    if (unchanged && rejected && (write.rejectedClaim || !hasMarker)) {
+      // Keep this journal until the app notice and the deduplication state commit together.
+      if (write.step === "notice" && write.noticeFallback) return "notice_fallback";
       await save({ pendingWrite: Prisma.DbNull });
       return "rejected";
     }
-    if (!unchanged && (write.rejectedClaim || write.rejectedNotice)) {
+    if (!unchanged && rejected) {
       await save({ pendingWrite: { ...write, conflict: true } });
       return null;
     }
@@ -151,6 +174,7 @@ export function workPoolWrites(
         return false;
       try {
         const observed = await inspect(write);
+        if (observed === "notice_fallback") return observed;
         if (observed === "rejected") return true;
         if (!observed) return false;
         await settle(write, observed);
@@ -213,12 +237,21 @@ export function workPoolWrites(
         }
         if (!sentIntent) return "retryable";
         if (error instanceof WorkPoolRequestError && error.rejected) {
-          if (write.step === "notice") receipt = { ...write, rejectedNotice: true };
+          if (write.step === "notice") {
+            receipt = {
+              ...write,
+              rejectedNotice: true,
+              noticeFallback: error.reason !== "rate_limited",
+            };
+          }
           if (write.step === "claim") receipt = { ...write, rejectedClaim: true };
+          if (write.step === "comment" && write.target === null)
+            receipt = { ...write, rejectedComment: true };
         }
       }
       if (receipt !== write) await save({ pendingWrite: receipt });
       const observed = await inspect(receipt).catch(() => null);
+      if (observed === "notice_fallback") return "manual";
       if (observed && observed !== "rejected") await settle(receipt, observed);
       return observed;
     },

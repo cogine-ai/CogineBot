@@ -96,12 +96,20 @@ conversation shows when placement needs manual review, once per item revision.
 
 For an item that needs verification, inspect its comment, owner and stage, then
 complete the handoff on the board or explicitly reopen the issue if the Bot
-should resume. For a draft that must restart after review, retire the old item
-and continue on a fresh one. Automatic placement has no configuration switch.
+should resume. If the owner clear was verified and the Run ended before the
+stage change was sent, the conversation receives one notice with those details.
+For a draft that must restart after review, retire the old item and continue on
+a fresh one. Automatic placement has no configuration switch.
 A provider would need to enforce one serialized write path for every human,
 worker and automation that can change placement, including recovery, and
 verify that exclusivity through each write. Losing that guarantee requires
 manual review before any further placement changes.
+
+After two retries without progress on a revision, the work pool posts one
+exhaustion notice on the issue. If a draft cannot be written safely, or an
+explicit rejection and readback confirm the issue notice did not land, the Bot
+conversation receives the notice instead. A board outage defers delivery.
+An uncertain write stays in verification before any other notice is sent.
 
 Before upgrading the work pool, stop the old workers for the board, apply the
 database migrations, then start workers on the new version. Keep one worker
