@@ -980,7 +980,7 @@ export interface ArtifactPut {
 }
 
 export interface NotificationMessage {
-  kind: "completion" | "failure" | "help" | "takeover";
+  kind: "completion" | "failure" | "help" | "takeover" | "ready" | "stuck" | "proposal";
   title: string;
   body: string;
   botId: string;

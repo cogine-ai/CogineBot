@@ -1,7 +1,13 @@
 import { BOT_MESSAGE_TOO_LONG } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
-import { currentBotMessageHop, messageBot, returnBotMessageOutcome } from "./bot-messages.js";
+import {
+  currentBotMessageHop,
+  directPeerRunMustWait,
+  loadWhileYouWaitedSummary,
+  messageBot,
+  returnBotMessageOutcome,
+} from "./bot-messages.js";
 import type { ExecutorDeps } from "./executor.js";
 
 const run = {
@@ -832,5 +838,105 @@ describe("automatic outcome return", () => {
     expect(returned).toBe(true);
     expect(harness.enqueue).not.toHaveBeenCalled();
     expect(harness.deps.prisma.run.updateMany).toHaveBeenCalled();
+  });
+});
+
+describe("directPeerRunMustWait", () => {
+  const createdAt = new Date("2026-12-06T12:00:00.000Z");
+
+  function mockTx(
+    rows: Array<{
+      id: string;
+      status: string;
+      threadId: string;
+      startedAt?: Date | null;
+      createdAt?: Date;
+    }>,
+  ) {
+    const findFirst = vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+      const or = (where.OR ?? []) as Array<Record<string, unknown>>;
+      const matched = rows.find((row) => {
+        if (row.id === (where.id as { not?: string })?.not) return false;
+        return or.some((branch) => {
+          const status = branch.status;
+          if (typeof status === "string") {
+            if (row.status !== status) return false;
+            const qOr = (branch.OR ?? []) as Array<Record<string, unknown>>;
+            return qOr.some((q) => {
+              if ("startedAt" in q) return row.startedAt != null;
+              const lt = (q.createdAt as { lt?: Date })?.lt;
+              if (lt) return (row.createdAt ?? createdAt) < lt;
+              return false;
+            });
+          }
+          if (status && typeof status === "object" && "in" in status) {
+            const list = (status as { in: string[] }).in;
+            if (!list.includes(row.status)) return false;
+            if ("threadId" in branch) return row.threadId === branch.threadId;
+            return true;
+          }
+          return false;
+        });
+      });
+      return matched ? { id: matched.id } : null;
+    });
+    return { run: { findFirst } };
+  }
+
+  it("unblocks peer messages on a different thread when the bot is waiting_input or waiting_takeover", async () => {
+    for (const status of ["waiting_input", "waiting_takeover"]) {
+      const tx = mockTx([{ id: "paused", status, threadId: "thread-x" }]);
+      await expect(
+        directPeerRunMustWait(tx as never, {
+          id: "peer-1",
+          botId: "bot-a",
+          threadId: "thread-y",
+          createdAt,
+        }),
+      ).resolves.toBe(false);
+    }
+  });
+
+  it("still queues peer messages on the same thread as a waiting_input run", async () => {
+    const tx = mockTx([{ id: "paused", status: "waiting_input", threadId: "thread-x" }]);
+    await expect(
+      directPeerRunMustWait(tx as never, {
+        id: "peer-1",
+        botId: "bot-a",
+        threadId: "thread-x",
+        createdAt,
+      }),
+    ).resolves.toBe(true);
+  });
+
+  it("still blocks across threads when the bot is waiting_limit or running", async () => {
+    for (const status of ["waiting_limit", "running", "leased"]) {
+      const tx = mockTx([{ id: "active", status, threadId: "thread-x" }]);
+      await expect(
+        directPeerRunMustWait(tx as never, {
+          id: "peer-1",
+          botId: "bot-a",
+          threadId: "thread-y",
+          createdAt,
+        }),
+      ).resolves.toBe(true);
+    }
+  });
+
+  it("summarizes scratchpad updates made while paused", async () => {
+    const prisma = {
+      scratchpadItem: {
+        findMany: vi.fn(async () => [
+          { title: "PR #42", status: "open" },
+          { title: "Follow up", status: "done" },
+        ]),
+      },
+    };
+    const summary = await loadWhileYouWaitedSummary(prisma as never, {
+      spaceId: "space-1",
+      botId: "bot-a",
+      since: new Date("2026-12-06T11:00:00.000Z"),
+    });
+    expect(summary).toBe("While you waited: PR #42 (open); Follow up (done) changed.");
   });
 });

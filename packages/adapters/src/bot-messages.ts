@@ -35,25 +35,66 @@ import { isT3TerminalStatus } from "./t3-thread-wake.js";
 const DIRECT_BOT_MESSAGE_MAX_HOPS = 8;
 const PAUSED_SOURCE_STATUSES = ["waiting_input", "waiting_takeover"] as const;
 
+const PAUSED_HUMAN_WAIT_STATUSES = ["waiting_input", "waiting_takeover"] as const;
+const ALWAYS_BLOCKING_ACTIVE_STATUSES = ACTIVE_RUN_STATUSES.filter(
+  (status) => status !== "queued" && status !== "waiting_input" && status !== "waiting_takeover",
+);
+
 export async function directPeerRunMustWait(
   tx: Prisma.TransactionClient,
-  run: { id: string; botId: string; createdAt: Date },
+  run: { id: string; botId: string; threadId?: string; createdAt: Date },
 ): Promise<boolean> {
   const other = await tx.run.findFirst({
     where: {
       botId: run.botId,
       id: { not: run.id },
-      status: { in: [...ACTIVE_RUN_STATUSES] },
       OR: [
-        { status: { not: "queued" } },
-        { startedAt: { not: null } },
-        { createdAt: { lt: run.createdAt } },
-        { createdAt: run.createdAt, id: { lt: run.id } },
+        // Running, leased, and rate-limit waits still serialize across threads.
+        { status: { in: [...ALWAYS_BLOCKING_ACTIVE_STATUSES] } },
+        // Human waits (ask_user / takeover) only block messages targeting the same thread.
+        {
+          status: { in: [...PAUSED_HUMAN_WAIT_STATUSES] },
+          ...(run.threadId ? { threadId: run.threadId } : {}),
+        },
+        {
+          status: "queued",
+          OR: [
+            { startedAt: { not: null } },
+            { createdAt: { lt: run.createdAt } },
+            { createdAt: run.createdAt, id: { lt: run.id } },
+          ],
+        },
       ],
     },
     select: { id: true },
   });
   return other !== null;
+}
+
+/**
+ * Summarize items that changed for this Bot while a run was paused waiting on the owner,
+ * so the resumed turn knows about progress made on other threads without rereading them.
+ */
+export async function loadWhileYouWaitedSummary(
+  prisma: Pick<PrismaClient, "scratchpadItem">,
+  input: { spaceId: string; botId: string; since: Date },
+): Promise<string | undefined> {
+  const changed = await prisma.scratchpadItem.findMany({
+    where: {
+      spaceId: input.spaceId,
+      botId: input.botId,
+      updatedAt: { gt: input.since },
+    },
+    select: { title: true, status: true },
+    orderBy: [{ updatedAt: "desc" }],
+    take: 5,
+  });
+  if (changed.length === 0) return undefined;
+  const parts = changed.map((item) => {
+    const cleanTitle = item.title.replace(/\s+/g, " ").trim().slice(0, 80);
+    return `${cleanTitle} (${item.status})`;
+  });
+  return `While you waited: ${parts.join("; ")} changed.`;
 }
 
 export async function loadPeerInbox(db: Pick<PrismaClient, "message">, run: PeerRun) {

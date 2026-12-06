@@ -17,6 +17,7 @@ export const BUILTIN_TOOL_NAMES = [
   "request_takeover",
   "ask_user",
   "message_user",
+  "notify_owner",
   "request_secret",
   "connect_app",
   "request_t3_connection",
