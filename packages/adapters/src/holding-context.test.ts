@@ -122,4 +122,26 @@ describe("holding context formatting and urgency truncation", () => {
     expect(rendered).toContain("CRITICAL STUCK");
     expect(rendered).not.toContain("Routine item 19");
   });
+
+  it("caps long per-item notes so one verbose item cannot crowd out later urgent items", () => {
+    const rendered = formatHoldingContext(
+      [
+        item({
+          id: "verbose-1",
+          title: "Verbose urgent item",
+          attentionAt: new Date("2026-12-06T11:00:00.000Z"),
+          notes: "N".repeat(3_900),
+        }),
+        item({
+          id: "urgent-2",
+          title: "Second urgent item",
+          nextWakeAt: new Date("2026-12-06T12:10:00.000Z"),
+        }),
+      ],
+      { now },
+    )!;
+    expect(rendered).toContain("Verbose urgent item");
+    expect(rendered).toContain("…");
+    expect(rendered).toContain("Second urgent item");
+  });
 });

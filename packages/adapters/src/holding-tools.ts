@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { PrismaClient } from "@rakazo/db";
+import type { Prisma, PrismaClient } from "@rakazo/db";
 import type { ScratchpadNotesEdit } from "./scratchpad-tools.js";
 import {
   applyNotesEdit,
@@ -26,6 +26,8 @@ export const HOLDING_DELIVER_MODES = ["now", "next_look"] as const;
 export type HoldingDeliverMode = (typeof HOLDING_DELIVER_MODES)[number];
 
 export const MIN_WAKE_MINUTES = 1;
+export const MAX_WAKE_HORIZON_DAYS = 90;
+export const MAX_WAKE_MINUTES = MAX_WAKE_HORIZON_DAYS * 24 * 60;
 export const WAKE_NOTE_MAX = 500;
 export const CLOSE_SUMMARY_MAX = 500;
 export const DEFAULT_WATCH_TTL_MS = 14 * 24 * 60 * 60 * 1000;
@@ -175,6 +177,11 @@ export function parseHoldingNext(
     if (next.afterMinutes < MIN_WAKE_MINUTES) {
       return { error: `next.afterMinutes must be at least ${MIN_WAKE_MINUTES} minute.` };
     }
+    if (next.afterMinutes > MAX_WAKE_MINUTES) {
+      return {
+        error: `next.afterMinutes must be at most ${MAX_WAKE_HORIZON_DAYS} days (${MAX_WAKE_MINUTES} minutes).`,
+      };
+    }
     const minutes = Math.round(next.afterMinutes);
     hasTimer = true;
     cadenceMinutes = Math.max(MIN_WAKE_MINUTES, minutes);
@@ -193,6 +200,11 @@ export function parseHoldingNext(
     if (diffMs < MIN_WAKE_MINUTES * 60_000) {
       return {
         error: `next.at must be at least ${MIN_WAKE_MINUTES} minute in the future.`,
+      };
+    }
+    if (diffMs > MAX_WAKE_MINUTES * 60_000) {
+      return {
+        error: `next.at must be within ${MAX_WAKE_HORIZON_DAYS} days.`,
       };
     }
     hasTimer = true;
@@ -362,8 +374,20 @@ async function validateWatches(
   return { watches: resolved };
 }
 
-async function checkWatchCaps(
+type HoldingDbClient = PrismaClient | Prisma.TransactionClient;
+
+async function inHoldingTransaction<T>(
   prisma: PrismaClient,
+  fn: (tx: HoldingDbClient) => Promise<T>,
+): Promise<T> {
+  if (typeof prisma.$transaction === "function") {
+    return prisma.$transaction((tx) => fn(tx));
+  }
+  return fn(prisma);
+}
+
+async function checkWatchCaps(
+  prisma: HoldingDbClient,
   scope: { spaceId: string; botId: string; holdingId?: string },
   incomingCount: number,
 ): Promise<{ error: string } | undefined> {
@@ -391,7 +415,7 @@ async function checkWatchCaps(
 }
 
 async function replaceHoldingWatches(
-  prisma: PrismaClient,
+  prisma: HoldingDbClient,
   scope: { spaceId: string; userId: string; botId: string; holdingId: string },
   watches: readonly ParsedHoldingWatch[],
   now: Date,
@@ -453,7 +477,16 @@ export async function ensureStandingHolding(
     where: { spaceId: scope.spaceId, botId: scope.botId, userId: scope.userId, kind: "standing" },
     include: { watches: { where: { active: true } } },
   });
-  if (existing) return existing;
+  if (existing) {
+    if (existing.status !== "open") {
+      return deps.prisma.scratchpadItem.update({
+        where: { id: existing.id },
+        data: { status: "open" },
+        include: { watches: { where: { active: true } } },
+      });
+    }
+    return existing;
+  }
   const now = deps.now ? deps.now() : new Date();
   try {
     return await deps.prisma.scratchpadItem.create({
@@ -553,58 +586,65 @@ export async function addHoldingFromTool(
   const validated = await validateWatches(deps, input, watchesToCreate);
   if ("error" in validated) return validated;
 
-  const capError = await checkWatchCaps(deps.prisma, input, validated.watches.length);
-  if (capError) return capError;
-
   const nextWakeAt = status === "open" ? (parsedNext?.nextWakeAt ?? null) : null;
-  const row = await deps.prisma.scratchpadItem.create({
-    data: {
-      spaceId: input.spaceId,
-      botId: input.botId,
-      userId: input.userId,
-      kind: "held",
-      title,
-      status,
-      notes,
-      forBotId: input.forBotId?.trim() || null,
-      threadId: input.threadId ?? null,
-      nextWakeAt,
-      cadenceMinutes: status === "open" ? (parsedNext?.cadenceMinutes ?? null) : null,
-      wakeNote: parsedNext?.note ?? "",
-      quietIfNothingNew: parsedNext?.quietIfNothingNew ?? false,
-      planRequired: true,
-    },
+  const committed = await inHoldingTransaction(deps.prisma, async (tx) => {
+    const capError = await checkWatchCaps(tx, input, validated.watches.length);
+    if (capError) return capError;
+
+    const row = await tx.scratchpadItem.create({
+      data: {
+        spaceId: input.spaceId,
+        botId: input.botId,
+        userId: input.userId,
+        kind: "held",
+        title,
+        status,
+        notes,
+        forBotId: input.forBotId?.trim() || null,
+        threadId: input.threadId ?? null,
+        nextWakeAt,
+        cadenceMinutes: status === "open" ? (parsedNext?.cadenceMinutes ?? null) : null,
+        wakeNote: parsedNext?.note ?? "",
+        quietIfNothingNew: parsedNext?.quietIfNothingNew ?? false,
+        planRequired: true,
+      },
+    });
+
+    if (validated.watches.length > 0) {
+      await replaceHoldingWatches(
+        tx,
+        { spaceId: input.spaceId, userId: input.userId, botId: input.botId, holdingId: row.id },
+        validated.watches,
+        now,
+      );
+    }
+
+    const full = await tx.scratchpadItem.findUniqueOrThrow({
+      where: { id: row.id },
+      include: { watches: { where: { active: true } } },
+    });
+    return { full };
   });
 
-  if (validated.watches.length > 0) {
-    await replaceHoldingWatches(
-      deps.prisma,
-      { spaceId: input.spaceId, userId: input.userId, botId: input.botId, holdingId: row.id },
-      validated.watches,
-      now,
-    );
-    for (const watch of validated.watches) {
-      await deps.onWatchAttached?.({
-        spaceId: input.spaceId,
-        userId: input.userId,
-        botId: input.botId,
-        holdingId: row.id,
-        watch,
-      });
-    }
+  if ("error" in committed) return committed;
+
+  for (const watch of validated.watches) {
+    await deps.onWatchAttached?.({
+      spaceId: input.spaceId,
+      userId: input.userId,
+      botId: input.botId,
+      holdingId: committed.full.id,
+      watch,
+    });
   }
 
   if (nextWakeAt) {
-    await deps.onNextWakeScheduled?.(row.id, nextWakeAt);
+    await deps.onNextWakeScheduled?.(committed.full.id, nextWakeAt);
   }
 
-  const full = await deps.prisma.scratchpadItem.findUniqueOrThrow({
-    where: { id: row.id },
-    include: { watches: { where: { active: true } } },
-  });
   return {
-    item: mapScratchpadItem(full),
-    summary: formatHoldingCommitment(full, now),
+    item: mapScratchpadItem(committed.full),
+    summary: formatHoldingCommitment(committed.full, now),
   };
 }
 
@@ -686,107 +726,131 @@ export async function updateHoldingFromTool(
   if (parsedNext?.waitFor !== undefined) {
     const validated = await validateWatches(deps, input, parsedNext.waitFor);
     if ("error" in validated) return validated;
-    const capError = await checkWatchCaps(
-      deps.prisma,
-      { spaceId: input.spaceId, botId: input.botId, holdingId: targetId },
-      validated.watches.length,
-    );
-    if (capError) return capError;
     validatedWatches = validated.watches;
   }
 
   for (let attempt = 0; attempt < NOTES_EDIT_ATTEMPTS; attempt += 1) {
-    const existing = await deps.prisma.scratchpadItem.findFirst({ where: scope });
-    if (!existing) return { error: "Holding item not found." };
-    const standingItem = isStanding || existing.kind === "standing";
+    const txOutcome = await inHoldingTransaction(deps.prisma, async (tx) => {
+      const existing = await tx.scratchpadItem.findFirst({ where: scope });
+      if (!existing) return { error: "Holding item not found." } as const;
+      const standingItem = isStanding || existing.kind === "standing";
 
-    if (standingItem && input.status?.trim() === "parked") {
-      return { error: "Your standing item stays open; update its next wake instead." };
-    }
-
-    const nextStatus = input.status?.trim() ?? existing.status;
-    const parking = nextStatus === "parked";
-
-    const data: Record<string, unknown> = {
-      planRequired: true,
-    };
-    if (input.title !== undefined) data.title = input.title.trim();
-    if (input.status !== undefined) data.status = nextStatus;
-    if (input.notes !== undefined) data.notes = input.notes.trim();
-    if (inPlace) {
-      const edited = applyNotesEdit(existing.notes, input);
-      if ("error" in edited) return edited;
-      data.notes = edited.notes;
-    }
-
-    if (parking) {
-      data.nextWakeAt = null;
-      data.missedPlans = 0;
-      data.attentionAt = null;
-    } else if (parsedNext) {
-      if (parsedNext.hasTimer && parsedNext.nextWakeAt) {
-        data.nextWakeAt = parsedNext.nextWakeAt;
-        if (parsedNext.cadenceMinutes !== undefined) {
-          data.cadenceMinutes = parsedNext.cadenceMinutes;
-        }
-        // An explicit timer on standing duties marks an intentional look unless quietIfNothingNew is explicitly requested.
-        if (standingItem && parsedNext.quietIfNothingNew === undefined) {
-          data.quietIfNothingNew = false;
-        }
+      if (standingItem && input.status?.trim() === "parked") {
+        return { error: "Your standing item stays open; update its next wake instead." } as const;
       }
-      if (parsedNext.note !== undefined) data.wakeNote = parsedNext.note;
-      if (parsedNext.quietIfNothingNew !== undefined) {
-        data.quietIfNothingNew = parsedNext.quietIfNothingNew;
+
+      if (input.next !== undefined && input.status === undefined && existing.status === "parked") {
+        return {
+          error: 'Item is parked; pass status: "open" to schedule a next wake.',
+        } as const;
       }
-      if (parsedNext.hasTimer || (validatedWatches && validatedWatches.length > 0)) {
+
+      const nextStatus = input.status?.trim() ?? existing.status;
+      const parking = nextStatus === "parked";
+
+      if (!parking && validatedWatches && validatedWatches.length > 0) {
+        const capError = await checkWatchCaps(
+          tx,
+          { spaceId: input.spaceId, botId: input.botId, holdingId: existing.id },
+          validatedWatches.length,
+        );
+        if (capError) return capError;
+      }
+
+      const data: Record<string, unknown> = {
+        planRequired: true,
+      };
+      if (input.title !== undefined) data.title = input.title.trim();
+      if (input.status !== undefined) data.status = nextStatus;
+      if (input.notes !== undefined) data.notes = input.notes.trim();
+      if (inPlace) {
+        const edited = applyNotesEdit(existing.notes, input);
+        if ("error" in edited) return edited;
+        data.notes = edited.notes;
+      }
+
+      if (parking) {
+        data.nextWakeAt = null;
         data.missedPlans = 0;
         data.attentionAt = null;
+      } else if (parsedNext) {
+        if (parsedNext.hasTimer && parsedNext.nextWakeAt) {
+          data.nextWakeAt = parsedNext.nextWakeAt;
+          if (parsedNext.cadenceMinutes !== undefined) {
+            data.cadenceMinutes = parsedNext.cadenceMinutes;
+          }
+          // An explicit timer on standing duties marks an intentional look unless quietIfNothingNew is explicitly requested.
+          if (standingItem && parsedNext.quietIfNothingNew === undefined) {
+            data.quietIfNothingNew = false;
+          }
+        }
+        if (parsedNext.note !== undefined) data.wakeNote = parsedNext.note;
+        if (parsedNext.quietIfNothingNew !== undefined) {
+          data.quietIfNothingNew = parsedNext.quietIfNothingNew;
+        }
+        if (parsedNext.hasTimer || (validatedWatches && validatedWatches.length > 0)) {
+          data.missedPlans = 0;
+          data.attentionAt = null;
+        }
       }
-    }
 
-    const [updated] = await deps.prisma.scratchpadItem.updateManyAndReturn({
-      where: inPlace ? { ...scope, notes: existing.notes } : scope,
-      data,
-    });
-    if (!updated) {
-      if (!inPlace) return { error: "Holding item not found." };
-      continue;
-    }
-
-    if (parking) {
-      await deps.prisma.holdingWatch.updateMany({
-        where: { holdingId: updated.id, active: true },
-        data: { active: false },
+      const [updated] = await tx.scratchpadItem.updateManyAndReturn({
+        where: inPlace ? { ...scope, notes: existing.notes } : scope,
+        data,
       });
-    } else if (validatedWatches !== undefined) {
-      await replaceHoldingWatches(
-        deps.prisma,
-        { spaceId: input.spaceId, userId: input.userId, botId: input.botId, holdingId: updated.id },
-        validatedWatches,
-        now,
-      );
+      if (!updated) {
+        if (!inPlace) return { error: "Holding item not found." } as const;
+        return { retry: true } as const;
+      }
+
+      if (parking) {
+        await tx.holdingWatch.updateMany({
+          where: { holdingId: updated.id, active: true },
+          data: { active: false },
+        });
+      } else if (validatedWatches !== undefined) {
+        await replaceHoldingWatches(
+          tx,
+          {
+            spaceId: input.spaceId,
+            userId: input.userId,
+            botId: input.botId,
+            holdingId: updated.id,
+          },
+          validatedWatches,
+          now,
+        );
+      }
+
+      const full = await tx.scratchpadItem.findUniqueOrThrow({
+        where: { id: updated.id },
+        include: { watches: { where: { active: true } } },
+      });
+      return { full, parking } as const;
+    });
+
+    if ("retry" in txOutcome) continue;
+    if ("error" in txOutcome) return txOutcome;
+
+    if (!txOutcome.parking && validatedWatches !== undefined) {
       for (const watch of validatedWatches) {
         await deps.onWatchAttached?.({
           spaceId: input.spaceId,
           userId: input.userId,
           botId: input.botId,
-          holdingId: updated.id,
+          holdingId: txOutcome.full.id,
           watch,
         });
       }
     }
 
-    if (!parking && parsedNext?.hasTimer && parsedNext.nextWakeAt) {
-      await deps.onNextWakeScheduled?.(updated.id, parsedNext.nextWakeAt);
+    if (!txOutcome.parking && parsedNext?.hasTimer && parsedNext.nextWakeAt) {
+      await deps.onNextWakeScheduled?.(txOutcome.full.id, parsedNext.nextWakeAt);
     }
 
-    const full = await deps.prisma.scratchpadItem.findUniqueOrThrow({
-      where: { id: updated.id },
-      include: { watches: { where: { active: true } } },
-    });
     return {
-      item: mapScratchpadItem(full),
-      summary: formatHoldingCommitment(full, now),
+      item: mapScratchpadItem(txOutcome.full),
+      summary: formatHoldingCommitment(txOutcome.full, now),
     };
   }
 

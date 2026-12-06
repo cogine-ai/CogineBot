@@ -1238,7 +1238,7 @@ model ScratchpadItem {
 
   @@index([spaceId, botId, status])
   @@index([spaceId, botId, updatedAt])
-  @@index([status, nextWakeAt])
+  // Partial index "scratchpad_items_due_idx" (WHERE status = 'open' AND nextWakeAt IS NOT NULL) is maintained in SQL migrations.
   @@map("scratchpad_items")
   @@schema("public")
 }

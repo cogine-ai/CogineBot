@@ -733,6 +733,11 @@ export function createRouter(deps: RouterDeps) {
         if (input.status !== undefined && !isScratchpadStatus(input.status)) {
           throw new ORPCError("BAD_REQUEST", { message: "Invalid scratchpad status." });
         }
+        if (existing.kind === "standing" && input.status === "done") {
+          throw new ORPCError("BAD_REQUEST", {
+            message: "Standing duties cannot be marked done; park them instead.",
+          });
+        }
         const closing = input.status === "done" || input.status === "parked";
         const row = await deps.prisma.$transaction(async (tx) => {
           const updated = await tx.scratchpadItem.update({
@@ -772,6 +777,11 @@ export function createRouter(deps: RouterDeps) {
           },
         });
         if (!existing) throw new IsolationError();
+        if (existing.kind === "standing") {
+          throw new ORPCError("BAD_REQUEST", {
+            message: "Standing duties cannot be deleted.",
+          });
+        }
         await deps.prisma.scratchpadItem.delete({ where: { id: existing.id } });
         return { ok: true as const };
       }),

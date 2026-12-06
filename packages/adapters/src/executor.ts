@@ -2688,10 +2688,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
             : loadAgentMemoryDocuments(deps.memory, bot.id, context),
           messagingChannelRun
             ? Promise.resolve("")
-            : loadAgentScratchpadContext(deps, {
-                spaceId: run.spaceId,
-                botId: bot.id,
-              }),
+            : savedUserTimezone(deps.prisma, bot.userId).then((timeZone) =>
+                loadAgentScratchpadContext(deps, {
+                  spaceId: run.spaceId,
+                  botId: bot.id,
+                  timeZone: timeZone ?? undefined,
+                }),
+              ),
           messagingChannelRun || !deps.ticketBoardEnabled
             ? Promise.resolve(undefined)
             : loadAgentTicketContext(deps, {
