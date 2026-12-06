@@ -147,7 +147,7 @@ export function t3SessionFixture() {
         const grown =
           session.commandReads >= 2 ||
           (session.commandReads === 1 && session.reads > session.lastCommandRead);
-        const command = "$ wc -l source.csv\n";
+        const command = "/bin/zsh -lc 'wc -l source.csv'\n";
         const commandText =
           command +
           "240 source.csv" +
@@ -160,7 +160,10 @@ export function t3SessionFixture() {
         const diff = "reports/import.txt\n+1 -1\n@@ -1 +1 @@\n-Status: Pending\n+Status: Checked";
         const rows = [
           { type: "user_message", text: session.prompt },
-          { type: "assistant_message", text: "I found the source export and the import summary." },
+          {
+            type: "assistant_message",
+            text: "I found the **source export** and the [import summary](/tmp/sample/import.txt).",
+          },
           {
             type: "command_execution",
             text: commandText,
@@ -171,6 +174,8 @@ export function t3SessionFixture() {
                 ? "2026-01-01T00:00:01.000Z"
                 : "2026-01-01T00:00:00.000Z",
           },
+          { type: "notification", text: "[]" },
+          { type: "command_execution", text: "head -n 1 source.csv\nrecord_id,status" },
           { type: "file_change", text: diff, cut: diff.indexOf("+Status") },
           { type: "error", text: "The first exception check used a missing input." },
           {
@@ -185,9 +190,9 @@ export function t3SessionFixture() {
         const visibleCount = done
           ? rows.length
           : session.reads >= 4
-            ? 6
+            ? 8
             : session.reads >= 3
-              ? 4
+              ? 6
               : 2;
         const visible = rows
           .slice(0, visibleCount)

@@ -7,6 +7,7 @@ describe("built-in bot templates", () => {
       {
         templateId: "research-v1",
         version: 1,
+        color: "#6AA8F0::shape_3",
         role: "general",
         name: "资料研究",
         title: "查证资料并给出来源",
@@ -19,6 +20,7 @@ describe("built-in bot templates", () => {
       {
         templateId: "documents-v1",
         version: 1,
+        color: "#A982F0::shape_6",
         role: "general",
         name: "文档整理",
         title: "把材料整理成可交付文档",
@@ -31,6 +33,7 @@ describe("built-in bot templates", () => {
       {
         templateId: "email-draft-v1",
         version: 1,
+        color: "#F08DB6::shape_10",
         role: "general",
         name: "邮件草稿",
         title: "整理邮件并准备回复",
@@ -43,6 +46,7 @@ describe("built-in bot templates", () => {
       {
         templateId: "product-v1",
         version: 1,
+        color: "#F3AE6F::shape_4",
         role: "product",
         name: "产品",
         title: "把想法变成需求并验收结果",
@@ -54,6 +58,7 @@ describe("built-in bot templates", () => {
       {
         templateId: "coding-v1",
         version: 1,
+        color: "#A5ADEB::shape_1",
         role: "coding",
         name: "编程",
         title: "实现并验证代码改动",
@@ -76,6 +81,7 @@ describe("built-in bot templates", () => {
       {
         templateId: "testing-v1",
         version: 1,
+        color: "#8DC9AC::shape_0",
         role: "testing",
         name: "测试",
         title: "独立验收并反馈问题",

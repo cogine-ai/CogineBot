@@ -170,6 +170,7 @@ export function createBotCreation(options: {
         const submitted: BotCreationSubmission = Object.freeze({
           draft: Object.freeze({
             name: input.draft.name,
+            ...(parsedDraft.color ? { color: parsedDraft.color } : {}),
             title: input.draft.title,
             description: input.draft.description,
             instructions: input.draft.instructions,

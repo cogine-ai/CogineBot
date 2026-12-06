@@ -32,6 +32,8 @@ vi.mock("@lingui/react/macro", () => {
   return { useLingui: () => ({ t }), Trans: ({ children }: { children: ReactNode }) => children };
 });
 vi.mock("@rakazo/ui-web", () => ({
+  BotAvatar: () => null,
+  cn: (...classes: Array<string | undefined | false>) => classes.filter(Boolean).join(" "),
   Button: ({
     variant: _variant,
     size: _size,
@@ -849,6 +851,11 @@ describe("independent execution rules", () => {
         />,
       ),
     );
+    await act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Blank bot")!
+        .click(),
+    );
     const name = container.querySelector<HTMLInputElement>('[id$="-name"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(name, "Ada");
@@ -966,6 +973,11 @@ describe("full instruction draft limits", () => {
         />,
       ),
     );
+    await act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Blank bot")!
+        .click(),
+    );
     const name = container.querySelector<HTMLInputElement>('[id$="-name"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(name, "Ada");
@@ -987,7 +999,7 @@ describe("full instruction draft limits", () => {
     await setInstructions("R".repeat(20_000));
     await act(async () =>
       [...container.querySelectorAll("button")]
-        .find((button) => button.textContent === "Create")!
+        .find((button) => button.textContent === "Retry")!
         .click(),
     );
     expect(create).toHaveBeenCalledExactlyOnceWith(

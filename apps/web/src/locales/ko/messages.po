@@ -8188,6 +8188,22 @@ msgstr "계획"
 msgid "To-do list"
 msgstr "할 일 목록"
 
+#: src/pages/shell/bot-panel.tsx
+msgid "Templates"
+msgstr "템플릿"
+
+#: src/pages/shell/bot-panel.tsx
+msgid "Bot package, Grok JSON, or Agent backup"
+msgstr "Bot 패키지, Grok JSON 또는 에이전트 백업"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "{count, plural, one {Ran # command} other {Ran # commands}}"
+msgstr "{count, plural, other {명령 #개 실행}}"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "{failures, plural, one {# failed} other {# failed}}"
+msgstr "{failures, plural, other {#개 실패}}"
+
 #: src/pages/AccountSettingsOverlay.tsx
 msgid "Theme"
 msgstr "테마"

@@ -27,6 +27,7 @@ test("create opens the existing form and sidebar keeps a compact avatar rail", a
 
   await picker.getByTestId("create-new-bot").click();
   const form = page.getByTestId("create-bot-form");
+  await form.getByRole("button", { name: "Blank bot", exact: true }).click();
   await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "create");
   await expect(form).toBeVisible();
   await expect(form.locator("label:has-text('Name') input")).toBeVisible();
@@ -155,6 +156,7 @@ test("second bot from plus opens create form before persist", async ({ page }, t
 
   await openNewBot(page);
   const form = page.getByTestId("create-bot-form");
+  await form.getByRole("button", { name: "Blank bot", exact: true }).click();
   await expect(form).toBeVisible();
   await form.locator("label:has-text('Name') input").fill("Researcher");
   await form.locator("label:has-text('Title') input").fill("Finds sources");

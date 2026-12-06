@@ -124,6 +124,7 @@ export async function createBotFromPicker(
   const name = options.name ?? "New Bot";
   await openNewBot(page);
   const form = page.getByTestId("create-bot-form");
+  await form.getByRole("button", { name: "Blank bot", exact: true }).click();
   await form.locator("label:has-text('Name') input").fill(name);
   if (options.title != null) {
     await form.locator("label:has-text('Title') input").fill(options.title);

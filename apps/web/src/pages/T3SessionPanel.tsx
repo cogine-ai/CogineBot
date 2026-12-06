@@ -4,12 +4,12 @@ import { useExternalLinkOpener } from "@rakazo/chat-ui/web";
 import type { T3SessionEntry, T3SessionPage, T3SessionRef } from "@rakazo/contracts";
 import { t3SessionLink } from "@rakazo/contracts";
 import { Button, cn } from "@rakazo/ui-web";
-import { ArrowUpRight, X } from "lucide-react";
+import { ExternalLink, TriangleAlert, X } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { Shimmer } from "../components/ai/primitives";
 import { rpc } from "../lib/rpc";
 import { transcriptIsNearEnd } from "../lib/transcript-scroll";
-import { T3ActivityEntry } from "./T3ActivityEntry";
+import { T3ActivityEntry, T3CommandGroup } from "./T3ActivityEntry";
+import { groupT3Activity } from "./t3-activity";
 
 const statusColor: Record<T3SessionPage["status"], string> = {
   running: "bg-foreground",
@@ -32,7 +32,8 @@ export function T3SessionPanel({
   const titleId = useId();
   const [page, setPage] = useState<T3SessionPage>();
   const [error, setError] = useState<"denied" | "connection">();
-  const [retryCount, setRetryCount] = useState(0);
+  const [retrying, setRetrying] = useState(false);
+  const retry = useRef<() => void>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
   const { environmentId, threadId } = session;
@@ -43,6 +44,10 @@ export function T3SessionPanel({
     let afterPosition = -1;
     let finalSweep = false;
     const entries = new Map<number, T3SessionEntry>();
+    setError(undefined);
+    setPage(undefined);
+    setRetrying(false);
+    followOutput.current = true;
 
     async function read() {
       try {
@@ -92,15 +97,22 @@ export function T3SessionPanel({
           return;
         }
         setError("connection");
+      } finally {
+        if (!controller.signal.aborted) setRetrying(false);
       }
     }
 
+    retry.current = () => {
+      setRetrying(true);
+      void read();
+    };
     void read();
     return () => {
+      retry.current = null;
       controller.abort();
       clearTimeout(timer);
     };
-  }, [environmentId, threadId, spaceId, retryCount]);
+  }, [environmentId, threadId, spaceId]);
 
   useLayoutEffect(() => {
     if (scroll.current && followOutput.current)
@@ -116,9 +128,15 @@ export function T3SessionPanel({
 
   return (
     <section aria-labelledby={titleId} className="flex min-h-0 flex-1 flex-col bg-background">
-      <header className="border-b border-border px-4 py-3">
-        <div className="flex items-start justify-between gap-2">
-          <h2 id={titleId} dir="auto" className="min-w-0 wrap-anywhere pt-1 text-sm font-semibold">
+      <header className="shrink-0 border-b border-border">
+        <div className="flex h-14 items-center gap-2.5 px-5">
+          <img src="/t3-code.png" alt="" className="size-5 shrink-0 rounded-md object-contain" />
+          <h2
+            id={titleId}
+            dir="auto"
+            className="min-w-0 flex-1 truncate text-[15px] font-semibold"
+            title={page?.title}
+          >
             {page?.title || t`T3 session`}
           </h2>
           <div className="flex shrink-0 items-center gap-1">
@@ -127,20 +145,27 @@ export function T3SessionPanel({
               size="icon-sm"
               title={t`Open in T3`}
               aria-label={t`Open in T3`}
+              className="text-muted-foreground"
               onClick={() => open(t3SessionLink(session))}
             >
-              <ArrowUpRight size={16} aria-hidden="true" />
+              <ExternalLink size={14} aria-hidden="true" />
             </Button>
-            <Button variant="ghost" size="icon-sm" aria-label={t`Close panel`} onClick={onClose}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t`Close panel`}
+              className="text-muted-foreground"
+              onClick={onClose}
+            >
               <X size={16} aria-hidden="true" />
             </Button>
           </div>
         </div>
         {page ? (
-          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <div className="flex h-9 min-w-0 items-center gap-2.5 border-t border-border px-5 text-xs text-muted-foreground">
             <span
               role="status"
-              className="inline-flex items-center gap-1.5 font-medium text-foreground"
+              className="inline-flex shrink-0 items-center gap-1.5 font-medium text-foreground"
             >
               <span
                 aria-hidden="true"
@@ -148,10 +173,12 @@ export function T3SessionPanel({
               />
               {labels[page.status]}
             </span>
-            <span dir="auto" className="wrap-anywhere">
+            <span aria-hidden="true">·</span>
+            <span dir="auto" className="min-w-0 truncate" title={page.botName}>
               {page.botName}
             </span>
-            <time dateTime={page.startedAt}>
+            <span aria-hidden="true">·</span>
+            <time dateTime={page.startedAt} className="min-w-0 truncate">
               {new Intl.DateTimeFormat(i18n.locale || "en", {
                 dateStyle: "medium",
                 timeStyle: "short",
@@ -160,29 +187,31 @@ export function T3SessionPanel({
           </div>
         ) : null}
       </header>
-      {error ? (
-        <div className="flex items-center justify-between gap-2 px-4 py-3">
-          <p role="status" className="text-sm text-muted-foreground">
+      {error === "connection" && page ? (
+        <div className="flex items-center justify-between gap-2 border-b border-border px-5 py-1">
+          <p role="alert" className="flex items-center gap-2 text-sm text-muted-foreground">
+            <TriangleAlert size={14} aria-hidden className="shrink-0 text-warning" />
+            {t`Could not refresh the T3 session.`}
+          </p>
+          <Button size="sm" variant="ghost" disabled={retrying} onClick={() => retry.current?.()}>
+            {retrying ? t`Loading…` : t`Retry`}
+          </Button>
+        </div>
+      ) : null}
+      {!page ? (
+        <div className="grid flex-1 place-content-center gap-2 px-4 text-center text-sm text-muted-foreground">
+          <p role="status">
             {error === "denied"
               ? t`You don’t have access to this T3 session.`
-              : t`Could not refresh the T3 session.`}
+              : error === "connection"
+                ? t`Could not refresh the T3 session.`
+                : t`Loading…`}
           </p>
           {error === "connection" ? (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setError(undefined);
-                setRetryCount((count) => count + 1);
-              }}
-            >
-              {t`Retry`}
+            <Button size="sm" variant="ghost" disabled={retrying} onClick={() => retry.current?.()}>
+              {retrying ? t`Loading…` : t`Retry`}
             </Button>
           ) : null}
-        </div>
-      ) : !page ? (
-        <div role="status" className="px-4 py-3 text-sm">
-          <Shimmer>{t`Loading…`}</Shimmer>
         </div>
       ) : null}
       <div
@@ -192,18 +221,37 @@ export function T3SessionPanel({
         onScroll={(event) => {
           followOutput.current = transcriptIsNearEnd(event.currentTarget);
         }}
-        className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
+        className={cn("rk-scroll min-h-0 flex-1 overflow-y-auto p-5", !page && "hidden")}
       >
-        <ol className="space-y-4">
-          {page?.entries.map((entry) => (
-            <T3ActivityEntry
-              key={entry.position}
-              entry={entry}
-              botName={page.botName}
-              session={session}
-              spaceId={spaceId}
-            />
-          ))}
+        <ol
+          className={cn(
+            "flex min-h-full flex-col gap-4",
+            (page?.status === "running" || page?.status === "blocked") &&
+              error !== "connection" &&
+              "justify-end",
+          )}
+        >
+          {page
+            ? groupT3Activity(page.entries).map((group) =>
+                group.kind === "commands" ? (
+                  <T3CommandGroup
+                    key={group.entries[0]!.position}
+                    entries={group.entries}
+                    session={session}
+                    spaceId={spaceId}
+                  />
+                ) : (
+                  <T3ActivityEntry
+                    key={group.entry.position}
+                    entry={group.entry}
+                    botName={page.botName}
+                    session={session}
+                    spaceId={spaceId}
+                    showSpeaker={group.showSpeaker}
+                  />
+                ),
+              )
+            : null}
         </ol>
       </div>
       {dialog}

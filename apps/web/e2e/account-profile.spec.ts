@@ -119,6 +119,7 @@ test("bot description and raw rules save independently, with a visible stale-edi
   await completeOnboarding(page);
   await openNewBot(page);
   const form = page.getByTestId("create-bot-form");
+  await form.getByRole("button", { name: "Blank bot", exact: true }).click();
   const original = "  # Private rules\n\nKeep every blank line.\n\n";
   await form.getByLabel("Name", { exact: true }).fill("Separate profile");
   await form.getByLabel("Description", { exact: true }).fill("Public division");
@@ -224,6 +225,7 @@ test("oversized instructions stay intact and are rejected before profile writes"
   await completeOnboarding(page);
   await openNewBot(page);
   const form = page.getByTestId("create-bot-form");
+  await form.getByRole("button", { name: "Blank bot", exact: true }).click();
   const rules = "R".repeat(20_001);
   await form.getByRole("textbox", { name: "Name", exact: true }).fill("Full rules draft");
   const createRules = form.getByRole("textbox", { name: "Instructions", exact: true });
@@ -242,7 +244,7 @@ test("oversized instructions stay intact and are rejected before profile writes"
   await expect(createRules).toHaveValue(rules);
   expect(creates).toBe(0);
   await createRules.fill("Accepted rules");
-  await form.getByRole("button", { name: "Create", exact: true }).click();
+  await form.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(page.getByPlaceholder("Message Full rules draft")).toBeVisible();
   const botId = activeBotId(page);
   await page.locator("main").getByRole("button", { name: "Full rules draft", exact: true }).click();

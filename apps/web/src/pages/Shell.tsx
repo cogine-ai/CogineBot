@@ -7049,7 +7049,13 @@ export function ShellPage() {
         panel !== "settings" &&
         panel !== "t3-session" &&
         (active || activeGroup || panel === "create") ? (
-          <div className="rk-scroll h-full w-full overflow-y-auto px-5 py-[17px]">
+          <div
+            className={
+              panel === "create"
+                ? "h-full w-full overflow-hidden"
+                : "rk-scroll h-full w-full overflow-y-auto px-5 py-[17px]"
+            }
+          >
             {panel !== "routine" &&
             panel !== "create" &&
             panel !== "create-group" &&
