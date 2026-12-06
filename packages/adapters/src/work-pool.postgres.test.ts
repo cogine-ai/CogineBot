@@ -1,17 +1,27 @@
 import { randomUUID } from "node:crypto";
-import type { BackgroundJob } from "@rakazo/adapter-kit";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { BackgroundJob, ConnectorTool, MemoryStore } from "@rakazo/adapter-kit";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { isBackgroundRunTrigger } from "@rakazo/core";
-import { createDb, finalizeRun } from "@rakazo/db";
+import { createDb, createThreadEvents, finalizeRun } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { selectBuiltinToolsForRun } from "./executor/model-request.js";
+import { createRunExecutor } from "./executor.js";
+import { FakeSandboxProvider } from "./fake-sandbox.js";
 import { GitHubWorkPool } from "./github-work-pool.js";
+import { LocalAgentHomeStore } from "./home.js";
 import { createRunTrust } from "./run-trust.js";
+import { ScriptedAgentRuntime } from "./scripted-runtime.js";
+import { EncryptedSecretStore } from "./secrets.js";
 import {
   applyT3Observation,
+  applyT3PushObservation,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
 } from "./t3-thread-binding.js";
+import { pollT3Thread, reconcileT3ThreadWatches } from "./t3-thread-poll.js";
 import { t3WakeNonce } from "./t3-thread-wake.js";
 import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 import { createWorkPool } from "./work-pool.js";
@@ -533,11 +543,217 @@ describePostgres("GitHub Projects work pool", () => {
       expect(fixAssignment.botId).toBe(coding.botId);
       expect(fixAssignment.run?.task.prompt).toContain("fixture-t3-thread");
 
-      const fix = await lease(fixAssignment.runId!);
-      expect(await work.tool(fix, "work_pool_claim", {})).toEqual({ owner: "Coding" });
-      expect(
-        await work.tool(fix, "work_pool_move", { stage: stages.review, body: "Fixed; recheck" }),
-      ).toEqual({ stage: stages.review, owner: null });
+      const oldTerminal = {
+        source: "read" as const,
+        status: "completed",
+        latestRunId: "executor-run",
+        activeRunId: null,
+        pending: null,
+        latestMessage: null,
+      };
+      await applyT3Observation(t3Deps, bindingId, oldTerminal);
+      const original = await prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: bindingId } });
+      expect(original.watching).toBe(false);
+      const bystanderId = await recordT3ThreadBinding(t3Deps, {
+        spaceId,
+        userId,
+        botId: renewedReview.botId,
+        threadId: renewedReview.threadId,
+        serverId: original.serverId,
+        toolName: "t3_thread_launch",
+        args: {},
+        result: { threadId: original.t3ThreadId, runId: "executor-run" },
+      });
+      await prisma.t3ThreadBinding.update({
+        where: { id: bystanderId },
+        data: { watching: false, nextCheckAt: null },
+      });
+      const computer = await prisma.computer.create({
+        data: {
+          spaceId,
+          userId,
+          scopeKey: spaceId,
+          homeKey: spaceId,
+          kind: "fake",
+          state: "running",
+        },
+      });
+      await prisma.bot.update({
+        where: { id: coding.botId },
+        data: { computerId: computer.id },
+      });
+      const toolName = "mcp__t3__t3_thread_send";
+      const tool: ConnectorTool = {
+        name: toolName,
+        description: "Send a task to an existing T3 thread",
+        readOnly: false,
+        inputSchema: { type: "object" },
+        route: { connectorId: "mcp", resourceId: original.serverId, toolName: "t3_thread_send" },
+      };
+      await prisma.actionApprovalRule.create({
+        data: {
+          spaceId,
+          createdByUserId: userId,
+          effect: "allow",
+          matchKind: "tool",
+          matchValue: toolName,
+        },
+      });
+      const sendArgs = { threadId: original.t3ThreadId, message: "Fix empty input" };
+      const receipt = {
+        structuredContent: {
+          threadId: original.t3ThreadId,
+          runId: "executor-fix",
+          messageId: "user-fix",
+          status: "starting",
+        },
+        content: [],
+      };
+      const calls: string[] = [];
+      const dir = await mkdtemp(join(tmpdir(), "pool-t3-send-"));
+      const sandbox = new FakeSandboxProvider();
+      const makeExecutor = () =>
+        createRunExecutor({
+          prisma,
+          events: createThreadEvents(prisma),
+          runtime: {
+            describe: () => new ScriptedAgentRuntime().describe(),
+            abort: async () => undefined,
+            async *run(request) {
+              if (request.runId === fixAssignment.runId) {
+                yield { type: "tool", name: "work_pool_claim", args: {}, executionId: "claim" };
+                yield { type: "tool", name: toolName, args: sendArgs, executionId: "send" };
+              } else {
+                yield {
+                  type: "tool",
+                  name: "work_pool_move",
+                  args: { stage: stages.review, body: "Fixed; recheck" },
+                  executionId: "move",
+                };
+              }
+              yield { type: "done", text: "Synthetic executor report" };
+            },
+          },
+          connector: {
+            describe: () => ({
+              id: "test-t3",
+              contractVersion: "1",
+              adapterVersion: "1",
+              capabilities: { discover: true, oauth: false, secretsBrokered: false },
+            }),
+            discoverTools: async () => [tool],
+            async *execute(call) {
+              expect(call).toMatchObject({ tool: toolName, args: sendArgs, route: tool.route });
+              calls.push(call.tool);
+              yield { type: "result", data: receipt };
+            },
+          },
+          jobs,
+          workPool: makePool(),
+          sandbox,
+          memory: { read: async () => ({ documents: [] }) } as unknown as MemoryStore,
+          memoryProviders: { resolve: async () => null },
+          home: new LocalAgentHomeStore(dir, prisma),
+          secretStore: new EncryptedSecretStore("fixture-encryption-key"),
+          secrets: [],
+        });
+      try {
+        await makeExecutor().continueRun(fixAssignment.runId!, "send-worker");
+        await expect(
+          prisma.run.findUnique({
+            where: { id: fixAssignment.runId! },
+            select: { status: true, error: true },
+          }),
+        ).resolves.toEqual({ status: "completed", error: null });
+        expect(calls).toEqual([toolName]);
+        await expect(
+          prisma.t3ThreadBinding.findUnique({ where: { id: bindingId } }),
+        ).resolves.toMatchObject({
+          runId: "executor-fix",
+          workPoolRunId: fixAssignment.runId,
+          watching: true,
+          messageId: "user-fix",
+        });
+        expect(
+          await applyT3PushObservation(t3Deps, [original.serverId], original.t3ThreadId, {
+            ...oldTerminal,
+            source: "push",
+            status: "failed",
+          }),
+        ).toBe(0);
+        await expect(
+          prisma.run.findUnique({ where: { id: fixAssignment.runId! } }),
+        ).resolves.toMatchObject({
+          status: "completed",
+          workPoolConclusionMessageId: null,
+        });
+
+        const recoveredJobs = { ...jobs, enqueue: vi.fn(async (_job: BackgroundJob) => {}) };
+        const restarted = {
+          ...t3Deps,
+          jobs: recoveredJobs,
+          readThread: async () => ({
+            ok: true as const,
+            data: {
+              thread: {
+                threadId: original.t3ThreadId,
+                status: "idle",
+                latestRunId: "executor-fix",
+              },
+              recentRuns: [{ runId: "executor-fix", status: "completed" }],
+            },
+          }),
+        };
+        await prisma.t3ThreadBinding.update({
+          where: { id: bindingId },
+          data: { nextCheckAt: new Date(Date.now() - 120_000) },
+        });
+        await reconcileT3ThreadWatches(restarted);
+        expect(recoveredJobs.enqueue.mock.calls.map(([job]) => job.payload)).toEqual([
+          { bindingId },
+        ]);
+        await pollT3Thread(restarted, bindingId);
+        expect(
+          await applyT3PushObservation(t3Deps, [original.serverId], original.t3ThreadId, {
+            ...oldTerminal,
+            source: "push",
+            latestRunId: "executor-fix",
+          }),
+        ).toBe(0);
+        const carriers = await prisma.run.findMany({
+          where: { spaceId, clientNonce: { endsWith: ":terminal:executor-fix" } },
+        });
+        expect(carriers).toMatchObject([
+          {
+            botId: coding.botId,
+            threadId: coding.threadId,
+            workPoolSourceRunId: fixAssignment.runId,
+          },
+        ]);
+        await makeExecutor().continueRun(carriers[0]!.id, "wake-worker");
+        await settleT3WakeDelivery(restarted, bindingId);
+        const fixed = await prisma.run.findUniqueOrThrow({ where: { id: fixAssignment.runId! } });
+        expect(fixed.workPoolResult).toBe("review");
+        await expect(
+          prisma.message.findUnique({ where: { id: fixed.workPoolConclusionMessageId! } }),
+        ).resolves.toMatchObject({
+          threadId: coding.threadId,
+          blocks: [
+            {
+              kind: "text",
+              text: "I sent the [work item](https://github.com/fixture/repo/issues/1) for review.",
+            },
+          ],
+        });
+        await expect(
+          prisma.t3ThreadBinding.findUnique({ where: { id: bystanderId } }),
+        ).resolves.toMatchObject({
+          watching: false,
+          wakeRunId: null,
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
       expect(await work.tick()).toBe(1);
       const recheck = await lease((await runFor("first"))!.runId!);
       expect(await work.tool(recheck, "work_pool_claim", {})).toEqual({ owner: "Review" });

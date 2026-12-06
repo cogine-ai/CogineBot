@@ -13,6 +13,7 @@ import {
   decideT3Messages,
   decideT3Wake,
   isT3CheckRoutine,
+  isT3TerminalStatus,
   T3_POLL_MS,
   T3_PUSH_RECONCILE_MS,
   T3_WAKE_SETTLE_MS,
@@ -29,6 +30,7 @@ import {
   createT3WakeRun,
   lockReachableBinding,
   NO_DELIVERY,
+  workPoolExecutorOutcome,
 } from "./t3-wake-delivery.js";
 
 export type T3WatchDeps = {
@@ -82,8 +84,8 @@ export type T3BindingInput = {
   threadId: string;
   serverId: string;
   workPoolRunId?: string;
-  /** A wake can only re-arm the dispatch that was still bound when it started. */
-  workPoolWake?: boolean;
+  /** The source binding must still belong to this assignment when the receipt arrives. */
+  workPoolWakeBindingId?: string;
   toolName: string;
   args: Record<string, unknown>;
   result: unknown;
@@ -157,10 +159,7 @@ export async function recordT3ThreadBinding(
     errorCount: 0,
     nextCheckAt,
   };
-  const upsert = (
-    store: Pick<Prisma.TransactionClient, "t3ThreadBinding">,
-    supersededRunId?: string | null,
-  ) =>
+  const upsert = (store: Pick<Prisma.TransactionClient, "t3ThreadBinding">) =>
     store.t3ThreadBinding.upsert({
       where: { botId_serverId_t3ThreadId: key },
       create: {
@@ -177,12 +176,11 @@ export async function recordT3ThreadBinding(
         ...(title ? { title } : {}),
         ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
         ...state,
-        workPoolSupersededT3RunId: supersededRunId,
       },
       select: { id: true },
     });
   const committed =
-    input.workPoolRunId || input.workPoolWake
+    input.workPoolRunId || input.workPoolWakeBindingId
       ? await deps.prisma.$transaction(async (tx) => {
           const scope = {
             spaceId: input.spaceId,
@@ -190,7 +188,13 @@ export async function recordT3ThreadBinding(
             botId: input.botId,
             threadId: input.threadId,
           };
-          await tx.$queryRaw`SELECT id FROM t3_thread_bindings WHERE "botId" = ${key.botId} AND "serverId" = ${key.serverId} AND "t3ThreadId" = ${key.t3ThreadId} FOR UPDATE`;
+          // Lock both bindings in a consistent order. A launch may register a new target.
+          await tx.$queryRaw`
+            SELECT id FROM t3_thread_bindings
+            WHERE id = ${input.workPoolWakeBindingId ?? null}
+               OR ("botId" = ${key.botId} AND "serverId" = ${key.serverId} AND "t3ThreadId" = ${key.t3ThreadId})
+            ORDER BY id FOR UPDATE
+          `;
           const previous = await tx.t3ThreadBinding.findUnique({
             where: { botId_serverId_t3ThreadId: key },
           });
@@ -199,10 +203,24 @@ export async function recordT3ThreadBinding(
             (previous &&
               (previous.spaceId !== scope.spaceId ||
                 previous.userId !== scope.userId ||
-                previous.threadId !== scope.threadId)) ||
-            (input.workPoolWake && previous?.workPoolRunId !== input.workPoolRunId)
+                previous.threadId !== scope.threadId ||
+                (input.workPoolWakeBindingId && previous.workPoolRunId !== input.workPoolRunId)))
           )
             return;
+          if (input.workPoolWakeBindingId) {
+            const source = await tx.t3ThreadBinding.findFirst({
+              where: {
+                id: input.workPoolWakeBindingId,
+                ...scope,
+                workPoolRunId: input.workPoolRunId,
+                watching: true,
+                stoppedAt: null,
+              },
+              select: { id: true },
+            });
+            if (!source) return;
+          }
+          if (!(await lockReachableBinding(tx, scope))) return;
           const dispatch = await tx.run.findFirst({
             where: {
               ...scope,
@@ -215,18 +233,19 @@ export async function recordT3ThreadBinding(
             },
             select: { id: true },
           });
-          if (!dispatch || !(await lockReachableBinding(tx, scope))) return;
-          const changingAssignment = previous && previous.workPoolRunId !== dispatch.id;
-          const binding = await upsert(
-            tx,
-            changingAssignment ? (previous.runId ?? previous.terminalRunId) : undefined,
-          );
+          if (!dispatch) return;
+          const binding = await upsert(tx);
           const notice =
             previous?.workPoolRunId &&
             previous.workPoolRunId !== dispatch.id &&
             previous.watching &&
             (!previous.terminalRunId || previous.wakeKey)
-              ? await concludeWorkPoolDelivery(tx, previous, "cancelled")
+              ? await concludeWorkPoolDelivery(
+                  tx,
+                  previous,
+                  (previous.terminalRunId && workPoolExecutorOutcome(previous.status)) ||
+                    "cancelled",
+                )
               : undefined;
           return { binding, notice };
         })
@@ -499,14 +518,14 @@ export type T3ApplyResult = {
   nextCheckAt: Date | null;
 };
 
-export function observesSupersededWorkPoolRun(
-  binding: { workPoolRunId: string | null; workPoolSupersededT3RunId: string | null },
+/** Work pool runs follow the T3 run named by their own dispatch receipt. */
+export function observesDifferentWorkPoolRun(
+  binding: { workPoolRunId: string | null; runId: string | null },
   observation: T3Observation,
 ): boolean {
+  const observedRunId = observation.activeRunId ?? observation.latestRunId;
   return (
-    binding.workPoolRunId !== null &&
-    binding.workPoolSupersededT3RunId !== null &&
-    (observation.activeRunId ?? observation.latestRunId) === binding.workPoolSupersededT3RunId
+    binding.workPoolRunId !== null && (observedRunId === null || observedRunId !== binding.runId)
   );
 }
 
@@ -530,10 +549,17 @@ export async function applyT3Observation(
     if (
       (options.observedBindingAt &&
         binding.updatedAt.getTime() !== options.observedBindingAt.getTime()) ||
-      observesSupersededWorkPoolRun(binding, observation)
+      observesDifferentWorkPoolRun(binding, observation)
     )
       return undefined;
     const decision = decideT3Wake(binding, observation);
+    // An idle shell update carries no outcome. Keep the known terminal status for this run.
+    const keepTerminalStatus =
+      binding.workPoolRunId &&
+      binding.terminalRunId &&
+      binding.terminalRunId === decision.patch.terminalRunId &&
+      isT3TerminalStatus(binding.status) &&
+      !isT3TerminalStatus(decision.patch.status);
 
     // Same lock order as clearing a chat: thread first, then the rows a wake writes.
     const reachable = await lockReachableBinding(tx, binding);
@@ -583,7 +609,7 @@ export async function applyT3Observation(
       where: { id: binding.id },
       data: {
         runId: decision.patch.runId,
-        status: decision.patch.status,
+        status: keepTerminalStatus ? binding.status : decision.patch.status,
         ...(decision.patch.title ? { title: decision.patch.title.slice(0, 200) } : {}),
         terminalRunId: decision.patch.terminalRunId,
         pendingKey: decision.patch.pendingKey,

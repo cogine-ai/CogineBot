@@ -1098,7 +1098,7 @@ model T3ThreadBinding {
   /// Pull request a review Bot's thread reviews (`<host>/<owner>/<repo>#<number>`). A later launch for the same pull request continues this thread.
   pullRequestKey   String?
   workPoolRunId    String?
-  /// Ignore terminal observations from the previous dispatch after reusing this T3 thread.
+  /// Legacy previous-run marker. Work pool watches now match the receipt runId.
   workPoolSupersededT3RunId String?
   workPoolRun      Run?      @relation(fields: [workPoolRunId], references: [id], onDelete: SetNull)
   nextCheckAt      DateTime? @default(now())
