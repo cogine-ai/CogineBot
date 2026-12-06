@@ -618,6 +618,19 @@ export const CreateRoutineInput = z
 export const ScratchpadItemStatusSchema = z.enum(["open", "parked", "done"]);
 export type ScratchpadItemStatus = z.infer<typeof ScratchpadItemStatusSchema>;
 
+export const HoldingKindSchema = z.enum(["held", "standing"]);
+export type HoldingKind = z.infer<typeof HoldingKindSchema>;
+
+export const HoldingWatchSummarySchema = z.object({
+  id: Id,
+  kind: z.string(),
+  target: z.string(),
+  events: z.array(z.string()),
+  deliver: z.string(),
+  active: z.boolean(),
+});
+export type HoldingWatchSummary = z.infer<typeof HoldingWatchSummarySchema>;
+
 export const ScratchpadItemSchema = z.object({
   id: Id,
   botId: Id,
@@ -626,6 +639,18 @@ export const ScratchpadItemSchema = z.object({
   notes: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  kind: HoldingKindSchema.optional(),
+  forBotId: Id.nullable().optional(),
+  threadId: Id.nullable().optional(),
+  nextWakeAt: z.string().nullable().optional(),
+  wakeNote: z.string().optional(),
+  cadenceMinutes: z.number().int().nullable().optional(),
+  quietIfNothingNew: z.boolean().optional(),
+  lastLookAt: z.string().nullable().optional(),
+  attentionAt: z.string().nullable().optional(),
+  closedOutcome: z.string().nullable().optional(),
+  planRequired: z.boolean().optional(),
+  watches: z.array(HoldingWatchSummarySchema).optional(),
 });
 export type ScratchpadItem = z.infer<typeof ScratchpadItemSchema>;
 

@@ -716,6 +716,7 @@ export function createRouter(deps: RouterDeps) {
             title: input.title.trim(),
             status: input.status,
             notes: input.notes.trim(),
+            planRequired: false,
           },
         });
         return mapScratchpadItem(row);

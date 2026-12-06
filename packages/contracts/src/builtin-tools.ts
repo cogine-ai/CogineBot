@@ -41,6 +41,10 @@ export const BUILTIN_TOOL_NAMES = [
   "recall_memory",
   "forget_memory",
   "task_catalog",
+  "holding_list",
+  "holding_add",
+  "holding_update",
+  "holding_close",
   "scratchpad_list",
   "scratchpad_add",
   "scratchpad_update",
@@ -87,12 +91,24 @@ export function isBuiltinToolName(name: string): name is BuiltinToolName {
   return builtinToolNameSet.has(name);
 }
 
+/** Legacy scratchpad tool names map to their holding equivalents without a data migration. */
+const LEGACY_BUILTIN_TOOL_ALIASES: Readonly<Record<string, BuiltinToolName>> = {
+  scratchpad_list: "holding_list",
+  scratchpad_add: "holding_add",
+  scratchpad_update: "holding_update",
+  scratchpad_complete: "holding_close",
+  scratchpad_remove: "holding_close",
+};
+
 export function disabledBuiltinToolSet(names: readonly string[] | undefined): Set<string> {
   const disabled = new Set<string>();
   if (!names) return disabled;
   for (const raw of names) {
     const name = raw.trim();
-    if (isBuiltinToolName(name)) disabled.add(name);
+    if (!isBuiltinToolName(name)) continue;
+    disabled.add(name);
+    const mapped = LEGACY_BUILTIN_TOOL_ALIASES[name];
+    if (mapped) disabled.add(mapped);
   }
   return disabled;
 }

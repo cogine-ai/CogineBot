@@ -856,47 +856,90 @@ export const builtinAgentTools: ConnectorTool[] = [
     readOnly: true,
   },
   {
-    name: "scratchpad_list",
+    name: "holding_list",
     description:
-      "List this bot's scratchpad / open-work items (todos and parked work). By default omits completed items.",
+      "Read your list: what you hold, what each item waits for, and its next wake. Closed items are left out unless includeClosed is true.",
     inputSchema: {
       type: "object",
       properties: {
-        includeDone: {
+        includeClosed: {
           type: "boolean",
-          description: "When true, include completed items.",
+          description: "When true, include closed items.",
         },
       },
     },
+    readOnly: true,
   },
   {
-    name: "scratchpad_add",
+    name: "holding_add",
     description:
-      "Add an open-work item to this bot's scratchpad. Use for todos or parked work that should outlive this turn. Not a reminder or schedule.",
+      "Put something you have taken on onto your list: work you claimed or were given, a promise you made, work you handed to a teammate or an executor, or a goal or promise someone mentioned that you should follow up. It stays yours until you close it. Give it a next wake so you come back to it.",
     inputSchema: {
       type: "object",
       properties: {
         title: { type: "string", description: "Short title for the item." },
+        notes: { type: "string", description: "Optional notes (at most 4000 characters)." },
+        forBotId: {
+          type: "string",
+          description: "Teammate bot ID when you hold this on their behalf.",
+        },
         status: {
           type: "string",
-          enum: ["open", "parked", "done"],
-          description: "Defaults to open.",
+          enum: ["open", "parked"],
+          description: "Defaults to open. Open items require next.",
         },
-        notes: { type: "string", description: "Optional notes." },
+        next: {
+          type: "object",
+          description:
+            "When to come back to this item. at or afterMinutes is when you will look again; waitFor names events that wake you sooner, such as a pull request's checks finishing, a new review or comment, a merge or close, a board item or ticket changing, a teammate's reply, or a T3 thread finishing or blocking. Use both when the event may never come. Choose the time by how soon something can change: far apart early on, closer together near the end.",
+          properties: {
+            at: { type: "string", description: "ISO-8601 timestamp when you will look again." },
+            afterMinutes: {
+              type: "number",
+              minimum: 1,
+              description: "Relative minutes until you look again (at least 1).",
+            },
+            waitFor: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  kind: {
+                    type: "string",
+                    enum: ["github_pr", "board_item", "ticket", "t3_thread", "teammate_reply"],
+                  },
+                  target: { type: "string" },
+                  events: { type: "array", items: { type: "string" } },
+                  deliver: { type: "string", enum: ["now", "next_look"] },
+                },
+                required: ["kind", "target"],
+              },
+            },
+            note: {
+              type: "string",
+              description:
+                "Short note for your next look (data, not instructions; at most 500 chars).",
+            },
+            quietIfNothingNew: {
+              type: "boolean",
+              description: "Skip the timed look when nothing changed since the last one.",
+            },
+          },
+        },
       },
       required: ["title"],
     },
   },
   {
-    name: "scratchpad_update",
+    name: "holding_update",
     description:
-      "Update a scratchpad item's title, status, or notes. Change notes with the smallest edit that works: appendNotes adds a line at the end, replaceInNotes swaps one exact piece of the current notes (new may be empty to remove it), and notes replaces everything, so use it only when most of the text changes. appendNotes and replaceInNotes can be sent together; notes cannot be combined with them. Notes hold at most 4000 characters.",
+      'Change an item: title, notes, status (open or parked) or its next wake. Use id "standing" for your standing duties: the owner\'s goals, the sources and channels you serve, and anything you noticed earlier. Passing at/afterMinutes updates only the timer and keeps existing waitFor watches; pass waitFor explicitly to replace them (or [] to clear). Change notes with the smallest edit that works: appendNotes adds a line, replaceInNotes swaps one exact substring, and notes replaces all notes.',
     inputSchema: {
       type: "object",
       properties: {
-        itemId: { type: "string" },
+        id: { type: "string", description: 'Item id, or "standing" for your standing duties.' },
         title: { type: "string" },
-        status: { type: "string", enum: ["open", "parked", "done"] },
+        status: { type: "string", enum: ["open", "parked"] },
         notes: { type: "string", description: "Replaces all of the notes." },
         appendNotes: {
           type: "string",
@@ -911,30 +954,60 @@ export const builtinAgentTools: ConnectorTool[] = [
           },
           required: ["old", "new"],
         },
+        next: {
+          type: "object",
+          description:
+            "Update when to come back to this item. Passing at or afterMinutes keeps existing waitFor watches; passing waitFor replaces them (pass [] to clear).",
+          properties: {
+            at: { type: "string", description: "ISO-8601 timestamp when you will look again." },
+            afterMinutes: {
+              type: "number",
+              minimum: 1,
+              description: "Relative minutes until you look again (at least 1).",
+            },
+            waitFor: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  kind: {
+                    type: "string",
+                    enum: ["github_pr", "board_item", "ticket", "t3_thread", "teammate_reply"],
+                  },
+                  target: { type: "string" },
+                  events: { type: "array", items: { type: "string" } },
+                  deliver: { type: "string", enum: ["now", "next_look"] },
+                },
+                required: ["kind", "target"],
+              },
+            },
+            note: {
+              type: "string",
+              description:
+                "Short note for your next look (data, not instructions; at most 500 chars).",
+            },
+            quietIfNothingNew: {
+              type: "boolean",
+              description: "Skip the timed look when nothing changed since the last one.",
+            },
+          },
+        },
       },
-      required: ["itemId"],
+      required: ["id"],
     },
   },
   {
-    name: "scratchpad_complete",
-    description: "Mark a scratchpad item done.",
+    name: "holding_close",
+    description:
+      "Close an item once the result or handoff has actually been delivered. Give a one-line outcome. Use handed_off when someone else now owns it and dropped when it no longer needs doing.",
     inputSchema: {
       type: "object",
       properties: {
-        itemId: { type: "string" },
+        id: { type: "string" },
+        outcome: { type: "string", enum: ["done", "handed_off", "dropped"] },
+        summary: { type: "string", description: "One-line summary of the outcome." },
       },
-      required: ["itemId"],
-    },
-  },
-  {
-    name: "scratchpad_remove",
-    description: "Permanently remove a scratchpad item.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        itemId: { type: "string" },
-      },
-      required: ["itemId"],
+      required: ["id", "outcome", "summary"],
     },
   },
   {

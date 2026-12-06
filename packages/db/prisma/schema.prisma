@@ -925,6 +925,7 @@ model Run {
   messagingMirroredAt  DateTime?
   workPoolDispatch     WorkPoolDispatch?
   workPoolBindings     T3ThreadBinding[]
+  holdingId            String?
   teamChatMirroredAt   DateTime?
   createdAt            DateTime         @default(now())
   updatedAt            DateTime         @updatedAt
@@ -949,6 +950,7 @@ model Run {
   @@index([threadId, status, createdAt])
   @@index([routineId])
   @@index([routineRetryAt, id])
+  @@index([holdingId, status])
   @@map("runs")
   @@schema("public")
 }
@@ -1088,6 +1090,7 @@ model T3ThreadBinding {
   pullRequestKey   String?
   workPoolRunId    String?
   workPoolRun      Run?      @relation(fields: [workPoolRunId], references: [id], onDelete: SetNull)
+  holdingId        String?
   nextCheckAt      DateTime? @default(now())
   errorCount       Int       @default(0)
   createdAt        DateTime  @default(now())
@@ -1099,6 +1102,7 @@ model T3ThreadBinding {
   @@index([spaceId, userId, threadId])
   @@index([requestRunId])
   @@index([workPoolRunId])
+  @@index([holdingId])
   @@index([botId, serverId, pullRequestKey])
   @@map("t3_thread_bindings")
   @@schema("public")
@@ -1140,6 +1144,7 @@ model WorkPoolDispatch {
   botName      String
   runId        String? @unique
   run          Run?    @relation(fields: [runId], references: [id], onDelete: SetNull)
+  holdingId    String?
 
   @@id([poolId, itemId])
   @@map("work_pool_dispatches")
@@ -1202,21 +1207,90 @@ model Routine {
 }
 
 model ScratchpadItem {
-  id        String   @id @default(cuid())
-  spaceId   String
-  space     Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
-  botId     String
-  bot       Bot      @relation(fields: [botId], references: [id], onDelete: Cascade)
-  userId    String
-  title     String
-  status    String   @default("open")
-  notes     String   @default("")
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id                String         @id @default(cuid())
+  spaceId           String
+  space             Space          @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  botId             String
+  bot               Bot            @relation(fields: [botId], references: [id], onDelete: Cascade)
+  userId            String
+  title             String
+  status            String         @default("open")
+  notes             String         @default("")
+  kind              String         @default("held")
+  forBotId          String?
+  threadId          String?
+  nextWakeAt        DateTime?
+  wakeNote          String         @default("")
+  cadenceMinutes    Int?
+  quietIfNothingNew Boolean        @default(false)
+  lastLookAt        DateTime?
+  wakeKey           String?
+  wakeRunId         String?
+  wakeAttempts      Int            @default(0)
+  missedPlans       Int            @default(0)
+  attentionAt       DateTime?
+  closedOutcome     String?
+  planRequired      Boolean        @default(true)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  watches           HoldingWatch[]
+  events            HoldingEvent[]
 
   @@index([spaceId, botId, status])
   @@index([spaceId, botId, updatedAt])
+  @@index([status, nextWakeAt])
   @@map("scratchpad_items")
+  @@schema("public")
+}
+
+model HoldingWatch {
+  id         String         @id @default(cuid())
+  spaceId    String
+  userId     String
+  botId      String
+  holdingId  String
+  holding    ScratchpadItem @relation(fields: [holdingId], references: [id], onDelete: Cascade)
+  kind       String
+  target     String
+  events     String[]       @default([])
+  deliver    String         @default("now")
+  state      Json           @default("{}")
+  active     Boolean        @default(true)
+  nextPollAt DateTime?
+  leaseId    String?
+  leaseUntil DateTime?
+  errorCount Int            @default(0)
+  expiresAt  DateTime
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+  emitted    HoldingEvent[]
+
+  @@unique([holdingId, kind, target])
+  @@index([active, nextPollAt])
+  @@index([kind, target])
+  @@map("holding_watches")
+  @@schema("public")
+}
+
+model HoldingEvent {
+  id             String         @id @default(cuid())
+  spaceId        String
+  userId         String
+  botId          String
+  holdingId      String
+  holding        ScratchpadItem @relation(fields: [holdingId], references: [id], onDelete: Cascade)
+  watchId        String?
+  watch          HoldingWatch?  @relation(fields: [watchId], references: [id], onDelete: SetNull)
+  key            String
+  facts          Json
+  claimedRunId   String?
+  deliveredRunId String?
+  createdAt      DateTime       @default(now())
+
+  @@unique([holdingId, key])
+  @@index([holdingId, deliveredRunId])
+  @@index([deliveredRunId, createdAt])
+  @@map("holding_events")
   @@schema("public")
 }
 
