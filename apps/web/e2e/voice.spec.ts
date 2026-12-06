@@ -92,6 +92,47 @@ test("voice settings connect a key, speak a reply, and open a call", async ({ pa
   await openUserSettings(page, "voice");
   const settings = page.getByTestId("voice-settings");
   await settings.getByRole("button", { name: /^Scripted/ }).click();
+  let started!: () => void;
+  let finish!: () => void;
+  const disconnectStarted = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const releaseDisconnect = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  await page.route(
+    "**/rpc/voice/disconnect",
+    async (route) => {
+      started();
+      await releaseDisconnect;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await settings.getByRole("button", { name: "Disconnect", exact: true }).click();
+    await page
+      .getByRole("alertdialog", { name: "Disconnect Scripted?" })
+      .getByRole("button", { name: "Disconnect", exact: true })
+      .click();
+    await disconnectStarted;
+    await page.getByRole("button", { name: "Close voice settings" }).click();
+    await expect(settings).toBeHidden();
+    await expect(speakReply).toBeVisible();
+    const disconnected = page.waitForResponse("**/rpc/voice/disconnect");
+    finish();
+    expect((await disconnected).ok()).toBe(true);
+    await expect(speakReply).toHaveCount(0);
+  } finally {
+    finish();
+  }
+  await openUserSettings(page, "voice");
+  await settings.getByRole("button", { name: /^Scripted/ }).click();
+  await expect(settings.getByRole("button", { name: "Disconnect", exact: true })).toHaveCount(0);
+  await expect(settings.getByRole("button", { name: "Connect", exact: true })).toBeVisible();
+  await settings.getByPlaceholder(/Paste your API key/).fill("fake-scripted-voice-key");
+  await settings.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(settings.getByText("Connected Scripted.", { exact: true })).toBeVisible();
   await settings.getByPlaceholder(/Paste a replacement key/).fill("leftover-voice-key");
   await settings.getByRole("button", { name: "Disconnect", exact: true }).click();
   await page
@@ -99,7 +140,6 @@ test("voice settings connect a key, speak a reply, and open a call", async ({ pa
     .getByRole("button", { name: "Disconnect", exact: true })
     .click();
   await expect(settings.getByRole("button", { name: "Disconnect", exact: true })).toHaveCount(0);
-  await expect(settings.getByRole("button", { name: "Connect", exact: true })).toBeVisible();
   await expect(settings.getByLabel("API key", { exact: true })).toHaveValue("");
   await expect(rpc<Array<{ provider: string }>>(page, "voice/credentials", {})).resolves.toEqual(
     [],

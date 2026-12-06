@@ -1145,6 +1145,25 @@ export function ShellPage() {
     settingsCurrentSpaceId,
   );
   const settingsOwner = useMemo(() => ({ key: settingsOwnerKey }), [settingsOwnerKey]);
+  const voiceStatusRequest = useRef(0);
+  const refreshSettingsVoiceStatus = useCallback(async () => {
+    const owner = settingsOwner;
+    const spaceId = settingsCurrentSpaceId;
+    const generation = currentSpaceSelectionGeneration();
+    const current = () =>
+      owner === committedSettingsOwner.current &&
+      generation === currentSpaceSelectionGeneration() &&
+      (selectedSpaceId() ?? groupSettingsActor.current.spaceId ?? null) === spaceId;
+    if (!current()) return;
+    const request = ++voiceStatusRequest.current;
+    const client = createSpaceRpc(spaceId, current);
+    try {
+      const status = await Promise.race([client.voice.status(), voiceStatusRefreshTimeout()]);
+      if (request === voiceStatusRequest.current && current()) setVoiceStatus(status);
+    } catch {
+      if (request === voiceStatusRequest.current && current()) setVoiceStatus(null);
+    }
+  }, [settingsOwner, settingsCurrentSpaceId]);
   const sidebarAnnouncements = useSidebarAnnouncements(
     JSON.stringify([settingsOwnerKey, bootstrapMe?.spaceId, currentSpaceSelectionGeneration()]),
   );
@@ -8109,25 +8128,7 @@ export function ShellPage() {
               if (settingsOwner === committedSettingsOwner.current)
                 setMemoryReloadRevision((revision) => revision + 1);
             }}
-            onVoiceStatusMaybeChanged={async () => {
-              const owner = settingsOwner;
-              const spaceId = settingsCurrentSpaceId;
-              const generation = currentSpaceSelectionGeneration();
-              const current = () =>
-                owner === committedSettingsOwner.current &&
-                generation === currentSpaceSelectionGeneration() &&
-                (selectedSpaceId() ?? groupSettingsActor.current.spaceId ?? null) === spaceId;
-              const client = createSpaceRpc(spaceId, current);
-              try {
-                const status = await Promise.race([
-                  client.voice.status(),
-                  voiceStatusRefreshTimeout(),
-                ]);
-                if (current()) setVoiceStatus(status);
-              } catch {
-                if (current()) setVoiceStatus(null);
-              }
-            }}
+            onVoiceStatusMaybeChanged={refreshSettingsVoiceStatus}
             onClose={() => {
               setSlackOutcome(undefined);
               setSettingsOpen(false);

@@ -28,6 +28,7 @@ type VoiceSettingsProps = {
   /** Render panel body only for the shared Settings shell. */
   embedded?: boolean;
   onSubpageChange?: (page: SettingsSubpage | null) => void;
+  onMutationSettled?: () => void;
 };
 
 export function VoiceSettingsOverlay(props: VoiceSettingsProps) {
@@ -35,7 +36,12 @@ export function VoiceSettingsOverlay(props: VoiceSettingsProps) {
   return <VoiceSettingsForm key={spaceId ?? "selected"} {...props} />;
 }
 
-function VoiceSettingsForm({ onClose, embedded = false, onSubpageChange }: VoiceSettingsProps) {
+function VoiceSettingsForm({
+  onClose,
+  embedded = false,
+  onSubpageChange,
+  onMutationSettled,
+}: VoiceSettingsProps) {
   const rpc = useSpaceRpc();
   const spaceId = useBoundSpaceId();
   const scopeCurrent = useSpaceRpcCurrent();
@@ -46,6 +52,8 @@ function VoiceSettingsForm({ onClose, embedded = false, onSubpageChange }: Voice
   const current = () =>
     committed.current === binding && scopeCurrent() && !binding.controller.signal.aborted;
   const requestOptions = () => ({ signal: binding.controller.signal });
+  // The settings shell needs the result of writes that keep running after navigation.
+  const mutationOptions = () => (onMutationSettled ? undefined : requestOptions());
   const { t } = useLingui();
   const apiKeyId = useId();
   const voiceSelectId = useId();
@@ -164,7 +172,7 @@ function VoiceSettingsForm({ onClose, embedded = false, onSubpageChange }: Voice
           voiceId: voiceId || undefined,
           ...(selected.id === "fish-audio" ? { speechModel: speechModel.trim() } : {}),
         },
-        requestOptions(),
+        mutationOptions(),
       );
       if (!current()) return;
       setApiKey("");
@@ -174,6 +182,7 @@ function VoiceSettingsForm({ onClose, embedded = false, onSubpageChange }: Voice
       if (!current()) return;
       setError(errorText(err, t`Could not connect this voice provider`));
     } finally {
+      onMutationSettled?.();
       markPending(null);
     }
   }
@@ -184,7 +193,7 @@ function VoiceSettingsForm({ onClose, embedded = false, onSubpageChange }: Voice
     setNotice(null);
     markPending("disconnect");
     try {
-      await rpc.voice.disconnect({ provider: credential.provider }, requestOptions());
+      await rpc.voice.disconnect({ provider: credential.provider }, mutationOptions());
       if (!current()) return;
       setApiKey("");
       await refresh(credential.provider);
@@ -192,6 +201,7 @@ function VoiceSettingsForm({ onClose, embedded = false, onSubpageChange }: Voice
       if (!current()) return;
       setError(errorText(err, t`Could not disconnect this voice provider`));
     } finally {
+      onMutationSettled?.();
       markPending(null);
     }
   }
@@ -203,13 +213,14 @@ function VoiceSettingsForm({ onClose, embedded = false, onSubpageChange }: Voice
     markPending("voice");
     setError(null);
     try {
-      await rpc.voice.setVoice({ voiceId: nextVoiceId, provider: selected?.id }, requestOptions());
+      await rpc.voice.setVoice({ voiceId: nextVoiceId, provider: selected?.id }, mutationOptions());
       if (!current()) return;
       await refresh(selected?.id);
     } catch (err) {
       if (!current()) return;
       setError(errorText(err, t`Could not save that voice`));
     } finally {
+      onMutationSettled?.();
       markPending(null);
     }
   }
@@ -226,7 +237,7 @@ function VoiceSettingsForm({ onClose, embedded = false, onSubpageChange }: Voice
     try {
       const saved = await rpc.voice.setSpeechModel(
         { provider: selected.id, speechModel: next },
-        requestOptions(),
+        mutationOptions(),
       );
       if (!current()) return;
       setSpeechModel(saved.speechModel);
@@ -236,6 +247,7 @@ function VoiceSettingsForm({ onClose, embedded = false, onSubpageChange }: Voice
       setError(errorText(err, t`Could not save that speech model`));
     } finally {
       speechModelSave.current = null;
+      onMutationSettled?.();
       markPending(null);
     }
   }
@@ -350,6 +362,7 @@ function VoiceSettingsForm({ onClose, embedded = false, onSubpageChange }: Voice
               busy={busy}
               catalog={provider && status.provider === provider ? { provider, voices } : null}
               onChange={() => refresh(provider, false)}
+              onMutationSettled={onMutationSettled}
               beginWrite={() => {
                 if (!current() || pendingRef.current !== null) return false;
                 markPending("voice");

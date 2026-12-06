@@ -488,6 +488,7 @@ export function SettingsOverlay({
                         embedded
                         onClose={requestClose}
                         onSubpageChange={setSubpage}
+                        onMutationSettled={onVoiceStatusMaybeChanged}
                       />
                     ) : null}
                     {section === "confirmations" ? (
