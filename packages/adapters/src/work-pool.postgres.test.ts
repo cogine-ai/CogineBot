@@ -94,7 +94,20 @@ describePostgres("GitHub Projects work pool", () => {
       21: { id: "pr-21", comments: { nodes: [] as { body: string; url: string }[] } },
       22: { id: "pr-22", comments: { nodes: [] as { body: string; url: string }[] } },
     };
+    function pullRequestCommentPage(
+      all: (typeof pullRequests)[21]["comments"]["nodes"],
+      end: number,
+      size: number,
+    ) {
+      const start = Math.max(0, end - size);
+      return {
+        nodes: all.slice(start, end),
+        pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) },
+      };
+    }
     const pagedCursors: string[] = [];
+    const pullRequestCursors: string[] = [];
+    let denyEarlierCommentRead = false;
     let denyPullRequestWrite = false;
     function addComment(entry: ReturnType<typeof item>, body: string) {
       const { comments } = entry.content;
@@ -128,13 +141,27 @@ describePostgres("GitHub Projects work pool", () => {
           return Response.json({ data: { organization: { projectV2: project } } });
         case "WorkPoolItem":
           return Response.json({ data: { node: items.find(({ id }) => id === variables.id) } });
-        case "WorkPoolIssueComments": {
+        case "WorkPoolEarlierComments": {
+          if (variables.id === pullRequests[21].id) {
+            pullRequestCursors.push(variables.cursor);
+            if (denyEarlierCommentRead) return Response.json({ errors: [{ message: fakeToken }] });
+            const comments = pullRequestCommentPage(
+              pullRequests[21].comments.nodes,
+              Number(variables.cursor),
+              100,
+            );
+            return Response.json({ data: { node: { comments } } });
+          }
           expect(variables.id).toBe(first.content.id);
           pagedCursors.push(variables.cursor);
           const hasPreviousPage = variables.cursor === "recent";
           const nodes = hasPreviousPage
             ? [{ body: "Earlier discussion" }]
-            : [{ body: "Patch: https://github.com/Fixture/Repo/pull/22#discussion" }];
+            : [
+                {
+                  body: "Patch: <a href='https://github.com/Fixture/Repo/pull/22/changes#discussion'>Changes</a>",
+                },
+              ];
           return Response.json({
             data: {
               node: {
@@ -149,16 +176,27 @@ describePostgres("GitHub Projects work pool", () => {
             },
           });
         }
-        case "WorkPoolPullRequest":
+        case "WorkPoolPullRequest": {
           expect(variables).toMatchObject({ owner: "fixture", name: "repo" });
+          const pullRequest = pullRequests[variables.number as keyof typeof pullRequests];
           return Response.json({
             data: {
               repository: {
                 nameWithOwner: "fixture/repo",
-                pullRequest: pullRequests[variables.number as keyof typeof pullRequests] ?? null,
+                pullRequest: pullRequest
+                  ? {
+                      id: pullRequest.id,
+                      comments: pullRequestCommentPage(
+                        pullRequest.comments.nodes,
+                        pullRequest.comments.nodes.length,
+                        5,
+                      ),
+                    }
+                  : null,
               },
             },
           });
+        }
         case "WorkPoolUpdateField": {
           const entry = items.find(({ id }) => id === input.itemId)!;
           if (input.fieldId === "owner") {
@@ -193,7 +231,8 @@ describePostgres("GitHub Projects work pool", () => {
                 errors: [{ message: fakeToken }],
               });
             const number = pullRequest.id.slice(3);
-            const url = `https://github.com/fixture/repo/pull/${number}#issuecomment-${number}`;
+            const commentId = Number(number) + pullRequest.comments.nodes.length;
+            const url = `https://github.com/fixture/repo/pull/${number}#issuecomment-${commentId}`;
             writes.push("pr-comment");
             pullRequest.comments.nodes.push({ body: input.body, url });
             return Response.json({
@@ -457,8 +496,9 @@ describePostgres("GitHub Projects work pool", () => {
       expect(await work.tick()).toBe(1);
       const recheck = await lease((await runFor("first"))!.runId!);
       const pullRequest = "https://github.com/fixture/repo/pull/21";
-      first.content.body += `\n\nReview [the pull request](${pullRequest}).`;
-      const verdict = { body: "Review passed", pullRequest };
+      const files = `${pullRequest}/files#diff-fixture`;
+      first.content.body += `\n\nReview [the changed files](${files}).`;
+      const verdict = { body: "Review passed", pullRequest: files };
       const beforeReview = writes.length;
       expect(await work.tool(recheck, "work_pool_comment", verdict)).toEqual({
         error: "Claim this work pool item first",
@@ -471,7 +511,9 @@ describePostgres("GitHub Projects work pool", () => {
       });
       expect(writes.slice(beforeReview)).toEqual(["claim"]);
 
-      expect(await work.tool(recheck, "work_pool_comment", verdict)).toEqual({
+      expect(
+        await work.tool(recheck, "work_pool_comment", { ...verdict, pullRequest: 21 }),
+      ).toEqual({
         commented: true,
         url: `${pullRequest}#issuecomment-21`,
       });
@@ -479,12 +521,44 @@ describePostgres("GitHub Projects work pool", () => {
         commented: true,
         url: `${pullRequest}#issuecomment-21`,
       });
+      for (const tab of ["changes", "commits", "checks"]) {
+        expect(
+          await work.tool(recheck, "work_pool_comment", {
+            ...verdict,
+            pullRequest: `${pullRequest}/${tab}`,
+          }),
+        ).toEqual({ commented: true, url: `${pullRequest}#issuecomment-21` });
+      }
+      first.content.body = first.content.body.replace(
+        `[the changed files](${files})`,
+        `<a href="${files}">the changed files</a>`,
+      );
       expect(pullRequests[21].comments.nodes).toEqual([
         {
           body: expect.stringMatching(/^\*\*Review\*\*\nReview passed\n\n<!-- work-pool-comment:/),
           url: `${pullRequest}#issuecomment-21`,
         },
       ]);
+      const discussion = Array.from({ length: 106 }, (_, index) => ({
+        body: `Discussion ${index}`,
+        url: `${pullRequest}#issuecomment-${1000 + index}`,
+      }));
+      pullRequests[21].comments.nodes.push(...discussion);
+      const beforeRetry = writes.length;
+      expect(await work.tool(recheck, "work_pool_comment", verdict)).toEqual({
+        commented: true,
+        url: `${pullRequest}#issuecomment-21`,
+      });
+      expect(pullRequestCursors).toEqual(["102", "2"]);
+      expect(writes).toHaveLength(beforeRetry);
+      expect(pullRequests[21].comments.nodes).toHaveLength(107);
+
+      denyEarlierCommentRead = true;
+      await expect(work.tool(recheck, "work_pool_comment", verdict)).rejects.toThrow(
+        /^GitHub Projects request failed$/,
+      );
+      denyEarlierCommentRead = false;
+      expect(writes).toHaveLength(beforeRetry);
       expect(first.content.comments.nodes.some(({ body }) => body.includes("Review passed"))).toBe(
         false,
       );
@@ -504,23 +578,34 @@ describePostgres("GitHub Projects work pool", () => {
         "#32 and fixture/repo#32 are bare references.",
         "https://github.com/fixture/repo/issues/32",
         "https://github.com/other/repo/pull/32",
+        "https://github.com/fixture/repo/pull/32/unknown",
+        "<a href='https://github.com/other/repo/pull/32/files'>Other repository</a>",
+        "<a href='https://example.com'>https://github.com/fixture/repo/pull/32</a>",
         "https://github.com.example/fixture/repo/pull/32",
         "https://example.com/?next=https://github.com/fixture/repo/pull/32",
         "[https://github.com/fixture/repo/pull/32](https://example.com)",
         "`https://github.com/fixture/repo/pull/32`",
+        "`<a href='https://github.com/fixture/repo/pull/32/files'>Inline example</a>`",
+        "```html",
+        "<a href='https://github.com/fixture/repo/pull/32/files'>Fenced example</a>",
+        "```",
+        "<pre><code><a href='https://github.com/fixture/repo/pull/32/files'>HTML example</a></code></pre>",
+        "<!-- <a href='https://github.com/fixture/repo/pull/32/files'>Hidden example</a> -->",
         "https://github.com/fixture/repo/pull/33",
       ].join("\n");
       const beforeRejections = writes.length;
       expect(
         await work.tool(recheck, "work_pool_comment", {
           ...verdict,
-          pullRequest: "https://github.com/other/repo/pull/21",
+          pullRequest: "https://github.com/other/repo/pull/21/files",
         }),
       ).toMatchObject({ error: expect.stringContaining("item's repository") });
       for (const invalid of [
         "https://github.com.example/fixture/repo/pull/21",
         "https://github.com@other.example/fixture/repo/pull/21",
         "https://github.com/fixture/repo/issues/21",
+        `${pullRequest}/files/../../issues/21`,
+        `${pullRequest}/files-extra`,
         2.5,
         2 ** 31,
       ]) {
@@ -541,7 +626,7 @@ describePostgres("GitHub Projects work pool", () => {
       expect(writes).toHaveLength(beforeRejections);
 
       first.content.comments.pageInfo = { hasPreviousPage: true, startCursor: "recent" };
-      const olderVerdict = { body: "Test result for the earlier patch", pullRequest: 22 };
+      const olderVerdict = { body: verdict.body, pullRequest: 22 };
       denyPullRequestWrite = true;
       await expect(work.tool(recheck, "work_pool_comment", olderVerdict)).rejects.toThrow(
         /^GitHub Projects request failed$/,
@@ -566,6 +651,15 @@ describePostgres("GitHub Projects work pool", () => {
       expect(testing.botName).toBe("Testing");
       expect(testing.run?.task.prompt).toContain(
         "Original finding cleared; test the reviewed head",
+      );
+      const testingRun = await lease(testing.runId!);
+      expect(await work.tool(testingRun, "work_pool_claim", {})).toEqual({ owner: "Testing" });
+      expect(await work.tool(testingRun, "work_pool_comment", verdict)).toEqual({
+        commented: true,
+        url: `${pullRequest}#issuecomment-128`,
+      });
+      expect(pullRequests[21].comments.nodes.at(-1)?.body).toMatch(
+        /^\*\*Testing\*\*\nReview passed/,
       );
 
       project.public = true;

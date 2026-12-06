@@ -13,9 +13,9 @@
       "types": "./src/agent-backup/index.ts",
       "default": "./src/agent-backup/index.ts"
     },
-    "./markdown": {
-      "types": "./src/markdown.ts",
-      "default": "./src/markdown.ts"
+    "./markdown-links": {
+      "types": "./src/markdown-links.ts",
+      "default": "./src/markdown-links.ts"
     },
     "./message-quote": {
       "types": "./src/message-quote.ts",
@@ -83,6 +83,7 @@
     "d3-dsv": "3.0.1",
     "dotenv": "17.4.2",
     "fflate": "0.8.3",
+    "hast-util-raw": "9.1.0",
     "hast-util-to-text": "4.0.2",
     "json5": "2.2.3",
     "mdast-util-to-hast": "13.2.1",
