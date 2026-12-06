@@ -739,32 +739,23 @@ export function createRouter(deps: RouterDeps) {
           });
         }
         const closing = input.status === "done" || input.status === "parked";
-        const row = await deps.prisma.$transaction(async (tx) => {
-          const updated = await tx.scratchpadItem.update({
-            where: { id: existing.id },
-            data: {
-              ...(input.title !== undefined ? { title: input.title.trim() } : {}),
-              ...(input.status !== undefined ? { status: input.status } : {}),
-              ...(input.notes !== undefined ? { notes: input.notes.trim() } : {}),
-              ...(closing
-                ? {
-                    nextWakeAt: null,
-                    missedPlans: 0,
-                    attentionAt: null,
-                    wakeKey: null,
-                    wakeRunId: null,
-                    wakeAttempts: 0,
-                  }
-                : {}),
-            },
-          });
-          if (closing) {
-            await tx.holdingWatch.updateMany({
-              where: { holdingId: existing.id, active: true },
-              data: { active: false },
-            });
-          }
-          return updated;
+        const row = await deps.prisma.scratchpadItem.update({
+          where: { id: existing.id },
+          data: {
+            ...(input.title !== undefined ? { title: input.title.trim() } : {}),
+            ...(input.status !== undefined ? { status: input.status } : {}),
+            ...(input.notes !== undefined ? { notes: input.notes.trim() } : {}),
+            ...(closing
+              ? {
+                  nextWakeAt: null,
+                  missedPlans: 0,
+                  attentionAt: null,
+                  wakeKey: null,
+                  wakeRunId: null,
+                  wakeAttempts: 0,
+                }
+              : {}),
+          },
         });
         return mapScratchpadItem(row);
       }),

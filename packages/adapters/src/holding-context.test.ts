@@ -17,7 +17,6 @@ describe("holding context formatting and urgency truncation", () => {
       attentionAt: null,
       planRequired: true,
       updatedAt: now,
-      watches: [],
       ...overrides,
     };
   }
@@ -68,15 +67,7 @@ describe("holding context formatting and urgency truncation", () => {
           title: "Watch <script>",
           nextWakeAt: new Date("2026-12-06T12:20:00.000Z"),
           wakeNote: "check <ci>",
-          watches: [
-            {
-              kind: "github_pr",
-              target: "github.com/acme/demo#42",
-              events: ["checks_completed"],
-              deliver: "now",
-              active: true,
-            },
-          ],
+          extraWaits: ["T3 t3-42"],
         }),
         item({
           id: "h-2",
@@ -96,7 +87,7 @@ describe("holding context formatting and urgency truncation", () => {
     expect(text).toContain("Current time: 2026-12-06T12:00:00.000Z (Asia/Shanghai)");
     expect(text).toContain("Open items with no next wake: 1.");
     expect(text).toContain("Watch &lt;script&gt;");
-    expect(text).toContain("waits: PR github.com/acme/demo#42");
+    expect(text).toContain("waits: T3 t3-42");
     expect(text).toContain("next 2026-12-06T12:20:00.000Z (note: check &lt;ci&gt;)");
     expect(text).toContain("Unplanned item — no next wake set");
   });
