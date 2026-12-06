@@ -641,6 +641,7 @@ import {
 import { withRuntimeCleanup } from "./runtime-stream.js";
 import {
   cancelScheduleFromTool,
+  canSkipBotScheduleProvenanceApproval,
   createScheduleFromTool,
   isRoutinePromptTool,
   isScheduleTimingOnlyUpdate,
@@ -5179,7 +5180,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   routineId: String(args.id ?? "").trim(),
                 }
               : undefined;
-          // Only timing changes can skip this provenance gate.
           const routineUpdateNeedsProvenanceApproval =
             scheduleUpdateTarget !== undefined &&
             (BOT_COLLABORATION_ORIGINS.some((origin) => origin === run.origin) ||
@@ -5191,8 +5191,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
             !viaConnector &&
             isScheduleTimingOnlyUpdate(args) &&
             (await ownsRecurringScheduleUpdateTarget(deps.prisma, scheduleUpdateTarget));
+          const botScheduleUpdateAuthorized =
+            routineUpdateNeedsProvenanceApproval &&
+            !recurringScheduleUpdateAuthorized &&
+            !viaConnector &&
+            !connectorCall.route &&
+            (await trust.isTainted()) &&
+            (await canSkipBotScheduleProvenanceApproval(deps.prisma, scheduleUpdateTarget, args));
           const routineUpdateGated =
-            routineUpdateNeedsProvenanceApproval && !recurringScheduleUpdateAuthorized;
+            routineUpdateNeedsProvenanceApproval &&
+            !recurringScheduleUpdateAuthorized &&
+            !botScheduleUpdateAuthorized;
           if (SEMANTIC_MEMORY_MUTATION_TOOLS.has(name) && semanticMemoryTarget) {
             effectRequest = { memoryWrite: 1, args, target: semanticMemoryTarget };
           }
@@ -6071,7 +6080,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
           };
 
           const priorDecision = applied?.effect.reviewDecision;
-          if (
+          // A pending approval can predate the exemption or a change in schedule author.
+          const pendingScheduleApproval =
+            botScheduleUpdateAuthorized &&
+            applied?.duplicate &&
+            applied.effect.status === "intended";
+          if (pendingScheduleApproval) {
+            gateDecision = "ask";
+          } else if (
             applied?.duplicate &&
             applied.effect.status === "intended" &&
             (priorDecision === "ask" || priorDecision === "error") &&
@@ -6555,6 +6571,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 allowToolAlways:
                   !historyActionNeedsApproval &&
                   !routineUpdateGated &&
+                  !pendingScheduleApproval &&
                   !(
                     generation?.success &&
                     (loginApproval ||
@@ -7977,6 +7994,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               await updateScheduleFromTool(deps, {
                 ...scheduleUpdateTarget,
                 requireRecurring: recurringScheduleUpdateAuthorized,
+                requireBotSchedule: botScheduleUpdateAuthorized,
                 name: typeof args.name === "string" ? args.name : undefined,
                 prompt: typeof args.prompt === "string" ? args.prompt : undefined,
                 active: typeof args.active === "boolean" ? args.active : undefined,
