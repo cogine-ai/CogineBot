@@ -77,7 +77,6 @@ export function McpServersOverlay({
   const [saving, setSaving] = useState(false);
   const [oauthPending, setOauthPending] = useState<string | null>(null);
   const mounted = useRef(false);
-  const adding = useRef(false);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -108,7 +107,7 @@ export function McpServersOverlay({
   }, [rpc]);
 
   async function addServer() {
-    if (adding.current) return;
+    if (saving) return;
     setError(null);
     if (!name.trim()) {
       setError(t`Add a server name.`);
@@ -122,7 +121,6 @@ export function McpServersOverlay({
       setError(t`Add a stdio command.`);
       return;
     }
-    adding.current = true;
     setSaving(true);
     try {
       const slug = deriveMcpSlug(name);
@@ -172,7 +170,6 @@ export function McpServersOverlay({
     } catch (err) {
       setError(errorText(err, t`Could not add MCP server`));
     } finally {
-      adding.current = false;
       setSaving(false);
     }
   }

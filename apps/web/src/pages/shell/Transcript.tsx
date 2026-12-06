@@ -137,7 +137,7 @@ export const Transcript = memo(function Transcript({
   onConnectionsChanged: () => void;
   modelConnected?: boolean;
   onConnectModel?: () => void;
-  onReviewMcp?: (serverId?: string) => void;
+  onReviewMcp: (serverId?: string) => void;
   onAddRoutine: (name: string, prompt: string) => void;
   canSpeakBot: (botId?: string) => boolean;
   speakingMessageId: string | null;

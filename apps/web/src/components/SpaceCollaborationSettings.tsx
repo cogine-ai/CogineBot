@@ -5,11 +5,7 @@ import { Button, Label, Switch } from "@rakazo/ui-web";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useBoundSpaceId, useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
 
-export function SpaceCollaborationSettings({
-  onBusyChange,
-}: {
-  onBusyChange?: (busy: boolean) => void;
-}) {
+export function SpaceCollaborationSettings() {
   const client = useSpaceRpc();
   const isCurrent = useSpaceRpcCurrent();
   const spaceId = useBoundSpaceId();
@@ -51,7 +47,6 @@ export function SpaceCollaborationSettings({
       generation.current++;
     };
   }, [refresh]);
-  useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
   async function save(intended: boolean) {
     if (
@@ -59,7 +54,6 @@ export function SpaceCollaborationSettings({
       loading ||
       savePending.current ||
       needsRefresh ||
-      intended === policy.allowBotCollaboration ||
       !isCurrent()
     )
       return;
@@ -67,7 +61,6 @@ export function SpaceCollaborationSettings({
     const request = ++generation.current;
     setDraft(intended);
     setSaving(true);
-    onBusyChange?.(true);
     setNotice(null);
     try {
       const receipt = await client.spaces.update({
@@ -99,10 +92,7 @@ export function SpaceCollaborationSettings({
       setNeedsRefresh(true);
     } finally {
       savePending.current = false;
-      if (isCurrent() && request === generation.current) {
-        setSaving(false);
-        onBusyChange?.(false);
-      }
+      if (isCurrent() && request === generation.current) setSaving(false);
     }
   }
 

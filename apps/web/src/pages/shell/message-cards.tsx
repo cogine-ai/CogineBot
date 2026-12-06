@@ -28,7 +28,6 @@ import {
 } from "../../lib/rpc";
 import { useArtifactImage } from "../../lib/use-artifact-image";
 import { errorText } from "../../lib/user-error";
-import { McpServersOverlay } from "../McpServersOverlay";
 
 const AppIntegrationsOverlay = lazyOverlay(() =>
   import("../PluginsOverlay").then((module) => module.PluginsOverlay),
@@ -486,7 +485,7 @@ export function McpApprovalCard({
   block,
   onReviewMcp,
 }: {
-  onReviewMcp?: (serverId?: string) => void;
+  onReviewMcp: (serverId?: string) => void;
   botId: string | undefined;
   threadId: string | undefined;
   block: Extract<MessageBlock, { kind: "mcp_approval" }>;
@@ -496,7 +495,6 @@ export function McpApprovalCard({
   const [localStatus, setLocalStatus] = useState<McpApprovalState>("pending");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   // A removal repaints the block to pending. Drop an in-session connected
   // override so the card does not keep the old decision.
   useEffect(() => {
@@ -510,8 +508,7 @@ export function McpApprovalCard({
     savedStatus === "connected" || savedStatus === "dismissed" ? savedStatus : localStatus;
 
   function reviewToolAccess() {
-    if (onReviewMcp) onReviewMcp(block.serverRevision === undefined ? serverId : undefined);
-    else setSettingsOpen(true);
+    onReviewMcp(block.serverRevision === undefined ? serverId : undefined);
   }
 
   async function authorize() {
@@ -638,12 +635,6 @@ export function McpApprovalCard({
         <p className="mt-2 text-[13px] text-muted-foreground">
           <Trans>Dismissed. Reconnect anytime from MCP settings.</Trans>
         </p>
-      ) : null}
-      {settingsOpen ? (
-        <McpServersOverlay
-          onClose={() => setSettingsOpen(false)}
-          reviewServerId={block.serverRevision === undefined ? serverId : undefined}
-        />
       ) : null}
     </ConversationCard>
   );

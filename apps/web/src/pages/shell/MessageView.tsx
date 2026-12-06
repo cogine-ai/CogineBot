@@ -356,7 +356,7 @@ export const MessageView = memo(function MessageView({
   onConnectionsChanged: () => void;
   modelConnected?: boolean;
   onConnectModel?: () => void;
-  onReviewMcp?: (serverId?: string) => void;
+  onReviewMcp: (serverId?: string) => void;
   onAddRoutine: (name: string, prompt: string) => void;
   voiceReady: boolean;
   speaking: boolean;

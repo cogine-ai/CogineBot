@@ -27,7 +27,6 @@ type VoiceSettingsProps = {
   onClose: () => void;
   /** Render panel body only for the shared Settings shell. */
   embedded?: boolean;
-  onBusyChange?: (busy: boolean) => void;
   onSubpageChange?: (page: SettingsSubpage | null) => void;
 };
 
@@ -36,12 +35,7 @@ export function VoiceSettingsOverlay(props: VoiceSettingsProps) {
   return <VoiceSettingsForm key={spaceId ?? "selected"} {...props} />;
 }
 
-function VoiceSettingsForm({
-  onClose,
-  embedded = false,
-  onBusyChange,
-  onSubpageChange,
-}: VoiceSettingsProps) {
+function VoiceSettingsForm({ onClose, embedded = false, onSubpageChange }: VoiceSettingsProps) {
   const rpc = useSpaceRpc();
   const spaceId = useBoundSpaceId();
   const scopeCurrent = useSpaceRpcCurrent();
@@ -49,8 +43,6 @@ function VoiceSettingsForm({
   const committed = useRef<typeof binding | null>(null);
   const pendingRef = useRef<string | null>(null);
   const refreshGeneration = useRef(0);
-  const onBusyChangeRef = useRef(onBusyChange);
-  onBusyChangeRef.current = onBusyChange;
   const current = () =>
     committed.current === binding && scopeCurrent() && !binding.controller.signal.aborted;
   const requestOptions = () => ({ signal: binding.controller.signal });
@@ -84,7 +76,6 @@ function VoiceSettingsForm({
       if (committed.current === binding) committed.current = null;
       refreshGeneration.current += 1;
       binding.controller.abort();
-      onBusyChangeRef.current?.(false);
     };
   }, [binding]);
 
@@ -92,7 +83,6 @@ function VoiceSettingsForm({
     if (!current()) return;
     pendingRef.current = next;
     setPending(next);
-    onBusyChangeRef.current?.(next !== null);
   }
 
   async function refresh(nextProvider?: string, reloadDefaults = true): Promise<boolean> {

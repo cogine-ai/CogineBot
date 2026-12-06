@@ -26,7 +26,6 @@ let read: () => Promise<Response>;
 let write: (input: Record<string, unknown>) => Promise<Response>;
 let writes: Record<string, unknown>[];
 let headers: (string | null)[];
-const busy = vi.fn();
 
 function response(value: unknown) {
   return Response.json({ json: value });
@@ -57,7 +56,7 @@ async function render(spaceId = "space-b", ownerKey = "account-a/session-a") {
   await act(async () =>
     root.render(
       <SpaceRpcProvider key={`${spaceId}/${ownerKey}`} spaceId={spaceId} ownerKey={ownerKey}>
-        <SpaceCollaborationSettings onBusyChange={busy} />
+        <SpaceCollaborationSettings />
       </SpaceRpcProvider>,
     ),
   );
@@ -68,7 +67,6 @@ beforeEach(() => {
   row = { ...original };
   writes = [];
   headers = [];
-  busy.mockReset();
   read = async () => response({ spaces: [row] });
   write = async (input) =>
     response({
@@ -227,7 +225,6 @@ for (const changed of ["target", "owner"] as const) {
     await render();
     await act(async () => toggle().click());
     expect(toggle().getAttribute("aria-disabled")).toBe("true");
-    expect(busy).toHaveBeenLastCalledWith(true);
     row = {
       ...original,
       id: changed === "target" ? "space-c" : "space-b",

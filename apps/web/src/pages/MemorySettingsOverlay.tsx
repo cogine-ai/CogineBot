@@ -63,7 +63,6 @@ export function MemorySettingsOverlay({
   onConfigChange,
   onDetachedSaveSettled,
   embedded = false,
-  onBusyChange,
 }: {
   onClose: () => void;
   config: SpaceMemoryConfig | null | undefined;
@@ -71,7 +70,6 @@ export function MemorySettingsOverlay({
   onDetachedSaveSettled?: () => void;
   /** Render panel body only for the shared Settings shell. */
   embedded?: boolean;
-  onBusyChange?: (busy: boolean) => void;
 }) {
   const { t } = useLingui();
   const rpc = useSpaceRpc();
@@ -101,24 +99,15 @@ export function MemorySettingsOverlay({
   const registration = memoryProviderSettings(config?.provider ?? selectedProvider);
   const busy = pending !== null;
 
-  useEffect(() => {
-    return () => onBusyChange?.(false);
-  }, [onBusyChange]);
-
-  function markPending(next: "connect" | "disconnect" | "scope" | null) {
-    setPending(next);
-    onBusyChange?.(next !== null);
-  }
-
   function finishSave() {
-    if (current()) markPending(null);
+    if (current()) setPending(null);
     else onDetachedSaveSettled?.();
   }
 
   async function connect(draft: MemoryProviderConnectionDraft) {
     if (!registration || !current()) return false;
     setError(null);
-    markPending("connect");
+    setPending("connect");
     try {
       const next = await rpc.memory.connectProvider({
         provider: registration.id,
@@ -140,7 +129,7 @@ export function MemorySettingsOverlay({
   async function disconnect() {
     if (!current()) return;
     setError(null);
-    markPending("disconnect");
+    setPending("disconnect");
     try {
       await rpc.memory.disconnectProvider();
       if (!current()) return;
@@ -156,7 +145,7 @@ export function MemorySettingsOverlay({
   async function updateDefaultScope(scope: "isolated" | "shared") {
     if (!current() || scope === defaultScope) return;
     setError(null);
-    markPending("scope");
+    setPending("scope");
     try {
       const next = await rpc.memory.setDefaultScope({ defaultMemoryScope: scope });
       if (!current()) return;
