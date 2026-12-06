@@ -9,6 +9,8 @@ import type {
 } from "./work-pool-provider.js";
 import {
   matchesWorkPoolPlacement,
+  WorkPoolExclusiveWriteRequired,
+  WorkPoolHandoffCommentMissing,
   WorkPoolPlacementChanged,
   WorkPoolRequestError,
 } from "./work-pool-provider.js";
@@ -30,6 +32,9 @@ const pendingWrite = z.object({
   rejectedNotice: z.boolean().optional(),
   rejectedClaim: z.boolean().optional(),
   receipt: placement.optional(),
+  ready: placement.optional(),
+  runId: z.string().optional(),
+  exclusive: z.boolean().optional(),
 });
 
 type PendingWrite = z.infer<typeof pendingWrite>;
@@ -42,6 +47,12 @@ export const NEEDS_VERIFICATION = {
   error: "Work pool write needs verification. Check the comment, owner and stage on the board.",
   status: "needs_verification",
 };
+
+export function savedHandoff(entry: WorkPoolDispatch) {
+  const parsed = pendingWrite.safeParse(entry.pendingWrite);
+  if (!parsed.success || parsed.data.conflict || !parsed.data.ready) return;
+  return parsed.data;
+}
 
 export function sameWorkPoolStage(
   entry: { stage: string; stageVersion: string },
@@ -73,8 +84,7 @@ export function workPoolWrites(
 ) {
   const read = () => provider.read(entry.itemId, signal);
   const hasComment = (key: string) => provider.hasComment(entry.itemId, key, signal);
-  let previous: Prisma.InputJsonObject | typeof Prisma.DbNull = Prisma.DbNull;
-
+  let previousIntent = pendingWrite.safeParse(entry.pendingWrite).data;
   async function inspect(write: PendingWrite): Promise<WorkPoolItem | "rejected" | null> {
     const needsComment = ["comment", "stage", "notice"].includes(write.step);
     const hasMarker = !needsComment || (await hasComment(write.key));
@@ -113,75 +123,95 @@ export function workPoolWrites(
     }
     // A marker proves a comment landed. Matching field values without the
     // mutation's receipt could also have been written by a person.
-    const verified = write.step === "comment" || write.step === "notice" || write.receipt;
+    const verified =
+      write.step === "comment" || write.step === "notice" || (write.exclusive && write.receipt);
     if (hasMarker && expectedEffect && verified) return item;
     if (!unchanged && !expectedEffect) await save({ pendingWrite: { ...write, conflict: true } });
     return null;
   }
 
-  async function settle(write: PendingWrite) {
+  async function settle(write: PendingWrite, observed: WorkPoolItem) {
     const progress = confirmed(write, entry);
-    if (progress) await save({ ...progress, pendingWrite: Prisma.DbNull });
+    if (progress) {
+      await save({ ...progress, pendingWrite: Prisma.DbNull });
+      previousIntent = undefined;
+    } else if (write.target && write.runId) {
+      const ready = { ...write, ready: placement.parse(observed) };
+      await save({ pendingWrite: ready });
+      previousIntent = ready;
+    }
   }
 
   return {
     async reconcile() {
       const parsed = pendingWrite.safeParse(entry.pendingWrite);
-      if (!parsed.success || parsed.data.conflict) return false;
+      if (!parsed.success || parsed.data.conflict || parsed.data.ready) return false;
       const write = parsed.data;
+      if (!provider.withExclusivePlacement && ["clear_owner", "stage"].includes(write.step))
+        return false;
       try {
         const observed = await inspect(write);
         if (observed === "rejected") return true;
-        if (!observed || !confirmed(write, entry)) return false;
-        await settle(write);
-        return true;
+        if (!observed) return false;
+        await settle(write, observed);
+        return Boolean(confirmed(write, entry));
       } catch {
         return false;
       }
     },
     hasComment,
     async step(
-      input: Pick<PendingWrite, "step" | "key" | "target">,
+      input: Pick<PendingWrite, "step" | "key" | "target" | "runId">,
       expected: WorkPoolItem,
       mutate: (guard: WorkPoolWriteGuard) => Promise<undefined | WorkPoolPlacement>,
       stillCurrent: (latest: WorkPoolItem) => Promise<boolean>,
+      assertExclusive?: () => Promise<void>,
     ) {
-      const write = { ...input, owner: expected.owner, ownerVersion: expected.ownerVersion };
-      let latest: WorkPoolItem | null;
-      try {
-        latest = await read();
-      } catch (error) {
-        if (previous === Prisma.DbNull) throw error;
-        return null;
-      }
-      if (!latest || !matchesWorkPoolPlacement(expected, latest)) {
-        await save({ pendingWrite: { ...write, conflict: true } });
-        return null;
-      }
-      if (!(await stillCurrent(latest))) return null;
-      // Commit the intent on a separate connection before making an external write. The
-      // caller holds the pool advisory lock while both the intent and its outcome are stored.
-      await save({ pendingWrite: write });
-      const check = async () => {
-        if (signal.aborted || !(await stillCurrent(latest)) || signal.aborted)
-          throw new WorkPoolWriteCancelled();
+      const write = {
+        ...input,
+        owner: expected.owner,
+        ownerVersion: expected.ownerVersion,
+        ...(assertExclusive && { exclusive: true }),
       };
-      const priorIntent = previous;
-      previous = write;
+      let sentIntent = false;
+      const check = async () => {
+        if (signal.aborted || !(await stillCurrent(expected)) || signal.aborted)
+          throw new WorkPoolWriteCancelled();
+        await assertExclusive?.();
+        // Provider preflight has completed. Persist the intent before the transport can
+        // send a mutation. A process loss after this boundary remains ambiguous.
+        await save({ pendingWrite: write });
+        sentIntent = true;
+        try {
+          await assertExclusive?.();
+          signal.throwIfAborted();
+        } catch (error) {
+          await save({ pendingWrite: previousIntent ?? Prisma.DbNull });
+          sentIntent = false;
+          throw error;
+        }
+      };
       let receipt: PendingWrite = write;
       try {
-        await check();
-        const response = await mutate({ expected: latest, check });
+        const response = await mutate({
+          expected,
+          check,
+          ...(assertExclusive && { exclusive: true }),
+          ...(write.step === "clear_owner" || write.step === "stage"
+            ? { commentKey: write.key }
+            : {}),
+        });
         if (response) receipt = { ...write, receipt: response };
       } catch (error) {
-        if (error instanceof WorkPoolWriteCancelled) {
-          await save({ pendingWrite: priorIntent });
-          return null;
-        }
-        if (error instanceof WorkPoolPlacementChanged) {
+        if (!sentIntent && error instanceof WorkPoolExclusiveWriteRequired) return "manual";
+        if (
+          error instanceof WorkPoolPlacementChanged ||
+          error instanceof WorkPoolHandoffCommentMissing
+        ) {
           await save({ pendingWrite: { ...write, conflict: true } });
-          return null;
+          return error instanceof WorkPoolHandoffCommentMissing ? "comment_missing" : null;
         }
+        if (!sentIntent) return "retryable";
         if (error instanceof WorkPoolRequestError && error.rejected) {
           if (write.step === "notice") receipt = { ...write, rejectedNotice: true };
           if (write.step === "claim") receipt = { ...write, rejectedClaim: true };
@@ -189,7 +219,7 @@ export function workPoolWrites(
       }
       if (receipt !== write) await save({ pendingWrite: receipt });
       const observed = await inspect(receipt).catch(() => null);
-      if (observed && observed !== "rejected") await settle(receipt);
+      if (observed && observed !== "rejected") await settle(receipt, observed);
       return observed;
     },
   };

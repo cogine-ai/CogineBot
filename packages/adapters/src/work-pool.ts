@@ -4,24 +4,42 @@ import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { ACTIVE_RUN_STATUSES } from "@rakazo/core";
-import type { PrismaClient, WorkPoolDispatch } from "@rakazo/db";
-import { Prisma, runAsSystem } from "@rakazo/db";
+import type { PrismaClient, ThreadEvents, WorkPoolDispatch } from "@rakazo/db";
+import {
+  appendEventInTransaction,
+  createThreadMessageInTransaction,
+  Prisma,
+  runAsSystem,
+  runAsSystemInTransaction,
+} from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { t3WakeBindingId } from "./t3-thread-wake.js";
 import { inheritedWorkPoolAnswers } from "./work-pool-answers.js";
 import type { WorkPoolBotStage, WorkPoolConfig } from "./work-pool-config.js";
 import { workPoolBotStages } from "./work-pool-config.js";
 import type { WorkPoolItem, WorkPoolProvider } from "./work-pool-provider.js";
-import { WORK_POOL_COMMENT_SUFFIX, WorkPoolRequestError } from "./work-pool-provider.js";
+import {
+  matchesWorkPoolPlacement,
+  WORK_POOL_COMMENT_SUFFIX,
+  WorkPoolExclusiveWriteRequired,
+  WorkPoolRequestError,
+} from "./work-pool-provider.js";
 import type { WorkPoolTool } from "./work-pool-tools.js";
-import { NEEDS_VERIFICATION, sameWorkPoolStage, workPoolWrites } from "./work-pool-writes.js";
+import {
+  NEEDS_VERIFICATION,
+  sameWorkPoolStage,
+  savedHandoff,
+  workPoolWrites,
+} from "./work-pool-writes.js";
 
 const POLL_MS = 90_000;
 // A handoff has separate guarded comment, owner and stage writes plus readback.
-const TOOL_MS = 8 * 60_000;
+const TOOL_MS = 12 * 60_000;
+const LOCK_WAIT_MS = 15_000;
+const LOCK_RETRY_MS = 250;
 const MAX_REDISPATCHES = 2;
 
-type WorkPoolRun = {
+export type WorkPoolRun = {
   id: string;
   spaceId: string;
   botId: string;
@@ -74,11 +92,14 @@ export function createWorkPool(deps: {
   provider: WorkPoolProvider;
   prisma: PrismaClient;
   jobs: JobPublisher;
+  events?: Pick<ThreadEvents, "notify">;
 }) {
   const { config, provider, prisma, jobs } = deps;
   const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
   const moveTargets = async (stage: string, signal: AbortSignal) =>
-    (await provider.stages(signal)).filter((name) => name !== stage);
+    provider.withExclusivePlacement
+      ? (await provider.stages(signal)).filter((name) => name !== stage)
+      : [];
   const botNames = new Set(Object.values(config.bots));
   const logger = getLogger();
 
@@ -121,7 +142,11 @@ export function createWorkPool(deps: {
     );
   }
 
-  async function sendExhaustionNotice(entry: WorkPoolDispatch, signal: AbortSignal) {
+  async function sendExhaustionNotice(
+    tx: Prisma.TransactionClient,
+    entry: WorkPoolDispatch,
+    signal: AbortSignal,
+  ) {
     const item = await provider.read(entry.itemId, signal);
     if (!item || revision(item) !== entry.revision || (item.owner && item.owner !== entry.botName))
       return;
@@ -149,6 +174,23 @@ export function createWorkPool(deps: {
         ),
       async (latest) => revision(latest) === entry.revision,
     );
+    if (receipt === "manual" && entry.runId) {
+      const run = await tx.run.findUnique({
+        where: { id: entry.runId },
+        select: { threadId: true, spaceId: true, botId: true },
+      });
+      if (run) {
+        await tx.workPoolDispatch.update({
+          where: { poolId_itemId: { poolId, itemId: entry.itemId } },
+          data: { noticed: true },
+        });
+        return await recordNotice(
+          tx,
+          run,
+          `Work pool retries stopped after two attempts without progress.\n${item.url}`,
+        );
+      }
+    }
     if (!receipt) logger.warn("Work pool notice needs verification", { "run.id": entry.runId });
   }
 
@@ -157,23 +199,47 @@ export function createWorkPool(deps: {
     stopping: AbortSignal | undefined,
     operation: (tx: Prisma.TransactionClient, signal: AbortSignal) => Promise<T>,
   ) {
-    return runAsSystem("coordinate the configured work pool", () =>
-      prisma.$transaction(
-        async (tx) => {
-          const [lock] = await tx.$queryRaw<{ acquired: boolean }[]>`
-            SELECT pg_try_advisory_xact_lock(hashtextextended(${`work-pool:${poolId}`}, 0)) AS acquired
-          `;
-          if (!lock?.acquired) return undefined;
-          const timeout = AbortSignal.timeout(budgetMs);
-          const signal = stopping ? AbortSignal.any([timeout, stopping]) : timeout;
-          return await operation(tx, signal);
-        },
-        { timeout: budgetMs + 5000 },
-      ),
-    );
+    const deadline = performance.now() + LOCK_WAIT_MS;
+    return runAsSystem("coordinate the configured work pool", async () => {
+      while (performance.now() < deadline) {
+        stopping?.throwIfAborted();
+        let entered = false;
+        const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+        const result = await prisma
+          .$transaction(
+            async (tx) => {
+              entered = true;
+              stopping?.throwIfAborted();
+              const [lock] = await tx.$queryRaw<{ acquired: boolean }[]>`
+              SELECT pg_try_advisory_xact_lock(hashtextextended(${`work-pool:${poolId}`}, 0)) AS acquired
+            `;
+              if (!lock?.acquired || performance.now() >= deadline) return undefined;
+              const timeout = AbortSignal.timeout(budgetMs);
+              const signal = stopping ? AbortSignal.any([timeout, stopping]) : timeout;
+              signal.throwIfAborted();
+              return { value: await operation(tx, signal) };
+            },
+            { maxWait: Math.min(remaining, LOCK_RETRY_MS), timeout: budgetMs + 5000 },
+          )
+          .catch((error: unknown) => {
+            if (
+              !entered &&
+              error instanceof Prisma.PrismaClientKnownRequestError &&
+              ["P2024", "P2028"].includes(error.code)
+            )
+              return undefined;
+            throw error;
+          });
+        if (result) return result.value;
+        const delay = Math.min(LOCK_RETRY_MS, deadline - performance.now());
+        if (delay > 0) await sleep(delay, undefined, { signal: stopping });
+      }
+      return undefined;
+    });
   }
 
   async function tick(stopping?: AbortSignal): Promise<number> {
+    const notices: { threadId: string; seq: number }[] = [];
     const ids = await locked(POLL_MS, stopping, async (tx, signal) => {
       const bots = await tx.bot.findMany({
         where: {
@@ -249,6 +315,21 @@ export function createWorkPool(deps: {
             ).map(({ id }) => id)
           : [],
       );
+      const roots = previous.flatMap(({ runId }) => runId ?? []);
+      const activeReports = new Set(
+        roots.length
+          ? (
+              await tx.run.findMany({
+                where: {
+                  workPoolMessageRootId: { in: roots },
+                  origin: "bot_peer",
+                  status: { in: [...ACTIVE_RUN_STATUSES] },
+                },
+                select: { workPoolMessageRootId: true },
+              })
+            ).map(({ workPoolMessageRootId }) => workPoolMessageRootId)
+          : [],
+      );
       const byItem = new Map(previous.map((entry) => [entry.itemId, entry]));
       const eligibleById = new Map(
         [...botByName.values()].flatMap((bot) => (bot ? [[bot.id, bot] as const] : [])),
@@ -273,12 +354,13 @@ export function createWorkPool(deps: {
           entry?.run &&
           matchesScope(entry) &&
           sameStage(entry, item) &&
-          (entry.run.workPoolBindings.some(
-            (binding) =>
-              binding.watching ||
-              binding.wakeKey ||
-              activeCarriers.has(binding.workPoolWakeRunId ?? binding.wakeRunId ?? ""),
-          ) ||
+          (activeReports.has(entry.runId) ||
+            entry.run.workPoolBindings.some(
+              (binding) =>
+                binding.watching ||
+                binding.wakeKey ||
+                activeCarriers.has(binding.workPoolWakeRunId ?? binding.wakeRunId ?? ""),
+            ) ||
             ACTIVE_RUN_STATUSES.some((status) => status === entry.run?.status))
         ) {
           active.add(item.id);
@@ -356,9 +438,11 @@ export function createWorkPool(deps: {
           )
             continue;
           if (entry.redispatches >= MAX_REDISPATCHES) {
-            await sendExhaustionNotice(entry, signal).catch(() => {
+            if (entry.manualReviewRevision === fingerprint) continue;
+            const notice = await sendExhaustionNotice(tx, entry, signal).catch(() => {
               logger.warn("Work pool exhaustion notice deferred", { "run.id": entry.runId });
             });
+            if (notice) notices.push(notice);
             continue;
           }
         }
@@ -419,6 +503,8 @@ export function createWorkPool(deps: {
       return queued;
     });
     if (!ids) return 0;
+    for (const notice of notices)
+      await deps.events?.notify(notice.threadId, notice.seq).catch(() => undefined);
     for (const id of ids) {
       await runAsSystem("publish a work pool wake", () => jobs.enqueue(runContinueJob(id))).catch(
         () => {
@@ -501,10 +587,201 @@ export function createWorkPool(deps: {
     return Boolean(item && stage && config.bots[stage] === entry.botName && sameStage(entry, item));
   }
 
+  async function messageAssignment(
+    store: Pick<
+      Prisma.TransactionClient,
+      "workPoolDispatch" | "run" | "spaceMember" | "message" | "t3ThreadBinding"
+    >,
+    run: WorkPoolRun,
+  ) {
+    if (run.trigger !== "bot_message" || run.spaceId !== config.spaceId) return;
+    const peer = await store.run.findFirst({
+      where: {
+        id: run.id,
+        spaceId: run.spaceId,
+        userId: run.userId,
+        botId: run.botId,
+        threadId: run.threadId,
+        trigger: "bot_message",
+        origin: "bot_peer",
+        collaborationSourceSpaceId: run.spaceId,
+        collaborationStatus: "waiting_peer",
+        workPoolMessageRootId: { not: null },
+        status: "running",
+        leaseOwner: run.workerId,
+        leaseFence: run.fence,
+        leaseExpiresAt: { gt: new Date() },
+        space: { allowBotCollaboration: true, deletingAt: null },
+        bot: {
+          archivedAt: null,
+          spaceId: run.spaceId,
+          userId: run.userId,
+          name: { in: [...botNames] },
+          thread: { id: run.threadId, userId: run.userId, spaceId: run.spaceId },
+          NOT: { disabledBuiltinTools: { has: "work_pool_comment" } },
+        },
+      },
+      select: {
+        workPoolMessageRootId: true,
+        parentRunId: true,
+        collaborationSourceBotId: true,
+        collaborationMessageId: true,
+        sourceMessageId: true,
+        collaborationRevision: true,
+        collaborationSourceRevision: true,
+        space: { select: { collaborationRevision: true } },
+        bot: { select: { name: true } },
+      },
+    });
+    if (
+      !peer?.workPoolMessageRootId ||
+      !peer.parentRunId ||
+      !peer.collaborationSourceBotId ||
+      !peer.collaborationMessageId ||
+      !peer.sourceMessageId ||
+      peer.collaborationRevision !== peer.space.collaborationRevision ||
+      peer.collaborationSourceRevision !== peer.space.collaborationRevision
+    )
+      return;
+    const member = await store.spaceMember.findUnique({
+      where: { spaceId_userId: { spaceId: run.spaceId, userId: run.userId } },
+      select: { id: true },
+    });
+    if (!member) return;
+    const source = await store.run.findFirst({
+      where: {
+        id: peer.parentRunId,
+        spaceId: run.spaceId,
+        userId: run.userId,
+        botId: peer.collaborationSourceBotId,
+        origin: WORK_POOL_TRIGGER,
+        trigger: WORK_POOL_TRIGGER,
+        status: { notIn: ["failed", "cancelled"] },
+        bot: {
+          archivedAt: null,
+          userId: run.userId,
+          NOT: { disabledBuiltinTools: { has: "message_bot" } },
+        },
+      },
+      select: { id: true, clientNonce: true, threadId: true, botId: true },
+    });
+    if (!source) return;
+    if (source.id !== peer.workPoolMessageRootId) {
+      const id = t3WakeBindingId(source.clientNonce);
+      if (
+        !id ||
+        !(await store.t3ThreadBinding.findFirst({
+          where: {
+            id,
+            workPoolRunId: peer.workPoolMessageRootId,
+            stoppedAt: null,
+            spaceId: run.spaceId,
+            userId: run.userId,
+            botId: source.botId,
+            threadId: source.threadId,
+          },
+          select: { id: true },
+        }))
+      )
+        return;
+    }
+    const outbound = await store.message.findFirst({
+      where: {
+        id: peer.collaborationMessageId,
+        role: "bot",
+        runId: source.id,
+        threadId: source.threadId,
+        botId: source.botId,
+      },
+      select: { id: true },
+    });
+    const inbound = await store.message.findFirst({
+      where: {
+        id: peer.sourceMessageId,
+        role: "user",
+        runId: run.id,
+        threadId: run.threadId,
+        authorUserId: null,
+      },
+      select: { id: true },
+    });
+    if (!inbound || !outbound) return;
+    const entry = await store.workPoolDispatch.findFirst({
+      where: {
+        poolId,
+        runId: peer.workPoolMessageRootId,
+        botId: source.botId,
+        run: {
+          spaceId: run.spaceId,
+          userId: run.userId,
+          origin: WORK_POOL_TRIGGER,
+          threadId: source.threadId,
+        },
+      },
+    });
+    return entry ? { entry, author: peer.bot.name } : undefined;
+  }
+
   function diagnostic(error: unknown) {
     if (error instanceof WorkPoolRequestError)
       return error.status ? `${error.reason}:${error.status}` : error.reason;
     return error instanceof Error && error.name === "TimeoutError" ? "timeout" : "unavailable";
+  }
+
+  function unconfirmed(result: "retryable" | "rejected" | "comment_missing" | "manual" | null) {
+    if (result === "retryable")
+      return {
+        error: "The work pool write was not sent. Retry the same operation.",
+        status: "retryable",
+      };
+    if (result === "comment_missing")
+      return {
+        ...NEEDS_VERIFICATION,
+        error:
+          "The handoff comment is missing. Check the comment, owner and stage before continuing.",
+      };
+    return NEEDS_VERIFICATION;
+  }
+
+  async function manualReview(
+    tx: Prisma.TransactionClient,
+    run: WorkPoolRun,
+    entry: WorkPoolDispatch,
+    item: WorkPoolItem,
+  ) {
+    const result = {
+      error: "Work pool placement requires manual review. Check the owner and stage on the board.",
+      status: "manual_review",
+    };
+    if (entry.manualReviewRevision === entry.revision) return { ...result, notice: undefined };
+    await tx.workPoolDispatch.update({
+      where: { poolId_itemId: { poolId, itemId: entry.itemId } },
+      data: { manualReviewRevision: entry.revision },
+    });
+    return { ...result, notice: await recordNotice(tx, run, `${result.error}\n${item.url}`) };
+  }
+
+  async function recordNotice(
+    tx: Prisma.TransactionClient,
+    run: Pick<WorkPoolRun, "threadId" | "spaceId" | "botId">,
+    text: string,
+  ) {
+    const blocks = [{ kind: "text" as const, text }];
+    const message = await createThreadMessageInTransaction(tx, {
+      threadId: run.threadId,
+      botId: run.botId,
+      role: "system",
+      blocks,
+      markUnread: true,
+    });
+    const event = await appendEventInTransaction(tx, {
+      spaceId: run.spaceId,
+      threadId: run.threadId,
+      botId: run.botId,
+      type: "thread.message.created",
+      payload: { messageId: message.id, messageSeq: message.seq, role: "system", blocks },
+    });
+    return { threadId: event.threadId, seq: event.seq };
   }
 
   async function tool(
@@ -516,43 +793,89 @@ export function createWorkPool(deps: {
   ) {
     let outcome = "error";
     try {
-      const result = (await locked(TOOL_MS, stopping, async (tx, signal) => {
-        const entry = await assignment(tx, run, bindingId);
+      const result = await locked(TOOL_MS, stopping, async (tx, signal) => {
+        const message = await messageAssignment(tx, run);
+        const entry = message?.entry ?? (await assignment(tx, run, bindingId));
         if (!entry) return { error: "This run has no current work pool assignment" };
+        if (message && name !== "work_pool_comment")
+          return { error: "This Bot request can only comment on its work pool item" };
         const item = await provider.read(entry.itemId, signal);
+        const resumed = savedHandoff(entry);
         if (name === "work_pool_read" && item && entry.pendingWrite)
           return { ...facts(item), moveTargets: [], status: "needs_verification" };
         if (!assignedStage(entry, item))
           return { error: "The work pool item has changed stages or is unavailable" };
-        if (name === "work_pool_read")
+        if (name === "work_pool_read") {
+          const review = provider.withExclusivePlacement
+            ? undefined
+            : await manualReview(tx, run, entry, item);
           return {
             ...facts(item),
-            moveTargets: entry.pendingWrite ? [] : await moveTargets(item.stage, signal),
-            ...(entry.pendingWrite && { status: "needs_verification" }),
+            moveTargets: await moveTargets(item.stage, signal),
+            ...(review && {
+              status: review.status,
+              placementNote: review.error,
+              notice: review.notice,
+            }),
           };
-        if (entry.pendingWrite) return NEEDS_VERIFICATION;
+        }
+        if (
+          !message &&
+          !provider.withExclusivePlacement &&
+          (name === "work_pool_move" || (name === "work_pool_claim" && !item.owner))
+        )
+          return manualReview(tx, run, entry, item);
+        if (
+          entry.pendingWrite &&
+          (!resumed || resumed.runId !== run.id || name !== "work_pool_move")
+        )
+          return NEEDS_VERIFICATION;
         if (item.owner && item.owner !== entry.botName)
           return { error: "The work pool item already has an owner" };
-        const stillCurrent = async () => Boolean(await assignment(tx, run, bindingId));
+        const stillCurrent = async () => {
+          const current = message
+            ? (await messageAssignment(tx, run))?.entry
+            : await assignment(tx, run, bindingId);
+          return current?.runId === entry.runId;
+        };
         const effects = writes(entry, signal);
+        const underWriter = async <T>(action: (check: () => Promise<void>) => Promise<T>) => {
+          try {
+            return await provider.withExclusivePlacement?.(item.id, signal, action);
+          } catch (error) {
+            if (error instanceof WorkPoolExclusiveWriteRequired) return undefined;
+            throw error;
+          }
+        };
         if (name === "work_pool_claim") {
           if (!item.owner) {
-            const claim = await effects.step(
-              {
-                step: "claim",
-                key: digest([poolId, item.id, entry.stageVersion, "claim"]),
-                target: null,
-              },
-              item,
-              (guard) => provider.setOwner(item.id, entry.botName, guard, signal),
-              stillCurrent,
+            const claim = await underWriter((check) =>
+              effects.step(
+                {
+                  step: "claim",
+                  key: digest([poolId, item.id, entry.stageVersion, "claim"]),
+                  target: null,
+                },
+                item,
+                (guard) => provider.setOwner(item.id, entry.botName, guard, signal),
+                stillCurrent,
+                check,
+              ),
             );
+            if (claim === undefined || claim === "manual")
+              return manualReview(tx, run, entry, item);
             if (claim === "rejected") return { error: "GitHub rejected the work pool claim" };
-            if (!claim) return NEEDS_VERIFICATION;
+            if (!claim || typeof claim === "string") return unconfirmed(claim);
           }
           return { owner: entry.botName };
         }
-        if (!item.owner) return { error: "Claim this work pool item first" };
+        if (
+          !item.owner &&
+          !message &&
+          resumed?.step !== "clear_owner" &&
+          (name === "work_pool_move" || provider.withExclusivePlacement)
+        )
+          return { error: "Claim this work pool item first" };
         const body = typeof args.body === "string" ? args.body.trim() : "";
         if (
           !body ||
@@ -569,47 +892,88 @@ export function createWorkPool(deps: {
             return { error: "Choose an available work pool stage", stages: targets };
         }
         // Keep the marker identity compatible with comments posted before recovery was added.
-        const key = digest([item.id, entry.stageVersion, entry.botId, body]);
-        const commented = (await effects.hasComment(key))
-          ? item
-          : await effects.step(
-              { step: "comment", key, target },
-              item,
-              (guard) =>
-                provider.comment(
-                  item.id,
-                  {
-                    author: entry.botName,
-                    body,
-                    key,
-                  },
-                  guard,
-                  signal,
-                ),
-              stillCurrent,
-            );
-        if (!commented || commented === "rejected") return NEEDS_VERIFICATION;
-        if (!target) return { commented: true };
-        const cleared = await effects.step(
-          { step: "clear_owner", key, target },
-          commented,
-          (guard) => provider.setOwner(item.id, null, guard, signal),
-          stillCurrent,
-        );
-        if (!cleared || cleared === "rejected") return NEEDS_VERIFICATION;
-        const moved = await effects.step(
-          { step: "stage", key, target },
-          cleared,
-          (guard) => provider.setStage(item.id, target, guard, signal),
-          stillCurrent,
-        );
-        return moved && moved !== "rejected" ? { stage: target, owner: null } : NEEDS_VERIFICATION;
-      })) ?? { error: "The work pool is busy. Try again shortly" };
+        const key = digest([item.id, entry.stageVersion, message ? run.botId : entry.botId, body]);
+        if (
+          resumed &&
+          (resumed.key !== key ||
+            resumed.target !== target ||
+            !resumed.ready ||
+            !matchesWorkPoolPlacement(resumed.ready, item))
+        )
+          return NEEDS_VERIFICATION;
+        const apply = async (check?: () => Promise<void>) => {
+          const commented =
+            resumed || (await effects.hasComment(key))
+              ? item
+              : await effects.step(
+                  { step: "comment", key, target, runId: run.id },
+                  item,
+                  (guard) =>
+                    provider.comment(
+                      item.id,
+                      {
+                        author: message?.author ?? entry.botName,
+                        body,
+                        key,
+                      },
+                      guard,
+                      signal,
+                    ),
+                  stillCurrent,
+                  check,
+                );
+          if (commented === "manual") return undefined;
+          if (!commented || typeof commented === "string") return unconfirmed(commented);
+          if (!target) return { commented: true };
+          const cleared =
+            resumed?.step === "clear_owner"
+              ? item
+              : await effects.step(
+                  { step: "clear_owner", key, target, runId: run.id },
+                  commented,
+                  (guard) => provider.setOwner(item.id, null, guard, signal),
+                  stillCurrent,
+                  check,
+                );
+          if (cleared === "manual") return undefined;
+          if (!cleared || typeof cleared === "string") return unconfirmed(cleared);
+          const moved = await effects.step(
+            { step: "stage", key, target, runId: run.id },
+            cleared,
+            (guard) => provider.setStage(item.id, target, guard, signal),
+            stillCurrent,
+            check,
+          );
+          if (moved === "manual") return undefined;
+          return moved && typeof moved !== "string"
+            ? { stage: target, owner: null }
+            : unconfirmed(moved);
+        };
+        const applied = provider.withExclusivePlacement ? await underWriter(apply) : await apply();
+        if (applied) return applied;
+        return message
+          ? {
+              error:
+                "This work pool comment requires a verified writer. Ask the requester to post it.",
+              status: "manual_review",
+            }
+          : manualReview(tx, run, entry, item);
+      });
+      if (!result) {
+        outcome = "busy";
+        return { error: "The work pool is busy. Try again shortly", status: "busy" };
+      }
       outcome =
         "status" in result ? String(result.status) : "error" in result ? "rejected" : "confirmed";
-      return result;
+      const { notice, ...response } = result as typeof result & {
+        notice?: { threadId: string; seq: number };
+      };
+      if (notice) {
+        await deps.events?.notify(notice.threadId, notice.seq).catch(() => undefined);
+      }
+      return response;
     } catch (error) {
-      outcome = diagnostic(error);
+      outcome = stopping?.aborted ? "cancelled" : diagnostic(error);
       return {
         error: "Could not verify the current work pool item. Try again after checking the board.",
       };
@@ -631,6 +995,40 @@ export function createWorkPool(deps: {
   return {
     tick,
     tool,
+    async grantMessageReport(
+      tx: Prisma.TransactionClient,
+      run: WorkPoolRun,
+      target: { id: string; threadId: string },
+      bindingId?: string,
+    ) {
+      return await runAsSystemInTransaction(
+        tx,
+        "bind a direct Bot report to its current work pool item",
+        async () => {
+          const root = await assignment(tx, run, bindingId);
+          if (!root?.runId) return;
+          const bot = await tx.bot.findFirst({
+            where: {
+              id: target.id,
+              spaceId: run.spaceId,
+              userId: run.userId,
+              archivedAt: null,
+              name: { in: [...botNames] },
+              thread: { id: target.threadId, spaceId: run.spaceId, userId: run.userId },
+              NOT: { disabledBuiltinTools: { has: "work_pool_comment" } },
+            },
+            select: { id: true },
+          });
+          if (bot) return root.runId;
+        },
+      );
+    },
+    async canReportMessage(run: WorkPoolRun) {
+      return await runAsSystem(
+        "read the work pool authorization for a direct Bot report",
+        async () => Boolean(await messageAssignment(prisma, run)),
+      );
+    },
     async describeAssignment(run: WorkPoolRun, bindingId?: string, stopping?: AbortSignal) {
       let assignedRunId: string | undefined;
       try {
@@ -645,7 +1043,10 @@ export function createWorkPool(deps: {
         return assignedStage(entry, item)
           ? {
               runId: entry.runId,
-              moveTargets: entry.pendingWrite ? [] : await moveTargets(item.stage, signal),
+              moveTargets:
+                entry.pendingWrite && savedHandoff(entry)?.runId !== run.id
+                  ? []
+                  : await moveTargets(item.stage, signal),
             }
           : undefined;
       } catch (error) {

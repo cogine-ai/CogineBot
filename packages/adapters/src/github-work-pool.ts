@@ -9,6 +9,8 @@ import type {
 import {
   matchesWorkPoolPlacement,
   WORK_POOL_COMMENT_SUFFIX,
+  WorkPoolExclusiveWriteRequired,
+  WorkPoolHandoffCommentMissing,
   WorkPoolPlacementChanged,
   WorkPoolRequestError,
   workPoolCommentMarker,
@@ -462,7 +464,9 @@ export class GitHubWorkPool implements WorkPoolProvider {
     signal: AbortSignal,
   ) {
     return async () => {
-      this.requirePlacement(await this.node(itemId, signal), fields, guard);
+      const node = this.requirePlacement(await this.node(itemId, signal), fields, guard);
+      if (guard.commentKey && !(await this.hasMarker(node.content, guard.commentKey, signal)))
+        throw new WorkPoolHandoffCommentMissing();
       await guard.check();
     };
   }
@@ -490,6 +494,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
     guard: WorkPoolWriteGuard,
     signal: AbortSignal,
   ) {
+    if (!guard.exclusive) throw new WorkPoolExclusiveWriteRequired();
     const fields = await this.fields(signal);
     if (owner === null) {
       const result = await this.request<{
@@ -511,6 +516,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
   }
 
   async setStage(itemId: string, stage: string, guard: WorkPoolWriteGuard, signal: AbortSignal) {
+    if (!guard.exclusive) throw new WorkPoolExclusiveWriteRequired();
     const fields = await this.fields(signal);
     const optionId = fields.stages.get(stage);
     if (!optionId) throw new Error("Unknown work pool stage");
@@ -549,7 +555,10 @@ export class GitHubWorkPool implements WorkPoolProvider {
     const fields = await this.fields(signal);
     const node = await this.node(itemId, signal);
     if (!this.belongsToPool(node, fields)) throw new WorkPoolRequestError("invalid_response");
-    const content = node.content;
+    return await this.hasMarker(node.content, key, signal);
+  }
+
+  private async hasMarker(content: ProjectItem["content"], key: string, signal: AbortSignal) {
     const marker = workPoolCommentMarker(key);
     if (content?.__typename === "DraftIssue")
       return Array.from(content.body.matchAll(DRAFT_COMMENT)).some((match) => match[1] === key);
@@ -586,6 +595,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
       );
     } else if (content.__typename === "DraftIssue") {
       if (content.body.includes(marker)) return;
+      if (!guard.exclusive) throw new WorkPoolExclusiveWriteRequired();
       await this.request(
         `mutation WorkPoolDraftComment($input: UpdateProjectV2DraftIssueInput!) {
           updateProjectV2DraftIssue(input: $input) { draftIssue { id } }

@@ -113,6 +113,7 @@ export function isTerminalModelSetupError(error: unknown): boolean {
 export function selectBuiltinToolsForRun(options: {
   ticketBoardEnabled?: boolean;
   workPoolEnabled?: boolean;
+  workPoolMessageReport?: boolean;
   workPoolMoveTargets?: readonly string[];
   historyRetrievalEnabled?: boolean;
   toolResultHistoryEnabled?: boolean;
@@ -161,11 +162,17 @@ export function selectBuiltinToolsForRun(options: {
           )
         : builtinOffered(disabled, tool.name)) &&
       (!isWorkPoolTool(tool.name) ||
-        (options.workPoolEnabled && options.trigger === WORK_POOL_TRIGGER)) &&
+        (options.workPoolEnabled && options.trigger === WORK_POOL_TRIGGER) ||
+        (options.workPoolMessageReport &&
+          options.trigger === "bot_message" &&
+          tool.name === "work_pool_comment")) &&
       (tool.name !== "work_pool_move" || Boolean(options.workPoolMoveTargets?.length)) &&
       (options.ticketBoardEnabled ||
         (tool.name !== "board_tickets" && !tool.name.startsWith("ticket_"))) &&
       (!isBackgroundRunTrigger(options.trigger) ||
+        (options.workPoolEnabled &&
+          options.trigger === WORK_POOL_TRIGGER &&
+          tool.name === "message_bot") ||
         ![
           "message_user",
           "message_bot",
@@ -194,6 +201,12 @@ export function selectBuiltinToolsForRun(options: {
           !tool.name.startsWith("ticket_"))),
   );
   return selected.map((tool) => {
+    if (options.workPoolMessageReport && tool.name === "work_pool_comment") {
+      return {
+        ...tool,
+        description: "Post the result on the work pool item for this Bot request.",
+      };
+    }
     if (tool.name === "work_pool_move") {
       return {
         ...tool,

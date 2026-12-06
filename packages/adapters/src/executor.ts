@@ -275,6 +275,7 @@ import {
   peerInboxPrompt,
   returnBotMessageOutcome,
   separateRestrictedPeerInbox,
+  workPoolReportNote,
 } from "./bot-messages.js";
 import {
   allowPrivateHttpSecretOrigins,
@@ -3170,10 +3171,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
           context.signal,
         );
         const workPoolRoot = workPoolAssignment?.runId;
+        const workPoolMessageReport = Boolean(
+          run.workPoolReportStatus &&
+            (await deps.workPool?.canReportMessage(workPoolRun).catch(() => false)),
+        );
+        let reportStatus = run.workPoolReportStatus;
         const builtins = [
           ...selectBuiltinToolsForRun({
             allowSchedulePrompts,
             workPoolEnabled: Boolean(workPoolRoot),
+            workPoolMessageReport,
             workPoolMoveTargets: workPoolAssignment?.moveTargets,
             ticketBoardEnabled: deps.ticketBoardEnabled,
             historyRetrievalEnabled:
@@ -7882,9 +7889,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           if (isWorkPoolTool(name)) {
             if (!deps.workPool) return { error: "Work pool unavailable" };
-            return finish(
-              await deps.workPool.tool(workPoolRun, name, args, workPoolBindingId, context.signal),
+            const result = await deps.workPool.tool(
+              workPoolRun,
+              name,
+              typeof args.body === "string"
+                ? { ...args, body: redactSecrets(args.body, runSecrets) }
+                : args,
+              workPoolBindingId,
+              context.signal,
             );
+            if (name === "work_pool_comment" && reportStatus && reportStatus !== "posted") {
+              const status =
+                "commented" in result
+                  ? "posted"
+                  : "status" in result && result.status === "needs_verification"
+                    ? "needs_verification"
+                    : "failed";
+              const saved = await deps.prisma.run.updateMany({
+                where: { id: runId, status: "running", leaseOwner: workerId, leaseFence: fence },
+                data: { workPoolReportStatus: status },
+              });
+              if (saved.count === 1) reportStatus = status;
+            }
+            return finish(result);
           }
           if (name === "board_tickets") {
             return finish(
@@ -9304,11 +9331,22 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 computer: { mode: computerMode, get: () => runComputer.get() },
                 context,
                 secrets: runSecrets,
+                ...(run.trigger === WORK_POOL_TRIGGER && {
+                  workPoolSource: { workerId, fence, bindingId: workPoolBindingId },
+                }),
               },
               { args, executionId, effectKey },
             );
             if (!sent.ok) return finish({ error: sent.error });
-            return finish({ ok: true, botId: sent.botId, name: sent.name, note: sent.note });
+            return finish({
+              ok: true,
+              botId: sent.botId,
+              name: sent.name,
+              note: sent.note,
+              ...("workPoolReportStatus" in sent && {
+                workPoolReportStatus: sent.workPoolReportStatus,
+              }),
+            });
           }
           if (name === "recall_bot_request") {
             const recalled = await recallBotRequest(
@@ -9875,6 +9913,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ? undefined
             : sourceReply?.text,
           scripted ? basePrompt : `${basePrompt}${modelPageContext}`,
+          workPoolMessageReport
+            ? "Use work_pool_comment to post the result on the item bound to this Bot request. Report any failure to the requester."
+            : run.workPoolReportStatus
+              ? workPoolReportNote("unavailable")
+              : undefined,
           takeoverResume?.promptNote,
           pageRecoveryContinuation,
           !turnState.blob ? memoryRecoveryNote?.error : undefined,
@@ -11011,6 +11054,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             run.trigger === "bot_message"
               ? botMessageOutcomeFromMidTurn(text, midTurnUserTexts)
               : null;
+          const reportNote = workPoolReportNote(reportStatus);
+          if (reportNote) blocks.push({ kind: "text", text: reportNote });
           const completed = await deps.events.finalizeRun({
             spaceId: run.spaceId,
             threadId: thread.id,

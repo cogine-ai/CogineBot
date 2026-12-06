@@ -88,16 +88,20 @@ changing its configuration or token. Configure model access for the assigned Bot
 before enabling the pool. Polling and dispatch use GitHub and Postgres only.
 [GitHub Projects API permissions](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)
 
-A Bot claims an item before starting. A handoff writes its comment, clears
-ownership and moves the stage. Issue comments inherit the issue's visibility.
-Draft comments are appended to the draft body.
+A Bot can work on an item at its assigned stage and append issue comments,
+which inherit the issue's visibility. GitHub Projects has no shared write
+boundary for manual edits and automation. The GitHub adapter therefore leaves
+claims, owner clears, stage moves and draft body updates to humans. The Bot
+conversation shows when placement needs manual review, once per item revision.
 
-For an item that needs verification, inspect the comment, owner and stage before
-finishing or undoing the handoff on the board. Reopen the issue after verifying
-the result if the Bot should resume. For a draft that must restart after review,
-retire the old item and continue on a fresh one. GitHub Projects writes can race
-with manual edits between the last read and the write. Finish manual edits while
-the work pool is paused if you need exclusive control of those fields.
+For an item that needs verification, inspect its comment, owner and stage, then
+complete the handoff on the board or explicitly reopen the issue if the Bot
+should resume. For a draft that must restart after review, retire the old item
+and continue on a fresh one. Automatic placement has no configuration switch.
+A provider would need to enforce one serialized write path for every human,
+worker and automation that can change placement, including recovery, and
+verify that exclusivity through each write. Losing that guarantee requires
+manual review before any further placement changes.
 
 Before upgrading the work pool, stop the old workers for the board, apply the
 database migrations, then start workers on the new version. Keep one worker

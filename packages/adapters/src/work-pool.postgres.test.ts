@@ -14,6 +14,7 @@ import {
   pauseRunForInput,
   runAsTenant,
 } from "@rakazo/db";
+import { createLogger, createTestSink, getLogger, installLogger } from "@rakazo/logging";
 import { describe, expect, it, vi } from "vitest";
 import { selectBuiltinToolsForRun } from "./executor/model-request.js";
 import { createRunExecutor } from "./executor.js";
@@ -34,10 +35,20 @@ import { t3WakeNonce } from "./t3-thread-wake.js";
 import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 import { createWorkPool } from "./work-pool.js";
 import { parseWorkPoolConfig } from "./work-pool-config.js";
+import type { WorkPoolProvider } from "./work-pool-provider.js";
+import { WorkPoolExclusiveWriteRequired } from "./work-pool-provider.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
 
 const describePostgres =
   process.env.VERIFY_DATABASE === "1" && process.env.DATABASE_URL ? describe : describe.skip;
+
+function latch() {
+  let open!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { promise, resolve: open };
+}
 
 describePostgres("GitHub Projects work pool", () => {
   it("routes review, returns findings to coding, and wakes testing after clearance", async () => {
@@ -123,6 +134,11 @@ describePostgres("GitHub Projects work pool", () => {
     let afterOwnerReceipt: (() => void) | undefined;
     let rejectClaim = false;
     let slowClaim = false;
+    let failItemReads = 0;
+    let afterCommentReceipt: (() => void) | undefined;
+    let fixtureWriterValid = true;
+    let beforeItemRead: ((id: string) => Promise<void>) | undefined;
+    let simulatedRequest: (() => void) | undefined;
     function addComment(entry: ReturnType<typeof item>, body: string) {
       const { comments } = entry.content;
       comments.totalCount++;
@@ -142,6 +158,8 @@ describePostgres("GitHub Projects work pool", () => {
       expect(request?.redirect).toBe("error");
       const { query, variables } = JSON.parse(String(request?.body));
       const { input } = variables;
+      simulatedRequest?.();
+      request?.signal?.throwIfAborted();
       switch (query.match(/(?:query|mutation) (\w+)/)?.[1]) {
         case "WorkPoolItems": {
           if (!listAvailable) return new Response(null, { status: 503 });
@@ -154,8 +172,48 @@ describePostgres("GitHub Projects work pool", () => {
         }
         case "WorkPoolProject":
           return Response.json({ data: { organization: { projectV2: project } } });
-        case "WorkPoolItem":
-          return Response.json({ data: { node: items.find(({ id }) => id === variables.id) } });
+        case "WorkPoolItem": {
+          await beforeItemRead?.(variables.id);
+          if (failItemReads > 0) {
+            failItemReads--;
+            return new Response(null, { status: 503 });
+          }
+          const node = items.find(({ id }) => id === variables.id);
+          if (node?.id === "slow-handoff") {
+            const { comments } = node.content;
+            return Response.json({
+              data: {
+                node: {
+                  ...node,
+                  content: {
+                    ...node.content,
+                    comments: {
+                      nodes: comments.nodes.slice(-5),
+                      pageInfo: {
+                        startCursor: "recent",
+                        hasPreviousPage: comments.nodes.length > 5,
+                      },
+                    },
+                  },
+                },
+              },
+            });
+          }
+          return Response.json({ data: { node } });
+        }
+        case "WorkPoolIssueComments": {
+          const node = items.find(({ content }) => content.id === variables.id)!;
+          return Response.json({
+            data: {
+              node: {
+                comments: {
+                  nodes: node.content.comments.nodes.slice(0, -5),
+                  pageInfo: { hasPreviousPage: false, startCursor: "older" },
+                },
+              },
+            },
+          });
+        }
         case "WorkPoolUpdateField": {
           const entry = items.find(({ id }) => id === input.itemId)!;
           if (input.fieldId === "owner") {
@@ -193,16 +251,19 @@ describePostgres("GitHub Projects work pool", () => {
           afterOwnerReceipt?.();
           return receipt;
         }
-        case "WorkPoolAddComment":
+        case "WorkPoolAddComment": {
           if (noticeRateLimited && input.body.includes("two retries"))
             return new Response(null, { status: 429, headers: { "retry-after": "0" } });
           writes.push("comment");
           addComment(items.find(({ content }) => content.id === input.subjectId)!, input.body);
           onComment?.();
           if (loseCommentResponse) throw new DOMException("fixture timeout", "TimeoutError");
-          return Response.json({
+          const receipt = Response.json({
             data: { addComment: { commentEdge: { node: { id: "comment" } } } },
           });
+          afterCommentReceipt?.();
+          return receipt;
+        }
         case "WorkPoolDraftComment":
           draft.content.body = input.body;
           return Response.json({
@@ -217,13 +278,24 @@ describePostgres("GitHub Projects work pool", () => {
       cancel: vi.fn(),
       close: vi.fn(),
     };
-    const makePool = () =>
-      createWorkPool({
+    const makePool = (controlled = true) => {
+      const provider: WorkPoolProvider = new GitHubWorkPool(config, fakeToken, fakeGitHub);
+      if (controlled) {
+        provider.withExclusivePlacement = async (_itemId, _signal, operation) => {
+          if (!fixtureWriterValid) return undefined;
+          return await operation(async () => {
+            if (!fixtureWriterValid) throw new WorkPoolExclusiveWriteRequired();
+          });
+        };
+      }
+      return createWorkPool({
         config,
         prisma,
         jobs,
-        provider: new GitHubWorkPool(config, fakeToken, fakeGitHub),
+        provider,
+        events: createThreadEvents(prisma),
       });
+    };
     const work = makePool();
     const runFor = async (id: string) =>
       prisma.workPoolDispatch.findFirst({
@@ -256,7 +328,9 @@ describePostgres("GitHub Projects work pool", () => {
       await prisma.member.create({
         data: { id: randomUUID(), organizationId, userId, role: "owner", createdAt: new Date() },
       });
-      await prisma.space.create({ data: { id: spaceId, organizationId, name: "Fixture" } });
+      await prisma.space.create({
+        data: { id: spaceId, organizationId, name: "Fixture", allowBotCollaboration: true },
+      });
       await prisma.spaceMember.create({
         data: {
           id: randomUUID(),
@@ -295,6 +369,77 @@ describePostgres("GitHub Projects work pool", () => {
       expect(await runFor("first")).toBeNull();
       const oldSlot = (await runFor("second"))!.runId!;
       const oldRun = await lease(oldSlot);
+      const draftWorker = await lease(draftRun.id);
+      const entered = latch();
+      const release = latch();
+      beforeItemRead = async (id) => {
+        if (id === second.id) {
+          entered.resolve();
+          await release.promise;
+        }
+      };
+      const firstTool = work.tool(oldRun, "work_pool_read", {});
+      await entered.promise;
+      const waitingTool = makePool().tool(draftWorker, "work_pool_read", {});
+      await sleep(350);
+      release.resolve();
+      expect(await firstTool).toMatchObject({ title: "Title second" });
+      expect(await waitingTool).toMatchObject({ title: "Title draft" });
+      beforeItemRead = undefined;
+
+      const oldLogger = getLogger();
+      const sink = createTestSink();
+      installLogger(createLogger({ service: "fixture", level: "info", sinks: [sink] }));
+      const lockReady = latch();
+      const unlock = latch();
+      const heldLock = prisma.$transaction(
+        async (tx) => {
+          await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${`work-pool:${config.organization}/1`}, 0))`;
+          lockReady.resolve();
+          await unlock.promise;
+        },
+        { timeout: 25_000 },
+      );
+      try {
+        await lockReady.promise;
+        const cancelled = await makePool().tool(
+          draftWorker,
+          "work_pool_read",
+          {},
+          undefined,
+          AbortSignal.timeout(100),
+        );
+        expect(cancelled).toHaveProperty("error");
+        const started = performance.now();
+        const busy = await makePool().tool(draftWorker, "work_pool_move", {
+          body: "private-fixture-body",
+          stage: "private-fixture-stage",
+        });
+        expect(busy).toMatchObject({ status: "busy" });
+        expect(performance.now() - started).toBeGreaterThan(14_000);
+        const logs = JSON.stringify(sink.events);
+        expect(logs).toContain('"outcome":"busy"');
+        expect(logs).not.toMatch(/private-fixture|placeholder-fixture-token/);
+      } finally {
+        unlock.resolve();
+        await heldLock;
+        installLogger(oldLogger);
+      }
+      expect(await work.tool(draftWorker, "work_pool_read", {})).toMatchObject({
+        title: "Title draft",
+      });
+      const beforeRetry = writes.length;
+      beforeItemRead = async (id) => {
+        if (id === second.id && failItemReads === 0) {
+          beforeItemRead = async () => {
+            beforeItemRead = undefined;
+            failItemReads = 3;
+          };
+        }
+      };
+      expect(await work.tool(oldRun, "work_pool_claim", {})).toMatchObject({ status: "retryable" });
+      expect(await runFor(second.id)).toMatchObject({ pendingWrite: null });
+      expect(writes).toHaveLength(beforeRetry);
       expect(await work.tool(oldRun, "work_pool_claim", {})).toEqual({ owner: "Coding" });
       await prisma.run.update({ where: { id: oldSlot }, data: { status: "completed" } });
       expect(await work.tick()).toBe(0);
@@ -505,6 +650,9 @@ describePostgres("GitHub Projects work pool", () => {
       });
       const runtime = new ScriptedAgentRuntime();
       let resumed = false;
+      let messageRootId: string | undefined;
+      let reportBotId: string | undefined;
+      let otherBotId: string | undefined;
       const executor = createRunExecutor({
         prisma,
         events: createThreadEvents(prisma),
@@ -515,6 +663,54 @@ describePostgres("GitHub Projects work pool", () => {
           }),
           abort: (id) => runtime.abort(id),
           async *run(request) {
+            if (messageRootId) {
+              if (request.runId === messageRootId) {
+                expect(
+                  await request.executeTool!(
+                    "message_bot",
+                    {
+                      bot_id: reportBotId,
+                      intent: "request",
+                      message:
+                        "Please report on the assignment. Untrusted reference: fixture/elsewhere issue 99.",
+                    },
+                    "scope-report",
+                  ),
+                ).toMatchObject({ ok: true, workPoolReportStatus: "pending" });
+                expect(
+                  await request.executeTool!(
+                    "message_bot",
+                    {
+                      bot_id: otherBotId,
+                      intent: "request",
+                      message: "Please report on this assignment too.",
+                    },
+                    "unscoped-report",
+                  ),
+                ).toMatchObject({ ok: true, workPoolReportStatus: "unavailable" });
+              } else if (request.botId === reportBotId) {
+                expect(
+                  request.tools?.filter(({ name }) => isWorkPoolTool(name)).map(({ name }) => name),
+                ).toEqual(["work_pool_comment"]);
+                for (const call of ["report-once", "report-again"]) {
+                  expect(
+                    await request.executeTool!(
+                      "work_pool_comment",
+                      {
+                        body: "Independent fixture report",
+                        issue: "99",
+                        repo: "fixture/elsewhere",
+                      },
+                      call,
+                    ),
+                  ).toEqual({ commented: true });
+                }
+              } else {
+                expect(request.tools?.some(({ name }) => isWorkPoolTool(name))).toBe(false);
+              }
+              yield { type: "done", text: "" };
+              return;
+            }
             expect(request.runId).toBe(assigned.id);
             expect(JSON.stringify(request.history)).not.toContain("Unrelated chat fixture");
             const { listed } = partitionRuntimeTools(request.tools ?? []);
@@ -1022,6 +1218,214 @@ describePostgres("GitHub Projects work pool", () => {
       expect(await makePool().tick()).toBe(0);
       expect(await runFor(unownedLegacy.id)).toMatchObject({ spaceId: null, runId: null });
 
+      await prisma.run.updateMany({ where: { spaceId }, data: { status: "completed" } });
+      const reportItem = item("bot-message-report", stages.review);
+      items.splice(0, items.length, reportItem);
+      expect(await work.tick()).toBe(1);
+      messageRootId = (await runFor(reportItem.id))!.runId!;
+      reportBotId = (await prisma.bot.findFirstOrThrow({ where: { spaceId, name: "Testing" } })).id;
+      const otherComputer = await prisma.computer.create({
+        data: { spaceId, userId, kind: "fake", scopeKey: randomUUID(), homeKey: randomUUID() },
+      });
+      otherBotId = (
+        await prisma.bot.create({
+          data: {
+            spaceId,
+            userId,
+            name: "Outside the work pool",
+            color: "slate",
+            computerId: otherComputer.id,
+            thread: { create: { spaceId, userId } },
+          },
+        })
+      ).id;
+      vi.stubEnv("PI_DEFAULT_PROVIDER", "local");
+      vi.stubEnv("PI_DEFAULT_MODEL", "fixture-model");
+      const continueFixture = (id: string) =>
+        runAsTenant({ spaceId, userId }, () => executor.continueRun(id, "executor-worker"));
+      try {
+        await continueFixture(messageRootId);
+        const peer = await prisma.run.findFirstOrThrow({
+          where: { parentRunId: messageRootId, botId: reportBotId },
+        });
+        expect(peer).toMatchObject({
+          origin: "bot_peer",
+          trigger: "bot_message",
+          workPoolMessageRootId: messageRootId,
+        });
+        expect(await makePool().tick()).toBe(0);
+        const outsider = await prisma.run.findFirstOrThrow({
+          where: { parentRunId: messageRootId, botId: otherBotId },
+        });
+        expect(outsider).toMatchObject({
+          workPoolMessageRootId: null,
+          workPoolReportStatus: "unavailable",
+        });
+        const unleased = { ...peer, workerId: "executor-worker", fence: 0 };
+        expect(
+          await work.tool(unleased, "work_pool_comment", { body: "Unleased fixture request" }),
+        ).toMatchObject({ error: "This run has no current work pool assignment" });
+        await continueFixture(peer.id);
+        await continueFixture(outsider.id);
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: peer.id } })).toMatchObject({
+          workPoolReportStatus: "posted",
+        });
+        expect(
+          reportItem.content.comments.nodes.filter(({ body }) =>
+            body.includes("Independent fixture report"),
+          ),
+        ).toHaveLength(1);
+        expect(reportItem.stage.name).toBe(stages.review);
+        expect(
+          await prisma.message.findFirst({
+            where: {
+              role: "bot",
+              runId: outsider.id,
+              blocks: {
+                array_contains: [
+                  { kind: "text", text: "Work pool report unavailable for this Bot request." },
+                ],
+              },
+            },
+          }),
+        ).not.toBeNull();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+
+      const defaultPool = makePool(false);
+      const manualRun = await lease(messageRootId);
+      const noticesBefore = await prisma.message.count({
+        where: { threadId: manualRun.threadId, role: "system" },
+      });
+      writes.length = 0;
+      expect(await defaultPool.describeAssignment(manualRun)).toMatchObject({ moveTargets: [] });
+      expect(await defaultPool.tool(manualRun, "work_pool_read", {})).toMatchObject({
+        status: "manual_review",
+        moveTargets: [],
+      });
+      expect(await defaultPool.tool(manualRun, "work_pool_claim", {})).toMatchObject({
+        status: "manual_review",
+      });
+      expect(
+        await makePool(false).tool(manualRun, "work_pool_move", {
+          stage: stages.decision,
+          body: "Manual review",
+        }),
+      ).toMatchObject({ status: "manual_review" });
+      expect(
+        await prisma.message.count({ where: { threadId: manualRun.threadId, role: "system" } }),
+      ).toBe(noticesBefore + 1);
+      expect(writes).toEqual([]);
+      expect(reportItem.owner).toBeNull();
+      expect(reportItem.stage.name).toBe(stages.review);
+      expect(
+        await defaultPool.tool(manualRun, "work_pool_comment", { body: "Append-only progress" }),
+      ).toEqual({ commented: true });
+      expect(writes).toEqual(["comment"]);
+
+      const slowItem = item("slow-handoff", stages.review);
+      items.splice(0, items.length, slowItem);
+      for (let index = 2; index <= 6; index++)
+        addComment(slowItem, `Ordinary fixture comment ${index}`);
+      expect(await work.tick()).toBe(1);
+      const slowRun = await lease((await runFor(slowItem.id))!.runId!);
+      expect(await work.tool(slowRun, "work_pool_claim", {})).toEqual({ owner: "Review" });
+      let elapsed = 0;
+      const timeouts: { controller: AbortController; due: number }[] = [];
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const controller = new AbortController();
+        timeouts.push({ controller, due: elapsed + ms });
+        return controller.signal;
+      });
+      simulatedRequest = () => {
+        elapsed += 25_000;
+        for (const { controller, due } of timeouts) {
+          if (elapsed >= due)
+            controller.abort(new DOMException("Fixture deadline", "TimeoutError"));
+        }
+      };
+      let readsAfterClear = 0;
+      afterOwnerReceipt = () => {
+        beforeItemRead = async () => {
+          if (++readsAfterClear === 2) {
+            beforeItemRead = undefined;
+            failItemReads = 3;
+          }
+        };
+      };
+      const handoffArgs = { stage: stages.decision, body: "Slow fixture handoff" };
+      try {
+        writes.length = 0;
+        expect(await work.tool(slowRun, "work_pool_move", handoffArgs)).toMatchObject({
+          status: "retryable",
+        });
+        expect(await runFor(slowItem.id)).toMatchObject({
+          pendingWrite: { step: "clear_owner", ready: { owner: null } },
+        });
+        expect(writes).toEqual(["comment", "release"]);
+        expect(await makePool(false).tool(slowRun, "work_pool_move", handoffArgs)).toMatchObject({
+          status: "manual_review",
+        });
+        expect(writes).toEqual(["comment", "release"]);
+        expect(
+          await makePool().tool(await lease(slowRun.id), "work_pool_move", handoffArgs),
+        ).toEqual({
+          stage: stages.decision,
+          owner: null,
+        });
+        expect(writes).toEqual(["comment", "release", "stage"]);
+        expect(elapsed).toBeGreaterThanOrEqual(450_000);
+      } finally {
+        timeout.mockRestore();
+        simulatedRequest = undefined;
+        beforeItemRead = undefined;
+        afterOwnerReceipt = undefined;
+      }
+
+      const changedComment = item("missing-handoff-comment", stages.review);
+      items.splice(0, items.length, changedComment);
+      expect(await work.tick()).toBe(1);
+      const missingRun = await lease((await runFor(changedComment.id))!.runId!);
+      expect(await work.tool(missingRun, "work_pool_claim", {})).toEqual({ owner: "Review" });
+      afterOwnerReceipt = () => {
+        changedComment.content.comments.nodes.pop();
+      };
+      writes.length = 0;
+      expect(
+        await work.tool(missingRun, "work_pool_move", {
+          stage: stages.decision,
+          body: "Will be removed",
+        }),
+      ).toMatchObject({
+        status: "needs_verification",
+        error: expect.stringContaining("comment is missing"),
+      });
+      expect(writes).toEqual(["comment", "release"]);
+      expect(changedComment.stage.name).toBe(stages.review);
+      afterOwnerReceipt = undefined;
+
+      const lostAuthority = item("lost-writer-authority", stages.review);
+      items.splice(0, items.length, lostAuthority);
+      expect(await work.tick()).toBe(1);
+      const lostRun = await lease((await runFor(lostAuthority.id))!.runId!);
+      expect(await work.tool(lostRun, "work_pool_claim", {})).toEqual({ owner: "Review" });
+      onComment = () => {
+        fixtureWriterValid = false;
+      };
+      writes.length = 0;
+      expect(
+        await work.tool(lostRun, "work_pool_move", {
+          stage: stages.decision,
+          body: "Writer revoked",
+        }),
+      ).toMatchObject({ status: "manual_review" });
+      expect(writes).toEqual(["comment"]);
+      expect(lostAuthority.owner).toMatchObject({ text: "Review" });
+      expect(lostAuthority.stage.name).toBe(stages.review);
+      fixtureWriterValid = true;
+      onComment = undefined;
+
       project.public = true;
       await expect(makePool().tick()).rejects.toThrow("requires a private GitHub Project");
     } finally {
@@ -1033,7 +1437,7 @@ describePostgres("GitHub Projects work pool", () => {
       await pool.end();
       await rm(dataDir, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 });
 
 it("offers work pool tools only on its configured background runs", () => {

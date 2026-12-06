@@ -31,7 +31,15 @@ export function matchesWorkPoolPlacement(expected: WorkPoolPlacement, current: W
   );
 }
 
-export type WorkPoolWriteGuard = { expected: WorkPoolPlacement; check: () => Promise<void> };
+export type WorkPoolWriteGuard = {
+  expected: WorkPoolPlacement;
+  commentKey?: string;
+  exclusive?: boolean;
+  check: () => Promise<void>;
+};
+
+export class WorkPoolHandoffCommentMissing extends Error {}
+export class WorkPoolExclusiveWriteRequired extends Error {}
 
 export type WorkPoolItem = {
   id: string;
@@ -49,6 +57,16 @@ export type WorkPoolItem = {
 };
 
 export interface WorkPoolProvider {
+  /**
+   * Hold the item's authorized writer boundary for the whole operation. The
+   * provider must exclude every human and automation writer at the source.
+   * A missing or lost boundary must refuse placement writes, including retries.
+   */
+  withExclusivePlacement?<T>(
+    itemId: string,
+    signal: AbortSignal,
+    operation: (assertExclusive: () => Promise<void>) => Promise<T>,
+  ): Promise<T | undefined>;
   list(signal: AbortSignal): Promise<WorkPoolItem[]>;
   read(itemId: string, signal: AbortSignal): Promise<WorkPoolItem | null>;
   stages(signal: AbortSignal): Promise<readonly string[]>;

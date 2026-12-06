@@ -219,8 +219,11 @@ export async function absorbQueuedPeerDeliveries(
     trigger: string;
     origin: string;
     sourceMessageId?: string | null;
+    workPoolReportStatus?: string | null;
   },
 ) {
+  // A work pool report must keep its exact source message and assignment.
+  if (recipient.workPoolReportStatus) return { absorbed: false, notices: [] };
   const queued = await tx.run.findMany({
     where: {
       id: { not: recipient.id },
@@ -231,6 +234,7 @@ export async function absorbQueuedPeerDeliveries(
       userId: recipient.userId,
       trigger: "bot_message",
       origin: { in: ["bot_peer", "peer_return"] },
+      workPoolReportStatus: null,
       status: "queued",
       collaborationStatus: "waiting_peer",
       startedAt: null,

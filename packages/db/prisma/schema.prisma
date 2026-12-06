@@ -927,6 +927,9 @@ model Run {
   workPoolBindings     T3ThreadBinding[]
   /// Scope for ordinary card answers carried across work pool attempts.
   workPoolScope        String?
+  /// Current assignment that authorized a direct Bot request to report on one item.
+  workPoolMessageRootId String?
+  workPoolReportStatus String?
   teamChatMirroredAt   DateTime?
   createdAt            DateTime         @default(now())
   updatedAt            DateTime         @updatedAt
@@ -941,6 +944,7 @@ model Run {
   @@index([status, wakeAt])
   @@index([status, updatedAt, id])
   @@index([workPoolScope])
+  @@index([workPoolMessageRootId])
   @@index([botOutcomeReturnedAt, status])
   @@index([trigger, status, messagingMirroredAt, updatedAt])
   @@index([trigger, status, teamChatMirroredAt, updatedAt])
@@ -1149,6 +1153,7 @@ model WorkPoolDispatch {
   progressed   Boolean @default(false)
   claimed      Boolean @default(false)
   noticed      Boolean @default(false)
+  manualReviewRevision String?
   pendingWrite Json?
   reopenId     String?
   runId        String? @unique
