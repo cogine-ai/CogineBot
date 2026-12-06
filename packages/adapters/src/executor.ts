@@ -459,6 +459,7 @@ import {
   selectCompactedHistory,
   shouldEnqueueCompaction,
 } from "./history-compaction.js";
+import { deliverHandoffWake } from "./holding-reconciler.js";
 import type { HoldingNextInput } from "./holding-tools.js";
 import {
   addHoldingFromTool,
@@ -7909,15 +7910,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return finish(updated);
           }
           if (name === "holding_close") {
-            const closed = await closeHoldingFromTool(deps, {
-              spaceId: run.spaceId,
-              botId: bot.id,
-              userId: run.userId,
-              id: String(args.id ?? ""),
-              outcome: String(args.outcome ?? ""),
-              summary: String(args.summary ?? ""),
-              toBotId: args.toBotId !== undefined ? String(args.toBotId) : undefined,
-            });
+            const closed = await closeHoldingFromTool(
+              {
+                prisma: deps.prisma,
+                onHandoffCreated: async (handoff) => {
+                  await deliverHandoffWake({ prisma: deps.prisma, jobs: deps.jobs }, handoff);
+                },
+              },
+              {
+                spaceId: run.spaceId,
+                botId: bot.id,
+                userId: run.userId,
+                id: String(args.id ?? ""),
+                outcome: String(args.outcome ?? ""),
+                summary: String(args.summary ?? ""),
+                toBotId: args.toBotId !== undefined ? String(args.toBotId) : undefined,
+              },
+            );
             return finish(closed);
           }
           if (name === "scratchpad_list") {

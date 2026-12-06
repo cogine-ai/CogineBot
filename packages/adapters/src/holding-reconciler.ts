@@ -4,6 +4,7 @@ import { HOLDING_TRIGGER } from "@rakazo/contracts";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import {
+  buildHandoffWakePrompt,
   buildHoldingWakePrompt,
   buildMissingPlanPrompt,
   decideHoldingWake,
@@ -11,6 +12,7 @@ import {
   holdingWakeNonce,
   MISSING_PLAN_GRACE_MS,
 } from "./holding-promise.js";
+import type { HoldingHandoffCreated } from "./holding-tools.js";
 import {
   buildWakeRedeliveryPrompt,
   createOutboxWakeRun,
@@ -209,6 +211,83 @@ type ProcessOutcome = {
     body: string;
   };
 };
+
+/**
+ * Immediately wakes a teammate bot after a transactional `holding_close(outcome:"handed_off", toBotId)`.
+ * Uses outbox nonce `handoff:<newHoldingId>` so retries and missing-plan fallback work uniformly.
+ */
+export async function deliverHandoffWake(
+  deps: Pick<HoldingReconcilerDeps, "prisma" | "jobs">,
+  handoff: HoldingHandoffCreated,
+  now: Date = new Date(),
+): Promise<string | null> {
+  const createdRunId = await deps.prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM scratchpad_items WHERE id = ${handoff.newHoldingId} FOR UPDATE`;
+    const holding = await tx.scratchpadItem.findUnique({
+      where: { id: handoff.newHoldingId },
+      include: {
+        bot: { select: { archivedAt: true, thread: { select: { id: true } } } },
+      },
+    });
+    if (holding?.status !== "open" || holding.bot.archivedAt !== null) return null;
+    if (holding.wakeKey !== null) return null;
+
+    const targetThreadId = holding.threadId ?? holding.bot.thread?.id;
+    if (!targetThreadId) return null;
+
+    const target = {
+      spaceId: holding.spaceId,
+      userId: holding.userId,
+      botId: holding.botId,
+      threadId: targetThreadId,
+    };
+    if (!(await lockReachableWakeTarget(tx, target))) return null;
+
+    const wakeKey = "handoff";
+    const nonce = holdingWakeNonce(holding.id, wakeKey, 1);
+    const prompt = buildHandoffWakePrompt({
+      id: holding.id,
+      title: handoff.title,
+      fromBotName: handoff.fromBotName,
+      summary: handoff.summary,
+      sourceHoldingId: handoff.sourceHoldingId,
+    });
+    const runIdCreated = await createOutboxWakeRun(tx, {
+      ...target,
+      clientNonce: nonce,
+      prompt,
+      trigger: HOLDING_TRIGGER,
+      holdingId: holding.id,
+    });
+    const runId =
+      runIdCreated ??
+      (
+        await tx.run.findUniqueOrThrow({
+          where: { spaceId_clientNonce: { spaceId: holding.spaceId, clientNonce: nonce } },
+          select: { id: true },
+        })
+      ).id;
+
+    await tx.scratchpadItem.update({
+      where: { id: holding.id },
+      data: {
+        wakeKey,
+        wakeRunId: runId,
+        wakeAttempts: 1,
+        lastLookAt: now,
+        updatedAt: holding.updatedAt,
+      },
+    });
+    return runIdCreated ?? null;
+  });
+
+  if (createdRunId) {
+    await deps.jobs.enqueue(runContinueJob(createdRunId)).catch(() => {
+      getLogger().warn("Handoff wake run enqueue deferred to reconciliation");
+    });
+  }
+  return createdRunId;
+}
 
 /**
  * Evaluate and advance one holding item under a row lock.
