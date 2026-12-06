@@ -2607,6 +2607,10 @@ msgstr "编辑"
 msgid "Edit application"
 msgstr "编辑应用"
 
+#: src/components/AskCard.tsx:751
+msgid "Pick any"
+msgstr "可多选"
+
 #: src/components/AskCard.tsx
 msgid "Other, I’ll answer"
 msgstr "其他，我自己说"

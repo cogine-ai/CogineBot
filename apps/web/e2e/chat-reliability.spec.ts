@@ -698,8 +698,14 @@ for (const target of ["peer", "group"] as const) {
         await expect(senderProgress).toContainText("Read file");
       }
       await stream.emit(delivered);
-      const file = transcript.getByRole("button", { name: /selected-report\.xlsx application/ });
+      const file = transcript.getByTestId("message-file-card").filter({
+        has: page.getByRole("link", { name: /^selected-report\.xlsx/ }),
+      });
       await expect(file).toBeVisible();
+      await expect(file.getByRole("link")).toHaveAttribute(
+        "href",
+        "/app/artifacts/selected-report",
+      );
       if (target === "peer") {
         await expect(transcript.getByTestId("peer-receipt-chip")).toContainText("Research One");
         await expect(transcript).not.toContainText("Internal delivery instructions");
@@ -720,7 +726,9 @@ for (const target of ["peer", "group"] as const) {
       await expect(file).toHaveCount(1);
       await captureScreenshot(page, testInfo, `selected-${target}-file-${width}`);
       const completed = page.waitForEvent("download");
-      await file.click();
+      await file
+        .getByRole("button", { name: "Download selected-report.xlsx", exact: true })
+        .click();
       const download = await completed;
       expect(download.suggestedFilename()).toBe("selected-report.xlsx");
       const readable = await download.createReadStream();

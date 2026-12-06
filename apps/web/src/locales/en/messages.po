@@ -2607,6 +2607,10 @@ msgstr "Edit"
 msgid "Edit application"
 msgstr "Edit application"
 
+#: src/components/AskCard.tsx:751
+msgid "Pick any"
+msgstr "Pick any"
+
 #: src/components/AskCard.tsx
 msgid "Other, I’ll answer"
 msgstr "Other, I’ll answer"

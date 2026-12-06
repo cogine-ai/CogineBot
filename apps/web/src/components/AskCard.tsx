@@ -20,8 +20,15 @@ import {
 } from "@rakazo/core";
 import { Button, Checkbox, Input, Switch } from "@rakazo/ui-web";
 import { cn } from "@rakazo/ui-web/lib/utils";
+import { Check, ShieldCheck, Sparkles } from "lucide-react";
+import type { ReactNode } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { errorText } from "../lib/user-error";
+import {
+  ConversationCard,
+  ConversationCardStatus,
+  conversationCardClass,
+} from "./ai/ConversationCard";
 import { BotSettingsCardDetails } from "./BotSettingsCardDetails";
 
 export type AskBlock = Extract<ThreadMessage["blocks"][number], { kind: "ask" }>;
@@ -201,10 +208,8 @@ export function AskCard({
   block,
   canAnswer,
   onAnswer,
-  className,
 }: {
   block: AskBlock;
-  className?: string;
   canAnswer: boolean;
   onAnswer: (text: string, username?: string, login?: WebsiteLoginAnswer) => Promise<void>;
 }) {
@@ -268,6 +273,20 @@ export function AskCard({
     }
   }
 
+  const answered = block.status === "answered" || loginProvided;
+  const result =
+    answered && !block.botSettings
+      ? namedFields
+        ? t`Information provided`
+        : formatAnsweredState(
+            block.answer,
+            Boolean(approvalActions),
+            secretInput,
+            approvalActions?.find((action) => action.id === block.answer)?.outcome,
+            askActions,
+          )
+      : null;
+
   const answerForm = editing ? (
     <form
       className="mt-3.5 flex flex-col gap-2"
@@ -303,30 +322,42 @@ export function AskCard({
   ) : null;
 
   return (
-    <div
+    <ConversationCard
       data-testid={
-        block.botSettings ? "bot-settings-card" : secretInput ? "secret-ask-card" : undefined
-      }
-      className={cn(
-        "rounded-2xl border border-border bg-card px-5 py-4",
         block.botSettings
-          ? "w-[420px] max-w-[94%]"
-          : namedFields
-            ? "w-80 max-w-full"
-            : "max-w-[74%]",
-        className && "max-w-full",
-        className,
-      )}
+          ? "bot-settings-card"
+          : secretInput
+            ? "secret-ask-card"
+            : "message-ask-card"
+      }
     >
-      <div className="text-[15.5px] leading-[1.5] text-foreground">
-        {namedFields && block.loginBotName ? (
-          <div className="mb-1 text-sm font-medium">{block.loginBotName}</div>
-        ) : null}
-        {block.reviewMode === "screen" || namedFields ? (
-          block.text
+      <div className="flex min-h-8 items-start gap-3">
+        {approvalActions ? (
+          <ShieldCheck aria-hidden className="mt-1 size-5 shrink-0 text-muted-foreground" />
         ) : (
-          <ChatMarkdown>{block.text}</ChatMarkdown>
+          <Sparkles aria-hidden className="mt-1 size-5 shrink-0 text-muted-foreground" />
         )}
+        <div className="min-w-0 flex-1 text-[14.5px] leading-normal font-medium text-foreground">
+          {namedFields && block.loginBotName ? (
+            <div className="mb-1 text-sm font-medium">{block.loginBotName}</div>
+          ) : null}
+          {block.reviewMode === "screen" || namedFields ? (
+            block.text
+          ) : (
+            <ChatMarkdown>{block.text}</ChatMarkdown>
+          )}
+        </div>
+        {result ? (
+          <ConversationCardStatus
+            tone={block.answer === "deny" && approvalActions ? "error" : "success"}
+          >
+            {result}
+          </ConversationCardStatus>
+        ) : !answered && canAnswer && !secretInput ? (
+          <ConversationCardStatus tone="pending">
+            <Trans>Waiting…</Trans>
+          </ConversationCardStatus>
+        ) : null}
       </div>
       {block.botSettings ? (
         <BotSettingsCardDetails
@@ -346,7 +377,7 @@ export function AskCard({
         </div>
       ) : null}
       {block.detail && !secretInput && !block.botSettings ? (
-        <pre className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-muted px-3.5 py-3 font-mono text-[12.5px] leading-[1.7] text-muted-foreground">
+        <pre className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-[1.7] text-muted-foreground">
           {block.detail}
         </pre>
       ) : null}
@@ -360,74 +391,123 @@ export function AskCard({
             <Trans>Details</Trans>
           </summary>
           {detailsExpanded ? (
-            <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-muted px-3.5 py-3 font-mono text-[12.5px] leading-[1.7]">
+            <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-[1.7]">
               {block.approvalDetails}
             </pre>
           ) : null}
         </details>
       ) : null}
-      {block.status === "answered" || loginProvided ? (
-        block.botSettings ? (
-          block.approvalEffectId ? (
-            <p className="mt-2 text-sm text-muted-foreground">
-              {block.answer === "allow" ? t`Confirmed` : t`Cancelled`}
-            </p>
-          ) : null
-        ) : (
-          <div className="mt-3.5 text-[13.5px] font-medium text-success">
-            {namedFields
-              ? t`Information provided`
-              : formatAnsweredState(
-                  block.answer,
-                  Boolean(approvalActions),
-                  secretInput,
-                  approvalActions?.find((action) => action.id === block.answer)?.outcome,
-                  askActions,
+      {answered ? (
+        block.botSettings && block.approvalEffectId ? (
+          <p className="text-sm text-muted-foreground">
+            {block.answer === "allow" ? t`Confirmed` : t`Cancelled`}
+          </p>
+        ) : choiceMode === "single" && askActions?.some(({ id }) => id === block.answer) ? (
+          <ul className="divide-y divide-border text-sm">
+            {askActions.map((action, index) => (
+              <li
+                key={action.id}
+                className={cn(
+                  "flex min-h-11 items-center gap-2 px-2",
+                  action.id === block.answer ? "font-medium" : "text-muted-foreground",
                 )}
-          </div>
-        )
+              >
+                <span
+                  aria-hidden
+                  className="w-4 shrink-0 text-xs font-semibold text-muted-foreground"
+                >
+                  {String.fromCharCode(65 + index)}
+                </span>
+                {action.label}
+                {action.id === block.answer ? (
+                  <Check aria-hidden className="ms-auto size-4" />
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        ) : null
       ) : !canAnswer ? (
         <div className="mt-3.5 text-[13.5px] font-medium text-muted-foreground">
           <Trans>No longer active</Trans>
         </div>
       ) : askActions?.length ? (
-        <div className="mt-3.5 space-y-1.5">
+        <div
+          data-testid="ask-options"
+          className={
+            approvalActions
+              ? "flex flex-wrap gap-2"
+              : choiceMode === "multiple"
+                ? "space-y-1.5"
+                : "divide-y divide-border"
+          }
+        >
           {choiceMode === "multiple" ? (
             <>
-              <AskCheckboxes
-                actions={askActions}
-                checked={(id) => selected.has(id)}
-                disabled={submitting}
-                onChange={(id, checked) =>
-                  setSelected((previous) => {
-                    const next = new Set(previous);
-                    if (checked) next.add(id);
-                    else next.delete(id);
-                    return next;
-                  })
-                }
-              />
-              <Button
-                type="button"
-                disabled={selected.size === 0 || submitting}
-                onClick={() => void submitAnswer(multipleAskChoiceAnswer(askActions, selected))}
-              >
-                {submitting && pendingAction !== customAskChoiceAnswer(answer) ? (
-                  <Trans>Sending…</Trans>
-                ) : (
-                  <Trans>Confirm</Trans>
-                )}
-              </Button>
+              <div className="ask-choice-list">
+                <AskCheckboxes
+                  actions={askActions}
+                  checked={(id) => selected.has(id)}
+                  disabled={submitting}
+                  onChange={(id, checked) => {
+                    if (editing) {
+                      setEditing(false);
+                      setAnswer("");
+                    }
+                    setSelected((previous) => {
+                      const next = new Set(previous);
+                      if (checked) next.add(id);
+                      else next.delete(id);
+                      return next;
+                    });
+                  }}
+                />
+                <AskChoiceButton
+                  custom
+                  selected={editing}
+                  disabled={submitting}
+                  onClick={() => {
+                    setSelected(new Set());
+                    setEditing(true);
+                    customAnswerInput.current?.focus();
+                  }}
+                >
+                  <Trans>Other, I’ll answer</Trans>
+                </AskChoiceButton>
+              </div>
+              {editing ? (
+                answerForm
+              ) : (
+                <Button
+                  type="button"
+                  disabled={selected.size === 0 || submitting}
+                  onClick={() => void submitAnswer(multipleAskChoiceAnswer(askActions, selected))}
+                >
+                  {submitting ? <Trans>Sending…</Trans> : <Trans>Confirm</Trans>}
+                </Button>
+              )}
             </>
           ) : (
-            askActions.map((action) => (
+            askActions.map((action, index) => (
               <Button
                 key={action.id}
-                variant={approvalActions && action.id === "allow" ? "default" : "outline"}
-                className="h-auto w-full justify-start whitespace-normal px-3.5 py-3 text-start font-normal"
+                variant={approvalActions && action.id === "allow" ? "default" : "ghost"}
+                size="sm"
+                className={
+                  approvalActions
+                    ? "h-8 rounded-full"
+                    : "h-auto min-h-11 w-full justify-start whitespace-normal rounded-none border-b border-border text-start font-normal last:border-b-0"
+                }
                 disabled={submitting}
                 onClick={() => void submitAnswer(action.id)}
               >
+                {choiceMode === "single" ? (
+                  <span
+                    aria-hidden
+                    className="w-4 shrink-0 text-xs font-semibold text-muted-foreground"
+                  >
+                    {String.fromCharCode(65 + index)}
+                  </span>
+                ) : null}
                 {pendingAction === action.id ? (
                   <Trans>Sending…</Trans>
                 ) : block.botSettings ? (
@@ -450,7 +530,7 @@ export function AskCard({
               </Button>
             ))
           )}
-          {choiceMode ? (
+          {choiceMode === "single" ? (
             <>
               <Button
                 type="button"
@@ -555,7 +635,7 @@ export function AskCard({
         </div>
       )}
       {error ? <p className="mt-3 text-[13px] text-destructive">{error}</p> : null}
-    </div>
+    </ConversationCard>
   );
 }
 
@@ -571,34 +651,67 @@ function AskCheckboxes({
   onChange: (id: string, checked: boolean) => void;
 }) {
   const checkboxId = useId();
-  return actions.map((action) => (
-    <label
-      key={action.id}
-      htmlFor={`${checkboxId}-${action.id}`}
-      className="flex cursor-pointer items-center gap-3 rounded-lg border border-border px-3.5 py-3 text-sm"
+  return actions.map((action) => {
+    const selected = checked(action.id);
+    return (
+      <label
+        key={action.id}
+        htmlFor={`${checkboxId}-${action.id}`}
+        className="ask-choice-row"
+        data-selected={selected || undefined}
+      >
+        <Checkbox
+          id={`${checkboxId}-${action.id}`}
+          className="ask-choice-checkbox"
+          checked={selected}
+          disabled={disabled}
+          onCheckedChange={(next) => onChange(action.id, next)}
+        />
+        <span dir="auto">{action.label}</span>
+      </label>
+    );
+  });
+}
+
+function AskChoiceButton({
+  children,
+  custom,
+  disabled,
+  onClick,
+  selected,
+}: {
+  children: ReactNode;
+  custom?: boolean;
+  disabled: boolean;
+  onClick: () => void;
+  selected: boolean;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      className="ask-choice-row"
+      data-selected={selected || undefined}
+      data-custom={custom || undefined}
+      aria-pressed={selected}
+      aria-expanded={custom ? selected : undefined}
+      disabled={disabled}
+      onClick={onClick}
     >
-      <Checkbox
-        id={`${checkboxId}-${action.id}`}
-        className="border-muted-foreground/70"
-        checked={checked(action.id)}
-        disabled={disabled}
-        onCheckedChange={(next) => onChange(action.id, next)}
-      />
-      <span>{action.label}</span>
-    </label>
-  ));
+      <span aria-hidden className="ask-choice-radio" />
+      <span dir="auto">{children}</span>
+    </Button>
+  );
 }
 
 export function AskBatchCard({
   questions,
   canAnswer,
   onAnswer,
-  className,
 }: {
   questions: AskBlock[];
   canAnswer: boolean;
   onAnswer: (answer: string) => Promise<void>;
-  className?: string;
 }) {
   const { t } = useLingui();
   const { drafts, choose, write, submit, complete, submitting, error } = useAskUserBatch(
@@ -612,10 +725,8 @@ export function AskBatchCard({
   return (
     <form
       data-testid="ask-batch-card"
-      className={cn(
-        "w-[420px] max-w-full space-y-3 rounded-2xl border border-border bg-card px-5 py-4",
-        className,
-      )}
+      className={conversationCardClass}
+      data-conversation-card=""
       onSubmit={(event) => {
         event.preventDefault();
         if (canAnswer && !answered) void submit();
@@ -624,6 +735,8 @@ export function AskBatchCard({
       {questions.map((question, index) => {
         const draft = drafts[index];
         const actions = question.actions ?? [];
+        const multiple = askUserSelectionMode(actions) === "multiple";
+        const custom = draft?.kind === "text";
         const checked = (id: string) => draft?.kind === "choices" && draft.selected.has(id);
         return (
           <fieldset
@@ -631,51 +744,55 @@ export function AskBatchCard({
             className="min-w-0 space-y-1.5"
             disabled={submitting}
           >
-            <legend className="mb-1.5 text-[15.5px] leading-normal">{question.text}</legend>
+            <legend className="mb-1.5 text-[15.5px] leading-normal">
+              {question.text}
+              {multiple && canAnswer && !answered ? (
+                <span className="ms-1.5 text-[13px] text-muted-foreground">
+                  <Trans>Pick any</Trans>
+                </span>
+              ) : null}
+            </legend>
             {answered ? (
               <p className="text-sm font-medium text-success">
                 {formatAnsweredState(question.answer, false, false, undefined, actions)}
               </p>
             ) : canAnswer ? (
               <>
-                {askUserSelectionMode(actions) === "multiple" ? (
-                  <AskCheckboxes
-                    actions={actions}
-                    checked={checked}
-                    disabled={submitting}
-                    onChange={(id, selected) => choose(index, id, selected)}
-                  />
-                ) : (
-                  actions.map((action) => (
-                    <Button
-                      key={action.id}
-                      type="button"
-                      variant={checked(action.id) ? "secondary" : "outline"}
-                      className="h-auto w-full justify-start whitespace-normal px-3.5 py-3 text-start font-normal"
-                      aria-pressed={checked(action.id)}
+                <div className="ask-choice-list">
+                  {multiple ? (
+                    <AskCheckboxes
+                      actions={actions}
+                      checked={checked}
                       disabled={submitting}
-                      onClick={() => choose(index, action.id, true)}
-                    >
-                      {action.label}
-                    </Button>
-                  ))
-                )}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="h-auto min-h-9 w-full justify-start whitespace-normal text-start"
-                  aria-expanded={draft?.kind === "text"}
-                  disabled={submitting}
-                  onClick={() => {
-                    write(index);
-                    const field = inputs.current[index];
-                    if (field) field.focus();
-                    else focusIndex.current = index;
-                  }}
-                >
-                  <Trans>Other, I’ll answer</Trans>
-                </Button>
-                {draft?.kind === "text" ? (
+                      onChange={(id, selected) => choose(index, id, selected)}
+                    />
+                  ) : (
+                    actions.map((action) => (
+                      <AskChoiceButton
+                        key={action.id}
+                        selected={checked(action.id)}
+                        disabled={submitting}
+                        onClick={() => choose(index, action.id, true)}
+                      >
+                        {action.label}
+                      </AskChoiceButton>
+                    ))
+                  )}
+                  <AskChoiceButton
+                    custom
+                    selected={custom}
+                    disabled={submitting}
+                    onClick={() => {
+                      write(index);
+                      const field = inputs.current[index];
+                      if (field) field.focus();
+                      else focusIndex.current = index;
+                    }}
+                  >
+                    <Trans>Other, I’ll answer</Trans>
+                  </AskChoiceButton>
+                </div>
+                {custom ? (
                   <Input
                     ref={(element) => {
                       inputs.current[index] = element;

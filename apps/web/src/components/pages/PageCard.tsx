@@ -1,7 +1,7 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import { cn } from "@rakazo/ui-web/lib/utils";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatRelativeTime } from "../../lib/relative-time";
+import { ConversationCard, ConversationCardHeader } from "../ai/ConversationCard";
 import { PageFrame } from "./PageFrame";
 import { PageTileIcon } from "./page-icon";
 
@@ -90,7 +90,7 @@ function PagePreview({
       ref={box}
       aria-hidden="true"
       // A touch tablet card shows at least 335px of page however narrow the chat makes it.
-      className="pointer-events-none relative w-full overflow-hidden bg-card pointer-coarse:min-[900px]:min-h-[335px]"
+      className="pointer-events-none relative w-full overflow-hidden rounded-lg bg-card pointer-coarse:min-[900px]:min-h-[335px]"
       style={{ aspectRatio: `${1 / PREVIEW_ASPECT}` }}
     >
       {live && document !== null && size.width > 0 ? (
@@ -138,7 +138,6 @@ function PagePreview({
 /** A page in the chat: its live top and a footer naming it. The whole card opens the page. */
 export function PageCard({
   title,
-  className,
   document,
   documentKey,
   onOpen,
@@ -148,7 +147,6 @@ export function PageCard({
   failed = false,
 }: {
   title: string;
-  className?: string;
   /** When the page last changed, said under its title. */
   updatedAt?: string;
   sharedByLink?: boolean;
@@ -164,55 +162,53 @@ export function PageCard({
   const { t } = useLingui();
   const when = updatedAt ? formatRelativeTime(updatedAt) : "";
   return (
-    <div
+    <ConversationCard
       data-testid="page-card"
-      data-deleted={onOpen === undefined || undefined}
-      className={cn(
-        "relative w-full max-w-[561px] overflow-hidden pointer-coarse:min-[900px]:max-w-[639px] rounded-[24px] bg-card ring-[0.5px] ring-border has-focus-visible:ring-2 has-focus-visible:ring-ring data-deleted:bg-transparent data-deleted:opacity-70",
-        className && "ring-0",
-        className,
-      )}
+      className="relative overflow-hidden has-focus-visible:ring-2 has-focus-visible:ring-ring"
     >
+      <ConversationCardHeader
+        icon={<PageTileIcon />}
+        title={title}
+        trailing={
+          onOpen ? (
+            <span aria-hidden className="px-2 text-[13px] font-medium">
+              <Trans>Open</Trans>
+            </span>
+          ) : null
+        }
+        subtitle={
+          onOpen === undefined ? (
+            <Trans>Page · Deleted</Trans>
+          ) : updated ? (
+            sharedByLink ? (
+              <Trans>Page · Shared · Updated below</Trans>
+            ) : (
+              <Trans>Page · Updated below</Trans>
+            )
+          ) : sharedByLink ? (
+            when ? (
+              <Trans>Page · Shared · {when}</Trans>
+            ) : (
+              <Trans>Page · Shared</Trans>
+            )
+          ) : when ? (
+            <Trans>Page · {when}</Trans>
+          ) : (
+            <Trans>Page</Trans>
+          )
+        }
+      />
       {onOpen ? (
         <PagePreview document={document} documentKey={documentKey} title={title} failed={failed} />
       ) : null}
-      <div className="flex h-[73px] items-center gap-[14px] border-t border-foreground/[0.04] px-5">
-        <PageTileIcon />
-        <div className="min-w-0">
-          <div className="relative top-[1px] truncate text-[15px] leading-[21px] text-foreground">
-            {title}
-          </div>
-          <div className="truncate text-[14px] leading-[20px] text-muted-foreground">
-            {onOpen === undefined ? (
-              <Trans>Page · Deleted</Trans>
-            ) : updated ? (
-              sharedByLink ? (
-                <Trans>Page · Shared · Updated below</Trans>
-              ) : (
-                <Trans>Page · Updated below</Trans>
-              )
-            ) : sharedByLink ? (
-              when ? (
-                <Trans>Page · Shared · {when}</Trans>
-              ) : (
-                <Trans>Page · Shared</Trans>
-              )
-            ) : when ? (
-              <Trans>Page · {when}</Trans>
-            ) : (
-              <Trans>Page</Trans>
-            )}
-          </div>
-        </div>
-      </div>
       {onOpen ? (
         <button
           type="button"
           aria-label={t`Open ${title}`}
           onClick={onOpen}
-          className="absolute inset-0 rounded-[24px] outline-none"
+          className="absolute inset-0 rounded-[14px] outline-none"
         />
       ) : null}
-    </div>
+    </ConversationCard>
   );
 }
