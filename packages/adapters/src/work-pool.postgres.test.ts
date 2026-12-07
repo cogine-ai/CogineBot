@@ -1041,12 +1041,20 @@ describePostgres("GitHub Projects work pool", () => {
           expect(await work.describeAssignment(wake, rebound.id)).toMatchObject({
             runId: retry.runId,
           });
-          // A wake acts only while its binding still delivers it.
+          // Once the T3 binding closes, the run is no longer bound to that dispatch, but the
+          // configured role Bot still retains regular work_pool_* access with explicit itemId.
           await prisma.t3ThreadBinding.update({
             where: { id: rebound.id },
             data: { watching: false, wakeKey: null, wakeRunId: null },
           });
-          expect(await work.describeAssignment(wake, rebound.id)).toBeUndefined();
+          expect(await work.continuationRunId(wake, rebound.id)).toBeUndefined();
+          expect(await work.describeAssignment(wake, rebound.id)).toMatchObject({
+            moveTargets: expect.arrayContaining([stages.testing]),
+          });
+          expect((await work.describeAssignment(wake, rebound.id))?.runId).toBeUndefined();
+          expect(await work.tool(wake, "work_pool_read", {}, rebound.id)).toMatchObject({
+            error: expect.stringContaining("itemId"),
+          });
           await prisma.run.update({ where: { id: wake.id }, data: { status: "completed" } });
         }
       }
@@ -3689,6 +3697,121 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
           body: expect.stringContaining("Card 108"),
         }),
       );
+
+      // 10. T3 finishes and wakes the role Bot (trigger: work_pool), the Bot asks Owner, the T3
+      //     binding closes, Owner answers and resumes the run -> describeAssignment still grants
+      //     regular role-Bot work pool access and explicit itemId work_pool_move succeeds.
+      await prisma.run.update({
+        where: { id: channelRunRow.id },
+        data: { status: "completed" },
+      });
+      await prisma.run.updateMany({
+        where: { botId: botsByName.Coding!.id, status: { in: ["queued", "leased", "running"] } },
+        data: { status: "completed" },
+      });
+      await prisma.scratchpadItem.updateMany({
+        where: { botId: botsByName.Coding!.id, status: "open" },
+        data: { status: "done" },
+      });
+      for (const prior of items) {
+        if (prior.stage.name === stages.development) {
+          prior.stage = { ...prior.stage, name: stages.acceptance, updatedAt: "cleared" };
+          prior.owner = null;
+        }
+      }
+      const t3ResumeItem = makeItem("109", stages.development);
+      items.push(t3ResumeItem);
+      expect(await work.tick()).toBe(1);
+      const t3Dispatch = (await runFor("109"))!;
+      const t3InitialRun = await lease(t3Dispatch.runId!);
+      expect(await work.tool(t3InitialRun, "work_pool_claim", { itemId: "109" })).toEqual({
+        owner: "Coding",
+      });
+      await prisma.run.update({
+        where: { id: t3InitialRun.id },
+        data: { status: "completed" },
+      });
+      const t3Binding = await prisma.t3ThreadBinding.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          serverId: "t3-fixture-server",
+          t3ThreadId: `t3-ask-resume-${spaceId.slice(0, 8)}`,
+          workPoolRunId: t3InitialRun.id,
+          watching: true,
+        },
+      });
+      const t3AskTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          status: "queued",
+          prompt: "T3 research finished",
+        },
+      });
+      const t3WakeRun = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          taskId: t3AskTask.id,
+          status: "running",
+          trigger: WORK_POOL_TRIGGER,
+          origin: WORK_POOL_TRIGGER,
+          clientNonce: t3WakeNonce(t3Binding.id, "terminal:research-1"),
+          workPoolSourceRunId: t3InitialRun.id,
+          leaseFence: 1,
+          leaseOwner: "worker-1",
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+      // Bot pauses to ask Owner, and meanwhile the T3 binding finishes and closes.
+      await prisma.run.update({
+        where: { id: t3WakeRun.id },
+        data: { status: "waiting_input" },
+      });
+      await prisma.t3ThreadBinding.update({
+        where: { id: t3Binding.id },
+        data: { watching: false, wakeKey: null, wakeRunId: null },
+      });
+      // Owner answers -> run resumes with a fresh lease.
+      const resumedT3Wake = await lease(t3WakeRun.id);
+      expect(await work.continuationRunId(resumedT3Wake, t3Binding.id)).toBeUndefined();
+      const resumedDesc = await work.describeAssignment(resumedT3Wake, t3Binding.id);
+      expect(resumedDesc).toMatchObject({
+        moveTargets: expect.arrayContaining([stages.review]),
+      });
+      expect(resumedDesc?.runId).toBeUndefined();
+      // Without explicit itemId it refuses to guess; with explicit itemId list + move succeed.
+      expect(await work.tool(resumedT3Wake, "work_pool_read", {}, t3Binding.id)).toMatchObject({
+        error: expect.stringContaining("itemId"),
+      });
+      expect(await work.tool(resumedT3Wake, "work_pool_list", {}, t3Binding.id)).toMatchObject({
+        stages: [stages.development],
+        items: expect.arrayContaining([expect.objectContaining({ itemId: "109" })]),
+      });
+      expect(
+        await work.tool(
+          resumedT3Wake,
+          "work_pool_move",
+          {
+            itemId: "109",
+            stage: stages.review,
+            body: "Resumed after owner answer, ready for review",
+          },
+          t3Binding.id,
+        ),
+      ).toEqual({
+        stage: stages.review,
+        owner: null,
+      });
+      expect(t3ResumeItem.stage.name).toBe(stages.review);
+      expect(t3ResumeItem.owner).toBeNull();
     } finally {
       await prisma.workPoolDispatch.deleteMany({ where: { poolId } });
       await prisma.t3ThreadBinding.deleteMany({ where: { spaceId } });
