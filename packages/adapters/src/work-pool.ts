@@ -1025,6 +1025,7 @@ export function createWorkPool(deps: {
                 continue;
               }
               logger.warn("Work pool write needs verification", { "run.id": entry.runId });
+              await recordRetryFailure(retryPending);
               continue;
             }
 
@@ -1719,7 +1720,7 @@ export function createWorkPool(deps: {
     tx: Prisma.TransactionClient,
     roleBot: { botId: string; botName: string; userId: string },
     item: WorkPoolItem,
-  ): Promise<WorkPoolDispatch> {
+  ): Promise<WorkPoolDispatch | null> {
     const existing = await prisma.workPoolDispatch.findUnique({
       where: { poolId_itemId: { poolId, itemId: item.id } },
     });
@@ -1731,6 +1732,9 @@ export function createWorkPool(deps: {
       (existing.userId ?? roleBot.userId) === roleBot.userId
     ) {
       return existing;
+    }
+    if (existing?.pendingWrite) {
+      return null;
     }
     if (existing?.holdingId) {
       await closeHoldingInTransaction(
@@ -2090,7 +2094,7 @@ export function createWorkPool(deps: {
               if (
                 name === "work_pool_read" &&
                 item &&
-                existingMatchesRole &&
+                (existingMatchesRole || allowedForRole) &&
                 existing?.pendingWrite
               ) {
                 return { ...facts(item), moveTargets: [], status: "needs_verification" };
@@ -2101,11 +2105,18 @@ export function createWorkPool(deps: {
               if (name === "work_pool_read") {
                 return { ...facts(item), moveTargets: await moveTargets(item.stage, signal) };
               }
-              entry = await ensureDispatchForItem(
+              if (existing?.pendingWrite) {
+                return NEEDS_VERIFICATION;
+              }
+              const ensured = await ensureDispatchForItem(
                 tx,
                 { botId: run.botId, botName: role.botName, userId: run.userId },
                 item,
               );
+              if (!ensured) {
+                return NEEDS_VERIFICATION;
+              }
+              entry = ensured;
               usedExplicitUnbound = true;
             }
           }
@@ -2499,14 +2510,16 @@ export function createWorkPool(deps: {
           });
           return true;
         }
+        if (existing?.pendingWrite) return false;
         const liveItem = await provider.read(trimmedItemId, signal);
         const routed = liveItem && route(liveItem);
         if (!liveItem || !routed || config.bots[routed] !== role.botName) return false;
-        await ensureDispatchForItem(
+        const ensured = await ensureDispatchForItem(
           tx,
           { botId: run.botId, botName: role.botName, userId: run.userId },
           liveItem,
         );
+        if (!ensured) return false;
         await tx.workPoolDispatch.update({
           where: { poolId_itemId: { poolId, itemId: trimmedItemId } },
           data: { holdingId },
