@@ -39,6 +39,8 @@ const workPoolConfigSchema = z.strictObject({
     testing: name,
   }),
   intervalSeconds: z.number().int().min(1).max(86_400).default(300),
+  scanIntervalMinutes: z.number().int().min(1).max(60).default(10),
+  unclaimedFallbackMinutes: z.number().int().min(0).max(1440).default(30),
   maxItemsPerBot: z.number().int().min(1).max(100).default(2),
   repositories: z
     .record(z.string().regex(/^[a-z\d-]+\/[a-z\d_.-]+$/i), z.string().refine(isAbsolute))

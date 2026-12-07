@@ -12,7 +12,11 @@ import {
   MISSING_PLAN_GRACE_MS,
 } from "./holding-promise.js";
 import type { HoldingHandoffCreated } from "./holding-tools.js";
-import { DEFAULT_STANDING_CADENCE_MINUTES, standingInitialNextWakeAt } from "./holding-tools.js";
+import {
+  DEFAULT_STANDING_CADENCE_MINUTES,
+  STANDING_STAGE_NOTES_PREFIX,
+  standingInitialNextWakeAt,
+} from "./holding-tools.js";
 import {
   buildWakeRedeliveryPrompt,
   createOutboxWakeRun,
@@ -456,9 +460,10 @@ export async function processHoldingWake(
           now,
         });
         if (precheck.decision === "skip") {
+          // Do not update lastLookAt on a zero-model skip so per-workday real-look tracking stays accurate.
           await tx.scratchpadItem.updateMany({
             where: { id: holding.id, nextWakeAt: decision.scheduledFor, wakeKey: null },
-            data: { nextWakeAt: precheck.nextWakeAt, lastLookAt: now },
+            data: { nextWakeAt: precheck.nextWakeAt },
           });
           return { scheduleRetryAt: precheck.nextWakeAt };
         }
@@ -475,6 +480,10 @@ export async function processHoldingWake(
         });
       }
 
+      const owner = await tx.user.findUnique({
+        where: { id: holding.userId },
+        select: { timezone: true },
+      });
       const wakeKey = `timer:${decision.scheduledFor.toISOString()}`;
       const nonce = holdingWakeNonce(holding.id, wakeKey, 1);
       const prompt = buildHoldingWakePrompt({
@@ -484,6 +493,8 @@ export async function processHoldingWake(
         why: `your planned look at ${decision.scheduledFor.toISOString()}`,
         wakeNote: holding.wakeNote,
         budgetDeferredNote: deferredNote,
+        now,
+        timeZone: owner?.timezone,
       });
 
       // CAS clear nextWakeAt in the same transaction so a concurrent update from another run is never clobbered.
@@ -739,7 +750,7 @@ export async function backfillStandingHoldings(
           status: "open",
           notes: "",
           planRequired: false,
-          quietIfNothingNew: true,
+          quietIfNothingNew: false,
           cadenceMinutes: DEFAULT_STANDING_CADENCE_MINUTES,
           nextWakeAt: standingInitialNextWakeAt(bot.id, now),
         },
@@ -748,6 +759,54 @@ export async function backfillStandingHoldings(
     } catch {
       // Unique partial index (botId WHERE kind='standing') guards against races.
     }
+  }
+
+  // Safely upgrade untouched legacy platform-default 24h standing rows to the 60m cadence
+  // without altering standing holdings customized by a Bot or owner or currently mid-wake.
+  const legacyDefaults = await prisma.scratchpadItem.findMany({
+    where: {
+      kind: "standing",
+      status: "open",
+      title: "Standing duties",
+      OR: [{ notes: "" }, { notes: { startsWith: STANDING_STAGE_NOTES_PREFIX } }],
+      wakeNote: "",
+      wakeKey: null,
+      wakeRunId: null,
+      cadenceMinutes: 24 * 60,
+      quietIfNothingNew: true,
+      bot: { archivedAt: null },
+    },
+    select: { id: true, botId: true, nextWakeAt: true },
+    orderBy: [{ createdAt: "asc" }],
+    take: limit,
+  });
+  for (const row of legacyDefaults) {
+    const nextStanding = standingInitialNextWakeAt(row.botId, now);
+    const tightenedWake =
+      !row.nextWakeAt || row.nextWakeAt.getTime() > nextStanding.getTime()
+        ? nextStanding
+        : row.nextWakeAt;
+    await prisma.scratchpadItem
+      .updateMany({
+        where: {
+          id: row.id,
+          kind: "standing",
+          status: "open",
+          title: "Standing duties",
+          OR: [{ notes: "" }, { notes: { startsWith: STANDING_STAGE_NOTES_PREFIX } }],
+          wakeNote: "",
+          wakeKey: null,
+          wakeRunId: null,
+          cadenceMinutes: 24 * 60,
+          quietIfNothingNew: true,
+        },
+        data: {
+          cadenceMinutes: DEFAULT_STANDING_CADENCE_MINUTES,
+          quietIfNothingNew: false,
+          nextWakeAt: tightenedWake,
+        },
+      })
+      .catch(() => undefined);
   }
   return created;
 }

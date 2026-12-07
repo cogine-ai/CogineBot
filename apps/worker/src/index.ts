@@ -350,7 +350,13 @@ async function main() {
         shutdown.abort();
       },
     );
-  const holdingBeforeTimerWake = createHoldingTimerPrecheck();
+  const holdingBeforeTimerWake = createHoldingTimerPrecheck({
+    ...(workPool
+      ? {
+          hasScopeUpdate: ({ botId, spaceId }) => workPool.hasStageUpdatesForBot(botId, spaceId),
+        }
+      : {}),
+  });
   const jobHandlers = createBackgroundJobHandlers({
     nativeEvents,
     executor,

@@ -1,3 +1,4 @@
+export * from "./active-hours.js";
 export * from "./agent-connections.js";
 export * from "./agent-environment.js";
 export * from "./ai-consent.js";
