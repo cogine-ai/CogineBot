@@ -37,6 +37,10 @@ describe("active-hours", () => {
 
   it("defers night wakes to next active window start with deterministic per-bot jitter", () => {
     const cfg = defaultActiveHoursConfig();
+    // Final fractional minute before opening must land on today's 09:00, not skip to tomorrow.
+    expect(nextActiveWindowStart(new Date("2026-12-07T08:59:01Z"), "UTC", cfg).toISOString()).toBe(
+      "2026-12-07T09:00:00.000Z",
+    );
     // 23:30 Asia/Shanghai on 2026-12-07 (15:30 UTC) -> next day 09:00 Asia/Shanghai (01:00 UTC on Dec 8)
     const night = new Date("2026-12-07T15:30:00Z");
     const exact = nextActiveWindowStart(night, "Asia/Shanghai", cfg);

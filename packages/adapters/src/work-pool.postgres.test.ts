@@ -978,6 +978,52 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       });
       expect(t3ResumeItem.stage.name).toBe(stages.review);
       expect(t3ResumeItem.owner).toBeNull();
+      t3ResumeItem.stage = { ...t3ResumeItem.stage, name: stages.acceptance, updatedAt: "v9" };
+
+      // Exhausted unclaimed fallback restarts cleanly when the item revision changes (body edited),
+      // and board wakes respect configured HOLDING_MAX_WAKES_PER_BOT_HOUR.
+      const revRestart = makeItem("112", stages.development, currentClock.toISOString());
+      items.push(revRestart);
+      await prisma.run.updateMany({
+        where: { spaceId, status: { in: ["queued", "leased", "running"] } },
+        data: { status: "completed", createdAt: new Date(currentClock.getTime() - 2 * 60 * 60_000) },
+      });
+      // Advance 65m so hourly budget is clean and item is >30m unclaimed.
+      currentClock = new Date(currentClock.getTime() + 65 * 60_000);
+      expect(await work.tick()).toBe(1);
+      await prisma.run.updateMany({
+        where: { botId: botsByName.Coding!.id, status: "queued" },
+        data: { status: "completed", createdAt: currentClock },
+      });
+      currentClock = new Date(currentClock.getTime() + 31 * 60_000);
+      expect(await work.tick()).toBe(1);
+      await prisma.run.updateMany({
+        where: { botId: botsByName.Coding!.id, status: "queued" },
+        data: { status: "completed", createdAt: currentClock },
+      });
+      expect((await runFor("112"))?.redispatches).toBe(2);
+      // 3rd tick with unchanged revision exhausts and stops reminding.
+      currentClock = new Date(currentClock.getTime() + 31 * 60_000);
+      expect(await work.tick()).toBe(0);
+      // Editing the item body changes its revision -> fallback cycle restarts with redispatches=1!
+      revRestart.content.body = "Updated specification after exhaustion";
+      currentClock = new Date(currentClock.getTime() + 65 * 60_000);
+      expect(await work.tick()).toBe(1);
+      expect((await runFor("112"))?.redispatches).toBe(1);
+      await prisma.run.updateMany({
+        where: { botId: botsByName.Coding!.id, status: "queued" },
+        data: { status: "completed", createdAt: currentClock },
+      });
+      // Configured HOLDING_MAX_WAKES_PER_BOT_HOUR=1 caps a second board wake within the same hour.
+      vi.stubEnv("HOLDING_MAX_WAKES_PER_BOT_HOUR", "1");
+      try {
+        revRestart.content.body = "Another edit within the same hour";
+        currentClock = new Date(currentClock.getTime() + 31 * 60_000);
+        expect(await work.tick()).toBe(0);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      revRestart.stage = { ...revRestart.stage, name: stages.acceptance, updatedAt: "v9" };
 
       // Public GitHub Projects are rejected.
       publicProject = true;

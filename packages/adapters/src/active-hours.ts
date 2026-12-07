@@ -220,7 +220,7 @@ export function nextActiveWindowStart(
   // Align to the next whole minute first so startHour:00 lands accurately.
   const baseMs = Math.ceil(now.getTime() / 60_000) * 60_000;
   const maxSteps = 8 * 24 * 4;
-  for (let step = 1; step <= maxSteps; step++) {
+  for (let step = 0; step <= maxSteps; step++) {
     const candidate = new Date(baseMs + step * 15 * 60_000);
     const local = localPartsInTimeZone(candidate, timeZone);
     if (!config.workDays.has(local.weekday)) continue;

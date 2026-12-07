@@ -29,7 +29,7 @@ import {
   NOTIFY_OWNER_TEXT_MAX,
   notifyOwnerFromTool,
 } from "./notify-owner.js";
-import { DEFAULT_MAX_HOLDING_WAKES_PER_BOT_HOUR } from "./standing-precheck.js";
+import { readHoldingBudgetConfig } from "./standing-precheck.js";
 import { t3WakeBindingId, t3WakeNonce } from "./t3-thread-wake.js";
 import {
   createOutboxWakeRun,
@@ -282,7 +282,8 @@ export function createWorkPool(deps: {
         createdAt: { gt: hourCutoff },
       },
     });
-    if (recentHoldingWakes >= DEFAULT_MAX_HOLDING_WAKES_PER_BOT_HOUR) return null;
+    const { maxWakesPerBotHour } = readHoldingBudgetConfig();
+    if (recentHoldingWakes >= maxWakesPerBotHour) return null;
 
     const standing = await ensureStandingHolding(
       { prisma: tx as unknown as PrismaClient, now: () => now },
@@ -1209,7 +1210,7 @@ export function createWorkPool(deps: {
 
         // 2. Unclaimed item safety net: wait unclaimedFallbackMinutes (default 30m) before reminding the stage Bot.
         if (item.owner !== null) continue;
-        const stageKey = `${item.id}:${item.stage}:${item.stageVersion}`;
+        const stageKey = `${item.id}:${item.stage}:${item.stageVersion}:${fingerprint}`;
         const parsedStageAt = parseStageEnteredAt(item.stageVersion);
         let observedAt =
           parsedStageAt && parsedStageAt.getTime() <= now.getTime()
@@ -1233,9 +1234,10 @@ export function createWorkPool(deps: {
             (entry.spaceId ?? config.spaceId) === config.spaceId &&
             (entry.userId ?? bot.userId) === bot.userId,
         );
-        const priorReminders = sameBotAndStage ? (entry?.redispatches ?? 0) : 0;
+        const sameRevisionFallback = Boolean(sameBotAndStage && entry?.revision === fingerprint);
+        const priorReminders = sameRevisionFallback ? (entry?.redispatches ?? 0) : 0;
         if (priorReminders >= MAX_REDISPATCHES) {
-          if (entry && sameBotAndStage && !entry.noticed) {
+          if (entry && sameRevisionFallback && !entry.noticed) {
             const fallback = await sendExhaustionNotice(entry, signal).catch(() => {
               logger.warn("Work pool exhaustion notice deferred", { "run.id": entry.runId });
             });
@@ -1253,7 +1255,7 @@ export function createWorkPool(deps: {
         const elapsedMinutes = Math.max(1, Math.round(elapsedMs / 60_000));
         const wake = await queueDeskFactWakeInTransaction(tx, {
           bot,
-          clientNonce: `work-pool-fallback:${poolId}:${item.id}:${item.stageVersion}:${nextReminder}`,
+          clientNonce: `work-pool-fallback:${poolId}:${item.id}:${item.stageVersion}:${fingerprint.slice(0, 12)}:${nextReminder}`,
           headline: `Board fallback (${item.stage})`,
           facts: [
             `Item "${item.title}" (itemId: ${item.id}, stage: ${item.stage}, ${item.url}) has been unclaimed for ${elapsedMinutes} minutes.`,
