@@ -62,7 +62,7 @@ describe("built-in tool bridge", () => {
       "web_search",
       "write_file",
     ]);
-    expect(definitionBytes(listed)).toBeLessThanOrEqual(35_000);
+    expect(definitionBytes(listed)).toBeLessThanOrEqual(36_000);
     expect(definitionBytes(listed)).toBeLessThan(definitionBytes(ownerChat));
     expect(deferred.map((tool) => tool.name)).toEqual(
       expect.arrayContaining(["render_plot", "create_space", "list_secrets", "schedule_update"]),

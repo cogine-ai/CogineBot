@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   Actor,
   Bot,
@@ -139,6 +140,25 @@ export async function createBotRecordsInTransaction(
       spaceId: actor.spaceId,
       botId: created.id,
       userId: actor.userId,
+    },
+  });
+  const standingNow = new Date();
+  const standingHash = createHash("sha256").update(created.id).digest().readUInt32BE(0);
+  const standingJitterMs = Math.floor((standingHash / 0xffff_ffff) * 6 * 60 * 60_000);
+  await tx.scratchpadItem.create({
+    data: {
+      spaceId: actor.spaceId,
+      userId: actor.userId,
+      botId: created.id,
+      threadId: thread.id,
+      title: "Standing duties",
+      kind: "standing",
+      status: "open",
+      notes: "",
+      planRequired: false,
+      quietIfNothingNew: true,
+      cadenceMinutes: 24 * 60,
+      nextWakeAt: new Date(standingNow.getTime() + 24 * 60 * 60_000 + standingJitterMs),
     },
   });
   if (input.initialMessage) {

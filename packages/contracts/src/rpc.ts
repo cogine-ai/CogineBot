@@ -90,6 +90,7 @@ import {
   ArtifactWithContentSchema,
   AvatarStyleSchema,
   BillingStatusSchema,
+  BotHoldingSummarySchema,
   BotMcpServerSchema,
   BotSchema,
   BotSectionNameSchema,
@@ -594,6 +595,7 @@ export const appContract = {
   bots: {
     list: oc.output(z.array(BotSchema)),
     listArchived: oc.output(z.array(BotSchema)),
+    holdingSummary: oc.output(z.array(BotHoldingSummarySchema)),
     get: oc.input(botId).output(BotSchema),
     create: oc.input(CreateBotInput).output(BotSchema),
     duplicate: oc.input(botId).output(BotSchema),
