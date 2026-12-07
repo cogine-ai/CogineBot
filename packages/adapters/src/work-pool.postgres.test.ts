@@ -4048,6 +4048,131 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
           body: expect.stringContaining("Card 112"),
         }),
       );
+
+      // 14. Unverified clear_owner (board owner is null without a saved receipt) counts toward
+      //     retry exhaustion instead of looping forever.
+      const uvOwnerItem = makeItem("113", stages.development);
+      items.push(uvOwnerItem);
+      const uvOwnerTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          status: "completed",
+          prompt: "unverified owner clear",
+        },
+      });
+      const uvOwnerRun = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          taskId: uvOwnerTask.id,
+          status: "completed",
+          trigger: WORK_POOL_TRIGGER,
+          origin: WORK_POOL_TRIGGER,
+        },
+      });
+      const uvOwnerHolding = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Coding!.id,
+          userId,
+          title: "Card 113 unverified clear_owner",
+          threadId: botsByName.Coding!.threadId,
+          next: { afterMinutes: 30 },
+        },
+      );
+      const uvOwnerHoldingId = "item" in uvOwnerHolding ? uvOwnerHolding.item.id : "";
+      await prisma.workPoolDispatch.create({
+        data: {
+          poolId,
+          itemId: "113",
+          revision: "uv-owner-rev-113",
+          stage: stages.development,
+          stageVersion: "stage-113:v1",
+          botId: botsByName.Coding!.id,
+          botName: "Coding",
+          spaceId,
+          userId,
+          runId: uvOwnerRun.id,
+          holdingId: uvOwnerHoldingId,
+          claimed: true,
+          progressed: true,
+          pendingWrite: {
+            step: "clear_owner",
+            key: "uv-owner-key-113",
+            target: stages.review,
+            owner: null,
+            ownerVersion: null,
+            runId: uvOwnerRun.id,
+            handoffSummary: "Cleared owner without receipt",
+            retryAttempts: 3,
+            nextRetryAt: new Date(currentClock.getTime() - 1_000).toISOString(),
+          },
+        },
+      });
+      sentNotifications.length = 0;
+      expect(await work.tick()).toBe(0);
+      expect((await runFor("113"))?.pendingWrite).toMatchObject({
+        retryExhausted: true,
+        retryAttempts: 4,
+      });
+      expect(
+        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: uvOwnerHoldingId } }),
+      ).toMatchObject({ status: "open", attentionAt: expect.any(Date) });
+      expect(sentNotifications).toContainEqual(
+        expect.objectContaining({
+          kind: "stuck",
+          botId: botsByName.Coding!.id,
+          body: expect.stringContaining("Card 113"),
+        }),
+      );
+
+      // 15. Destination-stage Bot calling work_pool_claim on an item whose source dispatch
+      //     still has an unresolved pendingWrite gets needs_verification without wiping pendingWrite.
+      const reviewCheckTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Review!.id,
+          threadId: botsByName.Review!.threadId,
+          status: "queued",
+          prompt: "Check review stage",
+        },
+      });
+      const reviewCheckRun = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Review!.id,
+          threadId: botsByName.Review!.threadId,
+          taskId: reviewCheckTask.id,
+          status: "queued",
+          trigger: "user",
+        },
+      });
+      const leasedReviewCheck = await lease(reviewCheckRun.id);
+      expect(
+        await work.tool(leasedReviewCheck, "work_pool_claim", { itemId: "112" }),
+      ).toMatchObject({
+        status: "needs_verification",
+      });
+      expect(await runFor("112")).toMatchObject({
+        botId: botsByName.Coding!.id,
+        runId: uvRun.id,
+        pendingWrite: expect.objectContaining({
+          step: "stage",
+          retryExhausted: true,
+        }),
+      });
+      await prisma.run.update({
+        where: { id: reviewCheckRun.id },
+        data: { status: "completed" },
+      });
     } finally {
       await prisma.workPoolDispatch.deleteMany({ where: { poolId } });
       await prisma.t3ThreadBinding.deleteMany({ where: { spaceId } });
