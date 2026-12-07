@@ -481,12 +481,12 @@ describe("run turn checkpoint state", () => {
   });
 
   it("accepts only the offered inner map for a pending use_tool without adding a find gate", () => {
-    const tools = [builtin("scratchpad_add"), builtin("write_file")];
+    const tools = [builtin("ticket_create"), builtin("write_file")];
     const blob = JSON.stringify(
       checkpoint({
         messages: [
           assistant([
-            call("pending", USE_TOOL, { name: "scratchpad_add", arguments: { title: "Retain" } }),
+            call("pending", USE_TOOL, { name: "ticket_create", arguments: { title: "Retain" } }),
           ]),
         ],
       }),
@@ -495,7 +495,7 @@ describe("run turn checkpoint state", () => {
     const directDeferred = JSON.stringify(
       checkpoint({
         messages: [
-          assistant([call("pending", "scratchpad_add", { title: "Unavailable directly" })]),
+          assistant([call("pending", "ticket_create", { title: "Unavailable directly" })]),
         ],
       }),
     );
@@ -518,7 +518,7 @@ describe("run turn checkpoint state", () => {
       const blob = JSON.stringify(
         checkpoint({ messages: [assistant([call("pending", USE_TOOL, { name, arguments: {} })])] }),
       );
-      expect(() => state(blob, { tools: [builtin("scratchpad_add")] })).toThrow(
+      expect(() => state(blob, { tools: [builtin("ticket_create")] })).toThrow(
         "no longer available",
       );
     },
@@ -617,7 +617,7 @@ describe("run turn checkpoint state", () => {
         ],
       }),
     );
-    const current = state(blob, { tools: [builtin("write_file"), builtin("scratchpad_add")] });
+    const current = state(blob, { tools: [builtin("write_file"), builtin("ticket_create")] });
     expect(current.occurrences).toEqual([
       { executionId: execution("done"), fingerprint, occurrence: 0 },
     ]);

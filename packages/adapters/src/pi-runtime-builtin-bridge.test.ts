@@ -333,7 +333,7 @@ describe("real Pi built-in discovery and execution", () => {
 
   it("keeps core schemas stable while discovering and executing the actual deferred tool", async () => {
     const contexts: TranscriptContext[] = [];
-    const deferred = builtin("scratchpad_add");
+    const deferred = builtin("ticket_create");
     provider.stream.mockImplementation((_model: Model<Api>, context: TranscriptContext) => {
       contexts.push(structuredClone(context));
       expect(getCurrentTools(context.messages).map((tool) => tool.name)).toEqual([
@@ -355,7 +355,7 @@ describe("real Pi built-in discovery and execution", () => {
         return response([
           call("deferred", USE_TOOL, {
             name: deferred.name,
-            arguments: { title: "整理：α", notes: "Keep the exact title." },
+            arguments: { title: "整理：α", description: "Keep the exact title." },
           }),
         ]);
       }
@@ -367,12 +367,12 @@ describe("real Pi built-in discovery and execution", () => {
     const execute = vi.fn<NonNullable<AgentRunRequest["executeTool"]>>(async () => ({ ok: true }));
     const events = await consume(request([deferred, builtin("shell")], { executeTool: execute }));
     expect(execute.mock.calls.map(([name, args]) => ({ name, args }))).toEqual([
-      { name: "scratchpad_add", args: { title: "整理：α", notes: "Keep the exact title." } },
+      { name: "ticket_create", args: { title: "整理：α", description: "Keep the exact title." } },
       { name: "shell", args: { command: "123", cwd: "work/資料" } },
     ]);
     const tools = events.filter((event) => event.type === "tool");
-    expect(tools.find((event) => event.name === "scratchpad_add")).toMatchObject({
-      args: { title: "整理：α", notes: "Keep the exact title." },
+    expect(tools.find((event) => event.name === "ticket_create")).toMatchObject({
+      args: { title: "整理：α", description: "Keep the exact title." },
       executionId: JSON.stringify(["pi-tool", "main", "deferred"]),
       viaUseTool: true,
     });
@@ -418,7 +418,7 @@ describe("real Pi built-in discovery and execution", () => {
       .mockImplementation(() => response());
     const execute = vi.fn<NonNullable<AgentRunRequest["executeTool"]>>(async () => ({ ok: true }));
     const events = await consume(
-      request([builtin("write_file"), builtin("scratchpad_add")], { executeTool: execute }),
+      request([builtin("write_file"), builtin("ticket_create")], { executeTool: execute }),
     );
     expect(execute).toHaveBeenCalledTimes(2);
     const expected = { path: "notes/資料.json", content: JSON.stringify(content, null, 2) };
@@ -570,13 +570,13 @@ describe("real Pi built-in discovery and execution", () => {
           return response();
         });
       const execute = vi.fn(async () => ({ ok: true }));
-      await consume(request([builtin("scratchpad_add")], { executeTool: execute }));
+      await consume(request([builtin("ticket_create")], { executeTool: execute }));
       expect(execute).not.toHaveBeenCalled();
     },
   );
 
   const discoveryLimitCases: Array<{ args: JsonObject }> = [
-    { args: { names: Array.from({ length: 6 }, () => "scratchpad_add") } },
+    { args: { names: Array.from({ length: 6 }, () => "ticket_create") } },
     { args: { query: "x".repeat(201) } },
   ];
   it.each(discoveryLimitCases)(
@@ -592,61 +592,61 @@ describe("real Pi built-in discovery and execution", () => {
           return response();
         });
       const execute = vi.fn(async () => ({ ok: true }));
-      await consume(request([builtin("scratchpad_add")], { executeTool: execute }));
+      await consume(request([builtin("ticket_create")], { executeTool: execute }));
       expect(execute).not.toHaveBeenCalled();
     },
   );
 
   const invalidInnerCases: Array<{ args: JsonObject }> = [
-    { args: { notes: "missing title" } },
-    { args: { title: "Item", status: "unknown-status" } },
+    { args: { description: "missing title" } },
+    { args: { title: "Item", priority: "unknown-priority" } },
   ];
   it.each(invalidInnerCases)(
     "validates the real inner schema before execute (%j)",
     async ({ args }) => {
       provider.stream
         .mockImplementationOnce(() =>
-          response([call("invalid-args", USE_TOOL, { name: "scratchpad_add", arguments: args })]),
+          response([call("invalid-args", USE_TOOL, { name: "ticket_create", arguments: args })]),
         )
         .mockImplementation((_model: Model<Api>, context: TranscriptContext) => {
           expect(result(context, "invalid-args").isError).toBe(true);
           return response();
         });
       const execute = vi.fn(async () => ({ ok: true }));
-      await consume(request([builtin("scratchpad_add")], { executeTool: execute }));
+      await consume(request([builtin("ticket_create")], { executeTool: execute }));
       expect(execute).not.toHaveBeenCalled();
     },
   );
 
   it("rechecks current availability after discovery while keeping provider definitions stable", async () => {
-    let available = ["shell", "scratchpad_add"];
+    let available = ["shell", "ticket_create"];
     const definitions: string[] = [];
     let step = 0;
     provider.stream.mockImplementation((_model: Model<Api>, context: TranscriptContext) => {
       definitions.push(JSON.stringify(getCurrentTools(context.messages)));
       step += 1;
       if (step === 1)
-        return response([call("find-before", FIND_TOOL, { names: ["scratchpad_add"] })]);
+        return response([call("find-before", FIND_TOOL, { names: ["ticket_create"] })]);
       if (step === 2) {
-        expect(payload(context, "find-before").tools[0].name).toBe("scratchpad_add");
+        expect(payload(context, "find-before").tools[0].name).toBe("ticket_create");
         available = ["shell"];
         return response([
-          call("revoked", USE_TOOL, { name: "scratchpad_add", arguments: { title: "No write" } }),
+          call("revoked", USE_TOOL, { name: "ticket_create", arguments: { title: "No write" } }),
         ]);
       }
       if (step === 3) {
         expect(result(context, "revoked").isError).toBe(true);
-        return response([call("find-after", FIND_TOOL, { names: ["scratchpad_add"] })]);
+        return response([call("find-after", FIND_TOOL, { names: ["ticket_create"] })]);
       }
       expect(payload(context, "find-after")).toMatchObject({
         tools: [],
-        unknown: ["scratchpad_add"],
+        unknown: ["ticket_create"],
       });
       return response();
     });
     const execute = vi.fn(async () => ({ ok: true }));
     await consume(
-      request([builtin("shell"), builtin("scratchpad_add")], {
+      request([builtin("shell"), builtin("ticket_create")], {
         executeTool: execute,
         availableToolNames: async () => available,
       }),
@@ -659,9 +659,9 @@ describe("real Pi built-in discovery and execution", () => {
     provider.stream
       .mockImplementationOnce(() =>
         response([
-          call("first", USE_TOOL, { name: "scratchpad_add", arguments: { title: "First" } }),
+          call("first", USE_TOOL, { name: "ticket_create", arguments: { title: "First" } }),
           call("read", "read_file", { path: "list.txt" }),
-          call("second", USE_TOOL, { name: "scratchpad_add", arguments: { title: "Second" } }),
+          call("second", USE_TOOL, { name: "ticket_create", arguments: { title: "Second" } }),
         ]),
       )
       .mockImplementation(() => response());
@@ -671,10 +671,10 @@ describe("real Pi built-in discovery and execution", () => {
     const items: string[] = [];
     const reads: string[][] = [];
     const work = consume(
-      request([builtin("scratchpad_add"), builtin("read_file")], {
+      request([builtin("ticket_create"), builtin("read_file")], {
         executeTool: async (name, args) => {
           trace.push(`${name}:start`);
-          if (name === "scratchpad_add") {
+          if (name === "ticket_create") {
             if (!items.length) {
               started.resolve();
               await release.promise;
@@ -689,7 +689,7 @@ describe("real Pi built-in discovery and execution", () => {
     try {
       await Promise.race([started.promise, work]);
       await nextMacrotask();
-      expect(trace).toEqual(["scratchpad_add:start"]);
+      expect(trace).toEqual(["ticket_create:start"]);
       expect(reads).toEqual([]);
     } finally {
       release.resolve();
@@ -698,12 +698,12 @@ describe("real Pi built-in discovery and execution", () => {
     expect(items).toEqual(["First", "Second"]);
     expect(reads).toEqual([["First"]]);
     expect(trace).toEqual([
-      "scratchpad_add:start",
-      "scratchpad_add:end",
+      "ticket_create:start",
+      "ticket_create:end",
       "read_file:start",
       "read_file:end",
-      "scratchpad_add:start",
-      "scratchpad_add:end",
+      "ticket_create:start",
+      "ticket_create:end",
     ]);
   });
 
@@ -747,8 +747,8 @@ describe("real Pi built-in discovery and execution", () => {
     provider.stream
       .mockImplementationOnce(() =>
         response([
-          call("first", USE_TOOL, { name: "scratchpad_add", arguments: { title: "Committed" } }),
-          call("second", USE_TOOL, { name: "scratchpad_add", arguments: { title: "Unstarted" } }),
+          call("first", USE_TOOL, { name: "ticket_create", arguments: { title: "Committed" } }),
+          call("second", USE_TOOL, { name: "ticket_create", arguments: { title: "Unstarted" } }),
         ]),
       )
       .mockImplementation(() => response());
@@ -763,7 +763,7 @@ describe("real Pi built-in discovery and execution", () => {
       return { receipt: "Committed before cancellation" };
     });
     const work = consume(
-      request([builtin("scratchpad_add")], { executeTool: execute }),
+      request([builtin("ticket_create")], { executeTool: execute }),
       controller.signal,
     ).catch((error: unknown) => {
       if (!controller.signal.aborted) throw error;

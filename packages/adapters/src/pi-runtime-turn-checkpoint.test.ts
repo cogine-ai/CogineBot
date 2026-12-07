@@ -241,7 +241,7 @@ async function capturedWrappedInteraction(
     name === "ask_user"
       ? { question: "Which option?", options: ["First", "Second"] }
       : { reason: "Finish the sign-in." };
-  const input = request([builtin(name), builtin("scratchpad_add")], {
+  const input = request([builtin(name), builtin("ticket_create")], {
     onCheckpoint: store.onCheckpoint,
   });
   provider.stream.mockImplementationOnce(() =>
@@ -467,11 +467,11 @@ describe("real Pi turn checkpoint producer and recovery", () => {
     const store = captures();
     const trace: string[] = [];
     let blob: string | undefined;
-    const input = request([builtin("remember"), builtin("scratchpad_add"), builtin("read_file")], {
+    const input = request([builtin("remember"), builtin("ticket_create"), builtin("read_file")], {
       onCheckpoint: store.onCheckpoint,
       executeTool: async (name, args, executionId) => {
         trace.push(`${name}:${args.title ?? args.content ?? args.path}`);
-        if (name === "scratchpad_add") {
+        if (name === "ticket_create") {
           blob = store.at(executionId);
           return approvalPausedToolResult();
         }
@@ -481,13 +481,13 @@ describe("real Pi turn checkpoint producer and recovery", () => {
     provider.stream.mockImplementationOnce(() =>
       response([
         call("before", "remember", { content: "Retain this fact" }),
-        call("pending", USE_TOOL, { name: "scratchpad_add", arguments: { title: "Pending item" } }),
+        call("pending", USE_TOOL, { name: "ticket_create", arguments: { title: "Pending item" } }),
         call("tail-read", "read_file", { path: "after.txt" }),
-        call("tail-write", USE_TOOL, { name: "scratchpad_add", arguments: { title: "Tail item" } }),
+        call("tail-write", USE_TOOL, { name: "ticket_create", arguments: { title: "Tail item" } }),
       ]),
     );
     await consume(input);
-    expect(trace).toEqual(["remember:Retain this fact", "scratchpad_add:Pending item"]);
+    expect(trace).toEqual(["remember:Retain this fact", "ticket_create:Pending item"]);
     expect(JSON.parse(blob!).executionMode).toBe("sequential");
     provider.stream
       .mockReset()
@@ -501,14 +501,14 @@ describe("real Pi turn checkpoint producer and recovery", () => {
     }));
     const events = await consume({ ...input, turnCheckpoint: blob, executeTool: execute });
     expect(execute.mock.calls.map(([name, args]) => ({ name, args }))).toEqual([
-      { name: "scratchpad_add", args: { title: "Pending item" } },
+      { name: "ticket_create", args: { title: "Pending item" } },
       { name: "read_file", args: { path: "after.txt" } },
-      { name: "scratchpad_add", args: { title: "Tail item" } },
+      { name: "ticket_create", args: { title: "Tail item" } },
     ]);
     expect(events.filter((event) => event.type === "tool").map((event) => event.name)).toEqual([
-      "scratchpad_add",
+      "ticket_create",
       "read_file",
-      "scratchpad_add",
+      "ticket_create",
     ]);
     expect(provider.stream).toHaveBeenCalledOnce();
   });
@@ -690,7 +690,7 @@ describe("real Pi turn checkpoint producer and recovery", () => {
       const saved = JSON.parse(blob) as TurnCheckpoint;
       expect(blob).toContain(username);
       saved.messages = saved.messages.map(
-        createProtectedToolTranscriptSanitizer(new Set([name, "scratchpad_add"]), () => [], {
+        createProtectedToolTranscriptSanitizer(new Set([name, "ticket_create"]), () => [], {
           pendingToolCallId: saved.pendingToolCallId,
           unstartedCalls: new Set(),
         }),
@@ -761,7 +761,7 @@ describe("real Pi turn checkpoint producer and recovery", () => {
       const execute = vi.fn(async () => ({ takeover: "requested" }));
       await consume({
         ...input,
-        ...(kind === "missing target" ? { tools: [builtin("scratchpad_add")] } : {}),
+        ...(kind === "missing target" ? { tools: [builtin("ticket_create")] } : {}),
         turnCheckpoint: JSON.stringify(checkpoint),
         prompt: "SHOULD NOT RESUME",
         executeTool: execute,
@@ -1448,7 +1448,7 @@ describe("real Pi turn checkpoint producer and recovery", () => {
       inputSchema: { type: "object", properties: { page: { type: "number" } }, required: ["page"] },
     };
     const originalResults = new Map<string, string>();
-    const input = request([fetchTool, builtin("ask_user"), builtin("scratchpad_add")], {
+    const input = request([fetchTool, builtin("ask_user"), builtin("ticket_create")], {
       contextStrategy: "snapshots",
       model: {
         provider: model.provider,
@@ -1480,7 +1480,7 @@ describe("real Pi turn checkpoint producer and recovery", () => {
                 options: ["Yes", "No"],
               }),
               call("unstarted-tail", USE_TOOL, {
-                name: "scratchpad_add",
+                name: "ticket_create",
                 arguments: { title: "Only after the answer" },
               }),
             ],
@@ -1520,7 +1520,7 @@ describe("real Pi turn checkpoint producer and recovery", () => {
       pendingAssistant.content.filter((part) => part.type === "toolCall").map((part) => part.id),
     ).toEqual(["prepared-question", "unstarted-tail"]);
     expect(
-      events.filter((event) => event.type === "tool" && event.name === "scratchpad_add"),
+      events.filter((event) => event.type === "tool" && event.name === "ticket_create"),
     ).toEqual([]);
     expect(originalResults.size).toBe(14);
     expect(contexts).toHaveLength(15);

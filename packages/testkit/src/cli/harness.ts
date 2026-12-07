@@ -187,6 +187,7 @@ async function main() {
     "apps/api/src/model-oauth.postgres.test.ts",
     "apps/api/src/search.postgres.test.ts",
     "packages/adapters/src/work-pool.postgres.test.ts",
+    "packages/adapters/src/holding-tools.postgres.test.ts",
   ];
   const selectedSuites = integration ? selectIntegrationSuites(suites, e2eSpec, shard) : [];
   const mode = integration ? "integration" : "e2e";

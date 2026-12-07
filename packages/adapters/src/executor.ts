@@ -458,6 +458,13 @@ import {
   selectCompactedHistory,
   shouldEnqueueCompaction,
 } from "./history-compaction.js";
+import type { HoldingNextInput } from "./holding-tools.js";
+import {
+  addHoldingFromTool,
+  closeHoldingFromTool,
+  listHoldingsFromTool,
+  updateHoldingFromTool,
+} from "./holding-tools.js";
 import {
   assertConnectorToolArgs,
   CATALOG_EXECUTE,
@@ -847,6 +854,7 @@ const READ_ONLY_AGENT_TOOLS = new Set([
   "task_catalog",
   "recall_memory",
   "schedule_list",
+  "holding_list",
   "scratchpad_list",
   "board_tickets",
   "ticket_get",
@@ -870,6 +878,7 @@ const HISTORY_INSPECTION_TOOLS = new Set([
   "read_history",
   "request_takeover",
   "schedule_list",
+  "holding_list",
   "scratchpad_list",
   "search_history",
   "skill_read",
@@ -2670,6 +2679,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 context,
               )
             : Promise.resolve(null);
+        const userTimezonePromise = savedUserTimezone(deps.prisma, bot.userId);
         const [
           discovered,
           currentTurnImages,
@@ -2685,10 +2695,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
             : loadAgentMemoryDocuments(deps.memory, bot.id, context),
           messagingChannelRun
             ? Promise.resolve("")
-            : loadAgentScratchpadContext(deps, {
-                spaceId: run.spaceId,
-                botId: bot.id,
-              }),
+            : userTimezonePromise.then((timeZone) =>
+                loadAgentScratchpadContext(deps, {
+                  spaceId: run.spaceId,
+                  botId: bot.id,
+                  timeZone: timeZone ?? undefined,
+                }),
+              ),
           messagingChannelRun || !deps.ticketBoardEnabled
             ? Promise.resolve(undefined)
             : loadAgentTicketContext(deps, {
@@ -7847,6 +7860,56 @@ export function createRunExecutor(deps: ExecutorDeps) {
               }),
             );
           }
+          if (name === "holding_list") {
+            return finish(
+              await listHoldingsFromTool(deps, {
+                spaceId: run.spaceId,
+                botId: bot.id,
+                includeClosed: Boolean(args.includeClosed),
+              }),
+            );
+          }
+          if (name === "holding_add") {
+            const created = await addHoldingFromTool(deps, {
+              spaceId: run.spaceId,
+              botId: bot.id,
+              userId: run.userId,
+              title: String(args.title ?? ""),
+              notes: args.notes !== undefined ? String(args.notes) : undefined,
+              forBotId: args.forBotId !== undefined ? String(args.forBotId) : undefined,
+              threadId: thread.groupId ? null : thread.id,
+              status: args.status !== undefined ? String(args.status) : undefined,
+              next: args.next as HoldingNextInput | undefined,
+            });
+            return finish(created);
+          }
+          if (name === "holding_update") {
+            const updated = await updateHoldingFromTool(deps, {
+              spaceId: run.spaceId,
+              botId: bot.id,
+              userId: run.userId,
+              id: String(args.id ?? ""),
+              title: args.title !== undefined ? String(args.title) : undefined,
+              status: args.status !== undefined ? String(args.status) : undefined,
+              notes: args.notes !== undefined ? String(args.notes) : undefined,
+              appendNotes: args.appendNotes !== undefined ? String(args.appendNotes) : undefined,
+              replaceInNotes: args.replaceInNotes as { old: string; new: string } | undefined,
+              next: args.next as HoldingNextInput | undefined,
+            });
+            return finish(updated);
+          }
+          if (name === "holding_close") {
+            const closed = await closeHoldingFromTool(deps, {
+              spaceId: run.spaceId,
+              botId: bot.id,
+              userId: run.userId,
+              id: String(args.id ?? ""),
+              outcome: String(args.outcome ?? ""),
+              summary: String(args.summary ?? ""),
+              toBotId: args.toBotId !== undefined ? String(args.toBotId) : undefined,
+            });
+            return finish(closed);
+          }
           if (name === "scratchpad_list") {
             return finish(
               await listScratchpadItemsFromTool(deps, {
@@ -9696,6 +9759,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   args: dispatchCall.args,
                   result,
                   ...(pullRequestKey ? { pullRequestKey } : {}),
+                  ...(run.holdingId ? { holdingId: run.holdingId } : {}),
                 },
               )
                 .then(async (bindingId) => {
@@ -9906,7 +9970,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 `${USE_TOOL}: ${JSON.stringify({ name: SAVE_PAGE_TOOL, arguments: markerOnlyPageEffect.pageUpdateArgs })}`,
               ].join("\n")
             : undefined;
-        const userTimezone = await savedUserTimezone(deps.prisma, bot.userId);
+        const userTimezone = await userTimezonePromise;
         const prompt = [
           pendingPageSource || (scripted && sourceReply?.includesPage)
             ? undefined
