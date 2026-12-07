@@ -93,9 +93,10 @@ export async function writeWorkPoolConclusionInTransaction(
     finalText: string | null;
   },
 ): Promise<number | undefined> {
-  const run = await tx.run.findFirst({
+  let targetRunId = input.runId;
+  let run = await tx.run.findFirst({
     where: {
-      id: input.runId,
+      id: targetRunId,
       threadId: input.threadId,
       spaceId: input.spaceId,
       botId: input.botId,
@@ -110,11 +111,58 @@ export async function writeWorkPoolConclusionInTransaction(
       workPoolFinalText: true,
       workPoolResult: true,
       workPoolDeliveryOutcome: true,
+      holdingId: true,
       status: true,
       error: true,
       userId: true,
     },
   });
+  // A holding timer wake carries workPoolSourceRunId without workPoolItemUrl; once it settles,
+  // re-evaluate the root dispatch run so a deferred conclusion posts after the timer follow-up.
+  if (!run && !delivery) {
+    const wake = await tx.run.findFirst({
+      where: {
+        id: input.runId,
+        threadId: input.threadId,
+        spaceId: input.spaceId,
+        botId: input.botId,
+        trigger: WORK_POOL_TRIGGER,
+        origin: WORK_POOL_TRIGGER,
+        workPoolItemUrl: null,
+        workPoolSourceRunId: { not: null },
+        holdingId: { not: null },
+        clientNonce: { startsWith: "holding:" },
+        status: "completed",
+        error: null,
+      },
+      select: { workPoolSourceRunId: true },
+    });
+    if (wake?.workPoolSourceRunId) {
+      targetRunId = wake.workPoolSourceRunId;
+      run = await tx.run.findFirst({
+        where: {
+          id: targetRunId,
+          threadId: input.threadId,
+          spaceId: input.spaceId,
+          botId: input.botId,
+          trigger: WORK_POOL_TRIGGER,
+          origin: WORK_POOL_TRIGGER,
+          workPoolItemUrl: { not: null },
+          workPoolConclusionMessageId: null,
+        },
+        select: {
+          workPoolItemUrl: true,
+          workPoolFinalText: true,
+          workPoolResult: true,
+          workPoolDeliveryOutcome: true,
+          holdingId: true,
+          status: true,
+          error: true,
+          userId: true,
+        },
+      });
+    }
+  }
   if (!run) return;
   const delivered =
     delivery?.outcome === "completed" && delivery.finalText === WORK_POOL_NO_WORK
@@ -127,7 +175,7 @@ export async function writeWorkPoolConclusionInTransaction(
   );
   if (deliveryOutcome && deliveryOutcome !== run.workPoolDeliveryOutcome) {
     await tx.run.update({
-      where: { id: input.runId },
+      where: { id: targetRunId },
       data: { workPoolDeliveryOutcome: deliveryOutcome },
     });
   }
@@ -139,7 +187,7 @@ export async function writeWorkPoolConclusionInTransaction(
         threadId: input.threadId,
         botId: input.botId,
         userId: run.userId,
-        workPoolRunId: input.runId,
+        workPoolRunId: targetRunId,
         watching: true,
         OR: [{ terminalRunId: null }, { wakeKey: { not: null } }],
         ...(delivery && { id: { not: delivery.bindingId } }),
@@ -147,6 +195,19 @@ export async function writeWorkPoolConclusionInTransaction(
       select: { id: true },
     });
     if (outstanding) return;
+    if (run.holdingId) {
+      const openHoldingWait = await tx.scratchpadItem.findFirst({
+        where: {
+          id: run.holdingId,
+          spaceId: input.spaceId,
+          botId: input.botId,
+          status: "open",
+          OR: [{ nextWakeAt: { not: null } }, { wakeKey: { not: null } }],
+        },
+        select: { id: true },
+      });
+      if (openHoldingWait) return;
+    }
   }
   const link = run.workPoolItemUrl && workPoolItemLink(run.workPoolItemUrl);
   const item = link ? `[work item](${link})` : "work item";
@@ -176,7 +237,7 @@ export async function writeWorkPoolConclusionInTransaction(
     markUnread: true,
   });
   await tx.run.update({
-    where: { id: input.runId },
+    where: { id: targetRunId },
     data: { workPoolConclusionMessageId: message.id },
   });
   const event = await appendEventInTransaction(tx, {

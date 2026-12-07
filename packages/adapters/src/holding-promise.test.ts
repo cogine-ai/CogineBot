@@ -146,6 +146,19 @@ describe("holding promise decision and trigger policies", () => {
     expect(decideHoldingWake(item(), waits({ botArchived: true }), now)).toEqual({
       action: "none",
     });
+    // Work-pool-managed holdings skip missing-plan fallback (work pool tick handles redispatch)
+    // while still honoring due timers and in-flight delivery settlement.
+    expect(decideHoldingWake(item(), waits({ isWorkPoolManaged: true }), now)).toEqual({
+      action: "none",
+    });
+    const dueTimer = new Date(now.getTime() - 60_000);
+    expect(
+      decideHoldingWake(item({ nextWakeAt: dueTimer }), waits({ isWorkPoolManaged: true }), now),
+    ).toEqual({
+      action: "deliver_timer",
+      scheduledFor: dueTimer,
+      platformDelayed: false,
+    });
   });
 
   it("formats factual wake prompts, missing-plan reminders, and handoff prompts cleanly", () => {

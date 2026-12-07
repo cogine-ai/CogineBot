@@ -38,9 +38,14 @@ const pendingWrite = z.object({
   ready: placement.optional(),
   runId: z.string().optional(),
   pullRequest: z.union([z.string(), z.number()]).optional(),
+  handoffSummary: z.string().optional(),
+  retryAttempts: z.number().int().min(0).optional(),
+  nextRetryAt: z.string().optional(),
+  retryExhausted: z.boolean().optional(),
 });
 
-type PendingWrite = z.infer<typeof pendingWrite>;
+export type PendingWorkPoolWrite = z.infer<typeof pendingWrite>;
+type PendingWrite = PendingWorkPoolWrite;
 type Update = Prisma.WorkPoolDispatchUpdateInput;
 type Save = (data: Prisma.WorkPoolDispatchUpdateInput) => Promise<void>;
 
@@ -50,6 +55,25 @@ export const NEEDS_VERIFICATION = {
   error: "Work pool write needs verification. Check the comment, owner and stage on the board.",
   status: "needs_verification",
 };
+
+export function parsePendingWorkPoolWrite(raw: unknown): PendingWorkPoolWrite | undefined {
+  const parsed = pendingWrite.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
+}
+
+export function pendingHandoffRetry(entry: WorkPoolDispatch): PendingWorkPoolWrite | undefined {
+  const write = parsePendingWorkPoolWrite(entry.pendingWrite);
+  if (!write || write.conflict || write.retryExhausted || !write.target) return undefined;
+  if (write.retryAttempts === undefined || !write.nextRetryAt) return undefined;
+  if (
+    write.step === "stage" ||
+    write.step === "clear_owner" ||
+    (write.step === "comment" && Boolean(write.ready))
+  ) {
+    return write;
+  }
+  return undefined;
+}
 
 export function savedHandoff(entry: WorkPoolDispatch) {
   const parsed = pendingWrite.safeParse(entry.pendingWrite);
