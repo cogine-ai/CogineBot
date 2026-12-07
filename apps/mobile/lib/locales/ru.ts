@@ -1,4 +1,8 @@
 export const RU_MESSAGES: Record<string, string> = {
+  "Needs you": "Требуется ваше участие",
+  "Ready to check": "Готово к проверке",
+  Stuck: "Заблокировано",
+  Proposal: "Предложение",
   "Messages cleared. External memory cleanup could not be confirmed.":
     "Сообщения удалены. Не удалось подтвердить очистку внешней памяти.",
   "External memory cleanup could not be confirmed.":
