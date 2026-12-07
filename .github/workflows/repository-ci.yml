@@ -196,19 +196,9 @@ jobs:
         run: |
           set -euo pipefail
           infra/sandboxes/computer/install-agent-browser.sh "$RUNNER_TEMP/page-browser-engine"
-      - name: Build the web application for E2E preview
-        if: matrix.lane == 'web'
-        env:
-          VITE_DEFAULT_UI_LOCALE: en
-        run: |
-          set -euo pipefail
-          # Keep NODE_ENV=test so Lingui preserves source fallback messages for unextracted copy.
-          pnpm --filter @rakazo/web exec vite build 2>&1 | tee test-report/repository-ci/web-e2e-build.log
       - name: Run selected web specs with the official offline harness
         if: matrix.lane == 'web'
         env:
-          PLAYWRIGHT_USE_PREVIEW: "1"
-          RAKAZO_ALLOWED_HOSTS: "127.0.0.1"
           RAKAZO_AGENT_BROWSER: ${{ runner.temp }}/page-browser-engine/agent-browser
         run: |
           set -euo pipefail

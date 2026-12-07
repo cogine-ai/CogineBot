@@ -42,15 +42,19 @@ function normalizeViewerPath(pathname: string) {
 }
 
 /** Keep aliases and missing viewer files out of the app's HTML fallback. */
-function attachPrivateHtmlViewer(server: ViteDevServer | PreviewServer, directory: string) {
+function attachPrivateHtmlViewer(
+  server: ViteDevServer | PreviewServer,
+  directory: string,
+  development = false,
+) {
   const file = path.join(directory, HTML_VIEWER_PATH);
-  const publicFile = path.join(server.config.publicDir, HTML_VIEWER_PATH);
   const paths = [HTML_VIEWER_PATH];
-  for (const candidate of new Set([file, publicFile])) {
-    const relative = path.relative(server.config.root, candidate);
+  if (development) {
+    // Vite development can also serve the public file from its project root or raw fs route.
+    const relative = path.relative(server.config.root, file);
     if (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
       paths.push(`/${relative}`);
-    paths.push(`/@fs/${candidate}`);
+    paths.push(`/@fs/${file}`);
   }
   const viewerPaths = new Set(
     paths.flatMap((pathname) => {
@@ -492,7 +496,7 @@ export default defineConfig(({ mode }) => {
       },
       {
         name: "private-html-viewer-headers",
-        configureServer: (server) => attachPrivateHtmlViewer(server, server.config.publicDir),
+        configureServer: (server) => attachPrivateHtmlViewer(server, server.config.publicDir, true),
         configurePreviewServer: (server) =>
           attachPrivateHtmlViewer(
             server,
