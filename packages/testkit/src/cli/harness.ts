@@ -187,6 +187,7 @@ async function main() {
     "apps/api/src/model-oauth.postgres.test.ts",
     "apps/api/src/search.postgres.test.ts",
     "packages/adapters/src/work-pool.postgres.test.ts",
+    "packages/adapters/src/bot-messages.postgres.test.ts",
     "packages/adapters/src/holding-tools.postgres.test.ts",
     "packages/adapters/src/holding-reconciler.postgres.test.ts",
   ];

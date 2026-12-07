@@ -275,6 +275,7 @@ import {
   absorbedPeerInboxPrompt,
   directPeerRunMustWait,
   loadPeerInbox,
+  loadWhileYouWaitedSummary,
   peerInboxPrompt,
   returnBotMessageOutcome,
   separateRestrictedPeerInbox,
@@ -518,6 +519,7 @@ import {
 } from "./model-vision.js";
 import { nativeCheckpointRecovery } from "./native-connectors/effect.js";
 import { verifyRoutineRetryNativeSource } from "./native-connectors/events/store.js";
+import { NOTIFY_OWNER_PUSH_NONCE_PREFIX, notifyOwnerFromTool } from "./notify-owner.js";
 import type { OwnSettingsRequest } from "./own-bot-settings.js";
 import {
   hasOwnSettingsWrite,
@@ -1588,6 +1590,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
         takeoverAdmission !== quotaResumeKind
           ? { ...quotaWait, humanResume: takeoverAdmission }
           : quotaWait;
+      const resumedFromHumanWait =
+        run.status === "waiting_input" ||
+        run.status === "waiting_takeover" ||
+        Boolean(takeoverResume);
       const scripted = deps.runtime.describe().capabilities.scripted;
       const isSteeringContinuation =
         scripted &&
@@ -2733,6 +2739,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
               }),
           recallPromise,
         ]);
+        let whileYouWaited: string | undefined;
+        if (resumedFromHumanWait && !messagingChannelRun) {
+          const pauseEvent =
+            typeof deps.prisma.event?.findFirst === "function"
+              ? await deps.prisma.event
+                  .findFirst({
+                    where: {
+                      runId: run.id,
+                      type: { in: ["run.waiting_input", "computer.takeover.requested"] },
+                    },
+                    orderBy: [{ seq: "desc" }],
+                    select: { createdAt: true },
+                  })
+                  .catch(() => null)
+              : null;
+          if (pauseEvent) {
+            whileYouWaited = await loadWhileYouWaitedSummary(deps.prisma, {
+              spaceId: run.spaceId,
+              botId: bot.id,
+              since: pauseEvent.createdAt,
+            }).catch(() => undefined);
+          }
+        }
         const semanticMemoryEnabled = Boolean(semanticMemory) && !messagingChannelRun;
         const recallSucceeded = recalled?.ok === true && recalled.value.length > 0;
         let recalledMemory = "";
@@ -9445,6 +9474,67 @@ export function createRunExecutor(deps: ExecutorDeps) {
               return finish(result);
             });
           }
+          if (name === "notify_owner") {
+            const rawText = redactSecrets(String(args.text ?? ""), runSecrets);
+            if (containsSecret(rawText, runSecrets)) {
+              return finish({ error: "Refusing to send a secret in a notification." });
+            }
+            const result = await notifyOwnerFromTool(
+              {
+                validateHoldingId: async (holdingId) => {
+                  const found = await deps.prisma.scratchpadItem.findFirst({
+                    where: { id: holdingId, spaceId: run.spaceId, botId: bot.id },
+                    select: { id: true },
+                  });
+                  return found !== null;
+                },
+                hasRecentPush: async (dedupeScope, cutoff) => {
+                  const recent = await deps.prisma.message.findFirst({
+                    where: {
+                      botId: bot.id,
+                      role: "bot",
+                      createdAt: { gt: cutoff },
+                      clientNonce: {
+                        startsWith: `${NOTIFY_OWNER_PUSH_NONCE_PREFIX}${dedupeScope}:`,
+                      },
+                    },
+                    select: { id: true },
+                  });
+                  return recent !== null;
+                },
+                publishChatLine: async (kind, text, meta) => {
+                  const nonce = meta.pushed
+                    ? `${NOTIFY_OWNER_PUSH_NONCE_PREFIX}${meta.dedupeScope}:${effectKey}`
+                    : `notify-owner-chat:${effectKey}`;
+                  await publishMessage(
+                    deps,
+                    run,
+                    "bot",
+                    [{ kind: "text", text: `[${kind}] ${text}` }],
+                    true,
+                    nonce,
+                    { allowBackgroundText: true },
+                  );
+                },
+                sendNotification: async (mappedKind, text) =>
+                  notifyRun(deps, run, {
+                    kind: mappedKind,
+                    title: bot.name,
+                    body: text,
+                    botId: bot.id,
+                    threadId: thread.id,
+                  }),
+              },
+              {
+                spaceId: run.spaceId,
+                botId: bot.id,
+                kind: String(args.kind ?? ""),
+                text: rawText,
+                holdingId: args.holdingId !== undefined ? String(args.holdingId) : undefined,
+              },
+            );
+            return finish(result);
+          }
           if (name === "message_bot") {
             const sent = await messageBotWithFiles(
               {
@@ -10268,9 +10358,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 redactedTicketContext: ticketContext
                   ? redactSecrets(ticketContext, runSecrets)
                   : undefined,
-                continuationInstruction: continuationInstruction
-                  ? redactSecrets(continuationInstruction, runSecrets)
-                  : undefined,
+                continuationInstruction:
+                  [
+                    continuationInstruction
+                      ? redactSecrets(continuationInstruction, runSecrets)
+                      : undefined,
+                    whileYouWaited ? redactSecrets(whileYouWaited, runSecrets) : undefined,
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n") || undefined,
                 t3ModelContext: t3ModelContext
                   ? redactSecrets(t3ModelContext, runSecrets)
                   : undefined,
@@ -11627,18 +11723,23 @@ async function notifyRun(
   deps: ExecutorDeps,
   run: { spaceId: string; userId: string; botId: string; threadId: string; trigger: string },
   message: NotificationMessage,
-) {
+): Promise<boolean> {
   if (
     !deps.notifications ||
-    (isBackgroundRunTrigger(run.trigger) && message.kind !== "help" && message.kind !== "takeover")
+    (isBackgroundRunTrigger(run.trigger) &&
+      message.kind !== "help" &&
+      message.kind !== "takeover" &&
+      message.kind !== "ready" &&
+      message.kind !== "stuck" &&
+      message.kind !== "proposal")
   )
-    return;
+    return false;
   const notice = await runNotice(deps.prisma, run).catch((error) => {
     getLogger().error("notification preference lookup", error);
     return null;
   });
-  if (!notice?.enabled) return;
-  await deps.notifications
+  if (!notice?.enabled) return false;
+  return deps.notifications
     .send(notice.groupId ? { ...message, groupId: notice.groupId } : message, {
       operationId: "notify",
       traceId: run.botId,
@@ -11647,8 +11748,10 @@ async function notifyRun(
       botId: run.botId,
       signal: new AbortController().signal,
     })
+    .then(() => true)
     .catch((error) => {
       getLogger().error("run notification", error);
+      return false;
     });
 }
 

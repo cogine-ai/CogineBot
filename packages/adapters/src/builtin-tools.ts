@@ -421,6 +421,31 @@ export const builtinAgentTools: ConnectorTool[] = [
     },
   },
   {
+    name: "notify_owner",
+    description:
+      "Send the owner a notification, not only a chat line. Use it when they must decide something (prefer ask_user when you can offer choices), when something is ready for them, when you are stuck and cannot resolve it yourself, or when you have a proposal worth their time. Everything else stays in your chat.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: {
+          type: "string",
+          enum: ["decide", "ready", "stuck", "proposal"],
+          description: "Why the owner should be notified.",
+        },
+        text: {
+          type: "string",
+          maxLength: 300,
+          description: "Short notification text, up to 300 characters.",
+        },
+        holdingId: {
+          type: "string",
+          description: "Optional item id this notification relates to.",
+        },
+      },
+      required: ["kind", "text"],
+    },
+  },
+  {
     name: "request_secret",
     get description() {
       return secretAskToolSurface().description;

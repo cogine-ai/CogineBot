@@ -43,6 +43,7 @@ describe("built-in tool bridge", () => {
       "holding_update",
       "list_files",
       "message_user",
+      "notify_owner",
       "read_file",
       "read_history",
       "remember",
