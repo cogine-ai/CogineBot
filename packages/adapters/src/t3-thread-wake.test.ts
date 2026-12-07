@@ -503,6 +503,44 @@ describe("reading T3 payloads", () => {
     expect(result?.status).toBe("completed");
   });
 
+  it("reads a delegated run's terminal state after the shared thread moves on", () => {
+    const result = readT3ThreadObservation({
+      source: "read",
+      workPoolT3RunId: "assigned-run",
+      read: {
+        thread: {
+          threadId: "t",
+          status: "waiting",
+          latestRunId: "other-run",
+          activeRunId: "other-run",
+          pendingRequestCount: 1,
+        },
+        recentRuns: [{ runId: "assigned-run", status: "failed" }],
+        items: [{ createdBy: "agent", text: "A different run's output" }],
+      },
+    });
+    expect(result).toEqual({
+      source: "read",
+      status: "failed",
+      latestRunId: "assigned-run",
+      activeRunId: null,
+      pending: null,
+      latestMessage: null,
+    });
+  });
+
+  it("does not use a different run's result when the work pool run has no terminal receipt", () => {
+    const result = readT3ThreadObservation({
+      source: "read",
+      workPoolT3RunId: "assigned-run",
+      read: {
+        thread: { threadId: "t", status: "idle", latestRunId: "assigned-run" },
+        recentRuns: [{ runId: "other-run", status: "failed" }],
+      },
+    });
+    expect(result?.status).toBe("idle");
+  });
+
   it("rejects payloads without a thread", () => {
     expect(readT3ThreadObservation({ source: "read", read: { nope: true } })).toBeUndefined();
   });

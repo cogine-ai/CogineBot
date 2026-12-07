@@ -24,6 +24,7 @@ import {
 import { patchRoutineTiming } from "./routine-timing.js";
 import {
   cancelScheduleFromTool,
+  canSkipBotScheduleProvenanceApproval,
   createScheduleFromTool,
   updateScheduleFromTool,
 } from "./schedule-tools.js";
@@ -631,6 +632,74 @@ describePostgres("routine timer coalescing (PostgreSQL)", () => {
     expect(await system.routine.count({ where: { id: row.id } })).toBe(1);
     expect(jobs.enqueue).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    { change: "owner instructions", data: { authorizedInstructions: "Read the draft" } },
+    { change: "thread binding", data: { threadId: null } },
+  ])(
+    "checks the bot schedule authorization at write time after a change to $change",
+    async ({ change, data }) => {
+      const jobs = {
+        enqueue: vi.fn(async () => undefined),
+        cancel: vi.fn(async () => undefined),
+        close: async () => undefined,
+      };
+      const events = {
+        append: vi.fn((event: Parameters<typeof appendEvent>[1]) => appendEvent(system, event)),
+      };
+      const created = await createScheduleFromTool(
+        { prisma: system, jobs, events },
+        {
+          ...identity,
+          name: `Guarded check for ${change}`,
+          prompt: "Read the draft",
+          schedule: { delayMinutes: 30 },
+        },
+      );
+      if (!("routineId" in created)) throw new Error(created.error);
+      const target = { ...identity, directThread: true, routineId: created.routineId };
+      const prompt = "Read the revised draft";
+      expect(
+        await canSkipBotScheduleProvenanceApproval(system, target, {
+          id: target.routineId,
+          prompt,
+        }),
+      ).toBe(true);
+
+      const prisma = {
+        routine: {
+          findFirst: async (args: Prisma.RoutineFindFirstArgs) => {
+            const before = await system.routine.findFirst(args);
+            if (!before) throw new Error("Schedule missing at update read");
+            // Another writer lands after the editor reads the row and before its UPDATE.
+            await system.routine.update({ where: { id: before.id }, data });
+            return before;
+          },
+        },
+        $transaction: system.$transaction.bind(system),
+      } as unknown as PrismaClient;
+      const result = await updateScheduleFromTool(
+        { prisma, jobs, events },
+        {
+          ...target,
+          requireBotSchedule: true,
+          prompt,
+          schedule: {},
+        },
+      );
+
+      expect(result).toEqual({
+        error: "The schedule changed while saving. Call schedule_list and try again.",
+      });
+      expect(
+        await system.routine.findUniqueOrThrow({ where: { id: target.routineId } }),
+      ).toMatchObject({
+        prompt: "Read the draft",
+        ...data,
+      });
+      expect(events.append).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each(["schedule", "prompt"] as const)(
     "keeps worker progress when the %s update follows a concurrent timer claim",

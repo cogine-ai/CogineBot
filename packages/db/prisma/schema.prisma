@@ -923,8 +923,20 @@ model Run {
   completedAt          DateTime?
   botOutcomeReturnedAt DateTime?
   messagingMirroredAt  DateTime?
+  /// Assignment link captured before a question answer replaces the Task prompt.
+  workPoolItemUrl      String?
+  /// Redacted diagnostic text. Never projected into conversation history or events.
+  workPoolFinalText    String?
+  /// The confirmed work pool operation, using a canonical stage or action.
+  workPoolResult       String?
+  /// The dispatch this T3 wake was queued for, independent of later thread reuse.
+  workPoolSourceRunId  String?
+  /// Strongest settled terminal outcome across this dispatch's T3 deliveries.
+  workPoolDeliveryOutcome String?
+  workPoolConclusionMessageId String?
   workPoolDispatch     WorkPoolDispatch?
   workPoolBindings     T3ThreadBinding[]
+  holdingId            String?
   teamChatMirroredAt   DateTime?
   createdAt            DateTime         @default(now())
   updatedAt            DateTime         @updatedAt
@@ -949,6 +961,7 @@ model Run {
   @@index([threadId, status, createdAt])
   @@index([routineId])
   @@index([routineRetryAt, id])
+  @@index([holdingId, status])
   @@map("runs")
   @@schema("public")
 }
@@ -1087,7 +1100,10 @@ model T3ThreadBinding {
   /// Pull request a review Bot's thread reviews (`<host>/<owner>/<repo>#<number>`). A later launch for the same pull request continues this thread.
   pullRequestKey   String?
   workPoolRunId    String?
+  /// Legacy previous-run marker. Work pool watches now match the receipt runId.
+  workPoolSupersededT3RunId String?
   workPoolRun      Run?      @relation(fields: [workPoolRunId], references: [id], onDelete: SetNull)
+  holdingId        String?
   nextCheckAt      DateTime? @default(now())
   errorCount       Int       @default(0)
   createdAt        DateTime  @default(now())
@@ -1099,6 +1115,7 @@ model T3ThreadBinding {
   @@index([spaceId, userId, threadId])
   @@index([requestRunId])
   @@index([workPoolRunId])
+  @@index([holdingId])
   @@index([botId, serverId, pullRequestKey])
   @@map("t3_thread_bindings")
   @@schema("public")
@@ -1140,6 +1157,7 @@ model WorkPoolDispatch {
   botName      String
   runId        String? @unique
   run          Run?    @relation(fields: [runId], references: [id], onDelete: SetNull)
+  holdingId    String?
 
   @@id([poolId, itemId])
   @@map("work_pool_dispatches")
@@ -1202,20 +1220,36 @@ model Routine {
 }
 
 model ScratchpadItem {
-  id        String   @id @default(cuid())
-  spaceId   String
-  space     Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
-  botId     String
-  bot       Bot      @relation(fields: [botId], references: [id], onDelete: Cascade)
-  userId    String
-  title     String
-  status    String   @default("open")
-  notes     String   @default("")
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id                String         @id @default(cuid())
+  spaceId           String
+  space             Space          @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  botId             String
+  bot               Bot            @relation(fields: [botId], references: [id], onDelete: Cascade)
+  userId            String
+  title             String
+  status            String         @default("open")
+  notes             String         @default("")
+  kind              String         @default("held")
+  forBotId          String?
+  threadId          String?
+  nextWakeAt        DateTime?
+  wakeNote          String         @default("")
+  cadenceMinutes    Int?
+  quietIfNothingNew Boolean        @default(false)
+  lastLookAt        DateTime?
+  wakeKey           String?
+  wakeRunId         String?
+  wakeAttempts      Int            @default(0)
+  missedPlans       Int            @default(0)
+  attentionAt       DateTime?
+  closedOutcome     String?
+  planRequired      Boolean        @default(true)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
 
   @@index([spaceId, botId, status])
   @@index([spaceId, botId, updatedAt])
+  // Partial index "scratchpad_items_due_idx" (WHERE status = 'open' AND nextWakeAt IS NOT NULL) is maintained in SQL migrations.
   @@map("scratchpad_items")
   @@schema("public")
 }

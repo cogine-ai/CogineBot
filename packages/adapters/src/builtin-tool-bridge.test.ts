@@ -37,6 +37,10 @@ describe("built-in tool bridge", () => {
       "ask_user",
       "attach_file",
       "find_tool",
+      "holding_add",
+      "holding_close",
+      "holding_list",
+      "holding_update",
       "list_files",
       "message_user",
       "notify_owner",
@@ -58,10 +62,10 @@ describe("built-in tool bridge", () => {
       "web_search",
       "write_file",
     ]);
-    expect(definitionBytes(listed)).toBeLessThanOrEqual(31_500);
+    expect(definitionBytes(listed)).toBeLessThanOrEqual(35_000);
     expect(definitionBytes(listed)).toBeLessThan(definitionBytes(ownerChat));
     expect(deferred.map((tool) => tool.name)).toEqual(
-      expect.arrayContaining(["render_plot", "create_space", "list_secrets", "scratchpad_add"]),
+      expect.arrayContaining(["render_plot", "create_space", "list_secrets", "schedule_update"]),
     );
   });
 
@@ -104,8 +108,9 @@ describe("built-in tool bridge", () => {
   });
 
   it("classifies only real built-ins and includes separately registered connection tools", () => {
-    expect(isDeferredTool("scratchpad_add")).toBe(true);
-    expect(isDeferredTool("scratchpad_unknown")).toBe(false);
+    expect(isDeferredTool("ticket_create")).toBe(true);
+    expect(isDeferredTool("holding_add")).toBe(false);
+    expect(isDeferredTool("holding_unknown")).toBe(false);
     expect(isDeferredTool("mcp__memory__save")).toBe(false);
     expect(isDeferredTool("shell")).toBe(false);
     for (const tool of agentConnectionTools) {
@@ -149,8 +154,8 @@ describe("built-in tool bridge", () => {
     expect(names("new space")[0]).toBe("create_space");
     expect(names("saved credential names")[0]).toBe("list_secrets");
     expect(names("generate password")[0]).toBe("generate_secret");
-    expect(names("scratchpad add")[0]).toBe("scratchpad_add");
-    expect(names("scratchpad")).toHaveLength(3);
+    expect(names("update schedule")[0]).toBe("schedule_update");
+    expect(names("schedule").length).toBeGreaterThanOrEqual(2);
     expect(findTools(deferred, { query: "zzzz" })).toEqual({
       tools: [],
       hint: expect.any(String),
@@ -160,7 +165,7 @@ describe("built-in tool bridge", () => {
 
   it("indexes parameter names but returns the original schema and description", () => {
     const tool: ConnectorTool = {
-      name: "scratchpad_add",
+      name: "ticket_create",
       description: "Keep work",
       inputSchema: {
         type: "object",
@@ -176,8 +181,8 @@ describe("built-in tool bridge", () => {
   it("keeps matches and index order stable across offered registration order", () => {
     const first = partitionTools(ownerChat);
     const second = partitionTools([...ownerChat].reverse());
-    expect(findTools(first.deferred, { query: "scratchpad" })).toEqual(
-      findTools(second.deferred, { query: "scratchpad" }),
+    expect(findTools(first.deferred, { query: "schedule" })).toEqual(
+      findTools(second.deferred, { query: "schedule" }),
     );
     expect(first.listed.find((tool) => tool.name === FIND_TOOL)).toEqual(
       second.listed.find((tool) => tool.name === FIND_TOOL),
@@ -237,6 +242,7 @@ describe("built-in tool bridge", () => {
     const absent = [
       "message_bot",
       "schedule_create",
+      "holding_add",
       "scratchpad_add",
       "remember",
       "generate_secret",
@@ -252,7 +258,7 @@ describe("built-in tool bridge", () => {
     const { listed, deferred } = partitionTools(ownerChat);
     const before = JSON.stringify(listed);
     findTools(deferred, { names: ["render_plot"] });
-    findTools(deferred, { query: "scratchpad" });
+    findTools(deferred, { query: "schedule" });
     expect(JSON.stringify(listed)).toBe(before);
   });
 

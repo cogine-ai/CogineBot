@@ -461,6 +461,7 @@ function scheduleUpdateScope(input: ScheduleUpdateTarget): Prisma.RoutineWhereIn
 }
 
 const SCHEDULE_TIMING_UPDATE_KEYS = new Set<string>(["id", "timezone", "startAt", ...TIMING_KEYS]);
+const BOT_SCHEDULE_UPDATE_KEYS = new Set([...SCHEDULE_TIMING_UPDATE_KEYS, "name", "prompt"]);
 
 export function isScheduleTimingOnlyUpdate(args: Record<string, unknown>): boolean {
   return (
@@ -491,6 +492,42 @@ export async function ownsRecurringScheduleUpdateTarget(
   }
 }
 
+function botScheduleUpdateScope(
+  target: ScheduleUpdateTarget,
+): Prisma.RoutineWhereInput | undefined {
+  const { spaceId, botId, userId, threadId, routineId } = target;
+  if (
+    ![spaceId, botId, userId, threadId, routineId].every(
+      (id) => typeof id === "string" && id.trim().length > 0,
+    )
+  )
+    return undefined;
+  // The DM fallback also includes schedules whose original thread is unknown.
+  return {
+    ...scheduleUpdateScope({ ...target, directThread: false }),
+    authorizedInstructions: null,
+  };
+}
+
+export async function canSkipBotScheduleProvenanceApproval(
+  prisma: PrismaClient,
+  target: ScheduleUpdateTarget,
+  args: Record<string, unknown>,
+): Promise<boolean> {
+  if (!Object.keys(args).every((key) => BOT_SCHEDULE_UPDATE_KEYS.has(key))) return false;
+  const where = botScheduleUpdateScope(target);
+  if (!where) return false;
+  try {
+    const routine = await prisma.routine.findFirst({
+      where,
+      select: { authorizedInstructions: true },
+    });
+    return routine?.authorizedInstructions === null;
+  } catch {
+    return false;
+  }
+}
+
 export async function updateScheduleFromTool(
   deps: ScheduleToolDeps,
   input: ScheduleUpdateTarget & {
@@ -500,6 +537,7 @@ export async function updateScheduleFromTool(
     timezone?: string;
     active?: boolean;
     requireRecurring?: boolean;
+    requireBotSchedule?: boolean;
     schedule: Record<string, unknown>;
   },
 ) {
@@ -512,9 +550,13 @@ export async function updateScheduleFromTool(
   if (input.timezone !== undefined && !TimeZoneSchema.safeParse(input.timezone).success) {
     return { error: "Unknown timezone." };
   }
-  const scope = scheduleUpdateScope(input);
+  const scope = input.requireBotSchedule
+    ? botScheduleUpdateScope(input)
+    : scheduleUpdateScope(input);
+  if (!scope) return { error: "Schedule not found in this conversation." };
   const current = await deps.prisma.routine.findFirst({ where: scope });
-  if (!current) return { error: "Schedule not found in this conversation." };
+  if (!current || (input.requireBotSchedule && current.authorizedInstructions !== null))
+    return { error: "Schedule not found in this conversation." };
   if (input.requireRecurring && !isRecurringSchedule(current.crons))
     return { error: "The schedule type changed. Call schedule_list and try again." };
 

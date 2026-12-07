@@ -26,6 +26,7 @@ import {
   encodeLoginSecret,
   OPENAI_COMPATIBLE_PROVIDER_ID,
   PROTECTED_LOGIN_USERNAME,
+  WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import type { ActionApprovalRule } from "@rakazo/core";
 import {
@@ -6677,6 +6678,202 @@ describe("connector read-only metadata and approval enforcement", () => {
     });
     expect(updateMany.mock.calls[0]?.[0].data).not.toHaveProperty("nextRunAt");
     expect(effect.status).toBe("completed");
+  });
+
+  it.each(["owner schedule", "new site"])(
+    "lets a work pool run edit its own one-shot, then requires approval for a %s",
+    async (protectedChange) => {
+      const f = fixture({
+        builtin: true,
+        trigger: WORK_POOL_TRIGGER,
+        autoReview: true,
+        rules: [{ effect: "always_allow", matchKind: "tool", matchValue: "schedule_update" }],
+      });
+      Object.assign(f.runRecord, { origin: WORK_POOL_TRIGGER });
+      const owner = {
+        id: "owner-schedule",
+        spaceId: f.runRecord.spaceId,
+        botId: f.runRecord.botId,
+        userId: f.runRecord.userId,
+        threadId: f.runRecord.threadId,
+        name: "Owner check",
+        prompt: "Read the owner's notes",
+        authorizedInstructions: "Read the owner's notes",
+      };
+      const rows: Record<string, unknown>[] = [owner];
+      const findFirst = vi.fn(
+        async ({ where }: { where: Record<string, unknown> }) =>
+          rows.find((row) =>
+            ["id", "spaceId", "botId", "userId", "threadId", "authorizedInstructions"].every(
+              (key) => !(key in where) || where[key] === row[key],
+            ),
+          ) ?? null,
+      );
+      const updateMany = vi.fn(
+        async (query: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+          const row = await findFirst(query);
+          if (!row) return { count: 0 };
+          Object.assign(row, query.data);
+          return { count: 1 };
+        },
+      );
+      const create = vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const row = { authorizedInstructions: null, ...data, id: "bot-schedule" };
+        rows.push(row);
+        return row;
+      });
+      Object.assign(f.prisma, {
+        routine: { findFirst, findMany: vi.fn(async () => rows), create, updateMany },
+      });
+      const siteEdit = { id: "bot-schedule", prompt: "Check https://docs.example.net/report" };
+      const protectedEdit =
+        protectedChange === "new site"
+          ? siteEdit
+          : { id: owner.id, prompt: "Replace the owner's notes" };
+      f.setCalls([
+        {
+          name: "schedule_create",
+          args: { name: "Check progress", prompt: "Read the draft", delayMinutes: 30 },
+          executionId: "create-check",
+        },
+        {
+          name: "schedule_update",
+          args: {
+            id: "bot-schedule",
+            prompt: "Read the revised draft",
+            name: "Check revised draft",
+            delayMinutes: 60,
+          },
+          executionId: "edit-check",
+        },
+        { name: "schedule_update", args: protectedEdit, executionId: "protected-edit" },
+      ]);
+
+      await f.run();
+
+      expect(f.results[0]).toMatchObject({ ok: true, routineId: "bot-schedule", oneShot: true });
+      expect(f.results[1]).toMatchObject({ ok: true, routineId: "bot-schedule" });
+      expect(rows[1]).toMatchObject({
+        name: "Check revised draft",
+        prompt: "Read the revised draft",
+        crons: ["@once"],
+        authorizedInstructions: null,
+      });
+      expect(rows[1]?.nextRunAt).not.toEqual(create.mock.calls[0]?.[0].data.nextRunAt);
+      expect(owner.prompt).toBe("Read the owner's notes");
+      expect(updateMany).toHaveBeenCalledOnce();
+      const approval = f.effects.find((effect) => effect.status === "intended");
+      expect(approval).toMatchObject({
+        kind: "schedule_update",
+        request:
+          protectedChange === "new site"
+            ? ["routine-site-approval-v1", siteEdit, ["example.net"]]
+            : protectedEdit,
+      });
+      expect(f.pauseRunForInput).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          blocks: [
+            expect.objectContaining({
+              approvalEffectId: approval?.id,
+              actions: [
+                { id: "allow", label: "Allow once" },
+                { id: "deny", label: "Deny" },
+              ],
+            }),
+          ],
+        }),
+      );
+      expect(reviewMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { scenario: "unbound conversation", row: { threadId: null } },
+    { scenario: "another conversation", row: { threadId: "thread-2" } },
+    { scenario: "another user", row: { userId: "user-2" } },
+    { scenario: "another bot", row: { botId: "bot-2" } },
+    { scenario: "missing authorization field", row: { authorizedInstructions: undefined } },
+    { scenario: "empty owner instructions", row: { authorizedInstructions: "" } },
+    { scenario: "activation", extraArgs: { active: true } },
+    { scenario: "lookup failure", lookupFailure: true },
+    { scenario: "existing pending approval", pending: true },
+  ])("keeps approval for a work pool schedule update with $scenario", async (input) => {
+    const f = fixture({ builtin: true, trigger: WORK_POOL_TRIGGER });
+    f.prisma.thread.findUniqueOrThrow.mockResolvedValue({
+      id: f.runRecord.threadId,
+      groupId: null,
+      ...{ botId: f.runRecord.botId },
+    });
+    const row: Record<string, unknown> = {
+      id: "bot-schedule",
+      threadId: f.runRecord.threadId,
+      userId: f.runRecord.userId,
+      botId: f.runRecord.botId,
+      authorizedInstructions: null,
+      ...input.row,
+    };
+    const args = { id: row.id, prompt: "Read the revised draft", ...input.extraArgs };
+    const findFirst = vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+      if (input.lookupFailure) throw new Error("Schedule lookup unavailable");
+      return ["threadId", "userId", "botId"].every(
+        (key) => !(key in where) || where[key] === row[key],
+      )
+        ? row
+        : null;
+    });
+    const updateMany = vi.fn();
+    Object.assign(f.prisma, { routine: { findFirst, updateMany } });
+    if (input.pending) {
+      f.effects.push({
+        id: "pending-schedule-approval",
+        idempotencyKey: approvalEffectKey(f.runRecord.id, "schedule_update", args),
+        kind: "schedule_update",
+        status: "intended",
+        request: args,
+        runId: f.runRecord.id,
+        spaceId: f.runRecord.spaceId,
+      });
+    }
+    f.setCalls([{ name: "schedule_update", args, executionId: "protected-edit" }]);
+
+    await f.run();
+
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(f.pauseRunForInput).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        blocks: [
+          expect.objectContaining({
+            actions: [
+              { id: "allow", label: "Allow once" },
+              { id: "deny", label: "Deny" },
+            ],
+          }),
+        ],
+      }),
+    );
+    expect(f.effects.filter((effect) => effect.kind === "schedule_update")).toEqual([
+      expect.objectContaining({ request: args, status: "intended" }),
+    ]);
+  });
+
+  it("rejects a catalog connector that resolves to the built-in schedule update name", async () => {
+    const f = fixture({
+      name: "schedule_update",
+      catalog: true,
+      readOnly: false,
+      trigger: WORK_POOL_TRIGGER,
+    });
+    const findFirst = vi.fn();
+    const updateMany = vi.fn();
+    Object.assign(f.prisma, { routine: { findFirst, updateMany } });
+    f.setCalls([{ args: { id: "bot-schedule" }, executionId: "connector-edit" }]);
+
+    await f.run();
+
+    expect(f.results).toEqual([{ error: "Connector tool name conflicts with a built-in tool" }]);
+    expect(findFirst).not.toHaveBeenCalled();
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(f.execute).not.toHaveBeenCalled();
   });
 
   it.each<{

@@ -1,9 +1,12 @@
+import { markdownLinks } from "@rakazo/core/markdown-links";
 import type { WorkPoolConfig } from "./work-pool-config.js";
 import type { WorkPoolComment, WorkPoolItem, WorkPoolProvider } from "./work-pool-provider.js";
 
 const RECENT_COMMENTS = 5;
 const DRAFT_COMMENT =
   /\n\n<!-- work-pool-comment:([a-f0-9]{64}) -->\n\*\*([^\n]+)\*\*\n([\s\S]*?)\n<!-- \/work-pool-comment -->/g;
+const PULL_REQUEST_URL =
+  /^https:\/\/github\.com\/([a-z0-9-]+\/[a-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/(?:files|changes|commits|checks))?\/?(?:[?#][^\s]*)?$/i;
 
 const itemFields = `
   id fullDatabaseId isArchived
@@ -20,7 +23,8 @@ const itemFields = `
     ... on Issue {
       id title body url repository { nameWithOwner }
       comments(last: ${RECENT_COMMENTS}) {
-        totalCount nodes { id body createdAt updatedAt author { login } }
+        totalCount nodes { id body url createdAt updatedAt author { login } }
+        pageInfo { hasPreviousPage startCursor }
       }
     }
   }
@@ -48,6 +52,11 @@ type BoundFields = {
   ownerId: string;
   stages: Map<string, string>;
 };
+type GitHubComment = { body: string; url: string };
+type CommentPage<T = GitHubComment> = {
+  nodes: (T | null)[];
+  pageInfo: { hasPreviousPage: boolean; startCursor: string | null };
+};
 type Issue = {
   __typename: "Issue";
   id: string;
@@ -55,16 +64,14 @@ type Issue = {
   body: string;
   url: string;
   repository: { nameWithOwner: string };
-  comments: {
-    totalCount: number;
-    nodes: ({
+  comments: CommentPage<
+    GitHubComment & {
       id: string;
-      body: string;
       createdAt: string;
       updatedAt: string;
       author: { login: string } | null;
-    } | null)[];
-  };
+    }
+  > & { totalCount: number };
 };
 type Draft = { __typename: "DraftIssue"; id: string; title: string; body: string };
 type ProjectItem = {
@@ -76,6 +83,13 @@ type ProjectItem = {
   owner: { text?: string } | null;
   content: Issue | Draft | { __typename: "PullRequest" | "RedactedProjectV2Item" } | null;
 };
+
+function pullRequestTarget(value: string | number) {
+  const match = typeof value === "string" ? PULL_REQUEST_URL.exec(value.trim()) : null;
+  const number = typeof value === "number" ? value : Number(match?.[2]);
+  if (!Number.isInteger(number) || number < 1 || number > 2147483647) return null;
+  return { number, repository: match?.[1]?.toLowerCase() };
+}
 
 export class GitHubWorkPool implements WorkPoolProvider {
   #token: string;
@@ -309,9 +323,142 @@ export class GitHubWorkPool implements WorkPoolProvider {
     );
   }
 
+  private async linksPullRequest(issue: Issue, number: number, signal: AbortSignal) {
+    const repository = issue.repository.nameWithOwner.toLowerCase();
+    const linksTarget = (body: string) => {
+      for (const url of markdownLinks(body)) {
+        const target = pullRequestTarget(url);
+        if (target?.number === number && target.repository === repository) return true;
+      }
+      return false;
+    };
+    if (linksTarget(issue.body)) return true;
+    const linked = await this.findComment(
+      issue.id,
+      issue.comments,
+      (comment) => linksTarget(comment.body),
+      signal,
+    );
+    return linked !== undefined;
+  }
+
+  private async findComment(
+    subjectId: string,
+    firstPage: CommentPage,
+    matches: (comment: GitHubComment) => boolean,
+    signal: AbortSignal,
+  ) {
+    let page = firstPage;
+    const cursors = new Set<string>();
+    for (;;) {
+      signal.throwIfAborted();
+      const match = page.nodes.find((comment) => comment && matches(comment));
+      if (match) return match;
+      const { hasPreviousPage, startCursor } = page.pageInfo;
+      if (!hasPreviousPage) return undefined;
+      if (!startCursor || cursors.has(startCursor))
+        throw new Error("GitHub Projects returned an invalid comment page cursor");
+      cursors.add(startCursor);
+      const { node } = await this.request<{ node: { comments: CommentPage } | null }>(
+        `query WorkPoolEarlierComments($id: ID!, $cursor: String!) {
+          node(id: $id) {
+            ... on Issue {
+              comments(last: 100, before: $cursor) { ... EarlierCommentPage }
+            }
+            ... on PullRequest {
+              comments(last: 100, before: $cursor) { ... EarlierCommentPage }
+            }
+          }
+        }
+        fragment EarlierCommentPage on IssueCommentConnection {
+          nodes { body url }
+          pageInfo { hasPreviousPage startCursor }
+        }`,
+        { id: subjectId, cursor: startCursor },
+        signal,
+      );
+      if (!node?.comments) throw new Error("GitHub comment target is unavailable");
+      page = node.comments;
+    }
+  }
+
+  private async addComment(subjectId: string, body: string, signal: AbortSignal) {
+    const { addComment } = await this.request<{
+      addComment: { commentEdge: { node: { url: string } | null } | null } | null;
+    }>(
+      `mutation WorkPoolAddComment($input: AddCommentInput!) {
+        addComment(input: $input) { commentEdge { node { id url } } }
+      }`,
+      { input: { subjectId, body } },
+      signal,
+    );
+    return addComment?.commentEdge?.node?.url;
+  }
+
+  private async commentOnPullRequest(
+    issue: Issue,
+    value: string | number,
+    body: string,
+    marker: string,
+    signal: AbortSignal,
+  ) {
+    const target = pullRequestTarget(value);
+    if (!target)
+      return { error: "Provide a GitHub pull request URL or a positive pull request number" };
+    const repository = issue.repository.nameWithOwner;
+    if (target.repository && target.repository !== repository.toLowerCase())
+      return { error: "Choose a linked pull request in the work pool item's repository" };
+    if (!(await this.linksPullRequest(issue, target.number, signal)))
+      return {
+        error:
+          "Choose a pull request with a GitHub pull request URL in the item's body or comments. Use work_pool_read to check the item.",
+      };
+
+    const [owner, name] = repository.split("/");
+    const result = await this.request<{
+      repository: {
+        nameWithOwner: string;
+        pullRequest: {
+          id: string;
+          comments: CommentPage;
+        } | null;
+      } | null;
+    }>(
+      `query WorkPoolPullRequest($owner: String!, $name: String!, $number: Int!) {
+        repository(owner: $owner, name: $name) {
+          nameWithOwner
+          pullRequest(number: $number) {
+            id
+            comments(last: ${RECENT_COMMENTS}) {
+              nodes { body url }
+              pageInfo { hasPreviousPage startCursor }
+            }
+          }
+        }
+      }`,
+      { owner, name, number: target.number },
+      signal,
+    );
+    const pullRequest = result.repository?.pullRequest;
+    if (!pullRequest || result.repository?.nameWithOwner.toLowerCase() !== repository.toLowerCase())
+      return {
+        error: "The linked pull request is unavailable. Check its URL and work pool access.",
+      };
+    const existing = await this.findComment(
+      pullRequest.id,
+      pullRequest.comments,
+      (entry) => entry.body.endsWith(marker),
+      signal,
+    );
+    if (existing) return { url: existing.url };
+    const url = await this.addComment(pullRequest.id, `${body}\n\n${marker}`, signal);
+    if (!url) throw new Error("GitHub Projects request failed");
+    return { url };
+  }
+
   async comment(
     itemId: string,
-    comment: { key: string; author: string; body: string },
+    comment: { key: string; author: string; body: string; pullRequest?: string | number },
     signal: AbortSignal,
   ) {
     const fields = await this.fields(signal);
@@ -321,15 +468,15 @@ export class GitHubWorkPool implements WorkPoolProvider {
     if (!item || !content) throw new Error("Work pool item is unavailable");
     const marker = `<!-- work-pool-comment:${comment.key} -->`;
     const body = `**${comment.author.replace(/[^\p{L}\p{N} ._()-]/gu, "\\$&")}**\n${comment.body}`;
+    if (comment.pullRequest !== undefined) {
+      if (item.owner !== comment.author) return { error: "Claim this work pool item first" };
+      if (content.__typename !== "Issue")
+        return { error: "Choose a claimed repository issue with a linked pull request" };
+      return this.commentOnPullRequest(content, comment.pullRequest, body, marker, signal);
+    }
     if (content.__typename === "Issue") {
       if (content.comments.nodes.some((entry) => entry?.body.endsWith(marker))) return;
-      await this.request(
-        `mutation WorkPoolAddComment($input: AddCommentInput!) {
-          addComment(input: $input) { commentEdge { node { id } } }
-        }`,
-        { input: { subjectId: content.id, body: `${body}\n\n${marker}` } },
-        signal,
-      );
+      await this.addComment(content.id, `${body}\n\n${marker}`, signal);
     } else if (content.__typename === "DraftIssue") {
       if (content.body.includes(marker)) return;
       await this.request(

@@ -1,5 +1,6 @@
 import type { RealtimeFanout } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
+import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import type { StuckWorkStatus } from "@rakazo/core";
 import { ACTIVE_RUN_STATUSES, stuckWorkExpiredNonce, stuckWorkStatusMessage } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "./client.js";
@@ -8,6 +9,7 @@ import { appendEventInTransaction, createPendingSteeringRun, notifyRealtime } fr
 import { createThreadMessageInTransaction } from "./messages.js";
 import { clearEndedRunState } from "./run-secrets.js";
 import { withTransactionRetry } from "./transaction-retry.js";
+import { writeWorkPoolConclusionInTransaction } from "./work-pool-conclusion.js";
 
 export interface ExpireStuckRunInput {
   runId: string;
@@ -69,7 +71,15 @@ export async function expireStuckRun(
 
   const run = await tx.run.findUniqueOrThrow({
     where: { id: input.runId },
-    select: { id: true, userId: true, spaceId: true, threadId: true, botId: true, taskId: true },
+    select: {
+      id: true,
+      userId: true,
+      spaceId: true,
+      threadId: true,
+      botId: true,
+      taskId: true,
+      trigger: true,
+    },
   });
   await clearEndedRunState(tx, [run]);
   const sibling = await tx.run.findFirst({
@@ -87,23 +97,27 @@ export async function expireStuckRun(
     });
   }
 
-  const text = stuckWorkStatusMessage(input.status);
-  const blocks: MessageBlock[] = [{ kind: "meta", text }];
-  const message = await createThreadMessageInTransaction(tx, {
-    threadId: run.threadId,
-    role: "system",
-    blocks,
-    botId: run.botId,
-    clientNonce: stuckWorkExpiredNonce(input.runId),
-    markUnread: true,
-  });
-  await appendEventInTransaction(tx, {
-    spaceId: run.spaceId,
-    threadId: run.threadId,
-    botId: run.botId,
-    type: "thread.message.created",
-    payload: { messageId: message.id, messageSeq: message.seq, role: "system", blocks },
-  });
+  if (run.trigger === WORK_POOL_TRIGGER) {
+    await writeWorkPoolConclusionInTransaction(tx, { ...run, runId: run.id });
+  } else {
+    const text = stuckWorkStatusMessage(input.status);
+    const blocks: MessageBlock[] = [{ kind: "meta", text }];
+    const message = await createThreadMessageInTransaction(tx, {
+      threadId: run.threadId,
+      role: "system",
+      blocks,
+      botId: run.botId,
+      clientNonce: stuckWorkExpiredNonce(input.runId),
+      markUnread: true,
+    });
+    await appendEventInTransaction(tx, {
+      spaceId: run.spaceId,
+      threadId: run.threadId,
+      botId: run.botId,
+      type: "thread.message.created",
+      payload: { messageId: message.id, messageSeq: message.seq, role: "system", blocks },
+    });
+  }
   const cancelledEvent = await appendEventInTransaction(tx, {
     spaceId: run.spaceId,
     threadId: run.threadId,

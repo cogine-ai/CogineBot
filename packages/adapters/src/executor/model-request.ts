@@ -11,6 +11,7 @@ import {
   BotRoleSchema,
   CLOUDFLARE_AI_GATEWAY_CONFIG_MESSAGE,
   disabledBuiltinToolSet,
+  HOLDING_TRIGGER,
   isAttachmentImageMimeType,
   OPENAI_COMPATIBLE_PROVIDER_ID,
   WORK_POOL_TRIGGER,
@@ -22,7 +23,11 @@ import {
 } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { retireModelCredential } from "@rakazo/db";
-import { CODE_REVIEW_WORKFLOW_SKILL } from "../builtin-skills.js";
+import {
+  CODE_REVIEW_WORKFLOW_SKILL,
+  PR_CI_HANDOFF_GUIDANCE,
+  REVIEW_EXECUTOR_ANNOUNCEMENT,
+} from "../builtin-skills.js";
 import { builtinAgentTools } from "../builtin-tools.js";
 import { chatGPTPlanRotationCheckpoint } from "../chatgpt-plan-auth.js";
 import { withChatGPTPlanCredentialLock } from "../chatgpt-plan-credential-lock.js";
@@ -71,11 +76,7 @@ import {
 import { isLegacyConfiguredOpenRouterModel } from "../pi-provider-catalog.js";
 import { platformModelAuthorization } from "../platform-model-access.js";
 import { modelMessageBlocksText } from "../reply-context.js";
-import {
-  filterBuiltinToolsForRun,
-  filterBuiltinToolsForThread,
-  SCHEDULE_TOOL_NAMES,
-} from "../schedule-tools.js";
+import { filterBuiltinToolsForRun, filterBuiltinToolsForThread } from "../schedule-tools.js";
 import { NO_RESPONSE } from "../silent-reply.js";
 import { DESKTOP_HELD_FOR_TAKEOVER_MESSAGE } from "../takeover-resume.js";
 import { isWorkPoolTool, WORK_POOL_GUIDANCE } from "../work-pool-tools.js";
@@ -188,6 +189,7 @@ export function selectBuiltinToolsForRun(options: {
           "generate_secret",
           "notify_owner",
         ].includes(tool.name) &&
+          !tool.name.startsWith("holding_") &&
           !tool.name.startsWith("scratchpad_") &&
           !tool.name.startsWith("ticket_"))),
   );
@@ -434,17 +436,12 @@ function secretGuidance(pageBrowserAllowed: boolean, disabled?: ReadonlySet<stri
   return clauses;
 }
 
-function scratchpadClause(disabled?: ReadonlySet<string>): string | undefined {
-  const pads = ["scratchpad_add", "scratchpad_update", "scratchpad_complete"].filter((name) =>
+function holdingClause(disabled?: ReadonlySet<string>): string | undefined {
+  const tools = ["holding_add", "holding_update", "holding_close"].filter((name) =>
     builtinOffered(disabled, name),
   );
-  if (pads.length === 0) return undefined;
-  const schedules = [...SCHEDULE_TOOL_NAMES].some((name) => builtinOffered(disabled, name));
-  if (pads.length === 3 && schedules) {
-    return "Use scratchpad_add / scratchpad_update / scratchpad_complete for open work that should outlive this turn (not reminders — those are schedule_*).";
-  }
-  const reminder = schedules ? " (not reminders — those are schedule_*)" : "";
-  return `Use ${pads.join(" / ")} for open work that should outlive this turn${reminder}.`;
+  if (tools.length === 0) return undefined;
+  return `Use ${tools.join(" / ")} to track work you hold and set its next wake.`;
 }
 
 function spawnBotClause(disabled?: ReadonlySet<string>): string | undefined {
@@ -474,7 +471,7 @@ function toolUsageLine(parts: {
     builtinOffered(disabled, "remember")
       ? "Use remember for Bot Markdown facts. When the user corrects a saved fact, use correction with the exact path, current revision, and exact old text. Decode one layer of &amp;, &lt;, and &gt; when copying the path or old text from the durable memory block. If you cannot identify these from current memory, ask the user; do not append a conflicting fact."
       : undefined,
-    scratchpadClause(disabled),
+    holdingClause(disabled),
     builtinOffered(disabled, "request_takeover")
       ? "Use request_takeover when the user must provide protected input or human judgment."
       : undefined,
@@ -563,13 +560,17 @@ const BOT_ROLE_IDENTITY: Record<BotRole, string | undefined> = {
   review: [
     "Your role: review. You own an independent verdict on each change handed to you and never change product code.",
     `On each request or wake, match the trigger to a review skill and read it; for a pull request that is ${CODE_REVIEW_WORKFLOW_SKILL}.`,
-    "Review in one new read-only T3 session, separate from the coding session, on a different model of the same provider than the one that wrote the change (Sol and Astra swap; with only one model, use the next higher thinking effort), so the review does not share the author's blind spots.",
+    "Use one read-only T3 session for the review and its rechecks, separate from the coding session, on a different model of the same provider than the one that wrote the change (Sol and Astra swap; with only one model, use the next higher thinking effort), so the review does not share the author's blind spots.",
+    REVIEW_EXECUTOR_ANNOUNCEMENT,
+    PR_CI_HANDOFF_GUIDANCE,
+    "For a PR, always post and verify the head-specific verdict on the PR. If a linked issue exists, post and verify the same verdict there. Follow the review skill and report any required posting failure before handing off.",
     "Return the verdict to whoever asked.",
   ].join(" "),
   testing: [
     "Your role: testing. You verify work handed to you and never change product code.",
-    "For each request, launch a T3 session that checks out the exact head commit and checks every criterion, then end your turn.",
-    "When woken, return one verdict per criterion (passed, failed or blocked) with reproduction steps for each failure. When only part of a criterion could be checked, say which part and whether the rest matters. Do not add checks beyond the criteria. Return it once, to whoever asked.",
+    PR_CI_HANDOFF_GUIDANCE,
+    "For each request, have your T3 session check out the verified head commit and check every criterion, then end your turn.",
+    "When woken, return one verdict per criterion (passed, failed or blocked) with reproduction steps for each failure, and report the independent CI result for the PR. When only part of a criterion could be checked, say which part and whether the rest matters. Keep acceptance testing scoped to the criteria. Return the verdict to whoever asked.",
   ].join(" "),
 };
 
@@ -740,12 +741,15 @@ export const LONG_WORK_PROGRESS_GUIDANCE =
 
 export const ROUTINE_SILENT_REPLY_GUIDANCE = `If this routine's prompt says to stay silent when there is nothing to report, the entire final assistant reply must be exactly ${NO_RESPONSE} — no surrounding prose, no variants, no progress updates, no all-clear, and no meta note that you are staying silent. Do not call message_user unless you have something to report.`;
 
+export const HOLDING_WAKE_REPLY_GUIDANCE = `Say in one line in this chat what changed on this item since your last look, what is next, and roughly how long; if this look gives you nothing worth saying, reply exactly ${NO_RESPONSE}.`;
+
 export function runAllowsSilentEmpty(trigger: string): boolean {
   return (
     trigger === "routine" ||
     trigger === "bot_message" ||
     // A woken Bot with nothing to tell the owner ends with the silent token.
     trigger === "cloud_agent" ||
+    trigger === HOLDING_TRIGGER ||
     isBackgroundRunTrigger(trigger)
   );
 }
@@ -759,6 +763,7 @@ export const TICKET_SILENT_REPLY_GUIDANCE =
 
 export function runReplyGuidance(trigger: string): string {
   if (trigger === WORK_POOL_TRIGGER) return WORK_POOL_GUIDANCE;
+  if (trigger === HOLDING_TRIGGER) return HOLDING_WAKE_REPLY_GUIDANCE;
   if (isBackgroundRunTrigger(trigger)) return TICKET_SILENT_REPLY_GUIDANCE;
   return trigger === "routine" ? ROUTINE_SILENT_REPLY_GUIDANCE : LONG_WORK_PROGRESS_GUIDANCE;
 }

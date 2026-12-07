@@ -21,6 +21,7 @@ import { scheduleComputerSleep, sleepComputerIfIdle } from "./computer-idle.js";
 import { performComputerUpdate } from "./computer-update.js";
 import type { createRunExecutor } from "./executor.js";
 import { compactHistory } from "./history-compaction.js";
+import { processHoldingWake } from "./holding-reconciler.js";
 import type { MemoryProviderResolver } from "./memory-provider-factory.js";
 import { deliverMessagingOutbound, mirrorMessagingOutbound } from "./messaging-delivery.js";
 import type { NativeRoutineEventService } from "./native-connectors/events/service.js";
@@ -85,6 +86,8 @@ export function createBackgroundJobHandlers(deps: {
     deps.prisma.cloudAgent.findUnique({ where: { id: agentId }, select: OWNER });
   const t3Binding = ({ bindingId }: { bindingId: string }) =>
     deps.prisma.t3ThreadBinding.findUnique({ where: { id: bindingId }, select: OWNER });
+  const holdingItem = ({ holdingId }: { holdingId: string }) =>
+    deps.prisma.scratchpadItem.findUnique({ where: { id: holdingId }, select: OWNER });
   const updatedComputer = async ({ updateId }: { updateId: string }) =>
     (
       await deps.prisma.computerUpdate.findUnique({
@@ -230,6 +233,16 @@ export function createBackgroundJobHandlers(deps: {
           ...deps.t3Watch,
         },
         payload.bindingId,
+      );
+    }),
+    "holding.wake": asOwner(holdingItem, async (payload) => {
+      await processHoldingWake(
+        {
+          prisma: deps.prisma,
+          jobs: deps.jobs,
+          events: deps.events,
+        },
+        payload.holdingId,
       );
     }),
     "history.compact": asOwner(thread, async (payload) => {
