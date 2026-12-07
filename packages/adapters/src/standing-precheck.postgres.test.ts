@@ -253,7 +253,7 @@ describePostgres(
           spaceId: t.spaceId,
           userId: t.userId,
           botId: t.botId,
-          title: "Ship PR #441",
+          title: "Review release checklist",
           status: "open",
           nextWakeAt: t1,
         },
@@ -324,6 +324,7 @@ describePostgres(
           nextWakeAt: t1.toISOString(),
           standingNextWakeAt: t2.toISOString(),
           attentionTitle: "Blocked deploy",
+          ownerAttentionTitle: "Review release checklist",
           waitKinds: ["owner"],
         },
       ]);
