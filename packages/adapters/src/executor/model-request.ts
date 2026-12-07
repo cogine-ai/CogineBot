@@ -11,6 +11,7 @@ import {
   BotRoleSchema,
   CLOUDFLARE_AI_GATEWAY_CONFIG_MESSAGE,
   disabledBuiltinToolSet,
+  HOLDING_TRIGGER,
   isAttachmentImageMimeType,
   OPENAI_COMPATIBLE_PROVIDER_ID,
   WORK_POOL_TRIGGER,
@@ -739,12 +740,15 @@ export const LONG_WORK_PROGRESS_GUIDANCE =
 
 export const ROUTINE_SILENT_REPLY_GUIDANCE = `If this routine's prompt says to stay silent when there is nothing to report, the entire final assistant reply must be exactly ${NO_RESPONSE} — no surrounding prose, no variants, no progress updates, no all-clear, and no meta note that you are staying silent. Do not call message_user unless you have something to report.`;
 
+export const HOLDING_WAKE_REPLY_GUIDANCE = `Say in one line in this chat what changed on this item since your last look, what is next, and roughly how long; if this look gives you nothing worth saying, reply exactly ${NO_RESPONSE}.`;
+
 export function runAllowsSilentEmpty(trigger: string): boolean {
   return (
     trigger === "routine" ||
     trigger === "bot_message" ||
     // A woken Bot with nothing to tell the owner ends with the silent token.
     trigger === "cloud_agent" ||
+    trigger === HOLDING_TRIGGER ||
     isBackgroundRunTrigger(trigger)
   );
 }
@@ -758,6 +762,7 @@ export const TICKET_SILENT_REPLY_GUIDANCE =
 
 export function runReplyGuidance(trigger: string): string {
   if (trigger === WORK_POOL_TRIGGER) return WORK_POOL_GUIDANCE;
+  if (trigger === HOLDING_TRIGGER) return HOLDING_WAKE_REPLY_GUIDANCE;
   if (isBackgroundRunTrigger(trigger)) return TICKET_SILENT_REPLY_GUIDANCE;
   return trigger === "routine" ? ROUTINE_SILENT_REPLY_GUIDANCE : LONG_WORK_PROGRESS_GUIDANCE;
 }

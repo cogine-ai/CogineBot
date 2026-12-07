@@ -33,6 +33,7 @@ import type {
 import {
   DEFAULT_CONTEXT_STRATEGY,
   historyCompactJob,
+  holdingWakeJob,
   MEMORY_REVISION_CONFLICT_ERROR,
   MemoryCommitIdentityError,
   routineJobKey,
@@ -66,6 +67,7 @@ import {
   HistoryReadInputSchema,
   HistorySearchInputSchema,
   HistorySourceReferenceSchema,
+  HOLDING_TRIGGER,
   isAttachmentImageMimeType,
   LoginFieldLabels,
   loginCommandName,
@@ -458,6 +460,7 @@ import {
   selectCompactedHistory,
   shouldEnqueueCompaction,
 } from "./history-compaction.js";
+import { deliverHandoffWake } from "./holding-reconciler.js";
 import type { HoldingNextInput } from "./holding-tools.js";
 import {
   addHoldingFromTool,
@@ -1762,6 +1765,25 @@ export function createRunExecutor(deps: ExecutorDeps) {
           );
           await notifyCollaborationNotices(deps.events, admission.notices);
           started = admission.started;
+        } else if (run.holdingId) {
+          const holdingId = run.holdingId;
+          started = await runAsSystem("admit a holding-fenced run", () =>
+            withTransactionRetry(() =>
+              deps.prisma.$transaction(async (tx) => {
+                await tx.$queryRaw`SELECT id FROM scratchpad_items WHERE id = ${holdingId} FOR UPDATE`;
+                const competing = await tx.run.findFirst({
+                  where: {
+                    holdingId,
+                    id: { not: runId },
+                    status: { in: ["leased", "running"] },
+                  },
+                  select: { id: true },
+                });
+                if (competing) return false;
+                return claimAndStart(tx);
+              }),
+            ),
+          );
         } else {
           started = await claimAndStart(deps.prisma);
           if (
@@ -7869,8 +7891,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
               }),
             );
           }
+          const holdingToolDeps = {
+            prisma: deps.prisma,
+            onNextWakeScheduled: async (holdingId: string, nextWakeAt: Date) => {
+              await deps.jobs.enqueue(holdingWakeJob({ holdingId }, nextWakeAt)).catch(() => {
+                getLogger().warn("Holding wake scheduling deferred to reconciliation");
+              });
+            },
+          };
           if (name === "holding_add") {
-            const created = await addHoldingFromTool(deps, {
+            const created = await addHoldingFromTool(holdingToolDeps, {
               spaceId: run.spaceId,
               botId: bot.id,
               userId: run.userId,
@@ -7884,7 +7914,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return finish(created);
           }
           if (name === "holding_update") {
-            const updated = await updateHoldingFromTool(deps, {
+            const updated = await updateHoldingFromTool(holdingToolDeps, {
               spaceId: run.spaceId,
               botId: bot.id,
               userId: run.userId,
@@ -7899,15 +7929,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return finish(updated);
           }
           if (name === "holding_close") {
-            const closed = await closeHoldingFromTool(deps, {
-              spaceId: run.spaceId,
-              botId: bot.id,
-              userId: run.userId,
-              id: String(args.id ?? ""),
-              outcome: String(args.outcome ?? ""),
-              summary: String(args.summary ?? ""),
-              toBotId: args.toBotId !== undefined ? String(args.toBotId) : undefined,
-            });
+            const closed = await closeHoldingFromTool(
+              {
+                prisma: deps.prisma,
+                onHandoffCreated: async (handoff) => {
+                  await deliverHandoffWake({ prisma: deps.prisma, jobs: deps.jobs }, handoff);
+                },
+              },
+              {
+                spaceId: run.spaceId,
+                botId: bot.id,
+                userId: run.userId,
+                id: String(args.id ?? ""),
+                outcome: String(args.outcome ?? ""),
+                summary: String(args.summary ?? ""),
+                toBotId: args.toBotId !== undefined ? String(args.toBotId) : undefined,
+              },
+            );
             return finish(closed);
           }
           if (name === "scratchpad_list") {
@@ -11564,7 +11602,7 @@ async function notifyRun(
 }
 
 export function runSendsFinishNotification(trigger: string): boolean {
-  return trigger !== "created" && !isBackgroundRunTrigger(trigger);
+  return trigger !== "created" && trigger !== HOLDING_TRIGGER && !isBackgroundRunTrigger(trigger);
 }
 
 export { isExactNoResponse, NO_RESPONSE, stripNoResponseReply };
@@ -11603,7 +11641,7 @@ export function userAcknowledgedOnly(trigger: string, assembled: string): boolea
 }
 
 export function completionMarksUnread(trigger: string, text: string): boolean {
-  if (isBackgroundRunTrigger(trigger)) return false;
+  if (isBackgroundRunTrigger(trigger) || trigger === HOLDING_TRIGGER) return false;
   return (trigger !== "routine" && trigger !== "cloud_agent") || Boolean(text);
 }
 
