@@ -18,10 +18,18 @@ export const workPoolTools = [
   },
   {
     name: "work_pool_comment",
-    description: "Post a progress comment on your claimed work pool item.",
+    description:
+      "Comment on your claimed item. Call again with pullRequest to post your review or test verdict on its linked pull request too.",
     inputSchema: {
       type: "object",
-      properties: { body: comment },
+      properties: {
+        body: comment,
+        pullRequest: {
+          description:
+            "GitHub pull request URL or number linked from this item's body or comments.",
+          anyOf: [{ type: "string" }, { type: "integer", minimum: 1, maximum: 2147483647 }],
+        },
+      },
       required: ["body"],
       additionalProperties: false,
     },

@@ -363,15 +363,24 @@ export function createWorkPool(deps: {
           (typeof next !== "string" || !stageByName.has(next) || item.stage === next)
         )
           return { error: "Choose a different configured work pool stage", stages: config.stages };
-        await provider.comment(
+        const pullRequest = name === "work_pool_comment" ? args.pullRequest : undefined;
+        if (
+          pullRequest !== undefined &&
+          typeof pullRequest !== "string" &&
+          typeof pullRequest !== "number"
+        )
+          return { error: "Provide a GitHub pull request URL or a positive pull request number" };
+        const posted = await provider.comment(
           item.id,
           {
             author: entry.botName,
             body,
             key: digest([item.id, entry.stageVersion, entry.botId, body]),
+            ...(pullRequest !== undefined && { pullRequest }),
           },
           signal,
         );
+        if (posted && "error" in posted) return posted;
         if (name === "work_pool_move" && typeof next === "string") {
           const sourceStage = item.stage;
           // Publish the handoff before making the next stage visible. If the last
@@ -407,7 +416,7 @@ export function createWorkPool(deps: {
           },
           data: { workPoolResult: "commented" },
         });
-        return { commented: true };
+        return { commented: true, ...posted };
       }, stopping)) ?? { error: "The work pool is busy. Try again shortly" }
     );
   }

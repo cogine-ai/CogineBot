@@ -25,7 +25,7 @@ export interface WorkPoolProvider {
   setStage(itemId: string, stage: string, signal: AbortSignal): Promise<void>;
   comment(
     itemId: string,
-    comment: { key: string; author: string; body: string },
+    comment: { key: string; author: string; body: string; pullRequest?: string | number },
     signal: AbortSignal,
-  ): Promise<void>;
+  ): Promise<{ url: string } | { error: string } | undefined>;
 }
