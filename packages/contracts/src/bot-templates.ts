@@ -110,6 +110,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     version: 1,
     role: "review",
     name: "审查",
+    color: "#A982F0::shape_8",
     title: "审查代码改动",
     description: "对照需求审查 PR 并给出结论，把可复现的问题交回编程。",
     instructions: "",

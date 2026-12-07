@@ -21,6 +21,7 @@ const sessionFields = {
   createdAt: true,
   updatedAt: true,
   stoppedAt: true,
+  pendingKey: true,
 } as const;
 
 function sessionDto(
@@ -33,6 +34,7 @@ function sessionDto(
     createdAt: Date;
     updatedAt: Date;
     stoppedAt: Date | null;
+    pendingKey: string | null;
   },
   now: number,
 ): BotT3Session {
@@ -48,7 +50,7 @@ function sessionDto(
       ? row.status === "completed"
         ? "completed"
         : "failed"
-      : row.status === "blocked" || row.status === "waiting"
+      : row.pendingKey || row.status === "blocked" || row.status === "waiting"
         ? "blocked"
         : "running",
     startedAt: row.createdAt.toISOString(),
@@ -74,7 +76,11 @@ export function createBotT3SessionsRoute({ deps, repos, procedures: { authed } }
   });
 }
 
-export function createHoldingRoutes({ deps, repos, procedures: { authed } }: RouterBindings) {
+export function createHoldingRoutes({
+  deps,
+  repos,
+  procedures: { authed, newWork },
+}: RouterBindings) {
   const { prisma } = deps;
   return {
     list: authed.holdings.list.handler(async ({ input, context: { actor } }) => {
@@ -217,7 +223,7 @@ export function createHoldingRoutes({ deps, repos, procedures: { authed } }: Rou
         waitingRunId: waitingRun ? waitingRun.id : null,
       };
     }),
-    reassign: authed.holdings.reassign.handler(async ({ input, context: { actor } }) => {
+    reassign: newWork.holdings.reassign.handler(async ({ input, context: { actor } }) => {
       await Promise.all([repos.getBot(actor, input.botId), repos.getBot(actor, input.toBotId)]);
       const result = await closeHoldingFromTool(
         {

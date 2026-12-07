@@ -78,6 +78,16 @@ const scenarios = [
     example: "我觉得搜索不太好用，帮我看看该怎么改。",
   },
   {
+    id: "review-v1",
+    role: "review",
+    name: "审查",
+    color: "#A982F0::shape_8",
+    title: "审查代码改动",
+    description: "对照需求审查 PR 并给出结论，把可复现的问题交回编程。",
+    instructions: "",
+    example: "对照需求审查这个 PR，列出会影响结果的问题。",
+  },
+  {
     id: "testing-v1",
     role: "testing",
     name: "测试",
@@ -155,7 +165,9 @@ for (const theme of ["light", "dark"] as const) {
         path: info.outputPath(`a6-c-${name}-${theme}.png`),
       });
     };
-    await expect(form.getByTestId("bot-template-choices").getByRole("button")).toHaveCount(6);
+    await expect(form.getByTestId("bot-template-choices").getByRole("button")).toHaveCount(
+      scenarios.length,
+    );
     await expect(panel).toHaveCSS("width", "384px");
     await shot("c1-start");
     const back = form.getByRole("button", { name: "返回", exact: true });
@@ -285,7 +297,7 @@ for (const scenario of scenarios) {
       await expect(create).toBeInViewport({ ratio: 1 });
       await captureScreenshot(page, testInfo, "a6-optional-email-preview");
     }
-    if (["coding-v1", "product-v1", "testing-v1"].includes(scenario.id)) {
+    if (["coding-v1", "product-v1", "review-v1", "testing-v1"].includes(scenario.id)) {
       await captureScreenshot(page, testInfo, `a6-${scenario.id.split("-")[0]}-template-preview`);
     }
     await create.click();

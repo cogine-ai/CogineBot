@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@rakazo/db";
 import { createDb } from "@rakazo/db";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   addHoldingFromTool,
   closeHoldingFromTool,
@@ -241,6 +241,7 @@ describePostgres("Holdings persistence, standing uniqueness, and handoffs (Postg
     expect("item" in handed).toBe(true);
     if (!("item" in handed)) return;
     expect(handed.item.status).toBe("done");
+    expect(handed.item.handoffRecipient).toEqual({ botId: scope.botBId, name: "Tester" });
     expect(handed.handedOffHoldingId).toBeTruthy();
     expect(handoffs).toHaveLength(1);
 
@@ -271,5 +272,57 @@ describePostgres("Holdings persistence, standing uniqueness, and handoffs (Postg
       where: { botId: scope.botBId, kind: "held" },
     });
     expect(recipientCount).toBe(1);
+  });
+
+  it("copies the latest committed notes when an owner handoff waits for a concurrent edit", async () => {
+    const { botAId, botBId, spaceId, userId } = await createScope();
+    const item = await prisma.scratchpadItem.create({
+      data: { botId: botAId, spaceId, userId, title: "Prepare release", notes: "Initial notes" },
+    });
+
+    let handoff: ReturnType<typeof closeHoldingFromTool> | undefined;
+    await prisma.$transaction(async (tx) => {
+      await tx.scratchpadItem.update({
+        where: { id: item.id },
+        data: { notes: "Updated verification steps" },
+      });
+      const [lockHolder] = await tx.$queryRaw<
+        Array<{ pid: number }>
+      >`SELECT pg_backend_pid() AS pid`;
+      handoff = closeHoldingFromTool(
+        { prisma },
+        {
+          spaceId,
+          botId: botAId,
+          userId,
+          id: item.id,
+          outcome: "handed_off",
+          summary: "Reassigned by Owner to",
+          toBotId: botBId,
+          initiatedByOwner: true,
+        },
+      );
+      await vi.waitFor(
+        async () => {
+          const [row] = await prisma.$queryRaw<Array<{ blocked: boolean }>>`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND ${lockHolder!.pid}::int = ANY(pg_blocking_pids(pid))
+          ) AS blocked`;
+          expect(row?.blocked).toBe(true);
+        },
+        { timeout: 3_000 },
+      );
+    });
+
+    const result = await handoff;
+    expect(result).toMatchObject({
+      item: { status: "done" },
+      handedOffHoldingId: expect.any(String),
+    });
+    const received = await prisma.scratchpadItem.findFirstOrThrow({
+      where: { botId: botBId, kind: "held" },
+    });
+    expect(received.notes).toBe("Updated verification steps");
   });
 });

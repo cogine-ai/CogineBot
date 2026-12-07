@@ -469,7 +469,19 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       await work.deliverOwnerFallback(deferredNotices[0]!);
       await work.deliverOwnerFallback(deferredNotices[0]!);
       expect(sentNotifications).toHaveLength(1);
-      expect(sentNotifications[0]).toMatchObject({ kind: "ready", botId: botsByName.Review!.id });
+      const reviewBotId = botsByName.Review!.id;
+      expect(sentNotifications[0]).toMatchObject({
+        kind: "ready",
+        botId: reviewBotId,
+        body: card101.content.url,
+      });
+      const fallbackMessages = await prisma.message.findMany({
+        where: { botId: reviewBotId, clientNonce: { startsWith: "notify-owner-pushed:" } },
+        select: { blocks: true },
+      });
+      expect(fallbackMessages).toContainEqual({
+        blocks: [{ kind: "text", ownerNotice: "ready", text: card101.content.url }],
+      });
       await prisma.run.update({
         where: { id: leasedReview.id },
         data: { status: "completed", createdAt: currentClock, completedAt: currentClock },
@@ -902,7 +914,7 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
         expect.objectContaining({
           kind: "ready",
           botId: botsByName.Testing!.id,
-          body: expect.stringContaining("Card 108"),
+          body: readbackItem.content.url,
         }),
       );
 

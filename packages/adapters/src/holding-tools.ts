@@ -621,6 +621,8 @@ export async function closeHoldingFromTool(
       data: {
         status: "done",
         closedOutcome,
+        handoffBotId: recipient?.id ?? null,
+        handoffBotName: recipient?.name ?? null,
         nextWakeAt: null,
         missedPlans: 0,
         attentionAt: null,
@@ -636,9 +638,9 @@ export async function closeHoldingFromTool(
 
     let handoff: HoldingHandoffCreated | undefined;
     if (recipient) {
-      const header = `Handoff from ${senderName} (source item ${existing.id}): ${summary}`;
-      const combinedNotes = existing.notes.trim()
-        ? `${header}\n${existing.notes.trim()}`.slice(0, NOTES_MAX)
+      const header = `Handoff from ${senderName} (source item ${updated.id}): ${summary}`;
+      const combinedNotes = updated.notes.trim()
+        ? `${header}\n${updated.notes.trim()}`.slice(0, NOTES_MAX)
         : header.slice(0, NOTES_MAX);
       const created = await tx.scratchpadItem.create({
         data: {
@@ -647,10 +649,10 @@ export async function closeHoldingFromTool(
           botId: recipient.id,
           threadId: recipient.thread?.id ?? null,
           kind: "held",
-          title: existing.title,
+          title: updated.title,
           status: "open",
-          notes: input.initiatedByOwner ? existing.notes : combinedNotes,
-          forBotId: input.initiatedByOwner ? existing.forBotId : input.botId,
+          notes: input.initiatedByOwner ? updated.notes : combinedNotes,
+          forBotId: input.initiatedByOwner ? updated.forBotId : input.botId,
           planRequired: true,
           nextWakeAt: null,
         },
@@ -662,9 +664,9 @@ export async function closeHoldingFromTool(
         fromBotName: senderName,
         toBotId: recipient.id,
         toBotName: recipient.name,
-        sourceHoldingId: existing.id,
+        sourceHoldingId: updated.id,
         newHoldingId: created.id,
-        title: existing.title,
+        title: updated.title,
         summary,
       };
     }

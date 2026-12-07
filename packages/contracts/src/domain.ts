@@ -639,6 +639,7 @@ export const ScratchpadItemSchema = z.object({
   lastLookAt: z.string().nullable().optional(),
   attentionAt: z.string().nullable().optional(),
   closedOutcome: z.string().nullable().optional(),
+  handoffRecipient: z.object({ botId: Id, name: z.string() }).optional(),
   planRequired: z.boolean().optional(),
 });
 export type ScratchpadItem = z.infer<typeof ScratchpadItemSchema>;

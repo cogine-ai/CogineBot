@@ -1,5 +1,6 @@
+import type { Route } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import type { Bot, ScratchpadItem, ThreadSnapshot } from "@rakazo/contracts";
+import type { Bot, BotT3Session, ScratchpadItem, ThreadSnapshot } from "@rakazo/contracts";
 import { activeBotId, captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
 
 test("On hand opens with Bot work and applies owner actions", async ({ page }, testInfo) => {
@@ -92,11 +93,20 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
         { ...scope, title: "Remove redundant draft", createdAt: minutesAgo(20) },
       ],
     });
-    await db.prisma.scratchpadItem.updateMany({
+    const standing = await db.prisma.scratchpadItem.findFirstOrThrow({
       where: { ...actor, botId, kind: "standing" },
-      data: { nextWakeAt: minutesAgo(-60), lastLookAt: minutesAgo(65), quietIfNothingNew: true },
     });
-    await db.prisma.t3ThreadBinding.create({
+    const cadenceMinutes = 37;
+    await db.prisma.scratchpadItem.update({
+      where: { id: standing.id },
+      data: {
+        cadenceMinutes,
+        nextWakeAt: minutesAgo(-60),
+        lastLookAt: minutesAgo(65),
+        quietIfNothingNew: true,
+      },
+    });
+    const binding = await db.prisma.t3ThreadBinding.create({
       data: {
         ...actor,
         botId,
@@ -173,19 +183,36 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
     const sessionLink = panel.getByRole("button", { name: "checkout-tests", exact: true });
     await expect(sessionLink).toBeVisible();
     await db.prisma.t3ThreadBinding.update({
-      where: {
-        botId_serverId_t3ThreadId: {
-          botId,
-          serverId: "fixture-server",
-          t3ThreadId: "fixture-tests",
-        },
-      },
+      where: { id: binding.id },
       data: { title: "checkout-verification" },
     });
-    await page.clock.fastForward(15_001);
-    await expect(
-      panel.getByRole("button", { name: "checkout-verification", exact: true }),
-    ).toBeVisible();
+    const timelineUrl = "**/rpc/holdings/timeline";
+    const slowResponse = Promise.withResolvers<void>();
+    let timelineRequests = 0;
+    const delayTimeline = async (route: Route) => {
+      const { json } = route.request().postDataJSON() as { json: { itemId: string } };
+      if (json.itemId === review.id) {
+        timelineRequests += 1;
+        await slowResponse.promise;
+      }
+      await route.continue();
+    };
+    await page.route(timelineUrl, delayTimeline);
+    try {
+      await page.clock.fastForward(15_001);
+      await expect.poll(() => timelineRequests).toBe(1);
+      await page.clock.fastForward(15_001);
+      await page.clock.fastForward(15_001);
+      expect(timelineRequests).toBe(1);
+      slowResponse.resolve();
+      await expect(
+        panel.getByRole("button", { name: "checkout-verification", exact: true }),
+      ).toBeVisible();
+      expect(timelineRequests).toBe(1);
+    } finally {
+      slowResponse.resolve();
+      await page.unroute(timelineUrl, delayTimeline);
+    }
     await expect(sessionLink).toHaveCount(0);
     await captureScreenshot(page, testInfo, "on-hand-details-dark");
     await page.emulateMedia({ colorScheme: "light" });
@@ -197,9 +224,26 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
     await expect(panel.getByRole("button", { name: "Keep the old label" })).toBeVisible();
     await captureScreenshot(page, testInfo, "on-hand-question-light");
     await panel.getByRole("button", { name: "Back to On hand" }).click();
-    await panel.getByRole("button", { name: /Review checkout tests/ }).click();
 
     const changeStatus = () => panel.getByRole("button", { name: "Change status" }).click();
+    await panel.getByRole("button", { name: /On standby/ }).click();
+    await changeStatus();
+    await page.getByRole("menuitem", { name: "Pause" }).click();
+    const standingState = () =>
+      db.prisma.scratchpadItem.findUniqueOrThrow({ where: { id: standing.id } });
+    await expect.poll(standingState).toMatchObject({ status: "parked", nextWakeAt: null });
+    await changeStatus();
+    const resumedAfter = Date.now();
+    await page.getByRole("menuitem", { name: "In progress" }).click();
+    await expect
+      .poll(standingState)
+      .toMatchObject({ status: "open", nextWakeAt: expect.any(Date) });
+    const resumedWakeAt = (await standingState()).nextWakeAt!.getTime() - cadenceMinutes * 60_000;
+    expect(resumedWakeAt).toBeGreaterThanOrEqual(resumedAfter);
+    expect(resumedWakeAt).toBeLessThanOrEqual(Date.now());
+    await panel.getByRole("button", { name: "Back to On hand" }).click();
+    await panel.getByRole("button", { name: /Review checkout tests/ }).click();
+
     await changeStatus();
     await expect(page.getByRole("menuitem", { name: "Pause" })).toBeVisible();
     await captureScreenshot(page, testInfo, "on-hand-status-light");
@@ -222,6 +266,9 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
     await captureScreenshot(page, testInfo, "on-hand-handoff-light");
     await target.click();
     await expect(panel.getByText("Handed off", { exact: true })).toBeVisible();
+    await expect(
+      panel.getByText("Owner", { exact: true }).locator("..").getByText("Noah"),
+    ).toBeVisible();
     await expect
       .poll(() => db.prisma.scratchpadItem.findUnique({ where: { id: transferable.id } }))
       .toMatchObject({ status: "done", closedOutcome: "handed_off: Reassigned by Owner to Noah" });
@@ -250,6 +297,13 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
     await expect(panel.getByText("Review release copy")).toBeVisible();
     await captureScreenshot(page, testInfo, "on-hand-closed-dark");
 
+    await db.prisma.t3ThreadBinding.update({
+      where: { id: binding.id },
+      data: { status: "running", pendingKey: "fixture-pending-request" },
+    });
+    expect(await rpc<BotT3Session[]>(page, "bots/t3Sessions", { botId })).toContainEqual(
+      expect.objectContaining({ title: "checkout-verification", status: "blocked" }),
+    );
     await tree.getByRole("button", { name: /checkout-verification/ }).click();
     await expect(panel).toHaveAttribute("data-panel", "t3-session");
     await page.locator(`[data-roster-bot-id="${recipient.id}"]`).click();

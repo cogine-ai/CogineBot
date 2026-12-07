@@ -30,6 +30,8 @@ export type ScratchpadRow = {
   lastLookAt?: Date | null;
   attentionAt?: Date | null;
   closedOutcome?: string | null;
+  handoffBotId?: string | null;
+  handoffBotName?: string | null;
   planRequired?: boolean;
 };
 
@@ -58,6 +60,9 @@ export function mapScratchpadItem(row: ScratchpadRow) {
       : {}),
     ...(row.attentionAt !== undefined
       ? { attentionAt: row.attentionAt ? row.attentionAt.toISOString() : null }
+      : {}),
+    ...(row.handoffBotId && row.handoffBotName != null
+      ? { handoffRecipient: { botId: row.handoffBotId, name: row.handoffBotName } }
       : {}),
     ...(row.closedOutcome !== undefined ? { closedOutcome: row.closedOutcome } : {}),
     ...(row.planRequired !== undefined ? { planRequired: row.planRequired } : {}),

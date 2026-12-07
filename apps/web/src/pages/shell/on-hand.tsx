@@ -42,7 +42,7 @@ import {
   LoaderCircle,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AskBatchCard, AskCard } from "../../components/AskCard";
 import { formatHoldingNextTime } from "../../lib/holding-summary";
 import { formatRelativeTime } from "../../lib/relative-time";
@@ -172,16 +172,31 @@ export function OnHandPanel({
   const detail = timeline?.itemId === item?.id ? timeline : null;
   const itemId = item?.id;
   const itemVersion = item?.updatedAt;
+  const refreshTimeline = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (!itemId || !rpc.holdings) return;
+    if (!itemId) return;
     const controller = new AbortController();
-    void rpc.holdings
-      .timeline({ botId: bot.id, itemId }, { signal: controller.signal })
-      .then((result) => {
-        if (!controller.signal.aborted) setTimeline({ itemId, ...result });
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
+    let pending = false;
+    refreshTimeline.current = () => {
+      if (pending) return;
+      pending = true;
+      void rpc.holdings
+        .timeline({ botId: bot.id, itemId }, { signal: controller.signal })
+        .then((result) => {
+          if (!controller.signal.aborted) setTimeline({ itemId, ...result });
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          pending = false;
+        });
+    };
+    return () => {
+      refreshTimeline.current = null;
+      controller.abort();
+    };
+  }, [bot.id, itemId]);
+  useEffect(() => {
+    refreshTimeline.current?.();
   }, [bot.id, itemId, itemVersion, activityRevision]);
 
   function select(id: string | null) {
@@ -312,9 +327,8 @@ export function OnHandPanel({
   const question = askMessage && detail?.waitingRunId === askMessage.runId ? askMessage : undefined;
   const questions = question ? askUserBatchQuestions(question.blocks) : undefined;
   const result = item?.closedOutcome?.replace(/^\w+:\s*/, "");
-  const transferTarget = item?.closedOutcome?.startsWith("handed_off:")
-    ? result?.match(/^Reassigned by Owner to (.+)$/)?.[1]
-    : undefined;
+  const handedOff = item?.status === "done" && item.closedOutcome?.startsWith("handed_off:");
+  const ownerName = handedOff ? item.handoffRecipient?.name : bot.name;
 
   const ownerChoices =
     item &&
@@ -508,15 +522,17 @@ export function OnHandPanel({
                   <dd className="wrap-anywhere">{value}</dd>
                 </div>
               ))}
-              <div className="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-2">
-                <dt className="text-muted-foreground">
-                  <Trans>Owner</Trans>
-                </dt>
-                <dd className="flex min-w-0 items-center gap-2">
-                  {transferTarget ?? bot.name}
-                  {ownerMenu(t`Change owner…`)}
-                </dd>
-              </div>
+              {ownerName ? (
+                <div className="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-2">
+                  <dt className="text-muted-foreground">
+                    <Trans>Owner</Trans>
+                  </dt>
+                  <dd className="flex min-w-0 items-center gap-2">
+                    {ownerName}
+                    {ownerMenu(t`Change owner…`)}
+                  </dd>
+                </div>
+              ) : null}
               <div className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2">
                 <dt className="text-muted-foreground">
                   <Trans>For</Trans>

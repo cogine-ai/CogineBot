@@ -4023,7 +4023,7 @@ msgstr "其他来源保持连接，已发出的操作仍可能完成。"
 #: src/components/pages/PageShareControl.tsx
 #: src/pages/Board.tsx
 msgid "Owner"
-msgstr ""
+msgstr "负责人"
 
 #: src/components/pages/PageCard.tsx
 #: src/pages/RoutineNativeEvents.tsx
@@ -8909,3 +8909,15 @@ msgstr "按计划唤醒"
 #: src/pages/shell/on-hand.tsx
 msgid "Waiting on {liveWait}"
 msgstr "等待 {liveWait}"
+
+#: src/pages/Shell.tsx
+msgid "Stuck: {title}"
+msgstr "卡住：{title}"
+
+#: src/pages/Shell.tsx
+msgid "next {time}"
+msgstr "下次 {time}"
+
+#: src/pages/Shell.tsx
+msgid "T3"
+msgstr "T3 会话"

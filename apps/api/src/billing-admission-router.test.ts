@@ -64,6 +64,11 @@ describe("billing admission at actual user-start RPC boundaries", () => {
         c.threads.followUp({ botId: "bot-fake", text: "Hello" }),
     ],
     [
+      "holding reassign",
+      (c: ReturnType<typeof fixture>["client"]) =>
+        c.holdings.reassign({ botId: "bot-fake", itemId: "item-fake", toBotId: "recipient-fake" }),
+    ],
+    [
       "answer",
       (c: ReturnType<typeof fixture>["client"]) =>
         c.threads.answer({
