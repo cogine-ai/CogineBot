@@ -11,7 +11,12 @@ on:
     paths:
       - ".dockerignore"
       - ".github/workflows/publish-server-image.yml"
-      - "apps/**"
+      - "apps/api/**"
+      - "apps/web/**"
+      - "apps/worker/**"
+      - "apps/desktop/package.json"
+      - "apps/mobile/package.json"
+      - "apps/www/package.json"
       - "infra/compose/**"
       - "infra/sandboxes/computer/**"
       - "infra/updater/**"
@@ -32,7 +37,7 @@ concurrency:
   # Tag runs share the moving stable aliases, so an older run must not publish after a newer one.
   group: publish-server-image-${{ startsWith(github.ref, 'refs/tags/v') && 'stable' || github.ref }}
   queue: ${{ github.event_name == 'pull_request' && 'single' || 'max' }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   installer-smoke:

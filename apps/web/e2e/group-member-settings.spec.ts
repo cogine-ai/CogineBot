@@ -2,6 +2,8 @@ import type { Locator, Page, Route } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import { captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
 
+test.describe.configure({ mode: "parallel" });
+
 type GroupRow = {
   id: string;
   name: string;
