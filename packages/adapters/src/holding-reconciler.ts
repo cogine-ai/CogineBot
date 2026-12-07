@@ -1,6 +1,6 @@
 import type { JobPublisher, NotificationProvider } from "@rakazo/adapter-kit";
 import { holdingWakeJob, runContinueJob } from "@rakazo/adapter-kit";
-import { HOLDING_TRIGGER, WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import { HOLDING_TRIGGER } from "@rakazo/contracts";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import {
@@ -27,6 +27,7 @@ import {
 
 const RECONCILE_BATCH_SIZE = 100;
 const HOLDING_WAKE_SETTLE_MS = 60_000;
+const WORK_POOL_MAX_REDISPATCHES = 2;
 
 export type HoldingReconcilerDeps = {
   prisma: PrismaClient;
@@ -98,49 +99,34 @@ async function sendStuckNotification(
     .catch((error) => getLogger().warn("holding stuck notification failed", error));
 }
 
-type WorkPoolHoldingWakeContext = {
-  isLinked: boolean;
-  workPoolSourceRunId: string | null;
-  workPoolScope: string | null;
-};
-
-async function loadWorkPoolWakeContext(
+async function workPoolHandlesMissingPlan(
   tx: Prisma.TransactionClient,
   holding: { id: string; spaceId: string; botId: string },
-): Promise<WorkPoolHoldingWakeContext> {
-  if (typeof tx.workPoolDispatch?.findFirst !== "function") {
-    return { isLinked: false, workPoolSourceRunId: null, workPoolScope: null };
-  }
+): Promise<boolean> {
+  if (typeof tx.workPoolDispatch?.findFirst !== "function") return false;
   const dispatch = await tx.workPoolDispatch.findFirst({
     where: { holdingId: holding.id },
     select: {
-      runId: true,
       botId: true,
       spaceId: true,
-      run: {
-        select: {
-          id: true,
-          spaceId: true,
-          botId: true,
-          workPoolScope: true,
-        },
-      },
+      progressed: true,
+      noticed: true,
+      redispatches: true,
+      run: { select: { spaceId: true } },
     },
   });
-  if (!dispatch) {
-    return { isLinked: false, workPoolSourceRunId: null, workPoolScope: null };
-  }
+  if (!dispatch) return false;
   const sameScope =
     (dispatch.spaceId ?? dispatch.run?.spaceId) === holding.spaceId &&
     dispatch.botId === holding.botId;
-  if (!sameScope || !dispatch.runId || !dispatch.run) {
-    return { isLinked: true, workPoolSourceRunId: null, workPoolScope: null };
-  }
-  return {
-    isLinked: true,
-    workPoolSourceRunId: dispatch.run.id,
-    workPoolScope: dispatch.run.workPoolScope,
-  };
+  // Once a Bot has progressed on the board (e.g. claimed or commented), work pool tick() stops
+  // redispatching the revision, so holding-reconciler preserves missing-plan recovery for it.
+  return (
+    sameScope &&
+    !dispatch.progressed &&
+    !dispatch.noticed &&
+    dispatch.redispatches < WORK_POOL_MAX_REDISPATCHES
+  );
 }
 
 async function loadLiveWaits(
@@ -333,10 +319,10 @@ export async function processHoldingWake(
 
     const targetThreadId = await resolveTargetThreadId(tx, holding);
     const waits = await loadLiveWaits(tx, holding, targetThreadId, holding.bot.archivedAt !== null);
-    const workPoolContext = await loadWorkPoolWakeContext(tx, holding);
+    const managedByWorkPool = await workPoolHandlesMissingPlan(tx, holding);
     const decision = decideHoldingWake(
       holding,
-      { ...waits, isWorkPoolManaged: workPoolContext.isLinked },
+      { ...waits, isWorkPoolManaged: managedByWorkPool },
       now,
     );
     if (decision.action === "none" || decision.action === "wait") {
@@ -350,16 +336,7 @@ export async function processHoldingWake(
       botId: holding.botId,
       threadId: targetThreadId,
     };
-    const wakeRunMetadata = workPoolContext.workPoolSourceRunId
-      ? {
-          trigger: WORK_POOL_TRIGGER,
-          origin: WORK_POOL_TRIGGER,
-          workPoolSourceRunId: workPoolContext.workPoolSourceRunId,
-          workPoolScope: workPoolContext.workPoolScope,
-        }
-      : {
-          trigger: HOLDING_TRIGGER,
-        };
+    const wakeRunMetadata = { trigger: HOLDING_TRIGGER };
 
     if (decision.action === "settle_delivery") {
       const wakeKey = holding.wakeKey!;

@@ -908,6 +908,11 @@ export const builtinAgentTools: ConnectorTool[] = [
           type: "string",
           description: "Teammate bot ID when you hold this on their behalf.",
         },
+        workPoolItemId: {
+          type: "string",
+          description:
+            "Work pool item ID from work_pool_list when this holding tracks follow-up work on a board item.",
+        },
         status: {
           type: "string",
           enum: ["open", "parked"],
@@ -943,6 +948,11 @@ export const builtinAgentTools: ConnectorTool[] = [
       type: "object",
       properties: {
         id: { type: "string", description: 'Item id, or "standing" for your standing duties.' },
+        workPoolItemId: {
+          type: "string",
+          description:
+            "Work pool item ID from work_pool_list when linking this holding to a board item.",
+        },
         title: { type: "string" },
         status: { type: "string", enum: ["open", "parked"] },
         notes: { type: "string", description: "Replaces all of the notes." },

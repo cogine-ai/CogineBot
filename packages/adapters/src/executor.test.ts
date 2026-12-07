@@ -1284,6 +1284,9 @@ describe("userTurnInstructions", () => {
       expect(formula).toContain(
         "Ask the owner before anything irreversible, costly or outside your bounds.",
       );
+      expect(formula).toContain(
+        "When there is a clear recommendation and the choice is reversible, go with it and tell the owner instead of stopping to ask.",
+      );
       expect(formula.split("\n")).toHaveLength(5);
     });
 

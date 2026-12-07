@@ -79,6 +79,19 @@ function recordedResult(result: string | null, item: string): string {
   }
 }
 
+const MAX_WORK_POOL_CONCLUSION_CHARS = 1_000;
+
+function botAuthoredWorkPoolSummary(
+  text: string | null | undefined,
+  link: string | null,
+): string | undefined {
+  if (!text) return undefined;
+  const cleaned = workPoolDiagnostic(text).slice(0, MAX_WORK_POOL_CONCLUSION_CHARS).trim();
+  if (!cleaned || cleaned === WORK_POOL_NO_WORK || cleaned === "NO_RESPONSE") return undefined;
+  if (link && !cleaned.includes(link)) return `${cleaned}\n${link}`;
+  return cleaned;
+}
+
 /**
  * The caller holds the thread row lock. A dispatch and its T3 deliveries share
  * the dispatch run's message receipt, even if multiple deliveries finish.
@@ -93,10 +106,9 @@ export async function writeWorkPoolConclusionInTransaction(
     finalText: string | null;
   },
 ): Promise<number | undefined> {
-  let targetRunId = input.runId;
-  let run = await tx.run.findFirst({
+  const run = await tx.run.findFirst({
     where: {
-      id: targetRunId,
+      id: input.runId,
       threadId: input.threadId,
       spaceId: input.spaceId,
       botId: input.botId,
@@ -111,59 +123,13 @@ export async function writeWorkPoolConclusionInTransaction(
       workPoolFinalText: true,
       workPoolResult: true,
       workPoolDeliveryOutcome: true,
-      holdingId: true,
       status: true,
       error: true,
       userId: true,
     },
   });
-  // A holding timer wake carries workPoolSourceRunId without workPoolItemUrl; once it settles,
-  // re-evaluate the root dispatch run so a deferred conclusion posts after the timer follow-up.
-  if (!run && !delivery) {
-    const wake = await tx.run.findFirst({
-      where: {
-        id: input.runId,
-        threadId: input.threadId,
-        spaceId: input.spaceId,
-        botId: input.botId,
-        trigger: WORK_POOL_TRIGGER,
-        origin: WORK_POOL_TRIGGER,
-        workPoolItemUrl: null,
-        workPoolSourceRunId: { not: null },
-        holdingId: { not: null },
-        clientNonce: { startsWith: "holding:" },
-        status: "completed",
-        error: null,
-      },
-      select: { workPoolSourceRunId: true },
-    });
-    if (wake?.workPoolSourceRunId) {
-      targetRunId = wake.workPoolSourceRunId;
-      run = await tx.run.findFirst({
-        where: {
-          id: targetRunId,
-          threadId: input.threadId,
-          spaceId: input.spaceId,
-          botId: input.botId,
-          trigger: WORK_POOL_TRIGGER,
-          origin: WORK_POOL_TRIGGER,
-          workPoolItemUrl: { not: null },
-          workPoolConclusionMessageId: null,
-        },
-        select: {
-          workPoolItemUrl: true,
-          workPoolFinalText: true,
-          workPoolResult: true,
-          workPoolDeliveryOutcome: true,
-          holdingId: true,
-          status: true,
-          error: true,
-          userId: true,
-        },
-      });
-    }
-  }
   if (!run) return;
+  const link = run.workPoolItemUrl && workPoolItemLink(run.workPoolItemUrl);
   const delivered =
     delivery?.outcome === "completed" && delivery.finalText === WORK_POOL_NO_WORK
       ? "no_work"
@@ -175,7 +141,7 @@ export async function writeWorkPoolConclusionInTransaction(
   );
   if (deliveryOutcome && deliveryOutcome !== run.workPoolDeliveryOutcome) {
     await tx.run.update({
-      where: { id: targetRunId },
+      where: { id: input.runId },
       data: { workPoolDeliveryOutcome: deliveryOutcome },
     });
   }
@@ -187,7 +153,7 @@ export async function writeWorkPoolConclusionInTransaction(
         threadId: input.threadId,
         botId: input.botId,
         userId: run.userId,
-        workPoolRunId: targetRunId,
+        workPoolRunId: input.runId,
         watching: true,
         OR: [{ terminalRunId: null }, { wakeKey: { not: null } }],
         ...(delivery && { id: { not: delivery.bindingId } }),
@@ -195,21 +161,7 @@ export async function writeWorkPoolConclusionInTransaction(
       select: { id: true },
     });
     if (outstanding) return;
-    if (run.holdingId) {
-      const openHoldingWait = await tx.scratchpadItem.findFirst({
-        where: {
-          id: run.holdingId,
-          spaceId: input.spaceId,
-          botId: input.botId,
-          status: "open",
-          OR: [{ nextWakeAt: { not: null } }, { wakeKey: { not: null } }],
-        },
-        select: { id: true },
-      });
-      if (openHoldingWait) return;
-    }
   }
-  const link = run.workPoolItemUrl && workPoolItemLink(run.workPoolItemUrl);
   const item = link ? `[work item](${link})` : "work item";
   const outcome =
     run.status === "completed"
@@ -218,6 +170,10 @@ export async function writeWorkPoolConclusionInTransaction(
         : (deliveryOutcome ??
           (run.workPoolFinalText === WORK_POOL_NO_WORK ? "no_work" : "completed"))
       : run.status;
+  const botSummary =
+    outcome === "completed"
+      ? botAuthoredWorkPoolSummary(delivery?.finalText ?? run.workPoolFinalText, link || null)
+      : undefined;
   const text =
     outcome === "failed"
       ? `I couldn't finish processing the ${item}.`
@@ -227,7 +183,7 @@ export async function writeWorkPoolConclusionInTransaction(
           ? `I couldn't verify the executor result for the ${item}.`
           : outcome === "no_work" && !run.workPoolResult
             ? `No action was needed on the ${item}.`
-            : recordedResult(run.workPoolResult, item);
+            : (botSummary ?? recordedResult(run.workPoolResult, item));
   const blocks: MessageBlock[] = [{ kind: "text", text }];
   const message = await createThreadMessageInTransaction(tx, {
     threadId: input.threadId,
@@ -237,7 +193,7 @@ export async function writeWorkPoolConclusionInTransaction(
     markUnread: true,
   });
   await tx.run.update({
-    where: { id: targetRunId },
+    where: { id: input.runId },
     data: { workPoolConclusionMessageId: message.id },
   });
   const event = await appendEventInTransaction(tx, {

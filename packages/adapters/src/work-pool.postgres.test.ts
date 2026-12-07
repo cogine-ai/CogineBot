@@ -9,7 +9,7 @@ import type {
   MemoryStore,
   NotificationMessage,
 } from "@rakazo/adapter-kit";
-import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import { HOLDING_TRIGGER, WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { isBackgroundRunTrigger } from "@rakazo/core";
 import {
   answerRunInput,
@@ -27,7 +27,7 @@ import { createRunExecutor } from "./executor.js";
 import { FakeSandboxProvider } from "./fake-sandbox.js";
 import { GitHubWorkPool } from "./github-work-pool.js";
 import { processHoldingWake, reconcileHoldings } from "./holding-reconciler.js";
-import { updateHoldingFromTool } from "./holding-tools.js";
+import { addHoldingFromTool } from "./holding-tools.js";
 import { LocalAgentHomeStore } from "./home.js";
 import { partitionRuntimeTools } from "./pi-agent-tools.js";
 import { createRunTrust } from "./run-trust.js";
@@ -43,6 +43,7 @@ import {
 import { pollT3Thread, reconcileT3ThreadWatches } from "./t3-thread-poll.js";
 import { t3WakeNonce } from "./t3-thread-wake.js";
 import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
+import type { WorkPoolOwnerNotice } from "./work-pool.js";
 import { createWorkPool } from "./work-pool.js";
 import { parseWorkPoolConfig } from "./work-pool-config.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
@@ -646,8 +647,7 @@ describePostgres("GitHub Projects work pool", () => {
           body: "Fix empty input in original T3 session fixture-t3-thread",
         }),
       ).toEqual({ stage: stages.development, owner: null });
-      // Immediate handoff woke Coding without waiting for tick(); a subsequent tick does not double-dispatch.
-      expect(await work.tick()).toBe(0);
+      expect(await work.tick()).toBe(1);
       const fixAssignment = (await runFor("first"))!;
       expect(fixAssignment.botId).toBe(coding.botId);
       expect(fixAssignment.run?.task.prompt).toContain("fixture-t3-thread");
@@ -657,7 +657,7 @@ describePostgres("GitHub Projects work pool", () => {
       expect(
         await work.tool(fix, "work_pool_move", { stage: stages.review, body: "Fixed; recheck" }),
       ).toEqual({ stage: stages.review, owner: null });
-      expect(await work.tick()).toBe(0);
+      expect(await work.tick()).toBe(1);
       const recheck = await lease((await runFor("first"))!.runId!);
       expect(await work.tool(recheck, "work_pool_claim", {})).toEqual({ owner: "Review" });
       expect(
@@ -666,7 +666,7 @@ describePostgres("GitHub Projects work pool", () => {
           body: "Original finding cleared; test the reviewed head",
         }),
       ).toEqual({ stage: stages.testing, owner: null });
-      expect(await work.tick()).toBe(0);
+      expect(await work.tick()).toBe(1);
       const testing = (await runFor("first"))!;
       expect(testing.botName).toBe("Testing");
       expect(testing.run?.task.prompt).toContain(
@@ -1506,12 +1506,16 @@ describePostgres("GitHub Projects work pool", () => {
       await prisma.run.delete({ where: { id: stoppedRun.id } });
       expect(await Promise.all([makePool().tick(), makePool().tick()])).toEqual([0, 0]);
       expect(await makePool().tick()).toBe(0);
-      // During the 60s outbox backoff window, the sender keeps holding the item without emitting a manual-review stall.
+      // During the 60s outbox backoff window, no manual-review stall notice is emitted yet.
       const stoppedDispatch = await runFor(stopped.id);
-      expect(stoppedDispatch?.holdingId).toBeTruthy();
+      expect(stoppedDispatch?.pendingWrite).toMatchObject({
+        step: "clear_owner",
+        retryAttempts: 1,
+        nextRetryAt: expect.any(String),
+      });
       expect(
-        await prisma.scratchpadItem.findUnique({ where: { id: stoppedDispatch!.holdingId! } }),
-      ).toMatchObject({ status: "open", attentionAt: null });
+        await noticesWith(stoppedRun.threadId, "owner field was cleared and verified"),
+      ).toHaveLength(0);
       expect(writes).toEqual(["comment", "release"]);
       expect(stopped).toMatchObject({ owner: null, stage: { name: stages.review } });
 
@@ -2279,7 +2283,7 @@ describePostgres("GitHub Projects work pool delivery", () => {
           },
         ],
       });
-      expect(await work.tick()).toBe(0);
+      expect(await work.tick()).toBe(1);
       const fixAssignment = (await runFor("first"))!;
       expect(fixAssignment.botId).toBe(coding.botId);
       expect(fixAssignment.run?.task.prompt).toContain("fixture-t3-thread");
@@ -2482,7 +2486,7 @@ describePostgres("GitHub Projects work pool delivery", () => {
           blocks: [
             {
               kind: "text",
-              text: "I sent the [work item](https://github.com/fixture/repo/issues/1) for review.",
+              text: "Synthetic executor report\nhttps://github.com/fixture/repo/issues/1",
             },
           ],
         });
@@ -2495,8 +2499,7 @@ describePostgres("GitHub Projects work pool delivery", () => {
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
-      // Immediate handoff already woke Review when Coding moved the item; tick does not double-dispatch.
-      expect(await work.tick()).toBe(0);
+      expect(await work.tick()).toBe(1);
       const recheck = await lease((await runFor("first"))!.runId!);
       const pullRequest = "https://github.com/fixture/repo/pull/21";
       const files = `${pullRequest}/files#diff-fixture`;
@@ -2653,7 +2656,7 @@ describePostgres("GitHub Projects work pool delivery", () => {
           body: "Original finding cleared; test the reviewed head",
         }),
       ).toEqual({ stage: stages.testing, owner: null });
-      expect(await work.tick()).toBe(0);
+      expect(await work.tick()).toBe(1);
       const testing = (await runFor("first"))!;
       expect(testing.botName).toBe("Testing");
       expect(testing.run?.task.prompt).toContain(
@@ -2883,165 +2886,371 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
         botsByName[name] = { id: created.id, threadId: created.thread!.id };
       }
 
-      // 1. Timer test: Bot sets a 40-minute timer, run ends -> tick() does NOT redispatch.
-      //    When timer fires, wake run carries WORK_POOL_TRIGGER + sourceRunId + scope and has work_pool_* access.
+      const generalBot = await prisma.bot.create({
+        data: {
+          spaceId,
+          userId,
+          name: "General",
+          color: "slate",
+          thread: { create: { spaceId, userId } },
+        },
+        include: { thread: { select: { id: true } } },
+      });
+
+      const createLeasedRun = async (
+        bot: { id: string; threadId: string },
+        trigger: string,
+        origin = "human",
+      ) => {
+        const task = await prisma.task.create({
+          data: {
+            spaceId,
+            userId,
+            botId: bot.id,
+            threadId: bot.threadId,
+            status: "running",
+            prompt: "wake",
+          },
+        });
+        const created = await prisma.run.create({
+          data: {
+            spaceId,
+            userId,
+            botId: bot.id,
+            threadId: bot.threadId,
+            taskId: task.id,
+            status: "running",
+            trigger,
+            origin,
+            leaseOwner: "worker-1",
+            leaseFence: 1,
+            leaseExpiresAt: new Date(Date.now() + 60_000),
+          },
+        });
+        return {
+          id: created.id,
+          spaceId: created.spaceId,
+          botId: created.botId,
+          userId: created.userId,
+          threadId: created.threadId,
+          trigger: created.trigger,
+          workerId: "worker-1",
+          fence: 1,
+        };
+      };
+
+      // 1. Platform does NOT create a holding on dispatch. Bot creates its own 40m holding with
+      //    explicit workPoolItemId -> tick() respects the timer and does NOT redispatch.
+      //    When the timer fires, the holding wake runs with normal HOLDING_TRIGGER and still has
+      //    full work_pool_* access (work_pool_list + explicit itemId), and moving to Review does
+      //    NOT auto-create a holding or auto-wake Review.
       const timed = makeItem("101", stages.development);
       items.push(timed);
       expect(await work.tick()).toBe(1);
       const timedDispatch = (await runFor("101"))!;
-      expect(timedDispatch.holdingId).toBeTruthy();
-      expect(timedDispatch.run?.holdingId).toBe(timedDispatch.holdingId);
-
-      const timedHolding = await prisma.scratchpadItem.findUniqueOrThrow({
-        where: { id: timedDispatch.holdingId! },
-      });
-      expect(timedHolding).toMatchObject({
-        botId: botsByName.Coding!.id,
-        status: "open",
-        planRequired: true,
-        nextWakeAt: null,
-      });
+      expect(timedDispatch.holdingId).toBeNull();
+      expect(timedDispatch.run?.holdingId).toBeNull();
 
       const timedRun = await lease(timedDispatch.runId!);
-      expect(await work.tool(timedRun, "work_pool_claim", {})).toEqual({ owner: "Coding" });
-      const updated = await updateHoldingFromTool(
+      expect(
+        await work.tool(timedRun, "work_pool_claim", {
+          update: "已领卡 #101，先检查 CI 配置并补测试。",
+        }),
+      ).toEqual({ owner: "Coding" });
+      // Claim update lands in the Bot's own chat with the item link, and re-claiming with the same run is idempotent.
+      expect(
+        await work.tool(timedRun, "work_pool_claim", {
+          update: "已领卡 #101，先检查 CI 配置并补测试。",
+        }),
+      ).toEqual({ owner: "Coding" });
+      const claimMessages = await prisma.message.findMany({
+        where: { threadId: botsByName.Coding!.threadId, role: "bot", runId: timedRun.id },
+        select: { blocks: true },
+      });
+      expect(claimMessages).toEqual([
+        {
+          blocks: [
+            {
+              kind: "text",
+              text: "已领卡 #101，先检查 CI 配置并补测试。 https://github.com/fixture/repo/issues/101",
+            },
+          ],
+        },
+      ]);
+
+      // Bot itself creates a 40-minute holding and links it explicitly via workPoolItemId.
+      const createdHolding = await addHoldingFromTool(
         { prisma, now: () => currentClock },
         {
           spaceId,
           botId: botsByName.Coding!.id,
           userId,
-          id: timedHolding.id,
+          title: "Card 101 CI follow-up",
+          notes: "Waiting for CI checks",
+          threadId: botsByName.Coding!.threadId,
           next: { afterMinutes: 40, note: "Recheck CI before moving to review" },
         },
       );
-      expect("item" in updated).toBe(true);
-      await prisma.run.update({
-        where: { id: timedRun.id },
-        data: { status: "completed", completedAt: currentClock },
+      expect("item" in createdHolding).toBe(true);
+      const timedHoldingId = "item" in createdHolding ? createdHolding.item.id : "";
+      expect(await work.linkHolding(timedRun, "101", timedHoldingId)).toBe(true);
+
+      const timedAttempt = await prisma.attempt.create({
+        data: { runId: timedRun.id, fence: timedRun.fence, status: "running" },
+      });
+      await finalizeRun(prisma, {
+        spaceId,
+        threadId: botsByName.Coding!.threadId,
+        botId: botsByName.Coding!.id,
+        runId: timedRun.id,
+        taskId: timedRun.taskId,
+        attemptId: timedAttempt.id,
+        leaseFence: timedRun.fence,
+        leaseOwner: timedRun.workerId,
+        outcome: "completed",
+        blocks: [],
+        workPoolFinalText: "已触发 CI，卡仍在待开发，40 分钟后我再来复查。",
+      });
+      const concludedRoot = await prisma.run.findUniqueOrThrow({ where: { id: timedRun.id } });
+      expect(concludedRoot.workPoolConclusionMessageId).toBeTruthy();
+      expect(
+        await prisma.message.findUnique({
+          where: { id: concludedRoot.workPoolConclusionMessageId! },
+        }),
+      ).toMatchObject({
+        blocks: [
+          {
+            kind: "text",
+            text: "已触发 CI，卡仍在待开发，40 分钟后我再来复查。\nhttps://github.com/fixture/repo/issues/101",
+          },
+        ],
       });
 
-      // Tick must recognize the open holding with a 40-minute timer as active and skip redispatch.
+      // Tick must recognize the Bot's linked open holding with a 40-minute timer as active and skip redispatch.
       currentClock = new Date(currentClock.getTime() + 5 * 60_000);
       expect(await work.tick()).toBe(0);
       expect((await runFor("101"))?.runId).toBe(timedRun.id);
 
-      // Advance past 40 minutes: holding-reconciler wakes Coding with work_pool trigger/source/scope.
+      // Advance past 40 minutes: holding-reconciler wakes Coding with normal HOLDING_TRIGGER.
       currentClock = new Date(currentClock.getTime() + 36 * 60_000);
       expect(
         await processHoldingWake(
           { prisma, jobs, events, notifications },
-          timedHolding.id,
+          timedHoldingId,
           currentClock,
         ),
       ).toBe("acted");
       const refreshedHolding = await prisma.scratchpadItem.findUniqueOrThrow({
-        where: { id: timedHolding.id },
+        where: { id: timedHoldingId },
       });
       expect(refreshedHolding.wakeRunId).toBeTruthy();
       const wakeRun = await prisma.run.findUniqueOrThrow({
         where: { id: refreshedHolding.wakeRunId! },
       });
       expect(wakeRun).toMatchObject({
-        trigger: WORK_POOL_TRIGGER,
-        origin: WORK_POOL_TRIGGER,
-        holdingId: timedHolding.id,
-        workPoolSourceRunId: timedRun.id,
-        workPoolScope: timedDispatch.run!.workPoolScope,
+        trigger: HOLDING_TRIGGER,
+        holdingId: timedHoldingId,
       });
 
-      // The timer-woken run is authorized for work_pool_* tools and moves the card -> 0s wake for Review.
+      // On the normal HOLDING_TRIGGER run, Coding still has full work_pool_* access.
       const leasedWake = await lease(wakeRun.id);
       expect(await work.describeAssignment(leasedWake)).toMatchObject({
         runId: timedRun.id,
         moveTargets: expect.arrayContaining([stages.review]),
       });
+      expect(await work.tool(leasedWake, "work_pool_list", {})).toMatchObject({
+        stages: [stages.development],
+        items: [
+          expect.objectContaining({
+            itemId: "101",
+            stage: stages.development,
+            owner: "Coding",
+            ownedByMe: true,
+          }),
+        ],
+      });
       expect(
         await work.tool(leasedWake, "work_pool_move", {
+          itemId: "101",
           stage: stages.review,
           body: "CI green, ready for review",
         }),
-      ).toEqual({ stage: stages.review, owner: null });
-      await prisma.run.update({ where: { id: wakeRun.id }, data: { status: "completed" } });
+      ).toEqual({ stage: stages.review, owner: null, holdingClosed: true });
+      await prisma.run.update({ where: { id: leasedWake.id }, data: { status: "completed" } });
 
-      // Sender holding closed as handed_off; Review immediately received a new holding and queued run without tick().
+      // Coding's linked holding closed; platform did NOT create any holding or run for Review.
       expect(
-        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: timedHolding.id } }),
+        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: timedHoldingId } }),
       ).toMatchObject({
         status: "done",
         closedOutcome: expect.stringContaining("handed_off:"),
       });
-      const reviewDispatch = (await runFor("101"))!;
-      expect(reviewDispatch.botName).toBe("Review");
-      expect(reviewDispatch.holdingId).toBeTruthy();
-      expect(reviewDispatch.holdingId).not.toBe(timedHolding.id);
-      expect(
-        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: reviewDispatch.holdingId! } }),
-      ).toMatchObject({
-        botId: botsByName.Review!.id,
-        forBotId: botsByName.Coding!.id,
-        status: "open",
-      });
-      // Subsequent tick does not double-dispatch Review.
-      expect(await work.tick()).toBe(0);
+      expect((await runFor("101"))?.botName).toBe("Coding");
+      expect(await prisma.scratchpadItem.count({ where: { botId: botsByName.Review!.id } })).toBe(
+        0,
+      );
 
-      // 2. Single fallback authority: run ends WITHOUT a timer -> holding-reconciler skips missing-plan
-      //    fallback, and workPool.tick() wakes Review exactly once, reusing the same holdingId.
-      const reviewRunId = reviewDispatch.runId!;
-      await prisma.run.update({
-        where: { id: reviewRunId },
-        data: { status: "completed", completedAt: currentClock },
+      // 2. Role Bot on non-work_pool trigger (bot_message / user) uses work_pool_list + explicit itemId
+      //    BEFORE tick() ever dispatches it; platform refuses to guess when itemId is omitted, and
+      //    non-role Bots are denied. Human-stage move defers notification via onHumanStageMove hook.
+      const nonRoleRun = await createLeasedRun(
+        { id: generalBot.id, threadId: generalBot.thread!.id },
+        "user",
+      );
+      expect(await work.describeAssignment(nonRoleRun)).toBeUndefined();
+      expect(await work.tool(nonRoleRun, "work_pool_list", {})).toHaveProperty("error");
+      await prisma.run.update({ where: { id: nonRoleRun.id }, data: { status: "completed" } });
+
+      const reviewMsgRun = await createLeasedRun(botsByName.Review!, "bot_message", "bot_peer");
+      expect(await work.describeAssignment(reviewMsgRun)).toMatchObject({
+        moveTargets: expect.arrayContaining([stages.acceptance, stages.decision]),
       });
-      currentClock = new Date(currentClock.getTime() + 5 * 60_000);
+      // Omitting itemId on an unbound run fails closed (never guesses a card).
+      expect(await work.tool(reviewMsgRun, "work_pool_read", {})).toMatchObject({
+        error: expect.stringContaining("itemId"),
+      });
+      expect(await work.tool(reviewMsgRun, "work_pool_list", {})).toMatchObject({
+        stages: [stages.review],
+        items: [
+          expect.objectContaining({
+            itemId: "101",
+            stage: stages.review,
+            owner: null,
+            ownedByMe: false,
+          }),
+        ],
+      });
+      expect(await work.tool(reviewMsgRun, "work_pool_read", { itemId: "101" })).toMatchObject({
+        itemId: "101",
+        title: "Card 101",
+        stage: stages.review,
+      });
+      expect(
+        await work.tool(reviewMsgRun, "work_pool_claim", {
+          itemId: "101",
+          update: "已接手审查 #101，开始看改动。",
+        }),
+      ).toEqual({ owner: "Review" });
+
+      sentNotifications.length = 0;
+      const deferredNotices: WorkPoolOwnerNotice[] = [];
+      expect(
+        await work.tool(
+          reviewMsgRun,
+          "work_pool_move",
+          {
+            itemId: "101",
+            stage: stages.acceptance,
+            body: "LGTM, ready for owner acceptance",
+          },
+          undefined,
+          undefined,
+          { onHumanStageMove: (notice) => deferredNotices.push(notice) },
+        ),
+      ).toEqual({ stage: stages.acceptance, owner: null });
+      // Deferred hook captures the human-stage fallback instead of eagerly pushing over the Bot.
+      expect(sentNotifications).toHaveLength(0);
+      expect(deferredNotices).toHaveLength(1);
+      expect(deferredNotices[0]).toMatchObject({ kind: "ready", botId: botsByName.Review!.id });
+      // If the Bot forgot to call notify_owner, delivering the fallback pushes once and dedupes.
+      await work.deliverOwnerFallback(deferredNotices[0]!);
+      await work.deliverOwnerFallback(deferredNotices[0]!);
+      expect(sentNotifications).toHaveLength(1);
+      expect(sentNotifications[0]).toMatchObject({
+        kind: "ready",
+        botId: botsByName.Review!.id,
+        body: expect.stringContaining("Card 101"),
+      });
+      await prisma.run.update({ where: { id: reviewMsgRun.id }, data: { status: "completed" } });
+
+      // 3. Single fallback authority + Codex P2 (4820711520):
+      //    - Unprogressed dispatch with a linked holding missing nextWakeAt -> holding-reconciler skips,
+      //      tick() redispatches once reusing holdingId.
+      //    - Progressed dispatch (claimed) with a linked holding missing nextWakeAt -> tick() stops
+      //      redispatching, and holding-reconciler DOES recover it past the 2m grace window.
+      const fallbackItem = makeItem("105", stages.development);
+      items.push(fallbackItem);
+      expect(await work.tick()).toBe(1);
+      const fbDispatch = (await runFor("105"))!;
+      const fbRun = await lease(fbDispatch.runId!);
+      const fbHoldingRes = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Coding!.id,
+          userId,
+          title: "Card 105 follow-up",
+          threadId: botsByName.Coding!.threadId,
+          next: { afterMinutes: 10 },
+        },
+      );
+      const fbHoldingId = "item" in fbHoldingRes ? fbHoldingRes.item.id : "";
+      expect(await work.linkHolding(fbRun, "105", fbHoldingId)).toBe(true);
       await prisma.scratchpadItem.update({
-        where: { id: reviewDispatch.holdingId! },
-        data: { updatedAt: new Date(currentClock.getTime() - 5 * 60_000) },
+        where: { id: fbHoldingId },
+        data: { nextWakeAt: null, updatedAt: new Date(currentClock.getTime() - 5 * 60_000) },
       });
-      const runsBeforeFallback = await prisma.run.count({
-        where: { botId: botsByName.Review!.id, holdingId: reviewDispatch.holdingId! },
+      await prisma.run.update({
+        where: { id: fbRun.id },
+        data: { status: "completed", completedAt: new Date(currentClock.getTime() - 5 * 60_000) },
       });
+      // Unprogressed: holding-reconciler skips; tick() redispatches once and keeps holdingId.
       expect(await reconcileHoldings({ prisma, jobs, events, notifications }, currentClock)).toBe(
         0,
       );
       expect(await work.tick()).toBe(1);
-      const runsAfterFallback = await prisma.run.count({
-        where: { botId: botsByName.Review!.id, holdingId: reviewDispatch.holdingId! },
+      const fbRedispatched = (await runFor("105"))!;
+      expect(fbRedispatched.holdingId).toBe(fbHoldingId);
+      expect(fbRedispatched.redispatches).toBe(1);
+
+      // Now Coding claims (progressed = true) and finishes without setting nextWakeAt.
+      const fbRun2 = await lease(fbRedispatched.runId!);
+      expect(await work.tool(fbRun2, "work_pool_claim", {})).toEqual({ owner: "Coding" });
+      await prisma.run.update({
+        where: { id: fbRun2.id },
+        data: { status: "completed", completedAt: currentClock },
       });
-      expect(runsAfterFallback - runsBeforeFallback).toBe(1);
-      const redispatchedReview = (await runFor("101"))!;
-      expect(redispatchedReview.holdingId).toBe(reviewDispatch.holdingId);
-      expect(redispatchedReview.redispatches).toBe(1);
-
-      // 3. Human-stage handoff: Review moves 101 to Acceptance -> closes holding and notifies Owner with kind "ready".
-      const leasedReview = await lease(redispatchedReview.runId!);
-      expect(await work.tool(leasedReview, "work_pool_claim", {})).toEqual({ owner: "Review" });
-      sentNotifications.length = 0;
-      expect(
-        await work.tool(leasedReview, "work_pool_move", {
-          stage: stages.acceptance,
-          body: "LGTM, ready for owner acceptance",
-        }),
-      ).toEqual({ stage: stages.acceptance, owner: null });
-      expect(
-        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: reviewDispatch.holdingId! } }),
-      ).toMatchObject({ status: "done", closedOutcome: expect.stringContaining("handed_off:") });
-      expect(sentNotifications).toContainEqual(
-        expect.objectContaining({
-          kind: "ready",
-          botId: botsByName.Review!.id,
-          body: expect.stringContaining("Card 101"),
-        }),
+      currentClock = new Date(currentClock.getTime() + 5 * 60_000);
+      await prisma.scratchpadItem.update({
+        where: { id: fbHoldingId },
+        data: { nextWakeAt: null, updatedAt: new Date(currentClock.getTime() - 5 * 60_000) },
+      });
+      // Progressed: tick() skips, and holding-reconciler recovers the missing-plan holding.
+      expect(await work.tick()).toBe(0);
+      expect(await reconcileHoldings({ prisma, jobs, events, notifications }, currentClock)).toBe(
+        1,
       );
-      await prisma.run.update({ where: { id: leasedReview.id }, data: { status: "completed" } });
+      // Clean up 105 so Coding is free for tests 4-6.
+      await prisma.scratchpadItem.update({ where: { id: fbHoldingId }, data: { status: "done" } });
+      await prisma.run.updateMany({
+        where: { botId: botsByName.Coding!.id, status: { in: ["queued", "leased", "running"] } },
+        data: { status: "completed" },
+      });
+      fallbackItem.owner = null;
+      fallbackItem.stage = { id: "stage-acceptance", name: stages.acceptance, updatedAt: "v2" };
 
-      // 4. Dual-column handoff failure: stage write fails transiently -> sender keeps holding open,
-      //    retries after 60s backoff, succeeds, closes sender holding, and immediately wakes next Bot.
+      // 4. Dual-column handoff failure: stage write fails transiently -> Bot keeps its linked
+      //    holding open, retries after 60s backoff, succeeds, closes sender holding (and does NOT
+      //    auto-create holding or auto-wake Review).
       const flaky = makeItem("102", stages.development);
       items.push(flaky);
       expect(await work.tick()).toBe(1);
       const flakyDispatch = (await runFor("102"))!;
-      const flakyHoldingId = flakyDispatch.holdingId!;
       const flakyRun = await lease(flakyDispatch.runId!);
       expect(await work.tool(flakyRun, "work_pool_claim", {})).toEqual({ owner: "Coding" });
+      const flakyHoldingRes = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Coding!.id,
+          userId,
+          title: "Card 102 dev",
+          threadId: botsByName.Coding!.threadId,
+          next: { afterMinutes: 30 },
+        },
+      );
+      const flakyHoldingId = "item" in flakyHoldingRes ? flakyHoldingRes.item.id : "";
+      expect(await work.linkHolding(flakyRun, "102", flakyHoldingId)).toBe(true);
 
       failStageWrite = true;
       expect(
@@ -3053,7 +3262,6 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
       await prisma.run.update({ where: { id: flakyRun.id }, data: { status: "completed" } });
       expect(flaky.owner).toBeNull();
       expect(flaky.stage.name).toBe(stages.development);
-      // Sender keeps holding open while retry is scheduled.
       expect(
         await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: flakyHoldingId } }),
       ).toMatchObject({ status: "open", attentionAt: null });
@@ -3066,19 +3274,18 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
         await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: flakyHoldingId } }),
       ).toMatchObject({ status: "open", attentionAt: null });
 
-      // Recover stage write at +61s -> retry succeeds, closes Coding's holding, and immediately wakes Review.
+      // Recover stage write at +61s -> retry succeeds and closes Coding's holding without auto-waking Review.
       failStageWrite = false;
       currentClock = new Date(currentClock.getTime() + 31_000);
-      expect(await work.tick()).toBe(1);
+      expect(await work.tick()).toBe(0);
       expect(flaky.stage.name).toBe(stages.review);
       expect(
         await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: flakyHoldingId } }),
       ).toMatchObject({ status: "done", closedOutcome: expect.stringContaining("handed_off:") });
+
+      // Next tick dispatches Review (or Review can pick it up on its own); move to Decision sends "help" fallback.
+      expect(await work.tick()).toBe(1);
       const flakyReview = (await runFor("102"))!;
-      expect(flakyReview.botName).toBe("Review");
-      expect(flakyReview.holdingId).toBeTruthy();
-      expect(flakyReview.holdingId).not.toBe(flakyHoldingId);
-      // Complete Review's run on 102 and move to Decision to test "decide" -> "help" owner push.
       const leasedFlakyReview = await lease(flakyReview.runId!);
       expect(await work.tool(leasedFlakyReview, "work_pool_claim", {})).toEqual({
         owner: "Review",
@@ -3102,14 +3309,78 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
         data: { status: "completed" },
       });
 
-      // 5. Exhausting all 4 dual-column handoff retries marks attentionAt and sends Owner "stuck" notification.
+      // 5. Codex P2 (4820711514): retryPending has step:"clear_owner" with a verified receipt
+      //    (owner: null) but no `ready` field yet -> tick() verifies placement + handoff comment
+      //    and completes the stage move instead of wedging indefinitely.
+      const receiptItem = makeItem("106", stages.development);
+      items.push(receiptItem);
+      expect(await work.tick()).toBe(1);
+      const receiptDispatch = (await runFor("106"))!;
+      const receiptRun = await lease(receiptDispatch.runId!);
+      expect(await work.tool(receiptRun, "work_pool_claim", {})).toEqual({ owner: "Coding" });
+      failStageWrite = true;
+      expect(
+        await work.tool(receiptRun, "work_pool_move", {
+          stage: stages.review,
+          body: "Receipt recovery handoff",
+        }),
+      ).toMatchObject({ status: "needs_verification" });
+      await prisma.run.update({ where: { id: receiptRun.id }, data: { status: "completed" } });
+      const savedReceiptPending = (await runFor("106"))!.pendingWrite as {
+        key: string;
+        ownerVersion: string | null;
+      };
+      // Simulate process crash after clear_owner receipt was persisted but before `ready` was written.
+      await prisma.workPoolDispatch.update({
+        where: { poolId_itemId: { poolId, itemId: "106" } },
+        data: {
+          pendingWrite: {
+            step: "clear_owner",
+            key: savedReceiptPending.key,
+            target: stages.review,
+            owner: "Coding",
+            ownerVersion: savedReceiptPending.ownerVersion,
+            runId: receiptRun.id,
+            handoffSummary: "Receipt recovery handoff",
+            retryAttempts: 1,
+            nextRetryAt: new Date(currentClock.getTime() - 1_000).toISOString(),
+            receipt: {
+              stage: receiptDispatch.stage,
+              stageVersion: receiptDispatch.stageVersion,
+              owner: null,
+              ownerVersion: null,
+            },
+          },
+        },
+      });
+      failStageWrite = false;
+      expect(await work.tick()).toBe(0);
+      expect(receiptItem.stage.name).toBe(stages.review);
+      expect(receiptItem.owner).toBeNull();
+      expect((await runFor("106"))?.pendingWrite).toBeNull();
+      // Move 106 out of Review so it doesn't interfere with tests 6-7.
+      receiptItem.stage = { id: "stage-acceptance", name: stages.acceptance, updatedAt: "v3" };
+
+      // 6. Exhausting all 4 dual-column handoff retries marks attentionAt and sends Owner "stuck" notification.
       const stuckItem = makeItem("103", stages.development);
       items.push(stuckItem);
       expect(await work.tick()).toBe(1);
       const stuckDispatch = (await runFor("103"))!;
-      const stuckHoldingId = stuckDispatch.holdingId!;
       const stuckRun = await lease(stuckDispatch.runId!);
       expect(await work.tool(stuckRun, "work_pool_claim", {})).toEqual({ owner: "Coding" });
+      const stuckHoldingRes = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Coding!.id,
+          userId,
+          title: "Card 103 dev",
+          threadId: botsByName.Coding!.threadId,
+          next: { afterMinutes: 30 },
+        },
+      );
+      const stuckHoldingId = "item" in stuckHoldingRes ? stuckHoldingRes.item.id : "";
+      expect(await work.linkHolding(stuckRun, "103", stuckHoldingId)).toBe(true);
       failStageWrite = true;
       expect(
         await work.tool(stuckRun, "work_pool_move", {
@@ -3154,14 +3425,26 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
       });
       failStageWrite = false;
 
-      // 6. Human edits board before retry -> stops without overwriting, sets attentionAt, notifies Owner "stuck".
+      // 7. Human edits board before retry -> stops without overwriting, sets attentionAt, notifies Owner "stuck".
       const conflictItem = makeItem("104", stages.development);
       items.push(conflictItem);
       expect(await work.tick()).toBe(1);
       const conflictDispatch = (await runFor("104"))!;
-      const conflictHoldingId = conflictDispatch.holdingId!;
       const conflictRun = await lease(conflictDispatch.runId!);
       expect(await work.tool(conflictRun, "work_pool_claim", {})).toEqual({ owner: "Coding" });
+      const conflictHoldingRes = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Coding!.id,
+          userId,
+          title: "Card 104 dev",
+          threadId: botsByName.Coding!.threadId,
+          next: { afterMinutes: 30 },
+        },
+      );
+      const conflictHoldingId = "item" in conflictHoldingRes ? conflictHoldingRes.item.id : "";
+      expect(await work.linkHolding(conflictRun, "104", conflictHoldingId)).toBe(true);
       failStageWrite = true;
       expect(
         await work.tool(conflictRun, "work_pool_move", {
@@ -3189,29 +3472,6 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
           body: expect.stringContaining("Card 104"),
         }),
       );
-
-      // 7. Next-stage Bot at maxItemsPerBot capacity: moving another item to Review closes Coding's
-      //    holding without over-dispatching Review (Review picks it up on a later tick once free).
-      const busyReviewItem = makeItem("105", stages.review);
-      const capTestItem = makeItem("106", stages.development);
-      items.push(busyReviewItem, capTestItem);
-      expect(await work.tick()).toBe(2);
-      const capDispatch = (await runFor("106"))!;
-      const capHoldingId = capDispatch.holdingId!;
-      const capRun = await lease(capDispatch.runId!);
-      expect(await work.tool(capRun, "work_pool_claim", {})).toEqual({ owner: "Coding" });
-      expect(
-        await work.tool(capRun, "work_pool_move", {
-          stage: stages.review,
-          body: "Ready when Review has capacity",
-        }),
-      ).toEqual({ stage: stages.review, owner: null });
-      // Sender holding closed, and Review is NOT over-dispatched while still holding 105.
-      expect(
-        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: capHoldingId } }),
-      ).toMatchObject({ status: "done", closedOutcome: expect.stringContaining("handed_off:") });
-      expect((await runFor("106"))?.botName).toBe("Coding");
-      expect(await work.tick()).toBe(0);
     } finally {
       await prisma.workPoolDispatch.deleteMany({ where: { poolId } });
       await prisma.t3ThreadBinding.deleteMany({ where: { spaceId } });
@@ -3223,7 +3483,7 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
   }, 60_000);
 });
 
-it("offers work pool tools only on its configured background runs", () => {
+it("offers work pool tools to configured role Bots across triggers", () => {
   const options = {
     graphicalToolsAllowed: false,
     groupId: null,
@@ -3239,22 +3499,29 @@ it("offers work pool tools only on its configured background runs", () => {
     })
       .map(({ name }) => name)
       .filter(isWorkPoolTool);
-  expect(names("user", true)).toEqual([]);
-  expect(names(WORK_POOL_TRIGGER, false)).toEqual([]);
-  expect(names(WORK_POOL_TRIGGER, true)).toEqual([
+  const expectedTools = [
+    "work_pool_list",
     "work_pool_read",
     "work_pool_claim",
     "work_pool_comment",
     "work_pool_move",
-  ]);
+  ];
+  expect(names("user", false)).toEqual([]);
+  expect(names(WORK_POOL_TRIGGER, false)).toEqual([]);
+  expect(names("user", true)).toEqual(expectedTools);
+  expect(names(HOLDING_TRIGGER, true)).toEqual(expectedTools);
+  expect(names("cloud_agent", true)).toEqual(expectedTools);
+  expect(names("bot_message", true)).toEqual(expectedTools);
+  expect(names(WORK_POOL_TRIGGER, true)).toEqual(expectedTools);
   const { listed } = partitionRuntimeTools(
     selectBuiltinToolsForRun({
       ...options,
-      trigger: WORK_POOL_TRIGGER,
+      trigger: HOLDING_TRIGGER,
       workPoolEnabled: true,
       workPoolMoveTargets: ["Review fixture"],
     }),
   );
+  expect(listed.map(({ name }) => name)).toContain("work_pool_list");
   expect(listed.map(({ name }) => name)).toContain("work_pool_comment");
   expect(listed.map(({ name }) => name)).toContain("work_pool_move");
 });

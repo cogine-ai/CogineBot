@@ -778,7 +778,7 @@ import {
 import { createWebProvider } from "./web-provider-factory.js";
 import { withAbort } from "./web-ssrf.js";
 import { webFetchFromTool, webSearchFromTool } from "./web-tools.js";
-import type { WorkPool } from "./work-pool.js";
+import type { WorkPool, WorkPoolOwnerNotice } from "./work-pool.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
 
 export {
@@ -864,6 +864,7 @@ const READ_ONLY_AGENT_TOOLS = new Set([
   "scratchpad_list",
   "board_tickets",
   "ticket_get",
+  "work_pool_list",
   "work_pool_read",
   "skill_read",
   "web_search",
@@ -3246,10 +3247,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
             (await deps.workPool?.canReportMessage(workPoolRun).catch(() => false)),
         );
         let reportStatus = run.workPoolReportStatus;
+        const turnNotifiedOwnerKinds = new Set<string>();
+        const pendingWorkPoolOwnerNotices: WorkPoolOwnerNotice[] = [];
+        const flushWorkPoolHumanStageFallbacks = async () => {
+          const pending = pendingWorkPoolOwnerNotices.splice(0);
+          for (const notice of pending) {
+            if (turnNotifiedOwnerKinds.has(notice.kind)) continue;
+            await deps.workPool?.deliverOwnerFallback(notice);
+          }
+        };
         const builtins = [
           ...selectBuiltinToolsForRun({
             allowSchedulePrompts,
-            workPoolEnabled: Boolean(workPoolRoot),
+            workPoolEnabled: Boolean(workPoolAssignment),
             workPoolMessageReport,
             workPoolMoveTargets: workPoolAssignment?.moveTargets,
             ticketBoardEnabled: deps.ticketBoardEnabled,
@@ -7949,6 +7959,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
               status: args.status !== undefined ? String(args.status) : undefined,
               next: args.next as HoldingNextInput | undefined,
             });
+            const workPoolItemId =
+              typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : "";
+            if (workPoolItemId && "item" in created && deps.workPool) {
+              await deps.workPool
+                .linkHolding(workPoolRun, workPoolItemId, created.item.id, context.signal)
+                .catch(() => undefined);
+            }
             return finish(created);
           }
           if (name === "holding_update") {
@@ -7964,6 +7981,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
               replaceInNotes: args.replaceInNotes as { old: string; new: string } | undefined,
               next: args.next as HoldingNextInput | undefined,
             });
+            const workPoolItemId =
+              typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : "";
+            if (workPoolItemId && "item" in updated && deps.workPool) {
+              await deps.workPool
+                .linkHolding(workPoolRun, workPoolItemId, updated.item.id, context.signal)
+                .catch(() => undefined);
+            }
             return finish(updated);
           }
           if (name === "holding_close") {
@@ -8041,14 +8065,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           if (isWorkPoolTool(name)) {
             if (!deps.workPool) return { error: "Work pool unavailable" };
+            const redactedUpdate =
+              typeof args.update === "string" ? redactSecrets(args.update, runSecrets) : undefined;
+            if (redactedUpdate !== undefined && containsSecret(redactedUpdate, runSecrets)) {
+              return finish({ error: "Refusing to post a secret in a work pool update." });
+            }
+            const redactedArgs = {
+              ...args,
+              ...(typeof args.body === "string"
+                ? { body: redactSecrets(args.body, runSecrets) }
+                : {}),
+              ...(redactedUpdate !== undefined ? { update: redactedUpdate } : {}),
+            };
             const result = await deps.workPool.tool(
               workPoolRun,
               name,
-              typeof args.body === "string"
-                ? { ...args, body: redactSecrets(args.body, runSecrets) }
-                : args,
+              redactedArgs,
               workPoolBindingId,
               context.signal,
+              {
+                onHumanStageMove: (notice) => {
+                  pendingWorkPoolOwnerNotices.push(notice);
+                },
+              },
             );
             if (name === "work_pool_comment" && reportStatus && reportStatus !== "posted") {
               const status =
@@ -9533,6 +9572,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 holdingId: args.holdingId !== undefined ? String(args.holdingId) : undefined,
               },
             );
+            if ("ok" in result && result.ok) {
+              turnNotifiedOwnerKinds.add(String(args.kind ?? ""));
+            }
             return finish(result);
           }
           if (name === "message_bot") {
@@ -11152,6 +11194,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               );
             }
             endRunAfterFinalization();
+            await flushWorkPoolHumanStageFallbacks();
             await settleLocalPeerDelivery();
             if (stopped.continuationRunId) {
               await deps.jobs
@@ -11351,6 +11394,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           });
           if (!completed) return;
           endRunAfterFinalization();
+          await flushWorkPoolHumanStageFallbacks();
           await settleLocalPeerDelivery();
           if (completed.continuationRunId) {
             await deps.jobs
@@ -11514,6 +11558,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             // An unclassified outage or a timeout does not establish a user-fixable cause.
             failureCause: routineError?.kind === "timeout" ? undefined : routineError?.kind,
           });
+          await flushWorkPoolHumanStageFallbacks();
         }
       } catch (setupError) {
         if (deps.shutdownSignal?.aborted || setupError instanceof RunHistoryWriteError) return;
