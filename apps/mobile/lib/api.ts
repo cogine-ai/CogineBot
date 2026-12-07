@@ -26,6 +26,7 @@ import {
   legacyAuthCapabilitiesSchema,
   MessagingDeliverySchema,
   WEBSITE_LOGIN_CARD_HEADER,
+  WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import {
   aiConsentTarget,
@@ -1369,6 +1370,7 @@ type MobileRun = {
   id: string;
   observedEventSeq?: number;
   botId?: string;
+  trigger?: string;
   status: string;
   error?: string | null;
   quotaWaitUntil?: string;
@@ -1854,27 +1856,47 @@ export function applyMobileThreadEvent(
       activeRuns,
     };
   }
-  if (event.type === "run.started" && event.runId) {
+  if ((event.type === "run.queued" || event.type === "run.started") && event.runId) {
     const runId = event.runId;
+    const status = event.type === "run.queued" ? "queued" : "running";
+    const pool = event.payload?.trigger === WORK_POOL_TRIGGER;
     const pendingRuns = prev.activeRuns ?? (prev.run ? [prev.run] : []);
     if (prev.run?.id !== runId && !pendingRuns.some((run) => run.id === runId)) {
       const run: MobileRun = {
         id: runId,
         botId: event.botId,
-        status: "running",
+        ...(pool && { trigger: WORK_POOL_TRIGGER }),
+        status,
         observedEventSeq: event.seq,
       };
+      const primary = prev.run;
+      const keepPrimary =
+        primary &&
+        ((prev.groupId && primary.status === "failed") ||
+          (pool &&
+            isActive(primary.status as RunStatus) &&
+            primary.trigger !== WORK_POOL_TRIGGER) ||
+          (primary.trigger === WORK_POOL_TRIGGER &&
+            (primary.status === "waiting_input" || primary.status === "waiting_takeover")));
       return {
         ...prev,
         cursor,
-        run: prev.groupId && prev.run?.status === "failed" ? prev.run : run,
+        run: keepPrimary ? primary : run,
         activeRuns: prev.groupId
           ? [...pendingRuns, run]
-          : [run, ...pendingRuns.filter((candidate) => candidate.status === "waiting_limit")],
+          : [
+              run,
+              ...pendingRuns.filter(
+                (candidate) =>
+                  candidate.status === "waiting_limit" ||
+                  (isActive(candidate.status as RunStatus) &&
+                    (pool || candidate.trigger === WORK_POOL_TRIGGER)),
+              ),
+            ],
       };
     }
     const isResuming = (run: MobileRun | null): boolean =>
-      run?.id === runId && run.status === "waiting_limit";
+      run?.id === runId && (run.status === "waiting_limit" || pool) && run.status !== status;
     if (!isResuming(prev.run) && !prev.activeRuns?.some(isResuming)) {
       return prev.runActivities === original.runActivities
         ? original
@@ -1882,7 +1904,13 @@ export function applyMobileThreadEvent(
     }
     const resume = (run: MobileRun): MobileRun =>
       isResuming(run)
-        ? { ...run, status: "running", quotaWaitUntil: undefined, quotaWaitForComputer: undefined }
+        ? {
+            ...run,
+            status,
+            ...(pool && { trigger: WORK_POOL_TRIGGER }),
+            quotaWaitUntil: undefined,
+            quotaWaitForComputer: undefined,
+          }
         : run;
     return {
       ...prev,
@@ -1939,13 +1967,22 @@ export function applyMobileThreadEvent(
         activeRuns,
       };
     }
-    const run = runChanged && prev.run ? { ...prev.run, status } : prev.run;
+    const primary = runChanged && prev.run ? { ...prev.run, status } : prev.run;
     const activeRuns = activeRunChanged
       ? prev.activeRuns?.map((candidate) =>
           candidate.id === runId ? { ...candidate, status } : candidate,
         )
       : prev.activeRuns;
-    return { ...prev, cursor, run, activeRuns, messages, computer };
+    const waitingPoolRun =
+      !prev.groupId &&
+      activeRunChanged &&
+      primary?.status !== "waiting_input" &&
+      primary?.status !== "waiting_takeover"
+        ? activeRuns?.find(
+            (candidate) => candidate.id === runId && candidate.trigger === WORK_POOL_TRIGGER,
+          )
+        : undefined;
+    return { ...prev, cursor, run: waitingPoolRun ?? primary, activeRuns, messages, computer };
   }
   if (event.type === "computer.takeover.released") {
     const runId = event.runId;

@@ -9,15 +9,26 @@ import type { T3SessionInput } from "@rakazo/contracts";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
-import { applyT3Observation, t3ToolPayload } from "./t3-thread-binding.js";
-import { readT3ThreadObservation } from "./t3-thread-wake.js";
-import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
+import {
+  applyT3Observation,
+  observesDifferentWorkPoolRun,
+  t3ToolPayload,
+} from "./t3-thread-binding.js";
+import {
+  readT3ThreadObservation,
+  T3_MAX_READ_ERRORS,
+  T3_WAKE_SETTLE_MS,
+} from "./t3-thread-wake.js";
+import {
+  concludeWorkPoolDelivery,
+  lockReachableBinding,
+  NO_DELIVERY,
+  settleT3WakeDelivery,
+} from "./t3-wake-delivery.js";
 
 /** Longest wait between failed reads of one thread. */
 const MAX_BACKOFF_MS = 10 * 60_000;
 const BASE_BACKOFF_MS = 60_000;
-/** About a day and a half of failed reads at the longest wait; then the watch is given up. */
-const MAX_READ_ERRORS = 200;
 const READ_TIMEOUT_MS = 30_000;
 
 export type T3ReadBinding = {
@@ -141,16 +152,23 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
       .catch(() => undefined);
     return;
   }
-  const read = await deps.readThread(binding);
-  const observation = read.ok
-    ? readT3ThreadObservation({ source: "read", read: read.data })
-    : undefined;
-  if (observation) {
-    await applyT3Observation(deps, bindingId, observation, {
-      pushHealthy: deps.pushHealthy?.() ?? false,
-    });
-  } else {
-    await recordFailedRead(deps, binding, read, now);
+  if (!terminalWakeAwaitingDelivery(binding) || binding.errorCount < T3_MAX_READ_ERRORS) {
+    const read = await deps.readThread(binding);
+    const observation = read.ok
+      ? readT3ThreadObservation({
+          source: "read",
+          read: read.data,
+          ...(binding.workPoolRunId && binding.runId && { workPoolT3RunId: binding.runId }),
+        })
+      : undefined;
+    if (observation && !observesDifferentWorkPoolRun(binding, observation)) {
+      await applyT3Observation(deps, bindingId, observation, {
+        pushHealthy: deps.pushHealthy?.() ?? false,
+        observedBindingAt: binding.updatedAt,
+      });
+    } else {
+      await recordFailedRead(deps, binding, read, now);
+    }
   }
   // After the read, so an event it just found replaces one still undelivered instead of racing it.
   await settleT3WakeDelivery(deps, bindingId).catch((error) => {
@@ -161,28 +179,74 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
   });
 }
 
+function terminalWakeAwaitingDelivery(binding: {
+  workPoolRunId: string | null;
+  terminalRunId: string | null;
+  wakeKey: string | null;
+}): boolean {
+  return Boolean(
+    binding.workPoolRunId &&
+      binding.terminalRunId &&
+      binding.wakeKey === `terminal:${binding.terminalRunId}`,
+  );
+}
+
 async function recordFailedRead(
   deps: T3PollDeps,
-  binding: { id: string; errorCount: number },
+  binding: { id: string; errorCount: number; updatedAt: Date },
   read: { ok: true; data: unknown } | { ok: false; reason: string },
   now: number,
 ): Promise<void> {
   const bindingId = binding.id;
-  const errorCount = binding.errorCount + 1;
-  const giveUp = errorCount >= MAX_READ_ERRORS;
+  const errorCount = Math.min(binding.errorCount + 1, T3_MAX_READ_ERRORS);
+  const giveUp = errorCount >= T3_MAX_READ_ERRORS;
   const delay = Math.min(BASE_BACKOFF_MS * 2 ** Math.min(errorCount - 1, 6), MAX_BACKOFF_MS);
-  const nextCheckAt = giveUp ? null : new Date(now + delay);
-  await deps.prisma.t3ThreadBinding.update({
-    where: { id: bindingId },
-    data: { errorCount, watching: !giveUp, nextCheckAt },
+  const committed = await deps.prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM t3_thread_bindings WHERE id = ${bindingId} FOR UPDATE`;
+    const current = await tx.t3ThreadBinding.findUnique({ where: { id: bindingId } });
+    if (!current?.watching || current.updatedAt.getTime() !== binding.updatedAt.getTime()) return;
+    // The recovery scan must still find a terminal wake if the worker exits before settlement.
+    const terminalWake = terminalWakeAwaitingDelivery(current);
+    const nextCheckAt = !giveUp
+      ? new Date(now + delay)
+      : terminalWake
+        ? new Date(now + T3_WAKE_SETTLE_MS)
+        : null;
+    const abandon =
+      giveUp &&
+      current.workPoolRunId &&
+      !terminalWake &&
+      (current.terminalRunId === null || current.wakeKey);
+    const reachable = abandon && (await lockReachableBinding(tx, current));
+    await tx.t3ThreadBinding.update({
+      where: { id: bindingId },
+      data: {
+        errorCount,
+        watching: nextCheckAt !== null,
+        nextCheckAt,
+        ...(abandon && NO_DELIVERY),
+      },
+    });
+    return {
+      nextCheckAt,
+      notice: reachable ? await concludeWorkPoolDelivery(tx, current, "unverified") : undefined,
+    };
   });
-  getLogger().warn(giveUp ? "T3 thread watch given up" : "T3 thread read failed", {
+  if (!committed) return;
+  if (committed.notice) {
+    await deps.events.notify(committed.notice.threadId, committed.notice.seq).catch(() => {
+      getLogger().warn("Work pool poll exhaustion notice deferred to catch-up");
+    });
+  }
+  getLogger().warn(committed.nextCheckAt ? "T3 thread read failed" : "T3 thread watch given up", {
     bindingId,
     errorCount,
-    reason: read.ok ? "The thread payload was not recognized." : read.reason.slice(0, 200),
+    reason: read.ok ? "No current executor observation was available." : read.reason.slice(0, 200),
   });
-  if (nextCheckAt) {
-    await deps.jobs.enqueue(t3ThreadWatchJob({ bindingId }, nextCheckAt)).catch(() => undefined);
+  if (committed.nextCheckAt) {
+    await deps.jobs
+      .enqueue(t3ThreadWatchJob({ bindingId }, committed.nextCheckAt))
+      .catch(() => undefined);
   }
 }
 

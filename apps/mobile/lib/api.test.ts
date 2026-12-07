@@ -4197,6 +4197,36 @@ describe("mobile thread event reduction", () => {
     expect(selectRunStatus(working, working?.activeRuns ?? [], false)?.kind).toBe("shell");
   });
 
+  it("keeps overlapping work pool runs and prioritizes the one waiting for input", () => {
+    const first = { id: "pool-a", trigger: "work_pool", status: "running" };
+    const initial = { ...snapshot(), run: first };
+    const second = { runId: "pool-b", payload: { trigger: "work_pool" } };
+    const queued = applyMobileThreadEvent(initial, { ...second, seq: 4, type: "run.queued" });
+    expect(queued?.activeRuns).toMatchObject([{ id: "pool-b", status: "queued" }, first]);
+    expect(selectRunStatus(queued, queued?.activeRuns ?? [], false)?.run.id).toBe(first.id);
+    const waiting = applyMobileThreadEvent(queued, {
+      runId: first.id,
+      seq: 5,
+      type: "run.waiting_input",
+    });
+    const running = applyMobileThreadEvent(waiting, { ...second, seq: 6, type: "run.started" });
+    expect(running?.run).toMatchObject({ id: first.id, status: "waiting_input" });
+    expect(running?.activeRuns).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: first.id, status: "waiting_input" }),
+        expect.objectContaining({ id: "pool-b", status: "running" }),
+      ]),
+    );
+    const resumed = applyMobileThreadEvent(running, {
+      runId: first.id,
+      seq: 7,
+      type: "run.queued",
+      payload: { trigger: "work_pool" },
+    });
+    expect(resumed?.run).toMatchObject({ id: first.id, status: "queued" });
+    expect(resumed?.activeRuns).toHaveLength(2);
+  });
+
   it("tracks mobile run activity and stops showing it when the run completes", () => {
     const run = { id: "run-1", botId: "bot-1", status: "running" };
     const initial = { ...snapshot(), run };

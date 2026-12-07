@@ -389,6 +389,7 @@ async function buildApp(
       provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
       prisma,
       jobs,
+      events,
     });
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
