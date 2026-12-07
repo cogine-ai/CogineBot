@@ -206,8 +206,9 @@ services:
       timeout: 5s
       retries: 20
 
-  # Pull-only stub so `compose up` fetches the published desktop image without a checkout.
+  # Administrators can prefetch with `compose pull computer` before going offline.
   computer:
+    profiles: ["computer"]
     image: ${RAKAZO_COMPUTER_IMAGE:-ghcr.io/cogine-ai/coginebot/computer}:${RAKAZO_COMPUTER_IMAGE_TAG:-edge}
     command: ["true"]
     network_mode: none
@@ -240,6 +241,7 @@ services:
       SUPERVISOR_HOST: "0.0.0.0"
       SUPERVISOR_PORT: "7091"
       DOCKER_SOCKET: /var/run/docker.sock
+      RAKAZO_COMPUTER_IMAGE_POLICY: ${RAKAZO_COMPUTER_IMAGE_POLICY:-pull}
       RAKAZO_COMPUTER_IMAGE: ${RAKAZO_COMPUTER_IMAGE:-ghcr.io/cogine-ai/coginebot/computer}:${RAKAZO_COMPUTER_IMAGE_TAG:-edge}
       RAKAZO_COMPUTER_MEMORY: ${RAKAZO_COMPUTER_MEMORY:-2g}
       RAKAZO_COMPUTER_CPUS: ${RAKAZO_COMPUTER_CPUS:-2}
@@ -261,8 +263,6 @@ services:
     networks:
       - app
     depends_on:
-      computer:
-        condition: service_completed_successfully
       data-init:
         condition: service_completed_successfully
     healthcheck:

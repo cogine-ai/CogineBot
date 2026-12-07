@@ -1,4 +1,5 @@
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
   AdapterContext,
   CommandRequest,
@@ -167,19 +168,30 @@ export class DockerSandboxProvider implements SandboxProvider {
     request: { botId: string; homePath: string },
     context: AdapterContext,
   ): Promise<ComputerRef> {
-    const res = await fetch(this.url("/computers"), {
-      method: "POST",
-      headers: { ...this.headers(context, request.botId), "content-type": "application/json" },
-      body: JSON.stringify({
-        botId: request.botId,
-        homePath: request.homePath,
-        spaceId: context.spaceId,
-      }),
-      signal: context.signal,
-    }).catch((cause: unknown) => {
-      if (context.signal.aborted) throw cause;
-      throw new SandboxUnresponsiveError("Could not reach the sandbox supervisor", { cause });
-    });
+    const provision = () =>
+      fetch(this.url("/computers"), {
+        method: "POST",
+        headers: {
+          ...this.headers(context, request.botId),
+          "content-type": "application/json",
+          prefer: "respond-async",
+        },
+        body: JSON.stringify({
+          botId: request.botId,
+          homePath: request.homePath,
+          spaceId: context.spaceId,
+        }),
+        signal: context.signal,
+      }).catch((cause: unknown) => {
+        if (context.signal.aborted) throw cause;
+        throw new SandboxUnresponsiveError("Could not reach the sandbox supervisor", { cause });
+      });
+    let res = await provision();
+    while (res.status === 202 && res.headers.get("preference-applied") === "respond-async") {
+      await res.body?.cancel();
+      await delay(1000, undefined, { signal: context.signal });
+      res = await provision();
+    }
     if (!res.ok) {
       const detail = await safeBody(res, context.signal);
       // Match team-screen style: regex on safeBody (already ≤200 chars), not JSON.parse.

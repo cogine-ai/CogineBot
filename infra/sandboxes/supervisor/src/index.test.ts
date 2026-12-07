@@ -1,18 +1,21 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { stripTypeScriptTypes } from "node:module";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { runInNewContext } from "node:vm";
 import { gunzipSync } from "node:zlib";
 import { resolveSupervisorToken } from "@rakazo/core";
 import Docker from "dockerode";
 import { describe, expect, it, vi } from "vitest";
-import { COMPUTER_IMAGE, COMPUTER_IMAGE_CONTEXT_FILES } from "./computer-spec.js";
+import { computerImageLoader, computerImageReadyWithin } from "./computer-image.js";
+import {
+  COMPUTER_IMAGE,
+  COMPUTER_IMAGE_CONTEXT_FILES,
+  resolveComputerImage,
+} from "./computer-spec.js";
 import {
   MAX_SUPERVISOR_FILE_REQUEST_BYTES,
   MAX_SUPERVISOR_REQUEST_BYTES,
@@ -59,6 +62,140 @@ import {
 
 const token = resolveSupervisorToken(process.env);
 
+describe("on-demand computer images", () => {
+  const image = "example/computer:v1";
+  const missing = Object.assign(new Error("missing"), { statusCode: 404 });
+
+  it("keeps a slow preparation available after a polling request returns", async () => {
+    let finish!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    await expect(computerImageReadyWithin(ready, 1)).resolves.toBe(false);
+    finish();
+    await expect(computerImageReadyWithin(ready, 1000)).resolves.toBe(true);
+  });
+
+  it("shares a cold pull, retries a failed pull, and uses the cached image", async () => {
+    const docker = new Docker({ socketPath: "/unused-test.sock" });
+    const handle = docker.getImage(image);
+    vi.spyOn(docker, "getImage").mockReturnValue(handle);
+    vi.spyOn(handle, "inspect")
+      .mockRejectedValueOnce(missing)
+      .mockRejectedValueOnce(missing)
+      .mockResolvedValue({} as Docker.ImageInspectInfo);
+    const pull = vi
+      .spyOn(docker, "pull")
+      .mockResolvedValueOnce(Readable.from(['{"error":"download interrupted"}\n']))
+      .mockResolvedValueOnce(Readable.from(['{"status":"complete"}\n']));
+    const ensureImage = computerImageLoader(docker, image, "", "pull");
+    const first = ensureImage();
+    expect(ensureImage()).toBe(first);
+    await expect(first).rejects.toThrow("could not pull");
+    await Promise.all([ensureImage(), ensureImage()]);
+    await ensureImage();
+    expect(pull).toHaveBeenCalledTimes(2);
+    expect(pull).toHaveBeenCalledWith(image, { abortSignal: expect.any(AbortSignal) });
+  });
+
+  it("aborts a stalled shared pull, keeps active transfers alive, and allows retry", async () => {
+    const docker = new Docker({ socketPath: "/unused-test.sock" });
+    const handle = docker.getImage(image);
+    vi.spyOn(docker, "getImage").mockReturnValue(handle);
+    vi.spyOn(handle, "inspect")
+      .mockRejectedValueOnce(missing)
+      .mockRejectedValueOnce(missing)
+      .mockResolvedValue({} as Docker.ImageInspectInfo);
+    const stream = new PassThrough();
+    const pull = vi
+      .spyOn(docker, "pull")
+      .mockResolvedValueOnce(stream)
+      .mockResolvedValueOnce(Readable.from([]));
+    const ensureImage = computerImageLoader(docker, image, "", "pull", 1000);
+    vi.useFakeTimers();
+    try {
+      const first = ensureImage();
+      expect(ensureImage()).toBe(first);
+      const failure = expect(first).rejects.toThrow("timed out");
+      await vi.advanceTimersByTimeAsync(750);
+      stream.write('{"status":"Downloading"}\n');
+      await vi.advanceTimersByTimeAsync(750);
+      expect(stream.destroyed).toBe(false);
+      expect(ensureImage()).toBe(first);
+      await vi.advanceTimersByTimeAsync(250);
+      await failure;
+      expect(stream.destroyed).toBe(true);
+      await ensureImage();
+      expect(pull).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      stream.destroy();
+    }
+  });
+
+  it("does not begin a late pull after an unresponsive inspection times out", async () => {
+    const docker = new Docker({ socketPath: "/unused-test.sock" });
+    const handle = docker.getImage(image);
+    vi.spyOn(docker, "getImage").mockReturnValue(handle);
+    let finish!: (error: Error) => void;
+    vi.spyOn(handle, "inspect")
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            finish = reject;
+          }),
+      )
+      .mockResolvedValue({} as Docker.ImageInspectInfo);
+    const pull = vi.spyOn(docker, "pull");
+    const ensureImage = computerImageLoader(docker, image, "", "pull", 1000);
+    vi.useFakeTimers();
+    try {
+      const failure = expect(ensureImage()).rejects.toThrow("timed out");
+      await vi.advanceTimersByTimeAsync(1000);
+      await failure;
+      finish(missing);
+      await ensureImage();
+      expect(pull).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps an offline cache miss and an engine access failure local", async () => {
+    const docker = new Docker({ socketPath: "/unused-test.sock" });
+    const handle = docker.getImage(image);
+    vi.spyOn(docker, "getImage").mockReturnValue(handle);
+    vi.spyOn(handle, "inspect")
+      .mockRejectedValueOnce(missing)
+      .mockRejectedValueOnce(new Error("forbidden"));
+    const pull = vi.spyOn(docker, "pull");
+    const build = vi.spyOn(docker, "buildImage");
+    await expect(computerImageLoader(docker, image, "", "never")()).rejects.toThrow("Preload");
+    await expect(computerImageLoader(docker, image, "", "pull")()).rejects.toThrow("forbidden");
+    expect(pull).not.toHaveBeenCalled();
+    expect(build).not.toHaveBeenCalled();
+  });
+
+  it("pins moving first-party downloads to the installed app revision", () => {
+    const revision = "a".repeat(40);
+    const repository = "ghcr.io/cogine-ai/coginebot/computer";
+    for (const alias of ["edge", "latest"]) {
+      expect(resolveComputerImage(`${repository}:${alias}`, "pull", revision)).toBe(
+        `${repository}:sha-${revision}`,
+      );
+    }
+    expect(resolveComputerImage(`${repository}:edge`, "never", revision)).toBe(
+      `${repository}:edge`,
+    );
+    expect(resolveComputerImage(`${repository}:v1.0.0`, "pull", revision)).toBe(
+      `${repository}:v1.0.0`,
+    );
+    expect(resolveComputerImage("mirror.example/computer:edge", "pull", revision)).toBe(
+      "mirror.example/computer:edge",
+    );
+  });
+});
+
 describe("computer image build context", () => {
   it("archives every local Dockerfile COPY source with its original bytes", async () => {
     const context = fileURLToPath(new URL("../../computer/", import.meta.url));
@@ -74,14 +211,11 @@ describe("computer image build context", () => {
           .filter((part) => !part.startsWith("--"))
           .slice(0, -1),
       );
-    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    const buildSource = source.match(/async function ensureComputerImage\(\) \{[\s\S]*?\n\}/)?.[0];
-    expect(buildSource).toBeDefined();
     const docker = new Docker({ socketPath: "/unused-build-context-test.sock" });
     let archive: Buffer | undefined;
     const inspect = vi
       .fn()
-      .mockRejectedValueOnce(new Error("image is missing"))
+      .mockRejectedValueOnce(Object.assign(new Error("image is missing"), { statusCode: 404 }))
       .mockResolvedValue({});
     const imageHandle = docker.getImage(COMPUTER_IMAGE);
     imageHandle.inspect = inspect;
@@ -106,18 +240,10 @@ describe("computer image build context", () => {
     });
     try {
       // Execute the production build entry, then inspect Dockerode's actual tar stream.
-      await runInNewContext(`${stripTypeScriptTypes(buildSource!)}; ensureComputerImage()`, {
-        docker,
-        computerContext: context,
-        COMPUTER_IMAGE_CONTEXT_FILES,
-        COMPUTER_IMAGE,
-        existsSync,
-        path,
-        imageReady: undefined,
-      });
+      await computerImageLoader(docker, COMPUTER_IMAGE, context, "build")();
       expect(build).toHaveBeenCalledWith(
         { context, src: [...COMPUTER_IMAGE_CONTEXT_FILES] },
-        { t: COMPUTER_IMAGE },
+        { t: COMPUTER_IMAGE, abortSignal: expect.any(AbortSignal) },
       );
       expect(inspect).toHaveBeenCalledTimes(2);
       expect(dial).toHaveBeenCalledOnce();

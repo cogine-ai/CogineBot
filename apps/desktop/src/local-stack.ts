@@ -3,6 +3,7 @@ import { createServer } from "node:net";
 import path from "node:path";
 import type { DesktopLocalStackState } from "@rakazo/contracts";
 import { retryPublicImagePull } from "@rakazo/core/node/docker-public-pull";
+import type { BundledRuntime } from "./bundled-runtime.js";
 import type { DockerFailureKind, RunDocker, RunDockerResult } from "./docker-cli.js";
 import {
   classifyDockerFailure,
@@ -287,6 +288,7 @@ function interrupted(signal: AbortSignal, result: RunDockerResult): boolean {
 }
 
 export interface LocalStackDeps {
+  bundled?: BundledRuntime;
   platform: string;
   env: NodeJS.ProcessEnv;
   exists: (file: string) => boolean;
@@ -403,10 +405,19 @@ export class LocalStackController {
   }
 
   private async runStop(): Promise<DesktopLocalStackState> {
-    const binary = resolveDockerBinary(this.deps.platform, this.deps.env, this.deps.exists);
-    const stopped = binary === null ? null : await this.compose(binary, ["stop"], STOP_TIMEOUT_MS);
+    const { bundled } = this.deps;
+    const binary =
+      bundled?.binary ?? resolveDockerBinary(this.deps.platform, this.deps.env, this.deps.exists);
+    const compose =
+      binary === null
+        ? null
+        : await this.compose(binary, ["stop"], STOP_TIMEOUT_MS).catch(() => null);
+    // The private VM can be running even if setup never wrote the Compose files.
+    const stopped = bundled
+      ? await bundled.stop(this.deps.run).catch(() => false)
+      : compose?.code === 0;
     this.setState(
-      stopped?.code === 0
+      stopped
         ? initialStackState(this.deps.imageTag)
         : { ...this.current, phase: "failed", message: STOP_FAILED },
     );
@@ -441,10 +452,27 @@ export class LocalStackController {
     this.push({ type: "check-start" });
     await mkdir(this.deps.stackDir, { recursive: true, mode: 0o700 });
 
-    const binary = resolveDockerBinary(this.deps.platform, this.deps.env, this.deps.exists);
+    const binary =
+      this.deps.bundled?.binary ??
+      resolveDockerBinary(this.deps.platform, this.deps.env, this.deps.exists);
     if (binary === null) {
       this.push({ type: "docker-missing", message: "Docker is not installed on this computer." });
       return;
+    }
+    if (this.deps.bundled) {
+      this.push({ type: "prepare" });
+      try {
+        await this.deps.bundled.prepare(this.deps.run, signal);
+      } catch (error) {
+        return this.push({
+          type: "failed",
+          message: signal.aborted
+            ? START_INTERRUPTED
+            : error instanceof Error
+              ? error.message
+              : "Could not prepare the bundled runtime.",
+        });
+      }
     }
     const version = await this.docker(
       binary,
@@ -492,47 +520,49 @@ export class LocalStackController {
     const stackToken = await ensureStackToken(this.deps.stackDir, this.deps.randomHex);
     this.currentStackToken = stackToken;
 
-    this.push({ type: "pull-start" });
-    let pulled = await this.compose(binary, ["pull"], PULL_TIMEOUT_MS, signal);
     let recoveredPull = false;
-    if (pulled.code !== 0 && !interrupted(signal, pulled)) {
-      const retried = await retryPublicImagePull(
-        `${pulled.stderr}\n${pulled.stdout}`,
-        {
-          cwd: this.deps.stackDir,
-          env: this.deps.env,
-          signal,
-          imageArgs: [
-            "compose",
-            "--env-file",
-            STACK_ENV_FILE,
-            "-f",
-            STACK_COMPOSE_FILE,
-            "--project-name",
-            STACK_PROJECT_NAME,
-            "config",
-            "--images",
-          ],
-        },
-        async (args) => {
-          const result = await this.docker(binary, args, DOCKER_INFO_TIMEOUT_MS, signal, true);
-          return { ok: result.code === 0, output: result.stdout };
-        },
-        (env) => this.compose(binary, ["pull"], PULL_TIMEOUT_MS, signal, env),
-      );
-      if (retried !== null) {
-        pulled = retried;
-        recoveredPull = true;
+    if (!this.deps.bundled) {
+      this.push({ type: "pull-start" });
+      let pulled = await this.compose(binary, ["pull"], PULL_TIMEOUT_MS, signal);
+      if (pulled.code !== 0 && !interrupted(signal, pulled)) {
+        const retried = await retryPublicImagePull(
+          `${pulled.stderr}\n${pulled.stdout}`,
+          {
+            cwd: this.deps.stackDir,
+            env: this.deps.env,
+            signal,
+            imageArgs: [
+              "compose",
+              "--env-file",
+              STACK_ENV_FILE,
+              "-f",
+              STACK_COMPOSE_FILE,
+              "--project-name",
+              STACK_PROJECT_NAME,
+              "config",
+              "--images",
+            ],
+          },
+          async (args) => {
+            const result = await this.docker(binary, args, DOCKER_INFO_TIMEOUT_MS, signal, true);
+            return { ok: result.code === 0, output: result.stdout };
+          },
+          (env) => this.compose(binary, ["pull"], PULL_TIMEOUT_MS, signal, env),
+        );
+        if (retried !== null) {
+          pulled = retried;
+          recoveredPull = true;
+        }
       }
-    }
-    if (interrupted(signal, pulled))
-      return this.push({ type: "failed", message: START_INTERRUPTED });
-    if (pulled.code !== 0) {
-      this.push({
-        type: "failed",
-        message: stackFailureMessage(failureKind(pulled), "pulling", this.deps.imageTag),
-      });
-      return;
+      if (interrupted(signal, pulled))
+        return this.push({ type: "failed", message: START_INTERRUPTED });
+      if (pulled.code !== 0) {
+        this.push({
+          type: "failed",
+          message: stackFailureMessage(failureKind(pulled), "pulling", this.deps.imageTag),
+        });
+        return;
+      }
     }
 
     this.push({ type: "up-start" });
@@ -549,7 +579,7 @@ export class LocalStackController {
       ? ["up", "-d", "--wait", "--wait-timeout", String(COMPOSE_WAIT_TIMEOUT_S)]
       : ["up", "-d"];
     // The recovered pull fetched every image, including any override tagged latest.
-    if (recoveredPull && composeSupportsUpPull(version.stdout)) {
+    if (this.deps.bundled || (recoveredPull && composeSupportsUpPull(version.stdout))) {
       upArgs.push("--pull", "never");
     }
     await writePrivateFile(path.join(this.deps.stackDir, STACK_WEB_URL_FILE), this.currentWebUrl);
@@ -658,6 +688,7 @@ export class LocalStackController {
         WEB_ORIGIN: this.currentWebUrl,
         API_URL: this.currentWebUrl,
         COMPOSE_PROGRESS: "plain",
+        ...this.deps.bundled?.composeEnv,
         ...envOverrides,
       }),
       timeoutMs,

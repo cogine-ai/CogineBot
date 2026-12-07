@@ -6,7 +6,6 @@ import { resolveSupervisorToken } from "@rakazo/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   COMPUTER_CONTROL_PORT,
-  COMPUTER_IMAGE,
   COMPUTER_USER,
   computerBridgeNameFor,
   computerNetworkNameFor,
@@ -1367,34 +1366,67 @@ describe("space computer limit enforcement", () => {
     expect(mocks.docker.createContainer).toHaveBeenCalled();
   });
 
-  it("counts legacy workspaceId COMPUTER_IMAGE containers toward the limit", async () => {
-    setupContainerFixture();
-    vi.stubEnv("SANDBOX_MAX_COMPUTERS_PER_SPACE", "1");
+  it.each(["configured tag", "image ID"])(
+    "recognizes and counts a legacy computer listed by %s after an image upgrade",
+    async (listedBy) => {
+      setupContainerFixture();
+      vi.stubEnv("SANDBOX_MAX_COMPUTERS_PER_SPACE", "1");
+      const repo = "ghcr.io/cogine-ai/coginebot/computer";
+      const alias = `${repo}:edge`;
+      const revision = "a".repeat(40);
+      vi.stubEnv("RAKAZO_COMPUTER_IMAGE", alias);
+      vi.stubEnv("RAKAZO_COMPUTER_IMAGE_POLICY", "pull");
+      vi.stubEnv("GIT_SHA", revision);
+      const legacyLabels = { "rakazo.workspaceId": "space-1", "rakazo.botId": "legacy-bot" };
+      const legacy = {
+        inspect: vi.fn().mockResolvedValue({
+          Config: { Labels: legacyLabels, Image: alias },
+          State: { Running: true },
+        }),
+      };
+      mocks.docker.getContainer.mockReturnValue(legacy);
 
-    mocks.docker.listContainers.mockImplementation(
-      async (opts?: { filters?: { label?: string[] } }) => {
-        const labels = opts?.filters?.label ?? [];
-        if (labels.some((l: string) => l.startsWith("rakazo.botId="))) {
-          return [];
-        }
-        // Legacy managed computer: COMPUTER_IMAGE + workspaceId, no rakazo.managed.
-        return [
-          {
-            Id: "legacy",
-            Image: COMPUTER_IMAGE,
-            Labels: { "rakazo.workspaceId": "space-1", "rakazo.botId": "legacy-bot" },
-          },
-        ];
-      },
-    );
+      mocks.docker.listContainers.mockImplementation(
+        async (opts?: { filters?: { label?: string[] } }) => {
+          const labels = opts?.filters?.label ?? [];
+          if (labels.some((l: string) => l.startsWith("rakazo.botId="))) {
+            return [];
+          }
+          return [
+            {
+              Id: "legacy",
+              Image: listedBy === "configured tag" ? alias : `sha256:${"1".repeat(64)}`,
+              Labels: legacyLabels,
+            },
+          ];
+        },
+      );
 
-    const response = await provisionBot("bot-new", "space-1");
-    expect(response.status).toBe(429);
-    expect(await response.json()).toEqual({
-      error: "Computer limit reached for space (max: 1)",
-    });
-    expect(mocks.docker.createContainer).not.toHaveBeenCalled();
-  });
+      const response = await provisionBot("bot-new", "space-1");
+      expect(response.status).toBe(429);
+      expect(await response.json()).toEqual({
+        error: "Computer limit reached for space (max: 1)",
+      });
+      expect(mocks.docker.createContainer).not.toHaveBeenCalled();
+      expect(mocks.docker.getImage).toHaveBeenCalledWith(`${repo}:sha-${revision}`);
+      expect(legacy.inspect).toHaveBeenCalledTimes(listedBy === "configured tag" ? 0 : 1);
+
+      const { supervisorApp } = await import("./index.js");
+      const headers = {
+        authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+        "x-rakazo-bot-id": "legacy-bot",
+        "x-rakazo-space-id": "space-1",
+      };
+      expect((await supervisorApp.request("/computers/legacy", { headers })).status).toBe(200);
+      expect(
+        (
+          await supervisorApp.request("/computers/legacy", {
+            headers: { ...headers, "x-rakazo-space-id": "another-space" },
+          })
+        ).status,
+      ).toBe(403);
+    },
+  );
 
   it("serializes concurrent creates for different bots in the same space", async () => {
     const { container } = setupContainerFixture();

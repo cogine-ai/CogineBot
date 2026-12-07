@@ -25,6 +25,7 @@ import {
   LAUNCH_CHECK_DELAY_MS,
 } from "./auto-update.js";
 import { openBrowserAuth } from "./browser-auth.js";
+import { BundledRuntime, readBundleManifest } from "./bundled-runtime.js";
 import { desktopProfileRoot, resolveDesktopEnvironment } from "./desktop-environment.js";
 import { consoleLinkArgument, createDesktopLinkHandler } from "./desktop-links.js";
 import {
@@ -84,7 +85,7 @@ import {
 const PERFORMANCE_USER_DATA = process.env.RAKAZO_PERFORMANCE_USER_DATA;
 const desktopMetadata = JSON.parse(
   readFileSync(path.join(app.getAppPath(), "package.json"), "utf8"),
-) as { coginebotDevelopment?: unknown };
+) as { coginebotDevelopment?: unknown; coginebotEdition?: string };
 const desktopEnvironment = resolveDesktopEnvironment({
   packaged: app.isPackaged,
   metadata: desktopMetadata.coginebotDevelopment,
@@ -121,10 +122,11 @@ let liveProbeWindows = 0;
 let developmentOpening = false;
 const WARM_WINDOW_TTL_MS = warmWindowTtlMs(process.env.RAKAZO_WARM_WINDOW_TTL_MS);
 
+const fullEdition = app.isPackaged && desktopMetadata.coginebotEdition === "full";
 const updaterEnvironment = {
   packaged: app.isPackaged,
   version: app.getVersion(),
-  disabled: development !== null || process.env.RAKAZO_DISABLE_AUTO_UPDATE === "1",
+  disabled: fullEdition || development !== null || process.env.RAKAZO_DISABLE_AUTO_UPDATE === "1",
 };
 const desktopUpdater = new DesktopUpdateController(
   updaterEnvironment,
@@ -1198,9 +1200,19 @@ app.whenReady().then(async () => {
   }
   installSessionPermissions(session.defaultSession, permissionTarget);
   const userDataDir = app.getPath("userData");
+  const fullResources = path.join(process.resourcesPath, "offline");
+  const bundled = fullEdition
+    ? new BundledRuntime(
+        fullResources,
+        path.join(app.getPath("home"), ".coginebot-full"),
+        await readBundleManifest(fullResources),
+        process.env,
+      )
+    : undefined;
   localStack = new LocalStackController({
     platform: process.platform,
-    env: process.env,
+    env: bundled?.env ?? process.env,
+    ...(bundled ? { bundled } : {}),
     exists: existsSync,
     run: runDocker,
     stackDir: stackDir(userDataDir),
@@ -1212,11 +1224,13 @@ app.whenReady().then(async () => {
     localWebUrl:
       process.env.RAKAZO_LOCAL_WEB_URL?.trim() ||
       (await readStackWebUrl(stackDir(userDataDir), LOCAL_WEB_URL)),
-    imageTag: resolveImageTag({
-      version: app.getVersion(),
-      packaged: app.isPackaged,
-      override: process.env.RAKAZO_IMAGE_TAG,
-    }),
+    imageTag:
+      bundled?.manifest.tag ??
+      resolveImageTag({
+        version: app.getVersion(),
+        packaged: app.isPackaged,
+        override: process.env.RAKAZO_IMAGE_TAG,
+      }),
     probe: (url, signal, token) => probeManagedStack(url, token, signal),
     randomHex: (bytes) => randomBytes(bytes).toString("hex"),
     onState: (state) => {
@@ -1491,6 +1505,7 @@ app.whenReady().then(async () => {
   if (development !== null) {
     await openDevelopmentConsole();
   } else if (target.kind === "setup") {
+    if (bundled) void localStack.start();
     showSetupWindow();
   } else if (target.source === "saved") {
     if (currentSetup?.mode === "new") {
