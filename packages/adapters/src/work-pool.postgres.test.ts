@@ -44,7 +44,7 @@ import { pollT3Thread, reconcileT3ThreadWatches } from "./t3-thread-poll.js";
 import { t3WakeNonce } from "./t3-thread-wake.js";
 import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 import type { WorkPoolOwnerNotice } from "./work-pool.js";
-import { createWorkPool } from "./work-pool.js";
+import { createWorkPool, workPoolNoticeCoveredByTurnNotification } from "./work-pool.js";
 import { parseWorkPoolConfig } from "./work-pool-config.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
 
@@ -3181,7 +3181,7 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
       });
       await prisma.run.update({ where: { id: reviewMsgRun.id }, data: { status: "completed" } });
 
-      // 3. Single fallback authority + Codex P2 (4820711520):
+      // 3. Single fallback authority and progressed holding recovery:
       //    - Unprogressed dispatch with a linked holding missing nextWakeAt -> holding-reconciler skips,
       //      tick() redispatches once reusing holdingId.
       //    - Progressed dispatch (claimed) with a linked holding missing nextWakeAt -> tick() stops
@@ -3327,7 +3327,7 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
         data: { status: "completed" },
       });
 
-      // 5. Codex P2 (4820711514): retryPending has step:"clear_owner" with a verified receipt
+      // 5. Pending clear_owner retry with a verified receipt (owner: null) but no `ready` field yet
       //    (owner: null) but no `ready` field yet -> tick() verifies placement + handoff comment
       //    and completes the stage move instead of wedging indefinitely.
       const receiptItem = makeItem("106", stages.development);
@@ -3812,6 +3812,157 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
       });
       expect(t3ResumeItem.stage.name).toBe(stages.review);
       expect(t3ResumeItem.owner).toBeNull();
+      t3ResumeItem.stage = { ...t3ResumeItem.stage, name: stages.acceptance, updatedAt: "v9" };
+
+      // 11. Same-Bot human reassignment after owner clear during pending stage retry escalates
+      //     conflict rather than clearing the new assignment and advancing the stale handoff.
+      const sameBotConflict = makeItem("110", stages.development);
+      items.push(sameBotConflict);
+      expect(await work.tick()).toBe(1);
+      const sbcDispatch = (await runFor("110"))!;
+      const sbcRun = await lease(sbcDispatch.runId!);
+      expect(await work.tool(sbcRun, "work_pool_claim", {})).toEqual({ owner: "Coding" });
+      failStageWrite = true;
+      expect(
+        await work.tool(sbcRun, "work_pool_move", {
+          stage: stages.review,
+          body: "Will conflict with same-bot reassignment",
+        }),
+      ).toMatchObject({ status: "needs_verification" });
+      await prisma.run.update({ where: { id: sbcRun.id }, data: { status: "completed" } });
+      failStageWrite = false;
+      // Human reassigns the cleared card back to the same Bot before retry fires.
+      sameBotConflict.owner = { text: "Coding" };
+      sentNotifications.length = 0;
+      currentClock = new Date(currentClock.getTime() + 61_000);
+      expect(await work.tick()).toBe(0);
+      expect(sameBotConflict.owner).toEqual({ text: "Coding" });
+      expect(sameBotConflict.stage.name).toBe(stages.development);
+      expect((await runFor("110"))?.pendingWrite).toMatchObject({ conflict: true });
+      expect(sentNotifications).toContainEqual(
+        expect.objectContaining({
+          kind: "stuck",
+          botId: botsByName.Coding!.id,
+          body: expect.stringContaining("Card 110"),
+        }),
+      );
+
+      // 12. Moving a card to acceptance and then pausing on ask_user (waiting_input) without
+      //     calling notify_owner still flushes the deferred ready fallback when the run pauses.
+      const pauseItem = makeItem("111", stages.testing);
+      items.push(pauseItem);
+      const pauseComputer = await prisma.computer.create({
+        data: {
+          spaceId,
+          userId,
+          scopeKey: spaceId,
+          homeKey: spaceId,
+          kind: "fake",
+          state: "running",
+        },
+      });
+      await prisma.bot.update({
+        where: { id: botsByName.Testing!.id },
+        data: { computerId: pauseComputer.id },
+      });
+      const pauseTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Testing!.id,
+          threadId: botsByName.Testing!.threadId,
+          status: "queued",
+          prompt: "Move card 111 to acceptance and ask a follow-up question",
+        },
+      });
+      const pauseRun = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Testing!.id,
+          threadId: botsByName.Testing!.threadId,
+          taskId: pauseTask.id,
+          status: "queued",
+          trigger: "user",
+          origin: "human",
+        },
+      });
+      const pauseDir = await mkdtemp(join(tmpdir(), "pool-pause-fallback-"));
+      try {
+        const pauseExecutor = createRunExecutor({
+          prisma,
+          events: createThreadEvents(prisma),
+          runtime: {
+            describe: () => new ScriptedAgentRuntime().describe(),
+            abort: async () => undefined,
+            async *run() {
+              yield {
+                type: "tool",
+                name: "work_pool_claim",
+                args: { itemId: "111" },
+                executionId: "claim-111",
+              };
+              yield {
+                type: "tool",
+                name: "work_pool_move",
+                args: {
+                  itemId: "111",
+                  stage: stages.acceptance,
+                  body: "Verified ready before asking follow-up",
+                },
+                executionId: "move-111",
+              };
+              yield {
+                type: "ask",
+                text: "Should I also verify staging?",
+                actions: [{ id: "yes", label: "Yes" }],
+              };
+            },
+          },
+          connector: {
+            describe: () => ({
+              id: "test-empty",
+              contractVersion: "1",
+              adapterVersion: "1",
+              capabilities: { discover: false, oauth: false, secretsBrokered: false },
+            }),
+            discoverTools: async () => [],
+            async *execute() {},
+          },
+          jobs,
+          workPool: work,
+          notifications: {
+            describe: () => ({
+              id: "test-notify",
+              contractVersion: "1",
+              adapterVersion: "1",
+              capabilities: { push: true, email: false },
+            }),
+            send: notifications.send,
+          },
+          sandbox: new FakeSandboxProvider(),
+          memory: { read: async () => ({ documents: [] }) } as unknown as MemoryStore,
+          memoryProviders: { resolve: async () => null },
+          home: new LocalAgentHomeStore(pauseDir, prisma),
+          secretStore: new EncryptedSecretStore("fixture-encryption-key"),
+          secrets: [],
+        });
+        sentNotifications.length = 0;
+        await pauseExecutor.continueRun(pauseRun.id, "pause-worker");
+        expect(
+          await prisma.run.findUnique({ where: { id: pauseRun.id }, select: { status: true } }),
+        ).toEqual({ status: "waiting_input" });
+        expect(pauseItem.stage.name).toBe(stages.acceptance);
+        expect(sentNotifications).toContainEqual(
+          expect.objectContaining({
+            kind: "ready",
+            botId: botsByName.Testing!.id,
+            body: expect.stringContaining("Card 111"),
+          }),
+        );
+      } finally {
+        await rm(pauseDir, { recursive: true, force: true });
+      }
     } finally {
       await prisma.workPoolDispatch.deleteMany({ where: { poolId } });
       await prisma.t3ThreadBinding.deleteMany({ where: { spaceId } });
@@ -3875,4 +4026,40 @@ it("offers work pool tools to configured role Bots across triggers", () => {
   expect(listed.map(({ name }) => name)).toContain("work_pool_list");
   expect(listed.map(({ name }) => name)).toContain("work_pool_comment");
   expect(listed.map(({ name }) => name)).toContain("work_pool_move");
+
+  // Multi-item fallback suppression matches by holdingId or item reference, not kind alone.
+  const cardA = {
+    kind: "ready" as const,
+    holdingId: "h-a",
+    itemId: "42",
+    itemTitle: "Timeout validation",
+    itemUrl: "https://github.com/demo/app/issues/42",
+  };
+  const cardB = {
+    kind: "ready" as const,
+    holdingId: "h-b",
+    itemId: "43",
+    itemTitle: "Retry jitter clamping",
+    itemUrl: "https://github.com/demo/app/issues/43",
+  };
+  expect(
+    workPoolNoticeCoveredByTurnNotification(cardA, [
+      { kind: "ready", holdingId: "h-a", text: "Card #42 ready" },
+    ]),
+  ).toBe(true);
+  expect(
+    workPoolNoticeCoveredByTurnNotification(cardB, [
+      { kind: "ready", holdingId: "h-a", text: "Card #42 ready" },
+    ]),
+  ).toBe(false);
+  expect(
+    workPoolNoticeCoveredByTurnNotification(cardB, [
+      { kind: "ready", text: "Unrelated notice about another task" },
+    ]),
+  ).toBe(false);
+  expect(
+    workPoolNoticeCoveredByTurnNotification(cardB, [
+      { kind: "ready", text: "Please review https://github.com/demo/app/issues/43" },
+    ]),
+  ).toBe(true);
 });
