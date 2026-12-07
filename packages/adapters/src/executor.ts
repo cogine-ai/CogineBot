@@ -779,6 +779,7 @@ import { createWebProvider } from "./web-provider-factory.js";
 import { withAbort } from "./web-ssrf.js";
 import { webFetchFromTool, webSearchFromTool } from "./web-tools.js";
 import type { WorkPool, WorkPoolOwnerNotice } from "./work-pool.js";
+import { workPoolNoticeCoveredByTurnNotification } from "./work-pool.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
 
 export {
@@ -2083,6 +2084,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
       let runAbortController: AbortController | null = null;
       let detachShutdown: (() => void) | undefined;
       let releaseRemoteMcpBinding: (() => void) | undefined;
+      let flushWorkPoolHumanStageFallbacks: (() => Promise<void>) | undefined;
       const heartbeat = setInterval(() => {
         if (leaseCompleted) return;
         void Promise.all([
@@ -3250,12 +3252,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
             (await deps.workPool?.canReportMessage(workPoolRun).catch(() => false)),
         );
         let reportStatus = run.workPoolReportStatus;
-        const turnNotifiedOwnerKinds = new Set<string>();
+        const turnOwnerNotifications: Array<{ kind: string; holdingId?: string; text: string }> =
+          [];
         const pendingWorkPoolOwnerNotices: WorkPoolOwnerNotice[] = [];
-        const flushWorkPoolHumanStageFallbacks = async () => {
+        flushWorkPoolHumanStageFallbacks = async () => {
           const pending = pendingWorkPoolOwnerNotices.splice(0);
           for (const notice of pending) {
-            if (turnNotifiedOwnerKinds.has(notice.kind)) continue;
+            if (workPoolNoticeCoveredByTurnNotification(notice, turnOwnerNotifications)) continue;
             await deps.workPool?.deliverOwnerFallback(notice);
           }
         };
@@ -9576,7 +9579,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               },
             );
             if ("ok" in result && result.ok) {
-              turnNotifiedOwnerKinds.add(String(args.kind ?? ""));
+              turnOwnerNotifications.push({
+                kind: String(args.kind ?? ""),
+                holdingId: args.holdingId !== undefined ? String(args.holdingId) : undefined,
+                text: rawText,
+              });
             }
             return finish(result);
           }
@@ -11681,6 +11688,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             : new Error(setupFailureMessage);
         }
       } finally {
+        await flushWorkPoolHumanStageFallbacks?.().catch(() => undefined);
         releaseRemoteMcpBinding?.();
         detachShutdown?.();
         clearInterval(heartbeat);

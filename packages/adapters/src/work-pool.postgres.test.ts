@@ -982,12 +982,25 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
 
       // Exhausted unclaimed fallback restarts cleanly when the item revision changes (body edited),
       // and board wakes respect configured HOLDING_MAX_WAKES_PER_BOT_HOUR.
+      for (const prior of items) {
+        if (prior.stage.name === stages.development || prior.owner?.text === "Coding") {
+          prior.stage = { ...prior.stage, name: stages.acceptance, updatedAt: "v9" };
+          prior.owner = null;
+        }
+      }
+      await prisma.scratchpadItem.updateMany({
+        where: { botId: botsByName.Coding!.id, kind: "held", status: "open" },
+        data: { status: "done" },
+      });
+      await prisma.run.updateMany({
+        where: { spaceId },
+        data: {
+          status: "completed",
+          createdAt: new Date(currentClock.getTime() - 2 * 60 * 60_000),
+        },
+      });
       const revRestart = makeItem("112", stages.development, currentClock.toISOString());
       items.push(revRestart);
-      await prisma.run.updateMany({
-        where: { spaceId, status: { in: ["queued", "leased", "running"] } },
-        data: { status: "completed", createdAt: new Date(currentClock.getTime() - 2 * 60 * 60_000) },
-      });
       // Advance 65m so hourly budget is clean and item is >30m unclaimed.
       currentClock = new Date(currentClock.getTime() + 65 * 60_000);
       expect(await work.tick()).toBe(1);

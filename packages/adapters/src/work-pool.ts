@@ -95,8 +95,38 @@ export type WorkPoolOwnerNotice = {
   botName: string;
   threadId: string;
   holdingId?: string;
+  itemId?: string;
+  itemTitle?: string;
+  itemUrl?: string;
   dedupeId: string;
 };
+
+export function workPoolNoticeCoveredByTurnNotification(
+  notice: Pick<WorkPoolOwnerNotice, "kind" | "holdingId" | "itemId" | "itemTitle" | "itemUrl">,
+  sent: readonly { kind: string; holdingId?: string; text: string }[],
+): boolean {
+  return sent.some((entry) => {
+    if (entry.kind !== notice.kind) return false;
+    if (notice.holdingId && entry.holdingId) {
+      return entry.holdingId === notice.holdingId;
+    }
+    const lowerText = entry.text.toLowerCase();
+    if (notice.itemUrl && lowerText.includes(notice.itemUrl.toLowerCase())) return true;
+    const trimmedTitle = notice.itemTitle?.trim();
+    if (
+      trimmedTitle &&
+      trimmedTitle.length >= 3 &&
+      lowerText.includes(trimmedTitle.toLowerCase())
+    ) {
+      return true;
+    }
+    if (notice.itemId) {
+      const escapedId = notice.itemId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (new RegExp(`(^|[^\\w])${escapedId}([^\\w]|$)`).test(entry.text)) return true;
+    }
+    return false;
+  });
+}
 
 export type WorkPoolToolHooks = {
   onHumanStageMove?: (notice: WorkPoolOwnerNotice) => void;
@@ -490,6 +520,9 @@ export function createWorkPool(deps: {
             botName: entry.botName,
             threadId: sourceBot.threadId,
             holdingId: entry.holdingId ?? undefined,
+            itemId: entry.itemId,
+            itemTitle: movedItem.title,
+            itemUrl: movedItem.url,
             dedupeId: `${entry.itemId}:${movedItem.stageVersion}:${destination}`,
           },
         };
@@ -927,6 +960,17 @@ export function createWorkPool(deps: {
               continue;
             }
 
+            const ownerAlreadyCleared =
+              retryPending.step === "stage" ||
+              Boolean(confirmedOwnerClear(entry)) ||
+              (retryPending.step === "clear_owner" && retryPending.receipt?.owner === null);
+            if (item.owner !== null && ownerAlreadyCleared) {
+              await escalateConflict(
+                "Work pool placement requires manual review. Check the owner and stage on the board.",
+                retryPending,
+              );
+              continue;
+            }
             if (item.owner !== null && item.owner !== entry.botName) {
               await escalateConflict(
                 "Work pool placement requires manual review. Check the owner and stage on the board.",
