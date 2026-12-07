@@ -956,6 +956,7 @@ export function createWorkPool(deps: {
                 );
               } else {
                 logger.warn("Work pool write needs verification", { "run.id": entry.runId });
+                await recordRetryFailure(retryPending);
               }
               continue;
             }

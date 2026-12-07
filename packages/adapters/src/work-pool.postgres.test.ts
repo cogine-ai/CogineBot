@@ -1050,6 +1050,91 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       currentClock = savedBeforeOvernightTick;
       revRestart.stage = { ...revRestart.stage, name: stages.acceptance, updatedAt: "v9" };
 
+      // 13. Destination stage already matches target without a saved receipt -> verification
+      //     attempts count toward exhaustion and escalate stuck instead of looping forever.
+      const unverifiedItem = makeItem("113", stages.development);
+      items.push(unverifiedItem);
+      const uvTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          status: "completed",
+          prompt: "unverified stage receipt",
+        },
+      });
+      const uvRun = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          taskId: uvTask.id,
+          status: "completed",
+          trigger: WORK_POOL_TRIGGER,
+          origin: WORK_POOL_TRIGGER,
+        },
+      });
+      const uvHolding = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Coding!.id,
+          userId,
+          title: "Card 113 unverified handoff",
+          threadId: botsByName.Coding!.threadId,
+          next: { afterMinutes: 30 },
+        },
+      );
+      const uvHoldingId = "item" in uvHolding ? uvHolding.item.id : "";
+      await prisma.workPoolDispatch.create({
+        data: {
+          poolId,
+          itemId: "113",
+          revision: "uv-rev-113",
+          stage: stages.development,
+          stageVersion: "stage-113:v1",
+          botId: botsByName.Coding!.id,
+          botName: "Coding",
+          spaceId,
+          userId,
+          runId: uvRun.id,
+          holdingId: uvHoldingId,
+          claimed: true,
+          progressed: true,
+          pendingWrite: {
+            step: "stage",
+            key: "uv-key-113",
+            target: stages.review,
+            owner: null,
+            ownerVersion: null,
+            runId: uvRun.id,
+            handoffSummary: "Moved without receipt",
+            retryAttempts: 3,
+            nextRetryAt: new Date(currentClock.getTime() - 1_000).toISOString(),
+          },
+        },
+      });
+      // Board shows target stage, but saved pendingWrite has no receipt so reconcile() cannot confirm it.
+      unverifiedItem.stage = { id: "stage-113", name: stages.review, updatedAt: "v2" };
+      sentNotifications.length = 0;
+      expect(await work.tick()).toBe(0);
+      expect((await runFor("113"))?.pendingWrite).toMatchObject({
+        retryExhausted: true,
+        retryAttempts: 4,
+      });
+      expect(
+        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: uvHoldingId } }),
+      ).toMatchObject({ status: "open", attentionAt: expect.any(Date) });
+      expect(sentNotifications).toContainEqual(
+        expect.objectContaining({
+          kind: "stuck",
+          botId: botsByName.Coding!.id,
+          body: expect.stringContaining("Card 113"),
+        }),
+      );
+
       // Public GitHub Projects are rejected.
       publicProject = true;
       await expect(work.tick()).rejects.toThrow("requires a private GitHub Project");
