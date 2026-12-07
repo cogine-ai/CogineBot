@@ -72,7 +72,7 @@ describe("window chrome", () => {
     const buttons = [...header.matchAll(/<Button\b[\s\S]*?<\/Button>/g)].map(([button]) => button);
     for (const panel of ["on-hand", "pages", "computer"]) {
       const toggle = buttons.find((button) =>
-        button.includes(`aria-expanded={panel === "${panel}"}`),
+        button.includes(`aria-expanded={panel === "${panel}"`),
       );
       expect(toggle, `The ${panel} toggle stays outside the drag region`).toMatch(
         /className="[^"]*\bapp-no-drag\b/,

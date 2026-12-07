@@ -158,6 +158,7 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   await captureLayout("chat-layout-single-chat-layout");
 
   await page.setViewportSize({ width: 1170, height: 1050 });
+  await page.getByTestId("side-panel").getByRole("button", { name: "Close panel" }).click();
   const transcript = page.getByTestId("transcript");
   const rail = row(3).getByTestId("message-hover-rail");
   await fileCard.getByRole("link", { name: /^ledger-lite\.zip/ }).hover();

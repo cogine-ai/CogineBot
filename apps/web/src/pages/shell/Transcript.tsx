@@ -159,6 +159,7 @@ export const Transcript = memo(function Transcript({
   const following = useRef(true);
   const autoScrolling = useRef(false);
   const lastScrollTop = useRef<number | null>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
   const autoScrollTimer = useRef<number | undefined>(undefined);
   const jumpButtonRef = useRef<HTMLButtonElement>(null);
   const messageById = useMemo(
@@ -412,6 +413,18 @@ export const Transcript = memo(function Transcript({
   ]);
 
   useLayoutEffect(() => {
+    const viewport = scrollRef.current;
+    const column = columnRef.current;
+    if (paused || !viewport || !column || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (following.current && !jumpScrolling.current && !autoScrolling.current) snapToEnd();
+    });
+    observer.observe(viewport);
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, [paused, scrollRef, snapToEnd]);
+
+  useLayoutEffect(() => {
     const button = jumpButtonRef.current;
     if (atEnd && button && document.activeElement === button) {
       button.blur();
@@ -494,6 +507,7 @@ export const Transcript = memo(function Transcript({
         className="conversation-gutter rk-scroll @container/chat min-h-0 flex-1 overflow-y-auto pt-7 pb-2"
       >
         <div
+          ref={columnRef}
           data-testid="conversation-column"
           data-single-bot-thread={singleBot ? "" : undefined}
           data-bot-accent={singleBot ? "" : undefined}

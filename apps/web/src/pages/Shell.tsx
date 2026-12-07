@@ -483,6 +483,7 @@ export function ShellPage() {
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [panel, setPanelState] = useState<Panel>(null);
+  const [restoredOnHand, setRestoredOnHand] = useState(false);
   const [t3Session, setT3Session] = useState<{
     scope: string;
     session: T3SessionRef;
@@ -501,6 +502,7 @@ export function ShellPage() {
     pendingPanelRestore.current = null;
     pendingExplicitPanel.current = panelStorageKeyRef.current === null;
     setRestoredPanelKey(panelStorageKeyRef.current);
+    setRestoredOnHand(false);
     setPanelState(next);
     const currentSearch = panelSearch.current;
     if (currentSearch.searchParams.has("routine")) {
@@ -5018,7 +5020,7 @@ export function ShellPage() {
       }
       pendingPanelRestore.current = readRightPanelState(
         panelStorageKey,
-        !inGroup && window.innerWidth >= 768 ? "on-hand" : null,
+        inGroup ? null : "on-hand",
       );
     }
     const saved = pendingPanelRestore.current;
@@ -5038,6 +5040,7 @@ export function ShellPage() {
       resetRoutineEditor(routine ?? null);
     }
     pendingPanelRestore.current = null;
+    setRestoredOnHand(next === "on-hand");
     setPanelState(next);
     setRestoredPanelKey(panelStorageKey);
   }, [
@@ -5391,10 +5394,11 @@ export function ShellPage() {
     showComputerRecoveryHint;
 
   const userName = session.data?.user.name ?? t`You`;
-  const panelVisible = Boolean(panel && (active || activeGroup || panel === "create"));
-  const { layout, resizePanel, isDesktop } = useDesktopWorkspaceLayout({
+  const responsiveOnHand = panel === "on-hand" && restoredOnHand;
+  const { layout, resizePanel, isDesktop, panelVisible } = useDesktopWorkspaceLayout({
     sidebarCollapsed: botsSidebarCollapsed,
-    panelOpen: panelVisible,
+    panelOpen: Boolean(panel && (active || activeGroup || panel === "create")),
+    panelRequiresWideLayout: responsiveOnHand,
   });
   const compactSidebar = isDesktop && layout.sidebarCollapsed;
   const desktop = desktopBridge();
@@ -6806,10 +6810,10 @@ export function ShellPage() {
                       className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                       variant="ghost"
                       size="sm"
-                      aria-expanded={panel === "on-hand"}
+                      aria-expanded={panel === "on-hand" && panelVisible}
                       onClick={() => {
                         setOnHandSelection(undefined);
-                        setPanel(panel === "on-hand" ? null : "on-hand");
+                        setPanel(panel === "on-hand" && panelVisible ? null : "on-hand");
                       }}
                     >
                       <Trans>On hand</Trans>
@@ -6997,7 +7001,7 @@ export function ShellPage() {
               olderCursor={activeSnapshot?.olderCursor ?? null}
               loadingOlder={loadingOlder}
               holdingItems={currentOnHand?.items}
-              holdingActivity={currentOnHand?.events}
+              holdingActivity={currentOnHand?.events?.length ? currentOnHand.events : undefined}
               onOpenHolding={requestOnHand}
               answerableAskMessageId={answerableAskMessageId}
               answerableApprovalMessageIds={answerableApprovalMessageIds}
@@ -7203,7 +7207,8 @@ export function ShellPage() {
         layout={layout}
         onWidthChange={resizePanel}
         open={panelVisible}
-        panel={panel ?? "closed"}
+        animateWidth={!responsiveOnHand}
+        panel={panelVisible ? (panel ?? "closed") : "closed"}
       >
         {panel === "t3-session" && t3Session?.scope === panelStorageKey && bootstrapMe ? (
           <T3SessionPanel
@@ -7213,7 +7218,7 @@ export function ShellPage() {
             onClose={() => setPanel(null)}
           />
         ) : null}
-        {panel === "on-hand" && active ? (
+        {panel === "on-hand" && panelVisible && active ? (
           <OnHandPanel
             key={panelStorageKey}
             bot={active}

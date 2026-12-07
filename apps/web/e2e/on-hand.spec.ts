@@ -256,6 +256,13 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
     await expect(panel).toHaveAttribute("data-panel", "on-hand");
     await expect(panel.getByRole("button", { name: /Update the rollout notes/ })).toBeVisible();
     await expect(tree.getByRole("button", { name: /checkout-verification/ })).toHaveCount(0);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(panel).toHaveAttribute("data-panel", "closed");
+    await page.getByRole("button", { name: "Open navigation" }).click();
+    await page.getByRole("button", { name: "Close navigation" }).click();
+    await page.getByRole("button", { name: /^On hand/ }).click();
+    await expect(panel).toHaveAttribute("data-panel", "on-hand");
   } finally {
     await db.prisma.$disconnect();
     await db.pool.end();
