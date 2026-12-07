@@ -923,6 +923,17 @@ model Run {
   completedAt          DateTime?
   botOutcomeReturnedAt DateTime?
   messagingMirroredAt  DateTime?
+  /// Assignment link captured before a question answer replaces the Task prompt.
+  workPoolItemUrl      String?
+  /// Redacted diagnostic text. Never projected into conversation history or events.
+  workPoolFinalText    String?
+  /// The confirmed work pool operation, using a canonical stage or action.
+  workPoolResult       String?
+  /// The dispatch this T3 wake was queued for, independent of later thread reuse.
+  workPoolSourceRunId  String?
+  /// Strongest settled terminal outcome across this dispatch's T3 deliveries.
+  workPoolDeliveryOutcome String?
+  workPoolConclusionMessageId String?
   workPoolDispatch     WorkPoolDispatch?
   workPoolBindings     T3ThreadBinding[]
   holdingId            String?
@@ -1089,6 +1100,8 @@ model T3ThreadBinding {
   /// Pull request a review Bot's thread reviews (`<host>/<owner>/<repo>#<number>`). A later launch for the same pull request continues this thread.
   pullRequestKey   String?
   workPoolRunId    String?
+  /// Legacy previous-run marker. Work pool watches now match the receipt runId.
+  workPoolSupersededT3RunId String?
   workPoolRun      Run?      @relation(fields: [workPoolRunId], references: [id], onDelete: SetNull)
   holdingId        String?
   nextCheckAt      DateTime? @default(now())

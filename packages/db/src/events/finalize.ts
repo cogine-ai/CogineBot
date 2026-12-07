@@ -1,6 +1,6 @@
 import type { RealtimeFanout } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
-import { HISTORY_SOURCE_UNAVAILABLE } from "@rakazo/contracts";
+import { HISTORY_SOURCE_UNAVAILABLE, WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { isOneShotRoutineCrons, sanitizeJsonValue } from "@rakazo/core";
 import { getLogger } from "@rakazo/logging";
 import type { Prisma, PrismaClient } from "../client.js";
@@ -24,6 +24,10 @@ import { clearEndedRunState } from "../run-secrets.js";
 import { readRunTimingFields } from "../run-timing.js";
 import { withTransactionRetry } from "../transaction-retry.js";
 import {
+  workPoolDiagnostic,
+  writeWorkPoolConclusionInTransaction,
+} from "../work-pool-conclusion.js";
+import {
   appendEventInTransaction,
   notifyDelegatedApprovalParent,
   notifyRealtime,
@@ -45,6 +49,7 @@ interface FinalizeRunBase {
   attemptId: string;
   leaseOwner: string;
   leaseFence: number;
+  workPoolFinalText?: string;
 }
 
 export type FinalizeRunInput = FinalizeRunBase &
@@ -52,6 +57,7 @@ export type FinalizeRunInput = FinalizeRunBase &
     | {
         outcome: "completed";
         blocks: MessageBlock[];
+        workPoolStopReason?: string;
         routineId?: string;
         markUnread?: boolean;
         /** Cross-chat evidence requires the same live human source under the thread lock. */
@@ -238,6 +244,15 @@ async function finalizeRunOnce(
         leaseOwner: input.leaseOwner,
         leaseFence: input.leaseFence,
       }));
+    const pool = writableRun.trigger === WORK_POOL_TRIGGER;
+    const error =
+      input.outcome === "failed"
+        ? pool
+          ? workPoolDiagnostic(input.error)
+          : input.error
+        : pool && input.workPoolStopReason
+          ? workPoolDiagnostic(input.workPoolStopReason)
+          : null;
     const now = new Date();
     const terminal = await tx.run.updateMany({
       where: {
@@ -252,7 +267,13 @@ async function finalizeRunOnce(
       },
       data: {
         status: input.outcome,
-        error: input.outcome === "failed" ? input.error : null,
+        error,
+        ...(pool && {
+          workPoolFinalText:
+            !historyRevoked && input.workPoolFinalText
+              ? workPoolDiagnostic(input.workPoolFinalText) || null
+              : null,
+        }),
         ...(input.outcome === "failed" &&
           input.routineFailureCause && { routineFailureCause: input.routineFailureCause }),
         completedAt: now,
@@ -274,7 +295,7 @@ async function finalizeRunOnce(
       },
       data: {
         status: input.outcome,
-        error: input.outcome === "failed" ? input.error : null,
+        error,
         finishedAt: now,
       },
     });
@@ -298,8 +319,9 @@ async function finalizeRunOnce(
     const failureNotice =
       input.outcome === "failed" && !partialText ? input.failureNotice?.trim() : undefined;
     const failureText = partialText || failureNotice;
-    const blocks: MessageBlock[] =
-      input.outcome === "completed"
+    const blocks: MessageBlock[] = pool
+      ? []
+      : input.outcome === "completed"
         ? historyRevoked
           ? [{ kind: "text", text: HISTORY_SOURCE_UNAVAILABLE }]
           : completedRunBlocks(input.blocks, writableRun.startedAt, now)
@@ -360,6 +382,7 @@ async function finalizeRunOnce(
         });
       }
     }
+    if (pool) await writeWorkPoolConclusionInTransaction(tx, input);
     const lastEvent = await appendEventInTransaction(tx, {
       spaceId: input.spaceId,
       threadId: input.threadId,
@@ -372,7 +395,7 @@ async function finalizeRunOnce(
             ? { messageId: completedMessageId }
             : {}
           : {
-              error: input.error,
+              ...(pool ? {} : { error }),
               ...(input.retryRoutine && input.unstartedComputerToolId
                 ? {
                     unstartedComputerToolId: input.unstartedComputerToolId,

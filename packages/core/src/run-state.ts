@@ -34,10 +34,12 @@ const NON_CONVERSATIONAL_RUN_TRIGGERS = new Set([
 
 /**
  * Background triggers do internal work that must not leak into the chat: the
- * sidebar must not show them as activity and the bot transcript must not render
- * their steps/text. Ticket work reports through board comments and its status.
+ * sidebar activity and transcript steps/text stay hidden. Work pool assignments
+ * separately project lifecycle state and a server-authored closing message.
  * Existing ask and approval cards can still request user input.
  */
+export const WORK_POOL_NO_WORK = "NO_WORK";
+
 export const BACKGROUND_RUN_TRIGGERS = ["tickets", WORK_POOL_TRIGGER] as const;
 const BACKGROUND_RUN_TRIGGER_SET = new Set<string>(BACKGROUND_RUN_TRIGGERS);
 export const THREAD_HIDDEN_RUN_TRIGGERS = ["bot_message", ...BACKGROUND_RUN_TRIGGERS] as const;

@@ -4,15 +4,15 @@ import { LEGACY_PAGE_CARD_FALLBACK, userVisibleMessages } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import {
-  isBackgroundRun,
-  isPeerRun,
   loadAllMessages,
   loadMessagePage,
   projectPeerThreadEvent,
   projectThreadEventPageFallback,
   projectThreadPageFallbacks,
+  projectWorkPoolThreadEvent,
   shouldForwardBackgroundThreadEvent,
   shouldForwardPeerThreadEvent,
+  threadEventRunTrigger,
 } from "./thread-message-pages.js";
 
 describe("thread message pages", () => {
@@ -142,10 +142,10 @@ describe("thread message pages", () => {
   it("caches peer-run classification for live events", async () => {
     const findUnique = vi.fn(async () => ({ trigger: "bot_message" }));
     const prisma = { run: { findUnique } } as unknown as PrismaClient;
-    const cache = new Map<string, Promise<boolean>>();
+    const cache = new Map<string, Promise<string | undefined>>();
 
-    await expect(isPeerRun(prisma, "run-peer", cache)).resolves.toBe(true);
-    await expect(isPeerRun(prisma, "run-peer", cache)).resolves.toBe(true);
+    await expect(threadEventRunTrigger(prisma, "run-peer", cache)).resolves.toBe("bot_message");
+    await expect(threadEventRunTrigger(prisma, "run-peer", cache)).resolves.toBe("bot_message");
     expect(findUnique).toHaveBeenCalledTimes(1);
   });
 
@@ -186,10 +186,10 @@ describe("thread message pages", () => {
   it("caches background-run classification for live events", async () => {
     const findUnique = vi.fn(async () => ({ trigger: "tickets" }));
     const prisma = { run: { findUnique } } as unknown as PrismaClient;
-    const cache = new Map<string, Promise<boolean>>();
+    const cache = new Map<string, Promise<string | undefined>>();
 
-    await expect(isBackgroundRun(prisma, "run-ticket", cache)).resolves.toBe(true);
-    await expect(isBackgroundRun(prisma, "run-ticket", cache)).resolves.toBe(true);
+    await expect(threadEventRunTrigger(prisma, "run-ticket", cache)).resolves.toBe("tickets");
+    await expect(threadEventRunTrigger(prisma, "run-ticket", cache)).resolves.toBe("tickets");
     expect(findUnique).toHaveBeenCalledTimes(1);
   });
 
@@ -233,6 +233,58 @@ describe("thread message pages", () => {
     expect(shouldForwardBackgroundThreadEvent({ type: "thread.progress", payload: {} })).toBe(
       false,
     );
+  });
+
+  it("projects pool lifecycle and cards across live delivery and history without work details", async () => {
+    const ask = { kind: "ask", text: "Choose a city", status: "pending" };
+    const blocks = [ask, { kind: "text", text: "Internal work details" }];
+    for (const type of ["thread.message.created", "thread.message.updated"]) {
+      expect(projectWorkPoolThreadEvent({ type, payload: { blocks } })?.payload.blocks).toEqual([
+        ask,
+      ]);
+    }
+    for (const type of ["thread.progress", "run.activity", "agent.tool.completed"]) {
+      expect(projectWorkPoolThreadEvent({ type, payload: { blocks } })).toBeNull();
+    }
+    expect(
+      projectWorkPoolThreadEvent({ type: "run.failed", payload: { error: "private" } }),
+    ).toEqual({
+      type: "run.failed",
+      payload: {},
+    });
+    for (const type of ["run.queued", "run.started"]) {
+      expect(projectWorkPoolThreadEvent({ type, payload: {} })?.payload).toEqual({
+        trigger: "work_pool",
+      });
+    }
+    const row = {
+      id: "pool-question",
+      threadId: "thread-1",
+      seq: 4,
+      role: "bot",
+      botId: "bot-1",
+      runId: "run-pool",
+      replyToMessageId: null,
+      createdAt: new Date(0),
+      blocks,
+    };
+    const conclusion = {
+      ...row,
+      id: "pool-conclusion",
+      runId: null,
+      seq: 5,
+      blocks: [{ kind: "text", text: "Finished." }],
+    };
+    const prisma = {
+      messagingOutbound: { findMany: vi.fn(async () => []) },
+      message: { findMany: vi.fn(async () => [conclusion, row]) },
+      run: { findMany: vi.fn(async () => [{ id: row.runId, trigger: "work_pool" }]) },
+    } as unknown as PrismaClient;
+    const page = await loadMessagePage(prisma, row.threadId, undefined, 5);
+    expect(page.messages.map(({ id, blocks }) => ({ id, blocks }))).toEqual([
+      { id: row.id, blocks: [ask] },
+      { id: conclusion.id, blocks: conclusion.blocks },
+    ]);
   });
 
   it("hides ticket-run output from the transcript but keeps user-input cards", async () => {

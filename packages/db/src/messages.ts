@@ -173,6 +173,7 @@ export async function assertRunCanWriteHistory(
       status: string;
       startedAt: Date | null;
       firstResponseAt: Date | null;
+      trigger: string;
       userId: string;
       leaseOwner: string | null;
     }
@@ -187,6 +188,7 @@ export async function assertRunCanWriteHistory(
       status: true,
       startedAt: true,
       firstResponseAt: true,
+      trigger: true,
       userId: true,
       leaseOwner: true,
       leaseFence: true,
