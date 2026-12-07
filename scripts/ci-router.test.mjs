@@ -217,7 +217,7 @@ test("unsafe paths and empty comparisons cannot suppress checks", () => {
 test("full matrix preserves all partitions and execution limits", () => {
   const result = routeChangedPaths(["package.json"]);
   assert.equal(result.has_checks, true);
-  assert.equal(result.matrix.include.length, 16);
+  assert.equal(result.matrix.include.length, 17);
   const entries = result.matrix.include;
   assert.deepEqual(
     entries.filter(({ lane }) => lane === "unit").map(({ shard }) => shard),
@@ -225,7 +225,7 @@ test("full matrix preserves all partitions and execution limits", () => {
   );
   assert.deepEqual(
     entries.filter(({ lane }) => lane === "integration").map(({ shard }) => shard),
-    ["1/2", "2/2"],
+    ["1/3", "2/3", "3/3"],
   );
   assert.deepEqual(
     entries.filter(({ lane }) => lane === "web").map(({ shard }) => shard),

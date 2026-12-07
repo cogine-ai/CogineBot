@@ -68,8 +68,8 @@ function plan(lanes, reason) {
     add("Other shell tests", "shell-other", 15);
   }
   if (result.integration) {
-    for (let shard = 1; shard <= 2; shard += 1) {
-      add(`Official PostgreSQL integration (${shard}/2)`, "integration", 20, `${shard}/2`);
+    for (let shard = 1; shard <= 3; shard += 1) {
+      add(`Official PostgreSQL integration (${shard}/3)`, "integration", 20, `${shard}/3`);
     }
   }
   if (result.web) {

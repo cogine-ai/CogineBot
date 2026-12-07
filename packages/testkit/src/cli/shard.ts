@@ -32,7 +32,7 @@ export function selectIntegrationSuites(
   return selected;
 }
 
-const DEFAULT_INTEGRATION_CONCURRENCY = 3;
+const DEFAULT_INTEGRATION_CONCURRENCY = 2;
 
 export function parseIntegrationConcurrency(raw: string | undefined, totalSuites: number): number {
   const limit = Math.max(1, totalSuites);

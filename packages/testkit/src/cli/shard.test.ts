@@ -73,8 +73,8 @@ describe("harness sharding", () => {
   });
 
   it("defaults and clamps integration concurrency and rejects invalid values", () => {
-    expect(parseIntegrationConcurrency(undefined, 10)).toBe(3);
-    expect(parseIntegrationConcurrency("", 2)).toBe(2);
+    expect(parseIntegrationConcurrency(undefined, 10)).toBe(2);
+    expect(parseIntegrationConcurrency("", 1)).toBe(1);
     expect(parseIntegrationConcurrency("8", 4)).toBe(4);
     expect(parseIntegrationConcurrency("1", 10)).toBe(1);
     for (const invalid of ["0", "-1", "1.5", "abc", "9007199254740992"]) {

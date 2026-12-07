@@ -286,11 +286,26 @@ async function main() {
         databaseQueue = next.catch(() => undefined);
         return next;
       };
+      // Suites that snapshot and clean up cluster-wide pg_roles must not overlap
+      // with peer suites creating or dropping database-scoped coginebot_app_* roles.
+      const clusterExclusiveSuites = new Set([
+        "packages/adapters/src/database-access.postgres.test.ts",
+      ]);
+      const indexedSuites = selectedSuites.map((suite, index) => ({ suite, index }));
+      const concurrentSuites = indexedSuites.filter(
+        ({ suite }) => !clusterExclusiveSuites.has(suite),
+      );
+      const exclusiveSuites = indexedSuites.filter(({ suite }) =>
+        clusterExclusiveSuites.has(suite),
+      );
       const concurrency = parseIntegrationConcurrency(
         process.env.INTEGRATION_CONCURRENCY,
-        selectedSuites.length,
+        concurrentSuites.length,
       );
-      await runWithConcurrency(selectedSuites, concurrency, async (suite, index) => {
+      const runSuite = async (
+        { suite, index }: { suite: string; index: number },
+        buffered: boolean,
+      ) => {
         const database = `integration_${index}`;
         const suiteDataDir = path.join(reportDir, "data", database);
         await mkdir(suiteDataDir, { recursive: true });
@@ -342,7 +357,7 @@ async function main() {
               OPENROUTER_API_KEY: "",
               MODEL_API_KEY: "",
             },
-            { buffered: concurrency > 1 },
+            { buffered },
           );
         } catch (error) {
           suiteFailed = true;
@@ -359,7 +374,13 @@ async function main() {
           if (createdPeer) await drop(peerDatabase);
           if (createdDatabase) await drop(database);
         }
-      });
+      };
+      await runWithConcurrency(concurrentSuites, concurrency, (entry) =>
+        runSuite(entry, concurrency > 1),
+      );
+      for (const entry of exclusiveSuites) {
+        await runSuite(entry, false);
+      }
       await writeSummary(reportDir, {
         ok: true,
         mode,
