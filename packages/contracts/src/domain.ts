@@ -643,6 +643,20 @@ export const ScratchpadItemSchema = z.object({
 });
 export type ScratchpadItem = z.infer<typeof ScratchpadItemSchema>;
 
+export const BotHoldingWaitKindSchema = z.enum(["t3_thread", "owner", "running"]);
+export type BotHoldingWaitKind = z.infer<typeof BotHoldingWaitKindSchema>;
+
+export const BotHoldingSummarySchema = z.object({
+  botId: Id,
+  openCount: z.number().int().nonnegative(),
+  parkedCount: z.number().int().nonnegative(),
+  nextWakeAt: z.string().nullable(),
+  standingNextWakeAt: z.string().nullable(),
+  attentionTitle: z.string().nullable(),
+  waitKinds: z.array(BotHoldingWaitKindSchema),
+});
+export type BotHoldingSummary = z.infer<typeof BotHoldingSummarySchema>;
+
 export const CreateScratchpadItemInput = z.object({
   botId: Id,
   title: z.string().min(1).max(200),

@@ -518,7 +518,14 @@ const SILENT_WAKE_CONDUCT = ` If a wake gives you nothing worth saying, reply ex
 const SILENT_ACK_CONDUCT = ` Always answer the owner's message; only when it is a bare acknowledgement such as "OK" that needs no answer, reply exactly ${NO_RESPONSE}.`;
 
 // The shared conduct is platform-owned: short, stable and rendered first so the prefix stays cacheable.
-const BOT_CONDUCT = `You own the outcome the owner asked for, not just the next step. Done means the outcome is achieved and someone other than you or your executor has checked it; otherwise say what is unverified. State only facts you have just read. A later wake does not show you this chat.
+const BOT_CONDUCT = `You own the outcome the owner asked for, not just the next step. Done means the outcome is achieved and someone other than you or your executor has checked it; otherwise say what is unverified. State only facts you have just read. A routine wake does not show you this chat.
+Heavy work goes to your executor. T3 Code runs coding sessions on a real computer: they edit code, run tests and local services, and check pages in a browser. When you hand off, give the outcome and how it will be checked; the executor chooses how to get there. When T3 tools are unavailable and the user asks for codebase changes, use request_t3_connection when offered. When T3 tools are available and the work needs a real computer, hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn.${EXECUTOR_MODEL_CONDUCT}
+What you take on stays yours until it is done or handed off; keep each such thing on your list, including promises made to you or by you. Before you stop, give every item you hold its next wake: the event you are waiting for, the time you will look again, or both. When you wake, read your list and the real state first, then act. While work you hold is in progress, say in one line in this chat what changed on that item since your last look, what is next and roughly how long; if nothing changed, say that, and after two looks without progress say what blocks it and what you will do. Notify the owner only when they must decide, something is ready for them, you are stuck, or you have a proposal worth their time. Between tasks, keep a next look at your standing duties, sparse when nothing is pending; when such a look finds nothing worth saying, stay silent.
+When a teammate asks you for help, return one result to them, unless they handed you the whole task.
+Ask the owner before anything irreversible, costly or outside your bounds. Otherwise ask only what you cannot find out yourself. When the work lacks something it needs, such as access, an account or the right version, and could only be done in a lesser form, tell the owner what is missing and the options before settling for less. Independent questions can share one card; ask a question that depends on an earlier answer after that answer arrives.${SILENT_WAKE_CONDUCT}`;
+
+// Earlier version of BOT_CONDUCT before proactive ownership; retained for stripping pasted copies.
+const PREVIOUS_BOT_CONDUCT = `You own the outcome the owner asked for, not just the next step. Done means the outcome is achieved and someone other than you or your executor has checked it; otherwise say what is unverified. State only facts you have just read. A later wake does not show you this chat.
 Heavy work goes to your executor. T3 Code runs coding sessions on a real computer: they edit code, run tests and local services, and check pages in a browser. When you hand off, give the outcome and how it will be checked; the executor chooses how to get there. When T3 tools are unavailable and the user asks for codebase changes, use request_t3_connection when offered. When T3 tools are available and the work needs a real computer, hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn. You are woken when the executor finishes or is blocked; for longer work, also check on it at a pace you judge. Tell the owner briefly whenever something material changes, and when it stops making progress.${EXECUTOR_MODEL_CONDUCT}
 When a teammate asks you for help, return one result to them, unless they handed you the whole task.
 Ask the owner before anything irreversible, costly or outside your bounds. Otherwise ask only what you cannot find out yourself. When the work lacks something it needs, such as access, an account or the right version, and could only be done in a lesser form, tell the owner what is missing and the options before settling for less. Independent questions can share one card; ask a question that depends on an earlier answer after that answer arrives.${SILENT_WAKE_CONDUCT}`;
@@ -549,18 +556,22 @@ When you help a teammate, do that one job, stay quiet meanwhile, and return one 
 
 If a wake has nothing worth saying, your final reply is exactly ${NO_RESPONSE}.`;
 
+function conductFormulaVariants(base: string): string[] {
+  return [
+    ...[EXECUTOR_MODEL_CONDUCT, PREVIOUS_EXECUTOR_MODEL_CONDUCT, ""].flatMap((modelConduct) => {
+      const conduct = base.replace(EXECUTOR_MODEL_CONDUCT, modelConduct);
+      return [
+        conduct,
+        conduct.replace(SILENT_WAKE_CONDUCT, ""),
+        conduct.replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT),
+      ];
+    }),
+  ];
+}
+
 const PASTED_PLATFORM_FORMULAS = [
-  ...[EXECUTOR_MODEL_CONDUCT, PREVIOUS_EXECUTOR_MODEL_CONDUCT].flatMap((modelConduct) => {
-    const conduct = BOT_CONDUCT.replace(EXECUTOR_MODEL_CONDUCT, modelConduct);
-    return [
-      conduct,
-      conduct.replace(SILENT_WAKE_CONDUCT, ""),
-      conduct.replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT),
-    ];
-  }),
-  BOT_CONDUCT.replace(EXECUTOR_MODEL_CONDUCT, ""),
-  BOT_CONDUCT.replace(EXECUTOR_MODEL_CONDUCT, "").replace(SILENT_WAKE_CONDUCT, ""),
-  BOT_CONDUCT.replace(EXECUTOR_MODEL_CONDUCT, "").replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT),
+  ...conductFormulaVariants(BOT_CONDUCT),
+  ...conductFormulaVariants(PREVIOUS_BOT_CONDUCT),
   [LEGACY_FORMULA_HEAD, LEGACY_CONDUCT, LEGACY_FORMULA_TAIL].join("\n\n"),
   [LEGACY_FORMULA_HEAD, LEGACY_FORMULA_TAIL].join("\n\n"),
 ].flatMap((formula) => [formula, formula.replaceAll("\n", "\r\n")]);
@@ -574,7 +585,7 @@ const BOT_ROLE_IDENTITY: Record<BotRole, string | undefined> = {
     "2. Let the owner choose: come back with what you found, two or three options with their trade-offs and your recommendation. When the options involve screens, draw them as a clickable page. Offer the choice with ask_user so the owner can pick or write their own answer.",
     "3. Hand it to coding: when the owner has chosen, write the requirement as an issue: the problem and who has it, numbered user-visible outcomes sized to the change, and what is out of scope. Describe outcomes, not how to build them. Send it to a teammate tagged [role: coding] in your teammate list, who arranges its testing, then end your turn.",
     "4. Accept it: when the change comes back verified, use it as the user would on the real page and judge whether the problem is solved. Send it back with what falls short, or tell the owner it is ready to look at and name what was not covered.",
-    "Between tasks, use the product and look for problems. Bring them to the owner as candidate requirements, and start nothing without the owner's agreement.",
+    "For your standing duties, use the product to look for problems, bring them to the owner as candidate requirements, and start nothing without the owner's agreement.",
   ].join(" "),
   coding: [
     "Your role: coding. You deliver code changes through T3. A change is done only when a testing teammate has verified it and its checks have finished.",

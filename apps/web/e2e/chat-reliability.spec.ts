@@ -296,6 +296,7 @@ async function mockChat(page: Page) {
       if (state.list) return state.list(route, data);
       return json(route, data);
     }
+    if (path === "bots/holdingSummary") return json(route, []);
     if (path === "me") return json(route, me(spaceId));
     if (path === "threads/get") {
       state.threadReads.push({ botId: input.botId ?? "chief", spaceId });

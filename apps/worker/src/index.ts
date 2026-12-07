@@ -24,6 +24,7 @@ import {
   createComputerActiveLimitRecovery,
   createConnectorStack,
   createGroupRunTeardownRecovery,
+  createHoldingTimerPrecheck,
   createJobReconciler,
   createMessagingContextLoader,
   createPostgresReconciliationLeadership,
@@ -349,6 +350,7 @@ async function main() {
         shutdown.abort();
       },
     );
+  const holdingBeforeTimerWake = createHoldingTimerPrecheck();
   const jobHandlers = createBackgroundJobHandlers({
     nativeEvents,
     executor,
@@ -368,6 +370,8 @@ async function main() {
     messaging,
     artifacts,
     cloudAgent,
+    notifications,
+    holdingBeforeTimerWake,
     t3Watch: {
       readThread: createT3ThreadReader({ prisma, connector: mcp }),
       pushHealthy: () => t3Push.healthy(),
@@ -382,7 +386,13 @@ async function main() {
     reconcileCloudAgents: () => reconcileCloudAgents({ prisma, jobs, cloudAgent }),
     reconcileT3Watches: () => reconcileT3ThreadWatches({ prisma, jobs }),
     reconcileHoldings: async () => {
-      await reconcileHoldings({ prisma, jobs, events, notifications });
+      await reconcileHoldings({
+        prisma,
+        jobs,
+        events,
+        notifications,
+        beforeTimerWake: holdingBeforeTimerWake,
+      });
     },
     reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
     reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),

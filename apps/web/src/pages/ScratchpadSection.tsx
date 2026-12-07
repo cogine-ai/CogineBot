@@ -1,39 +1,61 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ScratchpadItem } from "@rakazo/contracts";
 import { Button, Checkbox, Input } from "@rakazo/ui-web";
-import { X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
+import { formatHoldingNextTime } from "../lib/holding-summary";
 import { rpc } from "../lib/rpc";
 
 export function ScratchpadSection({
   botId,
   onCountChange,
+  onMutate,
 }: {
   botId: string;
   onCountChange?: (count: number) => void;
+  onMutate?: () => void;
 }) {
   const { t } = useLingui();
   const [items, setItems] = useState<ScratchpadItem[]>([]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showClosed, setShowClosed] = useState(false);
   const listGeneration = useRef(0);
+
+  const { activeItems, standingItem, closedItems } = useMemo(() => {
+    let standing: ScratchpadItem | null = null;
+    const active: ScratchpadItem[] = [];
+    const closed: ScratchpadItem[] = [];
+    for (const item of items) {
+      if (item.kind === "standing") {
+        standing = item;
+      } else if (item.status === "done") {
+        closed.push(item);
+      } else {
+        active.push(item);
+      }
+    }
+    return { activeItems: active, standingItem: standing, closedItems: closed };
+  }, [items]);
+
   useEffect(() => {
-    onCountChange?.(items.length);
-  }, [items, onCountChange]);
+    onCountChange?.(activeItems.length);
+  }, [activeItems.length, onCountChange]);
 
   async function refresh() {
     const generation = ++listGeneration.current;
-    const list = await rpc.scratchpad.list({ botId });
+    const list = await rpc.scratchpad.list({ botId, includeDone: true });
     if (generation !== listGeneration.current) return;
     setItems(list);
   }
 
   useEffect(() => {
     const generation = ++listGeneration.current;
+    setShowClosed(false);
     void rpc.scratchpad
-      .list({ botId })
+      .list({ botId, includeDone: true })
       .then((list) => {
         if (generation !== listGeneration.current) return;
         setItems(list);
@@ -56,6 +78,7 @@ export function ScratchpadSection({
       const created = await rpc.scratchpad.create({ botId, title });
       setDraft("");
       setItems((current) => [created, ...current.filter((item) => item.id !== created.id)]);
+      onMutate?.();
       try {
         await refresh();
       } catch {
@@ -74,10 +97,8 @@ export function ScratchpadSection({
     setError(null);
     try {
       const updated = await rpc.scratchpad.update({ itemId: item.id, status });
-      setItems((current) => {
-        const next = current.map((entry) => (entry.id === updated.id ? updated : entry));
-        return status === "done" ? next.filter((entry) => entry.status !== "done") : next;
-      });
+      setItems((current) => current.map((entry) => (entry.id === updated.id ? updated : entry)));
+      onMutate?.();
       try {
         await refresh();
       } catch {
@@ -97,6 +118,7 @@ export function ScratchpadSection({
     try {
       await rpc.scratchpad.remove({ itemId: item.id });
       setItems((current) => current.filter((entry) => entry.id !== item.id));
+      onMutate?.();
       try {
         await refresh();
       } catch {
@@ -109,75 +131,155 @@ export function ScratchpadSection({
     }
   }
 
+  const standingNextTime = formatHoldingNextTime(standingItem?.nextWakeAt);
+
   return (
     <div data-testid="bot-scratchpad">
-      {items.length === 0 ? (
+      {activeItems.length === 0 ? (
         <div className="py-1 text-[13.5px] text-muted-foreground/80">
           <Trans>None yet</Trans>
         </div>
       ) : (
-        items.map((item) => (
-          <div
-            key={item.id}
-            className="flex w-full items-start gap-2 rounded-xl px-2.5 py-2.5 hover:bg-accent"
-          >
-            <Checkbox
-              aria-label={item.status === "done" ? t`Reopen` : t`Complete`}
-              checked={item.status === "done"}
-              disabled={busy}
-              onCheckedChange={(checked) => void setStatus(item, checked ? "done" : "open")}
-              className="mt-0.5"
-            />
-            <div className="min-w-0 flex-1">
-              <div
-                className={`text-start text-[14.5px] ${item.status === "done" ? "text-muted-foreground/80 line-through" : "text-foreground"}`}
-                dir="auto"
-              >
-                {item.title}
-              </div>
-              {item.notes ? (
-                <div className="mt-0.5 text-[12.5px] text-muted-foreground/80" dir="auto">
-                  {item.notes}
-                </div>
-              ) : null}
-            </div>
-            <span className="shrink-0 text-[12px] text-muted-foreground/80">{item.status}</span>
-            {item.status === "open" ? (
-              <Button
-                variant="ghost"
-                size="xs"
-                aria-label={t`Park`}
-                disabled={busy}
-                onClick={() => void setStatus(item, "parked")}
-                className="shrink-0 text-muted-foreground/70"
-              >
-                <Trans>Park</Trans>
-              </Button>
-            ) : item.status === "parked" ? (
-              <Button
-                variant="ghost"
-                size="xs"
-                aria-label={t`Reopen`}
-                disabled={busy}
-                onClick={() => void setStatus(item, "open")}
-                className="shrink-0 text-muted-foreground/70"
-              >
-                <Trans>Open</Trans>
-              </Button>
-            ) : null}
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={t`Remove`}
-              disabled={busy}
-              onClick={() => void removeItem(item)}
-              className="shrink-0 text-muted-foreground/70"
+        activeItems.map((item) => {
+          const nextTime = formatHoldingNextTime(item.nextWakeAt);
+          return (
+            <div
+              key={item.id}
+              className="flex w-full items-start gap-2 rounded-xl px-2.5 py-2.5 hover:bg-accent"
             >
-              <X />
-            </Button>
-          </div>
-        ))
+              <Checkbox
+                aria-label={item.status === "done" ? t`Reopen` : t`Complete`}
+                checked={item.status === "done"}
+                disabled={busy}
+                onCheckedChange={(checked) => void setStatus(item, checked ? "done" : "open")}
+                className="mt-0.5"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-start text-[14.5px] text-foreground" dir="auto">
+                    {item.title}
+                  </span>
+                  {item.attentionAt ? (
+                    <span className="text-[12px] font-medium text-destructive">
+                      <Trans>Stuck</Trans>
+                    </span>
+                  ) : null}
+                  {nextTime ? (
+                    <span className="text-[12px] text-muted-foreground">
+                      <Trans>Next {nextTime}</Trans>
+                    </span>
+                  ) : null}
+                </div>
+                {item.wakeNote ? (
+                  <div className="mt-0.5 text-[12px] text-muted-foreground" dir="auto">
+                    {item.wakeNote}
+                  </div>
+                ) : null}
+                {item.notes ? (
+                  <div className="mt-0.5 text-[12.5px] text-muted-foreground/80" dir="auto">
+                    {item.notes}
+                  </div>
+                ) : null}
+              </div>
+              <span className="shrink-0 text-[12px] text-muted-foreground/80">{item.status}</span>
+              {item.status === "open" ? (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  aria-label={t`Park`}
+                  disabled={busy}
+                  onClick={() => void setStatus(item, "parked")}
+                  className="shrink-0 text-muted-foreground/70"
+                >
+                  <Trans>Park</Trans>
+                </Button>
+              ) : item.status === "parked" ? (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  aria-label={t`Reopen`}
+                  disabled={busy}
+                  onClick={() => void setStatus(item, "open")}
+                  className="shrink-0 text-muted-foreground/70"
+                >
+                  <Trans>Open</Trans>
+                </Button>
+              ) : null}
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t`Remove`}
+                disabled={busy}
+                onClick={() => void removeItem(item)}
+                className="shrink-0 text-muted-foreground/70"
+              >
+                <X />
+              </Button>
+            </div>
+          );
+        })
       )}
+      {standingItem ? (
+        <div
+          data-testid="bot-holding-standing"
+          className="mt-1 flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[12.5px] text-muted-foreground"
+        >
+          <span>
+            <Trans>Standing</Trans>
+          </span>
+          {standingNextTime ? (
+            <span>
+              <Trans>Next look {standingNextTime}</Trans>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {closedItems.length > 0 ? (
+        <div className="mt-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            aria-expanded={showClosed}
+            onClick={() => setShowClosed((open) => !open)}
+            className="gap-1 px-2 text-muted-foreground"
+          >
+            {showClosed ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            <Trans>Closed ({closedItems.length})</Trans>
+          </Button>
+          {showClosed ? (
+            <div className="mt-1 space-y-0.5">
+              {closedItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex w-full items-start gap-2 rounded-xl px-2.5 py-2 hover:bg-accent"
+                >
+                  <Checkbox
+                    aria-label={t`Reopen`}
+                    checked
+                    disabled={busy}
+                    onCheckedChange={() => void setStatus(item, "open")}
+                    className="mt-0.5"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className="text-start text-[13.5px] text-muted-foreground/80 line-through"
+                      dir="auto"
+                    >
+                      {item.title}
+                    </div>
+                  </div>
+                  {item.closedOutcome ? (
+                    <span className="shrink-0 text-[12px] text-muted-foreground/80">
+                      {item.closedOutcome}
+                    </span>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <form
         className="mt-2 flex items-center gap-2"
         onSubmit={(event) => {

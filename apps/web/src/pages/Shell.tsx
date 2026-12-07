@@ -5,6 +5,8 @@ import { useDelegatedApprovals } from "@rakazo/chat-ui/delegated-approvals";
 import type {
   AgentSkillCatalogEntry,
   Bot,
+  BotHoldingSummary,
+  BotHoldingWaitKind,
   BotSection,
   ComputerReleaseReason,
   ComputerStatus,
@@ -196,6 +198,7 @@ import {
   useDesktopWorkspaceLayout,
 } from "../lib/desktop-workspace-layout";
 import { syncSavedGroupSnapshot } from "../lib/group-settings-state";
+import { formatHoldingSummaryLine } from "../lib/holding-summary";
 import { localTimezone } from "../lib/local-timezone";
 import { groupCreationIntent, newChatDraft } from "../lib/new-chat";
 import { projectPageCards } from "../lib/page-cards";
@@ -362,6 +365,35 @@ export function ShellPage() {
   const userId = session.data?.user.id;
   const [groups, setGroups] = useState<Group[]>([]);
   const [bots, setBots] = useState<Bot[]>([]);
+  const [holdingSummaries, setHoldingSummaries] = useState<Record<string, BotHoldingSummary>>({});
+  const holdingSummaryEpochRef = useRef(0);
+  const refreshHoldingSummaries = useCallback(async () => {
+    const fn = rpc.bots?.holdingSummary;
+    if (typeof fn !== "function") return;
+    const epoch = ++holdingSummaryEpochRef.current;
+    try {
+      const summaries = await fn();
+      if (epoch !== holdingSummaryEpochRef.current) return;
+      const next: Record<string, BotHoldingSummary> = {};
+      for (const summary of summaries) {
+        next[summary.botId] = summary;
+      }
+      setHoldingSummaries(next);
+    } catch {
+      // Advisory summary; keep prior state on transient network failure.
+    }
+  }, []);
+  const formatBotHoldingSummary = useCallback(
+    (summary: BotHoldingSummary | undefined) =>
+      formatHoldingSummaryLine(summary, {
+        stuck: (title) => t`Stuck: ${title}`,
+        holding: (count) => t`Holding ${count}`,
+        next: (time) => t`next ${time}`,
+        waitKind: (kind: BotHoldingWaitKind) =>
+          kind === "t3_thread" ? t`T3` : kind === "owner" ? t`Owner` : t`Running`,
+      }),
+    [t],
+  );
   const botsRef = useRef(bots);
   botsRef.current = bots;
   const botOrderEpochRef = useRef(0);
@@ -1601,6 +1633,7 @@ export function ShellPage() {
         setSpaces(navigation.spaces);
         setInitialBotsLoaded(true);
         botsRefreshApplied.current = request;
+        void refreshHoldingSummaries();
         const pageSearch = privatePageSearch(searchParamsRef.current);
         if (
           !pageSearch &&
@@ -5941,7 +5974,11 @@ export function ShellPage() {
                           const selected =
                             (item.kind === "bot" && !inGroup && active?.id === item.chat.id) ||
                             (item.kind === "group" && inGroup && activeGroup?.id === item.chat.id);
-                          const rosterLine = item.chat.preview ?? "";
+                          const holdingLine =
+                            item.kind === "bot"
+                              ? formatBotHoldingSummary(holdingSummaries[item.chat.id])
+                              : null;
+                          const rosterLine = holdingLine ?? item.chat.preview ?? "";
                           return (
                             <div
                               key={`${item.kind}:${item.chat.id}`}
@@ -6544,6 +6581,25 @@ export function ShellPage() {
                                 {active.title}
                               </span>
                             ) : null}
+                            {active
+                              ? (() => {
+                                  const summary = holdingSummaries[active.id];
+                                  const line = formatBotHoldingSummary(summary);
+                                  if (!line) return null;
+                                  return (
+                                    <span
+                                      data-testid="bot-holding-summary"
+                                      className={cn(
+                                        "hidden truncate text-[12.5px] md:inline",
+                                        summary?.attentionTitle ? "text-destructive" : "text-fg2",
+                                      )}
+                                      dir="auto"
+                                    >
+                                      {line}
+                                    </span>
+                                  );
+                                })()
+                              : null}
                           </span>
                         ) : null}
                       </button>
@@ -6993,6 +7049,7 @@ export function ShellPage() {
               ) : undefined
             }
             onSkillsChange={setAgentSkills}
+            onHoldingsMutate={() => void refreshHoldingSummaries()}
             onSave={async ({ computerMode, ...patch }) => {
               const generation = currentSpaceSelectionGeneration();
               const options = { context: { spaceId: active.spaceId } };
