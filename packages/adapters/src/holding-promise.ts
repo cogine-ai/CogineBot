@@ -27,6 +27,8 @@ export type HoldingLiveWaits = {
   hasActiveRun: boolean;
   /** True when the bot already has an active run on the holding's target thread. */
   hasActiveThreadRun: boolean;
+  /** True when this holding is owned by a work pool dispatch; the work pool handles missing-plan redispatch. */
+  isWorkPoolManaged?: boolean;
   lastAssociatedRunEndedAt: Date | null;
 };
 
@@ -85,7 +87,7 @@ export function decideHoldingWake(
     };
   }
 
-  if (!item.planRequired) {
+  if (!item.planRequired || waits.isWorkPoolManaged) {
     return { action: "none" };
   }
 

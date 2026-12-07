@@ -778,7 +778,8 @@ import {
 import { createWebProvider } from "./web-provider-factory.js";
 import { withAbort } from "./web-ssrf.js";
 import { webFetchFromTool, webSearchFromTool } from "./web-tools.js";
-import type { WorkPool } from "./work-pool.js";
+import type { WorkPool, WorkPoolOwnerNotice } from "./work-pool.js";
+import { workPoolNoticeCoveredByTurnNotification } from "./work-pool.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
 
 export {
@@ -864,6 +865,7 @@ const READ_ONLY_AGENT_TOOLS = new Set([
   "scratchpad_list",
   "board_tickets",
   "ticket_get",
+  "work_pool_list",
   "work_pool_read",
   "skill_read",
   "web_search",
@@ -2082,6 +2084,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
       let runAbortController: AbortController | null = null;
       let detachShutdown: (() => void) | undefined;
       let releaseRemoteMcpBinding: (() => void) | undefined;
+      let flushWorkPoolHumanStageFallbacks: (() => Promise<void>) | undefined;
       const heartbeat = setInterval(() => {
         if (leaseCompleted) return;
         void Promise.all([
@@ -3235,21 +3238,34 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const workPoolRun = { ...run, workerId, fence };
         const workPoolBindingId =
           run.trigger === WORK_POOL_TRIGGER ? t3WakeBindingId(run.clientNonce) : undefined;
-        const workPoolAssignment = await deps.workPool?.describeAssignment(
-          workPoolRun,
-          workPoolBindingId,
-          context.signal,
-        );
+        const workPoolAssignment =
+          messagingChannelRun || thread.externalConversationId
+            ? undefined
+            : await deps.workPool?.describeAssignment(
+                workPoolRun,
+                workPoolBindingId,
+                context.signal,
+              );
         const workPoolRoot = workPoolAssignment?.runId;
         const workPoolMessageReport = Boolean(
           run.workPoolReportStatus &&
             (await deps.workPool?.canReportMessage(workPoolRun).catch(() => false)),
         );
         let reportStatus = run.workPoolReportStatus;
+        const turnOwnerNotifications: Array<{ kind: string; holdingId?: string; text: string }> =
+          [];
+        const pendingWorkPoolOwnerNotices: WorkPoolOwnerNotice[] = [];
+        flushWorkPoolHumanStageFallbacks = async () => {
+          const pending = pendingWorkPoolOwnerNotices.splice(0);
+          for (const notice of pending) {
+            if (workPoolNoticeCoveredByTurnNotification(notice, turnOwnerNotifications)) continue;
+            await deps.workPool?.deliverOwnerFallback(notice);
+          }
+        };
         const builtins = [
           ...selectBuiltinToolsForRun({
             allowSchedulePrompts,
-            workPoolEnabled: Boolean(workPoolRoot),
+            workPoolEnabled: Boolean(workPoolAssignment),
             workPoolMessageReport,
             workPoolMoveTargets: workPoolAssignment?.moveTargets,
             ticketBoardEnabled: deps.ticketBoardEnabled,
@@ -7949,6 +7965,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
               status: args.status !== undefined ? String(args.status) : undefined,
               next: args.next as HoldingNextInput | undefined,
             });
+            const workPoolItemId =
+              typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : "";
+            if (workPoolItemId && "item" in created && deps.workPool) {
+              await deps.workPool
+                .linkHolding(workPoolRun, workPoolItemId, created.item.id, context.signal)
+                .catch(() => undefined);
+            }
             return finish(created);
           }
           if (name === "holding_update") {
@@ -7964,6 +7987,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
               replaceInNotes: args.replaceInNotes as { old: string; new: string } | undefined,
               next: args.next as HoldingNextInput | undefined,
             });
+            const workPoolItemId =
+              typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : "";
+            if (workPoolItemId && "item" in updated && deps.workPool) {
+              await deps.workPool
+                .linkHolding(workPoolRun, workPoolItemId, updated.item.id, context.signal)
+                .catch(() => undefined);
+            }
             return finish(updated);
           }
           if (name === "holding_close") {
@@ -8041,14 +8071,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           if (isWorkPoolTool(name)) {
             if (!deps.workPool) return { error: "Work pool unavailable" };
+            const redactedUpdate =
+              typeof args.update === "string" ? redactSecrets(args.update, runSecrets) : undefined;
+            if (redactedUpdate !== undefined && containsSecret(redactedUpdate, runSecrets)) {
+              return finish({ error: "Refusing to post a secret in a work pool update." });
+            }
+            const redactedArgs = {
+              ...args,
+              ...(typeof args.body === "string"
+                ? { body: redactSecrets(args.body, runSecrets) }
+                : {}),
+              ...(redactedUpdate !== undefined ? { update: redactedUpdate } : {}),
+            };
             const result = await deps.workPool.tool(
               workPoolRun,
               name,
-              typeof args.body === "string"
-                ? { ...args, body: redactSecrets(args.body, runSecrets) }
-                : args,
+              redactedArgs,
               workPoolBindingId,
               context.signal,
+              {
+                onHumanStageMove: (notice) => {
+                  pendingWorkPoolOwnerNotices.push(notice);
+                },
+              },
             );
             if (name === "work_pool_comment" && reportStatus && reportStatus !== "posted") {
               const status =
@@ -9533,6 +9578,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 holdingId: args.holdingId !== undefined ? String(args.holdingId) : undefined,
               },
             );
+            if ("ok" in result && result.ok) {
+              turnOwnerNotifications.push({
+                kind: String(args.kind ?? ""),
+                holdingId: args.holdingId !== undefined ? String(args.holdingId) : undefined,
+                text: rawText,
+              });
+            }
             return finish(result);
           }
           if (name === "message_bot") {
@@ -11152,6 +11204,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               );
             }
             endRunAfterFinalization();
+            await flushWorkPoolHumanStageFallbacks();
             await settleLocalPeerDelivery();
             if (stopped.continuationRunId) {
               await deps.jobs
@@ -11351,6 +11404,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           });
           if (!completed) return;
           endRunAfterFinalization();
+          await flushWorkPoolHumanStageFallbacks();
           await settleLocalPeerDelivery();
           if (completed.continuationRunId) {
             await deps.jobs
@@ -11514,6 +11568,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             // An unclassified outage or a timeout does not establish a user-fixable cause.
             failureCause: routineError?.kind === "timeout" ? undefined : routineError?.kind,
           });
+          await flushWorkPoolHumanStageFallbacks();
         }
       } catch (setupError) {
         if (deps.shutdownSignal?.aborted || setupError instanceof RunHistoryWriteError) return;
@@ -11633,6 +11688,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             : new Error(setupFailureMessage);
         }
       } finally {
+        await flushWorkPoolHumanStageFallbacks?.().catch(() => undefined);
         releaseRemoteMcpBinding?.();
         detachShutdown?.();
         clearInterval(heartbeat);

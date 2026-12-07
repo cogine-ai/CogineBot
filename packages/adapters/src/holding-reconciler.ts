@@ -27,6 +27,7 @@ import {
 
 const RECONCILE_BATCH_SIZE = 100;
 const HOLDING_WAKE_SETTLE_MS = 60_000;
+const WORK_POOL_MAX_REDISPATCHES = 2;
 
 export type HoldingReconcilerDeps = {
   prisma: PrismaClient;
@@ -96,6 +97,37 @@ async function sendStuckNotification(
       },
     )
     .catch((error) => getLogger().warn("holding stuck notification failed", error));
+}
+
+async function workPoolHandlesMissingPlan(
+  tx: Prisma.TransactionClient,
+  holding: { id: string; spaceId: string; botId: string },
+): Promise<boolean> {
+  if (typeof tx.workPoolDispatch?.findFirst !== "function") return false;
+  const dispatch = await tx.workPoolDispatch.findFirst({
+    where: { holdingId: holding.id },
+    select: {
+      runId: true,
+      botId: true,
+      spaceId: true,
+      progressed: true,
+      noticed: true,
+      redispatches: true,
+      run: { select: { spaceId: true } },
+    },
+  });
+  if (!dispatch || !dispatch.runId) return false;
+  const sameScope =
+    (dispatch.spaceId ?? dispatch.run?.spaceId) === holding.spaceId &&
+    dispatch.botId === holding.botId;
+  // Once a Bot has progressed on the board (e.g. claimed or commented), work pool tick() stops
+  // redispatching the revision, so holding-reconciler preserves missing-plan recovery for it.
+  return (
+    sameScope &&
+    !dispatch.progressed &&
+    !dispatch.noticed &&
+    dispatch.redispatches < WORK_POOL_MAX_REDISPATCHES
+  );
 }
 
 async function loadLiveWaits(
@@ -288,7 +320,12 @@ export async function processHoldingWake(
 
     const targetThreadId = await resolveTargetThreadId(tx, holding);
     const waits = await loadLiveWaits(tx, holding, targetThreadId, holding.bot.archivedAt !== null);
-    const decision = decideHoldingWake(holding, waits, now);
+    const managedByWorkPool = await workPoolHandlesMissingPlan(tx, holding);
+    const decision = decideHoldingWake(
+      holding,
+      { ...waits, isWorkPoolManaged: managedByWorkPool },
+      now,
+    );
     if (decision.action === "none" || decision.action === "wait") {
       return null;
     }
@@ -300,6 +337,7 @@ export async function processHoldingWake(
       botId: holding.botId,
       threadId: targetThreadId,
     };
+    const wakeRunMetadata = { trigger: HOLDING_TRIGGER };
 
     if (decision.action === "settle_delivery") {
       const wakeKey = holding.wakeKey!;
@@ -385,7 +423,7 @@ export async function processHoldingWake(
         ...target,
         clientNonce: nonce,
         prompt,
-        trigger: HOLDING_TRIGGER,
+        ...wakeRunMetadata,
         holdingId: holding.id,
       });
       const retryRunId =
@@ -469,7 +507,7 @@ export async function processHoldingWake(
         ...target,
         clientNonce: nonce,
         prompt,
-        trigger: HOLDING_TRIGGER,
+        ...wakeRunMetadata,
         holdingId: holding.id,
       });
       const runId =
@@ -500,7 +538,7 @@ export async function processHoldingWake(
         ...target,
         clientNonce: nonce,
         prompt,
-        trigger: HOLDING_TRIGGER,
+        ...wakeRunMetadata,
         holdingId: holding.id,
       });
       const runId =

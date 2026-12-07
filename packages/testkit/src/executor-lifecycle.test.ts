@@ -173,7 +173,7 @@ describeIntegration("run executor lifecycle", () => {
           blocks: [
             {
               kind: "text",
-              text: `I ended the run without recording a result on the [work item](${poolIssue}).`,
+              text: `${ended.workPoolFinalText}\n${poolIssue}`,
             },
           ],
         },

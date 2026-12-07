@@ -242,6 +242,10 @@ async function main() {
   const runs = new RunStarter(realtime, { signal: shutdown.signal });
   const jobs: JobPublisher =
     inMemoryJobs ?? new RunJobPublisher(prisma, new GraphileJobPublisher(pool, prisma), runs);
+  // Shared with the reconciler and work pool so stuck/handoff notices use the same push path.
+  const notifications = new ExpoPushProvider(dataDir, (sessionId) =>
+    pushSessionExpiresAt(prisma, sessionId),
+  );
   const workPool =
     workPoolConfig &&
     createWorkPool({
@@ -250,6 +254,7 @@ async function main() {
       prisma,
       jobs,
       events,
+      notifications,
     });
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
@@ -259,10 +264,6 @@ async function main() {
   });
   // One provider instance so emulator launches and polls share the same Map.
   const cloudAgent = createCloudAgentConnection();
-  // Shared with the reconciler so a stuck wait uses the same push path as a finish notice.
-  const notifications = new ExpoPushProvider(dataDir, (sessionId) =>
-    pushSessionExpiresAt(prisma, sessionId),
-  );
   // Watched T3 threads use push when an events session is configured.
   const t3Push = startT3PushWatcher({
     prisma,

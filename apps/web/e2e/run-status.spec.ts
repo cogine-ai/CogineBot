@@ -214,11 +214,9 @@ test("a work pool dispatch shows its status, waits for an answer and leaves one 
     await page.reload();
     await expect(status).toHaveCount(0);
     await answer.click();
-    const conclusion = transcript.getByRole("link", { name: "work item", exact: true });
+    const conclusion = transcript.locator(`a[href="${itemUrl}"]`);
+    await expect(conclusion).toHaveCount(1);
     await expect(conclusion).toHaveAttribute("href", itemUrl);
-    await expect(
-      transcript.getByText("I ended the run without recording a result on the", { exact: false }),
-    ).toBeVisible();
     await expect(status).toHaveCount(0);
     await page.reload();
     await expect(conclusion).toHaveCount(1);
@@ -226,7 +224,7 @@ test("a work pool dispatch shows its status, waits for an answer and leaves one 
     await expect(status).toHaveCount(0);
     await expect(
       db.prisma.run.findUnique({ where: { id: run.id, userId } }),
-    ).resolves.toMatchObject({ status: "completed" });
+    ).resolves.toMatchObject({ status: "completed", workPoolFinalText: expect.any(String) });
     await captureScreenshot(page, info, "work-pool-conclusion");
   } finally {
     await realtime.close();
