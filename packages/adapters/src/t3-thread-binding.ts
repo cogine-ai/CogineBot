@@ -289,11 +289,31 @@ type PullRequestSessionScope = {
  * completion and the recheck all land in it.
  */
 export async function findPullRequestReviewThread(
-  prisma: Pick<PrismaClient, "t3ThreadBinding">,
-  input: PullRequestSessionScope & { pullRequestKey: string },
+  prisma: Pick<PrismaClient, "t3ThreadBinding" | "run">,
+  input: PullRequestSessionScope & { pullRequestKey: string; workPoolRunId?: string },
 ): Promise<{ t3ThreadId: string; active: boolean } | undefined> {
+  const { workPoolRunId, ...scope } = input;
+  const root = workPoolRunId
+    ? await prisma.run.findFirst({
+        where: {
+          id: workPoolRunId,
+          spaceId: scope.spaceId,
+          userId: scope.userId,
+          botId: scope.botId,
+        },
+        select: { workPoolScope: true },
+      })
+    : null;
   const row = await prisma.t3ThreadBinding.findFirst({
-    where: input,
+    where: {
+      ...scope,
+      ...(workPoolRunId && {
+        OR: [
+          { workPoolRunId },
+          ...(root?.workPoolScope ? [{ workPoolRun: { workPoolScope: root.workPoolScope } }] : []),
+        ],
+      }),
+    },
     select: { t3ThreadId: true, watching: true, stoppedAt: true },
     orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
   });

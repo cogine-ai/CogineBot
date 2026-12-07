@@ -74,6 +74,7 @@ export async function createOutboxWakeRun(
     origin?: string;
     holdingId?: string | null;
     workPoolSourceRunId?: string | null;
+    workPoolScope?: string | null;
   },
 ): Promise<string | undefined> {
   const existing = await tx.run.findUnique({
@@ -103,6 +104,7 @@ export async function createOutboxWakeRun(
       ...(input.origin ? { origin: input.origin } : {}),
       ...(input.holdingId ? { holdingId: input.holdingId } : {}),
       ...(input.workPoolSourceRunId ? { workPoolSourceRunId: input.workPoolSourceRunId } : {}),
+      ...(input.workPoolScope ? { workPoolScope: input.workPoolScope } : {}),
       clientNonce: input.clientNonce,
     },
   });

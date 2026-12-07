@@ -2,6 +2,7 @@ import type {
   AgentModelOAuthCredential,
   AgentRunRequest,
   AgentRuntime,
+  ConnectorTool,
   ModelCredentialFailedState,
   ModelCredentialRetireReason,
 } from "@rakazo/adapter-kit";
@@ -113,6 +114,8 @@ export function isTerminalModelSetupError(error: unknown): boolean {
 export function selectBuiltinToolsForRun(options: {
   ticketBoardEnabled?: boolean;
   workPoolEnabled?: boolean;
+  workPoolMessageReport?: boolean;
+  workPoolMoveTargets?: readonly string[];
   historyRetrievalEnabled?: boolean;
   toolResultHistoryEnabled?: boolean;
   graphicalToolsAllowed: boolean;
@@ -132,7 +135,7 @@ export function selectBuiltinToolsForRun(options: {
   disabledBuiltinTools?: readonly string[];
   /** A one-off check a Bot set for itself may set the next one. */
   allowSchedulePrompts?: boolean;
-}) {
+}): ConnectorTool[] {
   const disabled = disabledBuiltinToolSet(options.disabledBuiltinTools);
   const selected = selectCloudAgentTools(
     selectMemoryTools(
@@ -160,10 +163,17 @@ export function selectBuiltinToolsForRun(options: {
           )
         : builtinOffered(disabled, tool.name)) &&
       (!isWorkPoolTool(tool.name) ||
-        (options.workPoolEnabled && options.trigger === WORK_POOL_TRIGGER)) &&
+        (options.workPoolEnabled && options.trigger === WORK_POOL_TRIGGER) ||
+        (options.workPoolMessageReport &&
+          options.trigger === "bot_message" &&
+          tool.name === "work_pool_comment")) &&
+      (tool.name !== "work_pool_move" || Boolean(options.workPoolMoveTargets?.length)) &&
       (options.ticketBoardEnabled ||
         (tool.name !== "board_tickets" && !tool.name.startsWith("ticket_"))) &&
       (!isBackgroundRunTrigger(options.trigger) ||
+        (options.workPoolEnabled &&
+          options.trigger === WORK_POOL_TRIGGER &&
+          tool.name === "message_bot") ||
         ![
           "message_user",
           "message_bot",
@@ -193,6 +203,24 @@ export function selectBuiltinToolsForRun(options: {
           !tool.name.startsWith("ticket_"))),
   );
   return selected.map((tool) => {
+    if (options.workPoolMessageReport && tool.name === "work_pool_comment") {
+      return {
+        ...tool,
+        description: "Post the result on the work pool item for this Bot request.",
+      };
+    }
+    if (tool.name === "work_pool_move") {
+      return {
+        ...tool,
+        inputSchema: {
+          ...tool.inputSchema,
+          properties: {
+            ...(tool.inputSchema.properties as Record<string, unknown>),
+            stage: { type: "string", enum: options.workPoolMoveTargets },
+          },
+        },
+      };
+    }
     if (
       options.historyRetrievalEnabled ||
       !options.toolResultHistoryEnabled ||
@@ -707,7 +735,9 @@ export function threadContextForRun<T>(
       includeSemanticRecall: false,
     };
   }
-  return messagingChannelRun
+  // Work pool callers pass only this Run's messages. Shared summaries and recall
+  // can contain unrelated chats and answers with no assignment provenance.
+  return messagingChannelRun || trigger === WORK_POOL_TRIGGER
     ? { ...context, summary: null, historyCompactedUpToSeq: null, includeSemanticRecall: false }
     : { ...context, includeSemanticRecall: true };
 }

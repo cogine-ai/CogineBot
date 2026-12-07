@@ -1,30 +1,55 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { markdownLinks } from "@rakazo/core/markdown-links";
 import type { WorkPoolConfig } from "./work-pool-config.js";
-import type { WorkPoolComment, WorkPoolItem, WorkPoolProvider } from "./work-pool-provider.js";
+import type {
+  WorkPoolComment,
+  WorkPoolCommentInput,
+  WorkPoolItem,
+  WorkPoolProvider,
+  WorkPoolWriteGuard,
+} from "./work-pool-provider.js";
+import {
+  matchesWorkPoolPlacement,
+  WORK_POOL_COMMENT_SUFFIX,
+  WorkPoolCommentTargetInvalid,
+  WorkPoolHandoffCommentMissing,
+  WorkPoolPlacementChanged,
+  WorkPoolRequestError,
+  workPoolCommentMarker,
+} from "./work-pool-provider.js";
 
 const RECENT_COMMENTS = 5;
+const REQUEST_MS = 30_000;
 const DRAFT_COMMENT =
   /\n\n<!-- work-pool-comment:([a-f0-9]{64}) -->\n\*\*([^\n]+)\*\*\n([\s\S]*?)\n<!-- \/work-pool-comment -->/g;
 const PULL_REQUEST_URL =
   /^https:\/\/github\.com\/([a-z0-9-]+\/[a-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/(?:files|changes|commits|checks))?\/?(?:[?#][^\s]*)?$/i;
 
-const itemFields = `
-  id fullDatabaseId isArchived
+const commentPageFields =
+  "pageInfo { startCursor hasPreviousPage } nodes { id body url createdAt updatedAt author { login } }";
+const placementFields = `
+  id isArchived
   project { id url public }
   stage: fieldValueByName(name: $stageField) {
     ... on ProjectV2ItemFieldSingleSelectValue { name id updatedAt }
   }
   owner: fieldValueByName(name: $ownerField) {
-    ... on ProjectV2ItemFieldTextValue { text }
+    ... on ProjectV2ItemFieldTextValue { text id updatedAt }
   }
+`;
+const itemFields = `
+  ${placementFields}
+  fullDatabaseId
   content {
     __typename
     ... on DraftIssue { id title body }
     ... on Issue {
       id title body url repository { nameWithOwner }
+      timelineItems(last: 5, itemTypes: [REOPENED_EVENT]) {
+        nodes { ... on ReopenedEvent { id actor { __typename login } } }
+      }
       comments(last: ${RECENT_COMMENTS}) {
-        totalCount nodes { id body url createdAt updatedAt author { login } }
-        pageInfo { hasPreviousPage startCursor }
+        ${commentPageFields}
       }
     }
   }
@@ -39,6 +64,7 @@ const projectFields = `
   }
 `;
 const configVariables = "$org: String!, $number: Int!, $stageField: String!, $ownerField: String!";
+const placementVariables = "$stageField: String!, $ownerField: String!";
 
 type Project = {
   id: string;
@@ -52,11 +78,6 @@ type BoundFields = {
   ownerId: string;
   stages: Map<string, string>;
 };
-type GitHubComment = { body: string; url: string };
-type CommentPage<T = GitHubComment> = {
-  nodes: (T | null)[];
-  pageInfo: { hasPreviousPage: boolean; startCursor: string | null };
-};
 type Issue = {
   __typename: "Issue";
   id: string;
@@ -64,15 +85,23 @@ type Issue = {
   body: string;
   url: string;
   repository: { nameWithOwner: string };
-  comments: CommentPage<
-    GitHubComment & {
-      id: string;
-      createdAt: string;
-      updatedAt: string;
-      author: { login: string } | null;
-    }
-  > & { totalCount: number };
+  timelineItems?: {
+    nodes: ({ id?: string; actor?: { __typename: string; login: string } | null } | null)[];
+  };
+  comments: IssueComments;
 };
+type IssueComments = {
+  pageInfo?: { startCursor: string | null; hasPreviousPage: boolean };
+  nodes: ({
+    id: string;
+    body: string;
+    url: string;
+    createdAt: string;
+    updatedAt: string;
+    author: { login: string } | null;
+  } | null)[];
+};
+type IssueComment = NonNullable<IssueComments["nodes"][number]>;
 type Draft = { __typename: "DraftIssue"; id: string; title: string; body: string };
 type ProjectItem = {
   id: string;
@@ -80,9 +109,22 @@ type ProjectItem = {
   isArchived: boolean;
   project: { id: string; url: string; public: boolean };
   stage: { id?: string; name?: string; updatedAt?: string } | null;
-  owner: { text?: string } | null;
+  owner: { text?: string; id?: string; updatedAt?: string } | null;
   content: Issue | Draft | { __typename: "PullRequest" | "RedactedProjectV2Item" } | null;
 };
+
+function fieldVersion(field: { id?: string; updatedAt?: string } | null | undefined) {
+  return field?.id ? `${field.id}:${field.updatedAt}` : null;
+}
+
+function placement(node: ProjectItem) {
+  return {
+    stage: node.stage?.name ?? "",
+    stageVersion: fieldVersion(node.stage) ?? "",
+    owner: node.owner?.text?.trim() || null,
+    ownerVersion: fieldVersion(node.owner),
+  };
+}
 
 function pullRequestTarget(value: string | number) {
   const match = typeof value === "string" ? PULL_REQUEST_URL.exec(value.trim()) : null;
@@ -94,6 +136,7 @@ function pullRequestTarget(value: string | number) {
 export class GitHubWorkPool implements WorkPoolProvider {
   #token: string;
   #fields?: BoundFields;
+  #retryAt = 0;
 
   constructor(
     private readonly config: WorkPoolConfig,
@@ -112,23 +155,103 @@ export class GitHubWorkPool implements WorkPoolProvider {
     };
   }
 
-  private async request<T>(query: string, variables: object, signal: AbortSignal): Promise<T> {
+  private async request<T>(
+    query: string,
+    variables: object,
+    signal: AbortSignal,
+    beforeSend?: () => Promise<void>,
+  ): Promise<T> {
+    const read = query.startsWith("query ");
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      const wait = this.#retryAt - Date.now();
+      if (wait > 0) await sleep(wait, undefined, { signal });
+      await beforeSend?.();
+      signal.throwIfAborted();
+      try {
+        return await this.requestOnce<T>(query, variables, signal);
+      } catch (error) {
+        const retryable =
+          error instanceof WorkPoolRequestError &&
+          (error.reason === "network" ||
+            error.reason === "rate_limited" ||
+            error.status === 408 ||
+            (error.status ?? 0) >= 500);
+        if (!read || !retryable || attempt === 2 || signal.aborted) throw error;
+        await sleep(150 * 2 ** attempt, undefined, { signal });
+      }
+    }
+  }
+
+  private async requestOnce<T>(query: string, variables: object, signal: AbortSignal): Promise<T> {
+    let response: Response;
+    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(REQUEST_MS)]);
     try {
-      const response = await this.fetcher("https://api.github.com/graphql", {
+      response = await this.fetcher("https://api.github.com/graphql", {
         method: "POST",
         redirect: "error",
         headers: { authorization: `Bearer ${this.#token}`, "content-type": "application/json" },
         body: JSON.stringify({ query, variables }),
-        signal,
+        signal: requestSignal,
       });
-      if (!response.ok) throw new Error();
-      const result = (await response.json()) as { data?: T; errors?: unknown[] };
-      if (!result.data || result.errors?.length) throw new Error();
-      return result.data;
     } catch {
-      // GitHub errors, response bodies and request objects can include credentials or private data.
-      throw new Error("GitHub Projects request failed");
+      throw new WorkPoolRequestError("network");
     }
+    // Inspect only the classification. Response bodies and request objects may carry secrets.
+    const result =
+      response.ok || response.status === 403
+        ? ((await response.json().catch(() => null)) as {
+            data?: T;
+            errors?: { type?: string; message?: string }[];
+            message?: string;
+          } | null)
+        : null;
+    const retryAfter = response.headers.get("retry-after");
+    const exhausted = response.headers.get("x-ratelimit-remaining") === "0";
+    const rateLimited =
+      response.status === 429 ||
+      (response.status === 403 &&
+        (retryAfter !== null || exhausted || /rate limit/i.test(result?.message ?? ""))) ||
+      result?.errors?.some(
+        ({ type, message }) => type === "RATE_LIMITED" || /rate limit/i.test(message ?? ""),
+      );
+    if (rateLimited || (!response.ok && retryAfter !== null)) {
+      const retryMs = retryAfter === null ? NaN : Number(retryAfter) * 1000;
+      const retryDate = retryAfter && !Number.isFinite(retryMs) ? Date.parse(retryAfter) : NaN;
+      const reset = exhausted ? Number(response.headers.get("x-ratelimit-reset")) * 1000 : 0;
+      const now = Date.now();
+      const wait = Math.max(
+        Number.isFinite(retryMs) ? now + retryMs : 0,
+        Number.isFinite(retryDate) ? retryDate : 0,
+        Number.isFinite(reset) ? reset : 0,
+      );
+      this.#retryAt = Math.max(this.#retryAt, wait || (rateLimited ? now + 60_000 : 0));
+    }
+    if (rateLimited) throw new WorkPoolRequestError("rate_limited", response.status, !result?.data);
+    if (!response.ok)
+      throw new WorkPoolRequestError(
+        "http",
+        response.status,
+        [400, 401, 403, 404, 422].includes(response.status),
+      );
+    if (result?.errors?.length)
+      throw new WorkPoolRequestError(
+        "graphql",
+        response.status,
+        !result.data &&
+          result.errors.every(({ type }) =>
+            [
+              "FORBIDDEN",
+              "UNAUTHORIZED",
+              "NOT_FOUND",
+              "UNPROCESSABLE",
+              "VALIDATION_FAILED",
+            ].includes(type ?? ""),
+          ),
+      );
+    if (!result?.data)
+      throw new WorkPoolRequestError(requestSignal.aborted ? "network" : "invalid_response");
+    return result.data;
   }
 
   private bind(project: Project | null | undefined): BoundFields {
@@ -146,8 +269,8 @@ export class GitHubWorkPool implements WorkPoolProvider {
     };
   }
 
-  private async fields(signal: AbortSignal) {
-    if (this.#fields) return this.#fields;
+  private async fields(signal: AbortSignal, refresh = false) {
+    if (!refresh && this.#fields) return this.#fields;
     const result = await this.request<{ organization: { projectV2: Project | null } | null }>(
       `query WorkPoolProject(${configVariables}) {
         organization(login: $org) { projectV2(number: $number) { ${projectFields} } }
@@ -157,6 +280,11 @@ export class GitHubWorkPool implements WorkPoolProvider {
     );
     this.#fields = this.bind(result.organization?.projectV2);
     return this.#fields;
+  }
+
+  async stages(signal: AbortSignal) {
+    const fields = await this.fields(signal, true);
+    return Object.values(this.config.stages).filter((stage) => fields.stages.has(stage));
   }
 
   async list(signal: AbortSignal): Promise<WorkPoolItem[]> {
@@ -193,7 +321,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
       this.#fields = this.bind(project);
       if (!project) throw new Error("GitHub Project is unavailable");
       for (const node of project.items.nodes) {
-        const item = this.normalize(node, this.#fields);
+        const item = await this.normalize(node, this.#fields, signal);
         if (item) items.push(item);
       }
       const { endCursor, hasNextPage } = project.items.pageInfo;
@@ -215,15 +343,57 @@ export class GitHubWorkPool implements WorkPoolProvider {
     return node;
   }
 
-  private normalize(node: ProjectItem | null, fields: BoundFields): WorkPoolItem | null {
+  /** The page before `page` on an issue or pull request, or nothing at the first page. */
+  private async olderComments(subjectId: string, page: IssueComments, signal: AbortSignal) {
+    if (!page.pageInfo?.hasPreviousPage) return undefined;
+    const cursor = page.pageInfo.startCursor;
+    if (!cursor) throw new WorkPoolRequestError("invalid_response");
+    const { node } = await this.request<{ node: { comments: IssueComments } | null }>(
+      `query WorkPoolEarlierComments($id: ID!, $before: String!) {
+        node(id: $id) {
+          ... on Issue { comments(last: 50, before: $before) { ${commentPageFields} } }
+          ... on PullRequest { comments(last: 50, before: $before) { ${commentPageFields} } }
+        }
+      }`,
+      { id: subjectId, before: cursor },
+      signal,
+    );
+    if (!node?.comments || node.comments.pageInfo?.startCursor === cursor)
+      throw new WorkPoolRequestError("invalid_response");
+    return node.comments;
+  }
+
+  private async findComment(
+    subjectId: string,
+    firstPage: IssueComments,
+    matches: (comment: IssueComment) => boolean,
+    signal: AbortSignal,
+  ) {
+    let page: IssueComments | undefined = firstPage;
+    while (page) {
+      const match = page.nodes.find((comment) => comment && matches(comment));
+      if (match) return match;
+      page = await this.olderComments(subjectId, page, signal);
+    }
+    return undefined;
+  }
+
+  private belongsToPool(node: ProjectItem | null, fields: BoundFields): node is ProjectItem {
+    return Boolean(
+      node &&
+        !node.isArchived &&
+        node.project.id === fields.projectId &&
+        node.project.public === false,
+    );
+  }
+
+  private async normalize(
+    node: ProjectItem | null,
+    fields: BoundFields,
+    signal: AbortSignal,
+  ): Promise<WorkPoolItem | null> {
     const content = node?.content;
-    if (
-      !node ||
-      node.isArchived ||
-      node.project.id !== fields.projectId ||
-      node.project.public !== false
-    )
-      return null;
+    if (!this.belongsToPool(node, fields)) return null;
     if (content?.__typename !== "Issue" && content?.__typename !== "DraftIssue") return null;
     const issue = content.__typename === "Issue" ? content : null;
     const draftComments: WorkPoolComment[] = [];
@@ -233,37 +403,57 @@ export class GitHubWorkPool implements WorkPoolProvider {
           draftComments.push({ id, author, body, at: "" });
           return "";
         });
+    const normalizeComments = (page: IssueComments) =>
+      page.nodes.flatMap((comment) =>
+        comment
+          ? [
+              {
+                id: comment.id,
+                author: comment.author?.login ?? "",
+                body: comment.body,
+                at: comment.updatedAt ?? comment.createdAt,
+              },
+            ]
+          : [],
+      );
     const comments = issue
-      ? issue.comments.nodes.flatMap((comment) =>
-          comment
-            ? [
-                {
-                  id: comment.id,
-                  author: comment.author?.login ?? "",
-                  body: comment.body,
-                  at: comment.updatedAt ?? comment.createdAt,
-                },
-              ]
-            : [],
-        )
+      ? normalizeComments(issue.comments)
       : draftComments.slice(-RECENT_COMMENTS);
+    const meaningful = (entries: WorkPoolComment[]) =>
+      entries.filter(({ body }) => !WORK_POOL_COMMENT_SUFFIX.test(body));
+    let revisionComments = issue ? meaningful(comments) : [];
+    if (issue) {
+      let page: IssueComments | undefined = issue.comments;
+      while (page && revisionComments.length < RECENT_COMMENTS) {
+        page = await this.olderComments(issue.id, page, signal);
+        if (page) revisionComments = [...meaningful(normalizeComments(page)), ...revisionComments];
+      }
+    }
+    const reopen = issue?.timelineItems?.nodes.findLast(
+      (event) => event?.actor?.__typename === "User",
+    );
     return this.redact({
       id: node.id,
       title: content.title,
       body,
       repository: issue?.repository.nameWithOwner ?? null,
       url: issue?.url ?? `${node.project.url}?pane=issue&itemId=${node.fullDatabaseId}`,
-      stage: node.stage?.name ?? "",
-      stageVersion: node.stage?.id ? `${node.stage.id}:${node.stage.updatedAt}` : "",
-      owner: node.owner?.text?.trim() || null,
+      ...placement(node),
+      reopenId: reopen?.id ?? null,
       comments,
-      commentCount: issue?.comments.totalCount ?? draftComments.length,
+      revisionComments: revisionComments.slice(-RECENT_COMMENTS),
     });
   }
 
   private redact(item: WorkPoolItem) {
     // Clone only normalized facts, stripping exact credential echoes from remote text.
     const redact = (text: string) => text.replaceAll(this.#token, "[redacted]");
+    const redactComments = (comments: WorkPoolComment[]) =>
+      comments.map((comment) => ({
+        ...comment,
+        author: redact(comment.author),
+        body: redact(comment.body),
+      }));
     return {
       ...item,
       title: redact(item.title),
@@ -272,39 +462,98 @@ export class GitHubWorkPool implements WorkPoolProvider {
       owner: item.owner && redact(item.owner),
       url: redact(item.url),
       repository: item.repository && redact(item.repository),
-      comments: item.comments.map((comment) => ({
-        ...comment,
-        author: redact(comment.author),
-        body: redact(comment.body),
-      })),
+      comments: redactComments(item.comments),
+      revisionComments: redactComments(item.revisionComments),
     };
   }
 
   async read(itemId: string, signal: AbortSignal) {
     const fields = await this.fields(signal);
-    return this.normalize(await this.node(itemId, signal), fields);
+    return await this.normalize(await this.node(itemId, signal), fields, signal);
   }
 
-  async setOwner(itemId: string, owner: string | null, signal: AbortSignal) {
+  private requirePlacement(
+    node: ProjectItem | null,
+    fields: BoundFields,
+    guard: WorkPoolWriteGuard,
+  ) {
+    if (
+      !this.belongsToPool(node, fields) ||
+      !matchesWorkPoolPlacement(guard.expected, placement(node))
+    )
+      throw new WorkPoolPlacementChanged();
+    return node;
+  }
+
+  private boundary(
+    fields: BoundFields,
+    itemId: string,
+    guard: WorkPoolWriteGuard,
+    signal: AbortSignal,
+  ) {
+    return async () => {
+      const node = this.requirePlacement(await this.node(itemId, signal), fields, guard);
+      if (guard.commentKey && !(await this.hasMarker(node.content, guard.commentKey, signal)))
+        throw new WorkPoolHandoffCommentMissing();
+      await guard.check();
+    };
+  }
+
+  private fieldReceipt(fields: BoundFields, itemId: string, node: ProjectItem | null | undefined) {
+    if (
+      !node ||
+      !this.belongsToPool(node, fields) ||
+      node.id !== itemId ||
+      node.stage === undefined ||
+      node.owner === undefined
+    )
+      throw new WorkPoolRequestError("invalid_response");
+    const receipt = placement(node);
+    return {
+      ...receipt,
+      stage: receipt.stage.replaceAll(this.#token, "[redacted]"),
+      owner: receipt.owner?.replaceAll(this.#token, "[redacted]") ?? null,
+    };
+  }
+
+  async setOwner(
+    itemId: string,
+    owner: string | null,
+    guard: WorkPoolWriteGuard,
+    signal: AbortSignal,
+  ) {
     const fields = await this.fields(signal);
     if (owner === null) {
-      await this.request(
-        `mutation WorkPoolClearOwner($input: ClearProjectV2ItemFieldValueInput!) {
-          clearProjectV2ItemFieldValue(input: $input) { projectV2Item { id } }
+      const result = await this.request<{
+        clearProjectV2ItemFieldValue?: { projectV2Item?: ProjectItem };
+      }>(
+        `mutation WorkPoolClearOwner($input: ClearProjectV2ItemFieldValueInput!, ${placementVariables}) {
+          clearProjectV2ItemFieldValue(input: $input) { projectV2Item { ${placementFields} } }
         }`,
-        { input: { projectId: fields.projectId, itemId, fieldId: fields.ownerId } },
+        {
+          ...this.variables(),
+          input: { projectId: fields.projectId, itemId, fieldId: fields.ownerId },
+        },
         signal,
+        this.boundary(fields, itemId, guard, signal),
       );
-      return;
+      return this.fieldReceipt(fields, itemId, result.clearProjectV2ItemFieldValue?.projectV2Item);
     }
-    await this.setField(fields, itemId, fields.ownerId, { text: owner }, signal);
+    return await this.setField(fields, itemId, fields.ownerId, { text: owner }, guard, signal);
   }
 
-  async setStage(itemId: string, stage: string, signal: AbortSignal) {
+  async setStage(itemId: string, stage: string, guard: WorkPoolWriteGuard, signal: AbortSignal) {
     const fields = await this.fields(signal);
     const optionId = fields.stages.get(stage);
     if (!optionId) throw new Error("Unknown work pool stage");
-    await this.setField(fields, itemId, fields.stageId, { singleSelectOptionId: optionId }, signal);
+    return await this.setField(
+      fields,
+      itemId,
+      fields.stageId,
+      { singleSelectOptionId: optionId },
+      guard,
+      signal,
+    );
   }
 
   private async setField(
@@ -312,14 +561,53 @@ export class GitHubWorkPool implements WorkPoolProvider {
     itemId: string,
     fieldId: string,
     value: { singleSelectOptionId: string } | { text: string },
+    guard: WorkPoolWriteGuard,
     signal: AbortSignal,
   ) {
-    await this.request(
-      `mutation WorkPoolUpdateField($input: UpdateProjectV2ItemFieldValueInput!) {
-        updateProjectV2ItemFieldValue(input: $input) { projectV2Item { id } }
+    const result = await this.request<{
+      updateProjectV2ItemFieldValue?: { projectV2Item?: ProjectItem };
+    }>(
+      `mutation WorkPoolUpdateField($input: UpdateProjectV2ItemFieldValueInput!, ${placementVariables}) {
+        updateProjectV2ItemFieldValue(input: $input) { projectV2Item { ${placementFields} } }
       }`,
-      { input: { projectId: fields.projectId, itemId, fieldId, value } },
+      { ...this.variables(), input: { projectId: fields.projectId, itemId, fieldId, value } },
       signal,
+      this.boundary(fields, itemId, guard, signal),
+    );
+    return this.fieldReceipt(fields, itemId, result.updateProjectV2ItemFieldValue?.projectV2Item);
+  }
+
+  async hasComment(
+    itemId: string,
+    key: string,
+    signal: AbortSignal,
+    pullRequest?: string | number,
+  ) {
+    const fields = await this.fields(signal);
+    const node = await this.node(itemId, signal);
+    if (!this.belongsToPool(node, fields)) throw new WorkPoolRequestError("invalid_response");
+    if (pullRequest === undefined) return await this.hasMarker(node.content, key, signal);
+    if (node.content?.__typename !== "Issue") return false;
+    const target = await this.linkedPullRequest(node.content, pullRequest, signal).catch(
+      (error: unknown) => {
+        if (error instanceof WorkPoolCommentTargetInvalid) return undefined;
+        throw error;
+      },
+    );
+    if (!target) return false;
+    const marker = workPoolCommentMarker(key);
+    return Boolean(
+      await this.findComment(target.id, target.comments, (c) => c.body.endsWith(marker), signal),
+    );
+  }
+
+  private async hasMarker(content: ProjectItem["content"], key: string, signal: AbortSignal) {
+    const marker = workPoolCommentMarker(key);
+    if (content?.__typename === "DraftIssue")
+      return Array.from(content.body.matchAll(DRAFT_COMMENT)).some((match) => match[1] === key);
+    if (content?.__typename !== "Issue") throw new WorkPoolRequestError("invalid_response");
+    return Boolean(
+      await this.findComment(content.id, content.comments, (c) => c.body.endsWith(marker), signal),
     );
   }
 
@@ -342,86 +630,27 @@ export class GitHubWorkPool implements WorkPoolProvider {
     return linked !== undefined;
   }
 
-  private async findComment(
-    subjectId: string,
-    firstPage: CommentPage,
-    matches: (comment: GitHubComment) => boolean,
-    signal: AbortSignal,
-  ) {
-    let page = firstPage;
-    const cursors = new Set<string>();
-    for (;;) {
-      signal.throwIfAborted();
-      const match = page.nodes.find((comment) => comment && matches(comment));
-      if (match) return match;
-      const { hasPreviousPage, startCursor } = page.pageInfo;
-      if (!hasPreviousPage) return undefined;
-      if (!startCursor || cursors.has(startCursor))
-        throw new Error("GitHub Projects returned an invalid comment page cursor");
-      cursors.add(startCursor);
-      const { node } = await this.request<{ node: { comments: CommentPage } | null }>(
-        `query WorkPoolEarlierComments($id: ID!, $cursor: String!) {
-          node(id: $id) {
-            ... on Issue {
-              comments(last: 100, before: $cursor) { ... EarlierCommentPage }
-            }
-            ... on PullRequest {
-              comments(last: 100, before: $cursor) { ... EarlierCommentPage }
-            }
-          }
-        }
-        fragment EarlierCommentPage on IssueCommentConnection {
-          nodes { body url }
-          pageInfo { hasPreviousPage startCursor }
-        }`,
-        { id: subjectId, cursor: startCursor },
-        signal,
-      );
-      if (!node?.comments) throw new Error("GitHub comment target is unavailable");
-      page = node.comments;
-    }
-  }
-
-  private async addComment(subjectId: string, body: string, signal: AbortSignal) {
-    const { addComment } = await this.request<{
-      addComment: { commentEdge: { node: { url: string } | null } | null } | null;
-    }>(
-      `mutation WorkPoolAddComment($input: AddCommentInput!) {
-        addComment(input: $input) { commentEdge { node { id url } } }
-      }`,
-      { input: { subjectId, body } },
-      signal,
-    );
-    return addComment?.commentEdge?.node?.url;
-  }
-
-  private async commentOnPullRequest(
-    issue: Issue,
-    value: string | number,
-    body: string,
-    marker: string,
-    signal: AbortSignal,
-  ) {
+  /** A pull request the issue links to, in the issue's repository. */
+  private async linkedPullRequest(issue: Issue, value: string | number, signal: AbortSignal) {
     const target = pullRequestTarget(value);
     if (!target)
-      return { error: "Provide a GitHub pull request URL or a positive pull request number" };
+      throw new WorkPoolCommentTargetInvalid(
+        "Provide a GitHub pull request URL or a positive pull request number",
+      );
     const repository = issue.repository.nameWithOwner;
     if (target.repository && target.repository !== repository.toLowerCase())
-      return { error: "Choose a linked pull request in the work pool item's repository" };
+      throw new WorkPoolCommentTargetInvalid(
+        "Choose a linked pull request in the work pool item's repository",
+      );
     if (!(await this.linksPullRequest(issue, target.number, signal)))
-      return {
-        error:
-          "Choose a pull request with a GitHub pull request URL in the item's body or comments. Use work_pool_read to check the item.",
-      };
-
+      throw new WorkPoolCommentTargetInvalid(
+        "Choose a pull request with a GitHub pull request URL in the item's body or comments. Use work_pool_read to check the item.",
+      );
     const [owner, name] = repository.split("/");
     const result = await this.request<{
       repository: {
         nameWithOwner: string;
-        pullRequest: {
-          id: string;
-          comments: CommentPage;
-        } | null;
+        pullRequest: { id: string; comments: IssueComments } | null;
       } | null;
     }>(
       `query WorkPoolPullRequest($owner: String!, $name: String!, $number: Int!) {
@@ -429,10 +658,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
           nameWithOwner
           pullRequest(number: $number) {
             id
-            comments(last: ${RECENT_COMMENTS}) {
-              nodes { body url }
-              pageInfo { hasPreviousPage startCursor }
-            }
+            comments(last: ${RECENT_COMMENTS}) { ${commentPageFields} }
           }
         }
       }`,
@@ -441,44 +667,79 @@ export class GitHubWorkPool implements WorkPoolProvider {
     );
     const pullRequest = result.repository?.pullRequest;
     if (!pullRequest || result.repository?.nameWithOwner.toLowerCase() !== repository.toLowerCase())
-      return {
-        error: "The linked pull request is unavailable. Check its URL and work pool access.",
-      };
-    const existing = await this.findComment(
-      pullRequest.id,
-      pullRequest.comments,
-      (entry) => entry.body.endsWith(marker),
+      throw new WorkPoolCommentTargetInvalid(
+        "The linked pull request is unavailable. Check its URL and work pool access.",
+      );
+    return pullRequest;
+  }
+
+  private async addComment(
+    subjectId: string,
+    body: string,
+    signal: AbortSignal,
+    beforeSend: () => Promise<void>,
+  ) {
+    const { addComment } = await this.request<{
+      addComment: { commentEdge: { node: { url: string } | null } | null } | null;
+    }>(
+      `mutation WorkPoolAddComment($input: AddCommentInput!) {
+        addComment(input: $input) { commentEdge { node { id url } } }
+      }`,
+      { input: { subjectId, body } },
       signal,
+      beforeSend,
     );
-    if (existing) return { url: existing.url };
-    const url = await this.addComment(pullRequest.id, `${body}\n\n${marker}`, signal);
-    if (!url) throw new Error("GitHub Projects request failed");
-    return { url };
+    return addComment?.commentEdge?.node?.url?.replaceAll(this.#token, "[redacted]");
   }
 
   async comment(
     itemId: string,
-    comment: { key: string; author: string; body: string; pullRequest?: string | number },
+    comment: WorkPoolCommentInput,
+    guard: WorkPoolWriteGuard,
     signal: AbortSignal,
-  ) {
+  ): Promise<{ url: string } | undefined> {
     const fields = await this.fields(signal);
-    const node = await this.node(itemId, signal);
-    const item = this.normalize(node, fields);
-    const content = node?.content;
-    if (!item || !content) throw new Error("Work pool item is unavailable");
-    const marker = `<!-- work-pool-comment:${comment.key} -->`;
+    const node = this.requirePlacement(await this.node(itemId, signal), fields, guard);
+    const content = node.content;
+    if (!content) throw new WorkPoolPlacementChanged();
+    const marker = workPoolCommentMarker(comment.key);
     const body = `**${comment.author.replace(/[^\p{L}\p{N} ._()-]/gu, "\\$&")}**\n${comment.body}`;
     if (comment.pullRequest !== undefined) {
-      if (item.owner !== comment.author) return { error: "Claim this work pool item first" };
       if (content.__typename !== "Issue")
-        return { error: "Choose a claimed repository issue with a linked pull request" };
-      return this.commentOnPullRequest(content, comment.pullRequest, body, marker, signal);
+        throw new WorkPoolCommentTargetInvalid(
+          "Choose a claimed repository issue with a linked pull request",
+        );
+      const pullRequest = await this.linkedPullRequest(content, comment.pullRequest, signal);
+      const existing = await this.findComment(
+        pullRequest.id,
+        pullRequest.comments,
+        (entry) => entry.body.endsWith(marker),
+        signal,
+      );
+      if (existing) return { url: existing.url };
+      const url = await this.addComment(
+        pullRequest.id,
+        `${body}\n\n${marker}`,
+        signal,
+        guard.check,
+      );
+      // The comment was sent; a missing link leaves it for marker verification.
+      if (!url) throw new WorkPoolRequestError("invalid_response");
+      return { url };
     }
     if (content.__typename === "Issue") {
       if (content.comments.nodes.some((entry) => entry?.body.endsWith(marker))) return;
-      await this.addComment(content.id, `${body}\n\n${marker}`, signal);
+      await this.addComment(content.id, `${body}\n\n${marker}`, signal, guard.check);
     } else if (content.__typename === "DraftIssue") {
       if (content.body.includes(marker)) return;
+      // A draft comment rewrites the whole body. Compare it again right before the write so a
+      // concurrent edit is detected instead of overwritten.
+      const unchanged = async () => {
+        const latest = this.requirePlacement(await this.node(itemId, signal), fields, guard);
+        if (latest.content?.__typename !== "DraftIssue" || latest.content.body !== content.body)
+          throw new WorkPoolPlacementChanged();
+        await guard.check();
+      };
       await this.request(
         `mutation WorkPoolDraftComment($input: UpdateProjectV2DraftIssueInput!) {
           updateProjectV2DraftIssue(input: $input) { draftIssue { id } }
@@ -490,6 +751,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
           },
         },
         signal,
+        unchanged,
       );
     }
   }

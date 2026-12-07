@@ -84,6 +84,8 @@ export interface PauseRunForInput {
   leaseOwner: string;
   leaseFence: number;
   blocks: MessageBlock[];
+  /** Set only for the runtime's ordinary ask event on a work pool assignment. */
+  workPoolQuestion?: boolean;
   historyGrant?: { userId: string; sourceMessageId: string | null };
   /**
    * Unredacted choice actions for resume. Persisted only on the run checkpoint
@@ -228,6 +230,7 @@ async function commitAnswerRunInput(
       botId: true,
       userId: true,
       origin: true,
+      workPoolScope: true,
       parentRunId: true,
       collaborationMessageId: true,
       collaborationSourceBotId: true,
@@ -611,6 +614,30 @@ async function commitAnswerRunInput(
       : block,
   );
   await tx.message.update({ where: { id: message.id }, data: { blocks } });
+  const workPoolOwnerAnswer =
+    run.workPoolScope &&
+    run.origin === "work_pool" &&
+    input.answeredByUserId === run.userId &&
+    !isCallClientNonce(input.clientNonce) &&
+    !secretAsk &&
+    !approvalAsk &&
+    !pendingAsk.botSettings &&
+    !pendingAsk.loginRequestEffectId &&
+    !pendingAsk.credential &&
+    (await tx.event.findFirst({
+      where: {
+        runId: input.runId,
+        threadId: input.threadId,
+        spaceId: input.spaceId,
+        botId: run.botId,
+        type: "thread.message.created",
+        AND: [
+          { payload: { path: ["messageId"], equals: message.id } },
+          { payload: { path: ["workPoolQuestion"], equals: true } },
+        ],
+      },
+      select: { id: true },
+    }));
   const updated = await appendEventInTransaction(tx, {
     spaceId: input.spaceId,
     threadId: input.threadId,
@@ -622,6 +649,7 @@ async function commitAnswerRunInput(
       messageSeq: message.seq,
       role: "bot",
       blocks,
+      ...(workPoolOwnerAnswer && { workPoolOwnerAnswer: true }),
       ...(input.answerSourceMessageId
         ? { answerSourceMessageId: input.answerSourceMessageId }
         : {}),
@@ -1059,6 +1087,7 @@ export async function pauseRunForInput(
         messageSeq: message.seq,
         role: "bot",
         blocks: input.blocks,
+        ...(input.workPoolQuestion && { workPoolQuestion: true }),
       },
     });
     const waitingEvent = await appendEventInTransaction(tx, {

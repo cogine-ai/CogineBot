@@ -110,14 +110,22 @@ test("a work pool dispatch shows its status, waits for an answer and leaves one 
             stage: config.stages.product,
             stageVersion: "first",
             owner: null,
+            ownerVersion: null,
+            reopenId: null,
             comments: [],
-            commentCount: 0,
+            revisionComments: [],
           },
         ],
         read: async () => null,
-        setOwner: async () => {},
-        setStage: async () => {},
-        comment: async () => {},
+        stages: async () => Object.values(config.stages),
+        hasComment: async () => false,
+        setOwner: async () => {
+          throw new Error("The fixture does not write placement");
+        },
+        setStage: async () => {
+          throw new Error("The fixture does not write placement");
+        },
+        comment: async () => undefined,
       },
     });
     const transcript = page.getByTestId("transcript");
