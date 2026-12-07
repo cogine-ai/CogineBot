@@ -150,6 +150,7 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
         ],
       });
     });
+    await page.clock.install();
     await page.goto(`/app/${botId}`);
     const panel = page.getByTestId("side-panel");
     const tree = page.getByTestId("selected-bot-conversations");
@@ -169,6 +170,23 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
     await panel.getByRole("button", { name: /Review checkout tests/ }).click();
     await expect(panel.getByRole("heading", { name: "Review checkout tests" })).toBeVisible();
     await expect(panel.getByText("Started T3 session")).toBeVisible();
+    const sessionLink = panel.getByRole("button", { name: "checkout-tests", exact: true });
+    await expect(sessionLink).toBeVisible();
+    await db.prisma.t3ThreadBinding.update({
+      where: {
+        botId_serverId_t3ThreadId: {
+          botId,
+          serverId: "fixture-server",
+          t3ThreadId: "fixture-tests",
+        },
+      },
+      data: { title: "checkout-verification" },
+    });
+    await page.clock.fastForward(15_001);
+    await expect(
+      panel.getByRole("button", { name: "checkout-verification", exact: true }),
+    ).toBeVisible();
+    await expect(sessionLink).toHaveCount(0);
     await captureScreenshot(page, testInfo, "on-hand-details-dark");
     await page.emulateMedia({ colorScheme: "light" });
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
@@ -232,12 +250,12 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
     await expect(panel.getByText("Review release copy")).toBeVisible();
     await captureScreenshot(page, testInfo, "on-hand-closed-dark");
 
-    await tree.getByRole("button", { name: /checkout-tests/ }).click();
+    await tree.getByRole("button", { name: /checkout-verification/ }).click();
     await expect(panel).toHaveAttribute("data-panel", "t3-session");
     await page.locator(`[data-roster-bot-id="${recipient.id}"]`).click();
     await expect(panel).toHaveAttribute("data-panel", "on-hand");
     await expect(panel.getByRole("button", { name: /Update the rollout notes/ })).toBeVisible();
-    await expect(tree.getByRole("button", { name: /checkout-tests/ })).toHaveCount(0);
+    await expect(tree.getByRole("button", { name: /checkout-verification/ })).toHaveCount(0);
   } finally {
     await db.prisma.$disconnect();
     await db.pool.end();

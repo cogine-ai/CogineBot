@@ -1183,6 +1183,7 @@ export function ShellPage() {
   }>();
   const [onHandData, setOnHandData] = useState<{
     scope: string;
+    refreshCount?: number;
     items?: HoldingListItem[];
     events?: HoldingActivity[];
     sessions?: BotT3Session[];
@@ -1217,6 +1218,10 @@ export function ShellPage() {
     async function load() {
       if (pending) return;
       pending = true;
+      setOnHandData((previous) => {
+        const current = previous?.scope === scope ? previous : undefined;
+        return { ...current, scope, refreshCount: (current?.refreshCount ?? 0) + 1 };
+      });
       function update(value: Partial<NonNullable<typeof onHandData>>) {
         if (controller.signal.aborted) return;
         setOnHandData((previous) => ({
@@ -7227,7 +7232,7 @@ export function ShellPage() {
             }}
             askMessage={transcriptMessages.find((message) => message.id === answerableAskMessageId)}
             onAnswer={answerMessage}
-            activityRevision={onHandRevision}
+            activityRevision={currentOnHand?.refreshCount ?? 0}
           />
         ) : null}
         {panel === "settings" && active ? (
