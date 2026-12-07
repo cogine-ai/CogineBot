@@ -9,7 +9,11 @@ import {
   processHoldingWake,
   reconcileHoldings,
 } from "./holding-reconciler.js";
-import { addHoldingFromTool, closeHoldingFromTool } from "./holding-tools.js";
+import {
+  addHoldingFromTool,
+  closeHoldingFromTool,
+  ensureStandingHolding,
+} from "./holding-tools.js";
 import { WAKE_MAX_ATTEMPTS, wakeRetryDelayMs } from "./wake-outbox.js";
 
 const describePostgres =
@@ -374,6 +378,35 @@ describePostgres(
       expect(preserved.cadenceMinutes).toBe(24 * 60);
       expect(preserved.quietIfNothingNew).toBe(true);
       expect(preserved.nextWakeAt?.getTime()).toBe(farWake.getTime());
+
+      // ensureStandingHolding also upgrades untouched legacy 24h defaults when enriching stage notes.
+      const scannedBot = await prisma.bot.create({
+        data: { spaceId: t.spaceId, userId: t.userId, name: "ScannedBot", color: "green" },
+      });
+      const scannedLegacy = await prisma.scratchpadItem.create({
+        data: {
+          spaceId: t.spaceId,
+          userId: t.userId,
+          botId: scannedBot.id,
+          title: "Standing duties",
+          kind: "standing",
+          status: "open",
+          notes: "",
+          planRequired: false,
+          quietIfNothingNew: true,
+          cadenceMinutes: 24 * 60,
+          nextWakeAt: farWake,
+        },
+      });
+      const ensured = await ensureStandingHolding(
+        { prisma, now: () => now },
+        { spaceId: t.spaceId, userId: t.userId, botId: scannedBot.id, stageNames: ["Development"] },
+      );
+      expect(ensured.id).toBe(scannedLegacy.id);
+      expect(ensured.cadenceMinutes).toBe(60);
+      expect(ensured.quietIfNothingNew).toBe(false);
+      expect(ensured.notes).toContain("Development");
+      expect(ensured.nextWakeAt!.getTime()).toBeLessThanOrEqual(now.getTime() + 75 * 60_000);
     });
   },
 );

@@ -12,7 +12,11 @@ import {
   MISSING_PLAN_GRACE_MS,
 } from "./holding-promise.js";
 import type { HoldingHandoffCreated } from "./holding-tools.js";
-import { DEFAULT_STANDING_CADENCE_MINUTES, standingInitialNextWakeAt } from "./holding-tools.js";
+import {
+  DEFAULT_STANDING_CADENCE_MINUTES,
+  STANDING_STAGE_NOTES_PREFIX,
+  standingInitialNextWakeAt,
+} from "./holding-tools.js";
 import {
   buildWakeRedeliveryPrompt,
   createOutboxWakeRun,
@@ -764,7 +768,7 @@ export async function backfillStandingHoldings(
       kind: "standing",
       status: "open",
       title: "Standing duties",
-      notes: "",
+      OR: [{ notes: "" }, { notes: { startsWith: STANDING_STAGE_NOTES_PREFIX } }],
       wakeNote: "",
       wakeKey: null,
       wakeRunId: null,
@@ -789,7 +793,7 @@ export async function backfillStandingHoldings(
           kind: "standing",
           status: "open",
           title: "Standing duties",
-          notes: "",
+          OR: [{ notes: "" }, { notes: { startsWith: STANDING_STAGE_NOTES_PREFIX } }],
           wakeNote: "",
           wakeKey: null,
           wakeRunId: null,

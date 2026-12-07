@@ -325,7 +325,12 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
         include: { task: true },
       });
       expect(scanWake.task.prompt).toContain("Current time: 2026-12-07 10:00 Asia/Shanghai");
+      expect(scanWake.task.prompt).toContain("1 board item(s) to check (1 unclaimed)");
       expect(scanWake.task.prompt).toContain("itemId: 101");
+      expect(scanWake.task.prompt).toContain(card101.content.url);
+      expect(scanWake.task.prompt).toContain("work_pool_read");
+      expect(scanWake.task.prompt).not.toContain(card101.content.title);
+      expect(scanWake.task.prompt).not.toContain(card101.content.body);
       // Second scan while unchanged -> 0 wakes.
       expect(await work.scanStages()).toBe(0);
 
@@ -435,7 +440,11 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
         include: { task: true },
       });
       expect(reviewFallbackRun.task.prompt).toContain("Board fallback");
+      expect(reviewFallbackRun.task.prompt).toContain("itemId: 101");
+      expect(reviewFallbackRun.task.prompt).toContain(card101.content.url);
       expect(reviewFallbackRun.task.prompt).toContain("unclaimed for 31 minutes");
+      expect(reviewFallbackRun.task.prompt).toContain("work_pool_read");
+      expect(reviewFallbackRun.task.prompt).not.toContain(card101.content.title);
       expect((await runFor("101"))?.runId).toBeNull();
       expect((await runFor("101"))?.redispatches).toBe(1);
       // Review claims #101 and moves to Acceptance with deferred human-stage fallback hook.

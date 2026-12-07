@@ -280,6 +280,11 @@ export function createWorkPool(deps: {
     });
   }
 
+  function safeBoardLink(url: string): string {
+    const validated = workPoolItemLink(url);
+    return validated ? `, ${validated}` : "";
+  }
+
   async function queueDeskFactWakeInTransaction(
     tx: Prisma.TransactionClient,
     input: {
@@ -1238,7 +1243,7 @@ export function createWorkPool(deps: {
             clientNonce: `work-pool-stale:${poolId}:${item.id}:${entry.revision}:${nextAttempt}`,
             headline: `Board fallback (${item.stage})`,
             facts: [
-              `Item "${item.title}" (itemId: ${item.id}, stage: ${item.stage}, ${item.url}) still has no recorded progress since its earlier run.`,
+              `1 item in ${item.stage} (itemId: ${item.id}${safeBoardLink(item.url)}) still has no recorded progress since its earlier run. Call work_pool_read with itemId to inspect it.`,
             ],
             timeZone: ownerTz,
             now,
@@ -1304,7 +1309,7 @@ export function createWorkPool(deps: {
           clientNonce: `work-pool-fallback:${poolId}:${item.id}:${item.stageVersion}:${fingerprint.slice(0, 12)}:${nextReminder}`,
           headline: `Board fallback (${item.stage})`,
           facts: [
-            `Item "${item.title}" (itemId: ${item.id}, stage: ${item.stage}, ${item.url}) has been unclaimed for ${elapsedMinutes} minutes.`,
+            `1 unclaimed item in ${item.stage} (itemId: ${item.id}${safeBoardLink(item.url)}) has been unclaimed for ${elapsedMinutes} minutes. Call work_pool_read with itemId to inspect it.`,
           ],
           timeZone: ownerTz,
           now,
@@ -1485,11 +1490,19 @@ export function createWorkPool(deps: {
         const nonce = `board-scan:${poolId}:${bot.id}:${digest(
           signals.map((s) => [s.item.id, s.fingerprint, s.reason]),
         )}`;
-        const factLines = signals.map((s) =>
-          s.reason === "owned_updated"
-            ? `Updated item you own: "${s.item.title}" (itemId: ${s.item.id}, stage: ${s.item.stage}, ${s.item.url})`
-            : `Unclaimed item in ${s.item.stage}: "${s.item.title}" (itemId: ${s.item.id}, ${s.item.url})`,
-        );
+        const unclaimedCount = signals.filter((s) => s.reason === "unclaimed").length;
+        const ownedUpdatedCount = signals.length - unclaimedCount;
+        const summaryParts: string[] = [];
+        if (unclaimedCount > 0) summaryParts.push(`${unclaimedCount} unclaimed`);
+        if (ownedUpdatedCount > 0) summaryParts.push(`${ownedUpdatedCount} owned updated`);
+        const factLines = [
+          `${signals.length} board item(s) to check (${summaryParts.join(", ")}). Call work_pool_read with itemId to inspect details:`,
+          ...signals.map((s) =>
+            s.reason === "owned_updated"
+              ? `- Updated item you own in ${s.item.stage} (itemId: ${s.item.id}${safeBoardLink(s.item.url)})`
+              : `- Unclaimed item in ${s.item.stage} (itemId: ${s.item.id}${safeBoardLink(s.item.url)})`,
+          ),
+        ];
         const wake = await queueDeskFactWakeInTransaction(tx, {
           bot,
           clientNonce: nonce,
