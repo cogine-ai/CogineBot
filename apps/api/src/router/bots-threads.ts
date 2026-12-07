@@ -34,12 +34,14 @@ import {
   resolveThinkingDefault,
   ThinkingLevelSchema,
   usableModelId,
+  WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import {
   ACTIVE_RUN_STATUSES,
   CALL_CLIENT_NONCE_PREFIX,
   COMPUTER_ACTIVE_RUN_STATUSES,
   callClientNonce,
+  isBackgroundRunTrigger,
   modelConnectionBlocks,
   THREAD_HIDDEN_RUN_TRIGGERS,
 } from "@rakazo/core";
@@ -90,13 +92,13 @@ import { assertTeachingSendAllowed } from "../taught-skills.js";
 import { readThinkingCapabilities } from "../thinking-defaults.js";
 import { clearThreadConversation } from "../thread-clear.js";
 import {
-  isBackgroundRun,
-  isPeerRun,
   loadMessagePage,
   projectPeerThreadEvent,
   projectThreadEventPageFallback,
   projectThreadPageFallbacks,
+  projectWorkPoolThreadEvent,
   shouldForwardBackgroundThreadEvent,
+  threadEventRunTrigger,
 } from "../thread-message-pages.js";
 import {
   reactToThreadMessage,
@@ -1323,8 +1325,7 @@ export function createBotAndThreadRoutes({
       ),
       subscribe: authed.threads.subscribe.handler(async function* ({ context, input }) {
         const target = await resolveThreadTarget(deps.prisma, context.actor, input);
-        const peerRunCache = new Map<string, Promise<boolean>>();
-        const backgroundRunCache = new Map<string, Promise<boolean>>();
+        const runTriggerCache = new Map<string, Promise<string | undefined>>();
         const follow = deps.events.follow(
           target.threadId,
           input.cursor,
@@ -1390,15 +1391,17 @@ export function createBotAndThreadRoutes({
               });
               sourceRunId = source?.runId ?? undefined;
             }
-            if (await isPeerRun(deps.prisma, sourceRunId, peerRunCache)) {
-              const visible = projectPeerThreadEvent(event);
-              if (!visible) continue;
+            const trigger = await threadEventRunTrigger(deps.prisma, sourceRunId, runTriggerCache);
+            const visible =
+              trigger === "bot_message"
+                ? projectPeerThreadEvent(event)
+                : trigger === WORK_POOL_TRIGGER
+                  ? projectWorkPoolThreadEvent(event)
+                  : isBackgroundRunTrigger(trigger) && !shouldForwardBackgroundThreadEvent(event)
+                    ? null
+                    : event;
+            if (visible)
               yield projectThreadEventPageFallback(visible, context.supportsWebsiteLoginCard);
-              continue;
-            } else if (await isBackgroundRun(deps.prisma, sourceRunId, backgroundRunCache)) {
-              if (!shouldForwardBackgroundThreadEvent(event)) continue;
-            }
-            yield projectThreadEventPageFallback(event, context.supportsWebsiteLoginCard);
           }
         } finally {
           // Not awaited: closing can queue behind a read that the abort has not landed on yet.

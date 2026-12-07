@@ -1,8 +1,13 @@
+import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { ACTIVE_RUN_STATUSES } from "@rakazo/core";
 import type { PrismaClient } from "./client.js";
 import { expireComputerExecutionLeases } from "./computers.js";
 import { appendEventInTransaction } from "./events.js";
 import { clearEndedRunState } from "./run-secrets.js";
+import {
+  workPoolDiagnostic,
+  writeWorkPoolConclusionInTransaction,
+} from "./work-pool-conclusion.js";
 
 export interface FailScriptedRunInput {
   runId: string;
@@ -38,6 +43,17 @@ export async function failScriptedRunPreservingSteering(
       const threads = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM threads WHERE id = ${input.threadId} AND "spaceId" = ${input.spaceId} FOR UPDATE`;
       if (threads.length !== 1) return null;
+      const candidate = await tx.run.findFirst({
+        where: {
+          id: input.runId,
+          threadId: input.threadId,
+          spaceId: input.spaceId,
+          botId: input.botId,
+        },
+        select: { trigger: true },
+      });
+      const workPool = candidate?.trigger === WORK_POOL_TRIGGER;
+      const error = workPool ? workPoolDiagnostic(input.error) : input.error;
       const now = new Date();
       const failed = await tx.run.updateMany({
         where: {
@@ -53,7 +69,7 @@ export async function failScriptedRunPreservingSteering(
         },
         data: {
           status: "failed",
-          error: input.error,
+          error,
           completedAt: now,
           leaseOwner: null,
           leaseExpiresAt: null,
@@ -73,7 +89,7 @@ export async function failScriptedRunPreservingSteering(
           runId: input.runId,
           status: { in: ["running", "waiting_input", "waiting_takeover"] },
         },
-        data: { status: "failed", error: input.error, finishedAt: now },
+        data: { status: "failed", error, finishedAt: now },
       });
       if (input.attemptId && attempt.count !== 1) {
         throw new Error("Active run attempt was not available to fail");
@@ -98,13 +114,14 @@ export async function failScriptedRunPreservingSteering(
         });
         if (task.count !== 1) throw new Error("Run task was not available to fail");
       }
+      if (workPool) await writeWorkPoolConclusionInTransaction(tx, input);
       const event = await appendEventInTransaction(tx, {
         spaceId: input.spaceId,
         threadId: input.threadId,
         botId: input.botId,
         type: "run.failed",
         runId: input.runId,
-        payload: { error: input.error },
+        payload: workPool ? {} : { error },
       });
       await tx.event.deleteMany({
         where: { runId: input.runId, type: { in: ["thread.progress", "run.activity"] } },
