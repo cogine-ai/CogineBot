@@ -7,6 +7,7 @@ type ConversationRowProps = Omit<ComponentPropsWithoutRef<"button">, "children">
   avatar: ReactNode;
   name: string;
   preview: string;
+  previewWarning?: boolean;
   compact: boolean;
   selected: boolean;
   unread: boolean;
@@ -20,6 +21,7 @@ export function ConversationRow({
   avatar,
   name,
   preview,
+  previewWarning,
   compact,
   selected,
   unread,
@@ -74,7 +76,20 @@ export function ConversationRow({
             >
               {name}
             </span>
-            <span data-roster-preview dir="auto" className="block truncate text-[13px] text-fg2">
+            <span
+              data-roster-preview
+              dir="auto"
+              className={cn(
+                "block truncate text-[13px] text-fg2",
+                previewWarning && "text-warning",
+              )}
+            >
+              {previewWarning ? (
+                <span
+                  aria-hidden="true"
+                  className="me-1.5 inline-block size-1.5 rounded-full bg-warning align-middle"
+                />
+              ) : null}
               {preview || "\u00a0"}
             </span>
           </span>

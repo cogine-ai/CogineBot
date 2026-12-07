@@ -3224,7 +3224,7 @@ for (const refreshFails of [false, true]) {
       await expect(page).toHaveURL(/\/app\/chief$/);
       releaseCreate.resolve();
       await expect(page).toHaveURL(/\/app\/created-bot$/, { timeout: 3000 });
-      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
       releaseList.resolve();
       await listDelivered.promise;
       await page.clock.runFor(34);
@@ -3258,7 +3258,7 @@ for (const refreshFails of [false, true]) {
       await readOutcome;
       await page.clock.runFor(34);
       expect(refreshAttempts).toBe(1);
-      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
       await expect(page.locator('[data-roster-bot-id="created-bot"]')).toBeVisible({
         timeout: 3000,
       });
@@ -3270,7 +3270,7 @@ for (const refreshFails of [false, true]) {
       await pollOutcome;
       await page.clock.runFor(34);
       expect(refreshAttempts).toBe(2);
-      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
       await expect(page.locator('[data-roster-bot-id="created-bot"]')).toBeVisible({
         timeout: 3000,
       });

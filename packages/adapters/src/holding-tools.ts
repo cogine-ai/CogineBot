@@ -502,6 +502,7 @@ export async function closeHoldingFromTool(
     outcome: string;
     summary: string;
     toBotId?: string;
+    initiatedByOwner?: boolean;
   },
 ) {
   const id = input.id.trim();
@@ -527,7 +528,6 @@ export async function closeHoldingFromTool(
   }
 
   const scope = { id, spaceId: input.spaceId, botId: input.botId, userId: input.userId };
-  const closedOutcome = `${outcome}: ${summary}`;
 
   const committed = await inHoldingTransaction(deps.prisma, async (tx) => {
     const existing = await tx.scratchpadItem.findFirst({ where: scope });
@@ -544,11 +544,16 @@ export async function closeHoldingFromTool(
           thread: { id: string } | null;
         }
       | undefined;
-    let senderName = input.botId;
+    let senderName = input.initiatedByOwner ? "Owner" : input.botId;
 
     if (toBotId) {
       const targetBot = await tx.bot.findFirst({
-        where: { id: toBotId, spaceId: input.spaceId, archivedAt: null },
+        where: {
+          id: toBotId,
+          spaceId: input.spaceId,
+          archivedAt: null,
+          ...(input.initiatedByOwner ? { userId: input.userId } : {}),
+        },
         select: {
           id: true,
           name: true,
@@ -563,13 +568,19 @@ export async function closeHoldingFromTool(
         } as const;
       }
       recipient = targetBot;
-      const sender = await tx.bot.findUnique({
-        where: { id: input.botId },
-        select: { name: true },
-      });
-      if (sender?.name) senderName = sender.name;
+      if (!input.initiatedByOwner) {
+        const sender = await tx.bot.findUnique({
+          where: { id: input.botId },
+          select: { name: true },
+        });
+        if (sender?.name) senderName = sender.name;
+      }
     }
 
+    const closedOutcome =
+      input.initiatedByOwner && recipient
+        ? `${outcome}: ${summary} ${recipient.name}`
+        : `${outcome}: ${summary}`;
     const transitioned = await tx.scratchpadItem.updateMany({
       where: { id: existing.id, status: { not: "done" } },
       data: {
@@ -603,8 +614,8 @@ export async function closeHoldingFromTool(
           kind: "held",
           title: existing.title,
           status: "open",
-          notes: combinedNotes,
-          forBotId: input.botId,
+          notes: input.initiatedByOwner ? existing.notes : combinedNotes,
+          forBotId: input.initiatedByOwner ? existing.forBotId : input.botId,
           planRequired: true,
           nextWakeAt: null,
         },
@@ -623,7 +634,7 @@ export async function closeHoldingFromTool(
       };
     }
 
-    return { updated, handoff } as const;
+    return { updated, handoff, closedOutcome } as const;
   });
 
   if ("error" in committed) return committed;
@@ -637,10 +648,58 @@ export async function closeHoldingFromTool(
     item: mapScratchpadItem(committed.updated),
     summary: committed.handoff
       ? `closed (handed_off to ${committed.handoff.toBotName}, new item ${committed.handoff.newHoldingId})`
-      : `closed (${closedOutcome})`,
+      : `closed (${committed.closedOutcome})`,
     ...(committed.handoff ? { handedOffHoldingId: committed.handoff.newHoldingId } : {}),
     closedAt: now.toISOString(),
   };
+}
+
+export async function loadHoldingWaitKinds(
+  prisma: PrismaClient,
+  { spaceId, userId }: { spaceId: string; userId: string },
+  holdingIds: string[],
+) {
+  const waits = new Map<string, Set<BotHoldingWaitKind>>();
+  if (!holdingIds.length) return waits;
+  const [bindings, runs] = await Promise.all([
+    prisma.t3ThreadBinding.findMany({
+      where: {
+        spaceId,
+        userId,
+        holdingId: { in: holdingIds },
+        OR: [{ watching: true, stoppedAt: null }, { wakeKey: { not: null } }],
+      },
+      select: { holdingId: true },
+    }),
+    prisma.run.findMany({
+      where: {
+        spaceId,
+        userId,
+        holdingId: { in: holdingIds },
+        OR: [
+          { status: { in: ["running", "leased", "queued", "waiting_input", "waiting_takeover"] } },
+          { trigger: "bot_message", collaborationStatus: "waiting_peer" },
+        ],
+      },
+      select: { holdingId: true, status: true, trigger: true, collaborationStatus: true },
+    }),
+  ]);
+  function record(id: string | null, kind: BotHoldingWaitKind) {
+    if (id === null) return;
+    const kinds = waits.get(id) ?? new Set<BotHoldingWaitKind>();
+    kinds.add(kind);
+    waits.set(id, kinds);
+  }
+  for (const binding of bindings) record(binding.holdingId, "t3_thread");
+  for (const run of runs) {
+    if (run.status === "waiting_input" || run.status === "waiting_takeover")
+      record(run.holdingId, "owner");
+    if (run.status === "queued" || run.status === "leased" || run.status === "running")
+      record(run.holdingId, "running");
+    if (run.trigger === "bot_message" && run.collaborationStatus === "waiting_peer")
+      record(run.holdingId, "teammate");
+  }
+  return waits;
 }
 
 /**
@@ -676,27 +735,7 @@ export async function summarizeBotHoldings(
     .filter((item) => item.status === "open" && item.kind !== "standing")
     .map((item) => item.id);
 
-  const [t3Bindings, activeRuns] =
-    openHeldIds.length > 0
-      ? await Promise.all([
-          prisma.t3ThreadBinding.findMany({
-            where: {
-              spaceId: scope.spaceId,
-              holdingId: { in: openHeldIds },
-              OR: [{ watching: true, stoppedAt: null }, { wakeKey: { not: null } }],
-            },
-            select: { botId: true },
-          }),
-          prisma.run.findMany({
-            where: {
-              spaceId: scope.spaceId,
-              holdingId: { in: openHeldIds },
-              status: { in: ["running", "leased", "queued", "waiting_input", "waiting_takeover"] },
-            },
-            select: { botId: true, status: true },
-          }),
-        ])
-      : [[], []];
+  const waits = await loadHoldingWaitKinds(prisma, scope, openHeldIds);
 
   type Acc = {
     botId: string;
@@ -705,6 +744,7 @@ export async function summarizeBotHoldings(
     nextWakeAt: Date | null;
     standingNextWakeAt: Date | null;
     attentionTitle: string | null;
+    ownerAttentionTitle: string | null;
     waitKinds: Set<BotHoldingWaitKind>;
   };
 
@@ -719,6 +759,7 @@ export async function summarizeBotHoldings(
         nextWakeAt: null,
         standingNextWakeAt: null,
         attentionTitle: null,
+        ownerAttentionTitle: null,
         waitKinds: new Set<BotHoldingWaitKind>(),
       };
       byBot.set(botId, acc);
@@ -736,6 +777,10 @@ export async function summarizeBotHoldings(
     }
     if (item.status === "open") {
       acc.openCount += 1;
+      const itemWaits = waits.get(item.id);
+      if (itemWaits?.has("owner") && acc.ownerAttentionTitle === null)
+        acc.ownerAttentionTitle = item.title;
+      for (const kind of itemWaits ?? []) acc.waitKinds.add(kind);
       if (item.attentionAt && acc.attentionTitle === null) {
         acc.attentionTitle = item.title;
       }
@@ -747,18 +792,6 @@ export async function summarizeBotHoldings(
     }
   }
 
-  for (const binding of t3Bindings) {
-    ensure(binding.botId).waitKinds.add("t3_thread");
-  }
-  for (const run of activeRuns) {
-    const acc = ensure(run.botId);
-    if (run.status === "waiting_input" || run.status === "waiting_takeover") {
-      acc.waitKinds.add("owner");
-    } else {
-      acc.waitKinds.add("running");
-    }
-  }
-
   return [...byBot.values()].map((acc) => ({
     botId: acc.botId,
     openCount: acc.openCount,
@@ -766,6 +799,7 @@ export async function summarizeBotHoldings(
     nextWakeAt: acc.nextWakeAt ? acc.nextWakeAt.toISOString() : null,
     standingNextWakeAt: acc.standingNextWakeAt ? acc.standingNextWakeAt.toISOString() : null,
     attentionTitle: acc.attentionTitle,
+    ...(acc.ownerAttentionTitle ? { ownerAttentionTitle: acc.ownerAttentionTitle } : {}),
     waitKinds: [...acc.waitKinds],
   }));
 }

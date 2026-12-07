@@ -643,8 +643,24 @@ export const ScratchpadItemSchema = z.object({
 });
 export type ScratchpadItem = z.infer<typeof ScratchpadItemSchema>;
 
-export const BotHoldingWaitKindSchema = z.enum(["t3_thread", "owner", "running"]);
+export const BotHoldingWaitKindSchema = z.enum(["t3_thread", "owner", "running", "teammate"]);
 export type BotHoldingWaitKind = z.infer<typeof BotHoldingWaitKindSchema>;
+
+export const HoldingListItemSchema = ScratchpadItemSchema.extend({
+  waitKinds: z.array(BotHoldingWaitKindSchema),
+});
+export type HoldingListItem = z.infer<typeof HoldingListItemSchema>;
+
+export const HoldingActivitySchema = z.object({
+  id: Id,
+  itemId: Id,
+  kind: z.enum(["added", "paused", "closed", "looked", "wake", "run", "t3_started", "t3_ended"]),
+  at: z.iso.datetime(),
+  label: z.string().optional(),
+  status: z.string().optional(),
+  durationMs: z.number().int().nonnegative().optional(),
+});
+export type HoldingActivity = z.infer<typeof HoldingActivitySchema>;
 
 export const BotHoldingSummarySchema = z.object({
   botId: Id,
@@ -653,6 +669,7 @@ export const BotHoldingSummarySchema = z.object({
   nextWakeAt: z.string().nullable(),
   standingNextWakeAt: z.string().nullable(),
   attentionTitle: z.string().nullable(),
+  ownerAttentionTitle: z.string().nullable().optional(),
   waitKinds: z.array(BotHoldingWaitKindSchema),
 });
 export type BotHoldingSummary = z.infer<typeof BotHoldingSummarySchema>;

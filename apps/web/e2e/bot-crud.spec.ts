@@ -158,10 +158,9 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
   await studio.press("Escape");
   const modelSelect = settings.getByRole("combobox", { name: "Model", exact: true });
   const teamComputer = settings.getByRole("button", { name: "Team" });
-  const openWork = settings.getByTestId("bot-scratchpad");
   await expect(teamComputer).toBeVisible();
   await expect(modelSelect).toBeVisible();
-  await expect(openWork).toBeHidden();
+  await expect(settings.getByRole("button", { name: "Open work" })).toHaveCount(0);
   await expect(settings.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
   await expect(settings.getByRole("button", { name: "Recover computer" })).toHaveCount(0);
   await expect(settings.getByRole("button", { name: "Reset computer" })).toHaveCount(0);
@@ -178,9 +177,6 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
   await expect(settings.getByText("web_search", { exact: true })).toBeVisible();
   await expect(settings.getByRole("button", { name: "Enable", exact: true })).toBeVisible();
   await captureScreenshot(page, testInfo, "27c-disabled-builtin-tools");
-  await settings.getByRole("button", { name: "Back", exact: true }).click();
-  await settings.getByRole("button", { name: "Open work" }).click();
-  await expect(openWork).toBeVisible();
   await settings.getByRole("button", { name: "Back", exact: true }).click();
   await expect(teamComputer).toBeVisible();
   await expect(modelSelect).toBeVisible();
@@ -517,49 +513,5 @@ test("Bot settings offer the selected connection's confirmed subscription models
     await page.emulateMedia({ colorScheme: theme });
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await captureScreenshot(page, testInfo, `bot-settings-subscription-models-${theme}`);
-  }
-});
-
-test("shows bot holding summary in sidebar, chat header, and open work panel", async ({
-  page,
-}, testInfo) => {
-  const stamp = Date.now();
-  await signup(page, `holdings-${stamp}@rakazo.test`, "password12", "Holdings View");
-  await completeOnboarding(page);
-
-  const botId = activeBotId(page);
-  const sidebarRow = page.locator("aside").first().locator(`[data-roster-bot-id="${botId}"]`);
-  await expect(sidebarRow).toBeVisible();
-  await expect(page.getByTestId("bot-holding-summary")).toHaveCount(0);
-
-  await page.getByTestId("bot-settings-trigger").click();
-  const settings = page.getByTestId("bot-settings");
-  await expect(settings).toBeVisible();
-  await settings.getByRole("button", { name: "Open work" }).click();
-
-  const scratchpad = settings.getByTestId("bot-scratchpad");
-  await expect(scratchpad).toBeVisible();
-  await expect(scratchpad.getByTestId("bot-holding-standing")).toBeVisible();
-
-  const input = scratchpad.getByLabel("New open-work item");
-  await input.fill("Follow up release notes");
-  await scratchpad.getByRole("button", { name: "Add", exact: true }).click();
-  await expect(scratchpad.getByText("Follow up release notes")).toBeVisible();
-
-  await input.fill("Check staging health");
-  await scratchpad.getByRole("button", { name: "Add", exact: true }).click();
-  await expect(scratchpad.getByText("Check staging health")).toBeVisible();
-
-  const checkboxes = scratchpad.getByRole("checkbox", { name: "Complete" });
-  await checkboxes.first().click();
-
-  await expect(page.getByTestId("bot-holding-summary")).toContainText("Holding 1");
-  await expect(sidebarRow).toContainText("Holding 1");
-  await expect(scratchpad.getByRole("button", { name: /Closed \(1\)/ })).toBeVisible();
-
-  for (const theme of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme: theme });
-    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    await captureScreenshot(page, testInfo, `bot-settings-holdings-${theme}`);
   }
 });

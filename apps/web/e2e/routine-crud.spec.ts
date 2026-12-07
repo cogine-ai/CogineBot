@@ -533,11 +533,11 @@ test("switching bots while a routine save is pending does not reopen stale state
     .getByRole("button", { name: /^Second/ })
     .click();
   await page.waitForURL(new RegExp(`/app/${secondBot.id}$`));
-  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
 
   releaseUpdate();
   await updateResponse;
-  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
   await expect(page.getByRole("alert")).toHaveCount(0);
 
   await page.getByTitle("Agent computer").click();

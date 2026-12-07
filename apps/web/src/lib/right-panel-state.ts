@@ -1,4 +1,5 @@
 export type Panel =
+  | "on-hand"
   | "computer"
   | "settings"
   | "pages"
@@ -12,6 +13,7 @@ export type RightPanelState = { panel: Panel; routineId?: string };
 
 /** Panels that are safe to remember across reloads. Create flows stay ephemeral. */
 const durablePanels: readonly Panel[] = [
+  "on-hand",
   "computer",
   "settings",
   "pages",
@@ -29,7 +31,7 @@ export function rightPanelStorageKey(
   return `rakazo:right-panel-state:${userId}:${spaceId}:${kind}:${targetId}`;
 }
 
-export function readRightPanelState(key: string): RightPanelState {
+export function readRightPanelState(key: string, defaultPanel: Panel = null): RightPanelState {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
     if (
@@ -38,7 +40,7 @@ export function readRightPanelState(key: string): RightPanelState {
       !("panel" in value) ||
       !durablePanels.includes(value.panel as Panel)
     )
-      return { panel: null };
+      return { panel: defaultPanel };
     return {
       panel: value.panel as Panel,
       ...(value.panel === "routine" &&
@@ -49,7 +51,7 @@ export function readRightPanelState(key: string): RightPanelState {
         : {}),
     };
   } catch {
-    return { panel: null };
+    return { panel: defaultPanel };
   }
 }
 

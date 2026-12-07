@@ -9481,7 +9481,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     deps,
                     run,
                     "bot",
-                    [{ kind: "text", text: `[${kind}] ${text}` }],
+                    [{ kind: "text", text, ownerNotice: kind }],
                     true,
                     nonce,
                     { allowBackgroundText: true },

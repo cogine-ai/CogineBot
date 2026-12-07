@@ -120,6 +120,7 @@ import { createComputerRoutes } from "./router/computer.js";
 import { createConnectionRoutes, createMcpRoutes } from "./router/connectors.js";
 import type { RouterRequestContext } from "./router/context.js";
 import { createRouterBindings } from "./router/context.js";
+import { createHoldingRoutes } from "./router/holdings.js";
 import { createModelRoutes } from "./router/models.js";
 import type { RouterDeps } from "./router/shared.js";
 import {
@@ -693,6 +694,7 @@ export function createRouter(deps: RouterDeps) {
       ),
     },
     routines: createRoutineRoutes(bindings),
+    holdings: createHoldingRoutes(bindings),
     scratchpad: {
       list: authed.scratchpad.list.handler(async ({ context, input }) => {
         await repos.getBot(context.actor, input.botId);
@@ -739,8 +741,11 @@ export function createRouter(deps: RouterDeps) {
           });
         }
         const closing = input.status === "done" || input.status === "parked";
-        const row = await deps.prisma.scratchpadItem.update({
-          where: { id: existing.id },
+        const [row] = await deps.prisma.scratchpadItem.updateManyAndReturn({
+          where: {
+            id: existing.id,
+            ...(input.expectedStatus ? { status: input.expectedStatus } : {}),
+          },
           data: {
             ...(input.title !== undefined ? { title: input.title.trim() } : {}),
             ...(input.status !== undefined ? { status: input.status } : {}),
@@ -757,6 +762,8 @@ export function createRouter(deps: RouterDeps) {
               : {}),
           },
         });
+        if (!row)
+          throw new ORPCError("CONFLICT", { message: "The item changed. Reload and try again." });
         return mapScratchpadItem(row);
       }),
       remove: authed.scratchpad.remove.handler(async ({ context, input }) => {

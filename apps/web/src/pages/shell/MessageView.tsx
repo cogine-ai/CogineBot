@@ -390,6 +390,19 @@ export const MessageView = memo(function MessageView({
   const currentBot = singleBot && speakerId === singleBot.id;
   const avatarColor = speakerBot?.color ?? (currentBot ? singleBot.color : FALLBACK_BOT_COLOR);
   const speakerColor = useBotIdentityTextColor(speakerBot?.color);
+  const notice =
+    message.role === "bot"
+      ? message.blocks.find((block) => block.kind === "text" && block.ownerNotice)
+      : undefined;
+  const noticeKind = notice?.kind === "text" ? notice.ownerNotice : undefined;
+  const noticeLabel = noticeKind
+    ? {
+        decide: t`Needs you`,
+        ready: t`Ready to check`,
+        stuck: t`Stuck`,
+        proposal: t`Proposal`,
+      }[noticeKind]
+    : null;
   const header = speakerName ? (
     <div
       data-testid="message-speaker"
@@ -417,6 +430,17 @@ export const MessageView = memo(function MessageView({
             minute: "2-digit",
           })}
         </time>
+      ) : null}
+      {noticeLabel ? (
+        <span
+          className={cn(
+            "ms-auto shrink-0 text-xs text-muted-foreground",
+            noticeKind === "ready" && "text-success",
+            (noticeKind === "decide" || noticeKind === "stuck") && "text-warning",
+          )}
+        >
+          {noticeLabel}
+        </span>
       ) : null}
     </div>
   ) : null;
