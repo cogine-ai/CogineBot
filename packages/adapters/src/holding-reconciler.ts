@@ -455,9 +455,10 @@ export async function processHoldingWake(
           now,
         });
         if (precheck.decision === "skip") {
+          // Do not update lastLookAt on a zero-model skip so per-workday real-look tracking stays accurate.
           await tx.scratchpadItem.updateMany({
             where: { id: holding.id, nextWakeAt: decision.scheduledFor, wakeKey: null },
-            data: { nextWakeAt: precheck.nextWakeAt, lastLookAt: now },
+            data: { nextWakeAt: precheck.nextWakeAt },
           });
           return { scheduleRetryAt: precheck.nextWakeAt };
         }
@@ -474,6 +475,10 @@ export async function processHoldingWake(
         });
       }
 
+      const owner = await tx.user.findUnique({
+        where: { id: holding.userId },
+        select: { timezone: true },
+      });
       const wakeKey = `timer:${decision.scheduledFor.toISOString()}`;
       const nonce = holdingWakeNonce(holding.id, wakeKey, 1);
       const prompt = buildHoldingWakePrompt({
@@ -483,6 +488,8 @@ export async function processHoldingWake(
         why: `your planned look at ${decision.scheduledFor.toISOString()}`,
         wakeNote: holding.wakeNote,
         budgetDeferredNote: deferredNote,
+        now,
+        timeZone: owner?.timezone,
       });
 
       // CAS clear nextWakeAt in the same transaction so a concurrent update from another run is never clobbered.
@@ -738,7 +745,7 @@ export async function backfillStandingHoldings(
           status: "open",
           notes: "",
           planRequired: false,
-          quietIfNothingNew: true,
+          quietIfNothingNew: false,
           cadenceMinutes: DEFAULT_STANDING_CADENCE_MINUTES,
           nextWakeAt: standingInitialNextWakeAt(bot.id, now),
         },

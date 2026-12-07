@@ -19,8 +19,8 @@ export const MAX_WAKE_HORIZON_DAYS = 90;
 export const MAX_WAKE_MINUTES = MAX_WAKE_HORIZON_DAYS * 24 * 60;
 export const WAKE_NOTE_MAX = 500;
 export const CLOSE_SUMMARY_MAX = 500;
-export const DEFAULT_STANDING_CADENCE_MINUTES = 24 * 60;
-const STANDING_INITIAL_JITTER_MS = 6 * 60 * 60 * 1000;
+export const DEFAULT_STANDING_CADENCE_MINUTES = 60;
+const STANDING_INITIAL_JITTER_MS = 15 * 60 * 1000;
 const NOTES_EDIT_ATTEMPTS = 3;
 
 export type HoldingNextInput = {
@@ -201,16 +201,30 @@ async function inHoldingTransaction<T>(
 
 export async function ensureStandingHolding(
   deps: HoldingToolDeps,
-  scope: { spaceId: string; userId: string; botId: string },
+  scope: {
+    spaceId: string;
+    userId: string;
+    botId: string;
+    stageNames?: readonly string[];
+  },
 ) {
+  const stageNotes =
+    scope.stageNames && scope.stageNames.length > 0
+      ? `Watch my board stage(s): ${scope.stageNames.join(", ")}. Check for new or updated items in my lane and keep open work moving.`
+      : "";
   const existing = await deps.prisma.scratchpadItem.findFirst({
     where: { spaceId: scope.spaceId, botId: scope.botId, userId: scope.userId, kind: "standing" },
   });
   if (existing) {
-    if (existing.status !== "open") {
+    const needsReopen = existing.status !== "open";
+    const needsStageNotes = Boolean(stageNotes && !existing.notes.trim());
+    if (needsReopen || needsStageNotes) {
       return deps.prisma.scratchpadItem.update({
         where: { id: existing.id },
-        data: { status: "open" },
+        data: {
+          ...(needsReopen ? { status: "open" } : {}),
+          ...(needsStageNotes ? { notes: stageNotes } : {}),
+        },
       });
     }
     return existing;
@@ -225,10 +239,10 @@ export async function ensureStandingHolding(
         kind: "standing",
         title: "Standing duties",
         status: "open",
-        notes: "",
+        notes: stageNotes,
         nextWakeAt: standingInitialNextWakeAt(scope.botId, now),
         cadenceMinutes: DEFAULT_STANDING_CADENCE_MINUTES,
-        quietIfNothingNew: true,
+        quietIfNothingNew: false,
         planRequired: false,
       },
     });

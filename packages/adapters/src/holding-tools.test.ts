@@ -67,11 +67,11 @@ describe("holding tools parsing and policy", () => {
     );
   });
 
-  it("spreads standing initial nextWakeAt deterministically across 24-30 hours", () => {
+  it("spreads standing initial nextWakeAt deterministically across 60-75 minutes", () => {
     const a = standingInitialNextWakeAt("bot-a", now);
     const b = standingInitialNextWakeAt("bot-b", now);
-    const min = now.getTime() + 24 * 60 * 60_000;
-    const max = now.getTime() + 30 * 60 * 60_000;
+    const min = now.getTime() + 60 * 60_000;
+    const max = now.getTime() + 75 * 60_000;
     expect(a.getTime()).toBeGreaterThanOrEqual(min);
     expect(a.getTime()).toBeLessThanOrEqual(max);
     expect(b.getTime()).toBeGreaterThanOrEqual(min);

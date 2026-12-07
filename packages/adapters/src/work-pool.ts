@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { JobPublisher, NotificationProvider } from "@rakazo/adapter-kit";
 import { runContinueJob } from "@rakazo/adapter-kit";
-import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import { HOLDING_TRIGGER, WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { ACTIVE_RUN_STATUSES } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents, WorkPoolDispatch } from "@rakazo/db";
 import {
@@ -14,16 +14,28 @@ import {
   workPoolItemLink,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
-import { CLOSE_SUMMARY_MAX } from "./holding-tools.js";
+import type { ActiveHoursConfig } from "./active-hours.js";
+import {
+  isWithinActiveHours,
+  normalizeActiveHoursConfig,
+  readActiveHoursConfig,
+} from "./active-hours.js";
+import { buildBoardFactWakePrompt } from "./holding-promise.js";
+import { CLOSE_SUMMARY_MAX, ensureStandingHolding } from "./holding-tools.js";
 import type { NotifyOwnerKind } from "./notify-owner.js";
 import {
   NOTIFY_OWNER_PUSH_NONCE_PREFIX,
   NOTIFY_OWNER_TEXT_MAX,
   notifyOwnerFromTool,
 } from "./notify-owner.js";
+import { DEFAULT_MAX_HOLDING_WAKES_PER_BOT_HOUR } from "./standing-precheck.js";
 import { t3WakeBindingId, t3WakeNonce } from "./t3-thread-wake.js";
-import { NO_WAKE_DELIVERY, WAKE_MAX_ATTEMPTS, wakeRetryDelayMs } from "./wake-outbox.js";
-import { inheritedWorkPoolAnswers } from "./work-pool-answers.js";
+import {
+  createOutboxWakeRun,
+  NO_WAKE_DELIVERY,
+  WAKE_MAX_ATTEMPTS,
+  wakeRetryDelayMs,
+} from "./wake-outbox.js";
 import type { WorkPoolBotStage, WorkPoolConfig } from "./work-pool-config.js";
 import { workPoolBotStages } from "./work-pool-config.js";
 import type { WorkPoolItem, WorkPoolProvider } from "./work-pool-provider.js";
@@ -126,6 +138,14 @@ function sameStage(dispatch: WorkPoolDispatch | undefined, item: WorkPoolItem) {
   return dispatch !== undefined && sameWorkPoolStage(dispatch, item);
 }
 
+function parseStageEnteredAt(stageVersion: string): Date | null {
+  const colonIdx = stageVersion.indexOf(":");
+  const candidate = colonIdx >= 0 ? stageVersion.slice(colonIdx + 1).trim() : stageVersion.trim();
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(candidate)) return null;
+  const parsed = new Date(candidate);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
 export function createWorkPool(deps: {
   config: WorkPoolConfig;
   provider: WorkPoolProvider;
@@ -133,16 +153,23 @@ export function createWorkPool(deps: {
   jobs: JobPublisher;
   events: Pick<ThreadEvents, "notify">;
   notifications?: Pick<NotificationProvider, "send">;
+  activeHours?: Partial<ActiveHoursConfig>;
   now?: () => Date;
 }) {
   const { config, provider, prisma, jobs } = deps;
   const currentNow = () => (deps.now ? deps.now() : new Date());
+  const activeHours = deps.activeHours
+    ? normalizeActiveHoursConfig(deps.activeHours)
+    : readActiveHoursConfig();
   const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
   const stageByName = new Map(Object.entries(config.stages).map(([key, value]) => [value, key]));
   const moveTargets = async (stage: string, signal: AbortSignal) =>
     (await provider.stages(signal)).filter((name) => name !== stage);
   const botNames = new Set(Object.values(config.bots));
   const logger = getLogger();
+  // First-seen observation timestamps and last fallback timestamps per (itemId, stage, stageVersion).
+  const firstSeenByStageKey = new Map<string, Date>();
+  const lastFallbackAtByKey = new Map<string, Date>();
 
   async function loadEligibleBots(
     tx: Prisma.TransactionClient,
@@ -222,93 +249,75 @@ export function createWorkPool(deps: {
     });
   }
 
-  async function dispatchItemInTransaction(
+  async function queueDeskFactWakeInTransaction(
     tx: Prisma.TransactionClient,
     input: {
-      item: WorkPoolItem;
       bot: EligibleWorkPoolBot;
-      entry: WorkPoolDispatch | undefined;
-      retry: boolean;
+      clientNonce: string;
+      headline: string;
+      facts: readonly string[];
+      timeZone?: string | null;
+      now: Date;
     },
-  ): Promise<QueuedWorkPoolDispatch> {
-    const { item, bot, entry, retry } = input;
-    const fingerprint = revision(item);
-    const identity = {
-      spaceId: config.spaceId,
-      botId: bot.id,
-      userId: bot.userId,
-      threadId: bot.thread.id,
-    };
+  ): Promise<QueuedWorkPoolDispatch | null> {
+    const { bot, clientNonce, headline, facts: factLines, timeZone, now } = input;
+    const activeRun = await tx.run.findFirst({
+      where: {
+        spaceId: config.spaceId,
+        botId: bot.id,
+        threadId: bot.thread.id,
+        status: { in: ["queued", "leased", "running"] },
+      },
+      select: { id: true },
+    });
+    if (activeRun) return null;
 
-    const sameBotAndStage = Boolean(
-      entry &&
-        sameStage(entry, item) &&
-        entry.botId === bot.id &&
-        (entry.spaceId ?? config.spaceId) === config.spaceId &&
-        (entry.userId ?? bot.userId) === bot.userId,
+    const hourCutoff = new Date(now.getTime() - 60 * 60_000);
+    const recentHoldingWakes = await tx.run.count({
+      where: {
+        spaceId: config.spaceId,
+        botId: bot.id,
+        trigger: HOLDING_TRIGGER,
+        createdAt: { gt: hourCutoff },
+      },
+    });
+    if (recentHoldingWakes >= DEFAULT_MAX_HOLDING_WAKES_PER_BOT_HOUR) return null;
+
+    const standing = await ensureStandingHolding(
+      { prisma: tx as unknown as PrismaClient, now: () => now },
+      {
+        spaceId: config.spaceId,
+        userId: bot.userId,
+        botId: bot.id,
+        stageNames: botStagesFor(bot.name),
+      },
     );
-    // Preserve an open holding only if the Bot itself previously linked it for this item & stage.
-    const preservedHoldingId = sameBotAndStage ? (entry?.holdingId ?? null) : null;
-    if (!sameBotAndStage && entry?.holdingId) {
-      await closeHoldingInTransaction(
-        tx,
-        entry.holdingId,
-        entry.botId,
-        `done: work pool item moved or reassigned to ${bot.name}`,
-      );
-    }
-
-    const itemFacts = JSON.stringify(facts(item), null, 2).replaceAll("<", "\\u003c");
-    const workPoolScope = itemScope(poolId, item.id, identity);
-    const answers = await inheritedWorkPoolAnswers(tx, identity, workPoolScope);
-    const task = await tx.task.create({
-      data: {
-        ...identity,
-        status: "queued",
-        prompt: `<work_pool_item>\n${itemFacts}\n</work_pool_item>${answers}`,
-      },
+    const prompt = buildBoardFactWakePrompt({
+      now,
+      timeZone,
+      headline,
+      facts: factLines,
     });
-    const run = await tx.run.create({
-      data: {
-        ...identity,
-        taskId: task.id,
-        status: "queued",
-        trigger: WORK_POOL_TRIGGER,
-        origin: WORK_POOL_TRIGGER,
-        workPoolScope,
-        workPoolItemUrl: workPoolItemLink(item.url),
-        wakeAt: currentNow(),
-      },
-    });
-    const dispatch = {
-      revision: fingerprint,
-      stage: item.stage,
-      stageVersion: item.stageVersion,
-      botId: bot.id,
-      botName: bot.name,
+    const runId = await createOutboxWakeRun(tx, {
       spaceId: config.spaceId,
       userId: bot.userId,
-      redispatches: retry && entry ? entry.redispatches + 1 : 0,
-      progressed: false,
-      claimed: sameStage(entry, item) ? (entry?.claimed ?? false) : false,
-      noticed: false,
-      pendingWrite: Prisma.DbNull,
-      reopenId: item.reopenId,
-      runId: run.id,
-      holdingId: preservedHoldingId,
-    };
-    await tx.workPoolDispatch.upsert({
-      where: { poolId_itemId: { poolId, itemId: item.id } },
-      create: { poolId, itemId: item.id, ...dispatch },
-      update: dispatch,
+      botId: bot.id,
+      threadId: bot.thread.id,
+      clientNonce,
+      prompt,
+      trigger: HOLDING_TRIGGER,
+      holdingId: standing.id,
     });
+    if (!runId) return null;
     const event = await appendEventInTransaction(tx, {
-      ...identity,
-      runId: run.id,
+      spaceId: config.spaceId,
+      botId: bot.id,
+      threadId: bot.thread.id,
+      runId,
       type: "run.queued",
-      payload: { trigger: WORK_POOL_TRIGGER },
+      payload: { trigger: HOLDING_TRIGGER },
     });
-    return { runId: run.id, threadId: event.threadId, seq: event.seq };
+    return { runId, threadId: event.threadId, seq: event.seq };
   }
 
   async function deliverOwnerNotification(notice: WorkPoolOwnerNotice): Promise<void> {
@@ -1136,15 +1145,20 @@ export function createWorkPool(deps: {
           continue;
         }
         if (entry?.revision === `legacy:${fingerprint}`) continue;
-        const retry = entry?.revision === fingerprint;
-        if (retry) {
-          if (
-            !entry.run ||
-            entry.progressed ||
-            entry.noticed ||
-            !["completed", "failed", "cancelled"].includes(entry.run.status)
-          )
+        const ownerRecord = await tx.user.findUnique({
+          where: { id: bot.userId },
+          select: { timezone: true },
+        });
+        const ownerTz = ownerRecord?.timezone ?? "UTC";
+
+        // 1. Legacy dispatched item with no recorded progress: wake original Bot with fact, do NOT redispatch.
+        const isLegacyUnprogressed = Boolean(
+          entry?.runId && entry.revision === fingerprint && !entry.progressed && !entry.noticed,
+        );
+        if (isLegacyUnprogressed && entry) {
+          if (!entry.run || !["completed", "failed", "cancelled"].includes(entry.run.status)) {
             continue;
+          }
           if (entry.redispatches >= MAX_REDISPATCHES) {
             const fallback = await sendExhaustionNotice(entry, signal).catch(() => {
               logger.warn("Work pool exhaustion notice deferred", { "run.id": entry.runId });
@@ -1154,22 +1168,119 @@ export function createWorkPool(deps: {
               notices.push(await recordExhaustionFallback(tx, entry, fallback, recipient));
             continue;
           }
+          const hasSlot = holds.get(item.id) === bot.name;
+          if (!hasSlot && (slots.get(bot.name) ?? 0) >= config.maxItemsPerBot) continue;
+          const nextAttempt = entry.redispatches + 1;
+          const wake = await queueDeskFactWakeInTransaction(tx, {
+            bot,
+            clientNonce: `work-pool-stale:${poolId}:${item.id}:${entry.revision}:${nextAttempt}`,
+            headline: `Board fallback (${item.stage})`,
+            facts: [
+              `Item "${item.title}" (itemId: ${item.id}, stage: ${item.stage}, ${item.url}) still has no recorded progress since its earlier run.`,
+            ],
+            timeZone: ownerTz,
+            now,
+          });
+          if (wake) {
+            await tx.workPoolDispatch.update({
+              where: { poolId_itemId: { poolId, itemId: item.id } },
+              data: { redispatches: nextAttempt },
+            });
+            if (!hasSlot) reserve(item.id, bot.name);
+            queued.push(wake);
+          }
+          continue;
         }
+
+        // 2. Unclaimed item safety net: wait unclaimedFallbackMinutes (default 30m) before reminding the stage Bot.
+        if (item.owner !== null) continue;
+        const stageKey = `${item.id}:${item.stage}:${item.stageVersion}`;
+        const parsedStageAt = parseStageEnteredAt(item.stageVersion);
+        let observedAt =
+          parsedStageAt && parsedStageAt.getTime() <= now.getTime()
+            ? parsedStageAt
+            : firstSeenByStageKey.get(stageKey);
+        if (!observedAt) {
+          observedAt = now;
+          firstSeenByStageKey.set(stageKey, now);
+        }
+        const fallbackDelayMs = config.unclaimedFallbackMinutes * 60_000;
+        const elapsedMs = now.getTime() - observedAt.getTime();
+        if (elapsedMs < fallbackDelayMs) continue;
+
+        const lastFallback = lastFallbackAtByKey.get(stageKey);
+        if (lastFallback && now.getTime() - lastFallback.getTime() < fallbackDelayMs) continue;
+
+        const sameBotAndStage = Boolean(
+          entry &&
+            sameStage(entry, item) &&
+            entry.botId === bot.id &&
+            (entry.spaceId ?? config.spaceId) === config.spaceId &&
+            (entry.userId ?? bot.userId) === bot.userId,
+        );
+        const priorReminders = sameBotAndStage ? (entry?.redispatches ?? 0) : 0;
+        if (priorReminders >= MAX_REDISPATCHES) {
+          if (entry && sameBotAndStage && !entry.noticed) {
+            const fallback = await sendExhaustionNotice(entry, signal).catch(() => {
+              logger.warn("Work pool exhaustion notice deferred", { "run.id": entry.runId });
+            });
+            const recipient = fallback && noticeRecipient(entry);
+            if (fallback && recipient)
+              notices.push(await recordExhaustionFallback(tx, entry, fallback, recipient));
+          }
+          continue;
+        }
+
         const hasSlot = holds.get(item.id) === bot.name;
         if (!hasSlot && (slots.get(bot.name) ?? 0) >= config.maxItemsPerBot) continue;
 
-        const dispatched = await dispatchItemInTransaction(tx, {
-          item,
+        const nextReminder = priorReminders + 1;
+        const elapsedMinutes = Math.max(1, Math.round(elapsedMs / 60_000));
+        const wake = await queueDeskFactWakeInTransaction(tx, {
           bot,
-          entry,
-          retry,
+          clientNonce: `work-pool-fallback:${poolId}:${item.id}:${item.stageVersion}:${nextReminder}`,
+          headline: `Board fallback (${item.stage})`,
+          facts: [
+            `Item "${item.title}" (itemId: ${item.id}, stage: ${item.stage}, ${item.url}) has been unclaimed for ${elapsedMinutes} minutes.`,
+          ],
+          timeZone: ownerTz,
+          now,
         });
+        if (!wake) continue;
+
+        if (!sameBotAndStage && entry?.holdingId) {
+          await closeHoldingInTransaction(
+            tx,
+            entry.holdingId,
+            entry.botId,
+            `done: work pool item moved or reassigned to ${bot.name}`,
+          );
+        }
+        const passiveDispatch = {
+          revision: fingerprint,
+          stage: item.stage,
+          stageVersion: item.stageVersion,
+          botId: bot.id,
+          botName: bot.name,
+          spaceId: config.spaceId,
+          userId: bot.userId,
+          redispatches: nextReminder,
+          progressed: false,
+          claimed: false,
+          noticed: false,
+          pendingWrite: Prisma.DbNull,
+          reopenId: item.reopenId,
+          runId: sameBotAndStage ? (entry?.runId ?? null) : null,
+          holdingId: sameBotAndStage ? (entry?.holdingId ?? null) : null,
+        };
+        await tx.workPoolDispatch.upsert({
+          where: { poolId_itemId: { poolId, itemId: item.id } },
+          create: { poolId, itemId: item.id, ...passiveDispatch },
+          update: passiveDispatch,
+        });
+        lastFallbackAtByKey.set(stageKey, now);
         if (!hasSlot) reserve(item.id, bot.name);
-        queued.push({
-          runId: dispatched.runId,
-          threadId: dispatched.threadId,
-          seq: dispatched.seq,
-        });
+        queued.push(wake);
       }
       return queued;
     });
@@ -1193,6 +1304,153 @@ export function createWorkPool(deps: {
       });
     }
     return ids.length;
+  }
+
+  /**
+   * Track 1 zero-model board glance (~10m during owner working hours): reads the board once,
+   * checks only each role Bot's responsible stage(s) for unclaimed items or owned-item updates,
+   * and wakes the Bot with objective desk-view facts when something needs attention.
+   */
+  async function scanStages(stopping?: AbortSignal): Promise<number> {
+    const now = currentNow();
+    const wakes = await locked(POLL_MS, stopping, async (tx, signal) => {
+      const botByName = await loadEligibleBots(tx);
+      const uniqueBots = new Map<string, EligibleWorkPoolBot>();
+      for (const bot of botByName.values()) {
+        if (bot) uniqueBots.set(bot.id, bot);
+      }
+      if (uniqueBots.size === 0) return [];
+
+      const userIds = [...new Set([...uniqueBots.values()].map((b) => b.userId))];
+      const users = await tx.user.findMany({
+        where: { id: { in: userIds } },
+        select: { id: true, timezone: true },
+      });
+      const tzByUserId = new Map(users.map((u) => [u.id, u.timezone ?? "UTC"]));
+      const activeBots = [...uniqueBots.values()].filter((bot) =>
+        isWithinActiveHours(now, tzByUserId.get(bot.userId) ?? "UTC", activeHours),
+      );
+      if (activeBots.length === 0) return [];
+
+      const items = await provider.list(signal);
+      const dispatches = items.length
+        ? await tx.workPoolDispatch.findMany({
+            where: { poolId, itemId: { in: items.map(({ id }) => id) } },
+            include: {
+              run: {
+                select: {
+                  status: true,
+                  workPoolBindings: {
+                    where: { stoppedAt: null },
+                    select: { watching: true, wakeKey: true },
+                  },
+                },
+              },
+            },
+          })
+        : [];
+      const byItem = new Map(dispatches.map((row) => [row.itemId, row]));
+      const holdingIds = dispatches.flatMap(({ holdingId }) => (holdingId ? [holdingId] : []));
+      const linkedHoldings = holdingIds.length
+        ? await tx.scratchpadItem.findMany({
+            where: { id: { in: holdingIds }, spaceId: config.spaceId },
+            select: {
+              id: true,
+              botId: true,
+              status: true,
+              nextWakeAt: true,
+              wakeKey: true,
+              attentionAt: true,
+            },
+          })
+        : [];
+      const holdingById = new Map(linkedHoldings.map((h) => [h.id, h]));
+
+      // Count active owned/held items per bot name to respect maxItemsPerBot on unclaimed alerts.
+      const ownedCountByBot = new Map<string, number>();
+      for (const item of items) {
+        if (item.owner) {
+          ownedCountByBot.set(item.owner, (ownedCountByBot.get(item.owner) ?? 0) + 1);
+        }
+      }
+
+      const queued: QueuedWorkPoolDispatch[] = [];
+      for (const bot of activeBots) {
+        signal.throwIfAborted();
+        const ownerTz = tzByUserId.get(bot.userId) ?? "UTC";
+
+        const ownStages = botStagesFor(bot.name);
+        await ensureStandingHolding(
+          { prisma: tx as unknown as PrismaClient, now: () => now },
+          { spaceId: config.spaceId, userId: bot.userId, botId: bot.id, stageNames: ownStages },
+        );
+
+        const usedSlots = ownedCountByBot.get(bot.name) ?? 0;
+        const signals: Array<{ item: WorkPoolItem; fingerprint: string; reason: string }> = [];
+        for (const item of items) {
+          const entry = byItem.get(item.id);
+          if (entry?.pendingWrite) continue;
+          const holding = entry?.holdingId ? holdingById.get(entry.holdingId) : undefined;
+          const hasLiveWait = Boolean(
+            holding &&
+              holding.botId === bot.id &&
+              holding.status === "open" &&
+              holding.attentionAt === null &&
+              (holding.nextWakeAt !== null || holding.wakeKey !== null),
+          );
+          const hasActiveRun = Boolean(
+            entry?.run &&
+              sameStage(entry, item) &&
+              entry.botId === bot.id &&
+              (ACTIVE_RUN_STATUSES.some((s) => s === entry.run?.status) ||
+                entry.run.workPoolBindings.some((b) => b.watching || b.wakeKey)),
+          );
+          if (hasLiveWait || hasActiveRun) continue;
+
+          const routed = route(item);
+          const inMyStage = routed !== undefined && config.bots[routed] === bot.name;
+          const fingerprint = revision(item);
+
+          if (item.owner === bot.name && entry && entry.revision !== fingerprint) {
+            signals.push({ item, fingerprint, reason: "owned_updated" });
+          } else if (item.owner === null && inMyStage && usedSlots < config.maxItemsPerBot) {
+            signals.push({ item, fingerprint, reason: "unclaimed" });
+          }
+        }
+        if (signals.length === 0) continue;
+
+        const nonce = `board-scan:${poolId}:${bot.id}:${digest(
+          signals.map((s) => [s.item.id, s.fingerprint, s.reason]),
+        )}`;
+        const factLines = signals.map((s) =>
+          s.reason === "owned_updated"
+            ? `Updated item you own: "${s.item.title}" (itemId: ${s.item.id}, stage: ${s.item.stage}, ${s.item.url})`
+            : `Unclaimed item in ${s.item.stage}: "${s.item.title}" (itemId: ${s.item.id}, ${s.item.url})`,
+        );
+        const wake = await queueDeskFactWakeInTransaction(tx, {
+          bot,
+          clientNonce: nonce,
+          headline: `Board glance (${ownStages.join(", ")})`,
+          facts: factLines,
+          timeZone: ownerTz,
+          now,
+        });
+        if (wake) queued.push(wake);
+      }
+      return queued;
+    });
+    if (!wakes) return 0;
+    for (const { runId, threadId, seq } of wakes) {
+      await deps.events.notify(threadId, seq).catch(() => {
+        logger.warn("Work pool scan wake notification deferred to catch-up");
+      });
+      await runAsSystem("publish a work pool scan wake", () =>
+        jobs.enqueue(runContinueJob(runId)),
+      ).catch(() => {
+        logger.warn("Work pool scan wake deferred to run recovery");
+      });
+    }
+    return wakes.length;
   }
 
   function liveRun(store: Pick<Prisma.TransactionClient, "run">, run: WorkPoolRun) {
@@ -2061,10 +2319,27 @@ export function createWorkPool(deps: {
   }
 
   let task: Promise<void> | undefined;
+  let scanTask: Promise<void> | undefined;
   const stopping = new AbortController();
   return {
     tick,
+    scanStages,
     tool,
+    async hasStageUpdatesForBot(botId: string, spaceId: string): Promise<boolean> {
+      if (spaceId !== config.spaceId) return false;
+      const bot = await runAsSystem("check bot board scope updates", () =>
+        prisma.bot.findFirst({
+          where: { id: botId, spaceId: config.spaceId, archivedAt: null },
+          select: { name: true },
+        }),
+      );
+      if (!bot || !botNames.has(bot.name)) return false;
+      const items = await provider.list(AbortSignal.timeout(POLL_MS)).catch(() => []);
+      return items.some((item) => {
+        const routed = route(item);
+        return item.owner === null && routed !== undefined && config.bots[routed] === bot.name;
+      });
+    },
     deliverOwnerFallback: deliverOwnerNotification,
     async linkHolding(
       run: WorkPoolRun,
@@ -2227,10 +2502,25 @@ export function createWorkPool(deps: {
           ).catch(() => undefined);
         }
       })();
+      scanTask ??= (async () => {
+        const intervalMs = config.scanIntervalMinutes * 60_000;
+        while (!stopping.signal.aborted) {
+          const started = Date.now();
+          try {
+            await scanStages(stopping.signal);
+          } catch (error) {
+            if (!stopping.signal.aborted)
+              logger.warn("Work pool stage scan failed", { outcome: diagnostic(error) });
+          }
+          await sleep(Math.max(1, intervalMs - (Date.now() - started)), undefined, {
+            signal: stopping.signal,
+          }).catch(() => undefined);
+        }
+      })();
     },
     async stop() {
       stopping.abort();
-      await task;
+      await Promise.all([task, scanTask]);
     },
   };
 }
