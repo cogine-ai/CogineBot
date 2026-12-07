@@ -30,6 +30,7 @@ import { getLogger } from "@rakazo/logging";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
 import { settlePeerDelivery } from "./collaboration-policy.js";
 import { isT3TerminalStatus } from "./t3-thread-wake.js";
+import type { WorkPool, WorkPoolRun } from "./work-pool.js";
 
 // Direct messages within one owner's Space can finish after two repair rounds.
 const DIRECT_BOT_MESSAGE_MAX_HOPS = 8;
@@ -298,7 +299,7 @@ async function loadBotMessageContext(
 }
 
 export async function messageBot(
-  deps: PeerDispatchDeps,
+  deps: PeerDispatchDeps & { workPool?: WorkPool },
   run: {
     id: string;
     spaceId: string;
@@ -325,6 +326,7 @@ export async function messageBot(
     allowTerminalSource?: boolean;
     /** The platform reports, for a turn paused on the owner, that it is waiting. */
     allowPausedSource?: boolean;
+    workPoolSource?: { workerId: WorkPoolRun["workerId"]; fence: number; bindingId?: string };
   },
 ) {
   if (sender.id !== run.botId)
@@ -363,6 +365,7 @@ export async function messageBot(
   const sourceContext =
     request ?? sourceContexts.find((context) => context.fromBotId === target.id);
   const intent = handoff ? "request" : (input.intent ?? (request ? "result" : "request"));
+  const expectsWorkPoolReport = run.trigger === "work_pool" && intent === "request";
   const platformReturn =
     options?.allowTerminalSource === true || options?.allowPausedSource === true;
   const returnsToSender =
@@ -422,6 +425,7 @@ export async function messageBot(
         enqueue: boolean;
         targetEventSeq: number;
         senderEventSeq: number;
+        workPoolReportStatus?: string;
       }
     | {
         ok: false;
@@ -537,39 +541,58 @@ export async function messageBot(
         });
         // The Space lock also fences initial admission. Once a worker claims the
         // batch, later arrivals receive a new queued turn.
-        const pending = handoff
-          ? null
-          : await tx.run.findFirst({
-              where: {
-                spaceId: run.spaceId,
-                threadId: targetThreadId,
-                botId: target.id,
-                userId: run.userId,
-                origin: { in: ["bot_peer", "peer_return"] },
-                trigger: "bot_message",
-                status: "queued",
-                leaseFence: 0,
-                collaborationStatus: "waiting_peer",
-                collaborationRevision: policy.targetRevision,
-                sourceMessage: {
-                  is: {
-                    NOT: {
-                      blocks: { array_contains: [{ kind: "bot_message_received", handoff: true }] },
+        const workPoolSource = options?.workPoolSource;
+        const workPoolMessageRootId =
+          expectsWorkPoolReport && workPoolSource
+            ? await deps.workPool?.grantMessageReport(
+                tx,
+                { ...run, trigger: "work_pool", ...workPoolSource },
+                { id: target.id, threadId: targetThreadId },
+                workPoolSource.bindingId,
+              )
+            : undefined;
+        const workPoolReportStatus = expectsWorkPoolReport
+          ? workPoolMessageRootId
+            ? "pending"
+            : "unavailable"
+          : undefined;
+        const pending =
+          handoff || expectsWorkPoolReport
+            ? null
+            : await tx.run.findFirst({
+                where: {
+                  spaceId: run.spaceId,
+                  threadId: targetThreadId,
+                  botId: target.id,
+                  userId: run.userId,
+                  origin: { in: ["bot_peer", "peer_return"] },
+                  trigger: "bot_message",
+                  workPoolReportStatus: null,
+                  status: "queued",
+                  leaseFence: 0,
+                  collaborationStatus: "waiting_peer",
+                  collaborationRevision: policy.targetRevision,
+                  sourceMessage: {
+                    is: {
+                      NOT: {
+                        blocks: {
+                          array_contains: [{ kind: "bot_message_received", handoff: true }],
+                        },
+                      },
+                    },
+                  },
+                  bot: {
+                    runs: {
+                      some: {
+                        status: { in: [...ACTIVE_RUN_STATUSES] },
+                        OR: [{ status: { not: "queued" } }, { startedAt: { not: null } }],
+                      },
                     },
                   },
                 },
-                bot: {
-                  runs: {
-                    some: {
-                      status: { in: [...ACTIVE_RUN_STATUSES] },
-                      OR: [{ status: { not: "queued" } }, { startedAt: { not: null } }],
-                    },
-                  },
-                },
-              },
-              orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-              select: { id: true, taskId: true, sourceMessageId: true, origin: true },
-            });
+                orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+                select: { id: true, taskId: true, sourceMessageId: true, origin: true },
+              });
         const scope = {
           spaceId: run.spaceId,
           botId: target.id,
@@ -608,6 +631,8 @@ export async function messageBot(
               status: "queued",
               trigger: "bot_message",
               sourceMessageId: inbound.id,
+              workPoolMessageRootId,
+              workPoolReportStatus,
             },
             select: { id: true },
           });
@@ -653,6 +678,7 @@ export async function messageBot(
           enqueue: !pending,
           targetEventSeq: inboundEvent.seq,
           senderEventSeq: outboundEvent.seq,
+          workPoolReportStatus,
         };
       }),
     );
@@ -701,6 +727,7 @@ export async function messageBot(
     botId: target.id,
     name: target.name,
     delivered: message,
+    ...(committed.workPoolReportStatus && { workPoolReportStatus: committed.workPoolReportStatus }),
     note: handoff
       ? `${target.name} now owns the task and will report directly to the user.`
       : `Sent to ${target.name}. Delivery is asynchronous. Continue independent work and send another update only if it adds something new.`,
@@ -737,7 +764,13 @@ export async function returnBotMessageOutcome(
 ) {
   const current = await deps.prisma.run.findUnique({
     where: { id: run.id },
-    select: { origin: true, trigger: true, collaborationStatus: true, status: true },
+    select: {
+      origin: true,
+      trigger: true,
+      collaborationStatus: true,
+      status: true,
+      workPoolReportStatus: true,
+    },
   });
   if (current?.collaborationStatus === "policy_disabled") {
     await settlePeerDelivery(deps, run.id, "policy_disabled");
@@ -748,7 +781,8 @@ export async function returnBotMessageOutcome(
     await markBotOutcomeReturned(deps.prisma, run.id);
     return true;
   };
-  const message = clampBotMessage(text);
+  const report = workPoolReportNote(current?.workPoolReportStatus);
+  const message = clampBotMessage([report, text].filter(Boolean).join("\n\n"));
   if (!message || current?.origin === "external_agent") return finish();
   const sourceRun = { ...run, origin: current?.origin, trigger: current?.trigger };
   const inbox = await loadPeerSourceContexts(deps.prisma, sourceRun);
@@ -772,7 +806,7 @@ export async function returnBotMessageOutcome(
         block.intent === "result",
     ),
   );
-  if (alreadyReturned) {
+  if (alreadyReturned && !report) {
     return finish();
   }
   if (current?.status === "completed" && (await peerRequestWorkInFlight(deps.prisma, run.id))) {
@@ -788,7 +822,7 @@ export async function returnBotMessageOutcome(
     {
       bot_id: source.fromBotId,
       message,
-      intent,
+      intent: alreadyReturned && report ? "status" : intent,
       // One key per run so status vs result (executor vs reconciler) cannot double-deliver.
       deliveryKey: `auto-outcome:${run.id}`,
     },
@@ -801,6 +835,15 @@ export async function returnBotMessageOutcome(
     return true;
   }
   return outcome.ok;
+}
+
+export function workPoolReportNote(status: string | null | undefined) {
+  if (!status || status === "posted") return "";
+  if (status === "unavailable") return "Work pool report unavailable for this Bot request.";
+  if (status === "needs_verification") return "Work pool report needs verification on the board.";
+  if (status === "failed")
+    return "Work pool report could not be posted. Check the item before retrying.";
+  return "Work pool report was not posted.";
 }
 
 async function markBotOutcomeReturned(prisma: PrismaClient, runId: string) {

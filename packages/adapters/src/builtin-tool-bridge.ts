@@ -7,6 +7,7 @@ import {
   groupedNames,
   rankCatalogEntries,
 } from "./lazy-tool-catalog.js";
+import { isWorkPoolTool } from "./work-pool-tools.js";
 
 export const FIND_TOOL = "find_tool";
 export const USE_TOOL = "use_tool";
@@ -73,7 +74,11 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
 ];
 
 export function isDeferredTool(name: string): boolean {
-  return BUILTIN_AGENT_TOOL_NAMES.has(name) && !CORE_BUILTIN_TOOL_NAMES.has(name);
+  return (
+    BUILTIN_AGENT_TOOL_NAMES.has(name) &&
+    !CORE_BUILTIN_TOOL_NAMES.has(name) &&
+    !isWorkPoolTool(name)
+  );
 }
 
 /** Splits a run's offered tools into the ones listed to the model and the deferred built-ins. */

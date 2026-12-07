@@ -108,13 +108,16 @@ describePostgres(
       };
     }
 
-    it("skips default quiet standing when nothing is new, then wakes on intentional standing plan and reschedules after silent reply", async () => {
+    it("runs fixed 60m standing looks in owner active hours, sleeps overnight, and enforces per-workday real-look floor on quiet standing", async () => {
       const t = await setup();
-      const skipped: string[] = [];
+      await prisma.user.update({ where: { id: t.userId }, data: { timezone: "Asia/Shanghai" } });
+      const skipped: Array<{ holdingId: string; reason?: string }> = [];
+      let scopeHasUpdate = false;
       const beforeTimerWake = createHoldingTimerPrecheck({
-        onSkipped: ({ holdingId }) => {
-          skipped.push(holdingId);
+        onSkipped: ({ holdingId, reason }) => {
+          skipped.push({ holdingId, reason });
         },
+        hasScopeUpdate: async () => scopeHasUpdate,
       });
       const deps = {
         prisma,
@@ -124,59 +127,110 @@ describePostgres(
         beforeTimerWake,
       };
 
-      const t0 = new Date("2026-12-06T12:00:00.000Z");
+      // 10:00 Asia/Shanghai (02:00 UTC) -> inside active hours (09:00-22:00)
+      const t0 = new Date("2026-12-07T02:00:00.000Z");
       const createdCount = await backfillStandingHoldings(prisma, t0);
       expect(createdCount).toBeGreaterThanOrEqual(1);
 
       const standing = await prisma.scratchpadItem.findFirstOrThrow({
         where: { botId: t.botId, kind: "standing" },
       });
-      expect(standing.quietIfNothingNew).toBe(true);
+      expect(standing.quietIfNothingNew).toBe(false);
+      expect(standing.cadenceMinutes).toBe(60);
       expect(standing.planRequired).toBe(false);
-      expect(standing.nextWakeAt!.getTime()).toBeGreaterThanOrEqual(
-        t0.getTime() + 24 * 60 * 60_000,
-      );
-      expect(standing.nextWakeAt!.getTime()).toBeLessThanOrEqual(t0.getTime() + 30 * 60 * 60_000);
+      expect(standing.nextWakeAt!.getTime()).toBeGreaterThanOrEqual(t0.getTime() + 60 * 60_000);
+      expect(standing.nextWakeAt!.getTime()).toBeLessThanOrEqual(t0.getTime() + 75 * 60_000);
 
-      // Advance to due time with nothing new -> skipped with 0 runs and nextWakeAt rolled +24h.
+      // First standing wake in active hours runs the model (fixed 60m cadence).
       const dueAt = new Date(standing.nextWakeAt!.getTime() + 1_000);
       expect(await processHoldingWake(deps, standing.id, dueAt)).toBe("acted");
-      expect(skipped).toEqual([standing.id]);
-      expect(await prisma.run.count({ where: { holdingId: standing.id } })).toBe(0);
-      const afterSkip = await prisma.scratchpadItem.findUniqueOrThrow({
-        where: { id: standing.id },
-      });
-      expect(afterSkip.nextWakeAt!.getTime()).toBeGreaterThan(dueAt.getTime() + 23 * 60 * 60_000);
-
-      // Bot sets an intentional look -> quietIfNothingNew flips to false and wakes on schedule.
-      const intentional = await updateHoldingFromTool(
-        { prisma, now: () => dueAt },
-        {
-          spaceId: t.spaceId,
-          botId: t.botId,
-          userId: t.userId,
-          id: "standing",
-          next: { afterMinutes: 60, note: "Check signup conversion goal" },
-        },
-      );
-      expect("item" in intentional && intentional.item.quietIfNothingNew).toBe(false);
-
-      const intentionalDue = new Date(dueAt.getTime() + 61 * 60_000);
-      expect(await processHoldingWake(deps, standing.id, intentionalDue)).toBe("acted");
       expect(await prisma.run.count({ where: { holdingId: standing.id } })).toBe(1);
 
-      // Standing completes silently without setting nextWakeAt -> settlement auto-reschedules by cadence.
+      // Standing completes silently without calling holding_update -> reschedules at fixed 60m (no backoff stretching).
       const awake = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: standing.id } });
       await prisma.run.update({
         where: { id: awake.wakeRunId! },
-        data: { status: "completed", completedAt: new Date(intentionalDue.getTime() + 10_000) },
+        data: {
+          status: "completed",
+          createdAt: dueAt,
+          completedAt: new Date(dueAt.getTime() + 10_000),
+        },
       });
-      await processHoldingWake(deps, standing.id, new Date(intentionalDue.getTime() + 15_000));
+      const settledAt = new Date(dueAt.getTime() + 15_000);
+      await processHoldingWake(deps, standing.id, settledAt);
       const rescheduled = await prisma.scratchpadItem.findUniqueOrThrow({
         where: { id: standing.id },
       });
       expect(rescheduled.wakeKey).toBeNull();
-      expect(rescheduled.nextWakeAt).not.toBeNull();
+      expect(rescheduled.nextWakeAt!.getTime()).toBe(settledAt.getTime() + 60 * 60_000);
+
+      // If quietIfNothingNew is opted in after already looking today, skips when scope has nothing new,
+      // then wakes immediately when responsible scope reports an update.
+      const quietDue = new Date(settledAt.getTime() + 61 * 60_000);
+      await prisma.scratchpadItem.update({
+        where: { id: standing.id },
+        data: { quietIfNothingNew: true, nextWakeAt: quietDue },
+      });
+      expect(
+        await processHoldingWake(deps, standing.id, new Date(quietDue.getTime() + 1_000)),
+      ).toBe("acted");
+      expect(skipped).toContainEqual({ holdingId: standing.id, reason: "nothing_new" });
+      expect(await prisma.run.count({ where: { holdingId: standing.id } })).toBe(1);
+
+      // Scope update -> wakes on next due time even with quietIfNothingNew=true.
+      scopeHasUpdate = true;
+      const scopeDue = new Date(quietDue.getTime() + 62 * 60_000);
+      await prisma.scratchpadItem.update({
+        where: { id: standing.id },
+        data: { nextWakeAt: scopeDue },
+      });
+      expect(
+        await processHoldingWake(deps, standing.id, new Date(scopeDue.getTime() + 1_000)),
+      ).toBe("acted");
+      expect(await prisma.run.count({ where: { holdingId: standing.id } })).toBe(2);
+      const awake2 = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: standing.id } });
+      await prisma.run.update({
+        where: { id: awake2.wakeRunId! },
+        data: {
+          status: "completed",
+          createdAt: scopeDue,
+          completedAt: new Date(scopeDue.getTime() + 5_000),
+        },
+      });
+      await processHoldingWake(deps, standing.id, new Date(scopeDue.getTime() + 10_000));
+
+      // Overnight (23:30 Asia/Shanghai = 15:30 UTC): standing sleeps with 0 model runs and defers to 09:00+jitter.
+      scopeHasUpdate = false;
+      const nightDue = new Date("2026-12-07T15:30:00.000Z");
+      await prisma.scratchpadItem.update({
+        where: { id: standing.id },
+        data: { quietIfNothingNew: false, nextWakeAt: nightDue },
+      });
+      expect(
+        await processHoldingWake(deps, standing.id, new Date(nightDue.getTime() + 1_000)),
+      ).toBe("acted");
+      expect(skipped).toContainEqual({ holdingId: standing.id, reason: "night_sleep" });
+      expect(await prisma.run.count({ where: { holdingId: standing.id } })).toBe(2);
+      const morningStanding = await prisma.scratchpadItem.findUniqueOrThrow({
+        where: { id: standing.id },
+      });
+      expect(morningStanding.nextWakeAt!.getTime()).toBeGreaterThanOrEqual(
+        new Date("2026-12-08T01:00:00.000Z").getTime(),
+      );
+      expect(morningStanding.nextWakeAt!.getTime()).toBeLessThanOrEqual(
+        new Date("2026-12-08T01:20:00.000Z").getTime(),
+      );
+
+      // Next workday morning (Dec 8 09:25 Asia/Shanghai) with quietIfNothingNew=true and nothing new:
+      // per-workday minimum 1 real look floor guarantees it wakes once on the new workday!
+      await prisma.scratchpadItem.update({
+        where: { id: standing.id },
+        data: { quietIfNothingNew: true },
+      });
+      expect(
+        await processHoldingWake(deps, standing.id, new Date("2026-12-08T01:25:00.000Z")),
+      ).toBe("acted");
+      expect(await prisma.run.count({ where: { holdingId: standing.id } })).toBe(3);
     });
 
     it("enforces hourly wake budget and reports deferred count on the next wake", async () => {

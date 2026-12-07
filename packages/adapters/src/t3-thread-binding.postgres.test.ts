@@ -267,6 +267,69 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       });
       expect(await prisma.t3ThreadBinding.count({ where: { spaceId: t.id } })).toBe(1);
     });
+
+    it("re-arms a settled binding when t3_thread_send returns non-JSON text, but ignores isError results", async () => {
+      const t = await setup();
+      const bindingId = await recordT3ThreadBinding(t.deps, {
+        spaceId: t.id,
+        userId: t.id,
+        botId: t.bot.id,
+        threadId: t.thread.id,
+        serverId: t.serverId,
+        toolName: "t3_thread_launch",
+        args: { title: "Fix the parser" },
+        result: {
+          structuredContent: { threadId: "t3-thread-plain", runId: "run-1", status: "running" },
+        },
+      });
+      expect(bindingId).toBeTruthy();
+
+      await applyT3Observation(
+        t.deps,
+        bindingId!,
+        observation({ source: "push", status: "completed", activeRunId: null }),
+      );
+      await t.deliverWakes(bindingId!);
+      await applyT3Observation(
+        t.deps,
+        bindingId!,
+        observation({ source: "read", status: "completed", activeRunId: null }),
+      );
+      expect(await t.state(bindingId!)).toMatchObject({ watching: false, terminalRunId: "run-1" });
+
+      // Failed send must NOT re-arm a settled binding.
+      const failed = await recordT3ThreadBinding(t.deps, {
+        spaceId: t.id,
+        userId: t.id,
+        botId: t.bot.id,
+        threadId: t.thread.id,
+        serverId: t.serverId,
+        toolName: "t3_thread_send",
+        args: { threadId: "t3-thread-plain", message: "Retry" },
+        result: { isError: true, content: [{ type: "text", text: "Thread not reachable" }] },
+      });
+      expect(failed).toBeUndefined();
+      expect(await t.state(bindingId!)).toMatchObject({ watching: false, terminalRunId: "run-1" });
+
+      // Successful plain-text send re-arms watching using args.threadId.
+      const rearmed = await recordT3ThreadBinding(t.deps, {
+        spaceId: t.id,
+        userId: t.id,
+        botId: t.bot.id,
+        threadId: t.thread.id,
+        serverId: t.serverId,
+        toolName: "t3_thread_send",
+        args: { threadId: "t3-thread-plain", message: "Continue with the fix" },
+        result: { content: [{ type: "text", text: "Message queued" }] },
+      });
+      expect(rearmed).toBe(bindingId);
+      expect(await t.state(bindingId!)).toMatchObject({
+        watching: true,
+        stoppedAt: null,
+        terminalRunId: null,
+        status: "running",
+      });
+    });
   });
 
   describe("one review session per pull request", () => {

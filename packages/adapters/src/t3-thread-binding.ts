@@ -107,6 +107,12 @@ async function scheduleWatch(
   });
 }
 
+function isT3ToolError(result: unknown): boolean {
+  return Boolean(
+    result && typeof result === "object" && (result as { isError?: unknown }).isError === true,
+  );
+}
+
 /**
  * Bind the T3 thread a successful launch or send names to the Bot and chat that made the call.
  * A send re-arms a binding that had settled.
@@ -116,16 +122,22 @@ export async function recordT3ThreadBinding(
   input: T3BindingInput,
 ): Promise<string | undefined> {
   if (!T3_BINDING_TOOLS.has(input.toolName)) return undefined;
+  if (isT3ToolError(input.result)) return undefined;
   const receipt = receiptSchema.safeParse(t3ToolPayload(input.result));
-  if (!receipt.success) return undefined;
   // A send names its thread in the call; a launch names it in the receipt.
   const argThread =
-    typeof input.args.threadId === "string" && input.args.threadId.length <= 512
+    input.toolName === "t3_thread_send" &&
+    typeof input.args.threadId === "string" &&
+    input.args.threadId.length > 0 &&
+    input.args.threadId.length <= 512
       ? input.args.threadId
       : undefined;
-  const t3ThreadId = receipt.data.threadId ?? argThread;
+  const parsed = receipt.success ? receipt.data : undefined;
+  const t3ThreadId = parsed?.threadId ?? argThread;
   if (!t3ThreadId) return undefined;
-  const { runId, status, messageId } = receipt.data;
+  const runId = parsed?.runId;
+  const status = parsed?.status;
+  const messageId = parsed?.messageId;
   const environmentId =
     typeof input.args.environmentId === "string" && input.args.environmentId
       ? input.args.environmentId.slice(0, 200)
@@ -277,11 +289,31 @@ type PullRequestSessionScope = {
  * completion and the recheck all land in it.
  */
 export async function findPullRequestReviewThread(
-  prisma: Pick<PrismaClient, "t3ThreadBinding">,
-  input: PullRequestSessionScope & { pullRequestKey: string },
+  prisma: Pick<PrismaClient, "t3ThreadBinding" | "run">,
+  input: PullRequestSessionScope & { pullRequestKey: string; workPoolRunId?: string },
 ): Promise<{ t3ThreadId: string; active: boolean } | undefined> {
+  const { workPoolRunId, ...scope } = input;
+  const root = workPoolRunId
+    ? await prisma.run.findFirst({
+        where: {
+          id: workPoolRunId,
+          spaceId: scope.spaceId,
+          userId: scope.userId,
+          botId: scope.botId,
+        },
+        select: { workPoolScope: true },
+      })
+    : null;
   const row = await prisma.t3ThreadBinding.findFirst({
-    where: input,
+    where: {
+      ...scope,
+      ...(workPoolRunId && {
+        OR: [
+          { workPoolRunId },
+          ...(root?.workPoolScope ? [{ workPoolRun: { workPoolScope: root.workPoolScope } }] : []),
+        ],
+      }),
+    },
     select: { t3ThreadId: true, watching: true, stoppedAt: true },
     orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
   });

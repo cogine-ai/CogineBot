@@ -90,11 +90,36 @@ before enabling the pool. Polling and dispatch use GitHub and Postgres only.
 
 A Bot claims an item before starting. A handoff writes its comment, clears
 ownership and moves the stage. Issue comments inherit the issue's visibility.
-Draft comments are appended to the draft body. To release an abandoned claim,
-clear the ownership field. When manually handing a claimed item to another
-stage, clear its owner as part of the handoff. An unchanged item stays
-deduplicated across restarts, so edit the item or move its stage to request a
-fresh wake.
+Draft comments are appended to the draft body. A reviewer or tester can also
+post its verdict on a pull request linked from the issue. To release an
+abandoned claim, clear the ownership field. When manually handing a claimed
+item to another stage, clear its owner as part of the handoff. An unchanged item
+stays deduplicated across restarts, so edit the item or move its stage to
+request a fresh wake.
+
+GitHub Projects has no shared lock for people and automation. Before each
+claim, owner clear, stage move or draft update, the work pool reads the item
+again and compares its owner and stage with what the Bot saw. A stage move also
+requires the handoff comment to be present. After each write it reads the item
+back. If anything changed in between, the Bot stops for that item and its
+conversation receives one manual review notice per item revision. Check the
+comment, owner and stage, then finish the handoff on the board or explicitly
+reopen the issue if the Bot should resume. If the owner clear was verified and
+the Run ended before the stage change was sent, the conversation receives one
+notice with those details. For a draft that must restart after review, retire
+the old item and continue on a fresh one.
+
+After two retries without progress on a revision, the work pool posts one
+exhaustion notice on the issue or draft. If an explicit rejection and readback
+confirm the notice did not land, the Bot conversation receives it instead. A
+board outage defers delivery. An uncertain write stays in verification before
+any other notice is sent.
+
+Before upgrading the work pool, stop the old workers for the board, apply the
+database migrations, then start workers on the new version. Keep one worker
+version per board. A legacy item whose original Bot and Space cannot be verified
+stays dormant. Review the old board item and use a fresh item if it still needs
+dispatch.
 
 The Bot's conversation shows when a work pool run is queued or working. A
 question pauses the working indicator until the owner answers. New assignments

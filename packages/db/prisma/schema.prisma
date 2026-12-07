@@ -936,6 +936,11 @@ model Run {
   workPoolConclusionMessageId String?
   workPoolDispatch     WorkPoolDispatch?
   workPoolBindings     T3ThreadBinding[]
+  /// Scope for ordinary card answers carried across work pool attempts.
+  workPoolScope        String?
+  /// Current assignment that authorized a direct Bot request to report on one item.
+  workPoolMessageRootId String?
+  workPoolReportStatus String?
   holdingId            String?
   teamChatMirroredAt   DateTime?
   createdAt            DateTime         @default(now())
@@ -950,6 +955,8 @@ model Run {
   @@index([status, leaseExpiresAt])
   @@index([status, wakeAt])
   @@index([status, updatedAt, id])
+  @@index([workPoolScope])
+  @@index([workPoolMessageRootId])
   @@index([botOutcomeReturnedAt, status])
   @@index([trigger, status, messagingMirroredAt, updatedAt])
   @@index([trigger, status, teamChatMirroredAt, updatedAt])
@@ -1155,6 +1162,15 @@ model WorkPoolDispatch {
   stageVersion String
   botId        String
   botName      String
+  spaceId      String?
+  userId       String?
+  redispatches Int     @default(0)
+  progressed   Boolean @default(false)
+  claimed      Boolean @default(false)
+  noticed      Boolean @default(false)
+  manualReviewRevision String?
+  pendingWrite Json?
+  reopenId     String?
   runId        String? @unique
   run          Run?    @relation(fields: [runId], references: [id], onDelete: SetNull)
   holdingId    String?

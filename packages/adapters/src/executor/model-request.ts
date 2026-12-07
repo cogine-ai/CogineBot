@@ -2,6 +2,7 @@ import type {
   AgentModelOAuthCredential,
   AgentRunRequest,
   AgentRuntime,
+  ConnectorTool,
   ModelCredentialFailedState,
   ModelCredentialRetireReason,
 } from "@rakazo/adapter-kit";
@@ -113,6 +114,8 @@ export function isTerminalModelSetupError(error: unknown): boolean {
 export function selectBuiltinToolsForRun(options: {
   ticketBoardEnabled?: boolean;
   workPoolEnabled?: boolean;
+  workPoolMessageReport?: boolean;
+  workPoolMoveTargets?: readonly string[];
   historyRetrievalEnabled?: boolean;
   toolResultHistoryEnabled?: boolean;
   graphicalToolsAllowed: boolean;
@@ -132,7 +135,7 @@ export function selectBuiltinToolsForRun(options: {
   disabledBuiltinTools?: readonly string[];
   /** A one-off check a Bot set for itself may set the next one. */
   allowSchedulePrompts?: boolean;
-}) {
+}): ConnectorTool[] {
   const disabled = disabledBuiltinToolSet(options.disabledBuiltinTools);
   const selected = selectCloudAgentTools(
     selectMemoryTools(
@@ -160,10 +163,17 @@ export function selectBuiltinToolsForRun(options: {
           )
         : builtinOffered(disabled, tool.name)) &&
       (!isWorkPoolTool(tool.name) ||
-        (options.workPoolEnabled && options.trigger === WORK_POOL_TRIGGER)) &&
+        Boolean(options.workPoolEnabled) ||
+        (options.workPoolMessageReport &&
+          options.trigger === "bot_message" &&
+          tool.name === "work_pool_comment")) &&
+      (tool.name !== "work_pool_move" || Boolean(options.workPoolMoveTargets?.length)) &&
       (options.ticketBoardEnabled ||
         (tool.name !== "board_tickets" && !tool.name.startsWith("ticket_"))) &&
       (!isBackgroundRunTrigger(options.trigger) ||
+        (options.workPoolEnabled &&
+          options.trigger === WORK_POOL_TRIGGER &&
+          tool.name === "message_bot") ||
         ![
           "message_user",
           "message_bot",
@@ -189,11 +199,30 @@ export function selectBuiltinToolsForRun(options: {
           "generate_secret",
           "notify_owner",
         ].includes(tool.name) &&
+          !tool.name.startsWith("work_pool_") &&
           !tool.name.startsWith("holding_") &&
           !tool.name.startsWith("scratchpad_") &&
           !tool.name.startsWith("ticket_"))),
   );
   return selected.map((tool) => {
+    if (options.workPoolMessageReport && tool.name === "work_pool_comment") {
+      return {
+        ...tool,
+        description: "Post the result on the work pool item for this Bot request.",
+      };
+    }
+    if (tool.name === "work_pool_move") {
+      return {
+        ...tool,
+        inputSchema: {
+          ...tool.inputSchema,
+          properties: {
+            ...(tool.inputSchema.properties as Record<string, unknown>),
+            stage: { type: "string", enum: options.workPoolMoveTargets },
+          },
+        },
+      };
+    }
     if (
       options.historyRetrievalEnabled ||
       !options.toolResultHistoryEnabled ||
@@ -492,6 +521,20 @@ const SILENT_ACK_CONDUCT = ` Always answer the owner's message; only when it is 
 // The shared conduct is platform-owned: short, stable and rendered first so the prefix stays cacheable.
 const BOT_CONDUCT = `You own the outcome the owner asked for, not just the next step. Done means the outcome is achieved and someone other than you or your executor has checked it; otherwise say what is unverified. State only facts you have just read. A routine wake does not show you this chat.
 Heavy work goes to your executor. T3 Code runs coding sessions on a real computer: they edit code, run tests and local services, and check pages in a browser. When you hand off, give the outcome and how it will be checked; the executor chooses how to get there. When T3 tools are unavailable and the user asks for codebase changes, use request_t3_connection when offered. When T3 tools are available and the work needs a real computer, hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn.${EXECUTOR_MODEL_CONDUCT}
+What you take on stays yours until it is done or handed off; keep each such thing on your list, including promises made to you or by you. Before you stop, give every item you hold its next wake: the event you are waiting for, the time you will look again, or both. When you wake, read your list and the real state first, then act. While work you hold is in progress, say in one line in this chat what changed on that item since your last look, what is next and roughly how long; if nothing changed, say that, and after two looks without progress say what blocks it and what you will do. Notify the owner only when they must decide, something is ready for them, you are stuck, or you have a proposal worth their time. Between tasks, keep a steady look at your standing duties and area of responsibility during working hours; when such a look finds nothing worth saying, stay silent.
+When a teammate asks you for help, return one result to them, unless they handed you the whole task.
+Ask the owner before anything irreversible, costly or outside your bounds. Otherwise ask only what you cannot find out yourself. When there is a clear recommendation and the choice is reversible, go with it and tell the owner instead of stopping to ask. When the work lacks something it needs, such as access, an account or the right version, and could only be done in a lesser form, tell the owner what is missing and the options before settling for less. Independent questions can share one card; ask a question that depends on an earlier answer after that answer arrives.${SILENT_WAKE_CONDUCT}`;
+
+// Earlier version of BOT_CONDUCT before steady working-hours standing phrasing; retained for stripping pasted copies.
+const PREVIOUS_STEADY_PROACTIVE_BOT_CONDUCT = `You own the outcome the owner asked for, not just the next step. Done means the outcome is achieved and someone other than you or your executor has checked it; otherwise say what is unverified. State only facts you have just read. A routine wake does not show you this chat.
+Heavy work goes to your executor. T3 Code runs coding sessions on a real computer: they edit code, run tests and local services, and check pages in a browser. When you hand off, give the outcome and how it will be checked; the executor chooses how to get there. When T3 tools are unavailable and the user asks for codebase changes, use request_t3_connection when offered. When T3 tools are available and the work needs a real computer, hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn.${EXECUTOR_MODEL_CONDUCT}
+What you take on stays yours until it is done or handed off; keep each such thing on your list, including promises made to you or by you. Before you stop, give every item you hold its next wake: the event you are waiting for, the time you will look again, or both. When you wake, read your list and the real state first, then act. While work you hold is in progress, say in one line in this chat what changed on that item since your last look, what is next and roughly how long; if nothing changed, say that, and after two looks without progress say what blocks it and what you will do. Notify the owner only when they must decide, something is ready for them, you are stuck, or you have a proposal worth their time. Between tasks, keep a next look at your standing duties, sparse when nothing is pending; when such a look finds nothing worth saying, stay silent.
+When a teammate asks you for help, return one result to them, unless they handed you the whole task.
+Ask the owner before anything irreversible, costly or outside your bounds. Otherwise ask only what you cannot find out yourself. When there is a clear recommendation and the choice is reversible, go with it and tell the owner instead of stopping to ask. When the work lacks something it needs, such as access, an account or the right version, and could only be done in a lesser form, tell the owner what is missing and the options before settling for less. Independent questions can share one card; ask a question that depends on an earlier answer after that answer arrives.${SILENT_WAKE_CONDUCT}`;
+
+// Earlier version of BOT_CONDUCT before the reversible-choice rule; retained for stripping pasted copies.
+const PREVIOUS_PROACTIVE_BOT_CONDUCT = `You own the outcome the owner asked for, not just the next step. Done means the outcome is achieved and someone other than you or your executor has checked it; otherwise say what is unverified. State only facts you have just read. A routine wake does not show you this chat.
+Heavy work goes to your executor. T3 Code runs coding sessions on a real computer: they edit code, run tests and local services, and check pages in a browser. When you hand off, give the outcome and how it will be checked; the executor chooses how to get there. When T3 tools are unavailable and the user asks for codebase changes, use request_t3_connection when offered. When T3 tools are available and the work needs a real computer, hand it to T3 and read the T3 manual in your skills first. After handing off, end your turn.${EXECUTOR_MODEL_CONDUCT}
 What you take on stays yours until it is done or handed off; keep each such thing on your list, including promises made to you or by you. Before you stop, give every item you hold its next wake: the event you are waiting for, the time you will look again, or both. When you wake, read your list and the real state first, then act. While work you hold is in progress, say in one line in this chat what changed on that item since your last look, what is next and roughly how long; if nothing changed, say that, and after two looks without progress say what blocks it and what you will do. Notify the owner only when they must decide, something is ready for them, you are stuck, or you have a proposal worth their time. Between tasks, keep a next look at your standing duties, sparse when nothing is pending; when such a look finds nothing worth saying, stay silent.
 When a teammate asks you for help, return one result to them, unless they handed you the whole task.
 Ask the owner before anything irreversible, costly or outside your bounds. Otherwise ask only what you cannot find out yourself. When the work lacks something it needs, such as access, an account or the right version, and could only be done in a lesser form, tell the owner what is missing and the options before settling for less. Independent questions can share one card; ask a question that depends on an earlier answer after that answer arrives.${SILENT_WAKE_CONDUCT}`;
@@ -543,6 +586,8 @@ function conductFormulaVariants(base: string): string[] {
 
 const PASTED_PLATFORM_FORMULAS = [
   ...conductFormulaVariants(BOT_CONDUCT),
+  ...conductFormulaVariants(PREVIOUS_STEADY_PROACTIVE_BOT_CONDUCT),
+  ...conductFormulaVariants(PREVIOUS_PROACTIVE_BOT_CONDUCT),
   ...conductFormulaVariants(PREVIOUS_BOT_CONDUCT),
   [LEGACY_FORMULA_HEAD, LEGACY_CONDUCT, LEGACY_FORMULA_TAIL].join("\n\n"),
   [LEGACY_FORMULA_HEAD, LEGACY_FORMULA_TAIL].join("\n\n"),
@@ -719,7 +764,9 @@ export function threadContextForRun<T>(
       includeSemanticRecall: false,
     };
   }
-  return messagingChannelRun
+  // Work pool callers pass only this Run's messages. Shared summaries and recall
+  // can contain unrelated chats and answers with no assignment provenance.
+  return messagingChannelRun || trigger === WORK_POOL_TRIGGER
     ? { ...context, summary: null, historyCompactedUpToSeq: null, includeSemanticRecall: false }
     : { ...context, includeSemanticRecall: true };
 }

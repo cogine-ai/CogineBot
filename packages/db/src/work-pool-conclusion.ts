@@ -79,6 +79,19 @@ function recordedResult(result: string | null, item: string): string {
   }
 }
 
+const MAX_WORK_POOL_CONCLUSION_CHARS = 1_000;
+
+function botAuthoredWorkPoolSummary(
+  text: string | null | undefined,
+  link: string | null,
+): string | undefined {
+  if (!text) return undefined;
+  const cleaned = workPoolDiagnostic(text).slice(0, MAX_WORK_POOL_CONCLUSION_CHARS).trim();
+  if (!cleaned || cleaned === WORK_POOL_NO_WORK || cleaned === "NO_RESPONSE") return undefined;
+  if (link && !cleaned.includes(link)) return `${cleaned}\n${link}`;
+  return cleaned;
+}
+
 /**
  * The caller holds the thread row lock. A dispatch and its T3 deliveries share
  * the dispatch run's message receipt, even if multiple deliveries finish.
@@ -116,6 +129,7 @@ export async function writeWorkPoolConclusionInTransaction(
     },
   });
   if (!run) return;
+  const link = run.workPoolItemUrl && workPoolItemLink(run.workPoolItemUrl);
   const delivered =
     delivery?.outcome === "completed" && delivery.finalText === WORK_POOL_NO_WORK
       ? "no_work"
@@ -148,7 +162,6 @@ export async function writeWorkPoolConclusionInTransaction(
     });
     if (outstanding) return;
   }
-  const link = run.workPoolItemUrl && workPoolItemLink(run.workPoolItemUrl);
   const item = link ? `[work item](${link})` : "work item";
   const outcome =
     run.status === "completed"
@@ -157,6 +170,10 @@ export async function writeWorkPoolConclusionInTransaction(
         : (deliveryOutcome ??
           (run.workPoolFinalText === WORK_POOL_NO_WORK ? "no_work" : "completed"))
       : run.status;
+  const botSummary =
+    outcome === "completed"
+      ? botAuthoredWorkPoolSummary(delivery?.finalText ?? run.workPoolFinalText, link || null)
+      : undefined;
   const text =
     outcome === "failed"
       ? `I couldn't finish processing the ${item}.`
@@ -166,7 +183,7 @@ export async function writeWorkPoolConclusionInTransaction(
           ? `I couldn't verify the executor result for the ${item}.`
           : outcome === "no_work" && !run.workPoolResult
             ? `No action was needed on the ${item}.`
-            : recordedResult(run.workPoolResult, item);
+            : (botSummary ?? recordedResult(run.workPoolResult, item));
   const blocks: MessageBlock[] = [{ kind: "text", text }];
   const message = await createThreadMessageInTransaction(tx, {
     threadId: input.threadId,

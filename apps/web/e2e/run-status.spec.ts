@@ -65,17 +65,11 @@ test("a work pool dispatch shows its status, waits for an answer and leaves one 
   const url = new URL(databaseUrl!);
   expect(["127.0.0.1", "localhost", "[::1]"]).toContain(url.hostname);
   expect(url.pathname).toBe(`/${database}`);
-  const [
-    { createDb, createThreadEvents },
-    { createWorkPool },
-    { parseWorkPoolConfig },
-    { PostgresRealtimeFanout },
-  ] = await Promise.all([
-    import("../../../packages/db/src/index"),
-    import("../../../packages/adapters/src/work-pool"),
-    import("../../../packages/adapters/src/work-pool-config"),
-    import("../../../packages/adapters/src/realtime"),
-  ]);
+  const [{ appendEventInTransaction, createDb, createThreadEvents }, { PostgresRealtimeFanout }] =
+    await Promise.all([
+      import("../../../packages/db/src/index"),
+      import("../../../packages/adapters/src/realtime"),
+    ]);
   const db = createDb(url.href, { poolMax: 2 });
   const realtime = new PostgresRealtimeFanout({ connectionString: url.href, publisher: db.pool });
   const events = createThreadEvents(db.prisma, realtime);
@@ -87,48 +81,42 @@ test("a work pool dispatch shows its status, waits for an answer and leaves one 
     const botId = activeBotId(page);
     const { userId, spaceId } = await rpc<Me>(page, "me", {});
     const { threadId } = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
-    const bot = await db.prisma.bot.findUniqueOrThrow({ where: { id: botId } });
-    const config = parseWorkPoolConfig({
-      organization: `example-${spaceId.slice(0, 8)}`,
-      projectNumber: 42,
-      spaceId,
-      bots: { product: bot.name, development: "Coding", review: "Review", testing: "Testing" },
-    });
-    const workPool = createWorkPool({
-      config,
-      prisma: db.prisma,
-      events,
-      jobs: { enqueue: async () => {}, cancel: async () => {}, close: async () => {} },
-      provider: {
-        list: async () => [
-          {
-            id: "synthetic-work-item",
-            title: "Review the fixture",
-            body: "",
-            repository: null,
-            url: itemUrl,
-            stage: config.stages.product,
-            stageVersion: "first",
-            owner: null,
-            comments: [],
-            commentCount: 0,
-          },
-        ],
-        read: async () => null,
-        setOwner: async () => {},
-        setStage: async () => {},
-        comment: async () => {},
-      },
-    });
     const transcript = page.getByTestId("transcript");
     const status = transcript.getByTestId("run-status");
-    expect(await workPool.tick()).toBe(1);
+    const queued = await db.prisma.$transaction(async (tx) => {
+      const task = await tx.task.create({
+        data: { spaceId, userId, botId, threadId, status: "queued", prompt: "Review the fixture" },
+      });
+      const createdRun = await tx.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId,
+          threadId,
+          taskId: task.id,
+          status: "queued",
+          trigger: "work_pool",
+          origin: "work_pool",
+          workPoolItemUrl: itemUrl,
+        },
+      });
+      const event = await appendEventInTransaction(tx, {
+        spaceId,
+        threadId,
+        botId,
+        runId: createdRun.id,
+        type: "run.queued",
+        payload: { trigger: "work_pool" },
+      });
+      return { run: createdRun, seq: event.seq };
+    });
+    await events.notify(threadId, queued.seq);
     await expect(status).toHaveText("Queued");
     await page.reload();
     await expect(status).toHaveText("Queued");
     await captureScreenshot(page, info, "work-pool-dispatched");
 
-    const run = await db.prisma.run.findFirstOrThrow({ where: { threadId, trigger: "work_pool" } });
+    const run = queued.run;
     const leaseOwner = "browser-pool-fixture";
     const leaseFence = 1;
     await db.prisma.run.update({
@@ -206,11 +194,9 @@ test("a work pool dispatch shows its status, waits for an answer and leaves one 
     await page.reload();
     await expect(status).toHaveCount(0);
     await answer.click();
-    const conclusion = transcript.getByRole("link", { name: "work item", exact: true });
+    const conclusion = transcript.locator(`a[href="${itemUrl}"]`);
+    await expect(conclusion).toHaveCount(1);
     await expect(conclusion).toHaveAttribute("href", itemUrl);
-    await expect(
-      transcript.getByText("I ended the run without recording a result on the", { exact: false }),
-    ).toBeVisible();
     await expect(status).toHaveCount(0);
     await page.reload();
     await expect(conclusion).toHaveCount(1);
@@ -218,7 +204,7 @@ test("a work pool dispatch shows its status, waits for an answer and leaves one 
     await expect(status).toHaveCount(0);
     await expect(
       db.prisma.run.findUnique({ where: { id: run.id, userId } }),
-    ).resolves.toMatchObject({ status: "completed" });
+    ).resolves.toMatchObject({ status: "completed", workPoolFinalText: expect.any(String) });
     await captureScreenshot(page, info, "work-pool-conclusion");
   } finally {
     await realtime.close();

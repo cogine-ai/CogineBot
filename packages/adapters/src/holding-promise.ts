@@ -1,3 +1,5 @@
+import { localPartsInTimeZone } from "./active-hours.js";
+
 export const MISSING_PLAN_GRACE_MS = 2 * 60_000;
 export const PLATFORM_DELAY_RECOVERY_MS = 10 * 60_000;
 export const MAX_MISSED_PLANS = 2;
@@ -27,6 +29,8 @@ export type HoldingLiveWaits = {
   hasActiveRun: boolean;
   /** True when the bot already has an active run on the holding's target thread. */
   hasActiveThreadRun: boolean;
+  /** True when this holding is owned by a work pool dispatch; the work pool handles missing-plan redispatch. */
+  isWorkPoolManaged?: boolean;
   lastAssociatedRunEndedAt: Date | null;
 };
 
@@ -85,7 +89,7 @@ export function decideHoldingWake(
     };
   }
 
-  if (!item.planRequired) {
+  if (!item.planRequired || waits.isWorkPoolManaged) {
     return { action: "none" };
   }
 
@@ -124,12 +128,16 @@ export function buildHoldingWakePrompt(input: {
   why: string;
   wakeNote?: string;
   budgetDeferredNote?: string;
+  now?: Date;
+  timeZone?: string | null;
 }): string {
   const idLabel = input.kind === "standing" ? "standing" : input.id;
-  const lines = [
-    `Your item "${escapeLine(input.title, 160)}" (id ${idLabel}) is due.`,
-    `Why: ${input.why}`,
-  ];
+  const lines: string[] = [];
+  if (input.now) {
+    lines.push(`Current time: ${localPartsInTimeZone(input.now, input.timeZone).label}`);
+  }
+  lines.push(`Desk update — "${escapeLine(input.title, 160)}" (id ${idLabel})`);
+  lines.push(`Fact: ${input.why}`);
   if (input.budgetDeferredNote) {
     lines.push(input.budgetDeferredNote);
   }
@@ -139,6 +147,19 @@ export function buildHoldingWakePrompt(input: {
     );
   }
   return lines.join("\n");
+}
+
+export function buildBoardFactWakePrompt(input: {
+  now: Date;
+  timeZone?: string | null;
+  headline: string;
+  facts: readonly string[];
+}): string {
+  return [
+    `Current time: ${localPartsInTimeZone(input.now, input.timeZone).label}`,
+    `Desk update — ${escapeLine(input.headline, 160)}`,
+    ...input.facts.map((fact) => `- ${escapeLine(fact, 400)}`),
+  ].join("\n");
 }
 
 export function buildMissingPlanPrompt(input: {

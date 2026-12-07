@@ -19,8 +19,9 @@ export const MAX_WAKE_HORIZON_DAYS = 90;
 export const MAX_WAKE_MINUTES = MAX_WAKE_HORIZON_DAYS * 24 * 60;
 export const WAKE_NOTE_MAX = 500;
 export const CLOSE_SUMMARY_MAX = 500;
-export const DEFAULT_STANDING_CADENCE_MINUTES = 24 * 60;
-const STANDING_INITIAL_JITTER_MS = 6 * 60 * 60 * 1000;
+export const DEFAULT_STANDING_CADENCE_MINUTES = 60;
+export const STANDING_STAGE_NOTES_PREFIX = "Watch my board stage(s): ";
+const STANDING_INITIAL_JITTER_MS = 15 * 60 * 1000;
 const NOTES_EDIT_ATTEMPTS = 3;
 
 export type HoldingNextInput = {
@@ -201,21 +202,55 @@ async function inHoldingTransaction<T>(
 
 export async function ensureStandingHolding(
   deps: HoldingToolDeps,
-  scope: { spaceId: string; userId: string; botId: string },
+  scope: {
+    spaceId: string;
+    userId: string;
+    botId: string;
+    stageNames?: readonly string[];
+  },
 ) {
+  const stageNotes =
+    scope.stageNames && scope.stageNames.length > 0
+      ? `${STANDING_STAGE_NOTES_PREFIX}${scope.stageNames.join(", ")}. Check for new or updated items in my lane and keep open work moving.`
+      : "";
   const existing = await deps.prisma.scratchpadItem.findFirst({
     where: { spaceId: scope.spaceId, botId: scope.botId, userId: scope.userId, kind: "standing" },
   });
+  const now = deps.now ? deps.now() : new Date();
   if (existing) {
-    if (existing.status !== "open") {
+    const needsReopen = existing.status !== "open";
+    const needsStageNotes = Boolean(stageNotes && !existing.notes.trim());
+    const isUntouchedLegacyDefault =
+      existing.title === "Standing duties" &&
+      (existing.notes === "" || existing.notes.startsWith(STANDING_STAGE_NOTES_PREFIX)) &&
+      existing.wakeNote === "" &&
+      existing.wakeKey === null &&
+      existing.wakeRunId === null &&
+      existing.cadenceMinutes === 24 * 60 &&
+      existing.quietIfNothingNew === true;
+    if (needsReopen || needsStageNotes || isUntouchedLegacyDefault) {
+      const nextStanding = standingInitialNextWakeAt(scope.botId, now);
+      const tightenedWake =
+        !existing.nextWakeAt || existing.nextWakeAt.getTime() > nextStanding.getTime()
+          ? nextStanding
+          : existing.nextWakeAt;
       return deps.prisma.scratchpadItem.update({
         where: { id: existing.id },
-        data: { status: "open" },
+        data: {
+          ...(needsReopen ? { status: "open" } : {}),
+          ...(needsStageNotes ? { notes: stageNotes } : {}),
+          ...(isUntouchedLegacyDefault
+            ? {
+                cadenceMinutes: DEFAULT_STANDING_CADENCE_MINUTES,
+                quietIfNothingNew: false,
+                nextWakeAt: tightenedWake,
+              }
+            : {}),
+        },
       });
     }
     return existing;
   }
-  const now = deps.now ? deps.now() : new Date();
   try {
     return await deps.prisma.scratchpadItem.create({
       data: {
@@ -225,10 +260,10 @@ export async function ensureStandingHolding(
         kind: "standing",
         title: "Standing duties",
         status: "open",
-        notes: "",
+        notes: stageNotes,
         nextWakeAt: standingInitialNextWakeAt(scope.botId, now),
         cadenceMinutes: DEFAULT_STANDING_CADENCE_MINUTES,
-        quietIfNothingNew: true,
+        quietIfNothingNew: false,
         planRequired: false,
       },
     });

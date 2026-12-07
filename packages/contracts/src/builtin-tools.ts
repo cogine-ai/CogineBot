@@ -51,6 +51,7 @@ export const BUILTIN_TOOL_NAMES = [
   "ticket_create",
   "ticket_update",
   "ticket_comment",
+  "work_pool_list",
   "work_pool_read",
   "work_pool_claim",
   "work_pool_comment",

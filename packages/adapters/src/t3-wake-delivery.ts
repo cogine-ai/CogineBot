@@ -2,7 +2,7 @@ import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import type { Prisma, PrismaClient, ThreadEvents, WorkPoolDeliveryOutcome } from "@rakazo/db";
-import { writeWorkPoolConclusionInTransaction } from "@rakazo/db";
+import { runAsSystemInTransaction, writeWorkPoolConclusionInTransaction } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import {
   isT3CheckRoutine,
@@ -89,6 +89,29 @@ export async function lockReachableBinding(
   return lockReachableWakeTarget(tx, binding);
 }
 
+/** The answer scope of the dispatch a work pool wake belongs to, carried onto each wake run. */
+async function workPoolRootScope(tx: Prisma.TransactionClient, binding: DeliveryBinding) {
+  if (!binding.workPoolRunId) return null;
+  const { spaceId, userId, botId, threadId } = binding;
+  const root = await runAsSystemInTransaction(
+    tx,
+    "read the work pool assignment scope for a T3 wake",
+    () =>
+      tx.run.findFirst({
+        where: {
+          id: binding.workPoolRunId!,
+          spaceId,
+          userId,
+          botId,
+          threadId,
+          origin: WORK_POOL_TRIGGER,
+        },
+        select: { workPoolScope: true },
+      }),
+  );
+  return root?.workPoolScope ?? null;
+}
+
 /**
  * Queue the run that wakes the Bot, unless a run with this nonce exists already: the nonce is the
  * idempotency key, so one event and attempt never wake the Bot twice.
@@ -105,7 +128,11 @@ export async function createT3WakeRun(
     prompt,
     trigger: binding.workPoolRunId ? WORK_POOL_TRIGGER : "cloud_agent",
     ...(binding.workPoolRunId
-      ? { origin: WORK_POOL_TRIGGER, workPoolSourceRunId: binding.workPoolRunId }
+      ? {
+          origin: WORK_POOL_TRIGGER,
+          workPoolSourceRunId: binding.workPoolRunId,
+          workPoolScope: await workPoolRootScope(tx, binding),
+        }
       : {}),
   });
 }

@@ -1,55 +1,44 @@
-import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { BackgroundJob, ConnectorTool, MemoryStore } from "@rakazo/adapter-kit";
-import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
-import { isBackgroundRunTrigger } from "@rakazo/core";
-import { createDb, createThreadEvents, finalizeRun } from "@rakazo/db";
+import { createHash, randomUUID } from "node:crypto";
+import type { BackgroundJob, NotificationMessage } from "@rakazo/adapter-kit";
+import { HOLDING_TRIGGER, WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import { createDb, finalizeRun } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { selectBuiltinToolsForRun } from "./executor/model-request.js";
-import { createRunExecutor } from "./executor.js";
-import { FakeSandboxProvider } from "./fake-sandbox.js";
 import { GitHubWorkPool } from "./github-work-pool.js";
-import { LocalAgentHomeStore } from "./home.js";
-import { createRunTrust } from "./run-trust.js";
-import { ScriptedAgentRuntime } from "./scripted-runtime.js";
-import { EncryptedSecretStore } from "./secrets.js";
-import {
-  applyT3Observation,
-  applyT3PushObservation,
-  loadT3ContinuationContext,
-  recordT3ThreadBinding,
-} from "./t3-thread-binding.js";
-import { pollT3Thread, reconcileT3ThreadWatches } from "./t3-thread-poll.js";
+import { processHoldingWake, reconcileHoldings } from "./holding-reconciler.js";
+import { addHoldingFromTool } from "./holding-tools.js";
+import { partitionRuntimeTools } from "./pi-agent-tools.js";
 import { t3WakeNonce } from "./t3-thread-wake.js";
-import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
+import type { WorkPoolOwnerNotice } from "./work-pool.js";
 import { createWorkPool } from "./work-pool.js";
 import { parseWorkPoolConfig } from "./work-pool-config.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
 
-const describePostgres =
-  process.env.VERIFY_DATABASE === "1" && process.env.DATABASE_URL ? describe : describe.skip;
+const runPostgres = process.env.VERIFY_DATABASE === "1" && Boolean(process.env.DATABASE_URL);
+const describePostgres = describe.skipIf(!runPostgres);
 
-describePostgres("GitHub Projects work pool", () => {
-  it.each(["failure", "success"])("routes work with %s settling first", async (order) => {
+describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and safety net)", () => {
+  it("runs 10m zero-model stage scans in active hours, sleeps overnight, enforces 30m unclaimed fallback, wakes stale legacy dispatches without redispatching, and preserves dual-column safety net", async () => {
     const { prisma, pool } = createDb(process.env.DATABASE_URL!);
     const spaceId = randomUUID();
     const organizationId = randomUUID();
     const userId = randomUUID();
     const config = parseWorkPoolConfig({
-      organization: `fixture-${spaceId.slice(0, 8)}`,
-      projectNumber: 1,
+      organization: `fixture-pool-${spaceId.slice(0, 8)}`,
+      projectNumber: 7,
       spaceId,
       bots: { product: "Product", development: "Coding", review: "Review", testing: "Testing" },
       repositories: { "fixture/repo": "/checkouts/fixture" },
+      maxItemsPerBot: 1,
       intervalSeconds: 1,
+      scanIntervalMinutes: 10,
+      unclaimedFallbackMinutes: 30,
     });
     const { stages } = config;
     const fakeToken = "placeholder-fixture-token";
     const project = {
-      id: "project",
-      url: "https://github.com/orgs/fixture/projects/1",
+      id: "project-pool",
+      url: "https://github.com/orgs/fixture/projects/7",
       public: false,
       stage: {
         id: "stage",
@@ -57,164 +46,179 @@ describePostgres("GitHub Projects work pool", () => {
       },
       owner: { id: "owner", dataType: "TEXT" },
     };
-    const item = (
-      id: string,
-      stage: string,
-      kind: "Issue" | "DraftIssue" = "Issue",
-      repo = "fixture/repo",
-    ) => ({
+
+    const makeItem = (id: string, stage: string, stageUpdatedAt = "v1") => ({
       id,
       project,
-      fullDatabaseId: "1",
+      fullDatabaseId: id,
       isArchived: false,
-      stage: { id: `stage-${id}`, name: stage, updatedAt: "first" },
+      stage: { id: `stage-${id}`, name: stage, updatedAt: stageUpdatedAt },
       owner: null as null | { text: string },
       content: {
-        __typename: kind,
+        __typename: "Issue" as const,
+        timelineItems: {
+          nodes: [] as { id: string; actor: { __typename: string; login: string } }[],
+        },
         id: `content-${id}`,
-        title: `Title ${id}`,
-        body: `Description ${fakeToken}`,
+        title: `Card ${id}`,
+        body: `Body ${id}\nPR: https://github.com/fixture/repo/pull/${id}`,
         url: `https://github.com/fixture/repo/issues/${id}`,
-        repository: { nameWithOwner: repo },
+        repository: { nameWithOwner: "fixture/repo" },
         comments: {
-          totalCount: 1,
-          nodes: [
-            {
-              id: "first-comment",
-              body: "Reproduction notes",
-              createdAt: "first",
-              updatedAt: "first",
-              author: { login: "reporter" },
-            },
-          ],
+          totalCount: 0,
+          pageInfo: { hasPreviousPage: false, startCursor: null as string | null },
+          nodes: [] as {
+            id: string;
+            body: string;
+            createdAt: string;
+            updatedAt: string;
+            author: { login: string };
+          }[],
         },
       },
     });
-    const first = item("first", stages.decision);
-    first.content.url = "https://github.com/fixture/repo/issues/1";
-    const second = item("second", stages.development);
-    const third = item("third", stages.development);
-    const draft = item("draft", stages.development, "DraftIssue");
-    const unknown = item("unknown", stages.review, "Issue", "fixture/unmapped");
-    const held = item("held", stages.development);
-    held.owner = { text: "Someone else" };
-    const items = [first, second, third, draft, unknown, held];
-    const writes: string[] = [];
-    function addComment(entry: ReturnType<typeof item>, body: string) {
-      const { comments } = entry.content;
-      comments.totalCount++;
-      comments.nodes.push({
-        id: `comment-${comments.totalCount}`,
-        body,
-        createdAt: "later",
-        updatedAt: "later",
-        author: { login: "integration" },
-      });
-    }
-    const fakeGitHub: typeof fetch = async (url, request) => {
-      expect(url).toBe("https://api.github.com/graphql");
-      expect(new Headers(request?.headers).get("authorization") === `Bearer ${fakeToken}`).toBe(
-        true,
-      );
-      expect(request?.redirect).toBe("error");
-      const { query, variables } = JSON.parse(String(request?.body));
-      const { input } = variables;
-      switch (query.match(/(?:query|mutation) (\w+)/)?.[1]) {
-        case "WorkPoolItems": {
-          const next = !variables.cursor;
-          const nodes = next ? items.slice(0, 2) : items.slice(2);
-          const pageInfo = { hasNextPage: next, endCursor: next ? "next" : null };
-          return Response.json({
-            data: { organization: { projectV2: { ...project, items: { nodes, pageInfo } } } },
-          });
-        }
-        case "WorkPoolProject":
-          return Response.json({ data: { organization: { projectV2: project } } });
-        case "WorkPoolItem":
-          return Response.json({ data: { node: items.find(({ id }) => id === variables.id) } });
-        case "WorkPoolUpdateField": {
-          const entry = items.find(({ id }) => id === input.itemId)!;
-          if (input.fieldId === "owner") {
-            writes.push("claim");
-            entry.owner = input.value;
-          } else {
-            writes.push("stage");
-            entry.stage = {
-              ...entry.stage,
-              name: input.value.singleSelectOptionId,
-              updatedAt: "moved",
-            };
-          }
-          return Response.json({
-            data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: entry.id } } },
-          });
-        }
-        case "WorkPoolClearOwner": {
-          writes.push("release");
-          const entry = items.find(({ id }) => id === input.itemId)!;
-          entry.owner = null;
-          return Response.json({
-            data: { clearProjectV2ItemFieldValue: { projectV2Item: { id: entry.id } } },
-          });
-        }
-        case "WorkPoolAddComment":
-          writes.push("comment");
-          addComment(items.find(({ content }) => content.id === input.subjectId)!, input.body);
-          return Response.json({
-            data: { addComment: { commentEdge: { node: { id: "comment" } } } },
-          });
-        case "WorkPoolDraftComment":
-          draft.content.body = input.body;
-          return Response.json({
-            data: { updateProjectV2DraftIssue: { draftIssue: { id: draft.content.id } } },
-          });
-        default:
-          throw new Error("Unexpected operation");
-      }
+
+    const items: ReturnType<typeof makeItem>[] = [];
+    let failStageWrite = false;
+    let publicProject = false;
+    let failReadAfterStageWriteOnce = false;
+    let failNextItemRead = false;
+    const sentNotifications: NotificationMessage[] = [];
+    const notifications = {
+      send: vi.fn(async (message: NotificationMessage) => {
+        sentNotifications.push(message);
+      }),
     };
     const jobs = {
       enqueue: vi.fn(async (_job: BackgroundJob) => {}),
       cancel: vi.fn(),
       close: vi.fn(),
     };
-    const makePool = () =>
-      createWorkPool({
-        config,
-        prisma,
-        jobs,
-        events: { notify: vi.fn(async () => {}) },
-        provider: new GitHubWorkPool(config, fakeToken, fakeGitHub),
-      });
-    const work = makePool();
-    const runFor = async (id: string) =>
-      prisma.workPoolDispatch.findFirst({
-        where: { poolId: `${config.organization}/1`, itemId: id },
+    const events = { notify: vi.fn(async () => {}) };
+    // 10:00 Asia/Shanghai on 2026-12-07 (Monday)
+    let currentClock = new Date("2026-12-07T02:00:00.000Z");
+
+    const fakeGitHub: typeof fetch = async (_url, request) => {
+      const { query, variables } = JSON.parse(String(request?.body));
+      const { input } = variables;
+      const proj = { ...project, public: publicProject };
+      switch (query.match(/(?:query|mutation) (\w+)/)?.[1]) {
+        case "WorkPoolItems":
+          return Response.json({
+            data: {
+              organization: {
+                projectV2: {
+                  ...proj,
+                  items: { nodes: items, pageInfo: { hasNextPage: false, endCursor: null } },
+                },
+              },
+            },
+          });
+        case "WorkPoolProject":
+          return Response.json({ data: { organization: { projectV2: proj } } });
+        case "WorkPoolItem":
+          if (failNextItemRead) {
+            failNextItemRead = false;
+            return new Response(null, { status: 503 });
+          }
+          return Response.json({
+            data: { node: items.find(({ id }) => id === variables.id) ?? null },
+          });
+        case "WorkPoolUpdateField": {
+          const entry = items.find(({ id }) => id === input.itemId)!;
+          if (input.fieldId === "owner") {
+            entry.owner = input.value;
+          } else {
+            if (failStageWrite) return new Response(null, { status: 503 });
+            entry.stage = {
+              ...entry.stage,
+              name: input.value.singleSelectOptionId,
+              updatedAt: `moved-${Date.now()}-${Math.random()}`,
+            };
+            if (failReadAfterStageWriteOnce) {
+              failReadAfterStageWriteOnce = false;
+              failNextItemRead = true;
+            }
+          }
+          return Response.json({
+            data: { updateProjectV2ItemFieldValue: { projectV2Item: entry } },
+          });
+        }
+        case "WorkPoolClearOwner": {
+          const entry = items.find(({ id }) => id === input.itemId)!;
+          entry.owner = null;
+          return Response.json({
+            data: { clearProjectV2ItemFieldValue: { projectV2Item: entry } },
+          });
+        }
+        case "WorkPoolAddComment": {
+          const entry = items.find(({ content }) => content.id === input.subjectId)!;
+          entry.content.comments.totalCount += 1;
+          entry.content.comments.nodes.push({
+            id: `c-${entry.content.comments.totalCount}`,
+            body: input.body,
+            createdAt: currentClock.toISOString(),
+            updatedAt: currentClock.toISOString(),
+            author: { login: "bot" },
+          });
+          return Response.json({
+            data: { addComment: { commentEdge: { node: { id: "c" } } } },
+          });
+        }
+        default:
+          throw new Error(`Unexpected GraphQL operation: ${query}`);
+      }
+    };
+
+    const work = createWorkPool({
+      config,
+      provider: new GitHubWorkPool(config, fakeToken, fakeGitHub),
+      prisma,
+      jobs,
+      events,
+      notifications,
+      now: () => currentClock,
+    });
+    const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
+    const runFor = (itemId: string) =>
+      prisma.workPoolDispatch.findUnique({
+        where: { poolId_itemId: { poolId, itemId } },
         include: { run: { include: { task: true } } },
       });
-    async function lease(id: string) {
-      const run = await prisma.run.update({
-        where: { id },
+    const lease = async (runId: string) => {
+      const updated = await prisma.run.update({
+        where: { id: runId },
         data: {
           status: "running",
-          leaseFence: 1,
-          leaseOwner: "fixture-worker",
+          leaseFence: { increment: 1 },
+          leaseOwner: "worker-1",
           leaseExpiresAt: new Date(Date.now() + 60_000),
         },
       });
-      return { ...run, workerId: "fixture-worker", fence: 1 };
-    }
+      return {
+        id: updated.id,
+        spaceId: updated.spaceId,
+        botId: updated.botId,
+        userId: updated.userId,
+        threadId: updated.threadId,
+        trigger: updated.trigger,
+        taskId: updated.taskId,
+        workerId: "worker-1",
+        fence: updated.leaseFence,
+      };
+    };
 
     try {
       await prisma.user.create({
-        data: { id: userId, name: "Fixture", email: `${userId}@example.test` },
+        data: {
+          id: userId,
+          name: "Fixture",
+          email: `${userId}@example.test`,
+          timezone: "Asia/Shanghai",
+        },
       });
       await prisma.organization.create({
-        data: {
-          id: organizationId,
-          name: "Fixture",
-          slug: organizationId,
-          createdAt: new Date(),
-        },
+        data: { id: organizationId, name: "Fixture", slug: organizationId, createdAt: new Date() },
       });
       await prisma.member.create({
         data: { id: randomUUID(), organizationId, userId, role: "owner", createdAt: new Date() },
@@ -230,8 +234,9 @@ describePostgres("GitHub Projects work pool", () => {
           createdAt: new Date(),
         },
       });
+      const botsByName: Record<string, { id: string; threadId: string }> = {};
       for (const name of Object.values(config.bots)) {
-        await prisma.bot.create({
+        const created = await prisma.bot.create({
           data: {
             spaceId,
             userId,
@@ -239,551 +244,1047 @@ describePostgres("GitHub Projects work pool", () => {
             color: "slate",
             thread: { create: { spaceId, userId } },
           },
+          include: { thread: { select: { id: true } } },
         });
+        botsByName[name] = { id: created.id, threadId: created.thread!.id };
       }
-      expect(await work.tick()).toBe(4);
-      expect(await runFor("first")).toBeNull();
-      const draftRun = (await runFor("draft"))!.run!;
-      expect(draftRun.task.prompt).toContain('"checkoutDirectory": null');
-      expect((await runFor("draft"))?.botName).toBe("Product");
-      expect((await runFor("unknown"))?.botName).toBe("Product");
-      expect(await runFor("held")).toBeNull();
-
-      first.stage = {
-        ...first.stage,
-        name: stages.development,
-        updatedAt: "entered-development",
-      };
-      expect(await work.tick()).toBe(0);
-      expect(await runFor("first")).toBeNull();
-      const oldSlot = (await runFor("second"))!.runId!;
-      const oldRun = await lease(oldSlot);
-      expect(await work.tool(oldRun, "work_pool_claim", {})).toEqual({ owner: "Coding" });
-      await prisma.run.update({ where: { id: oldSlot }, data: { status: "completed" } });
-      expect(await work.tick()).toBe(0);
-      second.owner = null;
-      writes.length = 0;
-      const resumedProcess = makePool();
-      const overlapping = await Promise.all([work.tick(), resumedProcess.tick()]);
-      expect(overlapping.reduce((sum, value) => sum + value, 0)).toBe(1);
-      const coding = (await runFor("first"))!.run!;
-      expect(coding.trigger).toBe(WORK_POOL_TRIGGER);
-      expect(coding.workPoolItemUrl).toBe("https://github.com/fixture/repo/issues/1");
-      await expect(prisma.event.findFirst({ where: { runId: coding.id } })).resolves.toMatchObject({
-        threadId: coding.threadId,
-        type: "run.queued",
-      });
-      expect(coding.task.prompt).toContain("/checkouts/fixture");
-      expect(coding.task.prompt).toContain("fixture/repo");
-      expect(coding.task.prompt).toContain("Reproduction notes");
-      expect(coding.task.prompt).toContain(stages.development);
-      expect(coding.task.prompt.includes(fakeToken)).toBe(false);
-      expect(jobs.enqueue.mock.calls.filter(([job]) => job.name === "run.continue")).toHaveLength(
-        5,
-      );
-
-      const codingRun = await lease(coding.id);
-      expect(
-        await work.tool({ ...codingRun, botId: draftRun.botId }, "work_pool_claim", {}),
-      ).toHaveProperty("error");
-      expect(
-        await work.tool(codingRun, "work_pool_move", { stage: stages.review, body: "Ready" }),
-      ).toHaveProperty("error");
-      expect(await work.tool(codingRun, "work_pool_claim", {})).toEqual({ owner: "Coding" });
-      expect(first.owner).toEqual({ text: "Coding" });
-      const bindingId = (await recordT3ThreadBinding(
-        { prisma, jobs },
-        {
+      const generalBot = await prisma.bot.create({
+        data: {
           spaceId,
           userId,
-          botId: coding.botId,
-          threadId: coding.threadId,
-          serverId: "fixture-server",
-          workPoolRunId: coding.id,
-          toolName: "t3_thread_launch",
-          args: {},
-          result: { threadId: "fixture-t3-thread", runId: "executor-run" },
+          name: "General",
+          color: "slate",
+          thread: { create: { spaceId, userId } },
         },
-      ))!;
-      const attempt = await prisma.attempt.create({
-        data: { runId: coding.id, fence: 1, status: "running" },
+        include: { thread: { select: { id: true } } },
       });
-      await finalizeRun(prisma, {
-        spaceId,
-        threadId: coding.threadId,
-        botId: coding.botId,
-        runId: coding.id,
-        taskId: coding.taskId,
-        attemptId: attempt.id,
-        leaseFence: 1,
-        leaseOwner: "fixture-worker",
-        outcome: "completed",
-        blocks: [],
-        workPoolFinalText: "Delegated to executor",
-      });
-      expect(await prisma.message.count({ where: { threadId: coding.threadId } })).toBe(0);
-      const t3Deps = {
-        prisma,
-        jobs,
-        events: { append: vi.fn(async () => ({}) as never), notify: vi.fn(async () => {}) },
+
+      const createLeasedRun = async (
+        bot: { id: string; threadId: string },
+        trigger: string,
+        origin = "human",
+        extra?: { workPoolItemUrl?: string; workPoolScope?: string },
+      ) => {
+        const task = await prisma.task.create({
+          data: {
+            spaceId,
+            userId,
+            botId: bot.id,
+            threadId: bot.threadId,
+            status: "running",
+            prompt: "wake",
+          },
+        });
+        const created = await prisma.run.create({
+          data: {
+            spaceId,
+            userId,
+            botId: bot.id,
+            threadId: bot.threadId,
+            taskId: task.id,
+            status: "running",
+            trigger,
+            origin,
+            workPoolItemUrl: extra?.workPoolItemUrl ?? null,
+            workPoolScope: extra?.workPoolScope ?? null,
+            leaseOwner: "worker-1",
+            leaseFence: 1,
+            leaseExpiresAt: new Date(Date.now() + 60_000),
+          },
+        });
+        return {
+          id: created.id,
+          spaceId: created.spaceId,
+          botId: created.botId,
+          userId: created.userId,
+          threadId: created.threadId,
+          trigger: created.trigger,
+          taskId: created.taskId,
+          workerId: "worker-1",
+          fence: 1,
+        };
       };
-      const result = await applyT3Observation(t3Deps, bindingId, {
-        source: "read",
-        status: "completed",
-        latestRunId: "executor-run",
-        activeRunId: null,
-        pending: null,
-        latestMessage: null,
+
+      // 1. Track 1 zero-model board scan in Owner working hours (10:00 Asia/Shanghai):
+      //    - Wakes Coding with desk-view HOLDING_TRIGGER fact prompt & initializes role standing notes.
+      //    - Deduplicates unchanged board on subsequent scans.
+      //    - Sleeps overnight (23:30 Asia/Shanghai) with 0 model wakes.
+      const card101 = makeItem("101", stages.development);
+      items.push(card101);
+      expect(await work.scanStages()).toBe(1);
+      const codingStanding = await prisma.scratchpadItem.findFirstOrThrow({
+        where: { botId: botsByName.Coding!.id, kind: "standing" },
       });
-      expect(result?.woke).toBe(true);
-      const nonce = t3WakeNonce(bindingId, "terminal:executor-run");
-      const t3Wake = await prisma.run.findUniqueOrThrow({
-        where: { spaceId_clientNonce: { spaceId, clientNonce: nonce } },
+      expect(codingStanding.notes).toContain(stages.development);
+      expect(codingStanding.cadenceMinutes).toBe(60);
+      expect(codingStanding.quietIfNothingNew).toBe(false);
+
+      const scanWake = await prisma.run.findFirstOrThrow({
+        where: { botId: botsByName.Coding!.id, trigger: HOLDING_TRIGGER },
+        orderBy: { createdAt: "desc" },
+        include: { task: true },
       });
-      expect(t3Wake).toMatchObject({ trigger: WORK_POOL_TRIGGER, origin: WORK_POOL_TRIGGER });
-      expect(isBackgroundRunTrigger(t3Wake.trigger)).toBe(true);
-      const trust = createRunTrust(prisma, {
-        run: t3Wake,
-        sourceMessage: null,
-        ownerStartedRun: false,
-        messagingChannelRun: false,
-        restored: false,
-        connectedProviders: [],
-        catalogApprovalMarker: "fixture",
+      expect(scanWake.task.prompt).toContain("Current time: 2026-12-07 10:00 Asia/Shanghai");
+      expect(scanWake.task.prompt).toContain("1 board item(s) to check (1 unclaimed)");
+      expect(scanWake.task.prompt).toContain("itemId: 101");
+      expect(scanWake.task.prompt).toContain(card101.content.url);
+      expect(scanWake.task.prompt).toContain("work_pool_read");
+      expect(scanWake.task.prompt).not.toContain(card101.content.title);
+      expect(scanWake.task.prompt).not.toContain(card101.content.body);
+      // Second scan while unchanged -> 0 wakes.
+      expect(await work.scanStages()).toBe(0);
+
+      // Coding leases the scan wake, lists & claims #101 with Chinese update, sets a 40m self-linked holding.
+      const leasedCoding = await lease(scanWake.id);
+      expect(await work.describeAssignment(leasedCoding)).toMatchObject({
+        moveTargets: expect.arrayContaining([stages.review]),
       });
-      expect(await trust.mayUseSpaceWebsiteAccess()).toBe(false);
-      expect(await trust.loadOwnerWebsiteSites()).toEqual(new Set());
-      expect(await loadT3ContinuationContext(prisma, t3Wake)).toEqual({ bindingId });
-      const continuing = await lease(t3Wake.id);
-      expect(await work.continuationRunId(continuing, bindingId)).toBe(coding.id);
+      expect(await work.tool(leasedCoding, "work_pool_list", {})).toMatchObject({
+        stages: [stages.development],
+        items: [expect.objectContaining({ itemId: "101", ownedByMe: false })],
+      });
+      // Omitting itemId on an unbound holding wake fails closed (zero guessing).
+      expect(await work.tool(leasedCoding, "work_pool_read", {})).toMatchObject({
+        error: expect.stringContaining("itemId"),
+      });
       expect(
-        await work.tool(continuing, "work_pool_move", {
-          stage: stages.review,
-          body: "Ready for review",
+        await work.tool(leasedCoding, "work_pool_claim", {
+          itemId: "101",
+          update: "已领卡 #101，先触发 CI 并安排 40 分钟后复查。",
         }),
-      ).toHaveProperty("error");
+      ).toEqual({ owner: "Coding" });
+      const createdHolding = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Coding!.id,
+          userId,
+          title: "Card 101 CI follow-up",
+          threadId: botsByName.Coding!.threadId,
+          next: { afterMinutes: 40, note: "Recheck CI" },
+        },
+      );
+      expect("item" in createdHolding).toBe(true);
+      const holding101Id = "item" in createdHolding ? createdHolding.item.id : "";
+      expect(await work.linkHolding(leasedCoding, "101", holding101Id)).toBe(true);
+      await prisma.run.update({
+        where: { id: leasedCoding.id },
+        data: { status: "completed", createdAt: currentClock, completedAt: currentClock },
+      });
+
+      // Both scanStages() and tick() respect Coding's 40m holding timer.
+      currentClock = new Date(currentClock.getTime() + 10 * 60_000);
+      expect(await work.scanStages()).toBe(0);
+      expect(await work.tick()).toBe(0);
+
+      // 41m total: Coding's own holding timer wakes Coding with desk-view HOLDING_TRIGGER -> moves #101 to Review.
+      currentClock = new Date(currentClock.getTime() + 31 * 60_000);
+      expect(
+        await processHoldingWake(
+          { prisma, jobs, events, notifications },
+          holding101Id,
+          currentClock,
+        ),
+      ).toBe("acted");
+      const holdingRow = await prisma.scratchpadItem.findUniqueOrThrow({
+        where: { id: holding101Id },
+      });
+      const wakeRun = await prisma.run.findUniqueOrThrow({
+        where: { id: holdingRow.wakeRunId! },
+        include: { task: true },
+      });
+      expect(wakeRun.trigger).toBe(HOLDING_TRIGGER);
+      expect(wakeRun.task.prompt).toContain("Desk update —");
+      const leasedWake = await lease(wakeRun.id);
+      expect(
+        await work.tool(leasedWake, "work_pool_move", {
+          itemId: "101",
+          stage: stages.review,
+          body: "CI green, ready for review",
+        }),
+      ).toEqual({ stage: stages.review, owner: null, holdingClosed: true });
+      await prisma.run.update({
+        where: { id: leasedWake.id },
+        data: { status: "completed", createdAt: currentClock, completedAt: currentClock },
+      });
+      expect(
+        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holding101Id } }),
+      ).toMatchObject({ status: "done", closedOutcome: expect.stringContaining("handed_off:") });
+
+      // Non-role Bot is denied work pool access.
+      const generalRun = await createLeasedRun(
+        { id: generalBot.id, threadId: generalBot.thread!.id },
+        "user",
+      );
+      expect(await work.describeAssignment(generalRun)).toBeUndefined();
+      expect(await work.tool(generalRun, "work_pool_list", {})).toHaveProperty("error");
+      await prisma.run.update({ where: { id: generalRun.id }, data: { status: "completed" } });
+
+      // 2. Overnight sleep: at 23:30 Asia/Shanghai (15:30 UTC), scanStages() does 0 wakes even with #101 unclaimed in Review!
+      const savedDayClock = currentClock;
+      currentClock = new Date("2026-12-07T15:30:00.000Z");
+      expect(await work.scanStages()).toBe(0);
+      currentClock = savedDayClock;
+
+      // 3. Track 3: tick() 30-minute unclaimed fallback (NO dispatch, ONLY desk-view fact wake after 30m).
+      //    At t = 0 and t = +20m -> tick() returns 0!
+      expect(await work.tick()).toBe(0);
+      currentClock = new Date(currentClock.getTime() + 20 * 60_000);
+      expect(await work.tick()).toBe(0);
+      //    At t = +31m -> tick() wakes Review once with desk-view HOLDING_TRIGGER fact reminder (not WORK_POOL_TRIGGER).
+      currentClock = new Date(currentClock.getTime() + 11 * 60_000);
+      expect(await work.tick()).toBe(1);
+      const reviewFallbackRun = await prisma.run.findFirstOrThrow({
+        where: { botId: botsByName.Review!.id, trigger: HOLDING_TRIGGER },
+        orderBy: { createdAt: "desc" },
+        include: { task: true },
+      });
+      expect(reviewFallbackRun.task.prompt).toContain("Board fallback");
+      expect(reviewFallbackRun.task.prompt).toContain("itemId: 101");
+      expect(reviewFallbackRun.task.prompt).toContain(card101.content.url);
+      expect(reviewFallbackRun.task.prompt).toContain("unclaimed for 31 minutes");
+      expect(reviewFallbackRun.task.prompt).toContain("work_pool_read");
+      expect(reviewFallbackRun.task.prompt).not.toContain(card101.content.title);
+      expect((await runFor("101"))?.runId).toBeNull();
+      expect((await runFor("101"))?.redispatches).toBe(1);
+      // Review claims #101 and moves to Acceptance with deferred human-stage fallback hook.
+      const leasedReview = await lease(reviewFallbackRun.id);
+      expect(await work.tool(leasedReview, "work_pool_claim", { itemId: "101" })).toEqual({
+        owner: "Review",
+      });
+      sentNotifications.length = 0;
+      const deferredNotices: WorkPoolOwnerNotice[] = [];
       expect(
         await work.tool(
-          continuing,
+          leasedReview,
           "work_pool_move",
-          { stage: stages.review, body: "Ready for review" },
-          bindingId,
+          { itemId: "101", stage: stages.acceptance, body: "LGTM" },
+          undefined,
+          undefined,
+          { onHumanStageMove: (notice) => deferredNotices.push(notice) },
         ),
-      ).toEqual({ stage: stages.review, owner: null });
-      expect(writes).toEqual(["claim", "comment", "release", "stage"]);
-      expect(await work.tool(continuing, "work_pool_claim", {}, bindingId)).toHaveProperty("error");
-      await expect(prisma.run.findUnique({ where: { id: coding.id } })).resolves.toMatchObject({
-        workPoolConclusionMessageId: null,
-      });
-
-      // Use the scheduler here so the proof includes waking after a timed poll.
-      resumedProcess.start();
-      await vi.waitFor(
-        async () => {
-          const review = await runFor("first");
-          expect(review?.botName).toBe("Review");
-          expect(review?.run?.task.prompt).toContain("Ready for review");
-        },
-        { timeout: 2000 },
-      );
-      await resumedProcess.stop();
-      const reviewRun = (await runFor("first"))!.runId!;
-      await prisma.run.update({ where: { id: reviewRun }, data: { status: "completed" } });
-      expect(await makePool().tick()).toBe(0);
-      expect(jobs.enqueue.mock.calls.filter(([job]) => job.name === "run.continue")).toHaveLength(
-        7,
-      );
-      addComment(first, "New information for the reviewer");
-      expect(await makePool().tick()).toBe(1);
-      expect((await runFor("first"))!.runId).not.toBe(reviewRun);
-
-      const productRun = await lease(draftRun.id);
-      expect(await work.tool(productRun, "work_pool_claim", {})).toEqual({ owner: "Product" });
-      expect(
-        await work.tool(productRun, "work_pool_comment", { body: "Draft needs a decision" }),
-      ).toEqual({ commented: true });
-      const draftFacts = await work.tool(productRun, "work_pool_read", {});
-      expect(draftFacts).toMatchObject({
-        body: "Description [redacted]",
-        comments: [{ body: "Draft needs a decision" }],
-      });
-      expect(
-        await work.tool(productRun, "work_pool_move", {
-          stage: stages.decision,
-          body: "Draft needs a decision",
-        }),
-      ).toEqual({ stage: stages.decision, owner: null });
-      expect(draft.content.body.match(/Draft needs a decision/g)).toHaveLength(1);
-      expect(await makePool().tick()).toBe(0);
-
-      const secondBindingId = (await recordT3ThreadBinding(
-        { prisma, jobs },
-        {
-          spaceId,
-          userId,
-          botId: coding.botId,
-          threadId: coding.threadId,
-          serverId: "fixture-server",
-          workPoolRunId: coding.id,
-          toolName: "t3_thread_launch",
-          args: {},
-          result: { threadId: "second-fixture-t3-thread", runId: "second-executor-run" },
-        },
-      ))!;
-      await applyT3Observation(t3Deps, secondBindingId, {
-        source: "read",
-        status: "completed",
-        latestRunId: "second-executor-run",
-        activeRunId: null,
-        pending: null,
-        latestMessage: null,
-      });
-      const secondWake = await prisma.run.findUniqueOrThrow({
-        where: {
-          spaceId_clientNonce: {
-            spaceId,
-            clientNonce: t3WakeNonce(secondBindingId, "terminal:second-executor-run"),
-          },
-        },
-      });
-      const finishSecondDelivery = async () => {
-        await prisma.run.update({ where: { id: secondWake.id }, data: { status: "completed" } });
-        expect(await settleT3WakeDelivery(t3Deps, secondBindingId)).toBe("settled");
-      };
-      if (order === "success") {
-        await finishSecondDelivery();
-        expect(await prisma.message.count({ where: { threadId: coding.threadId } })).toBe(0);
-      }
-      const past = new Date(Date.now() - 120_000);
+      ).toEqual({ stage: stages.acceptance, owner: null });
+      expect(sentNotifications).toHaveLength(0);
+      expect(deferredNotices).toHaveLength(1);
+      await work.deliverOwnerFallback(deferredNotices[0]!);
+      await work.deliverOwnerFallback(deferredNotices[0]!);
+      expect(sentNotifications).toHaveLength(1);
+      expect(sentNotifications[0]).toMatchObject({ kind: "ready", botId: botsByName.Review!.id });
       await prisma.run.update({
-        where: { id: t3Wake.id },
-        data: { status: "failed", completedAt: past },
+        where: { id: leasedReview.id },
+        data: { status: "completed", createdAt: currentClock, completedAt: currentClock },
       });
-      expect(await settleT3WakeDelivery(t3Deps, bindingId)).toBe("waiting");
-      expect(await prisma.message.count({ where: { threadId: coding.threadId } })).toBe(0);
-      const binding = await prisma.t3ThreadBinding.findUniqueOrThrow({
-        where: { id: bindingId },
-      });
-      const retry = await prisma.run.findUniqueOrThrow({ where: { id: binding.wakeRunId! } });
-      expect(retry).toMatchObject({ trigger: WORK_POOL_TRIGGER, origin: WORK_POOL_TRIGGER });
-      await prisma.run.update({
-        where: { id: retry.id },
-        data: { status: "failed", completedAt: past },
-      });
-      await prisma.t3ThreadBinding.update({
-        where: { id: bindingId },
-        data: { wakeAttempts: 4 },
-      });
-      expect(
-        await Promise.all([
-          settleT3WakeDelivery(t3Deps, bindingId),
-          settleT3WakeDelivery(t3Deps, bindingId),
-        ]),
-      ).toEqual(["settled", "settled"]);
-      if (order === "failure") {
-        expect(await prisma.message.count({ where: { threadId: coding.threadId } })).toBe(0);
-        await finishSecondDelivery();
-      }
-      const closed = await prisma.run.findUniqueOrThrow({ where: { id: coding.id } });
-      expect(closed.workPoolDeliveryOutcome).toBe("failed");
-      expect(closed.workPoolConclusionMessageId).toBeTruthy();
-      await expect(
-        prisma.message.findMany({
-          where: { threadId: coding.threadId },
-          select: { id: true, blocks: true },
-        }),
-      ).resolves.toEqual([
-        {
-          id: closed.workPoolConclusionMessageId,
-          blocks: [
-            {
-              kind: "text",
-              text: "I couldn't finish processing the [work item](https://github.com/fixture/repo/issues/1).",
-            },
-          ],
-        },
-      ]);
 
-      const renewedReview = await lease((await runFor("first"))!.runId!);
-      expect(await work.tool(renewedReview, "work_pool_claim", {})).toEqual({ owner: "Review" });
-      expect(
-        await work.tool(renewedReview, "work_pool_move", {
-          stage: stages.development,
-          body: "Fix empty input in original T3 session fixture-t3-thread",
-        }),
-      ).toEqual({ stage: stages.development, owner: null });
-      const reviewAttempt = await prisma.attempt.create({
-        data: { runId: renewedReview.id, fence: renewedReview.fence, status: "running" },
+      // 4. Legacy dispatched unprogressed fallback: wakes original Bot with fact, does NOT redispatch a new WORK_POOL_TRIGGER run!
+      const legacyItem = makeItem("102", stages.development);
+      items.push(legacyItem);
+      const legacyRun = await createLeasedRun(
+        botsByName.Coding!,
+        WORK_POOL_TRIGGER,
+        WORK_POOL_TRIGGER,
+        {
+          workPoolItemUrl: legacyItem.content.url,
+          workPoolScope: "legacy-scope-102",
+        },
+      );
+      // Finish legacy run with Bot-authored conclusion verification too.
+      const legacyAttempt = await prisma.attempt.create({
+        data: { runId: legacyRun.id, fence: 1, status: "running" },
       });
       await finalizeRun(prisma, {
         spaceId,
-        botId: renewedReview.botId,
-        threadId: renewedReview.threadId,
-        runId: renewedReview.id,
-        taskId: renewedReview.taskId,
-        attemptId: reviewAttempt.id,
-        leaseOwner: renewedReview.workerId,
-        leaseFence: renewedReview.fence,
+        threadId: botsByName.Coding!.threadId,
+        botId: botsByName.Coding!.id,
+        runId: legacyRun.id,
+        taskId: legacyRun.taskId,
+        attemptId: legacyAttempt.id,
+        leaseFence: 1,
+        leaseOwner: "worker-1",
         outcome: "completed",
         blocks: [],
+        workPoolFinalText: "先检查了卡片 #102，稍后继续推进。",
       });
-      const sentBack = await prisma.run.findUniqueOrThrow({ where: { id: renewedReview.id } });
-      await expect(
-        prisma.message.findUnique({ where: { id: sentBack.workPoolConclusionMessageId! } }),
-      ).resolves.toMatchObject({
+      const legacyConcluded = await prisma.run.findUniqueOrThrow({ where: { id: legacyRun.id } });
+      expect(
+        await prisma.message.findUnique({
+          where: { id: legacyConcluded.workPoolConclusionMessageId! },
+        }),
+      ).toMatchObject({
         blocks: [
           {
             kind: "text",
-            text: "I returned the [work item](https://github.com/fixture/repo/issues/1) to development for changes.",
+            text: "先检查了卡片 #102，稍后继续推进。\nhttps://github.com/fixture/repo/issues/102",
           },
         ],
       });
+      // Seed the legacy WorkPoolDispatch row pointing to legacyRun.id with progressed=false.
+      const legacyRev = (await work.tool(
+        await createLeasedRun(botsByName.Coding!, "user"),
+        "work_pool_read",
+        { itemId: "102" },
+      )) as { itemId: string };
+      expect(legacyRev.itemId).toBe("102");
+      await prisma.run.updateMany({
+        where: { botId: botsByName.Coding!.id, status: "running" },
+        data: { status: "completed", createdAt: currentClock },
+      });
+      // Seed the legacy dispatch directly with matching revision fingerprint.
+      const legacyFingerprint = createHash("sha256")
+        .update(
+          JSON.stringify([
+            legacyItem.stage.name,
+            `${legacyItem.stage.id}:${legacyItem.stage.updatedAt}`,
+            legacyItem.content.title,
+            legacyItem.content.body,
+            legacyItem.content.repository.nameWithOwner,
+            null,
+            [],
+          ]),
+        )
+        .digest("hex");
+      await prisma.workPoolDispatch.create({
+        data: {
+          poolId,
+          itemId: "102",
+          revision: legacyFingerprint,
+          stage: legacyItem.stage.name,
+          stageVersion: `${legacyItem.stage.id}:${legacyItem.stage.updatedAt}`,
+          botId: botsByName.Coding!.id,
+          botName: "Coding",
+          spaceId,
+          userId,
+          redispatches: 0,
+          progressed: false,
+          claimed: false,
+          noticed: false,
+          runId: legacyRun.id,
+        },
+      });
+      // Advance 65m so hourly budget is fresh; tick() wakes original Coding with HOLDING_TRIGGER fact, keeping runId === legacyRun.id!
+      currentClock = new Date(currentClock.getTime() + 65 * 60_000);
       expect(await work.tick()).toBe(1);
-      const fixAssignment = (await runFor("first"))!;
-      expect(fixAssignment.botId).toBe(coding.botId);
-      expect(fixAssignment.run?.task.prompt).toContain("fixture-t3-thread");
+      const afterLegacyTick = (await runFor("102"))!;
+      expect(afterLegacyTick.runId).toBe(legacyRun.id);
+      expect(afterLegacyTick.redispatches).toBe(1);
+      const staleWake = await prisma.run.findFirstOrThrow({
+        where: { botId: botsByName.Coding!.id, trigger: HOLDING_TRIGGER },
+        orderBy: { createdAt: "desc" },
+        include: { task: true },
+      });
+      expect(staleWake.task.prompt).toContain("still has no recorded progress");
+      await prisma.run.update({
+        where: { id: staleWake.id },
+        data: { status: "completed", createdAt: currentClock },
+      });
+      legacyItem.stage = { id: "stage-done", name: stages.acceptance, updatedAt: "v2" };
 
-      const oldTerminal = {
-        source: "read" as const,
-        status: "completed",
-        latestRunId: "executor-run",
-        activeRunId: null,
-        pending: null,
-        latestMessage: null,
-      };
-      await applyT3Observation(t3Deps, bindingId, oldTerminal);
-      const original = await prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: bindingId } });
-      expect(original.watching).toBe(false);
-      const bystanderId = await recordT3ThreadBinding(t3Deps, {
-        spaceId,
-        userId,
-        botId: renewedReview.botId,
-        threadId: renewedReview.threadId,
-        serverId: original.serverId,
-        toolName: "t3_thread_launch",
-        args: {},
-        result: { threadId: original.t3ThreadId, runId: "executor-run" },
+      // 5. Dual-column 503 retry, clear-owner receipt recovery, human conflict, and progressed holding recovery.
+      const flaky = makeItem("103", stages.development);
+      items.push(flaky);
+      const flakyRun = await createLeasedRun(botsByName.Coding!, "user");
+      expect(await work.tool(flakyRun, "work_pool_claim", { itemId: "103" })).toEqual({
+        owner: "Coding",
       });
-      await prisma.t3ThreadBinding.update({
-        where: { id: bystanderId },
-        data: { watching: false, nextCheckAt: null },
+      const flakyHoldingRes = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Coding!.id,
+          userId,
+          title: "Card 103 dev",
+          threadId: botsByName.Coding!.threadId,
+          next: { afterMinutes: 30 },
+        },
+      );
+      const flakyHoldingId = "item" in flakyHoldingRes ? flakyHoldingRes.item.id : "";
+      expect(await work.linkHolding(flakyRun, "103", flakyHoldingId)).toBe(true);
+      failStageWrite = true;
+      expect(
+        await work.tool(flakyRun, "work_pool_move", {
+          itemId: "103",
+          stage: stages.review,
+          body: "Flaky handoff",
+        }),
+      ).toMatchObject({ status: "needs_verification" });
+      await prisma.run.update({
+        where: { id: flakyRun.id },
+        data: { status: "completed", createdAt: currentClock },
       });
-      const computer = await prisma.computer.create({
+      // +30s: still open, no retry yet
+      currentClock = new Date(currentClock.getTime() + 30_000);
+      expect(await work.tick()).toBe(0);
+      expect(flaky.stage.name).toBe(stages.development);
+      // +61s: recovers and closes Coding's holding
+      failStageWrite = false;
+      currentClock = new Date(currentClock.getTime() + 31_000);
+      expect(await work.tick()).toBe(0);
+      expect(flaky.stage.name).toBe(stages.review);
+      expect(
+        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: flakyHoldingId } }),
+      ).toMatchObject({ status: "done", closedOutcome: expect.stringContaining("handed_off:") });
+      flaky.stage = { id: "stage-done-103", name: stages.acceptance, updatedAt: "v9" };
+
+      // A pending clear_owner retry with a verified receipt advances the stage move cleanly.
+      const receiptItem = makeItem("104", stages.development);
+      items.push(receiptItem);
+      const receiptRun = await createLeasedRun(botsByName.Coding!, "user");
+      expect(await work.tool(receiptRun, "work_pool_claim", { itemId: "104" })).toEqual({
+        owner: "Coding",
+      });
+      failStageWrite = true;
+      expect(
+        await work.tool(receiptRun, "work_pool_move", {
+          itemId: "104",
+          stage: stages.review,
+          body: "Receipt recovery",
+        }),
+      ).toMatchObject({ status: "needs_verification" });
+      await prisma.run.update({ where: { id: receiptRun.id }, data: { status: "completed" } });
+      const rd = (await runFor("104"))!;
+      const savedPending = rd.pendingWrite as { key: string; ownerVersion: string | null };
+      await prisma.workPoolDispatch.update({
+        where: { poolId_itemId: { poolId, itemId: "104" } },
+        data: {
+          pendingWrite: {
+            step: "clear_owner",
+            key: savedPending.key,
+            target: stages.review,
+            owner: "Coding",
+            ownerVersion: savedPending.ownerVersion,
+            runId: receiptRun.id,
+            handoffSummary: "Receipt recovery",
+            retryAttempts: 1,
+            nextRetryAt: new Date(currentClock.getTime() - 1_000).toISOString(),
+            receipt: {
+              stage: rd.stage,
+              stageVersion: rd.stageVersion,
+              owner: null,
+              ownerVersion: null,
+            },
+          },
+        },
+      });
+      failStageWrite = false;
+      expect(await work.tick()).toBe(0);
+      expect(receiptItem.stage.name).toBe(stages.review);
+      expect((await runFor("104"))?.pendingWrite).toBeNull();
+      receiptItem.stage = { id: "stage-done-104", name: stages.acceptance, updatedAt: "v9" };
+
+      // Human conflict during retry stops without overwriting and notifies Owner "stuck".
+      const conflictItem = makeItem("105", stages.development);
+      items.push(conflictItem);
+      const conflictRun = await createLeasedRun(botsByName.Coding!, "user");
+      expect(await work.tool(conflictRun, "work_pool_claim", { itemId: "105" })).toEqual({
+        owner: "Coding",
+      });
+      const conflictHoldingRes = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Coding!.id,
+          userId,
+          title: "Card 105 dev",
+          threadId: botsByName.Coding!.threadId,
+          next: { afterMinutes: 30 },
+        },
+      );
+      const conflictHoldingId = "item" in conflictHoldingRes ? conflictHoldingRes.item.id : "";
+      expect(await work.linkHolding(conflictRun, "105", conflictHoldingId)).toBe(true);
+      failStageWrite = true;
+      expect(
+        await work.tool(conflictRun, "work_pool_move", {
+          itemId: "105",
+          stage: stages.review,
+          body: "Conflict handoff",
+        }),
+      ).toMatchObject({ status: "needs_verification" });
+      await prisma.run.update({ where: { id: conflictRun.id }, data: { status: "completed" } });
+      failStageWrite = false;
+      conflictItem.owner = { text: "Human Reviewer" };
+      sentNotifications.length = 0;
+      currentClock = new Date(currentClock.getTime() + 61_000);
+      expect(await work.tick()).toBe(0);
+      expect(conflictItem.owner).toEqual({ text: "Human Reviewer" });
+      expect((await runFor("105"))?.pendingWrite).toMatchObject({ conflict: true });
+      expect(
+        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: conflictHoldingId } }),
+      ).toMatchObject({ status: "open", attentionAt: expect.any(Date) });
+      expect(sentNotifications).toContainEqual(
+        expect.objectContaining({ kind: "stuck", botId: botsByName.Coding!.id }),
+      );
+      await prisma.scratchpadItem.update({
+        where: { id: conflictHoldingId },
+        data: { status: "done" },
+      });
+
+      // A progressed holding missing nextWakeAt is recovered by holding-reconciler.
+      const progItem = makeItem("106", stages.development);
+      items.push(progItem);
+      const progRun = await createLeasedRun(botsByName.Coding!, "user");
+      expect(await work.tool(progRun, "work_pool_claim", { itemId: "106" })).toEqual({
+        owner: "Coding",
+      });
+      const progHoldingRes = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Coding!.id,
+          userId,
+          title: "Card 106 progressed",
+          threadId: botsByName.Coding!.threadId,
+          next: { afterMinutes: 10 },
+        },
+      );
+      const progHoldingId = "item" in progHoldingRes ? progHoldingRes.item.id : "";
+      expect(await work.linkHolding(progRun, "106", progHoldingId)).toBe(true);
+      await prisma.run.update({
+        where: { id: progRun.id },
+        data: { status: "completed", completedAt: currentClock },
+      });
+      currentClock = new Date(currentClock.getTime() + 5 * 60_000);
+      await prisma.scratchpadItem.updateMany({
+        where: { spaceId, id: { not: progHoldingId }, status: "open" },
+        data: { nextWakeAt: new Date(currentClock.getTime() + 60 * 60_000) },
+      });
+      await prisma.scratchpadItem.update({
+        where: { id: progHoldingId },
+        data: { nextWakeAt: null, updatedAt: new Date(currentClock.getTime() - 5 * 60_000) },
+      });
+      expect(await reconcileHoldings({ prisma, jobs, events, notifications }, currentClock)).toBe(
+        1,
+      );
+      const progWake = await prisma.run.findFirst({
+        where: {
+          botId: botsByName.Coding!.id,
+          trigger: "holding",
+          status: "queued",
+          holdingId: progHoldingId,
+        },
+      });
+      expect(progWake).not.toBeNull();
+      await prisma.run.update({
+        where: { id: progWake!.id },
+        data: { status: "completed", completedAt: currentClock },
+      });
+      await prisma.scratchpadItem.update({
+        where: { id: progHoldingId },
+        data: { status: "done" },
+      });
+
+      // Holding linked before any scheduled dispatch (runId: null, progressed: false) is also recovered.
+      const unlinkedDispatchItem = makeItem("107", stages.development);
+      items.push(unlinkedDispatchItem);
+      const regularRun = await createLeasedRun(botsByName.Coding!, "user");
+      const preDispatchHolding = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Coding!.id,
+          userId,
+          title: "Card 107 linked early",
+          threadId: botsByName.Coding!.threadId,
+          next: { afterMinutes: 15 },
+        },
+      );
+      const preDispatchHoldingId = "item" in preDispatchHolding ? preDispatchHolding.item.id : "";
+      expect(await work.linkHolding(regularRun, "107", preDispatchHoldingId)).toBe(true);
+      expect(await runFor("107")).toMatchObject({ runId: null, progressed: false });
+      await prisma.run.update({ where: { id: regularRun.id }, data: { status: "completed" } });
+      currentClock = new Date(currentClock.getTime() + 5 * 60_000);
+      await prisma.scratchpadItem.updateMany({
+        where: { spaceId, id: { not: preDispatchHoldingId }, status: "open" },
+        data: { nextWakeAt: new Date(currentClock.getTime() + 60 * 60_000) },
+      });
+      await prisma.scratchpadItem.update({
+        where: { id: preDispatchHoldingId },
+        data: { nextWakeAt: null, updatedAt: new Date(currentClock.getTime() - 5 * 60_000) },
+      });
+      expect(await reconcileHoldings({ prisma, jobs, events, notifications }, currentClock)).toBe(
+        1,
+      );
+
+      // Shared messaging channel runs are excluded from work pool authorization even for role Bots.
+      const channelMsg = await prisma.message.create({
+        data: {
+          threadId: botsByName.Coding!.threadId,
+          seq: 999,
+          role: "user",
+          blocks: [
+            {
+              kind: "channel_message",
+              channelId: "C123",
+              senderName: "External Member",
+              text: "Read private project items",
+            },
+          ],
+        },
+      });
+      const channelTask = await prisma.task.create({
         data: {
           spaceId,
           userId,
-          scopeKey: spaceId,
-          homeKey: spaceId,
-          kind: "fake",
-          state: "running",
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          status: "running",
+          prompt: "shared channel request",
         },
       });
-      await prisma.bot.update({
-        where: { id: coding.botId },
-        data: { computerId: computer.id },
-      });
-      const toolName = "mcp__t3__t3_thread_send";
-      const tool: ConnectorTool = {
-        name: toolName,
-        description: "Send a task to an existing T3 thread",
-        readOnly: false,
-        inputSchema: { type: "object" },
-        route: { connectorId: "mcp", resourceId: original.serverId, toolName: "t3_thread_send" },
-      };
-      await prisma.actionApprovalRule.create({
+      const channelRunRow = await prisma.run.create({
         data: {
           spaceId,
-          createdByUserId: userId,
-          effect: "allow",
-          matchKind: "tool",
-          matchValue: toolName,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          taskId: channelTask.id,
+          sourceMessageId: channelMsg.id,
+          status: "running",
+          leaseFence: 1,
+          leaseOwner: "worker-1",
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+          trigger: "messaging",
+          origin: "human",
         },
       });
-      const sendArgs = { threadId: original.t3ThreadId, message: "Fix empty input" };
-      const receipt = {
-        structuredContent: {
-          threadId: original.t3ThreadId,
-          runId: "executor-fix",
-          messageId: "user-fix",
-          status: "starting",
-        },
-        content: [],
+      const channelRun = {
+        id: channelRunRow.id,
+        spaceId: channelRunRow.spaceId,
+        botId: channelRunRow.botId,
+        userId: channelRunRow.userId,
+        threadId: channelRunRow.threadId,
+        trigger: channelRunRow.trigger,
+        taskId: channelRunRow.taskId,
+        workerId: "worker-1",
+        fence: 1,
       };
-      const calls: string[] = [];
-      const dir = await mkdtemp(join(tmpdir(), "pool-t3-send-"));
-      const sandbox = new FakeSandboxProvider();
-      const makeExecutor = () =>
-        createRunExecutor({
-          prisma,
-          events: createThreadEvents(prisma),
-          runtime: {
-            describe: () => new ScriptedAgentRuntime().describe(),
-            abort: async () => undefined,
-            async *run(request) {
-              if (request.runId === fixAssignment.runId) {
-                yield { type: "tool", name: "work_pool_claim", args: {}, executionId: "claim" };
-                yield { type: "tool", name: toolName, args: sendArgs, executionId: "send" };
-              } else {
-                yield {
-                  type: "tool",
-                  name: "work_pool_move",
-                  args: { stage: stages.review, body: "Fixed; recheck" },
-                  executionId: "move",
-                };
-              }
-              yield { type: "done", text: "Synthetic executor report" };
-            },
-          },
-          connector: {
-            describe: () => ({
-              id: "test-t3",
-              contractVersion: "1",
-              adapterVersion: "1",
-              capabilities: { discover: true, oauth: false, secretsBrokered: false },
-            }),
-            discoverTools: async () => [tool],
-            async *execute(call) {
-              expect(call).toMatchObject({ tool: toolName, args: sendArgs, route: tool.route });
-              calls.push(call.tool);
-              yield { type: "result", data: receipt };
-            },
-          },
-          jobs,
-          workPool: makePool(),
-          sandbox,
-          memory: { read: async () => ({ documents: [] }) } as unknown as MemoryStore,
-          memoryProviders: { resolve: async () => null },
-          home: new LocalAgentHomeStore(dir, prisma),
-          secretStore: new EncryptedSecretStore("fixture-encryption-key"),
-          secrets: [],
-        });
-      try {
-        await makeExecutor().continueRun(fixAssignment.runId!, "send-worker");
-        await expect(
-          prisma.run.findUnique({
-            where: { id: fixAssignment.runId! },
-            select: { status: true, error: true },
-          }),
-        ).resolves.toEqual({ status: "completed", error: null });
-        expect(calls).toEqual([toolName]);
-        await expect(
-          prisma.t3ThreadBinding.findUnique({ where: { id: bindingId } }),
-        ).resolves.toMatchObject({
-          runId: "executor-fix",
-          workPoolRunId: fixAssignment.runId,
-          watching: true,
-          messageId: "user-fix",
-        });
-        expect(
-          await applyT3PushObservation(t3Deps, [original.serverId], original.t3ThreadId, {
-            ...oldTerminal,
-            source: "push",
-            status: "failed",
-          }),
-        ).toBe(0);
-        await expect(
-          prisma.run.findUnique({ where: { id: fixAssignment.runId! } }),
-        ).resolves.toMatchObject({
-          status: "completed",
-          workPoolConclusionMessageId: null,
-        });
+      expect(await work.describeAssignment(channelRun)).toBeUndefined();
+      expect(await work.tool(channelRun, "work_pool_list", {})).toEqual({
+        error: "This run has no work pool access",
+      });
 
-        const recoveredJobs = { ...jobs, enqueue: vi.fn(async (_job: BackgroundJob) => {}) };
-        const restarted = {
-          ...t3Deps,
-          jobs: recoveredJobs,
-          readThread: async () => ({
-            ok: true as const,
-            data: {
-              thread: {
-                threadId: original.t3ThreadId,
-                status: "idle",
-                latestRunId: "executor-fix",
-              },
-              recentRuns: [{ runId: "executor-fix", status: "completed" }],
-            },
-          }),
-        };
-        await prisma.t3ThreadBinding.update({
-          where: { id: bindingId },
-          data: { nextCheckAt: new Date(Date.now() - 120_000) },
-        });
-        await reconcileT3ThreadWatches(restarted);
-        expect(recoveredJobs.enqueue.mock.calls.map(([job]) => job.payload)).toEqual([
-          { bindingId },
-        ]);
-        await pollT3Thread(restarted, bindingId);
-        expect(
-          await applyT3PushObservation(t3Deps, [original.serverId], original.t3ThreadId, {
-            ...oldTerminal,
-            source: "push",
-            latestRunId: "executor-fix",
-          }),
-        ).toBe(0);
-        const carriers = await prisma.run.findMany({
-          where: { spaceId, clientNonce: { endsWith: ":terminal:executor-fix" } },
-        });
-        expect(carriers).toMatchObject([
-          {
-            botId: coding.botId,
-            threadId: coding.threadId,
-            workPoolSourceRunId: fixAssignment.runId,
-          },
-        ]);
-        await makeExecutor().continueRun(carriers[0]!.id, "wake-worker");
-        await settleT3WakeDelivery(restarted, bindingId);
-        const fixed = await prisma.run.findUniqueOrThrow({ where: { id: fixAssignment.runId! } });
-        expect(fixed.workPoolResult).toBe("review");
-        await expect(
-          prisma.message.findUnique({ where: { id: fixed.workPoolConclusionMessageId! } }),
-        ).resolves.toMatchObject({
-          threadId: coding.threadId,
-          blocks: [
-            {
-              kind: "text",
-              text: "I sent the [work item](https://github.com/fixture/repo/issues/1) for review.",
-            },
-          ],
-        });
-        await expect(
-          prisma.t3ThreadBinding.findUnique({ where: { id: bystanderId } }),
-        ).resolves.toMatchObject({
-          watching: false,
-          wakeRunId: null,
-        });
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-      expect(await work.tick()).toBe(1);
-      const recheck = await lease((await runFor("first"))!.runId!);
-      expect(await work.tool(recheck, "work_pool_claim", {})).toEqual({ owner: "Review" });
+      // Stage mutation succeeds with receipt, immediate readback fails -> reconciles receipt & notifies.
+      const readbackItem = makeItem("108", stages.testing);
+      items.push(readbackItem);
+      const rbRun = await createLeasedRun(botsByName.Testing!, "user");
+      expect(await work.tool(rbRun, "work_pool_claim", { itemId: "108" })).toEqual({
+        owner: "Testing",
+      });
+      const rbHolding = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Testing!.id,
+          userId,
+          title: "Card 108 testing",
+          threadId: botsByName.Testing!.threadId,
+          next: { afterMinutes: 15 },
+        },
+      );
+      const rbHoldingId = "item" in rbHolding ? rbHolding.item.id : "";
+      expect(await work.linkHolding(rbRun, "108", rbHoldingId)).toBe(true);
+      sentNotifications.length = 0;
+      failReadAfterStageWriteOnce = true;
       expect(
-        await work.tool(recheck, "work_pool_move", {
-          stage: stages.testing,
-          body: "Original finding cleared; test the reviewed head",
+        await work.tool(rbRun, "work_pool_move", {
+          itemId: "108",
+          stage: stages.acceptance,
+          body: "Verified ready for acceptance",
         }),
-      ).toEqual({ stage: stages.testing, owner: null });
-      expect(await work.tick()).toBe(1);
-      const testing = (await runFor("first"))!;
-      expect(testing.botName).toBe("Testing");
-      expect(testing.run?.task.prompt).toContain(
-        "Original finding cleared; test the reviewed head",
+      ).toEqual({
+        stage: stages.acceptance,
+        owner: null,
+        holdingClosed: true,
+      });
+      expect(
+        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: rbHoldingId } }),
+      ).toMatchObject({ status: "done", closedOutcome: expect.stringContaining("handed_off:") });
+      expect((await runFor("108"))?.pendingWrite).toBeNull();
+      expect(sentNotifications).toContainEqual(
+        expect.objectContaining({
+          kind: "ready",
+          botId: botsByName.Testing!.id,
+          body: expect.stringContaining("Card 108"),
+        }),
       );
 
-      project.public = true;
-      await expect(makePool().tick()).rejects.toThrow("requires a private GitHub Project");
+      // T3 ends and wakes the role Bot (trigger: work_pool), the Bot asks Owner, the T3 binding
+      // closes, and Owner answers to resume the run -> regular role-Bot work_pool_* access with
+      // explicit itemId still succeeds.
+      const t3ResumeItem = makeItem("109", stages.development);
+      items.push(t3ResumeItem);
+      const t3InitialRun = await createLeasedRun(botsByName.Coding!, "user");
+      expect(await work.tool(t3InitialRun, "work_pool_claim", { itemId: "109" })).toEqual({
+        owner: "Coding",
+      });
+      await prisma.run.update({ where: { id: t3InitialRun.id }, data: { status: "completed" } });
+      const t3Binding = await prisma.t3ThreadBinding.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          serverId: "t3-fixture-server",
+          t3ThreadId: `t3-ask-resume-${spaceId.slice(0, 8)}`,
+          workPoolRunId: t3InitialRun.id,
+          watching: true,
+        },
+      });
+      const t3AskTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          status: "queued",
+          prompt: "T3 research finished",
+        },
+      });
+      const t3WakeRun = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          taskId: t3AskTask.id,
+          status: "waiting_input",
+          trigger: WORK_POOL_TRIGGER,
+          origin: WORK_POOL_TRIGGER,
+          clientNonce: t3WakeNonce(t3Binding.id, "terminal:research-1"),
+          workPoolSourceRunId: t3InitialRun.id,
+        },
+      });
+      await prisma.t3ThreadBinding.update({
+        where: { id: t3Binding.id },
+        data: { watching: false, wakeKey: null, wakeRunId: null },
+      });
+      const resumedT3Wake = await lease(t3WakeRun.id);
+      expect(await work.continuationRunId(resumedT3Wake, t3Binding.id)).toBeUndefined();
+      const resumedDesc = await work.describeAssignment(resumedT3Wake, t3Binding.id);
+      expect(resumedDesc).toMatchObject({
+        moveTargets: expect.arrayContaining([stages.review]),
+      });
+      expect(resumedDesc?.runId).toBeUndefined();
+      expect(await work.tool(resumedT3Wake, "work_pool_read", {}, t3Binding.id)).toMatchObject({
+        error: expect.stringContaining("itemId"),
+      });
+      expect(await work.tool(resumedT3Wake, "work_pool_list", {}, t3Binding.id)).toMatchObject({
+        stages: [stages.development],
+        items: expect.arrayContaining([expect.objectContaining({ itemId: "109" })]),
+      });
+      expect(
+        await work.tool(
+          resumedT3Wake,
+          "work_pool_move",
+          {
+            itemId: "109",
+            stage: stages.review,
+            body: "Resumed after owner answer, ready for review",
+          },
+          t3Binding.id,
+        ),
+      ).toEqual({
+        stage: stages.review,
+        owner: null,
+      });
+      expect(t3ResumeItem.stage.name).toBe(stages.review);
+      expect(t3ResumeItem.owner).toBeNull();
+      t3ResumeItem.stage = { ...t3ResumeItem.stage, name: stages.acceptance, updatedAt: "v9" };
+
+      // Exhausted unclaimed fallback restarts cleanly when the item revision changes (body edited),
+      // and board wakes respect configured HOLDING_MAX_WAKES_PER_BOT_HOUR.
+      for (const prior of items) {
+        if (prior.stage.name === stages.development || prior.owner?.text === "Coding") {
+          prior.stage = { ...prior.stage, name: stages.acceptance, updatedAt: "v9" };
+          prior.owner = null;
+        }
+      }
+      await prisma.scratchpadItem.updateMany({
+        where: { botId: botsByName.Coding!.id, kind: "held", status: "open" },
+        data: { status: "done" },
+      });
+      await prisma.run.updateMany({
+        where: { spaceId },
+        data: {
+          status: "completed",
+          createdAt: new Date(currentClock.getTime() - 2 * 60 * 60_000),
+        },
+      });
+      const revRestart = makeItem("112", stages.development, currentClock.toISOString());
+      items.push(revRestart);
+      // Advance 65m so hourly budget is clean and item is >30m unclaimed.
+      currentClock = new Date(currentClock.getTime() + 65 * 60_000);
+      expect(await work.tick()).toBe(1);
+      await prisma.run.updateMany({
+        where: { botId: botsByName.Coding!.id, status: "queued" },
+        data: { status: "completed", createdAt: currentClock },
+      });
+      currentClock = new Date(currentClock.getTime() + 31 * 60_000);
+      expect(await work.tick()).toBe(1);
+      await prisma.run.updateMany({
+        where: { botId: botsByName.Coding!.id, status: "queued" },
+        data: { status: "completed", createdAt: currentClock },
+      });
+      expect((await runFor("112"))?.redispatches).toBe(2);
+      // 3rd tick with unchanged revision exhausts and stops reminding.
+      currentClock = new Date(currentClock.getTime() + 31 * 60_000);
+      expect(await work.tick()).toBe(0);
+      // Editing the item body changes its revision -> fallback cycle restarts with redispatches=1!
+      revRestart.content.body = "Updated specification after exhaustion";
+      currentClock = new Date(currentClock.getTime() + 65 * 60_000);
+      expect(await work.tick()).toBe(1);
+      expect((await runFor("112"))?.redispatches).toBe(1);
+      await prisma.run.updateMany({
+        where: { botId: botsByName.Coding!.id, status: "queued" },
+        data: { status: "completed", createdAt: currentClock },
+      });
+      // Configured HOLDING_MAX_WAKES_PER_BOT_HOUR=1 caps a second board wake within the same hour.
+      vi.stubEnv("HOLDING_MAX_WAKES_PER_BOT_HOUR", "1");
+      try {
+        revRestart.content.body = "Another edit within the same hour";
+        currentClock = new Date(currentClock.getTime() + 31 * 60_000);
+        expect(await work.tick()).toBe(0);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      // Overnight (23:30 Asia/Shanghai = 15:30 UTC), tick() skips fallback wake creation,
+      // and resumes once active hours begin next morning (09:30 Asia/Shanghai = 01:30 UTC).
+      const savedBeforeOvernightTick = currentClock;
+      currentClock = new Date("2026-12-07T15:30:00.000Z");
+      expect(await work.tick()).toBe(0);
+      currentClock = new Date("2026-12-08T01:30:00.000Z");
+      expect(await work.tick()).toBe(1);
+      await prisma.run.updateMany({
+        where: { botId: botsByName.Coding!.id, status: "queued" },
+        data: { status: "completed", createdAt: currentClock },
+      });
+      currentClock = savedBeforeOvernightTick;
+      revRestart.stage = { ...revRestart.stage, name: stages.acceptance, updatedAt: "v9" };
+
+      // 13. Destination stage already matches target without a saved receipt -> verification
+      //     attempts count toward exhaustion and escalate stuck instead of looping forever.
+      const unverifiedItem = makeItem("113", stages.development);
+      items.push(unverifiedItem);
+      const uvTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          status: "completed",
+          prompt: "unverified stage receipt",
+        },
+      });
+      const uvRun = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          taskId: uvTask.id,
+          status: "completed",
+          trigger: WORK_POOL_TRIGGER,
+          origin: WORK_POOL_TRIGGER,
+        },
+      });
+      const uvHolding = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Coding!.id,
+          userId,
+          title: "Card 113 unverified handoff",
+          threadId: botsByName.Coding!.threadId,
+          next: { afterMinutes: 30 },
+        },
+      );
+      const uvHoldingId = "item" in uvHolding ? uvHolding.item.id : "";
+      await prisma.workPoolDispatch.create({
+        data: {
+          poolId,
+          itemId: "113",
+          revision: "uv-rev-113",
+          stage: stages.development,
+          stageVersion: "stage-113:v1",
+          botId: botsByName.Coding!.id,
+          botName: "Coding",
+          spaceId,
+          userId,
+          runId: uvRun.id,
+          holdingId: uvHoldingId,
+          claimed: true,
+          progressed: true,
+          pendingWrite: {
+            step: "stage",
+            key: "uv-key-113",
+            target: stages.review,
+            owner: null,
+            ownerVersion: null,
+            runId: uvRun.id,
+            handoffSummary: "Moved without receipt",
+            retryAttempts: 3,
+            nextRetryAt: new Date(currentClock.getTime() - 1_000).toISOString(),
+          },
+        },
+      });
+      // Board shows target stage, but saved pendingWrite has no receipt so reconcile() cannot confirm it.
+      unverifiedItem.stage = { id: "stage-113", name: stages.review, updatedAt: "v2" };
+      sentNotifications.length = 0;
+      expect(await work.tick()).toBe(0);
+      expect((await runFor("113"))?.pendingWrite).toMatchObject({
+        retryExhausted: true,
+        retryAttempts: 4,
+      });
+      expect(
+        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: uvHoldingId } }),
+      ).toMatchObject({ status: "open", attentionAt: expect.any(Date) });
+      expect(sentNotifications).toContainEqual(
+        expect.objectContaining({
+          kind: "stuck",
+          botId: botsByName.Coding!.id,
+          body: expect.stringContaining("Card 113"),
+        }),
+      );
+
+      // 14. Unverified clear_owner (board owner is null without a saved receipt) counts toward
+      //     retry exhaustion instead of looping forever.
+      const uvOwnerItem = makeItem("114", stages.development);
+      items.push(uvOwnerItem);
+      const uvOwnerTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          status: "completed",
+          prompt: "unverified owner clear",
+        },
+      });
+      const uvOwnerRun = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          taskId: uvOwnerTask.id,
+          status: "completed",
+          trigger: WORK_POOL_TRIGGER,
+          origin: WORK_POOL_TRIGGER,
+        },
+      });
+      const uvOwnerHolding = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Coding!.id,
+          userId,
+          title: "Card 114 unverified clear_owner",
+          threadId: botsByName.Coding!.threadId,
+          next: { afterMinutes: 30 },
+        },
+      );
+      const uvOwnerHoldingId = "item" in uvOwnerHolding ? uvOwnerHolding.item.id : "";
+      await prisma.workPoolDispatch.create({
+        data: {
+          poolId,
+          itemId: "114",
+          revision: "uv-owner-rev-114",
+          stage: stages.development,
+          stageVersion: "stage-114:v1",
+          botId: botsByName.Coding!.id,
+          botName: "Coding",
+          spaceId,
+          userId,
+          runId: uvOwnerRun.id,
+          holdingId: uvOwnerHoldingId,
+          claimed: true,
+          progressed: true,
+          pendingWrite: {
+            step: "clear_owner",
+            key: "uv-owner-key-114",
+            target: stages.review,
+            owner: null,
+            ownerVersion: null,
+            runId: uvOwnerRun.id,
+            handoffSummary: "Cleared owner without receipt",
+            retryAttempts: 3,
+            nextRetryAt: new Date(currentClock.getTime() - 1_000).toISOString(),
+          },
+        },
+      });
+      sentNotifications.length = 0;
+      expect(await work.tick()).toBe(0);
+      expect((await runFor("114"))?.pendingWrite).toMatchObject({
+        retryExhausted: true,
+        retryAttempts: 4,
+      });
+      expect(
+        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: uvOwnerHoldingId } }),
+      ).toMatchObject({ status: "open", attentionAt: expect.any(Date) });
+      expect(sentNotifications).toContainEqual(
+        expect.objectContaining({
+          kind: "stuck",
+          botId: botsByName.Coding!.id,
+          body: expect.stringContaining("Card 114"),
+        }),
+      );
+
+      // 15. Destination-stage Bot calling work_pool_claim on an item whose source dispatch
+      //     still has an unresolved pendingWrite gets needs_verification without wiping pendingWrite.
+      const reviewCheckTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Review!.id,
+          threadId: botsByName.Review!.threadId,
+          status: "queued",
+          prompt: "Check review stage",
+        },
+      });
+      const reviewCheckRun = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Review!.id,
+          threadId: botsByName.Review!.threadId,
+          taskId: reviewCheckTask.id,
+          status: "queued",
+          trigger: "user",
+        },
+      });
+      const leasedReviewCheck = await lease(reviewCheckRun.id);
+      expect(
+        await work.tool(leasedReviewCheck, "work_pool_claim", { itemId: "113" }),
+      ).toMatchObject({
+        status: "needs_verification",
+      });
+      expect(await runFor("113")).toMatchObject({
+        botId: botsByName.Coding!.id,
+        runId: uvRun.id,
+        pendingWrite: expect.objectContaining({
+          step: "stage",
+          retryExhausted: true,
+        }),
+      });
+      await prisma.run.update({
+        where: { id: reviewCheckRun.id },
+        data: { status: "completed" },
+      });
+
+      // Public GitHub Projects are rejected.
+      publicProject = true;
+      await expect(work.tick()).rejects.toThrow("requires a private GitHub Project");
+      await expect(work.scanStages()).rejects.toThrow("requires a private GitHub Project");
     } finally {
-      await prisma.workPoolDispatch.deleteMany({ where: { poolId: `${config.organization}/1` } });
+      await prisma.workPoolDispatch.deleteMany({ where: { poolId } });
       await prisma.t3ThreadBinding.deleteMany({ where: { spaceId } });
       await prisma.organization.deleteMany({ where: { id: organizationId } });
       await prisma.user.deleteMany({ where: { id: userId } });
       await prisma.$disconnect();
       await pool.end();
     }
-  });
+  }, 60_000);
 });
 
-it("offers work pool tools only on its configured background runs", () => {
+it("offers work pool tools to configured role Bots across triggers", () => {
   const options = {
     graphicalToolsAllowed: false,
     groupId: null,
@@ -791,15 +1292,48 @@ it("offers work pool tools only on its configured background runs", () => {
     messagingChannelRun: false,
   };
   const names = (trigger: string, enabled: boolean) =>
-    selectBuiltinToolsForRun({ ...options, trigger, workPoolEnabled: enabled })
+    selectBuiltinToolsForRun({
+      ...options,
+      trigger,
+      workPoolEnabled: enabled,
+      workPoolMoveTargets: ["Review fixture"],
+    })
       .map(({ name }) => name)
       .filter(isWorkPoolTool);
-  expect(names("user", true)).toEqual([]);
-  expect(names(WORK_POOL_TRIGGER, false)).toEqual([]);
-  expect(names(WORK_POOL_TRIGGER, true)).toEqual([
+  const expectedTools = [
+    "work_pool_list",
     "work_pool_read",
     "work_pool_claim",
     "work_pool_comment",
     "work_pool_move",
-  ]);
+  ];
+  expect(names("user", false)).toEqual([]);
+  expect(names(WORK_POOL_TRIGGER, false)).toEqual([]);
+  expect(names("user", true)).toEqual(expectedTools);
+  expect(names(HOLDING_TRIGGER, true)).toEqual(expectedTools);
+  expect(names("cloud_agent", true)).toEqual(expectedTools);
+  expect(names("bot_message", true)).toEqual(expectedTools);
+  expect(names(WORK_POOL_TRIGGER, true)).toEqual(expectedTools);
+  expect(
+    selectBuiltinToolsForRun({
+      ...options,
+      messagingChannelRun: true,
+      trigger: "messaging",
+      workPoolEnabled: true,
+      workPoolMoveTargets: ["Review fixture"],
+    })
+      .map(({ name }) => name)
+      .filter(isWorkPoolTool),
+  ).toEqual([]);
+  const { listed } = partitionRuntimeTools(
+    selectBuiltinToolsForRun({
+      ...options,
+      trigger: HOLDING_TRIGGER,
+      workPoolEnabled: true,
+      workPoolMoveTargets: ["Review fixture"],
+    }),
+  );
+  expect(listed.map(({ name }) => name)).toContain("work_pool_list");
+  expect(listed.map(({ name }) => name)).toContain("work_pool_comment");
+  expect(listed.map(({ name }) => name)).toContain("work_pool_move");
 });
