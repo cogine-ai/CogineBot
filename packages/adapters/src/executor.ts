@@ -3236,11 +3236,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const workPoolRun = { ...run, workerId, fence };
         const workPoolBindingId =
           run.trigger === WORK_POOL_TRIGGER ? t3WakeBindingId(run.clientNonce) : undefined;
-        const workPoolAssignment = await deps.workPool?.describeAssignment(
-          workPoolRun,
-          workPoolBindingId,
-          context.signal,
-        );
+        const workPoolAssignment =
+          messagingChannelRun || thread.externalConversationId
+            ? undefined
+            : await deps.workPool?.describeAssignment(
+                workPoolRun,
+                workPoolBindingId,
+                context.signal,
+              );
         const workPoolRoot = workPoolAssignment?.runId;
         const workPoolMessageReport = Boolean(
           run.workPoolReportStatus &&

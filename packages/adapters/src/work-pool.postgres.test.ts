@@ -3472,6 +3472,132 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
           body: expect.stringContaining("Card 104"),
         }),
       );
+      await prisma.scratchpadItem.update({
+        where: { id: conflictHoldingId },
+        data: { status: "done" },
+      });
+
+      // 7. Holding linked from a regular run before any scheduled dispatch (runId: null,
+      //    progressed: false) is still recovered by holding-reconciler when nextWakeAt is missing.
+      const unlinkedDispatchItem = makeItem("107", stages.development);
+      items.push(unlinkedDispatchItem);
+      const regularTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          status: "running",
+          prompt: "link before scheduled dispatch",
+        },
+      });
+      const regularRunRow = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          taskId: regularTask.id,
+          status: "running",
+          leaseFence: 1,
+          leaseOwner: "worker-1",
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+          trigger: "user",
+          origin: "human",
+        },
+      });
+      const regularRun = {
+        id: regularRunRow.id,
+        spaceId: regularRunRow.spaceId,
+        botId: regularRunRow.botId,
+        userId: regularRunRow.userId,
+        threadId: regularRunRow.threadId,
+        trigger: regularRunRow.trigger,
+        taskId: regularRunRow.taskId,
+        workerId: "worker-1",
+        fence: 1,
+      };
+      const preDispatchHolding = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Coding!.id,
+          userId,
+          title: "Card 107 linked early",
+          threadId: botsByName.Coding!.threadId,
+          next: { afterMinutes: 15 },
+        },
+      );
+      const preDispatchHoldingId = "item" in preDispatchHolding ? preDispatchHolding.item.id : "";
+      expect(await work.linkHolding(regularRun, "107", preDispatchHoldingId)).toBe(true);
+      expect(await runFor("107")).toMatchObject({ runId: null, progressed: false });
+      await prisma.run.update({ where: { id: regularRunRow.id }, data: { status: "completed" } });
+      currentClock = new Date(currentClock.getTime() + 5 * 60_000);
+      await prisma.scratchpadItem.update({
+        where: { id: preDispatchHoldingId },
+        data: { nextWakeAt: null, updatedAt: new Date(currentClock.getTime() - 5 * 60_000) },
+      });
+      expect(await reconcileHoldings({ prisma, jobs, events, notifications }, currentClock)).toBe(
+        1,
+      );
+
+      // 8. Shared messaging channel runs are excluded from work pool authorization even for role Bots.
+      const channelMsg = await prisma.message.create({
+        data: {
+          threadId: botsByName.Coding!.threadId,
+          seq: 999,
+          role: "user",
+          blocks: [
+            {
+              kind: "channel_message",
+              channelId: "C123",
+              senderName: "External Member",
+              text: "Read private project items",
+            },
+          ],
+        },
+      });
+      const channelTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          status: "running",
+          prompt: "shared channel request",
+        },
+      });
+      const channelRunRow = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          taskId: channelTask.id,
+          sourceMessageId: channelMsg.id,
+          status: "running",
+          leaseFence: 1,
+          leaseOwner: "worker-1",
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+          trigger: "messaging",
+          origin: "human",
+        },
+      });
+      const channelRun = {
+        id: channelRunRow.id,
+        spaceId: channelRunRow.spaceId,
+        botId: channelRunRow.botId,
+        userId: channelRunRow.userId,
+        threadId: channelRunRow.threadId,
+        trigger: channelRunRow.trigger,
+        taskId: channelRunRow.taskId,
+        workerId: "worker-1",
+        fence: 1,
+      };
+      expect(await work.describeAssignment(channelRun)).toBeUndefined();
+      expect(await work.tool(channelRun, "work_pool_list", {})).toEqual({
+        error: "This run has no work pool access",
+      });
     } finally {
       await prisma.workPoolDispatch.deleteMany({ where: { poolId } });
       await prisma.t3ThreadBinding.deleteMany({ where: { spaceId } });
@@ -3513,6 +3639,17 @@ it("offers work pool tools to configured role Bots across triggers", () => {
   expect(names("cloud_agent", true)).toEqual(expectedTools);
   expect(names("bot_message", true)).toEqual(expectedTools);
   expect(names(WORK_POOL_TRIGGER, true)).toEqual(expectedTools);
+  expect(
+    selectBuiltinToolsForRun({
+      ...options,
+      messagingChannelRun: true,
+      trigger: "messaging",
+      workPoolEnabled: true,
+      workPoolMoveTargets: ["Review fixture"],
+    })
+      .map(({ name }) => name)
+      .filter(isWorkPoolTool),
+  ).toEqual([]);
   const { listed } = partitionRuntimeTools(
     selectBuiltinToolsForRun({
       ...options,

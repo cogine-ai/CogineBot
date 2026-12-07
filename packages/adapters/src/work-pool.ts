@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { JobPublisher, NotificationProvider } from "@rakazo/adapter-kit";
 import { runContinueJob } from "@rakazo/adapter-kit";
+import type { MessageBlock } from "@rakazo/contracts";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
-import { ACTIVE_RUN_STATUSES } from "@rakazo/core";
+import { ACTIVE_RUN_STATUSES, isMessagingChannelRun } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents, WorkPoolDispatch } from "@rakazo/db";
 import {
   appendEventInTransaction,
@@ -1219,6 +1220,8 @@ export function createWorkPool(deps: {
         holdingId: true,
         createdAt: true,
         bot: { select: { name: true } },
+        thread: { select: { externalConversationId: true } },
+        sourceMessage: { select: { blocks: true } },
       },
     });
   }
@@ -1230,6 +1233,15 @@ export function createWorkPool(deps: {
     if (run.spaceId !== config.spaceId) return undefined;
     const current = await liveRun(store, run);
     if (!current || current.workPoolMessageRootId) return undefined;
+    if (
+      current.thread.externalConversationId ||
+      isMessagingChannelRun(
+        current.trigger,
+        current.sourceMessage?.blocks as MessageBlock[] | undefined,
+      )
+    ) {
+      return undefined;
+    }
     const member = await store.spaceMember.findUnique({
       where: { spaceId_userId: { spaceId: run.spaceId, userId: run.userId } },
       select: { id: true },
