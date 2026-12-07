@@ -199,6 +199,7 @@ export function selectBuiltinToolsForRun(options: {
           "generate_secret",
           "notify_owner",
         ].includes(tool.name) &&
+          !tool.name.startsWith("work_pool_") &&
           !tool.name.startsWith("holding_") &&
           !tool.name.startsWith("scratchpad_") &&
           !tool.name.startsWith("ticket_"))),

@@ -107,6 +107,7 @@ async function workPoolHandlesMissingPlan(
   const dispatch = await tx.workPoolDispatch.findFirst({
     where: { holdingId: holding.id },
     select: {
+      runId: true,
       botId: true,
       spaceId: true,
       progressed: true,
@@ -115,7 +116,7 @@ async function workPoolHandlesMissingPlan(
       run: { select: { spaceId: true } },
     },
   });
-  if (!dispatch) return false;
+  if (!dispatch || !dispatch.runId) return false;
   const sameScope =
     (dispatch.spaceId ?? dispatch.run?.spaceId) === holding.spaceId &&
     dispatch.botId === holding.botId;

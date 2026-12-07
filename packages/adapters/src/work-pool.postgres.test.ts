@@ -80,6 +80,8 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
     const items: ReturnType<typeof makeItem>[] = [];
     let failStageWrite = false;
     let publicProject = false;
+    let failReadAfterStageWriteOnce = false;
+    let failNextItemRead = false;
     const sentNotifications: NotificationMessage[] = [];
     const notifications = {
       send: vi.fn(async (message: NotificationMessage) => {
@@ -114,6 +116,10 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
         case "WorkPoolProject":
           return Response.json({ data: { organization: { projectV2: proj } } });
         case "WorkPoolItem":
+          if (failNextItemRead) {
+            failNextItemRead = false;
+            return new Response(null, { status: 503 });
+          }
           return Response.json({
             data: { node: items.find(({ id }) => id === variables.id) ?? null },
           });
@@ -128,6 +134,10 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
               name: input.value.singleSelectOptionId,
               updatedAt: `moved-${Date.now()}-${Math.random()}`,
             };
+            if (failReadAfterStageWriteOnce) {
+              failReadAfterStageWriteOnce = false;
+              failNextItemRead = true;
+            }
           }
           return Response.json({
             data: { updateProjectV2ItemFieldValue: { projectV2Item: entry } },
@@ -692,6 +702,10 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       expect(sentNotifications).toContainEqual(
         expect.objectContaining({ kind: "stuck", botId: botsByName.Coding!.id }),
       );
+      await prisma.scratchpadItem.update({
+        where: { id: conflictHoldingId },
+        data: { status: "done" },
+      });
 
       // A progressed holding missing nextWakeAt is recovered by holding-reconciler.
       const progItem = makeItem("106", stages.development);
@@ -738,6 +752,149 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
         },
       });
       expect(progWake).not.toBeNull();
+      await prisma.run.update({
+        where: { id: progWake!.id },
+        data: { status: "completed", completedAt: currentClock },
+      });
+      await prisma.scratchpadItem.update({
+        where: { id: progHoldingId },
+        data: { status: "done" },
+      });
+
+      // Holding linked before any scheduled dispatch (runId: null, progressed: false) is also recovered.
+      const unlinkedDispatchItem = makeItem("107", stages.development);
+      items.push(unlinkedDispatchItem);
+      const regularRun = await createLeasedRun(botsByName.Coding!, "user");
+      const preDispatchHolding = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Coding!.id,
+          userId,
+          title: "Card 107 linked early",
+          threadId: botsByName.Coding!.threadId,
+          next: { afterMinutes: 15 },
+        },
+      );
+      const preDispatchHoldingId = "item" in preDispatchHolding ? preDispatchHolding.item.id : "";
+      expect(await work.linkHolding(regularRun, "107", preDispatchHoldingId)).toBe(true);
+      expect(await runFor("107")).toMatchObject({ runId: null, progressed: false });
+      await prisma.run.update({ where: { id: regularRun.id }, data: { status: "completed" } });
+      currentClock = new Date(currentClock.getTime() + 5 * 60_000);
+      await prisma.scratchpadItem.updateMany({
+        where: { spaceId, id: { not: preDispatchHoldingId }, status: "open" },
+        data: { nextWakeAt: new Date(currentClock.getTime() + 60 * 60_000) },
+      });
+      await prisma.scratchpadItem.update({
+        where: { id: preDispatchHoldingId },
+        data: { nextWakeAt: null, updatedAt: new Date(currentClock.getTime() - 5 * 60_000) },
+      });
+      expect(await reconcileHoldings({ prisma, jobs, events, notifications }, currentClock)).toBe(
+        1,
+      );
+
+      // Shared messaging channel runs are excluded from work pool authorization even for role Bots.
+      const channelMsg = await prisma.message.create({
+        data: {
+          threadId: botsByName.Coding!.threadId,
+          seq: 999,
+          role: "user",
+          blocks: [
+            {
+              kind: "channel_message",
+              channelId: "C123",
+              senderName: "External Member",
+              text: "Read private project items",
+            },
+          ],
+        },
+      });
+      const channelTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          status: "running",
+          prompt: "shared channel request",
+        },
+      });
+      const channelRunRow = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          taskId: channelTask.id,
+          sourceMessageId: channelMsg.id,
+          status: "running",
+          leaseFence: 1,
+          leaseOwner: "worker-1",
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+          trigger: "messaging",
+          origin: "human",
+        },
+      });
+      const channelRun = {
+        id: channelRunRow.id,
+        spaceId: channelRunRow.spaceId,
+        botId: channelRunRow.botId,
+        userId: channelRunRow.userId,
+        threadId: channelRunRow.threadId,
+        trigger: channelRunRow.trigger,
+        taskId: channelRunRow.taskId,
+        workerId: "worker-1",
+        fence: 1,
+      };
+      expect(await work.describeAssignment(channelRun)).toBeUndefined();
+      expect(await work.tool(channelRun, "work_pool_list", {})).toEqual({
+        error: "This run has no work pool access",
+      });
+
+      // Stage mutation succeeds with receipt, immediate readback fails -> reconciles receipt & notifies.
+      const readbackItem = makeItem("108", stages.testing);
+      items.push(readbackItem);
+      const rbRun = await createLeasedRun(botsByName.Testing!, "user");
+      expect(await work.tool(rbRun, "work_pool_claim", { itemId: "108" })).toEqual({
+        owner: "Testing",
+      });
+      const rbHolding = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Testing!.id,
+          userId,
+          title: "Card 108 testing",
+          threadId: botsByName.Testing!.threadId,
+          next: { afterMinutes: 15 },
+        },
+      );
+      const rbHoldingId = "item" in rbHolding ? rbHolding.item.id : "";
+      expect(await work.linkHolding(rbRun, "108", rbHoldingId)).toBe(true);
+      sentNotifications.length = 0;
+      failReadAfterStageWriteOnce = true;
+      expect(
+        await work.tool(rbRun, "work_pool_move", {
+          itemId: "108",
+          stage: stages.acceptance,
+          body: "Verified ready for acceptance",
+        }),
+      ).toEqual({
+        stage: stages.acceptance,
+        owner: null,
+        holdingClosed: true,
+      });
+      expect(
+        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: rbHoldingId } }),
+      ).toMatchObject({ status: "done", closedOutcome: expect.stringContaining("handed_off:") });
+      expect((await runFor("108"))?.pendingWrite).toBeNull();
+      expect(sentNotifications).toContainEqual(
+        expect.objectContaining({
+          kind: "ready",
+          botId: botsByName.Testing!.id,
+          body: expect.stringContaining("Card 108"),
+        }),
+      );
 
       // Public GitHub Projects are rejected.
       publicProject = true;
@@ -784,6 +941,17 @@ it("offers work pool tools to configured role Bots across triggers", () => {
   expect(names("cloud_agent", true)).toEqual(expectedTools);
   expect(names("bot_message", true)).toEqual(expectedTools);
   expect(names(WORK_POOL_TRIGGER, true)).toEqual(expectedTools);
+  expect(
+    selectBuiltinToolsForRun({
+      ...options,
+      messagingChannelRun: true,
+      trigger: "messaging",
+      workPoolEnabled: true,
+      workPoolMoveTargets: ["Review fixture"],
+    })
+      .map(({ name }) => name)
+      .filter(isWorkPoolTool),
+  ).toEqual([]);
   const { listed } = partitionRuntimeTools(
     selectBuiltinToolsForRun({
       ...options,
