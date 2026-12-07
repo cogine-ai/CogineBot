@@ -173,6 +173,7 @@ test("composer grows to six rows, retains drafts and raw line breaks, and safely
     );
   });
   const { chiefId, composer } = await openChat(page, "one-line");
+  await page.getByTestId("side-panel").getByRole("button", { name: "Close panel" }).click();
   const submissions: SendPayload[] = [];
   page.on("request", (request) => {
     if (request.url().endsWith("/rpc/threads/send")) {

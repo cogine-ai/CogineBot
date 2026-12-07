@@ -121,6 +121,7 @@ test("message hover shows beside-bubble actions; reply links to parent", async (
   const stamp = Date.now();
   await signup(page, `hover-actions-${stamp}@rakazo.test`, "password12", "Hover Actions");
   await completeOnboarding(page);
+  await page.getByTestId("side-panel").getByRole("button", { name: "Close panel" }).click();
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
 
   const transcript = page.getByTestId("transcript");
