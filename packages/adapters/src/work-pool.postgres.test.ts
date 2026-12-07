@@ -8,6 +8,7 @@ import { GitHubWorkPool } from "./github-work-pool.js";
 import { processHoldingWake, reconcileHoldings } from "./holding-reconciler.js";
 import { addHoldingFromTool } from "./holding-tools.js";
 import { partitionRuntimeTools } from "./pi-agent-tools.js";
+import { t3WakeNonce } from "./t3-thread-wake.js";
 import type { WorkPoolOwnerNotice } from "./work-pool.js";
 import { createWorkPool } from "./work-pool.js";
 import { parseWorkPoolConfig } from "./work-pool-config.js";
@@ -895,6 +896,88 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
           body: expect.stringContaining("Card 108"),
         }),
       );
+
+      // T3 ends and wakes the role Bot (trigger: work_pool), the Bot asks Owner, the T3 binding
+      // closes, and Owner answers to resume the run -> regular role-Bot work_pool_* access with
+      // explicit itemId still succeeds.
+      const t3ResumeItem = makeItem("109", stages.development);
+      items.push(t3ResumeItem);
+      const t3InitialRun = await createLeasedRun(botsByName.Coding!, "user");
+      expect(await work.tool(t3InitialRun, "work_pool_claim", { itemId: "109" })).toEqual({
+        owner: "Coding",
+      });
+      await prisma.run.update({ where: { id: t3InitialRun.id }, data: { status: "completed" } });
+      const t3Binding = await prisma.t3ThreadBinding.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          serverId: "t3-fixture-server",
+          t3ThreadId: `t3-ask-resume-${spaceId.slice(0, 8)}`,
+          workPoolRunId: t3InitialRun.id,
+          watching: true,
+        },
+      });
+      const t3AskTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          status: "queued",
+          prompt: "T3 research finished",
+        },
+      });
+      const t3WakeRun = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Coding!.id,
+          threadId: botsByName.Coding!.threadId,
+          taskId: t3AskTask.id,
+          status: "waiting_input",
+          trigger: WORK_POOL_TRIGGER,
+          origin: WORK_POOL_TRIGGER,
+          clientNonce: t3WakeNonce(t3Binding.id, "terminal:research-1"),
+          workPoolSourceRunId: t3InitialRun.id,
+        },
+      });
+      await prisma.t3ThreadBinding.update({
+        where: { id: t3Binding.id },
+        data: { watching: false, wakeKey: null, wakeRunId: null },
+      });
+      const resumedT3Wake = await lease(t3WakeRun.id);
+      expect(await work.continuationRunId(resumedT3Wake, t3Binding.id)).toBeUndefined();
+      const resumedDesc = await work.describeAssignment(resumedT3Wake, t3Binding.id);
+      expect(resumedDesc).toMatchObject({
+        moveTargets: expect.arrayContaining([stages.review]),
+      });
+      expect(resumedDesc?.runId).toBeUndefined();
+      expect(await work.tool(resumedT3Wake, "work_pool_read", {}, t3Binding.id)).toMatchObject({
+        error: expect.stringContaining("itemId"),
+      });
+      expect(await work.tool(resumedT3Wake, "work_pool_list", {}, t3Binding.id)).toMatchObject({
+        stages: [stages.development],
+        items: expect.arrayContaining([expect.objectContaining({ itemId: "109" })]),
+      });
+      expect(
+        await work.tool(
+          resumedT3Wake,
+          "work_pool_move",
+          {
+            itemId: "109",
+            stage: stages.review,
+            body: "Resumed after owner answer, ready for review",
+          },
+          t3Binding.id,
+        ),
+      ).toEqual({
+        stage: stages.review,
+        owner: null,
+      });
+      expect(t3ResumeItem.stage.name).toBe(stages.review);
+      expect(t3ResumeItem.owner).toBeNull();
 
       // Public GitHub Projects are rejected.
       publicProject = true;

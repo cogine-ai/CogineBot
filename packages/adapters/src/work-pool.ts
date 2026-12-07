@@ -1536,6 +1536,26 @@ export function createWorkPool(deps: {
       .map((stageKey) => config.stages[stageKey]);
   }
 
+  async function isSupersededT3Wake(
+    store: Pick<Prisma.TransactionClient, "run">,
+    run: WorkPoolRun,
+    current: { workPoolSourceRunId: string | null; createdAt: Date },
+    bindingId?: string,
+  ): Promise<boolean> {
+    if (!bindingId || !current.workPoolSourceRunId) return false;
+    return Boolean(
+      await store.run.findFirst({
+        where: {
+          spaceId: run.spaceId,
+          workPoolSourceRunId: current.workPoolSourceRunId,
+          clientNonce: { startsWith: t3WakeNonce(bindingId, "") },
+          createdAt: { gt: current.createdAt },
+        },
+        select: { id: true },
+      }),
+    );
+  }
+
   async function assignment(
     store: Pick<
       Prisma.TransactionClient,
@@ -1925,7 +1945,7 @@ export function createWorkPool(deps: {
           }
           const role = await eligibleRoleBot(tx, run);
           if (!role) return { error: "This run has no work pool access" };
-          if (run.trigger === WORK_POOL_TRIGGER && !(await assignment(tx, run, bindingId))) {
+          if (await isSupersededT3Wake(tx, run, role.current, bindingId)) {
             return { error: "This run has no current work pool assignment" };
           }
           const scope = args.scope === "all" ? "all" : "my_stage";
@@ -1980,10 +2000,10 @@ export function createWorkPool(deps: {
         } else {
           const role = await eligibleRoleBot(tx, run);
           if (!role) return { error: "This run has no current work pool assignment" };
-          const boundEntry = await assignment(tx, run, bindingId);
-          if (run.trigger === WORK_POOL_TRIGGER && !boundEntry) {
+          if (await isSupersededT3Wake(tx, run, role.current, bindingId)) {
             return { error: "This run has no current work pool assignment" };
           }
+          const boundEntry = await assignment(tx, run, bindingId);
           if (!explicitItemId) {
             if (!boundEntry) {
               return { error: "Provide itemId from work_pool_list to choose a work pool item." };
@@ -2050,7 +2070,9 @@ export function createWorkPool(deps: {
             return (await messageAssignment(tx, run))?.entry?.runId === entry.runId;
           }
           if (usedExplicitUnbound) {
-            if (!(await eligibleRoleBot(tx, run))) return false;
+            const currentRole = await eligibleRoleBot(tx, run);
+            if (!currentRole || (await isSupersededT3Wake(tx, run, currentRole.current, bindingId)))
+              return false;
             const currentRow = await tx.workPoolDispatch.findUnique({
               where: { poolId_itemId: { poolId, itemId: entry.itemId } },
               select: { botId: true, stage: true, stageVersion: true, runId: true },
@@ -2480,8 +2502,8 @@ export function createWorkPool(deps: {
         const access = await runAsSystem("read the current work pool assignment", async () => {
           const role = await eligibleRoleBot(prisma, run);
           if (!role) return undefined;
+          if (await isSupersededT3Wake(prisma, run, role.current, bindingId)) return undefined;
           const entry = await assignment(prisma, run, bindingId);
-          if (run.trigger === WORK_POOL_TRIGGER && !entry) return undefined;
           return { role, entry };
         });
         if (!access) return undefined;
