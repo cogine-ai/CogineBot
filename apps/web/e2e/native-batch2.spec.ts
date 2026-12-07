@@ -335,8 +335,9 @@ test("Drive file selection is an independent new connection and never becomes re
   await form.getByRole("button", { name: "Back", exact: true }).click();
   await page
     .getByTestId("connection-account-old-drive")
-    .getByRole("button", { name: "Authorize again", exact: true })
+    .getByTestId("connection-account-menu")
     .click();
+  await page.getByRole("menuitem", { name: "Authorize again", exact: true }).click();
   await expect(
     form.getByRole("button", { name: "Choose accessible files", exact: true }),
   ).toHaveCount(0);

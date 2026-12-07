@@ -22,6 +22,7 @@ import {
   MessageBlock as MessageBlockSchema,
   PageTitleSchema,
   runQuotaWaitStateSchema,
+  WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import {
   ACTIVE_RUN_STATUSES,
@@ -65,6 +66,7 @@ import {
   revokePendingRoutineRetries,
   touchGroupUpdatedAt,
   updateTaskConnectionSelection,
+  writeWorkPoolConclusionInTransaction,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import {
@@ -425,7 +427,7 @@ export async function threadSnapshot(
           >`
             SELECT id, "memoryCleanupUnconfirmed", "memoryCleanupIntents", "historyCompactionGeneration" FROM threads WHERE id = ${target.threadId} FOR SHARE
           `;
-          const [messagePage, last, waitingRun, busyOrFailed, quotaRuns, attention] =
+          const [messagePage, last, waitingRun, busyOrFailed, quotaRuns, poolRuns, attention] =
             await Promise.all([
               loadMessagePage(tx, target.threadId, undefined, THREAD_MESSAGE_PAGE_SIZE),
               tx.event.findFirst({
@@ -447,7 +449,6 @@ export async function threadSnapshot(
                 where: {
                   botId: target.botId,
                   threadId: target.threadId,
-                  // Hide peer bot_message and background ticket busy/failed noise; waiting is handled above.
                   trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] },
                   status: { in: [...ACTIVE_RUN_STATUSES, "failed"] },
                 },
@@ -464,9 +465,23 @@ export async function threadSnapshot(
                 },
                 orderBy: [{ createdAt: "desc" }, { id: "desc" }],
               }),
+              tx.run.findMany({
+                where: {
+                  botId: target.botId,
+                  threadId: target.threadId,
+                  trigger: WORK_POOL_TRIGGER,
+                  status: { in: [...ACTIVE_RUN_STATUSES] },
+                },
+                orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+              }),
               loadThreadAttention(tx, [target.threadId]),
             ]);
-          const run = waitingRun ?? busyOrFailed;
+          const poolRun = poolRuns.find((run) => run.status === "running") ?? poolRuns[0];
+          const run =
+            waitingRun ??
+            (busyOrFailed && busyOrFailed.status !== "failed"
+              ? busyOrFailed
+              : (poolRun ?? busyOrFailed));
           // A failed run is only the thread's word while it is still the newest
           // terminal run; otherwise a stale failure would resurface in the
           // composer error strip on every load, forever. Instead of comparing
@@ -488,14 +503,32 @@ export async function threadSnapshot(
                 })
               : null;
           const currentRun = run?.status === "failed" && newestTerminal?.id !== run.id ? null : run;
+          const concurrentRuns =
+            currentRun?.trigger === WORK_POOL_TRIGGER &&
+            (currentRun.status === "waiting_input" || currentRun.status === "waiting_takeover")
+              ? await tx.run.findMany({
+                  where: {
+                    botId: target.botId,
+                    threadId: target.threadId,
+                    trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] },
+                    status: { in: ["queued", "leased", "running"] },
+                  },
+                  orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+                })
+              : [];
+          const liveRun =
+            concurrentRuns.find(({ status }) => status === "running") ??
+            concurrentRuns[0] ??
+            currentRun;
           const liveEvents =
-            currentRun &&
-            currentRun.status !== "waiting_limit" &&
-            isActive(currentRun.status as RunStatus)
+            liveRun &&
+            liveRun.trigger !== WORK_POOL_TRIGGER &&
+            liveRun.status !== "waiting_limit" &&
+            isActive(liveRun.status as RunStatus)
               ? await tx.event.findMany({
                   where: {
                     threadId: target.threadId,
-                    runId: currentRun.id,
+                    runId: liveRun.id,
                     type: { in: eventTypes },
                   },
                   orderBy: { seq: "asc" },
@@ -505,7 +538,8 @@ export async function threadSnapshot(
             messagePage,
             last,
             run: currentRun,
-            quotaRuns,
+            supplementalRuns: [...concurrentRuns, ...quotaRuns, ...poolRuns],
+            liveRun,
             liveEvents,
             attention,
             cleanupUnconfirmed: cleanupState?.memoryCleanupUnconfirmed === true,
@@ -520,11 +554,10 @@ export async function threadSnapshot(
     ]);
     const run = core.run ? mapRun(core.run) : null;
     // Keep the action/error primary while exposing other waits the user can still stop.
-    const supplementalWaits = core.quotaRuns
+    const supplementalRuns = core.supplementalRuns
       .filter((waiting) => waiting.id !== run?.id)
       .map(mapRun);
-    const activeRuns =
-      run && isActive(run.status) ? [run, ...supplementalWaits] : supplementalWaits;
+    const activeRuns = run && isActive(run.status) ? [run, ...supplementalRuns] : supplementalRuns;
     return {
       botId: target.botId,
       threadId: target.threadId,
@@ -536,10 +569,13 @@ export async function threadSnapshot(
       run,
       ...(includeRunActivity
         ? {
-            runActivities: projectRunActivities(core.liveEvents, core.run ? [core.run] : []),
+            runActivities: projectRunActivities(
+              core.liveEvents,
+              core.liveRun ? [core.liveRun] : [],
+            ),
           }
         : {}),
-      ...(supplementalWaits.length ? { activeRuns } : {}),
+      ...(supplementalRuns.length ? { activeRuns } : {}),
       attentionMessageId: core.attention.get(target.threadId)?.attentionMessageId ?? null,
       answerableApprovalMessageIds:
         core.attention.get(target.threadId)?.answerableApprovalMessageIds ?? [],
@@ -737,12 +773,14 @@ function mapRun(run: {
   quotaWait: Prisma.JsonValue;
 }) {
   const diagnostic =
-    run.status === "failed"
-      ? runFailureError(
-          { type: "run.failed", payload: { error: run.error } },
-          { preserveDetails: true },
-        )
-      : run.error;
+    run.trigger === WORK_POOL_TRIGGER
+      ? null
+      : run.status === "failed"
+        ? runFailureError(
+            { type: "run.failed", payload: { error: run.error } },
+            { preserveDetails: true },
+          )
+        : run.error;
   const quotaWait =
     run.status === "waiting_limit"
       ? runQuotaWaitStateSchema.safeParse(run.quotaWait).data
@@ -1700,6 +1738,15 @@ export async function stopThreadRuns(
     // whose cursor pointed at one never discards later refreshes as stale.
     let eventSeq: number | null = null;
     for (const run of cancelled) {
+      if (run.origin === WORK_POOL_TRIGGER) {
+        await tx.run.update({ where: { id: run.id }, data: { error: "cancelled_by_owner" } });
+        await writeWorkPoolConclusionInTransaction(tx, {
+          spaceId: run.spaceId,
+          threadId: target.threadId,
+          botId: run.botId,
+          runId: run.id,
+        });
+      }
       const event = await appendEventInTransaction(tx, {
         spaceId: actor.spaceId,
         threadId: target.threadId,

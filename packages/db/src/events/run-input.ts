@@ -13,6 +13,7 @@ import {
   SHARED_PAGE_UPDATE_REQUEST_KIND,
   SharedPageUpdateRequestSchema,
   sharedPageUpdateApprovalTitle,
+  WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import type { ConnectorBatchActionNames } from "@rakazo/core";
 import {
@@ -52,6 +53,7 @@ import { createThreadMessageInTransaction, findPendingAsk } from "../messages.js
 import { clearEndedRunState, runLoginGenerationKind } from "../run-secrets.js";
 import { loadRunTurnCheckpointSecretEffectId } from "../run-turn-checkpoint.js";
 import { withTransactionRetry } from "../transaction-retry.js";
+import { writeWorkPoolConclusionInTransaction } from "../work-pool-conclusion.js";
 import {
   appendEventInTransaction,
   notifyCommittedEvent,
@@ -235,6 +237,7 @@ async function commitAnswerRunInput(
       collaborationSourceSpaceId: true,
       checkpoint: true,
       quotaWait: true,
+      trigger: true,
     },
   });
   if (!run) return null;
@@ -652,9 +655,20 @@ async function commitAnswerRunInput(
         : {}),
     },
   });
+  const stateEvent =
+    run.trigger === WORK_POOL_TRIGGER
+      ? await appendEventInTransaction(tx, {
+          spaceId: input.spaceId,
+          threadId: input.threadId,
+          botId: run.botId,
+          runId: input.runId,
+          type: "run.queued",
+          payload: { trigger: WORK_POOL_TRIGGER },
+        })
+      : updated;
   return {
     threadId: updated.threadId,
-    seq: updated.seq,
+    seq: stateEvent.seq,
     ...(ordinaryApproval ? { ordinaryApproval: true } : {}),
     ...(approvalEffect
       ? {
@@ -796,7 +810,10 @@ export async function retireWaitingQuestionInTransaction(
     botId: input.botId,
     status: "waiting_input",
   };
-  const run = await tx.run.findFirst({ where, select: { taskId: true, userId: true } });
+  const run = await tx.run.findFirst({
+    where,
+    select: { taskId: true, userId: true, trigger: true },
+  });
   if (!run) return false;
   const messages = await tx.message.findMany({
     where: { threadId: input.threadId, runId: input.runId, role: "bot" },
@@ -834,6 +851,7 @@ export async function retireWaitingQuestionInTransaction(
     where,
     data: {
       status: "cancelled",
+      ...(run.trigger === WORK_POOL_TRIGGER && { error: "question_retired" }),
       completedAt: now,
       checkpoint: null,
       leaseOwner: null,
@@ -864,6 +882,7 @@ export async function retireWaitingQuestionInTransaction(
       },
     });
   }
+  if (run.trigger === WORK_POOL_TRIGGER) await writeWorkPoolConclusionInTransaction(tx, input);
   await appendEventInTransaction(tx, { ...input, type: "run.cancelled", payload: {} });
   return true;
 }

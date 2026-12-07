@@ -26,7 +26,6 @@ let read: () => Promise<Response>;
 let write: (input: Record<string, unknown>) => Promise<Response>;
 let writes: Record<string, unknown>[];
 let headers: (string | null)[];
-const busy = vi.fn();
 
 function response(value: unknown) {
   return Response.json({ json: value });
@@ -57,7 +56,7 @@ async function render(spaceId = "space-b", ownerKey = "account-a/session-a") {
   await act(async () =>
     root.render(
       <SpaceRpcProvider key={`${spaceId}/${ownerKey}`} spaceId={spaceId} ownerKey={ownerKey}>
-        <SpaceCollaborationSettings onBusyChange={busy} />
+        <SpaceCollaborationSettings />
       </SpaceRpcProvider>,
     ),
   );
@@ -68,7 +67,6 @@ beforeEach(() => {
   row = { ...original };
   writes = [];
   headers = [];
-  busy.mockReset();
   read = async () => response({ spaces: [row] });
   write = async (input) =>
     response({
@@ -129,7 +127,7 @@ for (const field of [
   });
 }
 
-it("keeps the intended value across CAS conflict and requires manual retry with the refreshed revision", async () => {
+it("rolls back a conflicting write and accepts a fresh toggle after refresh", async () => {
   write = async () =>
     Response.json(
       { json: { defined: false, code: "CONFLICT", status: 409, message: "Changed" } },
@@ -137,18 +135,19 @@ it("keeps the intended value across CAS conflict and requires manual retry with 
     );
   await render();
   await act(async () => toggle().click());
-  await click("Save");
   expect(container.textContent).toContain("This setting changed elsewhere. Refresh before saving.");
-  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  expect(toggle().getAttribute("aria-checked")).toBe("true");
   expect(toggle().getAttribute("aria-disabled")).toBe("true");
-  expect(button("Save").disabled).toBe(true);
+  expect(
+    [...container.querySelectorAll("button")].some((item) => item.textContent === "Save"),
+  ).toBe(false);
   row.collaborationRevision = 10;
   await click("Refresh");
-  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  expect(toggle().getAttribute("aria-checked")).toBe("true");
   expect(writes).toHaveLength(1);
   write = async (input) =>
     response({ ...input, collaborationRevision: 11, canManageCollaboration: true });
-  await click("Save");
+  await act(async () => toggle().click());
   expect(writes[1]).toEqual({
     spaceId: "space-b",
     allowBotCollaboration: false,
@@ -178,22 +177,25 @@ for (const receipt of [
     canManageCollaboration: true,
   },
 ]) {
-  it(`preserves intent after an unconfirmed receipt ${JSON.stringify(receipt)}`, async () => {
+  it(`rolls back an unconfirmed receipt ${JSON.stringify(receipt)}`, async () => {
     write = async () => response(receipt);
     await render();
     await act(async () => toggle().click());
-    await click("Save");
     expect(container.textContent).toContain(
       "Could not confirm this change. Refresh before saving.",
     );
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
-    expect(button("Save").disabled).toBe(true);
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect(
+      [...container.querySelectorAll("button")].some((item) => item.textContent === "Save"),
+    ).toBe(false);
     expect(container.textContent).not.toContain("Saved.");
     row.allowBotCollaboration = false;
     row.collaborationRevision = 8;
     await click("Refresh");
     expect(toggle().getAttribute("aria-checked")).toBe("false");
-    expect(button("Save").disabled).toBe(true);
+    expect(
+      [...container.querySelectorAll("button")].some((item) => item.textContent === "Save"),
+    ).toBe(false);
     expect(writes).toHaveLength(1);
     expect(container.textContent).not.toContain("Saved.");
   });
@@ -205,13 +207,14 @@ it("does not restore editing from stale policy when a recovery refresh fails", a
   };
   await render();
   await act(async () => toggle().click());
-  await click("Save");
   read = async () => {
     throw new Error("read offline");
   };
   await click("Refresh");
   expect(toggle().getAttribute("aria-disabled")).toBe("true");
-  expect(button("Save").disabled).toBe(true);
+  expect(
+    [...container.querySelectorAll("button")].some((item) => item.textContent === "Save"),
+  ).toBe(false);
   expect(writes).toHaveLength(1);
 });
 
@@ -221,9 +224,7 @@ for (const changed of ["target", "owner"] as const) {
     write = () => pending.promise;
     await render();
     await act(async () => toggle().click());
-    await click("Save");
-    expect(button("Saving…").disabled).toBe(true);
-    expect(busy).toHaveBeenLastCalledWith(true);
+    expect(toggle().getAttribute("aria-disabled")).toBe("true");
     row = {
       ...original,
       id: changed === "target" ? "space-c" : "space-b",
@@ -268,11 +269,11 @@ it("admits only one write while a save is pending", async () => {
   await render();
   await act(async () => toggle().click());
   await act(async () => {
-    button("Save").click();
-    button("Save").click();
+    toggle().click();
+    toggle().click();
   });
   expect(writes).toHaveLength(1);
-  expect(button("Saving…").disabled).toBe(true);
+  expect(toggle().getAttribute("aria-disabled")).toBe("true");
   await act(async () =>
     pending.resolve(
       response({
@@ -292,8 +293,7 @@ it("shows the fresh server value when recovery removes the owner's write capabil
   };
   await render();
   await act(async () => toggle().click());
-  await click("Save");
-  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  expect(toggle().getAttribute("aria-checked")).toBe("true");
   row.canManageCollaboration = false;
   row.collaborationRevision = 9;
   await click("Refresh");

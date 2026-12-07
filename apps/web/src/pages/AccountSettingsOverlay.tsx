@@ -11,7 +11,7 @@ import {
   Switch,
   Toggle,
 } from "@rakazo/ui-web";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -19,6 +19,8 @@ import { AccountAccess } from "../components/AccountAccess";
 import { SuccessPop } from "../components/ai/primitives";
 import { ComputersUnavailableHint } from "../components/ComputersUnavailableHint";
 import { DesktopUpdateSection } from "../components/DesktopUpdates";
+import type { SettingsSubpage } from "../components/SettingsGroup";
+import { SettingsGroup, SettingsRow } from "../components/SettingsGroup";
 import { SoftwareUpdateSection } from "../components/SoftwareUpdateSection";
 import { authClient } from "../lib/auth";
 import { getActiveUiLocale, setUiLocale } from "../lib/i18n";
@@ -46,8 +48,7 @@ export type SettingsGeneralProps = {
   name: string;
   timezone?: string | null;
   onTimezoneChange?: (timezone: string) => Promise<void>;
-  messagingEnabled?: boolean;
-  onOpenMessaging?: () => void;
+  onSubpageChange?: (page: SettingsSubpage | null) => void;
   isDeploymentOwner?: boolean;
 };
 
@@ -56,12 +57,18 @@ export function GeneralSettingsPanels({
   name,
   timezone,
   onTimezoneChange,
-  messagingEnabled = false,
-  onOpenMessaging,
+  onSubpageChange,
   isDeploymentOwner = false,
 }: SettingsGeneralProps) {
   const { t } = useLingui();
   const timezoneId = useId();
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const passwordTitle = t`Password`;
+  useLayoutEffect(() => {
+    if (!onSubpageChange || !passwordOpen) return;
+    onSubpageChange({ title: passwordTitle, back: () => setPasswordOpen(false) });
+    return () => onSubpageChange(null);
+  }, [onSubpageChange, passwordOpen, passwordTitle]);
   const [timezonePending, setTimezonePending] = useState(false);
   const [timezoneError, setTimezoneError] = useState<string | null>(null);
   const timezoneRequest = useRef(0);
@@ -113,93 +120,105 @@ export function GeneralSettingsPanels({
     });
   }
 
+  if (passwordOpen) return <ChangePasswordSection email={email} subpage />;
+
+  const canChangePassword =
+    accountSecurity?.hasPassword && accountSecurity.passwordChangeEnabled !== false;
+  const initials = name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join("")
+    .toUpperCase();
+
   return (
-    <div className="space-y-5">
-      <section className="rounded-xl border border-border px-4 py-4">
-        <h3 className="text-[15px] font-medium text-foreground">
-          <Trans>Account</Trans>
-        </h3>
-        <p className="mt-3 text-[14px] text-foreground/75">{name}</p>
-        {email ? <p className="mt-1 text-[13px] text-muted-foreground/70">{email}</p> : null}
-        <AccountAccess onSecurity={setAccountSecurity} />
-      </section>
-
-      {accountSecurity?.hasPassword && accountSecurity.passwordChangeEnabled !== false ? (
-        <ChangePasswordSection email={email} />
-      ) : null}
-
-      {messagingEnabled && onOpenMessaging ? (
-        <section className="rounded-xl border border-border px-4 py-4">
-          <h3 className="text-[15px] font-medium text-foreground">
-            <Trans>Messaging</Trans>
-          </h3>
-          <p className="mt-3 text-[13px] text-muted-foreground/70">
-            <Trans>Chat apps, group channels, and agent connections.</Trans>
-          </p>
-          <Button variant="secondary" className="mt-3 rounded-full" onClick={onOpenMessaging}>
-            <Trans>Manage messaging settings</Trans>
-          </Button>
-        </section>
-      ) : null}
-
-      <section className="rounded-xl border border-border px-4 py-4">
-        <h3 className="text-[15px] font-medium text-foreground">
-          <Trans>Appearance</Trans>
-        </h3>
-        <AppearancePicker
-          value={appearance}
-          onChange={(next) => {
-            setAppearance(next);
-            setUiAppearance(next);
-          }}
+    <div className="space-y-6">
+      <SettingsGroup title={<Trans>Account</Trans>}>
+        <AccountAccess
+          onSecurity={setAccountSecurity}
+          identity={
+            <div className="flex min-w-0 items-center gap-3">
+              <span
+                aria-hidden
+                className="grid size-10 shrink-0 place-items-center rounded-full bg-muted text-sm font-semibold"
+              >
+                {initials}
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium">{name}</p>
+                {email ? <p className="truncate text-xs text-muted-foreground">{email}</p> : null}
+              </div>
+            </div>
+          }
+          passwordAction={
+            canChangePassword && onSubpageChange ? (
+              <Button
+                variant="ghost"
+                className="h-[50px] w-full justify-between px-0"
+                onClick={() => setPasswordOpen(true)}
+              >
+                <Trans>Password</Trans>
+                <ChevronRight />
+              </Button>
+            ) : null
+          }
         />
-      </section>
+        {canChangePassword && !onSubpageChange ? <ChangePasswordSection email={email} /> : null}
+      </SettingsGroup>
 
-      <section className="rounded-xl border border-border px-4 py-4">
-        <h3 className="text-[15px] font-medium text-foreground">
-          <Trans>Language</Trans>
-        </h3>
-        <UiLocalePicker value={locale} onChange={chooseLocale} />
-      </section>
+      <SettingsGroup title={<Trans>Appearance</Trans>}>
+        <SettingsRow>
+          <span>
+            <Trans>Theme</Trans>
+          </span>
+          <AppearancePicker
+            value={appearance}
+            onChange={(next) => {
+              setAppearance(next);
+              setUiAppearance(next);
+            }}
+          />
+        </SettingsRow>
+        <SettingsRow>
+          <span>
+            <Trans>Language</Trans>
+          </span>
+          <UiLocalePicker value={locale} onChange={chooseLocale} />
+        </SettingsRow>
+        {onTimezoneChange ? (
+          <div data-testid="timezone-settings">
+            <SettingsRow>
+              <label id={timezoneId} htmlFor={`timezone-${timezoneId}`}>
+                <Trans>Timezone</Trans>
+              </label>
+              <NativeSelect
+                id={`timezone-${timezoneId}`}
+                aria-labelledby={timezoneId}
+                data-testid="timezone-select"
+                value={displayTimezone}
+                disabled={timezonePending}
+                onChange={(event) => void chooseTimezone(event.target.value)}
+                className="max-w-56"
+              >
+                {timezoneOptions(displayTimezone).map((zone) => (
+                  <NativeSelectOption key={zone} value={zone}>
+                    {zone.replaceAll("_", " ")}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </SettingsRow>
+            {timezoneError ? (
+              <p role="alert" className="text-xs text-destructive">
+                {timezoneError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+      </SettingsGroup>
 
-      {onTimezoneChange ? (
-        <section
-          className="rounded-xl border border-border px-4 py-4"
-          data-testid="timezone-settings"
-        >
-          <h3 id={timezoneId} className="text-[15px] font-medium text-foreground">
-            <Trans>Timezone</Trans>
-          </h3>
-          <NativeSelect
-            aria-labelledby={timezoneId}
-            data-testid="timezone-select"
-            value={displayTimezone}
-            disabled={timezonePending}
-            onChange={(event) => void chooseTimezone(event.target.value)}
-            className="mt-3 w-full"
-          >
-            {timezoneOptions(displayTimezone).map((zone) => (
-              <NativeSelectOption key={zone} value={zone}>
-                {zone.replaceAll("_", " ")}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          {timezoneError ? (
-            <p role="alert" className="mt-3 text-[12.5px] text-destructive">
-              {timezoneError}
-            </p>
-          ) : null}
-        </section>
-      ) : null}
-
-      {isDeploymentOwner ? (
-        <Button variant="outline" render={<Link to="/integrations/setup" />}>
-          <Trans>Server integrations</Trans>
-        </Button>
-      ) : null}
-
-      <details data-testid="advanced-settings" className="group rounded-xl border border-border">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-4 py-4 text-[14px] text-foreground/75">
+      <details data-testid="advanced-settings" className="group">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-3 text-sm text-foreground/75">
           <span className="block text-[15px] text-foreground">
             <Trans>Advanced</Trans>
           </span>
@@ -207,8 +226,8 @@ export function GeneralSettingsPanels({
             ›
           </span>
         </summary>
-        <div className="border-t border-border px-4 pb-5">
-          <div className="flex items-start gap-3 pt-5">
+        <div className="divide-y divide-border">
+          <div className="flex min-h-[50px] flex-row-reverse items-center justify-between gap-3 py-2">
             <Switch
               id={streamRepliesId}
               data-testid="response-streaming-toggle"
@@ -223,7 +242,7 @@ export function GeneralSettingsPanels({
               <Trans>Stream replies</Trans>
             </Label>
           </div>
-          <div className="flex items-start gap-3 pt-4">
+          <div className="flex min-h-[50px] flex-row-reverse items-center justify-between gap-3 py-2">
             <Switch
               id={showToolActivityId}
               data-testid="tool-activity-toggle"
@@ -241,7 +260,7 @@ export function GeneralSettingsPanels({
               <Trans>Show tool activity</Trans>
             </Label>
           </div>
-          <div className="flex items-start gap-3 pt-4">
+          <div className="flex min-h-[50px] flex-row-reverse items-center justify-between gap-3 py-2">
             <Switch
               id={loadRemoteImagesId}
               data-testid="remote-images-toggle"
@@ -261,6 +280,16 @@ export function GeneralSettingsPanels({
           </div>
         </div>
       </details>
+      {isDeploymentOwner ? (
+        <Button
+          variant="ghost"
+          className="h-[50px] w-full justify-between px-0"
+          render={<Link to="/integrations/setup" />}
+        >
+          <Trans>Server integrations</Trans>
+          <ExternalLink />
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -272,28 +301,29 @@ export function UsageSettingsPanel({
   usage?: UsageSummary | null;
   panelRef?: RefObject<HTMLDivElement | null>;
 }) {
+  const { i18n } = useLingui();
+  const number = new Intl.NumberFormat(i18n.locale);
   const missing = usage?.modelCallsMissingTotalTokens ?? 0;
   const calls = usage?.modelCalls;
   return (
-    <div
-      ref={panelRef}
-      tabIndex={-1}
-      data-testid="usage-settings"
-      className="rounded-xl border border-border px-4 py-4 outline-none"
-    >
-      <h3 className="text-[15px] font-medium text-foreground">
-        <Trans>Usage</Trans>
-      </h3>
+    <div ref={panelRef} tabIndex={-1} data-testid="usage-settings" className="outline-none">
       {usage ? (
-        <p className="mt-3 text-[14px] text-foreground/75">
-          {usage.totalTokens == null ? (
-            <Trans>{usage.runs} runs</Trans>
-          ) : (
-            <Trans>
-              {usage.runs} runs · {usage.totalTokens} tokens
-            </Trans>
+        <SettingsGroup>
+          <SettingsRow>
+            <span>
+              <Trans>Runs</Trans>
+            </span>
+            <span className="tabular-nums">{number.format(usage.runs)}</span>
+          </SettingsRow>
+          {usage.totalTokens == null ? null : (
+            <SettingsRow>
+              <span>
+                <Trans>Tokens</Trans>
+              </span>
+              <span className="tabular-nums">{number.format(usage.totalTokens)}</span>
+            </SettingsRow>
           )}
-        </p>
+        </SettingsGroup>
       ) : null}
       {missing > 0 && calls !== undefined ? (
         <p className="mt-1 text-[12.5px] text-muted-foreground">
@@ -349,7 +379,7 @@ export function UpdatesSettingsPanel({
   );
 }
 
-function ChangePasswordSection({ email }: { email?: string | null }) {
+function ChangePasswordSection({ email, subpage }: { email?: string | null; subpage?: boolean }) {
   const { t } = useLingui();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -389,11 +419,13 @@ function ChangePasswordSection({ email }: { email?: string | null }) {
   }
 
   return (
-    <section className="rounded-xl border border-border px-4 py-4">
-      <h3 className="text-[15px] font-medium text-foreground">
-        <Trans>Password</Trans>
-      </h3>
-      <div className="mt-3 grid gap-3">
+    <section className={subpage ? "max-w-xl" : "rounded-xl border border-border px-4 py-4"}>
+      {!subpage ? (
+        <h3 className="text-sm font-semibold">
+          <Trans>Password</Trans>
+        </h3>
+      ) : null}
+      <div className="grid gap-3">
         <input
           type="text"
           name="username"
@@ -487,7 +519,7 @@ function AppearancePicker({
     <fieldset
       aria-label={t`Appearance`}
       data-testid="ui-appearance-select"
-      className="mt-3 grid min-w-0 grid-cols-3 gap-1 rounded-lg bg-muted p-1"
+      className="grid min-w-0 grid-cols-3 gap-1 rounded-lg bg-muted p-1"
     >
       {options.map((option) => (
         <Toggle
@@ -495,7 +527,7 @@ function AppearancePicker({
           data-testid={`ui-appearance-${option.value}`}
           pressed={option.value === value}
           onPressedChange={() => onChange(option.value)}
-          className="text-[13px] aria-pressed:bg-background aria-pressed:shadow-sm"
+          className="text-[13px] aria-pressed:bg-primary aria-pressed:text-primary-foreground"
         >
           {option.label}
         </Toggle>

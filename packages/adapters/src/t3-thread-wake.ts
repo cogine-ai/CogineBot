@@ -10,6 +10,8 @@ export const T3_INTERRUPT_CONFIRM_MS = 15_000;
 export const T3_MESSAGE_EXCERPT_CHARS = 600;
 /** Executor messages quoted in one wake; earlier ones are left to the thread. */
 export const T3_MESSAGE_PROMPT_COUNT = 5;
+/** Give up reading after about a day and a half at the longest backoff. */
+export const T3_MAX_READ_ERRORS = 200;
 /** How often a wake still being delivered is looked at for its outcome. */
 export const T3_WAKE_SETTLE_MS = 30_000;
 /** Runs made to deliver one event: the first wake and the retries after it. */
@@ -534,7 +536,7 @@ export const T3ThreadReadResult = z
 
 export type T3ThreadPayload =
   | { source: "push"; shell: unknown }
-  | { source: "read"; read: unknown; pendingRequestIds?: string[] };
+  | { source: "read"; read: unknown; pendingRequestIds?: string[]; workPoolT3RunId?: string };
 
 /** Normalize a push shell update or a `t3_thread_read` result into one observation. */
 export function readT3ThreadObservation(payload: T3ThreadPayload): T3Observation | undefined {
@@ -571,7 +573,26 @@ export function readT3ThreadObservation(payload: T3ThreadPayload): T3Observation
   if (!parsed.success) return undefined;
   const { thread, recentRuns = [], items = [] } = parsed.data;
   const latestRunId = thread.latestRunId ?? null;
-  const status = t3ReadRunStatus(thread, recentRuns);
+  const activeRunId = thread.activeRunId ?? null;
+  const expected = payload.workPoolT3RunId;
+  const expectedRun = expected ? recentRuns.find((run) => run.runId === expected) : undefined;
+  if (expected && (activeRunId ?? latestRunId) !== expected) {
+    if (!expectedRun || !isT3TerminalStatus(expectedRun.status)) return undefined;
+    // A newer executor run owns the current timeline and pending requests.
+    return {
+      source: "read",
+      status: expectedRun.status,
+      latestRunId: expected,
+      activeRunId: null,
+      pending: null,
+      latestMessage: null,
+    };
+  }
+  const status = expected
+    ? activeRunId === null
+      ? (expectedRun?.status ?? thread.status)
+      : thread.status
+    : t3ReadRunStatus(thread, recentRuns);
   // Items arrive in thread order; the newest executor text is the one with the highest position.
   const messages = timelineMessages(items);
   const latest = items
@@ -583,7 +604,7 @@ export function readT3ThreadObservation(payload: T3ThreadPayload): T3Observation
     title: thread.title,
     status,
     latestRunId,
-    activeRunId: thread.activeRunId ?? null,
+    activeRunId,
     pending:
       (thread.pendingRequestCount ?? 0) > 0
         ? {

@@ -670,7 +670,10 @@ test("agent backup folder previews only selected content and preserves the draft
       modelKey: { provider: "anthropic", modelId: "claude-sonnet-4-6" },
     });
     await page.unroute("**/rpc/botPackages/import", capture);
-    await panel.getByRole("button", { name: "Close", exact: true }).click();
+    await page
+      .getByTestId("create-bot-form")
+      .getByRole("button", { name: "Back", exact: true })
+      .click();
     await page
       .getByTestId("create-bot-form")
       .getByRole("button", { name: "Import bot", exact: true })
@@ -782,7 +785,10 @@ test("package import survives a committed reply loss and can be recovered explic
   expect(importCalls).toBe(1);
   expect(await rpc<Bot[]>(page, "bots/list", {})).toHaveLength(before.length + 1);
   expect(accepted).not.toBeNull();
-  await panel.getByRole("button", { name: "Close", exact: true }).click();
+  await page
+    .getByTestId("create-bot-form")
+    .getByRole("button", { name: "Back", exact: true })
+    .click();
   await page
     .getByTestId("create-bot-form")
     .getByRole("button", { name: "Import bot", exact: true })
@@ -874,7 +880,7 @@ test("reviews an imported remote connection before sharing any tools", async ({
     expect(dismissBounds!.x + dismissBounds!.width).toBeLessThanOrEqual(bounds!.x + bounds!.width);
     await captureScreenshot(page, testInfo, "d021-package-backup-mcp-pending");
     await card.getByRole("button", { name: "Review tool access" }).click();
-    const settings = page.getByRole("dialog", { name: "MCP servers" });
+    const settings = page.getByTestId("user-settings");
     await expect(settings.getByText(endpoint, { exact: true })).toBeVisible();
     await expect(settings.getByText("No tools shared in this space")).toBeVisible();
     await settings.getByRole("button", { name: "Tool access", exact: true }).click();

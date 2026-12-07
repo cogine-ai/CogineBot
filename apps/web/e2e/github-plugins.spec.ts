@@ -1,7 +1,13 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import type { PluginInstallReceipt, PluginPreview } from "@rakazo/contracts";
-import { captureScreenshot, completeOnboarding, openIntegrations, signup } from "./helpers";
+import {
+  captureScreenshot,
+  completeOnboarding,
+  openIntegrationAdd,
+  openIntegrations,
+  signup,
+} from "./helpers";
 
 // Synthetic RPC responses isolate cross-surface review; API transactions are tested separately.
 function listing(
@@ -70,9 +76,7 @@ async function openPlugins(page: Page) {
   const composer = page.getByRole("combobox", { name: "Message Chief", exact: true });
   await composer.fill("Keep this draft. 保留草稿。");
   await openIntegrations(page);
-  const advanced = page.getByTestId("integrations-advanced");
-  await advanced.locator("summary").first().click();
-  await advanced.getByRole("button", { name: "GitHub plugins", exact: true }).click();
+  await openIntegrationAdd(page, "Install plugin");
   const panel = page.getByTestId("github-plugin-installs");
   await panel
     .getByRole("textbox", { name: "Plugin GitHub URL", exact: true })
@@ -220,11 +224,8 @@ test("a reopened pending installation can be explicitly cleaned up without repla
   );
   await expect(panel.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
   await panel.getByRole("button", { name: "Close", exact: true }).click();
-  await expect(panel).toHaveCount(0);
-  await page
-    .getByTestId("integrations-advanced")
-    .getByRole("button", { name: "GitHub plugins", exact: true })
-    .click();
+  await expect(panel.getByRole("textbox", { name: "Plugin GitHub URL" })).toHaveCount(0);
+  await openIntegrationAdd(page, "Install plugin");
   const reopened = page.getByTestId("github-plugin-installs");
   const row = reopened.getByRole("article", { name: preview.name, exact: true });
   await expect(row).toContainText("Installation pending.");

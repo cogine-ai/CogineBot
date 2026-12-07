@@ -92,6 +92,11 @@ export async function openIntegrations(page: Page) {
   await page.getByRole("button", { name: "Integrations", exact: true }).click();
 }
 
+export async function openIntegrationAdd(page: Page, action: string) {
+  await page.getByTestId("integration-add-menu").click();
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
 export async function openActivityMenu(page: Page) {
   await page.getByTestId("user-menu-trigger").click();
   const activity = page.locator("button[data-activity-mode]");
@@ -119,6 +124,7 @@ export async function createBotFromPicker(
   const name = options.name ?? "New Bot";
   await openNewBot(page);
   const form = page.getByTestId("create-bot-form");
+  await form.getByRole("button", { name: "Blank bot", exact: true }).click();
   await form.locator("label:has-text('Name') input").fill(name);
   if (options.title != null) {
     await form.locator("label:has-text('Title') input").fill(options.title);

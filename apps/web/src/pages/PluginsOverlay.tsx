@@ -45,6 +45,10 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   Input,
   NativeSelect,
   NativeSelectOption,
@@ -53,8 +57,9 @@ import {
   TabsList,
   TabsTrigger,
 } from "@rakazo/ui-web";
-import { ChevronDown, ChevronLeft, ChevronUp, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronUp, Ellipsis, Plus, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   IntegrationAppIcon,
   integrationCatalogIconId,
@@ -63,10 +68,20 @@ import { IntegrationSetup } from "../components/integrations/IntegrationSetup";
 import { NativeAccountConnect } from "../components/integrations/NativeAccountConnect";
 import { OpenApiImportReview } from "../components/integrations/OpenApiImportReview";
 import { PluginInstallsPanel } from "../components/integrations/PluginInstallsPanel";
+import type { SettingsSubpage } from "../components/SettingsGroup";
 import { connectMcpOauth } from "../lib/mcp-connect";
 import { optionalCatalogFeedProbe } from "../lib/optional-catalog-feed";
-import { createSpaceRpc, currentSpaceSelectionGeneration, rpc, selectedSpaceId } from "../lib/rpc";
+import {
+  createSpaceRpc,
+  currentSpaceSelectionGeneration,
+  rpc as globalRpc,
+  selectedSpaceId,
+} from "../lib/rpc";
+import { useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
+import { McpServersOverlay } from "./McpServersOverlay";
+
+export type IntegrationView = "all" | "sources" | "mcp-add";
 
 type SourceKind = "treg" | "executor" | "mcp" | "api" | "graphql";
 
@@ -117,6 +132,11 @@ function nextAccountLabel(itemName: string, existingCount: number) {
 }
 export function PluginsOverlay({
   onClose,
+  embedded = false,
+  initialView = "all",
+  reviewServerId,
+  headerActions,
+  onSubpageChange,
   onOpenMcp,
   activeBotId,
   initialNativeApp,
@@ -126,6 +146,11 @@ export function PluginsOverlay({
   spaceId = null,
 }: {
   onClose: () => void;
+  embedded?: boolean;
+  initialView?: IntegrationView;
+  reviewServerId?: string;
+  headerActions?: HTMLElement | null;
+  onSubpageChange?: (page: SettingsSubpage | null) => void;
   onOpenMcp?: () => void;
   activeBotId?: string;
   initialNativeApp?: NativeAppId;
@@ -135,6 +160,9 @@ export function PluginsOverlay({
   spaceId?: string | null;
 }) {
   const { t } = useLingui();
+  const rpc = useSpaceRpc();
+  const spaceCurrent = useSpaceRpcCurrent();
+  const connectionSpace = () => (embedded ? spaceId : selectedSpaceId());
   const [setupOpen, setSetupOpen] = useState(false);
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -197,7 +225,11 @@ export function PluginsOverlay({
   const [catalogFeedPending, setCatalogFeedPending] = useState(false);
   const [catalogFeedSearched, setCatalogFeedSearched] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [catalogFilter, setCatalogFilter] = useState<"all" | "connected">("all");
+  const [catalogFilter, setCatalogFilter] = useState<"all" | "connected" | "sources">(
+    initialView === "all" ? "all" : "sources",
+  );
+  const [addingMcp, setAddingMcp] = useState(initialView === "mcp-add");
+  const [domainSearch, setDomainSearch] = useState(false);
   const [localT3, setLocalT3] = useState<Awaited<ReturnType<typeof rpc.mcp.servers.localT3>>>(null);
   const [connectingT3, setConnectingT3] = useState(false);
   const [localT3Error, setLocalT3Error] = useState<string | null>(null);
@@ -217,14 +249,14 @@ export function PluginsOverlay({
   const [tools, setTools] = useState<ConnectionTool[]>([]);
   const [toolsLoading, setToolsLoading] = useState(false);
   const [toolsError, setToolsError] = useState<string | null>(null);
-  const [toolsOpen, setToolsOpen] = useState(true);
+  const [toolsOpen, setToolsOpen] = useState(!embedded);
   const [toolsTick, setToolsTick] = useState(0);
   const connectionAttempt = useRef<AbortController | null>(null);
   const nativeAttempt = useRef<NativeAttempt | null>(null);
   const initialSelection = useRef(initialNativeApp);
 
   async function refresh() {
-    const spaceId = selectedSpaceId();
+    const spaceId = connectionSpace();
     const sourceGeneration = ++sourceListGeneration.current;
     const [items, installs, rows, catalogFeed] = await Promise.all([
       rpc.connections.catalog({}),
@@ -232,6 +264,7 @@ export function PluginsOverlay({
       rpc.connections.list(),
       optionalCatalogFeedProbe(rpc.capabilities.catalogSearch({ query: "" })),
     ]);
+    if (!spaceCurrent()) return { items, rows };
     if (initialSelection.current) {
       const item = items.find(
         (entry) => entry.connectorId === "native" && entry.slug === initialSelection.current,
@@ -248,7 +281,7 @@ export function PluginsOverlay({
       }
       return next;
     });
-    if (sourceGeneration === sourceListGeneration.current && selectedSpaceId() === spaceId)
+    if (sourceGeneration === sourceListGeneration.current && connectionSpace() === spaceId)
       setSources(
         installs.filter(
           (install) =>
@@ -256,7 +289,7 @@ export function PluginsOverlay({
         ),
       );
     setCatalogFeedEnabled(catalogFeed.enabled);
-    if (selectedSpaceId() === spaceId) onConnectionsChanged?.();
+    if (connectionSpace() === spaceId) onConnectionsChanged?.();
     return { items, rows };
   }
 
@@ -339,14 +372,14 @@ export function PluginsOverlay({
   async function openLocalT3() {
     if (!localT3 || connectingT3) return;
     if (localT3 !== "ready") {
-      onOpenMcp?.();
+      openMcpSources();
       return;
     }
     setConnectingT3(true);
     setLocalT3Error(null);
     try {
       const { id } = await rpc.mcp.servers.prepareLocalT3();
-      const outcome = await connectMcpOauth(id);
+      const outcome = await connectMcpOauth(id, undefined, rpc);
       setLocalT3(await rpc.mcp.servers.localT3());
       if (outcome === "connected") onConnectionsChanged?.();
       if (outcome === "authorization_not_requested")
@@ -363,7 +396,7 @@ export function PluginsOverlay({
     setNativeAccount(null);
     setCatalogError(null);
     setNotice(null);
-    setToolsOpen(true);
+    setToolsOpen(!embedded);
     setDetailKey({ connectorId: item.connectorId, slug: item.slug });
   }
 
@@ -377,6 +410,33 @@ export function PluginsOverlay({
     setTools([]);
   }
 
+  const detailBack = useRef(closeDetail);
+  useLayoutEffect(() => {
+    detailBack.current = closeDetail;
+  });
+  const detailTitle = detailApp?.name;
+  const detailIconId = detailApp?.id;
+  const addMcpTitle = t`Add MCP server`;
+  useLayoutEffect(() => {
+    if (!onSubpageChange) return;
+    if (addingMcp) onSubpageChange({ title: addMcpTitle, back: () => setAddingMcp(false) });
+    else if (detailTitle)
+      onSubpageChange({
+        title: detailTitle,
+        back: () => detailBack.current(),
+        icon: detailIconId ? (
+          <IntegrationAppIcon appId={detailIconId} name={detailTitle} />
+        ) : undefined,
+      });
+    else onSubpageChange(null);
+    return () => onSubpageChange(null);
+  }, [onSubpageChange, addingMcp, addMcpTitle, detailTitle, detailIconId]);
+
+  function openMcpSources() {
+    if (embedded) setCatalogFilter("sources");
+    else onOpenMcp?.();
+  }
+
   function openApp(app: ConnectionApp) {
     const preferred = preferredConnectionSource(app, connections);
     if (preferred) openDetail(preferred);
@@ -384,9 +444,9 @@ export function PluginsOverlay({
 
   async function notifyAppConnected(
     item: ConnectionCatalogItem,
-    spaceId: string | null = selectedSpaceId(),
+    spaceId: string | null = connectionSpace(),
   ) {
-    if (selectedSpaceId() !== spaceId) return;
+    if (connectionSpace() !== spaceId) return;
     onConnectionsChanged?.();
     onConnected?.(item);
     if (!activeBotId) return;
@@ -407,11 +467,11 @@ export function PluginsOverlay({
     attempt.connectionId = null;
     if (!connectionId) return;
     // Only the new connection returned by this attempt may be cancelled.
-    void rpc.connections
+    void globalRpc.connections
       .revoke({ connectionId }, { context: { spaceId: attempt.spaceId } })
       .then(async () => {
         if (report) await refresh();
-        else if (selectedSpaceId() === attempt.spaceId) onConnectionsChanged?.();
+        else if (connectionSpace() === attempt.spaceId) onConnectionsChanged?.();
       })
       .catch((err: unknown) => {
         if (report)
@@ -435,7 +495,12 @@ export function PluginsOverlay({
   }
 
   function abandonedNativeAttempt(attempt: NativeAttempt): boolean {
-    if (!attempt.controller.signal.aborted && selectedSpaceId() === attempt.spaceId) return false;
+    if (
+      !attempt.controller.signal.aborted &&
+      spaceCurrent() &&
+      connectionSpace() === attempt.spaceId
+    )
+      return false;
     attempt.controller.abort();
     revokeNativeAttempt(attempt, false);
     return true;
@@ -460,7 +525,7 @@ export function PluginsOverlay({
     const controller = new AbortController();
     connectionAttempt.current = controller;
     const attempt: NativeAttempt | null = nativeInput
-      ? { controller, connectionId: null, spaceId: selectedSpaceId() }
+      ? { controller, connectionId: null, spaceId: connectionSpace() }
       : null;
     if (attempt) {
       nativeAttempt.current = attempt;
@@ -560,7 +625,7 @@ export function PluginsOverlay({
   }
 
   async function checkAccount(row: Connection, item: ConnectionCatalogItem) {
-    const spaceId = selectedSpaceId();
+    const spaceId = connectionSpace();
     setPending(`check:${row.id}`);
     setCatalogError(null);
     setNotice(null);
@@ -611,7 +676,7 @@ export function PluginsOverlay({
   async function runRemoval() {
     if (!removal) return;
     const operation = removal;
-    const spaceId = selectedSpaceId();
+    const spaceId = connectionSpace();
     setPending("remove");
     setCatalogError(null);
     let failedId: string | null = null;
@@ -697,7 +762,7 @@ export function PluginsOverlay({
     } catch (err) {
       setCatalogError(errorText(err, t`Could not check connection`));
     } finally {
-      if (selectedSpaceId() === spaceId) onConnectionsChanged?.();
+      if (connectionSpace() === spaceId) onConnectionsChanged?.();
       setRemoval(null);
       setPending(null);
     }
@@ -719,7 +784,7 @@ export function PluginsOverlay({
   async function renameAccount(row: Connection) {
     const displayName = (labelDrafts[row.id] ?? row.displayName).trim();
     if (!displayName || displayName === row.displayName) return;
-    const spaceId = selectedSpaceId();
+    const spaceId = connectionSpace();
     setPending(`rename:${row.id}`);
     setCatalogError(null);
     try {
@@ -730,7 +795,7 @@ export function PluginsOverlay({
         ),
       );
       setLabelDrafts((current) => ({ ...current, [row.id]: updated.displayName }));
-      if (selectedSpaceId() === spaceId) onConnectionsChanged?.();
+      if (connectionSpace() === spaceId) onConnectionsChanged?.();
     } catch (err) {
       setCatalogError(errorText(err, t`Could not rename connection`));
     } finally {
@@ -795,7 +860,8 @@ export function PluginsOverlay({
       generation === sourceFormGeneration.current &&
       selection === selectedSpaceId() &&
       selectionGeneration === currentSpaceSelectionGeneration() &&
-      (!selection || selection === spaceId) &&
+      (embedded || !selection || selection === spaceId) &&
+      spaceCurrent() &&
       origin === window.location.origin;
     if (!isCurrent()) return;
     const controller = new AbortController();
@@ -850,6 +916,7 @@ export function PluginsOverlay({
       manualSourceAttempt.current === attempt &&
       sourceAuthority.current === authority &&
       authority !== null &&
+      spaceCurrent() &&
       generation === sourceFormGeneration.current &&
       selection === selectedSpaceId() &&
       selectionGeneration === currentSpaceSelectionGeneration();
@@ -956,7 +1023,11 @@ export function PluginsOverlay({
       <div
         key={app.id}
         data-testid={`connection-tile-${app.sources[0]?.slug.toLowerCase()}`}
-        className="flex min-w-0 items-center gap-3 rounded-xl border border-border p-4"
+        className={
+          embedded
+            ? "flex min-h-[50px] min-w-0 items-center gap-3 border-b border-border py-2"
+            : "flex min-w-0 items-center gap-3 rounded-xl border border-border p-4"
+        }
       >
         <button
           type="button"
@@ -967,7 +1038,15 @@ export function PluginsOverlay({
           <span className="flex min-w-0 flex-col gap-1">
             <span className="truncate font-medium">{app.name}</span>
             {summary.status ? (
-              <span className="text-xs text-muted-foreground">
+              <span
+                className={
+                  summary.isConnected
+                    ? "text-xs text-success"
+                    : summary.errors.length || summary.pending.length
+                      ? "text-xs text-warning"
+                      : "text-xs text-muted-foreground"
+                }
+              >
                 {statusLabel(summary.status)}
                 {summary.isConnected && summary.errors.length ? (
                   <>
@@ -998,7 +1077,11 @@ export function PluginsOverlay({
       <div
         key={row.id}
         data-testid={`connection-account-${row.id}`}
-        className="flex flex-col gap-2 rounded-xl border border-border p-3"
+        className={
+          embedded
+            ? "flex flex-col gap-2 border-b border-border py-3"
+            : "flex flex-col gap-2 rounded-xl border border-border p-3"
+        }
       >
         <div className="flex flex-wrap items-center gap-2">
           {editable ? (
@@ -1035,7 +1118,7 @@ export function PluginsOverlay({
                 <Trans>Check status</Trans>
               </Button>
             ) : null}
-            {row.status === "error" || row.status === "revoked" ? (
+            {!embedded && (row.status === "error" || row.status === "revoked") ? (
               <Button
                 variant="outline"
                 size="sm"
@@ -1045,7 +1128,7 @@ export function PluginsOverlay({
                 <Trans>Authorize again</Trans>
               </Button>
             ) : null}
-            {row.status !== "revoked" ? (
+            {!embedded && row.status !== "revoked" ? (
               <Button
                 variant="ghost"
                 size="sm"
@@ -1058,6 +1141,43 @@ export function PluginsOverlay({
                   <Trans>Disconnect</Trans>
                 )}
               </Button>
+            ) : null}
+            {embedded ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t`Manage`}
+                      data-testid="connection-account-menu"
+                      disabled={pending !== null}
+                    />
+                  }
+                >
+                  <Ellipsis />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {row.status === "error" || row.status === "revoked" ? (
+                    <DropdownMenuItem onClick={() => void connect(item, row)}>
+                      <Trans>Authorize again</Trans>
+                    </DropdownMenuItem>
+                  ) : null}
+                  {row.status !== "revoked" ? (
+                    <DropdownMenuItem
+                      className="text-destructive"
+                      onClick={() => void prepareRemoval(item, row)}
+                    >
+                      {row.status === "pending" ? (
+                        <Trans>Cancel connection</Trans>
+                      ) : (
+                        <Trans>Disconnect</Trans>
+                      )}
+                    </DropdownMenuItem>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
             ) : null}
           </div>
         </div>
@@ -1108,8 +1228,19 @@ export function PluginsOverlay({
         ) : (
           <p className="text-sm text-muted-foreground">{sourceLabel(item)}</p>
         )}
-        <Card data-testid="connection-accounts">
-          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+        <Card
+          data-testid="connection-accounts"
+          className={
+            embedded ? "gap-1 rounded-none bg-transparent py-0 shadow-none ring-0" : undefined
+          }
+        >
+          <CardHeader
+            className={
+              embedded
+                ? "flex flex-row flex-wrap items-center justify-between gap-3 px-0"
+                : "flex flex-row flex-wrap items-center justify-between gap-3"
+            }
+          >
             <CardTitle>
               <Trans>Accounts</Trans>
             </CardTitle>
@@ -1122,7 +1253,7 @@ export function PluginsOverlay({
               <Trans>Add account</Trans>
             </Button>
           </CardHeader>
-          <CardContent className="flex flex-col gap-3">
+          <CardContent className={embedded ? "flex flex-col gap-2 px-0" : "flex flex-col gap-3"}>
             {current.length ? (
               current.map((row) => renderAccount(row, item))
             ) : (
@@ -1142,8 +1273,13 @@ export function PluginsOverlay({
             ) : null}
           </CardContent>
         </Card>
-        <Card data-testid="connection-tools">
-          <CardHeader>
+        <Card
+          data-testid="connection-tools"
+          className={
+            embedded ? "rounded-none border-t bg-transparent py-3 shadow-none ring-0" : undefined
+          }
+        >
+          <CardHeader className={embedded ? "px-0" : undefined}>
             <button
               type="button"
               className="flex w-full items-center justify-between gap-3 text-left"
@@ -1202,6 +1338,792 @@ export function PluginsOverlay({
     );
   }
 
+  const toolSources = (
+    <div className={embedded ? "space-y-6" : "mt-4 space-y-4"}>
+      {!embedded ? (
+        <Button
+          variant="outline"
+          disabled={!ownerKey || !spaceId}
+          onClick={() => setPluginsOpen((open) => !open)}
+        >
+          <Trans>GitHub plugins</Trans>
+        </Button>
+      ) : null}
+      {embedded ? (
+        <McpServersOverlay view="list" onClose={onClose} reviewServerId={reviewServerId} />
+      ) : null}
+      {pluginsOpen || (embedded && ownerKey && spaceId) ? (
+        <PluginInstallsPanel
+          ownerKey={ownerKey}
+          spaceId={spaceId}
+          onClose={() => setPluginsOpen(false)}
+          showInstall={pluginsOpen}
+          scopeCurrent={embedded ? spaceCurrent : undefined}
+          onOpenMcp={openMcpSources}
+        />
+      ) : null}
+      {catalogFeedEnabled && (!embedded || domainSearch) ? (
+        <Card data-testid="integrations-catalog-feed">
+          <CardHeader>
+            <CardTitle>
+              <Trans>Search by domain</Trans>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <form
+              className="flex gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void searchCatalogFeed();
+              }}
+            >
+              <Input
+                value={catalogFeedQuery}
+                disabled={catalogFeedPending}
+                onChange={(event) => {
+                  setCatalogFeedQuery(event.target.value);
+                  setCatalogFeedResults([]);
+                  setCatalogFeedError(null);
+                  setCatalogFeedSearched(false);
+                }}
+                placeholder="github.com"
+                aria-label={t`Integration domain`}
+              />
+              <Button
+                type="submit"
+                variant="secondary"
+                className="rounded-full"
+                size="sm"
+                disabled={!catalogFeedQuery.trim() || catalogFeedPending}
+              >
+                {catalogFeedPending ? <Trans>Searching…</Trans> : <Trans>Search</Trans>}
+              </Button>
+            </form>
+            {catalogFeedError ? (
+              <p className="text-sm text-destructive">{catalogFeedError}</p>
+            ) : null}
+            {catalogFeedSearched && !catalogFeedPending && catalogFeedResults.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                <Trans>No results</Trans>
+              </p>
+            ) : null}
+            {catalogFeedResults.map((result) => (
+              <div
+                key={`${result.domain}:${result.name}:${result.pageUrl ?? ""}`}
+                className="rounded-xl border border-border/70 p-3"
+              >
+                <div className="flex items-center gap-3">
+                  <IntegrationAppIcon appId={integrationCatalogIconId(result)} name={result.name} />
+                  <div className="min-w-0">
+                    <div className="font-medium text-foreground">
+                      {result.pageUrl ? (
+                        <a
+                          href={result.pageUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="hover:underline"
+                        >
+                          {result.name}
+                        </a>
+                      ) : (
+                        result.name
+                      )}
+                    </div>
+                    <div className="text-xs text-muted-foreground">{result.domain}</div>
+                  </div>
+                </div>
+                {result.description ? (
+                  <p className="mt-2 text-sm leading-5 text-muted-foreground">
+                    {result.description}
+                  </p>
+                ) : null}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {result.surfaces.map((surface) => {
+                    const canAdd =
+                      Boolean(surface.source) &&
+                      (surface.kind === "mcp" || surface.kind === "openapi");
+                    return (
+                      <Button
+                        key={`${result.domain}:${surface.slug}`}
+                        type="button"
+                        variant="secondary"
+                        className="rounded-full"
+                        size="sm"
+                        disabled={!canAdd}
+                        title={canAdd ? undefined : t`Manual setup required`}
+                        onClick={() => beginCatalogSurface(result, surface)}
+                      >
+                        {surface.kind.toUpperCase()} · {canAdd ? t`Add` : t`Manual`}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {!embedded ? (
+        <div data-testid="integrations-advanced-add" className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            className="rounded-full"
+            size="sm"
+            onClick={() => beginSource("mcp")}
+          >
+            <Trans>Add MCP server</Trans>
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            className="rounded-full"
+            size="sm"
+            onClick={() => beginSource("api")}
+          >
+            <Trans>Add OpenAPI</Trans>
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            className="rounded-full"
+            size="sm"
+            onClick={() => beginSource("graphql")}
+          >
+            <Trans>Add GraphQL</Trans>
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            className="rounded-full"
+            size="sm"
+            onClick={() => beginSource("executor")}
+          >
+            <Trans>Add Executor</Trans>
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            className="rounded-full"
+            size="sm"
+            onClick={() => beginSource("treg")}
+          >
+            <Trans>Add Treg</Trans>
+          </Button>
+        </div>
+      ) : null}
+
+      {sourceError ? <p className="text-sm text-destructive">{sourceError}</p> : null}
+
+      {sourceKind ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              {sourceKind === "treg" ? (
+                <Trans>Connect Treg</Trans>
+              ) : sourceKind === "executor" ? (
+                <Trans>Connect Executor</Trans>
+              ) : sourceKind === "mcp" ? (
+                <Trans>Add remote MCP server</Trans>
+              ) : sourceKind === "graphql" ? (
+                <Trans>Add GraphQL endpoint</Trans>
+              ) : (
+                <Trans>Import OpenAPI</Trans>
+              )}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <Input
+              disabled={sourceInputsLocked}
+              value={sourceName}
+              onChange={(event) => {
+                if (manualSourceAttempt.current || sourceInputsLocked) return;
+                invalidateSourceReview();
+                setSourceName(event.target.value);
+              }}
+              placeholder={t`Display name`}
+            />
+            {sourceKind !== "treg" ? (
+              <Input
+                disabled={sourceInputsLocked}
+                value={sourceUrl}
+                onChange={(event) => {
+                  if (manualSourceAttempt.current || sourceInputsLocked) return;
+                  invalidateSourceReview();
+                  setSourceUrl(event.target.value);
+                }}
+                placeholder={
+                  sourceKind === "mcp"
+                    ? "https://example.com/mcp"
+                    : sourceKind === "executor"
+                      ? "https://executor.example/mcp"
+                      : sourceKind === "graphql"
+                        ? "https://example.com/graphql"
+                        : "https://example.com/openapi.json"
+                }
+              />
+            ) : null}
+            {sourceKind !== "treg" && sourceKind !== "executor" ? (
+              <NativeSelect
+                className="w-full"
+                disabled={sourceInputsLocked}
+                value={authType}
+                onChange={(event) => {
+                  if (manualSourceAttempt.current || sourceInputsLocked) return;
+                  invalidateSourceReview();
+                  setAuthType(event.target.value as typeof authType);
+                }}
+              >
+                <NativeSelectOption value="none">
+                  <Trans>No authentication</Trans>
+                </NativeSelectOption>
+                <NativeSelectOption value="bearer">
+                  <Trans>Bearer token</Trans>
+                </NativeSelectOption>
+                <NativeSelectOption value="header">
+                  <Trans>API key header</Trans>
+                </NativeSelectOption>
+              </NativeSelect>
+            ) : null}
+            {authType === "header" && sourceKind !== "treg" && sourceKind !== "executor" ? (
+              <Input
+                disabled={sourceInputsLocked}
+                value={authName}
+                onChange={(event) => {
+                  if (manualSourceAttempt.current || sourceInputsLocked) return;
+                  invalidateSourceReview();
+                  setAuthName(event.target.value);
+                }}
+                placeholder={t`Header name`}
+              />
+            ) : null}
+            {sourceKind === "treg" || sourceKind === "executor" || authType !== "none" ? (
+              <Input
+                type="password"
+                autoComplete="new-password"
+                disabled={sourceInputsLocked}
+                value={credential}
+                onChange={(event) => {
+                  if (manualSourceAttempt.current || sourceInputsLocked) return;
+                  invalidateSourceReview();
+                  setCredential(event.target.value);
+                }}
+                placeholder={
+                  sourceKind === "treg"
+                    ? t`Treg token`
+                    : sourceKind === "executor"
+                      ? t`Executor token`
+                      : t`Credential`
+                }
+              />
+            ) : null}
+            <p className="text-xs leading-5 text-muted-foreground">
+              <Trans>Credentials are encrypted and never sent to the model.</Trans>
+            </p>
+            {sourceHint ? (
+              <p className="text-xs leading-5 text-muted-foreground">{sourceHint}</p>
+            ) : null}
+            {sourceKind === "api" && sourceReview ? (
+              <OpenApiImportReview
+                state={sourceReview}
+                onConfirm={() => void sourceImport.current?.confirm()}
+                onCheck={() => void sourceImport.current?.check()}
+                onPreview={() => void previewOpenApi()}
+              />
+            ) : null}
+            <div className="flex gap-2">
+              {sourceKind !== "api" || !sourceReview ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="rounded-full"
+                  size="sm"
+                  disabled={
+                    manualSourcePending ||
+                    pending === "install-source" ||
+                    (sourceKind === "api" && (!ownerKey || !spaceId))
+                  }
+                  onClick={() =>
+                    sourceKind === "api" ? void previewOpenApi() : void installSource()
+                  }
+                >
+                  {sourceKind === "api" ? (
+                    <Trans>Preview</Trans>
+                  ) : manualSourcePending ? (
+                    <Trans>Verifying…</Trans>
+                  ) : (
+                    <Trans>Verify and add</Trans>
+                  )}
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant="secondary"
+                className="rounded-full"
+                size="sm"
+                onClick={() => {
+                  invalidateSourceReview();
+                  setSourceKind(null);
+                }}
+              >
+                {manualSourcePending ||
+                (sourceReview &&
+                  ["confirming", "pending", "unknown", "terminal"].includes(sourceReview.phase)) ? (
+                  <Trans>Close</Trans>
+                ) : (
+                  <Trans>Cancel</Trans>
+                )}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      <div>
+        <div className="mb-3 text-sm font-medium text-foreground/75">
+          <Trans>Tool sources</Trans>
+        </div>
+        {sources.length === 0 && !sourceKind ? (
+          <p className="text-muted-foreground/80">
+            <Trans>No MCP or API tool sources installed yet.</Trans>
+          </p>
+        ) : null}
+        {sources.map((source) => (
+          <div
+            key={source.id}
+            className={
+              embedded
+                ? "flex min-h-[50px] items-center gap-4 border-b border-border py-2"
+                : "flex items-center gap-4 rounded-xl px-3 py-2.5"
+            }
+          >
+            <div className="grid h-[42px] w-[42px] place-items-center rounded-xl bg-accent font-semibold uppercase text-foreground">
+              {source.kind === "mcp" ? "M" : source.kind === "graphql" ? "G" : "A"}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[15.5px] font-medium text-foreground">{source.name}</div>
+              <div className="truncate text-[13.5px] text-muted-foreground/70">
+                {source.kind.toUpperCase()} · {source.source} ·{" "}
+                {source.secretConfigured ? <Trans>credential saved</Trans> : <Trans>no auth</Trans>}
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              className="rounded-full"
+              size="sm"
+              disabled={pending === source.id}
+              onClick={() => void removeSource(source)}
+            >
+              {pending === source.id ? <Trans>Removing…</Trans> : <Trans>Remove</Trans>}
+            </Button>
+          </div>
+        ))}
+        {!embedded && onOpenMcp ? (
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            className="mt-2 px-0 text-muted-foreground"
+            onClick={onOpenMcp}
+          >
+            <Trans>Manage MCP servers</Trans>
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+  const addMenu = embedded ? (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button size="sm" data-testid="integration-add-menu" />}>
+        <Plus /> <Trans>Add</Trans>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-52">
+        <DropdownMenuItem
+          onClick={() => {
+            setCatalogFilter("sources");
+            setAddingMcp(true);
+          }}
+        >
+          <Trans>Add MCP server</Trans>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => {
+            setCatalogFilter("sources");
+            beginSource("api");
+          }}
+        >
+          <Trans>Add OpenAPI</Trans>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => {
+            setCatalogFilter("sources");
+            beginSource("graphql");
+          }}
+        >
+          <Trans>Add GraphQL</Trans>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => {
+            setCatalogFilter("sources");
+            beginSource("executor");
+          }}
+        >
+          <Trans>Add Executor</Trans>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => {
+            setCatalogFilter("sources");
+            beginSource("treg");
+          }}
+        >
+          <Trans>Add Treg</Trans>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={!ownerKey || !spaceId}
+          onClick={() => {
+            setCatalogFilter("sources");
+            setPluginsOpen(true);
+          }}
+        >
+          <Trans>Install plugin</Trans>
+        </DropdownMenuItem>
+        {catalogFeedEnabled ? (
+          <DropdownMenuItem
+            onClick={() => {
+              setCatalogFilter("sources");
+              setDomainSearch(true);
+            }}
+          >
+            <Trans>Search by domain</Trans>
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuItem
+          onClick={() => {
+            setCatalogFilter("sources");
+            setSetupOpen(true);
+          }}
+        >
+          <Trans>Browse MCP servers</Trans>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  ) : null;
+  const content = (
+    <Tabs
+      value={catalogFilter}
+      className="flex min-h-0 flex-1 flex-col"
+      onValueChange={(value) => {
+        setCatalogFilter(value as typeof catalogFilter);
+        setVisibleCount(CONNECTION_CATALOG_PAGE_SIZE);
+      }}
+    >
+      {!detailItem && !addingMcp ? (
+        <div className="flex flex-col gap-3 border-b border-border px-6 pb-3 pt-2 sm:px-8">
+          <div className="flex items-center gap-3">
+            <Input
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setVisibleCount(CONNECTION_CATALOG_PAGE_SIZE);
+              }}
+              aria-label={t`Search apps`}
+              placeholder={t`Search apps`}
+              className="h-10 rounded-lg px-4 md:text-sm"
+            />
+            {embedded && !headerActions ? addMenu : null}
+          </div>
+          <TabsList aria-label={t`Application filter`}>
+            <TabsTrigger value="all">
+              <Trans>All apps</Trans> · {apps.length + Number(Boolean(localT3))}
+            </TabsTrigger>
+            <TabsTrigger value="connected">
+              <Trans>Connected</Trans> ·{" "}
+              {apps.filter((app) => connectionAppSummary(app, connections).isConnected).length +
+                Number(localT3 === "connected")}
+            </TabsTrigger>
+            {embedded ? (
+              <TabsTrigger value="sources">
+                <Trans>Tool sources</Trans>
+              </TabsTrigger>
+            ) : null}
+          </TabsList>
+        </div>
+      ) : null}
+
+      <div
+        id="integration-list"
+        className="rk-scroll min-h-0 flex-1 overflow-y-auto px-6 py-5 sm:px-8"
+      >
+        {addingMcp ? (
+          <McpServersOverlay
+            view="add"
+            onClose={() => setAddingMcp(false)}
+            onAdded={() => setAddingMcp(false)}
+          />
+        ) : (
+          <>
+            {!embedded && !detailItem ? (
+              <Button
+                variant="outline"
+                className="mb-4"
+                onClick={() => setSetupOpen((current) => !current)}
+              >
+                <Trans>Browse MCP servers</Trans>
+              </Button>
+            ) : null}
+            {setupOpen && !detailItem && (!embedded || catalogFilter === "sources") ? (
+              <div className="mb-6">
+                <IntegrationSetup
+                  botId={activeBotId}
+                  onDone={() => {
+                    setSetupOpen(false);
+                    void refresh().catch((err: unknown) =>
+                      setCatalogError(errorText(err, t`Could not load integrations`)),
+                    );
+                  }}
+                />
+              </div>
+            ) : null}
+            {catalogError ? (
+              <div className="mb-4 flex flex-col gap-2">
+                <p role="alert" className="text-sm text-destructive">
+                  {catalogError}
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={pending !== null}
+                  onClick={() => void refreshStatus()}
+                >
+                  <Trans>Refresh status</Trans>
+                </Button>
+              </div>
+            ) : null}
+            {notice ? (
+              <p role="status" className="mb-4 text-sm text-muted-foreground">
+                {notice}
+              </p>
+            ) : null}
+
+            {detailItem ? (
+              nativeAccount ? (
+                <NativeAccountConnect
+                  key={`${itemKey(detailItem)}:${nativeAccount.previous?.id ?? "new"}`}
+                  appId={nativeAccount.appId}
+                  previousConnectionId={nativeAccount.previous?.id}
+                  onSubmit={(input) => connect(detailItem, nativeAccount.previous, input)}
+                  onCancel={closeDetail}
+                  authorizationUrl={nativeAuthorizationUrl}
+                />
+              ) : (
+                renderDetail(detailItem)
+              )
+            ) : (
+              <>
+                {catalogFilter !== "sources" ? (
+                  <TabsContent value={catalogFilter} className="flex flex-col gap-5">
+                    {loading ? (
+                      <p className="text-muted-foreground">
+                        <Trans>Loading integrations…</Trans>
+                      </p>
+                    ) : null}
+                    {!loading && !catalog.length && !localT3 ? (
+                      <p className="text-muted-foreground">
+                        <Trans>Configure a plugin catalog on the server to connect apps.</Trans>
+                      </p>
+                    ) : null}
+                    {!loading &&
+                    (catalog.length > 0 || localT3) &&
+                    !visible.length &&
+                    !showLocalT3 ? (
+                      <p className="text-muted-foreground">
+                        {query.trim() ? (
+                          <Trans>No apps match your search.</Trans>
+                        ) : (
+                          <Trans>No connected apps.</Trans>
+                        )}
+                      </p>
+                    ) : null}
+                    {rendered.some((app) => app.firstParty) ? (
+                      <section className="flex flex-col gap-3">
+                        <h2 className="text-sm font-medium text-muted-foreground">
+                          <Trans>By Cogine</Trans>
+                        </h2>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          {rendered.filter((app) => app.firstParty).map(renderCatalogTile)}
+                        </div>
+                      </section>
+                    ) : null}
+                    <div
+                      data-testid="featured-connectors"
+                      className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+                    >
+                      {showLocalT3 ? (
+                        <div className="flex min-w-0 flex-col gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            className="h-auto w-full justify-start gap-3 rounded-xl p-4"
+                            disabled={connectingT3}
+                            onClick={() => void openLocalT3()}
+                          >
+                            <IntegrationAppIcon appId="t3" name="T3" />
+                            <span className="flex flex-col items-start gap-1">
+                              <span>T3</span>
+                              {connectingT3 || localT3 !== "ready" ? (
+                                <span className="text-xs text-muted-foreground">
+                                  {connectingT3 ? (
+                                    <Trans>Connecting…</Trans>
+                                  ) : localT3 === "connected" ? (
+                                    <Trans>Connected</Trans>
+                                  ) : (
+                                    <Trans>Manage</Trans>
+                                  )}
+                                </span>
+                              ) : null}
+                            </span>
+                          </Button>
+                          {localT3Error ? (
+                            <p role="alert" className="text-sm text-destructive">
+                              {localT3Error}
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      {rendered.filter((app) => !app.firstParty).map(renderCatalogTile)}
+                    </div>
+                    {rendered.length < visible.length ? (
+                      <div className="flex justify-center">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() =>
+                            setVisibleCount((count) => count + CONNECTION_CATALOG_PAGE_SIZE)
+                          }
+                        >
+                          <Trans>Show more</Trans>
+                        </Button>
+                      </div>
+                    ) : null}
+                  </TabsContent>
+                ) : null}
+
+                {embedded ? (
+                  catalogFilter === "sources" ? (
+                    <TabsContent value="sources">{toolSources}</TabsContent>
+                  ) : null
+                ) : (
+                  <details
+                    data-testid="integrations-advanced"
+                    className="group mt-8"
+                    onToggle={(event) => {
+                      if (!(event.currentTarget as HTMLDetailsElement).open) {
+                        setPluginsOpen(false);
+                        invalidateSourceReview();
+                        setSourceKind(null);
+                        setSourceError(null);
+                        setSourceHint(null);
+                        setSourceName("");
+                        setSourceUrl("");
+                        setCredential("");
+                        setAuthType("none");
+                        setAuthName("x-api-key");
+                      }
+                    }}
+                  >
+                    <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-[14px] text-muted-foreground">
+                      <span className="text-muted-foreground">
+                        <Trans>Advanced</Trans>
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        className="transition-transform group-open:rotate-90"
+                      >
+                        ›
+                      </span>
+                    </summary>
+
+                    {toolSources}
+                  </details>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </Tabs>
+  );
+  const confirmation = (
+    <AlertDialog
+      open={removal !== null}
+      onOpenChange={(open) => {
+        if (!open && pending !== "remove") setRemoval(null);
+      }}
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {removal?.account ? (
+              <Trans>Disconnect this account?</Trans>
+            ) : (
+              <Trans>Uninstall this source?</Trans>
+            )}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {removal ? (
+              <>
+                {removal.item.name} · {sourceLabel(removal.item)} · {removal.item.slug}
+              </>
+            ) : null}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <ul className="flex flex-col gap-2 text-sm">
+          {removal?.targets.map((row) => (
+            <li key={row.id}>{row.displayName}</li>
+          ))}
+        </ul>
+        {!removal?.account &&
+        removal &&
+        catalogAccounts(connections, removal.item).some((row) => row.status === "error") ? (
+          <p className="text-sm text-muted-foreground">
+            <Trans>Accounts that need attention are kept. Manage them individually.</Trans>
+          </p>
+        ) : null}
+        <p className="text-sm text-muted-foreground">
+          <Trans>Other sources stay connected. Operations already sent may still finish.</Trans>
+        </p>
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={pending === "remove"}>
+            <Trans>Cancel</Trans>
+          </AlertDialogCancel>
+          <AlertDialogAction
+            variant="destructive"
+            disabled={pending === "remove"}
+            onClick={() => void runRemoval()}
+          >
+            {pending === "remove" ? (
+              <Trans>Disconnecting…</Trans>
+            ) : removal?.account ? (
+              <Trans>Disconnect account</Trans>
+            ) : (
+              <Trans>Uninstall source</Trans>
+            )}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+  if (embedded)
+    return (
+      <>
+        {headerActions && !detailItem && !addingMcp ? createPortal(addMenu, headerActions) : null}
+        {content}
+        {confirmation}
+      </>
+    );
+
   return (
     <Dialog
       open
@@ -1235,672 +2157,9 @@ export function PluginsOverlay({
           </DialogClose>
         </DialogHeader>
 
-        {!detailItem ? (
-          <div className="px-8 pt-4">
-            <Input
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setVisibleCount(CONNECTION_CATALOG_PAGE_SIZE);
-              }}
-              aria-label={t`Search apps`}
-              placeholder={t`Search apps`}
-              className="h-11 rounded-xl px-4 md:text-[15px]"
-            />
-          </div>
-        ) : null}
-
-        <div id="integration-list" className="rk-scroll flex-1 overflow-y-auto px-8 py-6">
-          {!detailItem ? (
-            <Button
-              variant="outline"
-              className="mb-4"
-              onClick={() => setSetupOpen((current) => !current)}
-            >
-              <Trans>Browse MCP servers</Trans>
-            </Button>
-          ) : null}
-          {setupOpen && !detailItem ? (
-            <div className="mb-6">
-              <IntegrationSetup
-                botId={activeBotId}
-                onDone={() => {
-                  setSetupOpen(false);
-                  void refresh().catch((err: unknown) =>
-                    setCatalogError(errorText(err, t`Could not load integrations`)),
-                  );
-                }}
-              />
-            </div>
-          ) : null}
-          {catalogError ? (
-            <div className="mb-4 flex flex-col gap-2">
-              <p role="alert" className="text-sm text-destructive">
-                {catalogError}
-              </p>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={pending !== null}
-                onClick={() => void refreshStatus()}
-              >
-                <Trans>Refresh status</Trans>
-              </Button>
-            </div>
-          ) : null}
-          {notice ? (
-            <p role="status" className="mb-4 text-sm text-muted-foreground">
-              {notice}
-            </p>
-          ) : null}
-
-          {detailItem ? (
-            nativeAccount ? (
-              <NativeAccountConnect
-                key={`${itemKey(detailItem)}:${nativeAccount.previous?.id ?? "new"}`}
-                appId={nativeAccount.appId}
-                previousConnectionId={nativeAccount.previous?.id}
-                onSubmit={(input) => connect(detailItem, nativeAccount.previous, input)}
-                onCancel={closeDetail}
-                authorizationUrl={nativeAuthorizationUrl}
-              />
-            ) : (
-              renderDetail(detailItem)
-            )
-          ) : (
-            <>
-              <Tabs
-                value={catalogFilter}
-                onValueChange={(value) => {
-                  setCatalogFilter(value as "all" | "connected");
-                  setVisibleCount(CONNECTION_CATALOG_PAGE_SIZE);
-                }}
-              >
-                <TabsList aria-label={t`Application filter`}>
-                  <TabsTrigger value="all">
-                    <Trans>All apps</Trans> · {apps.length + Number(Boolean(localT3))}
-                  </TabsTrigger>
-                  <TabsTrigger value="connected">
-                    <Trans>Connected</Trans> ·{" "}
-                    {apps.filter((app) => connectionAppSummary(app, connections).isConnected)
-                      .length + Number(localT3 === "connected")}
-                  </TabsTrigger>
-                </TabsList>
-                <TabsContent value={catalogFilter} className="mt-5 flex flex-col gap-5">
-                  {loading ? (
-                    <p className="text-muted-foreground">
-                      <Trans>Loading integrations…</Trans>
-                    </p>
-                  ) : null}
-                  {!loading && !catalog.length && !localT3 ? (
-                    <p className="text-muted-foreground">
-                      <Trans>Configure a plugin catalog on the server to connect apps.</Trans>
-                    </p>
-                  ) : null}
-                  {!loading &&
-                  (catalog.length > 0 || localT3) &&
-                  !visible.length &&
-                  !showLocalT3 ? (
-                    <p className="text-muted-foreground">
-                      {query.trim() ? (
-                        <Trans>No apps match your search.</Trans>
-                      ) : (
-                        <Trans>No connected apps.</Trans>
-                      )}
-                    </p>
-                  ) : null}
-                  {rendered.some((app) => app.firstParty) ? (
-                    <section className="flex flex-col gap-3">
-                      <h2 className="text-sm font-medium text-muted-foreground">
-                        <Trans>By Cogine</Trans>
-                      </h2>
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        {rendered.filter((app) => app.firstParty).map(renderCatalogTile)}
-                      </div>
-                    </section>
-                  ) : null}
-                  <div
-                    data-testid="featured-connectors"
-                    className="grid grid-cols-1 gap-3 sm:grid-cols-2"
-                  >
-                    {showLocalT3 ? (
-                      <div className="flex min-w-0 flex-col gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className="h-auto w-full justify-start gap-3 rounded-xl p-4"
-                          disabled={connectingT3}
-                          onClick={() => void openLocalT3()}
-                        >
-                          <IntegrationAppIcon appId="t3" name="T3" />
-                          <span className="flex flex-col items-start gap-1">
-                            <span>T3</span>
-                            {connectingT3 || localT3 !== "ready" ? (
-                              <span className="text-xs text-muted-foreground">
-                                {connectingT3 ? (
-                                  <Trans>Connecting…</Trans>
-                                ) : localT3 === "connected" ? (
-                                  <Trans>Connected</Trans>
-                                ) : (
-                                  <Trans>Manage</Trans>
-                                )}
-                              </span>
-                            ) : null}
-                          </span>
-                        </Button>
-                        {localT3Error ? (
-                          <p role="alert" className="text-sm text-destructive">
-                            {localT3Error}
-                          </p>
-                        ) : null}
-                      </div>
-                    ) : null}
-                    {rendered.filter((app) => !app.firstParty).map(renderCatalogTile)}
-                  </div>
-                  {rendered.length < visible.length ? (
-                    <div className="flex justify-center">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() =>
-                          setVisibleCount((count) => count + CONNECTION_CATALOG_PAGE_SIZE)
-                        }
-                      >
-                        <Trans>Show more</Trans>
-                      </Button>
-                    </div>
-                  ) : null}
-                </TabsContent>
-              </Tabs>
-
-              <details
-                data-testid="integrations-advanced"
-                className="group mt-8"
-                onToggle={(event) => {
-                  if (!(event.currentTarget as HTMLDetailsElement).open) {
-                    setPluginsOpen(false);
-                    invalidateSourceReview();
-                    setSourceKind(null);
-                    setSourceError(null);
-                    setSourceHint(null);
-                    setSourceName("");
-                    setSourceUrl("");
-                    setCredential("");
-                    setAuthType("none");
-                    setAuthName("x-api-key");
-                  }
-                }}
-              >
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-[14px] text-muted-foreground">
-                  <span className="text-muted-foreground">
-                    <Trans>Advanced</Trans>
-                  </span>
-                  <span aria-hidden="true" className="transition-transform group-open:rotate-90">
-                    ›
-                  </span>
-                </summary>
-
-                <div className="mt-4 space-y-4">
-                  <Button
-                    variant="outline"
-                    disabled={!ownerKey || !spaceId}
-                    onClick={() => setPluginsOpen((open) => !open)}
-                  >
-                    <Trans>GitHub plugins</Trans>
-                  </Button>
-                  {pluginsOpen ? (
-                    <PluginInstallsPanel
-                      ownerKey={ownerKey}
-                      spaceId={spaceId}
-                      onClose={() => setPluginsOpen(false)}
-                      onOpenMcp={onOpenMcp}
-                    />
-                  ) : null}
-                  {catalogFeedEnabled ? (
-                    <Card data-testid="integrations-catalog-feed">
-                      <CardHeader>
-                        <CardTitle>
-                          <Trans>Search by domain</Trans>
-                        </CardTitle>
-                      </CardHeader>
-                      <CardContent className="space-y-3">
-                        <form
-                          className="flex gap-2"
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            void searchCatalogFeed();
-                          }}
-                        >
-                          <Input
-                            value={catalogFeedQuery}
-                            disabled={catalogFeedPending}
-                            onChange={(event) => {
-                              setCatalogFeedQuery(event.target.value);
-                              setCatalogFeedResults([]);
-                              setCatalogFeedError(null);
-                              setCatalogFeedSearched(false);
-                            }}
-                            placeholder="github.com"
-                            aria-label={t`Integration domain`}
-                          />
-                          <Button
-                            type="submit"
-                            variant="secondary"
-                            className="rounded-full"
-                            size="sm"
-                            disabled={!catalogFeedQuery.trim() || catalogFeedPending}
-                          >
-                            {catalogFeedPending ? <Trans>Searching…</Trans> : <Trans>Search</Trans>}
-                          </Button>
-                        </form>
-                        {catalogFeedError ? (
-                          <p className="text-sm text-destructive">{catalogFeedError}</p>
-                        ) : null}
-                        {catalogFeedSearched &&
-                        !catalogFeedPending &&
-                        catalogFeedResults.length === 0 ? (
-                          <p className="text-sm text-muted-foreground">
-                            <Trans>No results</Trans>
-                          </p>
-                        ) : null}
-                        {catalogFeedResults.map((result) => (
-                          <div
-                            key={`${result.domain}:${result.name}:${result.pageUrl ?? ""}`}
-                            className="rounded-xl border border-border/70 p-3"
-                          >
-                            <div className="flex items-center gap-3">
-                              <IntegrationAppIcon
-                                appId={integrationCatalogIconId(result)}
-                                name={result.name}
-                              />
-                              <div className="min-w-0">
-                                <div className="font-medium text-foreground">
-                                  {result.pageUrl ? (
-                                    <a
-                                      href={result.pageUrl}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="hover:underline"
-                                    >
-                                      {result.name}
-                                    </a>
-                                  ) : (
-                                    result.name
-                                  )}
-                                </div>
-                                <div className="text-xs text-muted-foreground">{result.domain}</div>
-                              </div>
-                            </div>
-                            {result.description ? (
-                              <p className="mt-2 text-sm leading-5 text-muted-foreground">
-                                {result.description}
-                              </p>
-                            ) : null}
-                            <div className="mt-3 flex flex-wrap gap-2">
-                              {result.surfaces.map((surface) => {
-                                const canAdd =
-                                  Boolean(surface.source) &&
-                                  (surface.kind === "mcp" || surface.kind === "openapi");
-                                return (
-                                  <Button
-                                    key={`${result.domain}:${surface.slug}`}
-                                    type="button"
-                                    variant="secondary"
-                                    className="rounded-full"
-                                    size="sm"
-                                    disabled={!canAdd}
-                                    title={canAdd ? undefined : t`Manual setup required`}
-                                    onClick={() => beginCatalogSurface(result, surface)}
-                                  >
-                                    {surface.kind.toUpperCase()} · {canAdd ? t`Add` : t`Manual`}
-                                  </Button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        ))}
-                      </CardContent>
-                    </Card>
-                  ) : null}
-
-                  <div data-testid="integrations-advanced-add" className="flex flex-wrap gap-2">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      className="rounded-full"
-                      size="sm"
-                      onClick={() => beginSource("mcp")}
-                    >
-                      <Trans>Add MCP server</Trans>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      className="rounded-full"
-                      size="sm"
-                      onClick={() => beginSource("api")}
-                    >
-                      <Trans>Add OpenAPI</Trans>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      className="rounded-full"
-                      size="sm"
-                      onClick={() => beginSource("graphql")}
-                    >
-                      <Trans>Add GraphQL</Trans>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      className="rounded-full"
-                      size="sm"
-                      onClick={() => beginSource("executor")}
-                    >
-                      <Trans>Add Executor</Trans>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      className="rounded-full"
-                      size="sm"
-                      onClick={() => beginSource("treg")}
-                    >
-                      <Trans>Add Treg</Trans>
-                    </Button>
-                  </div>
-
-                  {sourceError ? <p className="text-sm text-destructive">{sourceError}</p> : null}
-
-                  {sourceKind ? (
-                    <Card>
-                      <CardHeader>
-                        <CardTitle>
-                          {sourceKind === "treg" ? (
-                            <Trans>Connect Treg</Trans>
-                          ) : sourceKind === "executor" ? (
-                            <Trans>Connect Executor</Trans>
-                          ) : sourceKind === "mcp" ? (
-                            <Trans>Add remote MCP server</Trans>
-                          ) : sourceKind === "graphql" ? (
-                            <Trans>Add GraphQL endpoint</Trans>
-                          ) : (
-                            <Trans>Import OpenAPI</Trans>
-                          )}
-                        </CardTitle>
-                      </CardHeader>
-                      <CardContent className="space-y-3">
-                        <Input
-                          disabled={sourceInputsLocked}
-                          value={sourceName}
-                          onChange={(event) => {
-                            if (manualSourceAttempt.current || sourceInputsLocked) return;
-                            invalidateSourceReview();
-                            setSourceName(event.target.value);
-                          }}
-                          placeholder={t`Display name`}
-                        />
-                        {sourceKind !== "treg" ? (
-                          <Input
-                            disabled={sourceInputsLocked}
-                            value={sourceUrl}
-                            onChange={(event) => {
-                              if (manualSourceAttempt.current || sourceInputsLocked) return;
-                              invalidateSourceReview();
-                              setSourceUrl(event.target.value);
-                            }}
-                            placeholder={
-                              sourceKind === "mcp"
-                                ? "https://example.com/mcp"
-                                : sourceKind === "executor"
-                                  ? "https://executor.example/mcp"
-                                  : sourceKind === "graphql"
-                                    ? "https://example.com/graphql"
-                                    : "https://example.com/openapi.json"
-                            }
-                          />
-                        ) : null}
-                        {sourceKind !== "treg" && sourceKind !== "executor" ? (
-                          <NativeSelect
-                            className="w-full"
-                            disabled={sourceInputsLocked}
-                            value={authType}
-                            onChange={(event) => {
-                              if (manualSourceAttempt.current || sourceInputsLocked) return;
-                              invalidateSourceReview();
-                              setAuthType(event.target.value as typeof authType);
-                            }}
-                          >
-                            <NativeSelectOption value="none">
-                              <Trans>No authentication</Trans>
-                            </NativeSelectOption>
-                            <NativeSelectOption value="bearer">
-                              <Trans>Bearer token</Trans>
-                            </NativeSelectOption>
-                            <NativeSelectOption value="header">
-                              <Trans>API key header</Trans>
-                            </NativeSelectOption>
-                          </NativeSelect>
-                        ) : null}
-                        {authType === "header" &&
-                        sourceKind !== "treg" &&
-                        sourceKind !== "executor" ? (
-                          <Input
-                            disabled={sourceInputsLocked}
-                            value={authName}
-                            onChange={(event) => {
-                              if (manualSourceAttempt.current || sourceInputsLocked) return;
-                              invalidateSourceReview();
-                              setAuthName(event.target.value);
-                            }}
-                            placeholder={t`Header name`}
-                          />
-                        ) : null}
-                        {sourceKind === "treg" ||
-                        sourceKind === "executor" ||
-                        authType !== "none" ? (
-                          <Input
-                            type="password"
-                            autoComplete="new-password"
-                            disabled={sourceInputsLocked}
-                            value={credential}
-                            onChange={(event) => {
-                              if (manualSourceAttempt.current || sourceInputsLocked) return;
-                              invalidateSourceReview();
-                              setCredential(event.target.value);
-                            }}
-                            placeholder={
-                              sourceKind === "treg"
-                                ? t`Treg token`
-                                : sourceKind === "executor"
-                                  ? t`Executor token`
-                                  : t`Credential`
-                            }
-                          />
-                        ) : null}
-                        <p className="text-xs leading-5 text-muted-foreground">
-                          <Trans>Credentials are encrypted and never sent to the model.</Trans>
-                        </p>
-                        {sourceHint ? (
-                          <p className="text-xs leading-5 text-muted-foreground">{sourceHint}</p>
-                        ) : null}
-                        {sourceKind === "api" && sourceReview ? (
-                          <OpenApiImportReview
-                            state={sourceReview}
-                            onConfirm={() => void sourceImport.current?.confirm()}
-                            onCheck={() => void sourceImport.current?.check()}
-                            onPreview={() => void previewOpenApi()}
-                          />
-                        ) : null}
-                        <div className="flex gap-2">
-                          {sourceKind !== "api" || !sourceReview ? (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              className="rounded-full"
-                              size="sm"
-                              disabled={
-                                manualSourcePending ||
-                                pending === "install-source" ||
-                                (sourceKind === "api" && (!ownerKey || !spaceId))
-                              }
-                              onClick={() =>
-                                sourceKind === "api" ? void previewOpenApi() : void installSource()
-                              }
-                            >
-                              {sourceKind === "api" ? (
-                                <Trans>Preview</Trans>
-                              ) : manualSourcePending ? (
-                                <Trans>Verifying…</Trans>
-                              ) : (
-                                <Trans>Verify and add</Trans>
-                              )}
-                            </Button>
-                          ) : null}
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            className="rounded-full"
-                            size="sm"
-                            onClick={() => {
-                              invalidateSourceReview();
-                              setSourceKind(null);
-                            }}
-                          >
-                            {manualSourcePending ||
-                            (sourceReview &&
-                              ["confirming", "pending", "unknown", "terminal"].includes(
-                                sourceReview.phase,
-                              )) ? (
-                              <Trans>Close</Trans>
-                            ) : (
-                              <Trans>Cancel</Trans>
-                            )}
-                          </Button>
-                        </div>
-                      </CardContent>
-                    </Card>
-                  ) : null}
-
-                  <div>
-                    <div className="mb-3 text-sm font-medium text-foreground/75">
-                      <Trans>Tool sources</Trans>
-                    </div>
-                    {sources.length === 0 && !sourceKind ? (
-                      <p className="text-muted-foreground/80">
-                        <Trans>No MCP or API tool sources installed yet.</Trans>
-                      </p>
-                    ) : null}
-                    {sources.map((source) => (
-                      <div
-                        key={source.id}
-                        className="flex items-center gap-4 rounded-xl px-3 py-2.5"
-                      >
-                        <div className="grid h-[42px] w-[42px] place-items-center rounded-xl bg-accent font-semibold uppercase text-foreground">
-                          {source.kind === "mcp" ? "M" : source.kind === "graphql" ? "G" : "A"}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[15.5px] font-medium text-foreground">
-                            {source.name}
-                          </div>
-                          <div className="truncate text-[13.5px] text-muted-foreground/70">
-                            {source.kind.toUpperCase()} · {source.source} ·{" "}
-                            {source.secretConfigured ? (
-                              <Trans>credential saved</Trans>
-                            ) : (
-                              <Trans>no auth</Trans>
-                            )}
-                          </div>
-                        </div>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          className="rounded-full"
-                          size="sm"
-                          disabled={pending === source.id}
-                          onClick={() => void removeSource(source)}
-                        >
-                          {pending === source.id ? <Trans>Removing…</Trans> : <Trans>Remove</Trans>}
-                        </Button>
-                      </div>
-                    ))}
-                    {onOpenMcp ? (
-                      <Button
-                        type="button"
-                        variant="link"
-                        size="xs"
-                        className="mt-2 px-0 text-muted-foreground"
-                        onClick={onOpenMcp}
-                      >
-                        <Trans>Manage MCP servers</Trans>
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              </details>
-            </>
-          )}
-        </div>
+        {content}
       </DialogContent>
-      <AlertDialog
-        open={removal !== null}
-        onOpenChange={(open) => {
-          if (!open && pending !== "remove") setRemoval(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {removal?.account ? (
-                <Trans>Disconnect this account?</Trans>
-              ) : (
-                <Trans>Uninstall this source?</Trans>
-              )}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {removal ? (
-                <>
-                  {removal.item.name} · {sourceLabel(removal.item)} · {removal.item.slug}
-                </>
-              ) : null}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <ul className="flex flex-col gap-2 text-sm">
-            {removal?.targets.map((row) => (
-              <li key={row.id}>{row.displayName}</li>
-            ))}
-          </ul>
-          {!removal?.account &&
-          removal &&
-          catalogAccounts(connections, removal.item).some((row) => row.status === "error") ? (
-            <p className="text-sm text-muted-foreground">
-              <Trans>Accounts that need attention are kept. Manage them individually.</Trans>
-            </p>
-          ) : null}
-          <p className="text-sm text-muted-foreground">
-            <Trans>Other sources stay connected. Operations already sent may still finish.</Trans>
-          </p>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={pending === "remove"}>
-              <Trans>Cancel</Trans>
-            </AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={pending === "remove"}
-              onClick={() => void runRemoval()}
-            >
-              {pending === "remove" ? (
-                <Trans>Disconnecting…</Trans>
-              ) : removal?.account ? (
-                <Trans>Disconnect account</Trans>
-              ) : (
-                <Trans>Uninstall source</Trans>
-              )}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {confirmation}
     </Dialog>
   );
 }

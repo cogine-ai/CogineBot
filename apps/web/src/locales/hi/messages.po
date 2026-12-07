@@ -8187,3 +8187,47 @@ msgstr "योजना"
 #: src/pages/T3ActivityEntry.tsx
 msgid "To-do list"
 msgstr "कार्य सूची"
+
+#: src/pages/shell/bot-panel.tsx
+msgid "Templates"
+msgstr "टेम्पलेट"
+
+#: src/pages/shell/bot-panel.tsx
+msgid "Bot package, Grok JSON, or Agent backup"
+msgstr "Bot पैकेज, Grok JSON या एजेंट बैकअप"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "{count, plural, one {Ran # command} other {Ran # commands}}"
+msgstr "{count, plural, one {# कमांड चलाई} other {# कमांड चलाई गईं}}"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "{failures, plural, one {# failed} other {# failed}}"
+msgstr "{failures, plural, other {# विफल}}"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Theme"
+msgstr "थीम"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Runs"
+msgstr "रन"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Tokens"
+msgstr "टोकन"
+
+#: src/pages/BillingSettingsPanel.tsx
+msgid "Price"
+msgstr "मूल्य"
+
+#: src/pages/shell/bot-credentials.tsx
+msgid "Credential actions"
+msgstr "क्रेडेंशियल कार्रवाइयाँ"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Authentication"
+msgstr "प्रमाणीकरण"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Header"
+msgstr "हेडर"

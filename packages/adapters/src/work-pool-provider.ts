@@ -31,15 +31,30 @@ export function matchesWorkPoolPlacement(expected: WorkPoolPlacement, current: W
   );
 }
 
+/**
+ * Optimistic write guard. The provider rereads the item immediately before each write and
+ * refuses it when the placement no longer matches `expected` or, for owner and stage writes, when
+ * the handoff comment marked by `commentKey` is missing. `check` runs after that comparison, just
+ * before the request is sent.
+ */
 export type WorkPoolWriteGuard = {
   expected: WorkPoolPlacement;
   commentKey?: string;
-  exclusive?: boolean;
   check: () => Promise<void>;
 };
 
 export class WorkPoolHandoffCommentMissing extends Error {}
-export class WorkPoolExclusiveWriteRequired extends Error {}
+
+/** The requested comment target is not valid for this item. Raised before anything is sent. */
+export class WorkPoolCommentTargetInvalid extends Error {}
+
+export type WorkPoolCommentInput = {
+  key: string;
+  author: string;
+  body: string;
+  /** Post on a pull request linked from the item instead of on the item itself. */
+  pullRequest?: string | number;
+};
 
 export type WorkPoolItem = {
   id: string;
@@ -57,20 +72,15 @@ export type WorkPoolItem = {
 };
 
 export interface WorkPoolProvider {
-  /**
-   * Hold the item's authorized writer boundary for the whole operation. The
-   * provider must exclude every human and automation writer at the source.
-   * A missing or lost boundary must refuse placement writes, including retries.
-   */
-  withExclusivePlacement?<T>(
-    itemId: string,
-    signal: AbortSignal,
-    operation: (assertExclusive: () => Promise<void>) => Promise<T>,
-  ): Promise<T | undefined>;
   list(signal: AbortSignal): Promise<WorkPoolItem[]>;
   read(itemId: string, signal: AbortSignal): Promise<WorkPoolItem | null>;
   stages(signal: AbortSignal): Promise<readonly string[]>;
-  hasComment(itemId: string, key: string, signal: AbortSignal): Promise<boolean>;
+  hasComment(
+    itemId: string,
+    key: string,
+    signal: AbortSignal,
+    pullRequest?: string | number,
+  ): Promise<boolean>;
   setOwner(
     itemId: string,
     owner: string | null,
@@ -85,10 +95,10 @@ export interface WorkPoolProvider {
   ): Promise<WorkPoolPlacement>;
   comment(
     itemId: string,
-    comment: { key: string; author: string; body: string },
+    comment: WorkPoolCommentInput,
     guard: WorkPoolWriteGuard,
     signal: AbortSignal,
-  ): Promise<undefined>;
+  ): Promise<{ url: string } | undefined>;
 }
 
 export function workPoolCommentMarker(key: string) {

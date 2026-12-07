@@ -152,12 +152,6 @@ async function setup(initialSection: "models" | "memory" | "general" = "models")
           onSpaceChange={onSpaceChange}
           name="Example"
           onUsageOpen={() => undefined}
-          memoryConfig={{
-            provider: "space-a",
-            defaultMemoryScope: "shared",
-            settings: {},
-            updatedAt: "2026-10-23T00:00:00Z",
-          }}
           onMemoryConfigChange={onMemoryConfigChange}
           onClose={() => undefined}
           initialSection={initialSection}
@@ -196,7 +190,9 @@ it("names and changes only the edited Space while the conversation stays selecte
 it("keeps account controls outside the per-Space picker and exposes confirmations separately", async () => {
   const h = await setup("general");
   try {
-    expect(h.container.querySelector('[data-testid="settings-space"]')).toBeNull();
+    expect(
+      h.container.querySelector('[data-testid="settings-nav"] [data-testid="settings-space"]'),
+    ).not.toBeNull();
     const button = h.container.querySelector<HTMLButtonElement>(
       '[data-testid="settings-nav-confirmations"]',
     );
@@ -348,11 +344,6 @@ it("lets the target Space owner save fresh collaboration policy without moving t
     expect(toggle?.getAttribute("aria-checked")).toBe("true");
     await act(async () => toggle!.click());
     expect(h.container.textContent).toContain("Work already running may finish.");
-    const save = Array.from(h.container.querySelectorAll("button")).find(
-      (button) => button.textContent === "Save",
-    );
-    expect(save?.disabled).toBe(false);
-    await act(async () => save!.click());
     expect(written).toEqual({
       json: { spaceId: "space-b", allowBotCollaboration: false, expectedCollaborationRevision: 7 },
     });
@@ -366,7 +357,7 @@ it("lets the target Space owner save fresh collaboration policy without moving t
   }
 });
 
-it("keeps the settings target and navigation locked until a collaboration write settles", async () => {
+it("keeps navigation available and ignores a collaboration write after leaving the pane", async () => {
   const h = await setup();
   let release!: (value: Response) => void;
   const pending = new Promise<Response>((done) => {
@@ -399,20 +390,15 @@ it("keeps the settings target and navigation locked until a collaboration write 
         .click(),
     );
     await act(async () => h.container.querySelector<HTMLElement>('[role="switch"]')!.click());
-    await act(async () =>
-      [...h.container.querySelectorAll<HTMLButtonElement>("button")]
-        .find((button) => button.textContent === "Save")!
-        .click(),
-    );
+    expect(
+      h.container.querySelector<HTMLElement>('[role="switch"]')?.getAttribute("aria-disabled"),
+    ).toBe("true");
     expect(
       h.container.querySelector<HTMLButtonElement>('[data-testid="settings-space"]')?.disabled,
-    ).toBe(true);
-    expect(
-      h.container.querySelector<HTMLButtonElement>('[data-testid="settings-nav-models"]')?.disabled,
-    ).toBe(true);
-    expect(
-      h.container.querySelector<HTMLButtonElement>('[aria-label="Close user settings"]')?.disabled,
-    ).toBe(true);
+    ).toBe(false);
+    await act(async () =>
+      h.container.querySelector<HTMLButtonElement>('[data-testid="settings-nav-models"]')!.click(),
+    );
     expect(h.onSpaceChange).not.toHaveBeenCalled();
     await act(async () =>
       release(
@@ -426,9 +412,8 @@ it("keeps the settings target and navigation locked until a collaboration write 
         }),
       ),
     );
-    expect(
-      h.container.querySelector<HTMLButtonElement>('[data-testid="settings-space"]')?.disabled,
-    ).toBe(false);
+    expect(h.container.textContent).toContain("Models pane");
+    expect(h.container.textContent).not.toContain("Saved.");
     expect(localStorage.getItem("rakazo:space-id")).toBe("space-a");
   } finally {
     await h.close();

@@ -3,6 +3,7 @@ import {
   activeBotId,
   captureScreenshot,
   completeOnboarding,
+  openIntegrationAdd,
   openIntegrations,
   realSandboxTimeout,
   rpc,
@@ -166,7 +167,7 @@ test("takeover, routine, plugins, and export are reachable", async ({ page }, te
   await expect(page.getByRole("button", { name: "Add MCP server", exact: true })).toBeHidden();
   await expect(page.getByRole("button", { name: "Add OpenAPI", exact: true })).toBeHidden();
   await expect(page.getByRole("button", { name: "Add GraphQL", exact: true })).toBeHidden();
-  await expect(page.getByText("Tool sources", { exact: true })).toBeHidden();
+  await expect(page.getByRole("tab", { name: "Tool sources", exact: true })).toBeVisible();
   await expect(
     page.getByText("Connect apps or add Treg, MCP, and OpenAPI tool sources.", { exact: true }),
   ).toBeHidden();
@@ -223,7 +224,8 @@ test("takeover, routine, plugins, and export are reachable", async ({ page }, te
   await expect(detailAgain.getByLabel("Account label")).toHaveCount(2);
   await expect(detailAgain.getByLabel("Account label").nth(1)).toHaveValue("Work");
 
-  await detailAgain.getByRole("button", { name: "Disconnect", exact: true }).last().click();
+  await detailAgain.getByTestId("connection-account-menu").last().click();
+  await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
   await page
     .getByRole("alertdialog")
     .getByRole("button", { name: "Disconnect account", exact: true })
@@ -280,28 +282,18 @@ test("takeover, routine, plugins, and export are reachable", async ({ page }, te
     linearRow.getByRole("button", { name: "Authorize again", exact: true }),
   ).toBeVisible();
 
-  const advanced = page.getByTestId("integrations-advanced");
-  await advanced.evaluate((element) => {
-    (element as HTMLDetailsElement).open = true;
-  });
-  await expect(page.getByRole("button", { name: "Manage MCP servers", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add MCP server", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add OpenAPI", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add GraphQL", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add Executor", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add Treg", exact: true })).toBeVisible();
-  await expect(page.getByText("Tool sources", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "MCP servers", exact: true })).toBeHidden();
-  // Thin Advanced smoke only. GraphQL install and order screenshots live in graphql-integrations.spec.ts.
-  await expect(page.getByTestId("integrations-catalog-feed")).toBeVisible();
-  // Catalog Search is optional chrome; add buttons stay MCP → OpenAPI → GraphQL → Executor → Treg.
-  const advancedActions = advanced.getByTestId("integrations-advanced-add").locator("button");
-  await expect(advancedActions).toHaveCount(5);
-  await expect(advancedActions.nth(0)).toHaveText("Add MCP server");
-  await expect(advancedActions.nth(1)).toHaveText("Add OpenAPI");
-  await expect(advancedActions.nth(2)).toHaveText("Add GraphQL");
-  await expect(advancedActions.nth(3)).toHaveText("Add Executor");
-  await expect(advancedActions.nth(4)).toHaveText("Add Treg");
+  await page.getByTestId("integration-add-menu").click();
+  const sourcesMenu = page.getByRole("menu");
+  for (const [index, name] of [
+    "Add MCP server",
+    "Add OpenAPI",
+    "Add GraphQL",
+    "Add Executor",
+    "Add Treg",
+  ].entries()) {
+    await expect(sourcesMenu.getByRole("menuitem").nth(index)).toHaveText(name);
+  }
+  await sourcesMenu.getByRole("menuitem", { name: "Search by domain", exact: true }).click();
 
   const feed = page.getByTestId("integrations-catalog-feed");
   await feed.getByRole("textbox", { name: "Integration domain" }).fill("github.com");
@@ -324,26 +316,26 @@ test("takeover, routine, plugins, and export are reachable", async ({ page }, te
   await expect(page.getByPlaceholder("https://example.com/mcp")).toHaveValue(
     "https://mcp.example.test/mcp",
   );
-  await expect(page.locator("select")).toHaveValue("bearer");
+  await expect(page.locator("#integration-list select:visible")).toHaveValue("bearer");
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
 
-  await page.getByRole("button", { name: "Add Treg", exact: true }).click();
+  await openIntegrationAdd(page, "Add Treg");
   await page.getByPlaceholder("Treg token").fill("fake-treg-browser-credential");
   await page.getByRole("button", { name: "Verify and add", exact: true }).click();
   await expect(page.getByText(/MCP · https:\/\/treg\.to\/mcp\/ · credential saved/)).toBeVisible();
 
-  await page.getByRole("button", { name: "Add MCP server", exact: true }).click();
-  await page.getByPlaceholder("Display name").fill("Browser MCP");
-  await page.getByPlaceholder("https://example.com/mcp").fill("https://mcp.example.test/mcp");
-  await page.getByRole("button", { name: "Verify and add", exact: true }).click();
-  await expect(page.getByText(/MCP · https:\/\/mcp\.example\.test\/mcp · no auth/)).toBeVisible();
+  await openIntegrationAdd(page, "Add MCP server");
+  await page.getByLabel("Server name").fill("Browser MCP");
+  await page.getByLabel("Server URL").fill("https://mcp.example.test/mcp");
+  await page.getByRole("button", { name: "Add server", exact: true }).click();
+  await expect(page.getByText("Browser MCP", { exact: true })).toBeVisible();
 
-  await page.getByRole("button", { name: "Add OpenAPI", exact: true }).click();
+  await openIntegrationAdd(page, "Add OpenAPI");
   await page.getByPlaceholder("Display name").fill("Browser API");
   await page
     .getByPlaceholder("https://example.com/openapi.json")
     .fill("https://api.example.test/openapi.json");
-  await page.locator("select").selectOption("bearer");
+  await page.locator("#integration-list select:visible").selectOption("bearer");
   await page.getByPlaceholder("Credential").fill("fake-openapi-browser-credential");
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   const apiReview = page.getByTestId("openapi-import-review");
@@ -357,7 +349,7 @@ test("takeover, routine, plugins, and export are reachable", async ({ page }, te
     page.getByText(/API · https:\/\/api\.example\.test\/v1 · credential saved/),
   ).toBeVisible();
 
-  await page.getByRole("button", { name: "Add Executor", exact: true }).click();
+  await openIntegrationAdd(page, "Add Executor");
   await expect(page.getByPlaceholder("Display name")).toHaveValue("Executor");
   await page
     .getByPlaceholder("https://executor.example/mcp")

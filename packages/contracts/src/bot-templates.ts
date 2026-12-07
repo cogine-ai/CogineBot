@@ -11,6 +11,7 @@ export type BotTemplateId =
 export type BotTemplateSelection = Readonly<{ templateId: BotTemplateId; version: 1 }>;
 export type BotCreationDraft = {
   name: string;
+  color?: string;
   title: string;
   description: string;
   instructions: string;
@@ -23,6 +24,7 @@ export type BotTemplate = Readonly<{
   version: 1;
   role: BotRole;
   name: string;
+  color?: string;
   title: string;
   description: string;
   instructions: string;
@@ -40,6 +42,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     version: 1,
     role: "general",
     name: "资料研究",
+    color: "#6AA8F0::shape_3",
     title: "查证资料并给出来源",
     description: "围绕问题检索资料、核对关键事实，整理有出处的结论。",
     instructions:
@@ -52,6 +55,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     version: 1,
     role: "general",
     name: "文档整理",
+    color: "#A982F0::shape_6",
     title: "把材料整理成可交付文档",
     description: "整理用户提供的材料，保留原意、出处和待确认项。",
     instructions:
@@ -64,6 +68,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     version: 1,
     role: "general",
     name: "邮件草稿",
+    color: "#F08DB6::shape_10",
     title: "整理邮件并准备回复",
     description: "归纳邮件上下文，起草供用户审阅的回复。",
     instructions:
@@ -81,6 +86,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     version: 1,
     role: "product",
     name: "产品",
+    color: "#F3AE6F::shape_4",
     title: "把想法变成需求并验收结果",
     description: "帮你把想法说清楚，调研后给出方案，写成需求交给开发，最后按用户体验验收。",
     instructions: "",
@@ -92,6 +98,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     version: 1,
     role: "coding",
     name: "编程",
+    color: "#A5ADEB::shape_1",
     title: "实现并验证代码改动",
     description: "处理代码任务，提供可复现的验证结果。",
     instructions: "",
@@ -114,6 +121,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     version: 1,
     role: "testing",
     name: "测试",
+    color: "#8DC9AC::shape_0",
     title: "独立验收并反馈问题",
     description: "按验收标准逐条检查交来的改动，把结论交回请求方。",
     instructions: "",

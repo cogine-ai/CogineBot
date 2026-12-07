@@ -8,10 +8,12 @@ import { createSpaceRpc, isRpcRecoveryScopeCurrent } from "../../lib/rpc";
 
 export function PluginDiscovery({
   scope,
+  scopeCurrent,
   disabled,
   onPreview,
 }: {
   scope: RpcRecoveryScope;
+  scopeCurrent?: () => boolean;
   disabled: boolean;
   onPreview(source: string): void;
 }) {
@@ -21,7 +23,7 @@ export function PluginDiscovery({
   const manager = useRef<ReturnType<typeof createPluginDiscovery> | null>(null);
   useLayoutEffect(() => {
     let active = true;
-    const isCurrent = () => active && isRpcRecoveryScopeCurrent(scope);
+    const isCurrent = () => active && (scopeCurrent?.() ?? isRpcRecoveryScopeCurrent(scope));
     const client = createSpaceRpc(scope.spaceId, isCurrent);
     const discovery = createPluginDiscovery({
       search: (input, signal) => client.plugins.search(input, { signal }),
@@ -34,7 +36,7 @@ export function PluginDiscovery({
       discovery.dispose();
       manager.current = null;
     };
-  }, [scope]);
+  }, [scope, scopeCurrent]);
   const loading = state.phase === "loading" || state.phase === "loading_more";
   return (
     <section

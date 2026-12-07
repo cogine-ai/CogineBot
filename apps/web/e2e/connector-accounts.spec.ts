@@ -407,8 +407,9 @@ test("groups sources, preserves four account states and checks pending without r
   await captureScreenshot(page, testInfo, "connector-accounts-four-states");
   await page
     .getByTestId("connection-account-Expired")
-    .getByRole("button", { name: "Authorize again", exact: true })
+    .getByTestId("connection-account-menu")
     .click();
+  await page.getByRole("menuitem", { name: "Authorize again", exact: true }).click();
   await expect(page.getByTestId("connection-account-New authorization")).toBeVisible();
   expect(begins).toEqual([
     expect.objectContaining({

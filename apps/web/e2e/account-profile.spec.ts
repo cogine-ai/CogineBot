@@ -49,7 +49,8 @@ for (const colorScheme of ["light", "dark"] as const) {
     await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
     await openUserSettings(page, "usage");
     const usage = page.getByTestId("usage-settings");
-    await expect(usage.getByText("2 runs · 201 tokens", { exact: true })).toBeVisible();
+    await expect(usage.getByText("Runs", { exact: true })).toBeVisible();
+    await expect(usage.getByText("201", { exact: true })).toBeVisible();
     await expect(
       usage.getByText("Token totals missing for 1 of 3 model calls", { exact: true }),
     ).toBeVisible();
@@ -118,6 +119,7 @@ test("bot description and raw rules save independently, with a visible stale-edi
   await completeOnboarding(page);
   await openNewBot(page);
   const form = page.getByTestId("create-bot-form");
+  await form.getByRole("button", { name: "Blank bot", exact: true }).click();
   const original = "  # Private rules\n\nKeep every blank line.\n\n";
   await form.getByLabel("Name", { exact: true }).fill("Separate profile");
   await form.getByLabel("Description", { exact: true }).fill("Public division");
@@ -223,6 +225,7 @@ test("oversized instructions stay intact and are rejected before profile writes"
   await completeOnboarding(page);
   await openNewBot(page);
   const form = page.getByTestId("create-bot-form");
+  await form.getByRole("button", { name: "Blank bot", exact: true }).click();
   const rules = "R".repeat(20_001);
   await form.getByRole("textbox", { name: "Name", exact: true }).fill("Full rules draft");
   const createRules = form.getByRole("textbox", { name: "Instructions", exact: true });
@@ -241,7 +244,7 @@ test("oversized instructions stay intact and are rejected before profile writes"
   await expect(createRules).toHaveValue(rules);
   expect(creates).toBe(0);
   await createRules.fill("Accepted rules");
-  await form.getByRole("button", { name: "Create", exact: true }).click();
+  await form.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(page.getByPlaceholder("Message Full rules draft")).toBeVisible();
   const botId = activeBotId(page);
   await page.locator("main").getByRole("button", { name: "Full rules draft", exact: true }).click();

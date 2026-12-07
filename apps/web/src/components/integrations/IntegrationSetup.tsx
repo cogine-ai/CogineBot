@@ -5,7 +5,7 @@ import { Check } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { newClientId } from "../../lib/client-id";
 import { connectMcpOauth } from "../../lib/mcp-connect";
-import { rpc } from "../../lib/rpc";
+import { useSpaceRpc } from "../../lib/space-rpc";
 import { errorText } from "../../lib/user-error";
 import { IntegrationAppIcon, integrationCatalogIconId } from "./IntegrationAppIcon";
 import { NativeApplicationSetup } from "./NativeApplicationSetup";
@@ -34,6 +34,7 @@ export function IntegrationSetup({
   onProviderConfigured?: () => void;
 }) {
   const { t } = useLingui();
+  const rpc = useSpaceRpc();
   const fieldId = useId();
   const [state, setState] = useState<IntegrationSetupState | null>(initialState ?? null);
   const [selectedChoice, setChoice] = useState<Choice>(managedOnly ? "composio" : "direct");
@@ -134,7 +135,7 @@ export function IntegrationSetup({
       if (existing && apiKey.trim()) {
         await rpc.mcp.servers.update({ id: existing.id, secret: apiKey.trim() });
       }
-      const result = await connectMcpOauth(server.id);
+      const result = await connectMcpOauth(server.id, undefined, rpc);
       if (result === "cancelled") return;
       if (shareTools) {
         const current = (await rpc.mcp.servers.list()).find((item) => item.id === server.id);

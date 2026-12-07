@@ -8243,3 +8243,47 @@ msgstr "План"
 #: src/pages/T3ActivityEntry.tsx
 msgid "To-do list"
 msgstr "Список задач"
+
+#: src/pages/shell/bot-panel.tsx
+msgid "Templates"
+msgstr "Шаблоны"
+
+#: src/pages/shell/bot-panel.tsx
+msgid "Bot package, Grok JSON, or Agent backup"
+msgstr "Пакет бота, JSON Grok или резервная копия агента"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "{count, plural, one {Ran # command} other {Ran # commands}}"
+msgstr "{count, plural, one {Выполнена # команда} few {Выполнены # команды} many {Выполнено # команд} other {Выполнено # команды}}"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "{failures, plural, one {# failed} other {# failed}}"
+msgstr "{failures, plural, other {# с ошибкой}}"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Theme"
+msgstr "Тема"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Runs"
+msgstr "Запуски"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Tokens"
+msgstr "Токены"
+
+#: src/pages/BillingSettingsPanel.tsx
+msgid "Price"
+msgstr "Цена"
+
+#: src/pages/shell/bot-credentials.tsx
+msgid "Credential actions"
+msgstr "Действия с данными доступа"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Authentication"
+msgstr "Аутентификация"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Header"
+msgstr "Заголовок"

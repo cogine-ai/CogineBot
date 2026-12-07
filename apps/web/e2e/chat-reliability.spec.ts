@@ -3212,6 +3212,7 @@ for (const refreshFails of [false, true]) {
       await listStarted.promise;
       await openNewBot(page);
       const form = page.getByTestId("create-bot-form");
+      await form.getByRole("button", { name: "Blank bot", exact: true }).click();
       await form.locator("label:has-text('Name') input").fill("Created Companion");
       await form.getByRole("button", { name: "Create", exact: true }).click();
       await createCommitted.promise;
@@ -3308,6 +3309,7 @@ test("a committed creation without its receipt leaves the other Space isolated a
   try {
     await openNewBot(page);
     const form = page.getByTestId("create-bot-form");
+    await form.getByRole("button", { name: "Blank bot", exact: true }).click();
     await form.locator("label:has-text('Name') input").fill("Created Companion");
     await form.getByRole("button", { name: "Create", exact: true }).click();
     await createCommitted.promise;

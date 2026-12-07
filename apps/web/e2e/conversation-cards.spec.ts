@@ -12,7 +12,11 @@ import {
 } from "./helpers";
 
 const longChoiceQuestion =
-  "Which receipt should I review first to verify the order totals and reconcile the payments?";
+  "为了核对所有订单的总金额和实际支付记录，你希望我先查看哪一张收据并整理里面的商品明细？";
+const choiceOptions = [
+  { id: "first", letter: "A", label: "先查看第一张收据，核对商品数量和每项费用" },
+  { id: "latest", letter: "B", label: "从最新一张收据开始，先确认折扣和退款记录" },
+];
 
 async function cardScreenshot(card: Locator, info: TestInfo, name: string) {
   const path = info.outputPath(`${name}.png`);
@@ -184,10 +188,15 @@ async function seedCards(
           {
             kind: "choice",
             question: longChoiceQuestion,
-            options: [
-              { id: "first", letter: "A", label: "First receipt" },
-              { id: "latest", letter: "B", label: "Latest receipt" },
-            ],
+            options: choiceOptions,
+          },
+        ],
+        [
+          {
+            kind: "choice",
+            question: longChoiceQuestion,
+            options: choiceOptions,
+            answerId: "first",
           },
         ],
       ];
@@ -390,10 +399,12 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.getByRole("dialog")).toBeHidden();
 
     await page.setViewportSize({ width: 390, height: 844 });
-    const choice = page.getByTestId("message-choice-card");
+    const allChoices = page.getByTestId("message-choice-card");
+    const choice = allChoices.filter({ hasText: "Waiting…" });
     const question = choice.getByText(longChoiceQuestion, { exact: true });
     await expect(question).toBeVisible();
-    await expect(choice.getByRole("button", { name: /First receipt/ })).toBeEnabled();
+    await expect(choice.getByRole("button", { name: choiceOptions[0]!.label })).toBeEnabled();
+    await expect(choice.locator("[data-question-header]")).toHaveText("Waiting…");
     const questionLayout = await question.evaluate((element) => {
       const text = document.createRange();
       text.selectNodeContents(element);
@@ -406,6 +417,13 @@ for (const theme of ["light", "dark"] as const) {
     expect(questionLayout.hasHorizontalOverflow).toBe(false);
     await cardScreenshot(choice, testInfo, `b-choice-narrow-${theme}`);
     await page.setViewportSize({ width: 1280, height: 800 });
+    const answeredChoice = allChoices.filter({ hasText: "Answered" });
+    await expect(answeredChoice.locator("[data-question-header]")).toHaveText("Answered");
+    await expect(
+      answeredChoice.locator("[data-selected]").getByText(choiceOptions[0]!.label, { exact: true }),
+    ).toBeVisible();
+    await cardScreenshot(choice, testInfo, `b-choice-waiting-${theme}`);
+    await cardScreenshot(answeredChoice, testInfo, `b-choice-answered-${theme}`);
 
     await rpc(page, "threads/send", {
       botId,
@@ -417,7 +435,8 @@ for (const theme of ["light", "dark"] as const) {
     await expect(ask.getByRole("button", { name: "Berlin", exact: true })).toBeEnabled();
     await cardScreenshot(ask, testInfo, `b-ask-${theme}`);
     await ask.getByRole("button", { name: "Berlin", exact: true }).click();
-    await expect(ask.getByText("Answered: Berlin")).toBeVisible();
+    await expect(ask.getByText("Answered", { exact: true })).toBeVisible();
+    await expect(ask.locator("[data-selected]").getByText("Berlin", { exact: true })).toBeVisible();
     await cardScreenshot(ask, testInfo, `b-ask-answered-${theme}`);
 
     await rpc(page, "threads/send", { botId: reviewerId, text: "Create a space named Preview" });

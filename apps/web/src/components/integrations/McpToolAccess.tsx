@@ -2,7 +2,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { McpServer } from "@rakazo/contracts";
 import { Button, Field, FieldGroup, FieldLabel, Switch, Textarea } from "@rakazo/ui-web";
 import { useState } from "react";
-import { rpc } from "../../lib/rpc";
+import { useSpaceRpc } from "../../lib/space-rpc";
 import { errorText } from "../../lib/user-error";
 
 export function McpToolAccess({
@@ -49,6 +49,7 @@ function ToolAccessEditor({
   onSaved: () => Promise<void>;
 }) {
   const { t } = useLingui();
+  const rpc = useSpaceRpc();
   const [revision] = useState(server.revision);
   const [all, setAll] = useState(server.allowAllTools);
   const [names, setNames] = useState(server.allowedTools.join("\n"));

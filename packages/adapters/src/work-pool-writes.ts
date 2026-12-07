@@ -9,7 +9,7 @@ import type {
 } from "./work-pool-provider.js";
 import {
   matchesWorkPoolPlacement,
-  WorkPoolExclusiveWriteRequired,
+  WorkPoolCommentTargetInvalid,
   WorkPoolHandoffCommentMissing,
   WorkPoolPlacementChanged,
   WorkPoolRequestError,
@@ -37,7 +37,7 @@ const pendingWrite = z.object({
   receipt: placement.optional(),
   ready: placement.optional(),
   runId: z.string().optional(),
-  exclusive: z.boolean().optional(),
+  pullRequest: z.union([z.string(), z.number()]).optional(),
 });
 
 type PendingWrite = z.infer<typeof pendingWrite>;
@@ -63,7 +63,6 @@ export function confirmedOwnerClear(entry: WorkPoolDispatch) {
     write?.step === "clear_owner" &&
     write.target &&
     write.runId &&
-    write.exclusive &&
     write.ready.owner === null &&
     write.receipt &&
     sameWorkPoolStage(entry, write.ready) &&
@@ -105,9 +104,16 @@ export function workPoolWrites(
   let previousIntent = pendingWrite.safeParse(entry.pendingWrite).data;
   async function inspect(
     write: PendingWrite,
-  ): Promise<WorkPoolItem | "rejected" | "notice_fallback" | null> {
+  ): Promise<WorkPoolItem | "rejected" | "notice_fallback" | "conflict" | null> {
     const needsComment = ["comment", "stage", "notice"].includes(write.step);
-    const hasMarker = !needsComment || (await hasComment(write.key));
+    const hasMarker =
+      !needsComment ||
+      (await provider.hasComment(
+        entry.itemId,
+        write.key,
+        signal,
+        write.step === "comment" ? write.pullRequest : undefined,
+      ));
     const item = await read();
     if (!item) return null;
     const sameStage = sameWorkPoolStage(entry, item);
@@ -121,7 +127,7 @@ export function workPoolWrites(
     }
     if (!unchanged && rejected) {
       await save({ pendingWrite: { ...write, conflict: true } });
-      return null;
+      return "conflict";
     }
     const expectedEffect = (() => {
       switch (write.step) {
@@ -140,16 +146,19 @@ export function workPoolWrites(
           return unchanged;
       }
     })();
+    // Read back after the write: the board must still show what the mutation returned.
     if (write.receipt && !matchesWorkPoolPlacement(write.receipt, item)) {
       await save({ pendingWrite: { ...write, conflict: true } });
-      return null;
+      return "conflict";
     }
     // A marker proves a comment landed. Matching field values without the
     // mutation's receipt could also have been written by a person.
-    const verified =
-      write.step === "comment" || write.step === "notice" || (write.exclusive && write.receipt);
+    const verified = write.step === "comment" || write.step === "notice" || Boolean(write.receipt);
     if (hasMarker && expectedEffect && verified) return item;
-    if (!unchanged && !expectedEffect) await save({ pendingWrite: { ...write, conflict: true } });
+    if (!unchanged && !expectedEffect) {
+      await save({ pendingWrite: { ...write, conflict: true } });
+      return "conflict";
+    }
     return null;
   }
 
@@ -170,13 +179,11 @@ export function workPoolWrites(
       const parsed = pendingWrite.safeParse(entry.pendingWrite);
       if (!parsed.success || parsed.data.conflict || parsed.data.ready) return false;
       const write = parsed.data;
-      if (!provider.withExclusivePlacement && ["clear_owner", "stage"].includes(write.step))
-        return false;
       try {
         const observed = await inspect(write);
         if (observed === "notice_fallback") return observed;
         if (observed === "rejected") return true;
-        if (!observed) return false;
+        if (!observed || observed === "conflict") return false;
         await settle(write, observed);
         return Boolean(confirmed(write, entry));
       } catch {
@@ -185,29 +192,25 @@ export function workPoolWrites(
     },
     hasComment,
     async step(
-      input: Pick<PendingWrite, "step" | "key" | "target" | "runId">,
+      input: Pick<PendingWrite, "step" | "key" | "target" | "runId" | "pullRequest">,
       expected: WorkPoolItem,
       mutate: (guard: WorkPoolWriteGuard) => Promise<undefined | WorkPoolPlacement>,
       stillCurrent: (latest: WorkPoolItem) => Promise<boolean>,
-      assertExclusive?: () => Promise<void>,
     ) {
       const write = {
         ...input,
         owner: expected.owner,
         ownerVersion: expected.ownerVersion,
-        ...(assertExclusive && { exclusive: true }),
       };
       let sentIntent = false;
       const check = async () => {
         if (signal.aborted || !(await stillCurrent(expected)) || signal.aborted)
           throw new WorkPoolWriteCancelled();
-        await assertExclusive?.();
-        // Provider preflight has completed. Persist the intent before the transport can
+        // The provider compared the placement. Persist the intent before the transport can
         // send a mutation. A process loss after this boundary remains ambiguous.
         await save({ pendingWrite: write });
         sentIntent = true;
         try {
-          await assertExclusive?.();
           signal.throwIfAborted();
         } catch (error) {
           await save({ pendingWrite: previousIntent ?? Prisma.DbNull });
@@ -220,20 +223,20 @@ export function workPoolWrites(
         const response = await mutate({
           expected,
           check,
-          ...(assertExclusive && { exclusive: true }),
           ...(write.step === "clear_owner" || write.step === "stage"
             ? { commentKey: write.key }
             : {}),
         });
         if (response) receipt = { ...write, receipt: response };
       } catch (error) {
-        if (!sentIntent && error instanceof WorkPoolExclusiveWriteRequired) return "manual";
+        // Nothing was sent; the caller reports the invalid target to the Bot.
+        if (!sentIntent && error instanceof WorkPoolCommentTargetInvalid) throw error;
         if (
           error instanceof WorkPoolPlacementChanged ||
           error instanceof WorkPoolHandoffCommentMissing
         ) {
           await save({ pendingWrite: { ...write, conflict: true } });
-          return error instanceof WorkPoolHandoffCommentMissing ? "comment_missing" : null;
+          return error instanceof WorkPoolHandoffCommentMissing ? "comment_missing" : "conflict";
         }
         if (!sentIntent) return "retryable";
         if (error instanceof WorkPoolRequestError && error.rejected) {
@@ -252,7 +255,7 @@ export function workPoolWrites(
       if (receipt !== write) await save({ pendingWrite: receipt });
       const observed = await inspect(receipt).catch(() => null);
       if (observed === "notice_fallback") return "manual";
-      if (observed && observed !== "rejected") await settle(receipt, observed);
+      if (observed && typeof observed !== "string") await settle(receipt, observed);
       return observed;
     },
   };
