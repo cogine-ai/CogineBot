@@ -1210,6 +1210,7 @@ export function createWorkPool(deps: {
           select: { timezone: true },
         });
         const ownerTz = ownerRecord?.timezone ?? "UTC";
+        if (!isWithinActiveHours(now, ownerTz, activeHours)) continue;
 
         // 1. Legacy dispatched item with no recorded progress: wake original Bot with fact, do NOT redispatch.
         const isLegacyUnprogressed = Boolean(

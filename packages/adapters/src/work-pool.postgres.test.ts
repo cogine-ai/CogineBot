@@ -1036,6 +1036,18 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       } finally {
         vi.unstubAllEnvs();
       }
+      // Overnight (23:30 Asia/Shanghai = 15:30 UTC), tick() skips fallback wake creation,
+      // and resumes once active hours begin next morning (09:30 Asia/Shanghai = 01:30 UTC).
+      const savedBeforeOvernightTick = currentClock;
+      currentClock = new Date("2026-12-07T15:30:00.000Z");
+      expect(await work.tick()).toBe(0);
+      currentClock = new Date("2026-12-08T01:30:00.000Z");
+      expect(await work.tick()).toBe(1);
+      await prisma.run.updateMany({
+        where: { botId: botsByName.Coding!.id, status: "queued" },
+        data: { status: "completed", createdAt: currentClock },
+      });
+      currentClock = savedBeforeOvernightTick;
       revRestart.stage = { ...revRestart.stage, name: stages.acceptance, updatedAt: "v9" };
 
       // Public GitHub Projects are rejected.

@@ -756,5 +756,53 @@ export async function backfillStandingHoldings(
       // Unique partial index (botId WHERE kind='standing') guards against races.
     }
   }
+
+  // Safely upgrade untouched legacy platform-default 24h standing rows to the 60m cadence
+  // without altering standing holdings customized by a Bot or owner or currently mid-wake.
+  const legacyDefaults = await prisma.scratchpadItem.findMany({
+    where: {
+      kind: "standing",
+      status: "open",
+      title: "Standing duties",
+      notes: "",
+      wakeNote: "",
+      wakeKey: null,
+      wakeRunId: null,
+      cadenceMinutes: 24 * 60,
+      quietIfNothingNew: true,
+      bot: { archivedAt: null },
+    },
+    select: { id: true, botId: true, nextWakeAt: true },
+    orderBy: [{ createdAt: "asc" }],
+    take: limit,
+  });
+  for (const row of legacyDefaults) {
+    const nextStanding = standingInitialNextWakeAt(row.botId, now);
+    const tightenedWake =
+      !row.nextWakeAt || row.nextWakeAt.getTime() > nextStanding.getTime()
+        ? nextStanding
+        : row.nextWakeAt;
+    await prisma.scratchpadItem
+      .updateMany({
+        where: {
+          id: row.id,
+          kind: "standing",
+          status: "open",
+          title: "Standing duties",
+          notes: "",
+          wakeNote: "",
+          wakeKey: null,
+          wakeRunId: null,
+          cadenceMinutes: 24 * 60,
+          quietIfNothingNew: true,
+        },
+        data: {
+          cadenceMinutes: DEFAULT_STANDING_CADENCE_MINUTES,
+          quietIfNothingNew: false,
+          nextWakeAt: tightenedWake,
+        },
+      })
+      .catch(() => undefined);
+  }
   return created;
 }

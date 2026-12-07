@@ -144,7 +144,7 @@ export async function createBotRecordsInTransaction(
   });
   const standingNow = new Date();
   const standingHash = createHash("sha256").update(created.id).digest().readUInt32BE(0);
-  const standingJitterMs = Math.floor((standingHash / 0xffff_ffff) * 6 * 60 * 60_000);
+  const standingJitterMs = Math.floor((standingHash / 0xffff_ffff) * 15 * 60_000);
   await tx.scratchpadItem.create({
     data: {
       spaceId: actor.spaceId,
@@ -156,9 +156,9 @@ export async function createBotRecordsInTransaction(
       status: "open",
       notes: "",
       planRequired: false,
-      quietIfNothingNew: true,
-      cadenceMinutes: 24 * 60,
-      nextWakeAt: new Date(standingNow.getTime() + 24 * 60 * 60_000 + standingJitterMs),
+      quietIfNothingNew: false,
+      cadenceMinutes: 60,
+      nextWakeAt: new Date(standingNow.getTime() + 60 * 60_000 + standingJitterMs),
     },
   });
   if (input.initialMessage) {
