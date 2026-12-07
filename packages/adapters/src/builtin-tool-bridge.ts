@@ -46,6 +46,10 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   "recall_memory",
   "schedule_create",
   "schedule_list",
+  "holding_list",
+  "holding_add",
+  "holding_update",
+  "holding_close",
   "search_history",
   "read_history",
   "end_call",
@@ -57,7 +61,8 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
   [
     "tasks",
     (name) =>
-      /^(scratchpad_|ticket_)/.test(name) || ["board_tickets", "task_catalog"].includes(name),
+      /^(holding_|scratchpad_|ticket_)/.test(name) ||
+      ["board_tickets", "task_catalog"].includes(name),
   ],
   ["skills", (name) => name.startsWith("skill_")],
   ["schedules", (name) => name.startsWith("schedule_")],

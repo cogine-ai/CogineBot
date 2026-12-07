@@ -5,8 +5,8 @@ export type ScratchpadStatus = (typeof SCRATCHPAD_STATUSES)[number];
 
 export const OPEN_SCRATCHPAD_STATUSES: ScratchpadStatus[] = ["open", "parked"];
 
-const TITLE_MAX = 200;
-const NOTES_MAX = 4_000;
+export const TITLE_MAX = 200;
+export const NOTES_MAX = 4_000;
 
 export type ScratchpadToolDeps = {
   prisma: PrismaClient;
@@ -20,6 +20,17 @@ export type ScratchpadRow = {
   notes: string;
   createdAt: Date;
   updatedAt: Date;
+  kind?: string;
+  forBotId?: string | null;
+  threadId?: string | null;
+  nextWakeAt?: Date | null;
+  wakeNote?: string;
+  cadenceMinutes?: number | null;
+  quietIfNothingNew?: boolean;
+  lastLookAt?: Date | null;
+  attentionAt?: Date | null;
+  closedOutcome?: string | null;
+  planRequired?: boolean;
 };
 
 export function mapScratchpadItem(row: ScratchpadRow) {
@@ -31,6 +42,25 @@ export function mapScratchpadItem(row: ScratchpadRow) {
     notes: row.notes,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    ...(row.kind !== undefined
+      ? { kind: (row.kind === "standing" ? "standing" : "held") as "held" | "standing" }
+      : {}),
+    ...(row.forBotId !== undefined ? { forBotId: row.forBotId } : {}),
+    ...(row.threadId !== undefined ? { threadId: row.threadId } : {}),
+    ...(row.nextWakeAt !== undefined
+      ? { nextWakeAt: row.nextWakeAt ? row.nextWakeAt.toISOString() : null }
+      : {}),
+    ...(row.wakeNote !== undefined ? { wakeNote: row.wakeNote } : {}),
+    ...(row.cadenceMinutes !== undefined ? { cadenceMinutes: row.cadenceMinutes } : {}),
+    ...(row.quietIfNothingNew !== undefined ? { quietIfNothingNew: row.quietIfNothingNew } : {}),
+    ...(row.lastLookAt !== undefined
+      ? { lastLookAt: row.lastLookAt ? row.lastLookAt.toISOString() : null }
+      : {}),
+    ...(row.attentionAt !== undefined
+      ? { attentionAt: row.attentionAt ? row.attentionAt.toISOString() : null }
+      : {}),
+    ...(row.closedOutcome !== undefined ? { closedOutcome: row.closedOutcome } : {}),
+    ...(row.planRequired !== undefined ? { planRequired: row.planRequired } : {}),
   };
 }
 
@@ -137,12 +167,12 @@ function notesLimitError() {
 }
 
 /** Whether the call edits the notes relative to what is stored rather than replacing them. */
-function editsNotesInPlace(edit: ScratchpadNotesEdit) {
+export function editsNotesInPlace(edit: ScratchpadNotesEdit) {
   return edit.appendNotes !== undefined || edit.replaceInNotes !== undefined;
 }
 
 /** The notes an in-place edit produces from the stored ones, or the reason it cannot apply. */
-function applyNotesEdit(
+export function applyNotesEdit(
   stored: string,
   edit: ScratchpadNotesEdit,
 ): { notes: string } | { error: string } {
@@ -172,7 +202,7 @@ function applyNotesEdit(
 }
 
 /** Rejects a notes edit that is malformed or mixes a whole replacement with an in-place edit. */
-function checkNotesEdit(edit: ScratchpadNotesEdit): { error: string } | undefined {
+export function checkNotesEdit(edit: ScratchpadNotesEdit): { error: string } | undefined {
   if (edit.notes !== undefined && editsNotesInPlace(edit)) {
     return { error: "Use either notes, or appendNotes and/or replaceInNotes, not both." };
   }

@@ -12,6 +12,7 @@ import {
   BotRoleSchema,
   CLOUDFLARE_AI_GATEWAY_CONFIG_MESSAGE,
   disabledBuiltinToolSet,
+  HOLDING_TRIGGER,
   isAttachmentImageMimeType,
   OPENAI_COMPATIBLE_PROVIDER_ID,
   WORK_POOL_TRIGGER,
@@ -76,11 +77,7 @@ import {
 import { isLegacyConfiguredOpenRouterModel } from "../pi-provider-catalog.js";
 import { platformModelAuthorization } from "../platform-model-access.js";
 import { modelMessageBlocksText } from "../reply-context.js";
-import {
-  filterBuiltinToolsForRun,
-  filterBuiltinToolsForThread,
-  SCHEDULE_TOOL_NAMES,
-} from "../schedule-tools.js";
+import { filterBuiltinToolsForRun, filterBuiltinToolsForThread } from "../schedule-tools.js";
 import { NO_RESPONSE } from "../silent-reply.js";
 import { DESKTOP_HELD_FOR_TAKEOVER_MESSAGE } from "../takeover-resume.js";
 import { isWorkPoolTool, WORK_POOL_GUIDANCE } from "../work-pool-tools.js";
@@ -201,6 +198,7 @@ export function selectBuiltinToolsForRun(options: {
           "board_tickets",
           "generate_secret",
         ].includes(tool.name) &&
+          !tool.name.startsWith("holding_") &&
           !tool.name.startsWith("scratchpad_") &&
           !tool.name.startsWith("ticket_"))),
   );
@@ -465,17 +463,12 @@ function secretGuidance(pageBrowserAllowed: boolean, disabled?: ReadonlySet<stri
   return clauses;
 }
 
-function scratchpadClause(disabled?: ReadonlySet<string>): string | undefined {
-  const pads = ["scratchpad_add", "scratchpad_update", "scratchpad_complete"].filter((name) =>
+function holdingClause(disabled?: ReadonlySet<string>): string | undefined {
+  const tools = ["holding_add", "holding_update", "holding_close"].filter((name) =>
     builtinOffered(disabled, name),
   );
-  if (pads.length === 0) return undefined;
-  const schedules = [...SCHEDULE_TOOL_NAMES].some((name) => builtinOffered(disabled, name));
-  if (pads.length === 3 && schedules) {
-    return "Use scratchpad_add / scratchpad_update / scratchpad_complete for open work that should outlive this turn (not reminders — those are schedule_*).";
-  }
-  const reminder = schedules ? " (not reminders — those are schedule_*)" : "";
-  return `Use ${pads.join(" / ")} for open work that should outlive this turn${reminder}.`;
+  if (tools.length === 0) return undefined;
+  return `Use ${tools.join(" / ")} to track work you hold and set its next wake.`;
 }
 
 function spawnBotClause(disabled?: ReadonlySet<string>): string | undefined {
@@ -505,7 +498,7 @@ function toolUsageLine(parts: {
     builtinOffered(disabled, "remember")
       ? "Use remember for Bot Markdown facts. When the user corrects a saved fact, use correction with the exact path, current revision, and exact old text. Decode one layer of &amp;, &lt;, and &gt; when copying the path or old text from the durable memory block. If you cannot identify these from current memory, ask the user; do not append a conflicting fact."
       : undefined,
-    scratchpadClause(disabled),
+    holdingClause(disabled),
     builtinOffered(disabled, "request_takeover")
       ? "Use request_takeover when the user must provide protected input or human judgment."
       : undefined,
@@ -777,12 +770,15 @@ export const LONG_WORK_PROGRESS_GUIDANCE =
 
 export const ROUTINE_SILENT_REPLY_GUIDANCE = `If this routine's prompt says to stay silent when there is nothing to report, the entire final assistant reply must be exactly ${NO_RESPONSE} — no surrounding prose, no variants, no progress updates, no all-clear, and no meta note that you are staying silent. Do not call message_user unless you have something to report.`;
 
+export const HOLDING_WAKE_REPLY_GUIDANCE = `Say in one line in this chat what changed on this item since your last look, what is next, and roughly how long; if this look gives you nothing worth saying, reply exactly ${NO_RESPONSE}.`;
+
 export function runAllowsSilentEmpty(trigger: string): boolean {
   return (
     trigger === "routine" ||
     trigger === "bot_message" ||
     // A woken Bot with nothing to tell the owner ends with the silent token.
     trigger === "cloud_agent" ||
+    trigger === HOLDING_TRIGGER ||
     isBackgroundRunTrigger(trigger)
   );
 }
@@ -796,6 +792,7 @@ export const TICKET_SILENT_REPLY_GUIDANCE =
 
 export function runReplyGuidance(trigger: string): string {
   if (trigger === WORK_POOL_TRIGGER) return WORK_POOL_GUIDANCE;
+  if (trigger === HOLDING_TRIGGER) return HOLDING_WAKE_REPLY_GUIDANCE;
   if (isBackgroundRunTrigger(trigger)) return TICKET_SILENT_REPLY_GUIDANCE;
   return trigger === "routine" ? ROUTINE_SILENT_REPLY_GUIDANCE : LONG_WORK_PROGRESS_GUIDANCE;
 }

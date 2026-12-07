@@ -63,6 +63,7 @@ import {
   RunWorkerHost,
   reconcileCloudAgents,
   reconcileComputerUpdates,
+  reconcileHoldings,
   reconcileT3ThreadWatches,
   resolveDeploymentModel,
   resolvePiSessionRoot,
@@ -379,6 +380,9 @@ async function main() {
     leadership: createPostgresReconciliationLeadership(pool),
     reconcileCloudAgents: () => reconcileCloudAgents({ prisma, jobs, cloudAgent }),
     reconcileT3Watches: () => reconcileT3ThreadWatches({ prisma, jobs }),
+    reconcileHoldings: async () => {
+      await reconcileHoldings({ prisma, jobs, events, notifications });
+    },
     reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
     reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
     reconcileGroupRunTeardowns: createGroupRunTeardownRecovery({ prisma, sandbox }).reconcile,

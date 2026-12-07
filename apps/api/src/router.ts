@@ -716,6 +716,7 @@ export function createRouter(deps: RouterDeps) {
             title: input.title.trim(),
             status: input.status,
             notes: input.notes.trim(),
+            planRequired: false,
           },
         });
         return mapScratchpadItem(row);
@@ -732,12 +733,28 @@ export function createRouter(deps: RouterDeps) {
         if (input.status !== undefined && !isScratchpadStatus(input.status)) {
           throw new ORPCError("BAD_REQUEST", { message: "Invalid scratchpad status." });
         }
+        if (existing.kind === "standing" && input.status === "done") {
+          throw new ORPCError("BAD_REQUEST", {
+            message: "Standing duties cannot be marked done; park them instead.",
+          });
+        }
+        const closing = input.status === "done" || input.status === "parked";
         const row = await deps.prisma.scratchpadItem.update({
           where: { id: existing.id },
           data: {
             ...(input.title !== undefined ? { title: input.title.trim() } : {}),
             ...(input.status !== undefined ? { status: input.status } : {}),
             ...(input.notes !== undefined ? { notes: input.notes.trim() } : {}),
+            ...(closing
+              ? {
+                  nextWakeAt: null,
+                  missedPlans: 0,
+                  attentionAt: null,
+                  wakeKey: null,
+                  wakeRunId: null,
+                  wakeAttempts: 0,
+                }
+              : {}),
           },
         });
         return mapScratchpadItem(row);
@@ -751,6 +768,11 @@ export function createRouter(deps: RouterDeps) {
           },
         });
         if (!existing) throw new IsolationError();
+        if (existing.kind === "standing") {
+          throw new ORPCError("BAD_REQUEST", {
+            message: "Standing duties cannot be deleted.",
+          });
+        }
         await deps.prisma.scratchpadItem.delete({ where: { id: existing.id } });
         return { ok: true as const };
       }),
