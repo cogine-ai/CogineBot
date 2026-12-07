@@ -320,7 +320,6 @@ describe("skill tools", () => {
       "merge base",
       "existing automated PR comments",
       "Before dispatch, announce the chosen model and thinking effort with a one-line reason",
-      "verify the new head, including whether the original findings are fixed",
       "full reviewed SHA, CI status, executor choice and findings",
       "ready for testing, fix before testing, pending CI, or blocked",
       "Always post the verdict on the PR itself and verify it was published",
@@ -329,6 +328,45 @@ describe("skill tools", () => {
       "report which destination failed and withhold a ready handoff",
     ])
       expect(skill.content).toContain(step);
+  });
+
+  it.each([
+    [
+      "a normal re-review",
+      [
+        "For a first review, ask",
+        "the same work item and PR after fixes",
+        "immediately preceding review round",
+        "report fixed or still unresolved for each finding",
+        "give a passing review verdict, subject to the handoff gates below",
+        "During a re-review, apply the same scoped instructions and previous-round list to the new head",
+      ],
+    ],
+    ["an unresolved prior blocker", ["Any unresolved prior blocker still blocks"]],
+    [
+      "missing prior findings or session",
+      [
+        "If the previous list cannot be obtained or verified, report blocked",
+        "never assume an empty list or restart a first review",
+        "if it is unavailable, use one new read-only session with the same scoped instructions",
+      ],
+    ],
+    [
+      "an exceptional new blocker",
+      [
+        "in scope, was introduced or directly exposed by the current fixes",
+        "a concrete, verifiable trigger and wrong result",
+        "materially prevents merge",
+        "explain its link to the fixes and why it blocks",
+      ],
+    ],
+    [
+      "unrelated old issues and non-blocking suggestions",
+      ["Keep unrelated pre-existing issues and non-blocking suggestions as follow-ups"],
+    ],
+  ])("ships scoped guidance for %s", async (_scenario, instructions) => {
+    const skill = await skillReadFromTool(prisma as never, owner, { name: "Code review workflow" });
+    for (const instruction of instructions) expect(skill.content).toContain(instruction);
   });
 
   it.each(["", "SKILL.md", "./SKILL.md"])(
