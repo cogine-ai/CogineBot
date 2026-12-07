@@ -3,6 +3,7 @@ import { isRealSandboxProvider } from "./e2e/helpers";
 
 const webPort = Number(process.env.WEB_PORT ?? 5173);
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://127.0.0.1:${webPort}`;
+const usePreview = process.env.PLAYWRIGHT_USE_PREVIEW === "1";
 const realSandbox = isRealSandboxProvider();
 const boxSandbox = process.env.SANDBOX_PROVIDER === "box";
 const reporters = [
@@ -34,7 +35,9 @@ export default defineConfig({
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
-    command: "pnpm dev",
+    command: usePreview
+      ? `pnpm preview --host 127.0.0.1 --port ${webPort} --strictPort`
+      : "pnpm dev",
     url: baseURL,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

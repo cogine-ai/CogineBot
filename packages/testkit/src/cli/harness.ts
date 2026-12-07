@@ -7,7 +7,12 @@ import type { runAsSystem as RunAsSystem } from "@rakazo/db";
 import type { createApp } from "../../../../apps/api/src/app.ts";
 import { startHarnessDatabase } from "./harness-database.js";
 import { runProcess } from "./process.js";
-import { parseShard, selectIntegrationSuites } from "./shard.js";
+import {
+  parseIntegrationConcurrency,
+  parseShard,
+  runWithConcurrency,
+  selectIntegrationSuites,
+} from "./shard.js";
 
 // Validate sharding before loading the environment or starting test services.
 const shard = parseShard(process.argv.slice(2));
@@ -259,24 +264,36 @@ async function main() {
       // unfinished fixture runs. Clone the pristine migrated schema so one suite
       // cannot execute another suite's backlog or wait for it during shutdown.
       const template = container.getDatabase().replaceAll('"', '""');
-      const databaseCommand = async (statement: string) => {
-        const result = await container.exec([
-          "psql",
-          "-U",
-          container.getUsername(),
-          "-d",
-          "postgres",
-          "-v",
-          "ON_ERROR_STOP=1",
-          "-c",
-          statement,
-        ]);
-        if (result.exitCode !== 0)
-          throw new Error("Isolated integration database operation failed");
+      // PostgreSQL locks the template database during CREATE DATABASE ... TEMPLATE,
+      // so serialize admin DDL while executing the isolated Vitest suites concurrently.
+      let databaseQueue = Promise.resolve();
+      const databaseCommand = (statement: string) => {
+        const next = databaseQueue.then(async () => {
+          const result = await container.exec([
+            "psql",
+            "-U",
+            container.getUsername(),
+            "-d",
+            "postgres",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-c",
+            statement,
+          ]);
+          if (result.exitCode !== 0)
+            throw new Error("Isolated integration database operation failed");
+        });
+        databaseQueue = next.catch(() => undefined);
+        return next;
       };
-      for (const [index, suite] of selectedSuites.entries()) {
+      const concurrency = parseIntegrationConcurrency(
+        process.env.INTEGRATION_CONCURRENCY,
+        selectedSuites.length,
+      );
+      await runWithConcurrency(selectedSuites, concurrency, async (suite, index) => {
         const database = `integration_${index}`;
-        await databaseCommand(`CREATE DATABASE "${database}" TEMPLATE "${template}"`);
+        const suiteDataDir = path.join(reportDir, "data", database);
+        await mkdir(suiteDataDir, { recursive: true });
         const suiteUrl = new URL(databaseUrl);
         suiteUrl.pathname = `/${database}`;
         const peerDatabase = `${database}_transfer_peer`;
@@ -294,14 +311,22 @@ async function main() {
           suite === pageDeletionSuite ||
           suite === serviceStartupSuite ||
           suite === "apps/api/src/health-app.postgres.test.ts";
-        if (dualDeployment)
-          await databaseCommand(`CREATE DATABASE "${peerDatabase}" TEMPLATE "${template}"`);
+        let createdDatabase = false;
+        let createdPeer = false;
+        let suiteFailed = false;
         try {
+          await databaseCommand(`CREATE DATABASE "${database}" TEMPLATE "${template}"`);
+          createdDatabase = true;
+          if (dualDeployment) {
+            await databaseCommand(`CREATE DATABASE "${peerDatabase}" TEMPLATE "${template}"`);
+            createdPeer = true;
+          }
           await runProcess(
             "pnpm",
             ["exec", "vitest", "run", suite, ...(e2eGrep ? ["--testNamePattern", e2eGrep] : [])],
             {
               ...process.env,
+              DATA_DIR: suiteDataDir,
               DATABASE_URL: suiteUrl.toString(),
               DATABASE_MIGRATION_URL: suiteUrl.toString(),
               REALTIME_DATABASE_URL: suiteUrl.toString(),
@@ -317,13 +342,24 @@ async function main() {
               OPENROUTER_API_KEY: "",
               MODEL_API_KEY: "",
             },
+            { buffered: concurrency > 1 },
           );
+        } catch (error) {
+          suiteFailed = true;
+          throw error;
         } finally {
-          if (dualDeployment)
-            await databaseCommand(`DROP DATABASE IF EXISTS "${peerDatabase}" WITH (FORCE)`);
-          await databaseCommand(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
+          const drop = async (name: string) => {
+            try {
+              await databaseCommand(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+            } catch (cleanupError) {
+              if (!suiteFailed) throw cleanupError;
+              console.error(cleanupError);
+            }
+          };
+          if (createdPeer) await drop(peerDatabase);
+          if (createdDatabase) await drop(database);
         }
-      }
+      });
       await writeSummary(reportDir, {
         ok: true,
         mode,

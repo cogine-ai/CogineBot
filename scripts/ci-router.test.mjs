@@ -91,8 +91,12 @@ test("deployment and every shell suite select static and shell", () => {
   for (const file of [
     "infra/compose/deploy-main.sh",
     "infra/compose/docker-compose.yml",
+    "infra/systemd/rakazo-backup.service",
     "scripts/backup.sh",
     "scripts/restore.sh",
+    "scripts/restore-transfer-fence.sql",
+    "scripts/restore-page-share-fence.sql",
+    "scripts/install-ci-cjk-fonts.mjs",
     "packages/testkit/src/deploy-script.test.ts",
     "packages/testkit/src/firewall-script.test.ts",
     "packages/testkit/src/backup-scripts.test.ts",
@@ -100,6 +104,72 @@ test("deployment and every shell suite select static and shell", () => {
     "packages/testkit/src/compose-installer-smoke.test.ts",
   ]) {
     assert.deepEqual(selected(routeChangedPaths([file])), ["static", "unit", "shell"], file);
+  }
+});
+
+test("surface and package changes select only their impacted lanes without shell overhead", () => {
+  assert.deepEqual(selected(routeChangedPaths(["apps/mobile/app/index.tsx"])), ["static", "unit"]);
+  assert.deepEqual(selected(routeChangedPaths(["apps/desktop/src/main.ts"])), [
+    "static",
+    "build",
+    "unit",
+    "desktop",
+  ]);
+  assert.deepEqual(selected(routeChangedPaths(["apps/api/src/diagram-script.test.ts"])), [
+    "static",
+    "unit",
+    "integration",
+    "web",
+  ]);
+  assert.deepEqual(selected(routeChangedPaths(["apps/worker/src/index.ts"])), [
+    "static",
+    "unit",
+    "integration",
+  ]);
+  assert.deepEqual(selected(routeChangedPaths(["infra/updater/src/index.ts"])), ["static", "unit"]);
+  assert.deepEqual(selected(routeChangedPaths(["infra/sandboxes/supervisor/src/index.ts"])), [
+    "static",
+    "unit",
+    "integration",
+    "web",
+  ]);
+  assert.deepEqual(selected(routeChangedPaths(["infra/sandboxes/computer/page_browser.py"])), [
+    "static",
+    "unit",
+    "web",
+  ]);
+  assert.deepEqual(selected(routeChangedPaths(["packages/chat-ui/src/index.ts"])), [
+    "static",
+    "build",
+    "unit",
+    "web",
+  ]);
+  for (const file of [
+    "packages/adapter-kit/src/index.ts",
+    "packages/adapters/src/wakeup.ts",
+    "packages/auth/src/index.ts",
+    "packages/db/src/client.ts",
+    "packages/memory/src/index.ts",
+    "packages/page-kit/src/index.ts",
+  ]) {
+    assert.deepEqual(
+      selected(routeChangedPaths([file])),
+      ["static", "unit", "integration", "web"],
+      file,
+    );
+  }
+  for (const file of [
+    "packages/contracts/src/index.ts",
+    "packages/core/src/run.ts",
+    "packages/logging/src/env.ts",
+    "packages/ui-tokens/src/index.ts",
+    "packages/ui-web/src/button.tsx",
+  ]) {
+    assert.deepEqual(
+      selected(routeChangedPaths([file])),
+      ["static", "build", "unit", "integration", "web", "marketing", "desktop"],
+      file,
+    );
   }
 });
 
@@ -112,18 +182,15 @@ test("recognized mixed changes use the union of required lanes", () => {
   );
 });
 
-test("shared, configuration, native, and unrecognized changes retain all checks", () => {
+test("root configuration, workflow, testkit harness, and unrecognized changes retain all checks", () => {
   for (const file of [
-    "packages/core/src/run.ts",
     "package.json",
     "pnpm-lock.yaml",
     ".github/workflows/repository-ci.yml",
     "scripts/ci-router.mjs",
-    "apps/mobile/app/index.tsx",
-    "apps/desktop/src/main.ts",
+    "packages/testkit/src/cli/harness.ts",
     "docs/example.ts",
     "new-area/file.md",
-    "apps/api/src/diagram-script.test.ts",
   ]) {
     assert.deepEqual(selected(routeChangedPaths(["README.md", file])), laneNames, file);
   }
@@ -150,15 +217,19 @@ test("unsafe paths and empty comparisons cannot suppress checks", () => {
 test("full matrix preserves all partitions and execution limits", () => {
   const result = routeChangedPaths(["package.json"]);
   assert.equal(result.has_checks, true);
-  assert.equal(result.matrix.include.length, 12);
+  assert.equal(result.matrix.include.length, 16);
   const entries = result.matrix.include;
+  assert.deepEqual(
+    entries.filter(({ lane }) => lane === "unit").map(({ shard }) => shard),
+    ["1/2", "2/2"],
+  );
   assert.deepEqual(
     entries.filter(({ lane }) => lane === "integration").map(({ shard }) => shard),
     ["1/2", "2/2"],
   );
   assert.deepEqual(
     entries.filter(({ lane }) => lane === "web").map(({ shard }) => shard),
-    ["1/3", "2/3", "3/3"],
+    ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
   );
   assert.deepEqual(
     entries.filter(({ lane }) => lane.startsWith("shell-")).map(({ lane }) => lane),
@@ -214,7 +285,15 @@ test("rename retains both old and new paths, including deleted shared code", (t)
   const head = repo.commit();
   const files = changedPaths({ cwd: repo.cwd, base, head });
   assert.deepEqual(files.sort(), ["docs/moved.md", "packages/core/src/moved.ts"]);
-  assert.deepEqual(selected(routeChangedPaths(files)), laneNames);
+  assert.deepEqual(selected(routeChangedPaths(files)), [
+    "static",
+    "build",
+    "unit",
+    "integration",
+    "web",
+    "marketing",
+    "desktop",
+  ]);
 });
 
 test("deleted web files still select web checks", (t) => {

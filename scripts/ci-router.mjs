@@ -16,11 +16,29 @@ const laneNames = [
 const shellFiles = new Set([
   "scripts/backup.sh",
   "scripts/restore.sh",
+  "scripts/restore-transfer-fence.sql",
+  "scripts/restore-page-share-fence.sql",
+  "scripts/install-ci-cjk-fonts.mjs",
   "packages/testkit/src/deploy-script.test.ts",
   "packages/testkit/src/backup-scripts.test.ts",
   "packages/testkit/src/compose.backup.test.ts",
   "packages/testkit/src/compose-installer-smoke.test.ts",
 ]);
+const backendPackagePrefixes = [
+  "packages/adapter-kit/",
+  "packages/adapters/",
+  "packages/auth/",
+  "packages/db/",
+  "packages/memory/",
+  "packages/page-kit/",
+];
+const sharedCrossSurfacePackagePrefixes = [
+  "packages/contracts/",
+  "packages/core/",
+  "packages/logging/",
+  "packages/ui-tokens/",
+  "packages/ui-web/",
+];
 const rootDocuments = new Set([
   "README.md",
   "README.zh-CN.md",
@@ -40,7 +58,11 @@ function plan(lanes, reason) {
   if (result.build) add("Web production build", "build", 15);
   if (result.marketing) add("Marketing production build", "marketing", 15);
   if (result.desktop) add("Linux desktop protocol integration", "desktop", 25);
-  if (result.unit) add("Default offline unit tests", "unit", 30);
+  if (result.unit) {
+    for (let shard = 1; shard <= 2; shard += 1) {
+      add(`Default offline unit tests (${shard}/2)`, "unit", 30, `${shard}/2`);
+    }
+  }
   if (result.shell) {
     add("Deployment shell tests", "shell-deploy", 20);
     add("Other shell tests", "shell-other", 15);
@@ -51,8 +73,8 @@ function plan(lanes, reason) {
     }
   }
   if (result.web) {
-    for (let shard = 1; shard <= 3; shard += 1) {
-      add(`Selected fake web E2E (${shard}/3)`, "web", 35, `${shard}/3`);
+    for (let shard = 1; shard <= 6; shard += 1) {
+      add(`Selected fake web E2E (${shard}/6)`, "web", 35, `${shard}/6`);
     }
   }
   return {
@@ -119,6 +141,7 @@ export function routeChangedPaths(files) {
       categories.add("marketing");
     } else if (
       file.startsWith("infra/compose/") ||
+      file.startsWith("infra/systemd/") ||
       shellFiles.has(file) ||
       /^packages\/testkit\/src\/[^/]+-script\.test\.ts$/u.test(file)
     ) {
@@ -126,9 +149,49 @@ export function routeChangedPaths(files) {
       lanes.add("shell");
       lanes.add("unit");
       categories.add("deployment and shell");
+    } else if (file.startsWith("apps/mobile/")) {
+      for (const lane of ["static", "unit"]) lanes.add(lane);
+      categories.add("mobile");
+    } else if (file.startsWith("apps/desktop/")) {
+      for (const lane of ["static", "build", "unit", "desktop"]) lanes.add(lane);
+      categories.add("desktop");
     } else if (file.startsWith("apps/web/")) {
       for (const lane of ["static", "build", "unit", "integration", "web"]) lanes.add(lane);
       categories.add("web");
+    } else if (file.startsWith("apps/api/")) {
+      for (const lane of ["static", "unit", "integration", "web"]) lanes.add(lane);
+      categories.add("api");
+    } else if (file.startsWith("apps/worker/")) {
+      for (const lane of ["static", "unit", "integration"]) lanes.add(lane);
+      categories.add("worker");
+    } else if (file.startsWith("infra/updater/")) {
+      for (const lane of ["static", "unit"]) lanes.add(lane);
+      categories.add("updater");
+    } else if (file.startsWith("infra/sandboxes/supervisor/")) {
+      for (const lane of ["static", "unit", "integration", "web"]) lanes.add(lane);
+      categories.add("sandbox supervisor");
+    } else if (file.startsWith("infra/sandboxes/computer/")) {
+      for (const lane of ["static", "unit", "web"]) lanes.add(lane);
+      categories.add("sandbox computer");
+    } else if (file.startsWith("packages/chat-ui/")) {
+      for (const lane of ["static", "build", "unit", "web"]) lanes.add(lane);
+      categories.add("chat-ui");
+    } else if (backendPackagePrefixes.some((prefix) => file.startsWith(prefix))) {
+      for (const lane of ["static", "unit", "integration", "web"]) lanes.add(lane);
+      categories.add("backend packages");
+    } else if (sharedCrossSurfacePackagePrefixes.some((prefix) => file.startsWith(prefix))) {
+      for (const lane of [
+        "static",
+        "build",
+        "unit",
+        "integration",
+        "web",
+        "marketing",
+        "desktop",
+      ]) {
+        lanes.add(lane);
+      }
+      categories.add("shared packages");
     } else {
       return fullPlan("Shared, configuration, or unclassified changes; all checks retained.");
     }

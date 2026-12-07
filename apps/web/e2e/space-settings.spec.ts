@@ -23,6 +23,8 @@ import {
   signup,
 } from "./helpers";
 
+test.describe.configure({ mode: "parallel" });
+
 test("the Space owner can enable and revoke website access", async ({ page }, testInfo) => {
   await signup(page, `website-access-${Date.now()}@example.test`, "password12", "Website Access");
   await completeOnboarding(page);
