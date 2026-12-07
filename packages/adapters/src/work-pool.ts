@@ -1081,8 +1081,22 @@ export function createWorkPool(deps: {
             }
             continue;
           }
+          const pendingBeforeReconcile = parsePendingWorkPoolWrite(entry.pendingWrite);
           const reconciled = await writes(entry, signal).reconcile();
-          if (reconciled === "notice_fallback") {
+          if (reconciled === true) {
+            if (pendingBeforeReconcile?.step === "stage" && pendingBeforeReconcile.target) {
+              const movedItem =
+                (await provider.read(entry.itemId, signal).catch(() => null)) ?? item;
+              const completed = await completeConfirmedHandoffInTransaction(tx, {
+                entry,
+                movedItem,
+                target: pendingBeforeReconcile.target,
+                summary: pendingBeforeReconcile.handoffSummary ?? "",
+                sourceStage: entry.stage,
+              });
+              if (completed.ownerNotice) ownerNotices.push(completed.ownerNotice);
+            }
+          } else if (reconciled === "notice_fallback") {
             if (fingerprint !== entry.revision) {
               await tx.workPoolDispatch.update({
                 where: { poolId_itemId: { poolId, itemId: item.id } },
@@ -1936,20 +1950,28 @@ export function createWorkPool(deps: {
           const scheduleTransientHandoffRetry = async (
             stepKind: "clear_owner" | "stage",
             stepResult: "retryable" | "rejected" | null,
-          ) => {
-            if (stepResult === "rejected") return;
+          ): Promise<WorkPoolItem | undefined> => {
+            if (stepResult === "rejected") return undefined;
             const latestRow = await tx.workPoolDispatch.findUnique({
               where: { poolId_itemId: { poolId, itemId: entry.itemId } },
               select: { pendingWrite: true },
             });
             const currentPending = parsePendingWorkPoolWrite(latestRow?.pendingWrite);
-            if (!currentPending || currentPending.conflict) return;
+            if (!currentPending || currentPending.conflict) return undefined;
             if (stepResult !== "retryable") {
               const latestBoard = await provider.read(entry.itemId, signal).catch(() => null);
               if (latestBoard) {
-                if (!sameWorkPoolStage(entry, latestBoard)) return;
-                if (stepKind === "clear_owner" && latestBoard.owner !== entry.botName) return;
-                if (stepKind === "stage" && latestBoard.owner !== null) return;
+                if (!sameWorkPoolStage(entry, latestBoard)) {
+                  if (stepKind === "stage" && latestBoard.stage === target) {
+                    const reconciled = await effects.reconcile();
+                    if (reconciled === true) return latestBoard;
+                  }
+                  return undefined;
+                }
+                if (stepKind === "clear_owner" && latestBoard.owner !== entry.botName) {
+                  return undefined;
+                }
+                if (stepKind === "stage" && latestBoard.owner !== null) return undefined;
               }
             }
             const nextRetryAt = new Date(
@@ -1966,6 +1988,7 @@ export function createWorkPool(deps: {
                 },
               },
             });
+            return undefined;
           };
           const cleared =
             resumed?.step === "clear_owner"
@@ -1990,13 +2013,17 @@ export function createWorkPool(deps: {
           );
           if (moved === "manual" || moved === "conflict") return undefined;
           if (moved === "comment_missing") return "comment_missing" as const;
+          let confirmedMove: WorkPoolItem;
           if (!moved || typeof moved === "string") {
-            await scheduleTransientHandoffRetry("stage", moved);
-            return unconfirmed(moved);
+            const reconciledMove = await scheduleTransientHandoffRetry("stage", moved);
+            if (!reconciledMove) return unconfirmed(moved);
+            confirmedMove = reconciledMove;
+          } else {
+            confirmedMove = moved;
           }
           const completed = await completeConfirmedHandoffInTransaction(tx, {
             entry,
-            movedItem: moved,
+            movedItem: confirmedMove,
             target,
             summary: body,
             sourceStage: item.stage,

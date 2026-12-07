@@ -2745,6 +2745,8 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
 
     const items: ReturnType<typeof makeItem>[] = [];
     let failStageWrite = false;
+    let failReadAfterStageWriteOnce = false;
+    let failNextItemRead = false;
     const sentNotifications: NotificationMessage[] = [];
     const notifications = {
       send: vi.fn(async (message: NotificationMessage) => {
@@ -2777,6 +2779,10 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
         case "WorkPoolProject":
           return Response.json({ data: { organization: { projectV2: project } } });
         case "WorkPoolItem":
+          if (failNextItemRead) {
+            failNextItemRead = false;
+            return new Response(null, { status: 503 });
+          }
           return Response.json({
             data: { node: items.find(({ id }) => id === variables.id) ?? null },
           });
@@ -2791,6 +2797,10 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
               name: input.value.singleSelectOptionId,
               updatedAt: `moved-${Date.now()}-${Math.random()}`,
             };
+            if (failReadAfterStageWriteOnce) {
+              failReadAfterStageWriteOnce = false;
+              failNextItemRead = true;
+            }
           }
           return Response.json({
             data: { updateProjectV2ItemFieldValue: { projectV2Item: entry } },
@@ -3598,6 +3608,87 @@ describePostgres("GitHub Projects work pool holdings and handoff", () => {
       expect(await work.tool(channelRun, "work_pool_list", {})).toEqual({
         error: "This run has no work pool access",
       });
+
+      // 9. Stage mutation succeeds with receipt, immediate readback fails -> reconciles
+      //    receipt, closes linked holding, and completes human-stage owner notification.
+      const readbackItem = makeItem("108", stages.testing);
+      items.push(readbackItem);
+      const rbTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Testing!.id,
+          threadId: botsByName.Testing!.threadId,
+          status: "running",
+          prompt: "readback failure reconciliation",
+        },
+      });
+      const rbRunRow = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: botsByName.Testing!.id,
+          threadId: botsByName.Testing!.threadId,
+          taskId: rbTask.id,
+          status: "running",
+          leaseFence: 1,
+          leaseOwner: "worker-1",
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+          trigger: "user",
+          origin: "human",
+        },
+      });
+      const rbRun = {
+        id: rbRunRow.id,
+        spaceId: rbRunRow.spaceId,
+        botId: rbRunRow.botId,
+        userId: rbRunRow.userId,
+        threadId: rbRunRow.threadId,
+        trigger: rbRunRow.trigger,
+        taskId: rbRunRow.taskId,
+        workerId: "worker-1",
+        fence: 1,
+      };
+      expect(await work.tool(rbRun, "work_pool_claim", { itemId: "108" })).toEqual({
+        owner: "Testing",
+      });
+      const rbHolding = await addHoldingFromTool(
+        { prisma, now: () => currentClock },
+        {
+          spaceId,
+          botId: botsByName.Testing!.id,
+          userId,
+          title: "Card 108 testing",
+          threadId: botsByName.Testing!.threadId,
+          next: { afterMinutes: 15 },
+        },
+      );
+      const rbHoldingId = "item" in rbHolding ? rbHolding.item.id : "";
+      expect(await work.linkHolding(rbRun, "108", rbHoldingId)).toBe(true);
+      sentNotifications.length = 0;
+      failReadAfterStageWriteOnce = true;
+      expect(
+        await work.tool(rbRun, "work_pool_move", {
+          itemId: "108",
+          stage: stages.acceptance,
+          body: "Verified ready for acceptance",
+        }),
+      ).toEqual({
+        stage: stages.acceptance,
+        owner: null,
+        holdingClosed: true,
+      });
+      expect(
+        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: rbHoldingId } }),
+      ).toMatchObject({ status: "done", closedOutcome: expect.stringContaining("handed_off:") });
+      expect((await runFor("108"))?.pendingWrite).toBeNull();
+      expect(sentNotifications).toContainEqual(
+        expect.objectContaining({
+          kind: "ready",
+          botId: botsByName.Testing!.id,
+          body: expect.stringContaining("Card 108"),
+        }),
+      );
     } finally {
       await prisma.workPoolDispatch.deleteMany({ where: { poolId } });
       await prisma.t3ThreadBinding.deleteMany({ where: { spaceId } });
