@@ -314,7 +314,7 @@ function TicketDialog({
           {ticket ? (
             <label htmlFor={`${formId}-status`} className="block space-y-1 text-sm">
               <span>
-                <Trans>Status</Trans>
+                <Trans context="ticket board">Status</Trans>
               </span>
               <NativeSelect
                 className="w-full"

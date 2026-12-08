@@ -1041,7 +1041,7 @@ msgstr "卡住"
 #: src/pages/Board.tsx
 #: src/pages/Shell.tsx
 msgid "Board"
-msgstr ""
+msgstr "看板"
 
 #: src/pages/Shell.tsx
 msgid "Booting live desktop…"
@@ -1486,7 +1486,7 @@ msgstr "命令变量"
 
 #: src/pages/Board.tsx
 msgid "Comment"
-msgstr ""
+msgstr "评论"
 
 #: src/pages/ScratchpadSection.tsx
 msgid "Complete"
@@ -3691,7 +3691,7 @@ msgstr "新建工作区"
 
 #: src/pages/Board.tsx
 msgid "New ticket"
-msgstr ""
+msgstr "新建工单"
 
 #: src/pages/PluginsOverlay.tsx
 msgid "No active accounts."
@@ -3823,7 +3823,7 @@ msgstr ""
 
 #: src/pages/Board.tsx
 msgid "No tickets yet"
-msgstr ""
+msgstr "暂无工单"
 
 #: src/pages/PluginsOverlay.tsx
 msgid "No tools available."
@@ -4178,7 +4178,7 @@ msgstr "原账号"
 
 #: src/pages/Board.tsx
 msgid "Priority"
-msgstr ""
+msgstr "优先级"
 
 #: src/pages/shell/bot-panel.tsx
 msgid "Private"
@@ -5141,9 +5141,13 @@ msgid "Starting…"
 msgstr "正在开始…"
 
 #: src/pages/ActivityList.tsx
-#: src/pages/Board.tsx
 msgid "Status"
 msgstr ""
+
+#: src/pages/Board.tsx
+msgctxt "ticket board"
+msgid "Status"
+msgstr "状态"
 
 #: src/components/teach/SkillDraftCard.tsx
 msgid "Steps"

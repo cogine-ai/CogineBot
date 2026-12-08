@@ -5151,7 +5151,11 @@ msgid "Starting…"
 msgstr "Démarrage en cours…"
 
 #: src/pages/ActivityList.tsx
+msgid "Status"
+msgstr ""
+
 #: src/pages/Board.tsx
+msgctxt "ticket board"
 msgid "Status"
 msgstr ""
 
