@@ -12,6 +12,7 @@ import {
   createT3ThreadReader,
   pollT3Thread,
   reconcileT3ThreadWatches,
+  requestT3WatchRead,
   type T3ThreadReader,
 } from "./t3-thread-poll.js";
 import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
@@ -137,6 +138,15 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     activeRunId: null,
     pending: null,
     latestMessage: null,
+  });
+
+  it("delays an interrupted push read even when a check is already due sooner", async () => {
+    const t = await setup(async () => ({ ok: true, data: readResult() }));
+    const binding = await state(t.bindingId);
+    const due = new Date(Date.now() + 15_000);
+    await requestT3WatchRead(t.deps, [binding.serverId], binding.t3ThreadId, due, true);
+    expect((await state(t.bindingId)).nextCheckAt).toEqual(due);
+    expect(t.enqueued).toContainEqual(expect.objectContaining({ availableAt: due }));
   });
 
   it("assembles full executor text from multiple pages and text offsets", async () => {

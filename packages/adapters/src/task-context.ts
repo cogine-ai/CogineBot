@@ -2,6 +2,7 @@ import type { MessageBlock } from "@rakazo/contracts";
 import { pageReplyOwnerText } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import { findPendingAsk } from "@rakazo/db";
+import { CURRENT_WORK_LIMIT_NOTE, CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
 import { t3WakeBindingId } from "./t3-thread-wake.js";
 
 type OwnerMessage = { id: string; text: string };
@@ -108,7 +109,9 @@ export function runHasTaskContext(
       run.trigger === "bot_message" ||
       run.trigger === "holding" ||
       (run.trigger === "cloud_agent" &&
-        (t3WakeBindingId(run.clientNonce) || run.ownerMessageIds?.length)),
+        (t3WakeBindingId(run.clientNonce) ||
+          run.clientNonce?.startsWith("cloud-agent-wake-run:") ||
+          run.ownerMessageIds?.length)),
   );
 }
 
@@ -135,9 +138,10 @@ export async function ownerWaitingTaskLines(
       task: { select: { prompt: true } },
     },
     orderBy: { createdAt: "asc" },
+    take: CURRENT_WORK_LIST_LIMIT + 1,
   });
-  return Promise.all(
-    waits.map(async (wait) => {
+  const lines = await Promise.all(
+    waits.slice(0, CURRENT_WORK_LIST_LIMIT).map(async (wait) => {
       const blocks = Array.isArray(wait.sourceMessage?.blocks)
         ? (wait.sourceMessage.blocks as MessageBlock[])
         : [];
@@ -157,4 +161,6 @@ export async function ownerWaitingTaskLines(
       return `${JSON.stringify(title || "Untitled")} · ${status}${card}`;
     }),
   );
+  if (waits.length > CURRENT_WORK_LIST_LIMIT) lines.push(CURRENT_WORK_LIMIT_NOTE);
+  return lines;
 }

@@ -17,6 +17,7 @@ export function lazyRunComputer(
   let failure: unknown;
   return {
     get(): Promise<ComputerRef> {
+      if (!started) failed = false;
       started ??= start().then(
         (computer) => {
           ready = computer;
@@ -37,6 +38,9 @@ export function lazyRunComputer(
     },
     failedWith(error: unknown): boolean {
       return failed && failure === error;
+    },
+    retryBusyStart(error: unknown): void {
+      if (failed && failure === error) started = undefined;
     },
     throwIfFailed(): void {
       if (failed) throw failure;

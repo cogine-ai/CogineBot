@@ -115,8 +115,23 @@ function mentionsWork(text: string, work: TrackedWork): boolean {
   );
 }
 
-function workKey(work: TrackedWork): string {
-  return work.holdingId ?? work.requestRunId ?? work.id;
+function workLinks(work: TrackedWork): string[] {
+  return [work.id, work.holdingId, work.requestRunId].filter((id): id is string => Boolean(id));
+}
+
+function relatedWork(work: readonly TrackedWork[], root: TrackedWork): TrackedWork[] {
+  const links = new Set(workLinks(root));
+  let size: number;
+  do {
+    size = links.size;
+    for (const item of work) {
+      const keys = workLinks(item);
+      if (keys.some((key) => links.has(key))) {
+        for (const key of keys) links.add(key);
+      }
+    }
+  } while (size !== links.size);
+  return work.filter((item) => links.has(item.id));
 }
 
 /** Link authenticated chat input by its reply target or a unique tracked work identifier. */
@@ -143,20 +158,19 @@ export async function linkOwnerMessageToWork(
         (item) =>
           item.runIds.includes(replyRunId) ||
           (item.kind === "t3" && item.id === wakeBindingId) ||
-          (reply?.holdingId && workKey(item) === reply.holdingId) ||
-          (reply?.peerRequestRunId && workKey(item) === reply.peerRequestRunId),
+          (reply?.holdingId && workLinks(item).includes(reply.holdingId)) ||
+          (reply?.peerRequestRunId && workLinks(item).includes(reply.peerRequestRunId)),
       )
     : [];
   const named = (quoted.length ? quoted : work).filter((item) =>
     mentionsWork(message.text.toLowerCase(), item),
   );
   const matches = named.length ? named : quoted;
-  const keys = new Set(matches.map(workKey));
-  if (keys.size !== 1) return;
-  const key = keys.values().next().value;
+  if (!matches[0]) return;
+  const related = relatedWork(work, matches[0]);
+  if (matches.some((match) => !related.includes(match))) return;
   const guard = { ...scope, NOT: { ownerMessageIds: { has: message.id } } };
   const data = { ownerMessageIds: { push: message.id } };
-  const related = work.filter((candidate) => workKey(candidate) === key);
   for (const item of related) {
     const where = { ...guard, id: item.id };
     if (item.kind === "t3") await db.t3ThreadBinding.updateMany({ where, data });

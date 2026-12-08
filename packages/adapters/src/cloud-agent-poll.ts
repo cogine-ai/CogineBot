@@ -507,14 +507,13 @@ async function finishPoll(
               select: { ownerMessageIds: true, sourceMessageId: true },
             })
           : null;
-        const ownerMessageIds = sourceRun
-          ? (
-              await loadTaskOwnerMessages(tx, agent, [
-                ...sourceRun.ownerMessageIds,
-                sourceRun.sourceMessageId,
-              ])
-            ).map(({ id }) => id)
-          : [];
+        const ownerMessageIds = (
+          await loadTaskOwnerMessages(tx, agent, [
+            ...(sourceRun?.ownerMessageIds ?? []),
+            sourceRun?.sourceMessageId,
+            ...saved.ownerMessageIds,
+          ])
+        ).map(({ id }) => id);
         const summary = `Cloud agent ${agent.id} is ${status}. Use cloud_agent_status to inspect its result.`;
         const task = await tx.task.create({
           data: {

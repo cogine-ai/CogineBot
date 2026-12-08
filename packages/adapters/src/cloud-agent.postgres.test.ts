@@ -253,6 +253,39 @@ describePostgres("cloud agent lifecycle and recovery (PostgreSQL + Cursor emulat
     ]);
   });
 
+  it("scopes legacy cloud-agent wakes and carries a follow-up owner's correction", async () => {
+    const h = await setup();
+    const id = await h.launch();
+    await h.poll(id);
+    await h.finish(id);
+    const [initialWake] = await h.wakes();
+    expect(initialWake?.ownerMessageIds).toEqual([]);
+    expect(runHasTaskContext(initialWake!)).toBe(true);
+    const message = await createThreadMessage(prisma, {
+      threadId: h.thread.id,
+      role: "user",
+      authorUserId: h.id,
+      blocks: [{ kind: "text", text: "Keep the existing output format." }],
+    });
+    const followUp = await prisma.run.create({
+      data: {
+        userId: h.id,
+        spaceId: h.id,
+        botId: h.bot.id,
+        threadId: h.thread.id,
+        taskId: h.run.taskId,
+        status: "completed",
+        trigger: "follow_up",
+        sourceMessageId: message.id,
+      },
+    });
+    await h.reviewed("reply", { id, prompt: "Preserve the original format." }, followUp);
+    await h.poll(id);
+    await h.finish(id);
+    const wake = (await h.wakes()).find(({ clientNonce }) => clientNonce?.endsWith(":1"));
+    expect(wake?.ownerMessageIds).toEqual([message.id]);
+  });
+
   it("recovers an accepted launch whose response was lost without creating a second remote agent", async () => {
     const h = await setup();
     const { id, effectId } = await h.reviewed("launch", h.launchArgs);

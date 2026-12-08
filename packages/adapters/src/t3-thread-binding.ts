@@ -7,6 +7,7 @@ import { runAsSystem, runAsTenant } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
 import type { ContinuationTask } from "./continuation-context.js";
+import { CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
 import {
   buildT3WakePrompt,
   decideT3Messages,
@@ -330,10 +331,12 @@ export type T3ContinuationContext = {
    */
   bindingId?: string;
   t3ThreadId?: string;
+  serverId?: string;
   holdingId?: string | null;
   ownerMessageIds?: string[];
   /** The tasks in flight, named for a run that serves a person. A wake or check has its own task. */
   tasks?: ContinuationTask[];
+  moreT3Tasks?: boolean;
 };
 
 /** The tasks of this Bot that the chat is still watching, each named with its own thread id. */
@@ -352,14 +355,19 @@ async function loadActiveTasksContext(
     },
     select: { id: true, title: true, t3ThreadId: true, status: true, pendingKey: true },
     orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+    take: CURRENT_WORK_LIST_LIMIT + 1,
   });
   if (!rows.length) return undefined;
   return {
-    tasks: rows.reverse().map((row) => ({
-      title: row.title,
-      t3ThreadId: row.t3ThreadId,
-      status: row.pendingKey ? "needs input" : row.status,
-    })),
+    tasks: rows
+      .slice(0, CURRENT_WORK_LIST_LIMIT)
+      .reverse()
+      .map((row) => ({
+        title: row.title,
+        t3ThreadId: row.t3ThreadId,
+        status: row.pendingKey ? "needs input" : row.status,
+      })),
+    ...(rows.length > CURRENT_WORK_LIST_LIMIT ? { moreT3Tasks: true } : {}),
   };
 }
 
@@ -376,10 +384,17 @@ export async function loadT3ContinuationContext(
 ): Promise<T3ContinuationContext | undefined> {
   try {
     const scope = { botId: run.botId, spaceId: run.spaceId, userId: run.userId };
-    const select = { id: true, t3ThreadId: true, holdingId: true, ownerMessageIds: true } as const;
+    const select = {
+      id: true,
+      t3ThreadId: true,
+      serverId: true,
+      holdingId: true,
+      ownerMessageIds: true,
+    } as const;
     let binding: {
       id: string;
       t3ThreadId: string;
+      serverId: string;
       holdingId: string | null;
       ownerMessageIds: string[];
     } | null = null;
@@ -415,6 +430,7 @@ export async function loadT3ContinuationContext(
     return {
       bindingId: binding.id,
       t3ThreadId: binding.t3ThreadId,
+      serverId: binding.serverId,
       holdingId: binding.holdingId,
       ownerMessageIds: binding.ownerMessageIds,
     };

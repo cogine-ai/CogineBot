@@ -502,7 +502,13 @@ export function startT3PushWatcher(
     onThread: async (target, threadId, observation) => {
       if (isT3TerminalStatus(observation.status)) {
         const delay = observation.status === "interrupted" ? T3_INTERRUPT_CONFIRM_MS : 0;
-        await requestT3WatchRead(deps, target.serverIds, threadId, new Date(Date.now() + delay));
+        await requestT3WatchRead(
+          deps,
+          target.serverIds,
+          threadId,
+          new Date(Date.now() + delay),
+          delay > 0,
+        );
         return;
       }
       await applyT3PushObservation(deps, target.serverIds, threadId, observation, {

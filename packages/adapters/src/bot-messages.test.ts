@@ -52,6 +52,34 @@ it("sends a result preview and can retrieve the full report without reading anot
     readTeammateResult(db, run, { messageId, offset: 0, taskRunId: "other-task" }),
   ).resolves.toHaveProperty("error");
 });
+
+it("fits serialized report pages and redacts a secret that straddles the raw page boundary", async () => {
+  const secret = "fixture-secret-for-report-redaction";
+  const text = `${"\\".repeat(5995)}${secret} Tail evidence.`;
+  const result = {
+    blocks: [
+      {
+        kind: "bot_message_received",
+        fromBotId: sender.id,
+        fromBotName: sender.name,
+        intent: "result",
+        text,
+      },
+    ],
+  };
+  const db = { message: { findFirst: vi.fn(async () => result) } } as unknown as Pick<
+    PrismaClient,
+    "message"
+  >;
+  const options = { messageId: "report", secrets: [secret], taskRunId: run.id };
+  const first = await readTeammateResult(db, run, { ...options, offset: 0 });
+  expect(first.nextOffset).toBeLessThan(6000);
+  expect(JSON.stringify(first).length).toBeLessThan(12_000);
+  const second = await readTeammateResult(db, run, { ...options, offset: first.nextOffset });
+  expect([first.text, second.text].join("")).toContain("Tail evidence.");
+  expect([first.text, second.text].join("")).not.toContain(secret);
+  expect(second.nextOffset).toBeNull();
+});
 const selectedFiles = [
   {
     kind: "file" as const,

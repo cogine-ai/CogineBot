@@ -276,6 +276,7 @@ import {
   loadPeerInbox,
   loadWhileYouWaitedSummary,
   markBotOutcomeReturned,
+  peerInboxPrompt,
   readTeammateResult,
   returnBotMessageOutcome,
   separateLegacyPeerInbox,
@@ -2598,7 +2599,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
           run.trigger,
           {
             messages: [...messages].reverse().map<CompactedHistoryMessage>((message) => {
-              const { content, includesPage } = messageToAgentHistory(message);
+              const blocks = Array.isArray(message.blocks)
+                ? (message.blocks as MessageBlock[]).map((block) =>
+                    block.kind === "bot_message_received" || block.kind === "bot_message_sent"
+                      ? { ...block, text: redactSecrets(block.text, runSecrets) }
+                      : block,
+                  )
+                : message.blocks;
+              const { content, includesPage } = messageToAgentHistory({ ...message, blocks });
               const role =
                 message.role === "user"
                   ? "user"
@@ -3052,36 +3060,41 @@ export function createRunExecutor(deps: ExecutorDeps) {
         };
         const runComputer = lazyRunComputer(
           async () => {
-            await requireCurrentComputerRun();
-            if (!computerLease) {
-              const claim = {
-                computerId: storedComputer.id,
-                runId,
-                botId: bot.id,
-                workerId,
-                runFence: fence,
-              };
-              // Acquisition uses SKIP LOCKED. Activity writes and effect receipts can
-              // briefly hold the run row during the first tool, even with no other
-              // computer user. Retry acquisition before provisioning or copying files.
-              const retryDelays = [20, 40, 80, 160];
-              for (let index = 0; ; index += 1) {
-                context.signal.throwIfAborted();
-                try {
+            const claim = {
+              computerId: storedComputer.id,
+              runId,
+              botId: bot.id,
+              workerId,
+              runFence: fence,
+            };
+            // A concurrent tool receipt can briefly lock the Run, and other Bots may be
+            // bringing up the same Team Computer. Retry before running or copying anything.
+            const retryDelays = [20, 40, 80, 160, 320, 640];
+            let computer: ComputerRef;
+            for (let attempt = 0; ; attempt += 1) {
+              await requireCurrentComputerRun();
+              const startedAt = Date.now();
+              try {
+                if (!computerLease) {
                   computerLease = await acquireComputerExecutionLease(deps.prisma, claim);
                   if (!computerLease && computerMode === "dedicated") {
                     computerLease = await acquireDedicatedScreenLeaseFence(deps.prisma, claim);
                   }
-                  break;
-                } catch (error) {
-                  const retryMs = retryDelays[index];
-                  if (!(error instanceof ComputerBusyError) || retryMs === undefined) throw error;
-                  await delay(retryMs, undefined, { signal: context.signal });
+                  context.screenLeaseId = screenLeaseIdForRun(computerLease, runId, fence);
                 }
+                computer = await provisionComputer(deps, storedComputer.id, context, "bot");
+                break;
+              } catch (error) {
+                const retryMs = retryDelays[attempt];
+                if (
+                  !(error instanceof ComputerBusyError) ||
+                  retryMs === undefined ||
+                  Date.now() - startedAt > 300
+                )
+                  throw error;
+                await delay(retryMs, undefined, { signal: context.signal });
               }
-              context.screenLeaseId = screenLeaseIdForRun(computerLease, runId, fence);
             }
-            const computer = await provisionComputer(deps, storedComputer.id, context, "bot");
             screenRelease = { computer, context };
             scheduleComputerSleep(deps.jobs, storedComputer.id);
             // Stop can commit while a provider is starting, before the stream loop can poll.
@@ -3316,6 +3329,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           : undefined;
         const continuationInstruction = formatContinuationInstruction({
           tasks: continuation?.tasks,
+          moreT3Tasks: continuation?.moreT3Tasks,
           otherTasks,
           servedRequest: servedRequestFact,
           assignee: scopedTask ? { id: bot.id, name: bot.name } : undefined,
@@ -7963,14 +7977,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const result = await readTeammateResult(deps.prisma, run, {
               messageId: args.messageId,
               offset: args.offset,
+              secrets: runSecrets,
               taskRunId: scopedTask ? runId : undefined,
               sourceMessageId: run.sourceMessageId,
             });
-            return finish(
-              "error" in result
-                ? result
-                : { ...result, text: redactSecrets(result.text, runSecrets) },
-            );
+            return finish(result);
           }
           if (name === "holding_list") {
             return finish(
@@ -9949,6 +9960,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   ...(taskHoldingId ? { holdingId: taskHoldingId } : {}),
                   ownerMessageIds:
                     t3Route.toolName === T3_LAUNCH_TOOL ||
+                    t3Route.resourceId !== continuation?.serverId ||
                     dispatchCall.args.threadId !== continuation?.t3ThreadId
                       ? taskOwnerMessageIds
                       : taskOwnerMessageIds.filter(
@@ -10058,7 +10070,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           return pause.owned && pause.result === true;
         };
 
-        let reportedComputerBusy = false;
+        let reportedComputerBusy: ComputerBusyError | undefined;
         const applyTool = async (
           name: string,
           args: Record<string, unknown>,
@@ -10079,7 +10091,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               error instanceof ComputerBusyError &&
               runComputer.failedWith(error)
             ) {
-              reportedComputerBusy = true;
+              reportedComputerBusy = error;
+              runComputer.retryBusyStart(error);
               const result = { error: "Computer is busy. This tool did not run." };
               return finishFailure ? await finishFailure(result, "error") : result;
             }
@@ -10152,7 +10165,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const basePrompt =
           hasAbsorbedPeerDeliveries(run) && peerInbox.length > 0
             ? `${initialPrompt}\n\n${absorbedPeerInboxPrompt(peerInbox)}`
-            : initialPrompt;
+            : !waitingAnswer &&
+                run.trigger === "bot_message" &&
+                peerInbox.some(
+                  ({ context }) => context.intent === "result" || context.intent === "status",
+                )
+              ? peerInboxPrompt(peerInbox, (text) => redactSecrets(text, runSecrets))
+              : initialPrompt;
         const approvalContinuation = buildApprovalContinuation(
           approvedEffects,
           (request) => redactSecrets(JSON.stringify(request), runSecrets),
@@ -11198,7 +11217,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return;
           }
 
-          if (!reportedComputerBusy) runComputer.throwIfFailed();
+          if (!reportedComputerBusy || !runComputer.failedWith(reportedComputerBusy))
+            runComputer.throwIfFailed();
           if (approvalPausePending || !leaseValid) return;
           try {
             approvedEffectReplays.assertDrained();

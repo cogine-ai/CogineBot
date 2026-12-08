@@ -443,6 +443,74 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
     expect((await f.send("Paris", undefined, undefined, f.card.id)).runIds).toEqual([f.run.id]);
   });
 
+  it("carries a verified answer into the T3 session that its owner chat run launched", async () => {
+    const f = await fixture();
+    const scope = { spaceId: f.spaceId, userId: f.userId, botId: f.botId, threadId: f.threadId };
+    const binding = await db.prisma.t3ThreadBinding.create({
+      data: {
+        ...scope,
+        serverId: "fixture-t3",
+        t3ThreadId: "thread-export",
+        sourceRunId: f.run.id,
+      },
+    });
+    expect((await f.send("Paris", undefined, undefined, f.card.id)).runId).toBe(f.run.id);
+    const updated = await db.prisma.t3ThreadBinding.findUniqueOrThrow({
+      where: { id: binding.id },
+    });
+    expect(await loadTaskOwnerMessages(db.prisma, scope, updated.ownerMessageIds)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ text: 'Bot question: "Which city?"\nOwner answer: "Paris"' }),
+      ]),
+    );
+  });
+
+  it("propagates an owner reply across the teammate request, T3 binding, and holding", async () => {
+    const f = await fixture();
+    const scope = { spaceId: f.spaceId, userId: f.userId, botId: f.botId, threadId: f.threadId };
+    const request = await createThreadMessage(db.prisma, {
+      threadId: f.threadId,
+      role: "user",
+      runId: f.run.id,
+      blocks: [
+        {
+          kind: "bot_message_received",
+          fromBotId: "requester",
+          fromBotName: "Requester",
+          intent: "request",
+          text: "Check the export.",
+        },
+      ],
+    });
+    await db.prisma.run.update({
+      where: { id: f.run.id },
+      data: { origin: "bot_peer", trigger: "bot_message", sourceMessageId: request.id },
+    });
+    const holding = await db.prisma.scratchpadItem.create({
+      data: { ...scope, title: "Export check" },
+    });
+    const binding = await db.prisma.t3ThreadBinding.create({
+      data: {
+        ...scope,
+        serverId: "fixture-t3",
+        t3ThreadId: "thread-linked",
+        requestRunId: f.run.id,
+        holdingId: holding.id,
+      },
+    });
+    const correction = "Use a smaller sample.";
+    const sent = await f.send(correction, undefined, undefined, request.id);
+    const ownerMessage = await db.prisma.message.findUniqueOrThrow({
+      where: { threadId_seq: { threadId: f.threadId, seq: sent.seq } },
+    });
+    await expect(
+      db.prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: binding.id } }),
+    ).resolves.toMatchObject({ ownerMessageIds: expect.arrayContaining([ownerMessage.id]) });
+    await expect(
+      db.prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holding.id } }),
+    ).resolves.toMatchObject({ ownerMessageIds: [ownerMessage.id] });
+  });
+
   it("intersects the channel and task history filters", async () => {
     const f = await fixture(undefined, true);
     const insert = (role: "bot" | "user", runId: string | undefined, blocks: MessageBlock[]) =>

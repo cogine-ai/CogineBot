@@ -4639,6 +4639,7 @@ describe("steering connection selection metadata", () => {
         threadId: "thread-1",
         botId: "bot-1",
         status: { in: [...ACTIVE_RUN_STATUSES] },
+        trigger: { not: "cloud_agent" },
         NOT: { status: "waiting_limit", trigger: { in: [...THREAD_HIDDEN_RUN_TRIGGERS] } },
       },
       select: { id: true },

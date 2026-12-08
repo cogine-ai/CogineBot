@@ -146,7 +146,9 @@ export async function writeWorkPoolConclusionInTransaction(
   const botSummary =
     outcome === "completed"
       ? botAuthoredWorkPoolSummary(delivery?.finalText ?? run.workPoolFinalText, link || null)
-      : undefined;
+      : outcome === "unverified"
+        ? botAuthoredWorkPoolSummary(delivery?.finalText, link || null)
+        : undefined;
   const statusNotice =
     outcome === "failed"
       ? "Board task failed."

@@ -1,5 +1,8 @@
 /** Longest task title the instruction carries; the title comes from the delegated tool's side. */
 const MAX_TASK_TITLE_CHARS = 100;
+export const CURRENT_WORK_LIST_LIMIT = 40;
+export const CURRENT_WORK_LIMIT_NOTE =
+  "Additional work is available through task_catalog with workAssignees: true.";
 
 /** A delegated task that is still being watched, as the Bot should see it. */
 export type ContinuationTask = { title: string; t3ThreadId: string; status?: string };
@@ -19,9 +22,15 @@ export function formatContinuationInstruction(input: {
   servedRequest?: string | undefined;
   assignee?: { id: string; name: string };
   otherTasks?: string[];
+  moreT3Tasks?: boolean;
 }): string | undefined {
   const tasks = input.tasks ?? [];
-  const work = [...tasks.map(describeTask), ...(input.otherTasks ?? [])];
+  const work = [
+    ...tasks.map(describeTask),
+    ...(input.otherTasks ?? []).filter((line) => line !== CURRENT_WORK_LIMIT_NOTE),
+  ];
+  if (input.moreT3Tasks || input.otherTasks?.includes(CURRENT_WORK_LIMIT_NOTE))
+    work.push(CURRENT_WORK_LIMIT_NOTE);
   const heldBy = input.assignee
     ? `Current task is held by ${JSON.stringify(input.assignee.name)} (Bot ${JSON.stringify(input.assignee.id)}).`
     : undefined;

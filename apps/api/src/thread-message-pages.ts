@@ -318,6 +318,12 @@ export function shouldForwardBackgroundThreadEvent(event: {
   type: string;
   payload: { blocks?: unknown };
 }): boolean {
+  return projectBackgroundThreadEvent(event) !== null;
+}
+
+export function projectBackgroundThreadEvent<
+  T extends { type: string; payload: { blocks?: unknown } },
+>(event: T): T | null {
   if (
     event.type === "run.completed" ||
     event.type === "run.failed" ||
@@ -325,13 +331,19 @@ export function shouldForwardBackgroundThreadEvent(event: {
     event.type === "run.waiting_input" ||
     event.type === "computer.takeover.requested"
   ) {
-    return true;
+    return event;
   }
   if (event.type !== "thread.message.created" && event.type !== "thread.message.updated") {
-    return false;
+    return null;
   }
   const blocks = event.payload.blocks;
-  return Array.isArray(blocks) && blocks.some(visibleTicketBlock);
+  const visible = Array.isArray(blocks)
+    ? blocks.filter(
+        (block) =>
+          block && typeof block === "object" && "kind" in block && visibleTicketBlock(block),
+      )
+    : [];
+  return visible.length ? { ...event, payload: { ...event.payload, blocks: visible } } : null;
 }
 
 function toThreadMessage(row: {

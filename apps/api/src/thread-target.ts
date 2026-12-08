@@ -821,9 +821,11 @@ async function imageRecipientAdmission(
   runs: ImageAdmissionRun[],
   configuration?: ImageAdmissionConfiguration,
   lockConnection = false,
+  replyQuestion?: { runId: string; messageId: string },
 ) {
   const answered: ImageAdmissionRun[] = [];
   for (const run of runs.filter((run) => run.status === "waiting_input")) {
+    if (replyQuestion && run.id !== replyQuestion.runId) continue;
     if (
       await eligibleWaitingTextAnswer(tx, {
         spaceId: actor.spaceId,
@@ -831,6 +833,7 @@ async function imageRecipientAdmission(
         runId: run.id,
         answeredByUserId: actor.userId,
         answer: text ?? "",
+        replyToMessageId: replyQuestion?.messageId,
       })
     )
       answered.push(run);
@@ -1160,6 +1163,9 @@ export async function sendThreadMessage(
               imageRuns,
               deps.imageAdmission,
               true,
+              replyQuestionRunId && replyToMessageId
+                ? { runId: replyQuestionRunId, messageId: replyToMessageId }
+                : undefined,
             )
           : undefined;
         if (admission) assertImageInputStatus(admission.status, target.botId);

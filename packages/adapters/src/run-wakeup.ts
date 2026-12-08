@@ -412,6 +412,7 @@ export class RunWorkerHost implements JobWorkerHost {
         status: true,
         quotaWait: true,
         startedAt: true,
+        leaseFence: true,
         bot: { select: { computerId: true } },
       },
     });

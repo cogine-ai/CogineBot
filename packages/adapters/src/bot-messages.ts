@@ -11,6 +11,7 @@ import {
   buildBotMessageBatchWakePrompt,
   buildBotMessageWakePrompt,
   nextBotMessageHop,
+  redactSecrets,
   resolveBotAddress,
   TEAMMATE_RESULT_PREVIEW_CHARS,
 } from "@rakazo/core";
@@ -78,10 +79,13 @@ export async function loadPeerInbox(db: Pick<PrismaClient, "message">, run: Peer
 
 type PeerInput = Awaited<ReturnType<typeof loadPeerInbox>>[number];
 
-export function peerInboxPrompt(inbox: readonly PeerInput[]): string {
+export function peerInboxPrompt(
+  inbox: readonly PeerInput[],
+  redactText: (text: string) => string = (text) => text,
+): string {
   const messages = inbox.map(({ id, context }) => ({
     from: { id: context.fromBotId, name: context.fromBotName },
-    text: context.text,
+    text: redactText(context.text),
     messageId: id,
     intent: context.intent,
     handoff: context.handoff,
@@ -97,6 +101,7 @@ export async function readTeammateResult(
   input: {
     messageId: unknown;
     offset: unknown;
+    secrets?: readonly string[];
     taskRunId?: string;
     sourceMessageId?: string | null;
   },
@@ -127,11 +132,18 @@ export async function readTeammateResult(
   );
   if (!context || (context.intent !== "status" && context.intent !== "result"))
     return { error: "Teammate report was not found in this context." };
-  const end = offset + TEAMMATE_RESULT_PREVIEW_CHARS;
+  const fullText = redactSecrets(context.text, [...(input.secrets ?? [])]);
+  let low = Math.min(offset, fullText.length);
+  let high = Math.min(offset + TEAMMATE_RESULT_PREVIEW_CHARS, fullText.length);
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (JSON.stringify(fullText.slice(offset, middle)).length <= 10_000) low = middle;
+    else high = middle - 1;
+  }
   return {
     untrusted: true,
-    text: context.text.slice(offset, end),
-    nextOffset: end < context.text.length ? end : null,
+    text: fullText.slice(offset, low),
+    nextOffset: low < fullText.length ? low : null,
   };
 }
 
@@ -418,6 +430,9 @@ export async function messageBot(
     text: message,
     intent,
     ...(handoff ? { handoff } : {}),
+    ...((intent === "result" || intent === "status") && request?.returnToMessageId
+      ? { requestReceiptId: request.returnToMessageId }
+      : {}),
     deliveryStatus: "waiting_peer",
   };
   let committed:
@@ -776,7 +791,10 @@ export async function returnBotMessageOutcome(
         (block) =>
           block.kind === "bot_message_sent" &&
           block.toBotId === source.fromBotId &&
-          block.intent === "result",
+          block.intent === "result" &&
+          (block.requestReceiptId
+            ? block.requestReceiptId === source.returnToMessageId
+            : sources.length === 1),
       ),
     );
     if (alreadyReturned && !report) continue;

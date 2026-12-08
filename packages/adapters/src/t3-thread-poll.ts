@@ -320,6 +320,7 @@ export async function requestT3WatchRead(
   serverIds: readonly string[],
   t3ThreadId: string,
   dueAt: Date,
+  confirmInterruption = false,
 ) {
   const due = await runAsSystem("schedule a read for a T3 thread update", () =>
     deps.prisma.t3ThreadBinding.updateManyAndReturn({
@@ -329,7 +330,9 @@ export async function requestT3WatchRead(
         stoppedAt: null,
         watching: true,
         errorCount: { lt: T3_MAX_READ_ERRORS },
-        OR: [{ nextCheckAt: null }, { nextCheckAt: { gt: dueAt } }],
+        ...(confirmInterruption
+          ? {}
+          : { OR: [{ nextCheckAt: null }, { nextCheckAt: { gt: dueAt } }] }),
       },
       data: { nextCheckAt: dueAt },
       select: { id: true },

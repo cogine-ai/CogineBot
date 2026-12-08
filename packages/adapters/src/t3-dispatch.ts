@@ -61,7 +61,7 @@ export function t3LaunchArgs(args: Json, schema: unknown): Json {
   const cleaned = withoutEmptyOptionalArgs(args, schema);
   if (!supportsNewWorktree(schema) || cleaned.workspaceStrategy || cleaned.scratch === true)
     return cleaned;
-  return { ...cleaned, workspaceStrategy: { type: "worktree" } };
+  return { ...cleaned, workspaceStrategy: { type: "worktree", baseRef: "HEAD" } };
 }
 
 function supportsNewWorktree(schema: unknown): boolean {

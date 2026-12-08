@@ -93,11 +93,11 @@ import { readThinkingCapabilities } from "../thinking-defaults.js";
 import { clearThreadConversation } from "../thread-clear.js";
 import {
   loadMessagePage,
+  projectBackgroundThreadEvent,
   projectPeerThreadEvent,
   projectThreadEventPageFallback,
   projectThreadPageFallbacks,
   projectWorkPoolThreadEvent,
-  shouldForwardBackgroundThreadEvent,
   threadEventRunTrigger,
 } from "../thread-message-pages.js";
 import {
@@ -1401,8 +1401,8 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
                 ? projectPeerThreadEvent(event)
                 : trigger === WORK_POOL_TRIGGER
                   ? projectWorkPoolThreadEvent(event)
-                  : isBackgroundRunTrigger(trigger) && !shouldForwardBackgroundThreadEvent(event)
-                    ? null
+                  : isBackgroundRunTrigger(trigger)
+                    ? projectBackgroundThreadEvent(event)
                     : event;
             if (visible)
               yield projectThreadEventPageFallback(visible, context.supportsWebsiteLoginCard);

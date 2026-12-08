@@ -9,6 +9,7 @@ type RecoveryRun = {
   quotaWait?: unknown;
   status?: string;
   startedAt?: Date | null;
+  leaseFence?: number;
 };
 
 export function pendingQuotaWaitExpired(
@@ -26,7 +27,7 @@ export async function findRunRecoveryBlockers(
 ): Promise<Map<string, string>> {
   const clock = now.getTime();
   const candidates = runs.filter((run) => {
-    if (run.status === "queued" && run.startedAt === null) return false;
+    if (run.status === "queued" && run.startedAt === null && run.leaseFence === 0) return false;
     if (run.quotaWait == null) return true;
     const state = runQuotaWaitStateSchema.safeParse(run.quotaWait).data;
     if (state?.dispatchedFence !== null) return true;

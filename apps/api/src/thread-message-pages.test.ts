@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   loadAllMessages,
   loadMessagePage,
+  projectBackgroundThreadEvent,
   projectPeerThreadEvent,
   projectThreadEventPageFallback,
   projectThreadPageFallbacks,
@@ -194,6 +195,13 @@ describe("thread message pages", () => {
   });
 
   it("forwards explicit replies and requests for input from a ticket wake", () => {
+    const reply = { kind: "text", text: "Ticket result" };
+    expect(
+      projectBackgroundThreadEvent({
+        type: "thread.message.created",
+        payload: { blocks: [reply, { kind: "steps", items: [] }] },
+      }),
+    ).toMatchObject({ payload: { blocks: [reply] } });
     expect(
       shouldForwardBackgroundThreadEvent({
         type: "thread.message.created",

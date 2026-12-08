@@ -395,6 +395,9 @@ export async function sendUserMessage(
           : [];
       const holdingRuns = activeRuns.filter(
         (run) =>
+          (input.trigger !== "follow_up" ||
+            isConversationalRun(run.trigger) ||
+            run.trigger === "created") &&
           !messageBypassesQuotaWait(run) &&
           !messageBypassesTakeoverWait(run, input.trigger !== "webhook"),
       );
@@ -673,6 +676,7 @@ export async function createPendingSteeringRun(
       threadId: input.threadId,
       botId: input.botId,
       status: { in: [...ACTIVE_RUN_STATUSES] },
+      trigger: { not: "cloud_agent" },
       NOT: { status: "waiting_limit", trigger: { in: [...THREAD_HIDDEN_RUN_TRIGGERS] } },
     },
     select: { id: true },

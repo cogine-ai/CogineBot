@@ -669,7 +669,13 @@ async function commitAnswerRunInput(
         taskOwnerAnswer,
         taskOwnerQuestion: pendingAsk.text,
         taskOwnerAnswerUserId: input.answeredByUserId,
-        ...(batchDecisions && { taskOwnerBatchDecisions: batchDecisions }),
+        ...(batchAnswer &&
+          batch && {
+            taskOwnerBatchDecisions: batchAnswer.map((answer, index) => ({
+              question: batch[index]!.text,
+              answer: answer.selected ? answer.selected.map(({ label }) => label) : answer.text,
+            })),
+          }),
       }),
       ...(input.answerSourceMessageId
         ? { answerSourceMessageId: input.answerSourceMessageId }
@@ -687,7 +693,13 @@ async function commitAnswerRunInput(
     if (run.holdingId) {
       await tx.scratchpadItem.updateMany({ where: { ...scope, id: run.holdingId }, data });
     }
+    const sourceBindings = await tx.t3ThreadBinding?.findMany({
+      where: { ...scope, sourceRunId: input.runId },
+      select: { id: true },
+      take: 2,
+    });
     if (
+      sourceBindings?.length === 1 ||
       run.trigger === "cloud_agent" ||
       run.trigger === "bot_message" ||
       run.trigger === WORK_POOL_TRIGGER
@@ -695,7 +707,11 @@ async function commitAnswerRunInput(
       await tx.t3ThreadBinding.updateMany({
         where: {
           ...scope,
-          OR: [{ wakeRunId: input.runId }, { requestRunId: run.peerRequestRunId ?? input.runId }],
+          OR: [
+            { wakeRunId: input.runId },
+            { requestRunId: run.peerRequestRunId ?? input.runId },
+            ...(sourceBindings?.length === 1 ? [{ id: sourceBindings[0]!.id }] : []),
+          ],
         },
         data,
       });

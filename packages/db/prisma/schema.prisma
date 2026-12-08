@@ -1047,6 +1047,7 @@ model CloudAgent {
   launchReviewEffectId String?
   launchDispatched    Boolean  @default(false)
   followup            Json?
+  ownerMessageIds     String[] @default([])
   followupReviewEffectId String?
   followupReviewGeneration Int?
   followupDispatching Boolean  @default(false)

@@ -96,7 +96,11 @@ const LEGACY_BUILTIN_TOOL_ALIASES: Readonly<Record<string, BuiltinToolName>> = {
 };
 
 /** Retired tool names still accepted in stored bot configs without disabling active replacements. */
-const RETIRED_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set(["scratchpad_remove"]);
+const RETIRED_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "scratchpad_remove",
+  "work_pool_claim",
+  "work_pool_move",
+]);
 
 function isKnownOrLegacyBuiltinToolName(name: string): boolean {
   return (

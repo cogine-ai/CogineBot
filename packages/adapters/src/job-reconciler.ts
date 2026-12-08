@@ -303,6 +303,7 @@ export function createJobReconciler(
             wakeAt: true,
             quotaWait: true,
             startedAt: true,
+            leaseFence: true,
             botId: true,
             bot: { select: { computerId: true } },
           },

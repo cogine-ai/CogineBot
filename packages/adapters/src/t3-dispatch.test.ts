@@ -83,7 +83,7 @@ it("uses a worktree for new projects and preserves an explicit workspace", () =>
     properties: { workspaceStrategy: { properties: { type: { enum: ["worktree", "root"] } } } },
   };
   expect(t3LaunchArgs({ projectId: "project" }, schema)).toMatchObject({
-    workspaceStrategy: { type: "worktree" },
+    workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
   });
   expect(t3LaunchArgs({ workspaceStrategy: { type: "root" } }, schema)).toEqual({
     workspaceStrategy: { type: "root" },

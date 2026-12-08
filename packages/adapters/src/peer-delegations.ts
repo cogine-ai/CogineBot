@@ -16,6 +16,7 @@ import { getLogger } from "@rakazo/logging";
 import { loadPeerSourceContexts, messageBot, peerRequestWorkInFlight } from "./bot-messages.js";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
 import { settlePeerDelivery } from "./collaboration-policy.js";
+import { CURRENT_WORK_LIMIT_NOTE, CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
 
 /**
  * A teammate request whose recipient handed the work to its own executor. Its run is finished,
@@ -241,10 +242,15 @@ export async function returnDeferredPeerOutcome(
     {
       bot_id: requesterId,
       message:
-        (input.outcome?.intent === "result" && input.outcome.text) ||
-        (unreadable
-          ? "The T3 watch stopped after repeated read failures. The outcome is unknown."
-          : `${sender.name} finished the work for your request without a final report.`),
+        [
+          input.outcome?.intent === "result" ? input.outcome.text : "",
+          unreadable
+            ? "The T3 watch stopped after repeated read failures. The outcome is unknown."
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n\n") ||
+        `${sender.name} finished the work for your request without a final report.`,
       intent: "result",
       deliveryKey: `auto-outcome:${request.id}`,
     },
@@ -320,7 +326,7 @@ async function waitingTeammateRequests(
       blocks: { array_contains: [{ kind: "bot_message_sent", deliveryStatus: "waiting_peer" }] },
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    ...(!complete && { take: MAX_OUTSTANDING_DELEGATIONS * 2 }),
+    take: complete ? CURRENT_WORK_LIST_LIMIT + 1 : MAX_OUTSTANDING_DELEGATIONS * 2,
     select: { id: true, createdAt: true, blocks: true },
   });
   return rows.flatMap((row) => {
@@ -393,12 +399,14 @@ export async function ownerTeammateTaskLines(
   scope: { spaceId: string; userId: string; botId: string },
 ): Promise<string[]> {
   const receipts = await waitingTeammateRequests(prisma, scope, true);
-  return Promise.all(
-    receipts.map(async (receipt) => {
+  const lines = await Promise.all(
+    receipts.slice(0, CURRENT_WORK_LIST_LIMIT).map(async (receipt) => {
       const { run } = await requestRun(prisma, receipt, scope);
       return `${JSON.stringify(clip(receipt.block.text, 100))} · ${clip(receipt.block.toBotName, 60)} · ${teammateStatus(run)}`;
     }),
   );
+  if (receipts.length > CURRENT_WORK_LIST_LIMIT) lines.push(CURRENT_WORK_LIMIT_NOTE);
+  return lines;
 }
 
 /**
