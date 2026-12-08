@@ -10,6 +10,8 @@ export class WorkPoolRequestError extends Error {
     readonly reason: "network" | "rate_limited" | "http" | "graphql" | "invalid_response",
     readonly status?: number,
     readonly rejected = false,
+    readonly detail?: string,
+    readonly retryAt?: number,
   ) {
     super(`GitHub Projects request failed (${reason}${status ? ` HTTP ${status}` : ""})`);
   }
@@ -40,7 +42,7 @@ export function matchesWorkPoolPlacement(expected: WorkPoolPlacement, current: W
 export type WorkPoolWriteGuard = {
   expected: WorkPoolPlacement;
   commentKey?: string;
-  check: () => Promise<void>;
+  check: (pullRequestId?: string) => Promise<void>;
 };
 
 export class WorkPoolHandoffCommentMissing extends Error {}
@@ -80,6 +82,7 @@ export interface WorkPoolProvider {
     key: string,
     signal: AbortSignal,
     pullRequest?: string | number,
+    resolvedPullRequestId?: string,
   ): Promise<boolean>;
   setOwner(
     itemId: string,

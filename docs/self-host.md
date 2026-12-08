@@ -100,18 +100,30 @@ request a fresh wake.
 GitHub Projects has no shared lock for people and automation. Before each
 claim, owner clear, stage move or draft update, the work pool reads the item
 again and compares its owner and stage with what the Bot saw. A stage move also
-requires the handoff comment to be present. After each write it reads the item
-back. If anything changed in between, the Bot stops for that item and its
-conversation receives one manual review notice per item revision. Check the
-comment, owner and stage, then finish the handoff on the board or explicitly
-reopen the issue if the Bot should resume. If the owner clear was verified and
-the Run ended before the stage change was sent, the conversation receives one
-notice with those details. For a draft that must restart after review, retire
-the old item and continue on a fresh one.
+requires the handoff comment to be present. The Bot gets an immediate reason if
+GitHub definitely refused the write or the write guard detected a change. The
+tool retries a temporary failure only when it can establish that the write did
+not run, up to three attempts within the same authorized tool call. When the
+budget runs out, the responsible Bot's conversation receives the failure.
+
+An ambiguous response is checked by reading the original target and its
+deduplication marker, with an immediate check and up to three follow-up checks.
+After those checks, the conversation tells the responsible Bot to verify the
+board. A confirmed stage change retires the old stage's write and allows the
+current stage's Bot to pick up an unowned item during its normal scan. If the
+owner clear was verified and the Run ended before the stage write, the
+conversation receives one notice with those details.
+
+A write that blocks an item for over an hour produces a worker log with
+the pool, item, stage version, write key, and Run when available. The worker
+adds a deduplicated holding reminder for the verified Bot. Administrators
+can find blocks with no verified Bot by filtering worker logs for
+`audience=administrator`. Older journals start their one-hour clock at the
+first observation by the upgraded worker.
 
 After two retries without progress on a revision, the work pool posts one
-exhaustion notice on the issue or draft. If an explicit rejection and readback
-confirm the notice did not land, the Bot conversation receives it instead. A
+exhaustion notice on the issue or draft. If GitHub definitely refuses it,
+the Bot conversation receives it instead. A
 board outage defers delivery. An uncertain write stays in verification before
 any other notice is sent.
 

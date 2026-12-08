@@ -26,34 +26,28 @@ import { CLOSE_SUMMARY_MAX, ensureStandingHolding } from "./holding-tools.js";
 import type { NotifyOwnerKind } from "./notify-owner.js";
 import {
   NOTIFY_OWNER_PUSH_NONCE_PREFIX,
-  NOTIFY_OWNER_TEXT_MAX,
   notifyOwnerFromTool,
   ownerNoticeBlock,
 } from "./notify-owner.js";
 import { readHoldingBudgetConfig } from "./standing-precheck.js";
 import { t3WakeBindingId, t3WakeNonce } from "./t3-thread-wake.js";
-import {
-  createOutboxWakeRun,
-  NO_WAKE_DELIVERY,
-  WAKE_MAX_ATTEMPTS,
-  wakeRetryDelayMs,
-} from "./wake-outbox.js";
+import { createOutboxWakeRun, NO_WAKE_DELIVERY, wakeRetryDelayMs } from "./wake-outbox.js";
 import type { WorkPoolBotStage, WorkPoolConfig } from "./work-pool-config.js";
 import { workPoolBotStages } from "./work-pool-config.js";
 import type { WorkPoolItem, WorkPoolProvider } from "./work-pool-provider.js";
 import {
   matchesWorkPoolPlacement,
   WORK_POOL_COMMENT_SUFFIX,
-  WorkPoolCommentTargetInvalid,
   WorkPoolRequestError,
 } from "./work-pool-provider.js";
 import type { WorkPoolTool } from "./work-pool-tools.js";
-import type { PendingWorkPoolWrite } from "./work-pool-writes.js";
+import type { PendingWorkPoolWrite, WorkPoolWriteFailure } from "./work-pool-writes.js";
 import {
+  blocksWorkPoolWrite,
   confirmedOwnerClear,
+  describeWorkPoolWriteFailure,
   NEEDS_VERIFICATION,
   parsePendingWorkPoolWrite,
-  pendingHandoffRetry,
   sameWorkPoolStage,
   savedHandoff,
   workPoolWrites,
@@ -65,6 +59,8 @@ const TOOL_MS = 12 * 60_000;
 const LOCK_WAIT_MS = 15_000;
 const LOCK_RETRY_MS = 250;
 const MAX_REDISPATCHES = 2;
+const WRITE_VERIFICATION_ATTEMPTS = 3;
+const WRITE_BLOCK_ALERT_MS = 60 * 60_000;
 const EXHAUSTION_NOTICE =
   "I stopped after two retries without progress. Update the item or reopen it to resume.";
 
@@ -548,6 +544,11 @@ export function createWorkPool(deps: {
           },
         };
       }
+    } else {
+      await tx.workPoolDispatch.update({
+        where: { poolId_itemId: { poolId, itemId: entry.itemId } },
+        data: { progressed: true, pendingWrite: Prisma.DbNull },
+      });
     }
 
     return holdingClosed ? { holdingClosed: true } : {};
@@ -590,6 +591,7 @@ export function createWorkPool(deps: {
         });
       },
       signal,
+      currentNow,
     );
   }
 
@@ -619,7 +621,7 @@ export function createWorkPool(deps: {
       },
       async (latest) => revision(latest) === entry.revision,
     );
-    if (receipt === "manual") return item;
+    if (receipt && "error" in receipt) return item;
     if (!receipt) logger.warn("Work pool notice needs verification", { "run.id": entry.runId });
   }
 
@@ -637,6 +639,120 @@ export function createWorkPool(deps: {
       tx,
       recipient,
       `${EXHAUSTION_NOTICE}\nThe notice could not be posted safely on the board.\n${item.url}`,
+    );
+  }
+
+  async function retireMovedWrite(
+    tx: Prisma.TransactionClient,
+    entry: WorkPoolDispatch,
+    item: WorkPoolItem,
+  ) {
+    if (!entry.pendingWrite || sameStage(entry, item)) return;
+    const write = parsePendingWorkPoolWrite(entry.pendingWrite);
+    const retired = new Set(entry.retiredWriteRunIds);
+    if (entry.runId) retired.add(entry.runId);
+    if (write?.runId) retired.add(write.runId);
+    await tx.workPoolDispatch.update({
+      where: { poolId_itemId: { poolId, itemId: entry.itemId } },
+      data: { pendingWrite: Prisma.DbNull, retiredWriteRunIds: [...retired] },
+    });
+    if (
+      write?.step === "stage" &&
+      write.target === item.stage &&
+      write.receipt &&
+      matchesWorkPoolPlacement(write.receipt, item)
+    ) {
+      // The persisted mutation receipt identifies our move. Its guard verified the comment.
+      const completed = await completeConfirmedHandoffInTransaction(tx, {
+        entry,
+        movedItem: item,
+        target: item.stage,
+        summary: write.handoffSummary ?? "",
+        sourceStage: entry.stage,
+      });
+      return completed.ownerNotice;
+    }
+    const outcome = `done: work pool item moved to ${item.stage}`;
+    if (entry.holdingId) {
+      await closeHoldingInTransaction(tx, entry.holdingId, entry.botId, outcome);
+    }
+    if (write?.blockedAlertedAt) {
+      await closeHoldingInTransaction(tx, writeReminderId(entry, write), entry.botId, outcome);
+    }
+  }
+
+  function writeReminderId(entry: WorkPoolDispatch, write: PendingWorkPoolWrite) {
+    return digest(["work-pool-blocked", poolId, entry.itemId, entry.stageVersion, write.key]);
+  }
+
+  function writeLog(entry: WorkPoolDispatch, write: PendingWorkPoolWrite) {
+    return {
+      poolId,
+      spaceId: config.spaceId,
+      itemId: entry.itemId,
+      stage: entry.stage,
+      stageVersion: entry.stageVersion,
+      "run.id": write.runId ?? entry.runId,
+      writeKey: write.key,
+      step: write.step,
+      blockedSince: write.blockedSince,
+    };
+  }
+
+  async function alertBlockedWrite(
+    tx: Prisma.TransactionClient,
+    entry: WorkPoolDispatch,
+    item: WorkPoolItem,
+    write: PendingWorkPoolWrite,
+    bot: EligibleWorkPoolBot | undefined,
+    now: Date,
+  ) {
+    if (!write.blockedSince || write.blockedAlertedAt) return write;
+    if (now.getTime() - Date.parse(write.blockedSince) <= WRITE_BLOCK_ALERT_MS) return write;
+    const updated = { ...write, blockedAlertedAt: now.toISOString() };
+    await tx.workPoolDispatch.update({
+      where: { poolId_itemId: { poolId, itemId: entry.itemId } },
+      data: { pendingWrite: updated },
+    });
+    if (bot) {
+      // A durable reminder independent of the originating Run and its optional holding.
+      const id = writeReminderId(entry, write);
+      await tx.scratchpadItem.upsert({
+        where: { id },
+        create: {
+          id,
+          spaceId: config.spaceId,
+          userId: bot.userId,
+          botId: bot.id,
+          threadId: bot.thread.id,
+          title: `Work pool write needs verification: ${item.title.slice(0, 100)}`,
+          notes: `A write has blocked this item for over an hour. Check the board before writing again.${safeBoardLink(item.url)}`,
+          attentionAt: now,
+          planRequired: false,
+        },
+        update: {},
+      });
+    }
+    logger.warn("Work pool write blocked for over an hour", {
+      ...writeLog(entry, updated),
+      audience: bot ? "bot" : "administrator",
+    });
+    return updated;
+  }
+
+  async function pendingWriteOutcome(
+    tx: Prisma.TransactionClient,
+    entry: WorkPoolDispatch,
+    item: WorkPoolItem,
+    bot: EligibleWorkPoolBot | undefined,
+    text: string,
+  ) {
+    if (!bot) return;
+    await markHoldingAttentionInTransaction(tx, entry.holdingId, bot.id, currentNow());
+    return recordNotice(
+      tx,
+      { spaceId: config.spaceId, threadId: bot.thread.id, botId: bot.id },
+      `${text}${safeBoardLink(item.url)}`,
     );
   }
 
@@ -774,7 +890,6 @@ export function createWorkPool(deps: {
       const slots = new Map<string, number>();
       const holds = new Map<string, string>();
       const active = new Set<string>();
-      const activeRunItems = new Set<string>();
       const legacyBot = (entry: (typeof previous)[number]) => {
         const bot = eligibleById.get(entry.botId);
         return bot?.name === entry.botName ? bot : undefined;
@@ -828,19 +943,8 @@ export function createWorkPool(deps: {
               holding.wakeKey !== null ||
               activeHoldingT3s.has(holding.id)),
         );
-        const hasPendingRetry = Boolean(
-          entry &&
-            matchesScope(entry) &&
-            !(item.reopenId && item.reopenId !== entry.reopenId) &&
-            pendingHandoffRetry(entry),
-        );
-        if (hasActiveRunOrT3) {
-          activeRunItems.add(item.id);
-        }
         if (hasActiveRunOrT3 || hasLiveHoldingWait) {
           active.add(item.id);
-          reserve(item.id, entry!.botName);
-        } else if (hasPendingRetry) {
           reserve(item.id, entry!.botName);
         }
         if (item.owner && holds.get(item.id) !== item.owner) {
@@ -849,12 +953,17 @@ export function createWorkPool(deps: {
       }
 
       const queued: QueuedWorkPoolDispatch[] = [];
-      for (const item of items) {
+      for (const listed of items) {
         signal.throwIfAborted();
+        const entry = byItem.get(listed.id);
+        if (entry && !matchesScope(entry)) continue;
+        const item =
+          entry?.pendingWrite && !sameStage(entry, listed)
+            ? await provider.read(listed.id, signal).catch(() => null)
+            : listed;
+        if (!item) continue;
         const stage = route(item);
         const bot = stage && botByName.get(config.bots[stage]);
-        const entry = byItem.get(item.id);
-        if (entry && !matchesScope(entry)) continue;
         if (entry?.run?.origin === WORK_POOL_TRIGGER && entry.run.workPoolScope) {
           const identity = entry.run;
           const oldScope = itemScope(poolId, item.id, identity, entry.revision);
@@ -873,330 +982,112 @@ export function createWorkPool(deps: {
           }
         }
         const fingerprint = revision(item);
-        if (entry?.pendingWrite && !(item.reopenId && item.reopenId !== entry.reopenId)) {
-          const retryPending = pendingHandoffRetry(entry);
-          if (retryPending) {
-            if (activeRunItems.has(item.id)) continue;
-            const dueAt = retryPending.nextRetryAt ? new Date(retryPending.nextRetryAt) : null;
-            if (dueAt && dueAt.getTime() > now.getTime()) continue;
-
-            const escalateConflict = async (detail: string, latestWrite: PendingWorkPoolWrite) => {
-              await tx.workPoolDispatch.update({
-                where: { poolId_itemId: { poolId, itemId: item.id } },
-                data: {
-                  pendingWrite: { ...latestWrite, conflict: true },
-                  manualReviewRevision: entry.revision,
-                },
-              });
-              await markHoldingAttentionInTransaction(tx, entry.holdingId, entry.botId, now);
-              const recipient = noticeRecipient(entry);
-              if (recipient) {
-                notices.push(await recordNotice(tx, recipient, `${detail}\n${item.url}`));
-                ownerNotices.push({
-                  kind: "stuck",
-                  text: `${item.title}: ${detail}`.slice(0, NOTIFY_OWNER_TEXT_MAX),
-                  spaceId: recipient.spaceId,
-                  userId: recipient.userId,
-                  botId: recipient.botId,
-                  botName: recipient.botName,
-                  threadId: recipient.threadId,
-                  holdingId: entry.holdingId ?? undefined,
-                  dedupeId: `handoff-conflict:${entry.itemId}:${entry.revision}`,
-                });
-              }
-            };
-
-            const recordRetryFailure = async (latestWrite: PendingWorkPoolWrite) => {
-              const nextAttempts = (retryPending.retryAttempts ?? 1) + 1;
-              if (nextAttempts >= WAKE_MAX_ATTEMPTS) {
-                await tx.workPoolDispatch.update({
-                  where: { poolId_itemId: { poolId, itemId: item.id } },
-                  data: {
-                    pendingWrite: {
-                      ...latestWrite,
-                      handoffSummary: retryPending.handoffSummary,
-                      retryAttempts: nextAttempts,
-                      nextRetryAt: undefined,
-                      retryExhausted: true,
-                    },
-                  },
-                });
-                await markHoldingAttentionInTransaction(tx, entry.holdingId, entry.botId, now);
-                const recipient = noticeRecipient(entry);
-                const text =
-                  "Work pool handoff failed after repeated retries. Check the comment, owner and stage on the board before continuing.";
-                if (recipient) {
-                  notices.push(await recordNotice(tx, recipient, `${text}\n${item.url}`));
-                  ownerNotices.push({
-                    kind: "stuck",
-                    text: `${item.title}: handoff to ${retryPending.target} failed after ${WAKE_MAX_ATTEMPTS} attempts.`
-                      .trim()
-                      .slice(0, NOTIFY_OWNER_TEXT_MAX),
-                    spaceId: recipient.spaceId,
-                    userId: recipient.userId,
-                    botId: recipient.botId,
-                    botName: recipient.botName,
-                    threadId: recipient.threadId,
-                    holdingId: entry.holdingId ?? undefined,
-                    dedupeId: `handoff-exhausted:${entry.itemId}:${entry.revision}`,
-                  });
-                }
-              } else {
-                const nextRetryAt = new Date(
-                  now.getTime() + wakeRetryDelayMs(nextAttempts),
-                ).toISOString();
-                await tx.workPoolDispatch.update({
-                  where: { poolId_itemId: { poolId, itemId: item.id } },
-                  data: {
-                    pendingWrite: {
-                      ...latestWrite,
-                      handoffSummary: retryPending.handoffSummary,
-                      retryAttempts: nextAttempts,
-                      nextRetryAt,
-                    },
-                  },
-                });
-              }
-            };
-
-            if (!sameWorkPoolStage(entry, item)) {
-              const reconciled = await writes(entry, signal).reconcile();
-              if (reconciled === true) {
-                const movedItem =
-                  (await provider.read(entry.itemId, signal).catch(() => null)) ?? item;
-                const completed = await completeConfirmedHandoffInTransaction(tx, {
-                  entry,
-                  movedItem,
-                  target: retryPending.target!,
-                  summary: retryPending.handoffSummary ?? "",
-                  sourceStage: entry.stage,
-                });
-                if (completed.ownerNotice) ownerNotices.push(completed.ownerNotice);
-              } else if (item.stage !== retryPending.target) {
-                await escalateConflict(
-                  "Work pool placement requires manual review. Check the owner and stage on the board.",
-                  retryPending,
-                );
-              } else {
-                logger.warn("Work pool write needs verification", { "run.id": entry.runId });
-                await recordRetryFailure(retryPending);
-              }
-              continue;
-            }
-
-            const ownerAlreadyCleared =
-              retryPending.step === "stage" ||
-              Boolean(confirmedOwnerClear(entry)) ||
-              (retryPending.step === "clear_owner" && retryPending.receipt?.owner === null);
-            if (item.owner !== null && ownerAlreadyCleared) {
-              await escalateConflict(
-                "Work pool placement requires manual review. Check the owner and stage on the board.",
-                retryPending,
-              );
-              continue;
-            }
-            if (item.owner !== null && item.owner !== entry.botName) {
-              await escalateConflict(
-                "Work pool placement requires manual review. Check the owner and stage on the board.",
-                retryPending,
-              );
-              continue;
-            }
-
-            let ownerClearVerified =
-              retryPending.step === "stage" ||
-              Boolean(confirmedOwnerClear(entry)) ||
-              (isHumanStage(entry.stage) &&
-                retryPending.step === "comment" &&
-                retryPending.ready?.owner === null);
-            if (
-              item.owner === null &&
-              !ownerClearVerified &&
-              retryPending.step === "clear_owner" &&
-              retryPending.receipt
-            ) {
-              if (!matchesWorkPoolPlacement(retryPending.receipt, item)) {
-                await escalateConflict(
-                  "Work pool placement requires manual review. Check the owner and stage on the board.",
-                  retryPending,
-                );
-                continue;
-              }
-              const markerPresent = await provider
-                .hasComment(entry.itemId, retryPending.key, signal)
-                .catch(() => null);
-              if (markerPresent === false) {
-                await escalateConflict(
-                  "The handoff comment is missing. Check the comment, owner and stage before continuing.",
-                  retryPending,
-                );
-                continue;
-              }
-              if (markerPresent === null) {
-                await recordRetryFailure(retryPending);
-                continue;
-              }
-              ownerClearVerified = true;
-            }
-            if (item.owner === null && !ownerClearVerified) {
-              if (retryPending.step === "comment") {
-                await escalateConflict(
-                  "Work pool placement requires manual review. Check the owner and stage on the board.",
-                  retryPending,
-                );
-                continue;
-              }
-              logger.warn("Work pool write needs verification", { "run.id": entry.runId });
-              await recordRetryFailure(retryPending);
-              continue;
-            }
-
-            const effects = writes(entry, signal);
-            const stillSameStage = async (latest: WorkPoolItem) => sameWorkPoolStage(entry, latest);
-            let stageInput: WorkPoolItem = item;
-            if (item.owner === entry.botName) {
-              const cleared = await effects.step(
-                {
-                  step: "clear_owner",
-                  key: retryPending.key,
-                  target: retryPending.target,
-                  runId: retryPending.runId,
-                },
-                item,
-                (guard) => provider.setOwner(item.id, null, guard, signal),
-                stillSameStage,
-              );
-              if (cleared === "conflict" || cleared === "manual" || cleared === "comment_missing") {
-                await escalateConflict(
-                  cleared === "comment_missing"
-                    ? "The handoff comment is missing. Check the comment, owner and stage before continuing."
-                    : "Work pool placement requires manual review. Check the owner and stage on the board.",
-                  retryPending,
-                );
-                continue;
-              }
-              if (!cleared || typeof cleared === "string") {
-                const latestRow = await tx.workPoolDispatch.findUnique({
-                  where: { poolId_itemId: { poolId, itemId: item.id } },
-                  select: { pendingWrite: true },
-                });
-                const latestWrite =
-                  parsePendingWorkPoolWrite(latestRow?.pendingWrite) ?? retryPending;
-                await recordRetryFailure(latestWrite);
-                continue;
-              }
-              stageInput = cleared;
-            }
-
-            const moved = await effects.step(
-              {
-                step: "stage",
-                key: retryPending.key,
-                target: retryPending.target,
-                runId: retryPending.runId,
-              },
-              stageInput,
-              (guard) => provider.setStage(item.id, retryPending.target!, guard, signal),
-              stillSameStage,
-            );
-            if (moved === "conflict" || moved === "manual" || moved === "comment_missing") {
-              await escalateConflict(
-                moved === "comment_missing"
-                  ? "The handoff comment is missing. Check the comment, owner and stage before continuing."
-                  : "Work pool placement requires manual review. Check the owner and stage on the board.",
-                retryPending,
-              );
-              continue;
-            }
-            if (!moved || typeof moved === "string") {
-              const latestRow = await tx.workPoolDispatch.findUnique({
-                where: { poolId_itemId: { poolId, itemId: item.id } },
-                select: { pendingWrite: true },
-              });
-              const latestWrite =
-                parsePendingWorkPoolWrite(latestRow?.pendingWrite) ?? retryPending;
-              await recordRetryFailure(latestWrite);
-              continue;
-            }
-
-            const completed = await completeConfirmedHandoffInTransaction(tx, {
-              entry,
-              movedItem: moved,
-              target: retryPending.target!,
-              summary: retryPending.handoffSummary ?? "",
-              sourceStage: entry.stage,
-            });
-            if (completed.ownerNotice) ownerNotices.push(completed.ownerNotice);
+        if (entry?.pendingWrite && !sameStage(entry, item)) {
+          const notice = await retireMovedWrite(tx, entry, item);
+          if (notice) ownerNotices.push(notice);
+        }
+        if (
+          entry &&
+          blocksWorkPoolWrite(entry, item) &&
+          !(item.reopenId && item.reopenId !== entry.reopenId)
+        ) {
+          const parsed = parsePendingWorkPoolWrite(entry.pendingWrite);
+          if (!parsed) {
+            logger.warn("Work pool write journal is invalid", { poolId, itemId: item.id });
             continue;
           }
-
-          const cleared = confirmedOwnerClear(entry);
-          if (cleared && !active.has(item.id)) {
-            if (!cleared.partialHandoffNoticed) {
-              const recipient = noticeRecipient(entry);
-              await markHoldingAttentionInTransaction(tx, entry.holdingId, entry.botId, now);
-              if (recipient) {
-                await tx.workPoolDispatch.update({
-                  where: { poolId_itemId: { poolId, itemId: item.id } },
-                  data: { pendingWrite: { ...cleared, partialHandoffNoticed: true } },
-                });
-                const text =
-                  "Work pool handoff requires manual review. The owner field was cleared and verified. The stage change was not sent. Check the comment, owner and stage on the board before continuing.";
-                notices.push(await recordNotice(tx, recipient, `${text}\n${item.url}`));
-                ownerNotices.push({
-                  kind: "stuck",
-                  text: `${item.title}: handoff requires manual review.`
-                    .trim()
-                    .slice(0, NOTIFY_OWNER_TEXT_MAX),
-                  spaceId: recipient.spaceId,
-                  userId: recipient.userId,
-                  botId: recipient.botId,
-                  botName: recipient.botName,
-                  threadId: recipient.threadId,
-                  holdingId: entry.holdingId ?? undefined,
-                  dedupeId: `partial-handoff:${entry.itemId}:${entry.revision}`,
-                });
-              } else {
-                logger.warn("Work pool handoff has no verified notice recipient", {
-                  "run.id": entry.runId,
-                });
-              }
-            }
-            continue;
-          }
-          const pendingBeforeReconcile = parsePendingWorkPoolWrite(entry.pendingWrite);
-          const reconciled = await writes(entry, signal).reconcile();
-          if (reconciled === true) {
-            if (pendingBeforeReconcile?.step === "stage" && pendingBeforeReconcile.target) {
-              const movedItem =
-                (await provider.read(entry.itemId, signal).catch(() => null)) ?? item;
-              const completed = await completeConfirmedHandoffInTransaction(tx, {
+          const candidate = legacyBot(entry);
+          const recipient = candidate && noticeRecipient(entry) ? candidate : undefined;
+          // Old journals carry no start time. Measure their continuous block from first observation.
+          const initial = { ...parsed, blockedSince: parsed.blockedSince ?? now.toISOString() };
+          const effects = writes(entry, signal);
+          if (initial.ready) {
+            const cleared = confirmedOwnerClear(entry);
+            const updated = await alertBlockedWrite(tx, entry, item, initial, recipient, now);
+            if (cleared && !active.has(item.id) && !updated.partialHandoffNoticed) {
+              const notice = await pendingWriteOutcome(
+                tx,
                 entry,
-                movedItem,
-                target: pendingBeforeReconcile.target,
-                summary: pendingBeforeReconcile.handoffSummary ?? "",
-                sourceStage: entry.stage,
-              });
-              if (completed.ownerNotice) ownerNotices.push(completed.ownerNotice);
+                item,
+                recipient,
+                "The handoff owner field was cleared and verified. The stage change was not sent. Check the item before continuing.",
+              );
+              if (notice) notices.push(notice);
+              logger.warn(
+                "Work pool handoff stopped after clearing its owner",
+                writeLog(entry, updated),
+              );
+              updated.partialHandoffNoticed = true;
             }
-          } else if (reconciled === "notice_fallback") {
-            if (fingerprint !== entry.revision) {
+            if (
+              !parsed.blockedSince ||
+              updated.partialHandoffNoticed !== parsed.partialHandoffNoticed
+            ) {
               await tx.workPoolDispatch.update({
                 where: { poolId_itemId: { poolId, itemId: item.id } },
-                data: { pendingWrite: Prisma.DbNull },
+                data: { pendingWrite: updated },
               });
-            } else {
-              const recipient = noticeRecipient(entry);
-              if (recipient)
-                notices.push(await recordExhaustionFallback(tx, entry, item, recipient));
-              else
-                logger.warn("Work pool exhaustion notice has no verified recipient", {
-                  "run.id": entry.runId,
-                });
             }
-          } else if (!reconciled) {
-            logger.warn("Work pool write needs verification", { "run.id": entry.runId });
+            continue;
           }
+
+          let write = initial;
+          const elapsed = !write.nextCheckAt || Date.parse(write.nextCheckAt) <= now.getTime();
+          const attempts = write.verificationAttempts ?? 0;
+          if (!write.verificationExhausted && attempts < WRITE_VERIFICATION_ATTEMPTS && elapsed) {
+            write = {
+              ...write,
+              verificationAttempts: attempts + 1,
+              nextCheckAt: new Date(now.getTime() + wakeRetryDelayMs(attempts + 1)).toISOString(),
+            };
+            // Debit before reading so repeated worker crashes cannot reset the verification budget.
+            await prisma.workPoolDispatch.update({
+              where: { poolId_itemId: { poolId, itemId: item.id } },
+              data: { pendingWrite: write },
+            });
+            const reconciled = await effects.reconcile(write);
+            if (reconciled === "notice_fallback") {
+              const target = noticeRecipient(entry);
+              if (target && fingerprint === entry.revision)
+                notices.push(await recordExhaustionFallback(tx, entry, item, target));
+              else
+                await tx.workPoolDispatch.update({
+                  where: { poolId_itemId: { poolId, itemId: item.id } },
+                  data: { pendingWrite: Prisma.DbNull },
+                });
+              continue;
+            }
+            if (reconciled) {
+              if (reconciled !== "rejected" && write.step === "stage") {
+                const notice = await retireMovedWrite(tx, entry, reconciled);
+                if (notice) ownerNotices.push(notice);
+              }
+              continue;
+            }
+          }
+          if (
+            !write.verificationExhausted &&
+            (write.verificationAttempts ?? 0) >= WRITE_VERIFICATION_ATTEMPTS
+          ) {
+            write = { ...write, verificationExhausted: true, nextCheckAt: undefined };
+            await tx.workPoolDispatch.update({
+              where: { poolId_itemId: { poolId, itemId: item.id } },
+              data: { pendingWrite: write },
+            });
+            const notice = await pendingWriteOutcome(
+              tx,
+              entry,
+              item,
+              recipient,
+              "The work pool write could not be confirmed after repeated checks. Check the original target and the board before writing again.",
+            );
+            if (notice) notices.push(notice);
+            logger.warn("Work pool write verification exhausted", {
+              ...writeLog(entry, write),
+              audience: recipient ? "bot" : "administrator",
+            });
+          }
+          await alertBlockedWrite(tx, entry, item, write, recipient, now);
           continue;
         }
         if (entry?.holdingId && !sameStage(entry, item) && !bot?.thread) {
@@ -1404,6 +1295,7 @@ export function createWorkPool(deps: {
    */
   async function scanStages(stopping?: AbortSignal): Promise<number> {
     const now = currentNow();
+    const ownerNotices: WorkPoolOwnerNotice[] = [];
     const wakes = await locked(POLL_MS, stopping, async (tx, signal) => {
       const botByName = await loadEligibleBots(tx);
       const uniqueBots = new Map<string, EligibleWorkPoolBot>();
@@ -1423,14 +1315,15 @@ export function createWorkPool(deps: {
       );
       if (activeBots.length === 0) return [];
 
-      const items = await provider.list(signal);
-      const dispatches = items.length
+      const listed = await provider.list(signal);
+      const dispatches = listed.length
         ? await tx.workPoolDispatch.findMany({
-            where: { poolId, itemId: { in: items.map(({ id }) => id) } },
+            where: { poolId, itemId: { in: listed.map(({ id }) => id) } },
             include: {
               run: {
                 select: {
                   status: true,
+                  spaceId: true,
                   workPoolBindings: {
                     where: { stoppedAt: null },
                     select: { watching: true, wakeKey: true },
@@ -1441,6 +1334,27 @@ export function createWorkPool(deps: {
           })
         : [];
       const byItem = new Map(dispatches.map((row) => [row.itemId, row]));
+      const items: WorkPoolItem[] = [];
+      for (const item of listed) {
+        const entry = byItem.get(item.id);
+        if (!entry?.pendingWrite || sameStage(entry, item)) {
+          items.push(item);
+          continue;
+        }
+        const legacyBot = botByName.get(entry.botName);
+        const spaceId =
+          entry.spaceId ??
+          entry.run?.spaceId ??
+          (legacyBot?.id === entry.botId ? legacyBot.thread.spaceId : null);
+        if (spaceId !== config.spaceId) continue;
+        const observed = await provider.read(item.id, signal).catch(() => null);
+        if (!observed) continue;
+        if (!sameStage(entry, observed)) {
+          const notice = await retireMovedWrite(tx, entry, observed);
+          if (notice) ownerNotices.push(notice);
+        }
+        items.push(observed);
+      }
       const holdingIds = dispatches.flatMap(({ holdingId }) => (holdingId ? [holdingId] : []));
       const linkedHoldings = holdingIds.length
         ? await tx.scratchpadItem.findMany({
@@ -1480,10 +1394,11 @@ export function createWorkPool(deps: {
         const signals: Array<{ item: WorkPoolItem; fingerprint: string; reason: string }> = [];
         for (const item of items) {
           const entry = byItem.get(item.id);
-          if (entry?.pendingWrite) continue;
+          if (blocksWorkPoolWrite(entry, item)) continue;
           const holding = entry?.holdingId ? holdingById.get(entry.holdingId) : undefined;
           const hasLiveWait = Boolean(
-            holding &&
+            sameStage(entry, item) &&
+              holding &&
               holding.botId === bot.id &&
               holding.status === "open" &&
               holding.attentionAt === null &&
@@ -1539,6 +1454,7 @@ export function createWorkPool(deps: {
       return queued;
     });
     if (!wakes) return 0;
+    for (const notice of ownerNotices) await deliverOwnerNotification(notice);
     for (const { runId, threadId, seq } of wakes) {
       await deps.events.notify(threadId, seq).catch(() => {
         logger.warn("Work pool scan wake notification deferred to catch-up");
@@ -1692,7 +1608,7 @@ export function createWorkPool(deps: {
   }
 
   function stageMismatchError(item: WorkPoolItem | null, botName: string): string {
-    if (!item) return "The work pool item has changed stages or is unavailable";
+    if (!item) return "The work pool item was not found or is unavailable.";
     const ownStages = botStagesFor(botName);
     return ownStages.length
       ? `The work pool item has changed stages or is unavailable (item ${item.id} is currently in "${item.stage}"; ${botName} handles ${ownStages.join(", ")}).`
@@ -1841,7 +1757,21 @@ export function createWorkPool(deps: {
       return existing;
     }
     if (existing?.pendingWrite) {
-      return null;
+      if (sameStage(existing, item)) return null;
+      const source =
+        existing.spaceId === null && existing.runId
+          ? await tx.run.findUnique({ where: { id: existing.runId }, select: { spaceId: true } })
+          : undefined;
+      const legacyBot =
+        existing.spaceId === null && !source
+          ? (await loadEligibleBots(tx)).get(existing.botName)
+          : undefined;
+      const spaceId =
+        existing.spaceId ??
+        source?.spaceId ??
+        (legacyBot?.id === existing.botId ? legacyBot.thread.spaceId : null);
+      if (spaceId !== config.spaceId) return null;
+      await prisma.$transaction((store) => retireMovedWrite(store, existing, item));
     }
     if (existing?.holdingId) {
       await closeHoldingInTransaction(
@@ -2058,49 +1988,6 @@ export function createWorkPool(deps: {
     return error instanceof Error && error.name === "TimeoutError" ? "timeout" : "unavailable";
   }
 
-  function unconfirmed(result: "retryable" | "rejected" | null) {
-    if (result === "retryable")
-      return {
-        error: "The work pool write was not sent. Retry the same operation.",
-        status: "retryable",
-      };
-    return NEEDS_VERIFICATION;
-  }
-
-  /** Stop after a detected concurrent edit. The conversation hears about it once per revision. */
-  async function manualReview(
-    tx: Prisma.TransactionClient,
-    run: WorkPoolRun,
-    entry: WorkPoolDispatch,
-    item: WorkPoolItem,
-    detail?: string,
-  ) {
-    const notice =
-      "Work pool placement requires manual review. Check the owner and stage on the board.";
-    const result = { error: detail ?? notice, status: "manual_review" };
-    await markHoldingAttentionInTransaction(tx, entry.holdingId, entry.botId, currentNow());
-    if (entry.manualReviewRevision === entry.revision) return { ...result, notice: undefined };
-    await tx.workPoolDispatch.update({
-      where: { poolId_itemId: { poolId, itemId: entry.itemId } },
-      data: { manualReviewRevision: entry.revision },
-    });
-    return {
-      ...result,
-      notice: await recordNotice(tx, run, `${notice}\n${item.url}`),
-      ownerNotice: {
-        kind: "stuck" as const,
-        text: `${item.title}: ${detail ?? notice}`.slice(0, NOTIFY_OWNER_TEXT_MAX),
-        spaceId: run.spaceId,
-        userId: run.userId,
-        botId: run.botId,
-        botName: entry.botName,
-        threadId: run.threadId,
-        holdingId: entry.holdingId ?? undefined,
-        dedupeId: `manual-review:${entry.itemId}:${entry.revision}`,
-      },
-    };
-  }
-
   async function recordNotice(
     tx: Prisma.TransactionClient,
     recipient: WorkPoolNoticeRecipient,
@@ -2176,7 +2063,8 @@ export function createWorkPool(deps: {
                 stage: candidate.stage,
                 owner: candidate.owner,
                 ownedByMe: candidate.owner === role.botName,
-                pendingHandoffRetry: Boolean(row && pendingHandoffRetry(row)),
+                pendingHandoffRetry: false,
+                ...(blocksWorkPoolWrite(row, candidate) ? { needsVerification: true } : {}),
               };
             }),
           };
@@ -2221,6 +2109,19 @@ export function createWorkPool(deps: {
               const existing = await tx.workPoolDispatch.findUnique({
                 where: { poolId_itemId: { poolId, itemId: explicitItemId } },
               });
+              const source = role.current.workPoolSourceRunId;
+              if (
+                name !== "work_pool_read" &&
+                (existing?.retiredWriteRunIds.includes(run.id) ||
+                  (source && existing?.retiredWriteRunIds.includes(source)) ||
+                  (existing?.pendingWrite &&
+                    item &&
+                    !sameStage(existing, item) &&
+                    (existing.runId === run.id ||
+                      (source && existing.runId === source) ||
+                      parsePendingWorkPoolWrite(existing.pendingWrite)?.runId === run.id)))
+              )
+                return { error: "This run's work pool assignment ended when the item moved." };
               const existingMatchesRole = Boolean(
                 existing &&
                   existing.botId === run.botId &&
@@ -2236,7 +2137,7 @@ export function createWorkPool(deps: {
                 name === "work_pool_read" &&
                 item &&
                 (existingMatchesRole || allowedForRole) &&
-                existing?.pendingWrite
+                blocksWorkPoolWrite(existing, item)
               ) {
                 return { ...facts(item), moveTargets: [], status: "needs_verification" };
               }
@@ -2250,9 +2151,8 @@ export function createWorkPool(deps: {
                 entry = existing;
                 usedExplicitUnbound = true;
               } else {
-                if (existing?.pendingWrite) {
-                  return NEEDS_VERIFICATION;
-                }
+                if (item.owner && item.owner !== role.botName)
+                  return { error: "The work pool item already has an owner" };
                 const ensured = await ensureDispatchForItem(
                   tx,
                   { botId: run.botId, botName: role.botName, userId: run.userId },
@@ -2269,12 +2169,15 @@ export function createWorkPool(deps: {
         }
 
         if (!entry) return { error: "This run has no current work pool assignment" };
-        const resumed = savedHandoff(entry);
-        if (name === "work_pool_read" && item && entry.pendingWrite)
-          return { ...facts(item), moveTargets: [], status: "needs_verification" };
         if (!assignedStage(entry, item)) return { error: stageMismatchError(item, entry.botName) };
-        if (name === "work_pool_read")
+        const resumed = savedHandoff(entry);
+        if (name === "work_pool_read") {
+          if (blocksWorkPoolWrite(entry, item))
+            return { ...facts(item), moveTargets: [], status: "needs_verification" };
           return { ...facts(item), moveTargets: await moveTargets(item.stage, signal) };
+        }
+        if (entry.retiredWriteRunIds.includes(run.id))
+          return { error: "This run's work pool assignment ended when the item moved." };
         if (
           entry.pendingWrite &&
           (!resumed || resumed.runId !== run.id || name !== "work_pool_move")
@@ -2305,22 +2208,40 @@ export function createWorkPool(deps: {
           return (await assignment(tx, run, bindingId))?.runId === entry.runId;
         };
         const effects = writes(entry, signal);
+        const reportFailure = async (failure: WorkPoolWriteFailure) => {
+          if (failure.status !== "retry_exhausted") return failure;
+          const candidate = (await loadEligibleBots(tx)).get(entry.botName);
+          const ownerUserId = entry.userId ?? (entry.botId === run.botId ? run.userId : null);
+          const bot =
+            candidate?.id === entry.botId && candidate.userId === ownerUserId
+              ? candidate
+              : undefined;
+          const notice = await pendingWriteOutcome(tx, entry, item, bot, failure.error);
+          if (!notice)
+            logger.warn("Work pool write retry budget exhausted", {
+              poolId,
+              itemId: item.id,
+              "run.id": run.id,
+              tool: name,
+              audience: "administrator",
+            });
+          return { ...failure, notice };
+        };
         if (name === "work_pool_claim") {
           if (!item.owner) {
             const claim = await effects.step(
               {
                 step: "claim",
                 key: digest([poolId, item.id, entry.stageVersion, "claim"]),
+                runId: run.id,
                 target: null,
               },
               item,
               (guard) => provider.setOwner(item.id, entry.botName, guard, signal),
               stillCurrent,
             );
-            if (claim === "conflict" || claim === "manual" || claim === "comment_missing")
-              return manualReview(tx, run, entry, item);
-            if (claim === "rejected") return { error: "GitHub rejected the work pool claim" };
-            if (!claim || typeof claim === "string") return unconfirmed(claim);
+            if (!claim) return NEEDS_VERIFICATION;
+            if ("error" in claim) return reportFailure(claim);
           }
           const rawUpdate = typeof args.update === "string" ? args.update.trim().slice(0, 500) : "";
           let claimNotice: { threadId: string; seq: number } | undefined;
@@ -2414,34 +2335,26 @@ export function createWorkPool(deps: {
         const apply = async () => {
           let posted: { url: string } | undefined;
           const onPullRequest = pullRequest === undefined ? {} : { pullRequest };
-          let commented: Awaited<ReturnType<typeof effects.step>> | WorkPoolItem;
-          try {
-            commented =
-              resumed || (pullRequest === undefined && (await effects.hasComment(key)))
-                ? item
-                : await effects.step(
-                    { step: "comment", key, target, runId: run.id, ...onPullRequest },
-                    item,
-                    async (guard) => {
-                      posted = await provider.comment(
-                        item.id,
-                        { author: message?.author ?? entry.botName, body, key, ...onPullRequest },
-                        guard,
-                        signal,
-                      );
-                      return undefined;
-                    },
-                    stillCurrent,
-                  );
-          } catch (error) {
-            if (error instanceof WorkPoolCommentTargetInvalid) return { error: error.message };
-            throw error;
-          }
-          if (commented === "manual" || commented === "conflict") return undefined;
-          if (commented === "comment_missing") return "comment_missing" as const;
-          if (commented === "rejected" && !target)
-            return { error: "GitHub rejected the work pool comment", status: "rejected" };
-          if (!commented || typeof commented === "string") return unconfirmed(commented);
+          const summary = target ? { handoffSummary: body.slice(0, CLOSE_SUMMARY_MAX) } : {};
+          const commented =
+            resumed || (pullRequest === undefined && (await effects.hasComment(key)))
+              ? item
+              : await effects.step(
+                  { step: "comment", key, target, runId: run.id, ...onPullRequest, ...summary },
+                  item,
+                  async (guard) => {
+                    posted = await provider.comment(
+                      item.id,
+                      { author: message?.author ?? entry.botName, body, key, ...onPullRequest },
+                      guard,
+                      signal,
+                    );
+                    return undefined;
+                  },
+                  stillCurrent,
+                );
+          if (!commented) return NEEDS_VERIFICATION;
+          if ("error" in commented) return reportFailure(commented);
           if (!target) {
             if (!message && entry.runId)
               await tx.run.updateMany({
@@ -2450,83 +2363,28 @@ export function createWorkPool(deps: {
               });
             return { commented: true, ...(posted && { url: posted.url }) };
           }
-          const scheduleTransientHandoffRetry = async (
-            stepKind: "clear_owner" | "stage",
-            stepResult: "retryable" | "rejected" | null,
-          ): Promise<WorkPoolItem | undefined> => {
-            if (stepResult === "rejected") return undefined;
-            const latestRow = await tx.workPoolDispatch.findUnique({
-              where: { poolId_itemId: { poolId, itemId: entry.itemId } },
-              select: { pendingWrite: true },
-            });
-            const currentPending = parsePendingWorkPoolWrite(latestRow?.pendingWrite);
-            if (!currentPending || currentPending.conflict) return undefined;
-            if (stepResult !== "retryable") {
-              const latestBoard = await provider.read(entry.itemId, signal).catch(() => null);
-              if (latestBoard) {
-                if (!sameWorkPoolStage(entry, latestBoard)) {
-                  if (stepKind === "stage" && latestBoard.stage === target) {
-                    const reconciled = await effects.reconcile();
-                    if (reconciled === true) return latestBoard;
-                  }
-                  return undefined;
-                }
-                if (stepKind === "clear_owner" && latestBoard.owner !== entry.botName) {
-                  return undefined;
-                }
-                if (stepKind === "stage" && latestBoard.owner !== null) return undefined;
-              }
-            }
-            const nextRetryAt = new Date(
-              currentNow().getTime() + wakeRetryDelayMs(1),
-            ).toISOString();
-            await tx.workPoolDispatch.update({
-              where: { poolId_itemId: { poolId, itemId: entry.itemId } },
-              data: {
-                pendingWrite: {
-                  ...currentPending,
-                  handoffSummary: body.slice(0, CLOSE_SUMMARY_MAX),
-                  retryAttempts: 1,
-                  nextRetryAt,
-                },
-              },
-            });
-            return undefined;
-          };
           const cleared =
             resumed?.step === "clear_owner" || commented.owner === null
               ? commented
               : await effects.step(
-                  { step: "clear_owner", key, target, runId: run.id },
+                  { step: "clear_owner", key, target, runId: run.id, ...summary },
                   commented,
                   (guard) => provider.setOwner(item.id, null, guard, signal),
                   stillCurrent,
                 );
-          if (cleared === "manual" || cleared === "conflict") return undefined;
-          if (cleared === "comment_missing") return "comment_missing" as const;
-          if (!cleared || typeof cleared === "string") {
-            await scheduleTransientHandoffRetry("clear_owner", cleared);
-            return unconfirmed(cleared);
-          }
+          if (!cleared) return NEEDS_VERIFICATION;
+          if ("error" in cleared) return reportFailure(cleared);
           const moved = await effects.step(
-            { step: "stage", key, target, runId: run.id },
+            { step: "stage", key, target, runId: run.id, ...summary },
             cleared,
             (guard) => provider.setStage(item.id, target, guard, signal),
             stillCurrent,
           );
-          if (moved === "manual" || moved === "conflict") return undefined;
-          if (moved === "comment_missing") return "comment_missing" as const;
-          let confirmedMove: WorkPoolItem;
-          if (!moved || typeof moved === "string") {
-            const reconciledMove = await scheduleTransientHandoffRetry("stage", moved);
-            if (!reconciledMove) return unconfirmed(moved);
-            confirmedMove = reconciledMove;
-          } else {
-            confirmedMove = moved;
-          }
+          if (!moved) return NEEDS_VERIFICATION;
+          if ("error" in moved) return reportFailure(moved);
           const completed = await completeConfirmedHandoffInTransaction(tx, {
             entry,
-            movedItem: confirmedMove,
+            movedItem: moved,
             target,
             summary: body,
             sourceStage: item.stage,
@@ -2540,25 +2398,7 @@ export function createWorkPool(deps: {
             ...(completed.ownerNotice ? { ownerNotice: completed.ownerNotice } : {}),
           };
         };
-        const applied = await apply();
-        if (applied && applied !== "comment_missing") return applied;
-        // The board changed between the comparison and the write, or the handoff comment
-        // disappeared. Stop instead of overwriting and let a person check the item.
-        if (message)
-          return {
-            error:
-              "The work pool item changed while posting this report. Ask the requester to check the board.",
-            status: "manual_review",
-          };
-        return manualReview(
-          tx,
-          run,
-          entry,
-          item,
-          applied === "comment_missing"
-            ? "The handoff comment is missing. Check the comment, owner and stage before continuing."
-            : undefined,
-        );
+        return apply();
       });
       if (!result) {
         outcome = "busy";
@@ -2586,6 +2426,8 @@ export function createWorkPool(deps: {
       return response;
     } catch (error) {
       outcome = stopping?.aborted ? "cancelled" : diagnostic(error);
+      if (error instanceof WorkPoolRequestError && error.rejected)
+        return describeWorkPoolWriteFailure(error);
       return {
         error: "Could not verify the current work pool item. Try again after checking the board.",
       };
@@ -2661,7 +2503,6 @@ export function createWorkPool(deps: {
           });
           return true;
         }
-        if (existing?.pendingWrite) return false;
         const liveItem = await provider.read(trimmedItemId, signal);
         const routed = liveItem && route(liveItem);
         if (!liveItem || !routed || config.bots[routed] !== role.botName) return false;

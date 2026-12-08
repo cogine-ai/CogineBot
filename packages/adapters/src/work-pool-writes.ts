@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { WorkPoolDispatch } from "@rakazo/db";
 import { Prisma } from "@rakazo/db";
 import { z } from "zod";
@@ -38,6 +39,12 @@ const pendingWrite = z.object({
   ready: placement.optional(),
   runId: z.string().optional(),
   pullRequest: z.union([z.string(), z.number()]).optional(),
+  pullRequestId: z.string().optional(),
+  blockedSince: z.string().optional(),
+  blockedAlertedAt: z.string().optional(),
+  verificationAttempts: z.number().int().min(0).optional(),
+  nextCheckAt: z.string().optional(),
+  verificationExhausted: z.boolean().optional(),
   handoffSummary: z.string().optional(),
   retryAttempts: z.number().int().min(0).optional(),
   nextRetryAt: z.string().optional(),
@@ -61,18 +68,62 @@ export function parsePendingWorkPoolWrite(raw: unknown): PendingWorkPoolWrite | 
   return parsed.success ? parsed.data : undefined;
 }
 
-export function pendingHandoffRetry(entry: WorkPoolDispatch): PendingWorkPoolWrite | undefined {
-  const write = parsePendingWorkPoolWrite(entry.pendingWrite);
-  if (!write || write.conflict || write.retryExhausted || !write.target) return undefined;
-  if (write.retryAttempts === undefined || !write.nextRetryAt) return undefined;
-  if (
-    write.step === "stage" ||
-    write.step === "clear_owner" ||
-    (write.step === "comment" && Boolean(write.ready))
-  ) {
-    return write;
-  }
-  return undefined;
+export function blocksWorkPoolWrite(
+  entry: WorkPoolDispatch | null | undefined,
+  item: WorkPoolItem,
+) {
+  return Boolean(entry?.pendingWrite && sameWorkPoolStage(entry, item));
+}
+
+export type WorkPoolWriteFailure = {
+  error: string;
+  status: "rejected" | "retry_exhausted";
+};
+
+const MAX_WRITE_ATTEMPTS = 3;
+const MAX_RETRY_WAIT_MS = 65_000;
+
+export function describeWorkPoolWriteFailure(error: unknown): WorkPoolWriteFailure {
+  if (error instanceof WorkPoolPlacementChanged)
+    return {
+      error: "The work pool item changed owner or stage, or is no longer available.",
+      status: "rejected",
+    };
+  if (error instanceof WorkPoolHandoffCommentMissing)
+    return {
+      error:
+        "The handoff comment is missing. Check the comment, owner and stage before continuing.",
+      status: "rejected",
+    };
+  if (error instanceof WorkPoolWriteCancelled)
+    return { error: "This run no longer has a current work pool assignment.", status: "rejected" };
+  if (error instanceof WorkPoolCommentTargetInvalid)
+    return { error: error.message, status: "rejected" };
+  const status = error instanceof WorkPoolRequestError ? error.status : undefined;
+  const detail = error instanceof WorkPoolRequestError ? error.detail : undefined;
+  return {
+    status: "rejected",
+    error:
+      detail ??
+      (status === 401 || status === 403
+        ? "GitHub denied permission for the work pool operation."
+        : status === 404
+          ? "GitHub could not find the work pool write target."
+          : status === 409
+            ? "GitHub rejected the work pool operation because of a conflict."
+            : status
+              ? `GitHub refused the work pool operation (HTTP ${status}).`
+              : "The work pool write was not sent. Check the board and try again."),
+  };
+}
+
+function retryable(error: unknown, sentIntent: boolean): error is WorkPoolRequestError {
+  return (
+    error instanceof WorkPoolRequestError &&
+    ((error.reason === "rate_limited" && (!sentIntent || error.rejected)) ||
+      (!sentIntent &&
+        (error.reason === "network" || error.status === 408 || (error.status ?? 0) >= 500)))
+  );
 }
 
 export function savedHandoff(entry: WorkPoolDispatch) {
@@ -111,7 +162,6 @@ function confirmed(write: PendingWrite, entry: WorkPoolDispatch): Update | undef
     case "comment":
       return write.target === null ? { progressed: true } : undefined;
     case "stage":
-      return { progressed: true };
     case "clear_owner":
       return undefined;
   }
@@ -122,13 +172,13 @@ export function workPoolWrites(
   entry: WorkPoolDispatch,
   save: Save,
   signal: AbortSignal,
+  now: () => Date,
 ) {
   const read = () => provider.read(entry.itemId, signal);
   const hasComment = (key: string) => provider.hasComment(entry.itemId, key, signal);
-  let previousIntent = pendingWrite.safeParse(entry.pendingWrite).data;
-  async function inspect(
-    write: PendingWrite,
-  ): Promise<WorkPoolItem | "rejected" | "notice_fallback" | "conflict" | null> {
+  let previousIntent = parsePendingWorkPoolWrite(entry.pendingWrite);
+
+  async function inspect(write: PendingWrite): Promise<WorkPoolItem | null> {
     const needsComment = ["comment", "stage", "notice"].includes(write.step);
     const hasMarker =
       !needsComment ||
@@ -136,151 +186,131 @@ export function workPoolWrites(
         entry.itemId,
         write.key,
         signal,
-        write.step === "comment" ? write.pullRequest : undefined,
+        write.pullRequest,
+        write.pullRequestId,
       ));
+    if (!hasMarker) return null;
+
     const item = await read();
-    if (!item) return null;
+    if (!item || (write.receipt && !matchesWorkPoolPlacement(write.receipt, item))) return null;
     const sameStage = sameWorkPoolStage(entry, item);
-    const unchanged = matchesWorkPoolPlacement({ ...entry, ...write }, item);
-    const rejected = write.rejectedNotice || write.rejectedClaim || write.rejectedComment;
-    if (unchanged && rejected && (write.rejectedClaim || !hasMarker)) {
-      // Keep this journal until the app notice and the deduplication state commit together.
-      if (write.step === "notice" && write.noticeFallback) return "notice_fallback";
-      await save({ pendingWrite: Prisma.DbNull });
-      return "rejected";
+    switch (write.step) {
+      case "claim":
+        return write.receipt && sameStage && item.owner === entry.botName ? item : null;
+      case "clear_owner":
+        return write.receipt && sameStage && item.owner === null ? item : null;
+      case "stage":
+        return write.receipt && !sameStage && item.stage === write.target && item.owner === null
+          ? item
+          : null;
+      default:
+        return matchesWorkPoolPlacement({ ...entry, ...write }, item) ? item : null;
     }
-    if (!unchanged && rejected) {
-      await save({ pendingWrite: { ...write, conflict: true } });
-      return "conflict";
-    }
-    const expectedEffect = (() => {
-      switch (write.step) {
-        case "claim":
-          return sameStage && item.owner === entry.botName;
-        case "clear_owner":
-          return sameStage && item.owner === null && item.ownerVersion === null;
-        case "stage":
-          return (
-            !sameStage &&
-            item.stage === write.target &&
-            item.owner === null &&
-            item.ownerVersion === null
-          );
-        default:
-          return unchanged;
-      }
-    })();
-    // Read back after the write: the board must still show what the mutation returned.
-    if (write.receipt && !matchesWorkPoolPlacement(write.receipt, item)) {
-      await save({ pendingWrite: { ...write, conflict: true } });
-      return "conflict";
-    }
-    // A marker proves a comment landed. Matching field values without the
-    // mutation's receipt could also have been written by a person.
-    const verified = write.step === "comment" || write.step === "notice" || Boolean(write.receipt);
-    if (hasMarker && expectedEffect && verified) return item;
-    if (!unchanged && !expectedEffect) {
-      await save({ pendingWrite: { ...write, conflict: true } });
-      return "conflict";
-    }
-    return null;
   }
 
   async function settle(write: PendingWrite, observed: WorkPoolItem) {
+    // The dispatch, handoff result and holding must commit together for a confirmed move.
+    if (write.step === "stage") return;
     const progress = confirmed(write, entry);
     if (progress) {
       await save({ ...progress, pendingWrite: Prisma.DbNull });
       previousIntent = undefined;
     } else if (write.target && write.runId) {
-      const ready = { ...write, ready: placement.parse(observed) };
+      const ready = { ...write, ready: placement.parse(observed), nextCheckAt: undefined };
       await save({ pendingWrite: ready });
       previousIntent = ready;
     }
   }
 
   return {
-    async reconcile() {
-      const parsed = pendingWrite.safeParse(entry.pendingWrite);
-      if (!parsed.success || parsed.data.conflict || parsed.data.ready) return false;
-      const write = parsed.data;
-      try {
-        const observed = await inspect(write);
-        if (observed === "notice_fallback") return observed;
-        if (observed === "rejected") return true;
-        if (!observed || observed === "conflict") return false;
-        await settle(write, observed);
-        return Boolean(confirmed(write, entry));
-      } catch {
-        return false;
+    async reconcile(write: PendingWrite) {
+      if (write.ready) return null;
+      // Older journals recorded explicit rejection separately from an unknown outcome.
+      if (write.rejectedNotice && write.noticeFallback) return "notice_fallback";
+      if (write.rejectedClaim || write.rejectedComment || write.rejectedNotice) {
+        await save({ pendingWrite: Prisma.DbNull });
+        return "rejected";
       }
+      const observed = await inspect(write).catch(() => null);
+      if (!observed) return null;
+      await settle(write, observed);
+      return observed;
     },
     hasComment,
     async step(
-      input: Pick<PendingWrite, "step" | "key" | "target" | "runId" | "pullRequest">,
+      input: Pick<
+        PendingWrite,
+        "step" | "key" | "target" | "runId" | "pullRequest" | "handoffSummary"
+      >,
       expected: WorkPoolItem,
       mutate: (guard: WorkPoolWriteGuard) => Promise<undefined | WorkPoolPlacement>,
       stillCurrent: (latest: WorkPoolItem) => Promise<boolean>,
-    ) {
-      const write = {
+    ): Promise<WorkPoolItem | WorkPoolWriteFailure | null> {
+      const write: PendingWrite = {
         ...input,
         owner: expected.owner,
         ownerVersion: expected.ownerVersion,
+        blockedSince: previousIntent?.blockedSince ?? now().toISOString(),
       };
-      let sentIntent = false;
-      const check = async () => {
-        if (signal.aborted || !(await stillCurrent(expected)) || signal.aborted)
-          throw new WorkPoolWriteCancelled();
-        // The provider compared the placement. Persist the intent before the transport can
-        // send a mutation. A process loss after this boundary remains ambiguous.
-        await save({ pendingWrite: write });
-        sentIntent = true;
+      const waitDeadline = Date.now() + MAX_RETRY_WAIT_MS;
+      for (let attempt = 1; ; attempt++) {
+        let sentIntent = false;
+        const check: WorkPoolWriteGuard["check"] = async (pullRequestId) => {
+          if (signal.aborted || !(await stillCurrent(expected)) || signal.aborted)
+            throw new WorkPoolWriteCancelled();
+          if (write.pullRequestId && write.pullRequestId !== pullRequestId)
+            throw new WorkPoolPlacementChanged();
+          write.pullRequestId = pullRequestId;
+          // Commit the intent before transport. Process loss after this boundary is ambiguous.
+          await save({ pendingWrite: write });
+          sentIntent = true;
+          if (signal.aborted) {
+            sentIntent = false;
+            await save({ pendingWrite: previousIntent ?? Prisma.DbNull });
+            signal.throwIfAborted();
+          }
+        };
+        let receipt = write;
         try {
-          signal.throwIfAborted();
+          const response = await mutate({
+            expected,
+            check,
+            ...(write.step === "clear_owner" || write.step === "stage"
+              ? { commentKey: write.key }
+              : {}),
+          });
+          if (response) receipt = { ...write, receipt: response };
         } catch (error) {
-          await save({ pendingWrite: previousIntent ?? Prisma.DbNull });
-          sentIntent = false;
-          throw error;
-        }
-      };
-      let receipt: PendingWrite = write;
-      try {
-        const response = await mutate({
-          expected,
-          check,
-          ...(write.step === "clear_owner" || write.step === "stage"
-            ? { commentKey: write.key }
-            : {}),
-        });
-        if (response) receipt = { ...write, receipt: response };
-      } catch (error) {
-        // Nothing was sent; the caller reports the invalid target to the Bot.
-        if (!sentIntent && error instanceof WorkPoolCommentTargetInvalid) throw error;
-        if (
-          error instanceof WorkPoolPlacementChanged ||
-          error instanceof WorkPoolHandoffCommentMissing
-        ) {
-          await save({ pendingWrite: { ...write, conflict: true } });
-          return error instanceof WorkPoolHandoffCommentMissing ? "comment_missing" : "conflict";
-        }
-        if (!sentIntent) return "retryable";
-        if (error instanceof WorkPoolRequestError && error.rejected) {
-          if (write.step === "notice") {
-            receipt = {
-              ...write,
-              rejectedNotice: true,
-              noticeFallback: error.reason !== "rate_limited",
+          if (retryable(error, sentIntent)) {
+            if (sentIntent) await save({ pendingWrite: previousIntent ?? Prisma.DbNull });
+            const delay = Math.max(150 * 2 ** (attempt - 1), (error.retryAt ?? 0) - Date.now());
+            if (
+              attempt < MAX_WRITE_ATTEMPTS &&
+              delay <= waitDeadline - Date.now() &&
+              !signal.aborted
+            ) {
+              await sleep(delay, undefined, { signal });
+              continue;
+            }
+            await save({ pendingWrite: Prisma.DbNull });
+            return {
+              error:
+                error.reason === "rate_limited"
+                  ? "GitHub rate limited the work pool write. It was not sent successfully within the retry budget."
+                  : "The work pool write was not sent after repeated temporary failures.",
+              status: "retry_exhausted",
             };
           }
-          if (write.step === "claim") receipt = { ...write, rejectedClaim: true };
-          if (write.step === "comment" && write.target === null)
-            receipt = { ...write, rejectedComment: true };
+          if (!sentIntent || (error instanceof WorkPoolRequestError && error.rejected)) {
+            await save({ pendingWrite: Prisma.DbNull });
+            return describeWorkPoolWriteFailure(error);
+          }
         }
+        if (receipt !== write) await save({ pendingWrite: receipt });
+        const observed = await inspect(receipt).catch(() => null);
+        if (observed) await settle(receipt, observed);
+        return observed;
       }
-      if (receipt !== write) await save({ pendingWrite: receipt });
-      const observed = await inspect(receipt).catch(() => null);
-      if (observed === "notice_fallback") return "manual";
-      if (observed && typeof observed !== "string") await settle(receipt, observed);
-      return observed;
     },
   };
 }

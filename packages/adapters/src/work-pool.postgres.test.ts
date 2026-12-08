@@ -11,6 +11,7 @@ import type {
 } from "@rakazo/adapter-kit";
 import { HOLDING_TRIGGER, WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { createDb, createThreadEvents, finalizeRun } from "@rakazo/db";
+import { createLogger, createTestSink, getLogger, installLogger } from "@rakazo/logging";
 import { describe, expect, it, vi } from "vitest";
 import { selectBuiltinToolsForRun } from "./executor/model-request.js";
 import { createRunExecutor } from "./executor.js";
@@ -97,7 +98,25 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
     let failStageWrite = false;
     let publicProject = false;
     let failReadAfterStageWriteOnce = false;
-    let failNextItemRead = false;
+    let failingItemReads = 0;
+    let pullRequestWrite:
+      | "forbidden"
+      | "missing"
+      | "conflict"
+      | "limited"
+      | "lost"
+      | "lost_after_commit"
+      | "ok" = "ok";
+    let pullRequestWrites = 0;
+    let originalPullRequestReads = 0;
+    let failOriginalPullRequestReads = false;
+    let paginateOriginalPullRequest = false;
+    let moveDuringPullRequestLookup = false;
+    let stageWrites = 0;
+    const pullRequestComments = new Map<string, { body: string; url: string }[]>();
+    const sink = createTestSink();
+    const previousLogger = getLogger();
+    installLogger(createLogger({ service: "rakazo-worker", sinks: [sink] }));
     const sentNotifications: NotificationMessage[] = [];
     const notifications = {
       send: vi.fn(async (message: NotificationMessage) => {
@@ -132,8 +151,8 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
         case "WorkPoolProject":
           return Response.json({ data: { organization: { projectV2: proj } } });
         case "WorkPoolItem":
-          if (failNextItemRead) {
-            failNextItemRead = false;
+          if (failingItemReads > 0) {
+            failingItemReads--;
             return new Response(null, { status: 503 });
           }
           return Response.json({
@@ -144,6 +163,7 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
           if (input.fieldId === "owner") {
             entry.owner = input.value;
           } else {
+            stageWrites++;
             if (failStageWrite) return new Response(null, { status: 503 });
             entry.stage = {
               ...entry.stage,
@@ -152,7 +172,7 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
             };
             if (failReadAfterStageWriteOnce) {
               failReadAfterStageWriteOnce = false;
-              failNextItemRead = true;
+              failingItemReads = 3;
             }
           }
           return Response.json({
@@ -166,7 +186,60 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
             data: { clearProjectV2ItemFieldValue: { projectV2Item: entry } },
           });
         }
+        case "WorkPoolPullRequest":
+          if (moveDuringPullRequestLookup) {
+            const entry = items.find(({ id }) => id === String(variables.number))!;
+            entry.stage = { ...entry.stage, name: stages.testing, updatedAt: "concurrent-move" };
+            entry.owner = null;
+          }
+          return Response.json({
+            data: {
+              repository: {
+                nameWithOwner: "fixture/repo",
+                pullRequest: {
+                  id: `pr-${variables.number}`,
+                  comments: {
+                    nodes: pullRequestComments.get(`pr-${variables.number}`) ?? [],
+                  },
+                },
+              },
+            },
+          });
+        case "WorkPoolOriginalPullRequest": {
+          originalPullRequestReads++;
+          if (failOriginalPullRequestReads) return new Response(null, { status: 404 });
+          const comments = paginateOriginalPullRequest
+            ? { nodes: [], pageInfo: { hasPreviousPage: true, startCursor: "first-page" } }
+            : { nodes: pullRequestComments.get(variables.id) ?? [] };
+          return Response.json({
+            data: { node: { comments } },
+          });
+        }
+        case "WorkPoolEarlierComments":
+          expect(variables).toEqual({ id: "pr-114", before: "first-page" });
+          return Response.json({
+            data: { node: { comments: { nodes: pullRequestComments.get(variables.id) ?? [] } } },
+          });
         case "WorkPoolAddComment": {
+          if (input.subjectId.startsWith("pr-")) {
+            pullRequestWrites++;
+            if (pullRequestWrite === "forbidden")
+              return Response.json({ data: { addComment: null }, errors: [{ type: "FORBIDDEN" }] });
+            if (pullRequestWrite === "missing") return new Response(null, { status: 404 });
+            if (pullRequestWrite === "conflict") return new Response(null, { status: 409 });
+            if (pullRequestWrite === "limited")
+              return new Response(null, {
+                status: 429,
+                headers: { "retry-after": "0" },
+              });
+            if (pullRequestWrite === "lost") throw new Error("fixture transport failure");
+            const comments = pullRequestComments.get(input.subjectId) ?? [];
+            const url = `https://github.com/fixture/repo/pull/101#issuecomment-${comments.length + 1}`;
+            comments.push({ body: input.body, url });
+            pullRequestComments.set(input.subjectId, comments);
+            if (pullRequestWrite === "lost_after_commit") throw new Error("fixture lost response");
+            return Response.json({ data: { addComment: { commentEdge: { node: { url } } } } });
+          }
           const entry = items.find(({ content }) => content.id === input.subjectId)!;
           entry.content.comments.totalCount += 1;
           entry.content.comments.nodes.push({
@@ -185,15 +258,17 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       }
     };
 
-    const work = createWorkPool({
-      config,
-      provider: new GitHubWorkPool(config, fakeToken, fakeGitHub),
-      prisma,
-      jobs,
-      events,
-      notifications,
-      now: () => currentClock,
-    });
+    const startWorkPool = () =>
+      createWorkPool({
+        config,
+        provider: new GitHubWorkPool(config, fakeToken, fakeGitHub),
+        prisma,
+        jobs,
+        events,
+        notifications,
+        now: () => currentClock,
+      });
+    const work = startWorkPool();
     const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
     const runFor = (itemId: string) =>
       prisma.workPoolDispatch.findUnique({
@@ -368,6 +443,36 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
           update: "已领卡 #101，先触发 CI 并安排 40 分钟后复查。",
         }),
       ).toEqual({ owner: "Coding" });
+      failOriginalPullRequestReads = true;
+      const onPR = { itemId: "101", pullRequest: 101, body: "Review comment rejected by provider" };
+      for (const [kind, error] of [
+        ["forbidden", /permission/i],
+        ["missing", /could not find/i],
+        ["conflict", /conflict/i],
+      ] as const) {
+        pullRequestWrite = kind;
+        expect(await work.tool(leasedCoding, "work_pool_comment", onPR)).toMatchObject({
+          error: expect.stringMatching(error),
+          status: "rejected",
+        });
+        expect((await runFor("101"))?.pendingWrite).toBeNull();
+      }
+      expect(originalPullRequestReads).toBe(0);
+      pullRequestWrite = "limited";
+      const beforeRateLimit = pullRequestWrites;
+      expect(await work.tool(leasedCoding, "work_pool_comment", onPR)).toMatchObject({
+        error: expect.stringContaining("rate limited"),
+        status: "retry_exhausted",
+      });
+      expect(pullRequestWrites - beforeRateLimit).toBe(3);
+      expect((await runFor("101"))?.pendingWrite).toBeNull();
+      const codingNotices = () =>
+        prisma.message.findMany({
+          where: { threadId: leasedCoding.threadId, role: "system" },
+        });
+      expect(JSON.stringify(await codingNotices())).toContain("rate limited");
+      pullRequestWrite = "ok";
+      failOriginalPullRequestReads = false;
       const createdHolding = await addHoldingFromTool(
         { prisma, now: () => currentClock },
         {
@@ -605,7 +710,7 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       });
       legacyItem.stage = { id: "stage-done", name: stages.acceptance, updatedAt: "v2" };
 
-      // 5. Dual-column 503 retry, clear-owner receipt recovery, human conflict, and progressed holding recovery.
+      // 5. An ambiguous 503 during a stage mutation never triggers another write.
       const flaky = makeItem("103", stages.development);
       items.push(flaky);
       const flakyRun = await createLeasedRun(botsByName.Coding!, "user");
@@ -625,6 +730,7 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       );
       const flakyHoldingId = "item" in flakyHoldingRes ? flakyHoldingRes.item.id : "";
       expect(await work.linkHolding(flakyRun, "103", flakyHoldingId)).toBe(true);
+      const beforeStageWrite = stageWrites;
       failStageWrite = true;
       expect(
         await work.tool(flakyRun, "work_pool_move", {
@@ -637,21 +743,24 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
         where: { id: flakyRun.id },
         data: { status: "completed", createdAt: currentClock },
       });
-      // +30s: still open, no retry yet
+      // A later successful board read is insufficient to prove the mutation did not execute.
       currentClock = new Date(currentClock.getTime() + 30_000);
       expect(await work.tick()).toBe(0);
       expect(flaky.stage.name).toBe(stages.development);
-      // +61s: recovers and closes Coding's holding
+      // An available transport does not authorize replay of an ambiguous mutation.
       failStageWrite = false;
       currentClock = new Date(currentClock.getTime() + 31_000);
       expect(await work.tick()).toBe(0);
-      expect(flaky.stage.name).toBe(stages.review);
+      expect(flaky.stage.name).toBe(stages.development);
+      expect(stageWrites - beforeStageWrite).toBe(1);
+      flaky.stage = { id: "stage-done-103", name: stages.acceptance, updatedAt: "v9" };
+      await work.tick();
+      expect((await runFor("103"))?.pendingWrite).toBeNull();
       expect(
         await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: flakyHoldingId } }),
-      ).toMatchObject({ status: "done", closedOutcome: expect.stringContaining("handed_off:") });
-      flaky.stage = { id: "stage-done-103", name: stages.acceptance, updatedAt: "v9" };
+      ).toMatchObject({ status: "done" });
 
-      // A pending clear_owner retry with a verified receipt advances the stage move cleanly.
+      // A verified legacy owner clear is retained for inspection without a background stage write.
       const receiptItem = makeItem("104", stages.development);
       items.push(receiptItem);
       const receiptRun = await createLeasedRun(botsByName.Coding!, "user");
@@ -693,11 +802,18 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       });
       failStageWrite = false;
       expect(await work.tick()).toBe(0);
-      expect(receiptItem.stage.name).toBe(stages.review);
-      expect((await runFor("104"))?.pendingWrite).toBeNull();
+      expect(receiptItem.stage.name).toBe(stages.development);
+      expect((await runFor("104"))?.pendingWrite).toMatchObject({
+        step: "clear_owner",
+        ready: { owner: null },
+      });
+      expect(await work.tick()).toBe(0);
+      expect(JSON.stringify(await codingNotices())).toContain(
+        "owner field was cleared and verified",
+      );
       receiptItem.stage = { id: "stage-done-104", name: stages.acceptance, updatedAt: "v9" };
 
-      // Human conflict during retry stops without overwriting and notifies Owner "stuck".
+      // An owner change during verification is left intact.
       const conflictItem = makeItem("105", stages.development);
       items.push(conflictItem);
       const conflictRun = await createLeasedRun(botsByName.Coding!, "user");
@@ -732,13 +848,7 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       currentClock = new Date(currentClock.getTime() + 61_000);
       expect(await work.tick()).toBe(0);
       expect(conflictItem.owner).toEqual({ text: "Human Reviewer" });
-      expect((await runFor("105"))?.pendingWrite).toMatchObject({ conflict: true });
-      expect(
-        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: conflictHoldingId } }),
-      ).toMatchObject({ status: "open", attentionAt: expect.any(Date) });
-      expect(sentNotifications).toContainEqual(
-        expect.objectContaining({ kind: "stuck", botId: botsByName.Coding!.id }),
-      );
+      expect((await runFor("105"))?.pendingWrite).toMatchObject({ verificationAttempts: 1 });
       await prisma.scratchpadItem.update({
         where: { id: conflictHoldingId },
         data: { status: "done" },
@@ -910,17 +1020,20 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       expect(await work.linkHolding(rbRun, "108", rbHoldingId)).toBe(true);
       sentNotifications.length = 0;
       failReadAfterStageWriteOnce = true;
+      const stageWritesBeforeReadback = stageWrites;
       expect(
         await work.tool(rbRun, "work_pool_move", {
           itemId: "108",
           stage: stages.acceptance,
           body: "Verified ready for acceptance",
         }),
-      ).toEqual({
-        stage: stages.acceptance,
-        owner: null,
-        holdingClosed: true,
+      ).toMatchObject({ status: "needs_verification" });
+      expect((await runFor("108"))?.pendingWrite).toMatchObject({
+        step: "stage",
+        receipt: { stage: stages.acceptance },
       });
+      await startWorkPool().tick();
+      expect(stageWrites - stageWritesBeforeReadback).toBe(1);
       expect(
         await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: rbHoldingId } }),
       ).toMatchObject({ status: "done", closedOutcome: expect.stringContaining("handed_off:") });
@@ -1086,221 +1199,216 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       currentClock = savedBeforeOvernightTick;
       revRestart.stage = { ...revRestart.stage, name: stages.acceptance, updatedAt: "v9" };
 
-      // 13. Destination stage already matches target without a saved receipt -> verification
-      //     attempts count toward exhaustion and escalate stuck instead of looping forever.
-      const unverifiedItem = makeItem("113", stages.development);
-      items.push(unverifiedItem);
-      const uvTask = await prisma.task.create({
-        data: {
-          spaceId,
-          userId,
-          botId: botsByName.Coding!.id,
-          threadId: botsByName.Coding!.threadId,
-          status: "completed",
-          prompt: "unverified stage receipt",
-        },
+      // 13. A legacy conflict journal is retired by the ordinary scan after an external move.
+      // The board owner still wins; clearing it lets the new stage Bot be woken.
+      const legacyMove = makeItem("113", stages.development);
+      items.push(legacyMove);
+      const oldRun = await createLeasedRun(botsByName.Coding!, "user");
+      expect(await work.tool(oldRun, "work_pool_claim", { itemId: "113" })).toEqual({
+        owner: "Coding",
       });
-      const uvRun = await prisma.run.create({
+      await prisma.workPoolDispatch.update({
+        where: { poolId_itemId: { poolId, itemId: "113" } },
         data: {
-          spaceId,
-          userId,
-          botId: botsByName.Coding!.id,
-          threadId: botsByName.Coding!.threadId,
-          taskId: uvTask.id,
-          status: "completed",
-          trigger: WORK_POOL_TRIGGER,
-          origin: WORK_POOL_TRIGGER,
-        },
-      });
-      const uvHolding = await addHoldingFromTool(
-        { prisma, now: () => currentClock },
-        {
-          spaceId,
-          botId: botsByName.Coding!.id,
-          userId,
-          title: "Card 113 unverified handoff",
-          threadId: botsByName.Coding!.threadId,
-          next: { afterMinutes: 30 },
-        },
-      );
-      const uvHoldingId = "item" in uvHolding ? uvHolding.item.id : "";
-      await prisma.workPoolDispatch.create({
-        data: {
-          poolId,
-          itemId: "113",
-          revision: "uv-rev-113",
-          stage: stages.development,
-          stageVersion: "stage-113:v1",
-          botId: botsByName.Coding!.id,
-          botName: "Coding",
-          spaceId,
-          userId,
-          runId: uvRun.id,
-          holdingId: uvHoldingId,
-          claimed: true,
-          progressed: true,
           pendingWrite: {
-            step: "stage",
-            key: "uv-key-113",
-            target: stages.review,
-            owner: null,
+            step: "comment",
+            key: "old-pr-write",
+            target: null,
+            owner: "Coding",
             ownerVersion: null,
-            runId: uvRun.id,
-            handoffSummary: "Moved without receipt",
-            retryAttempts: 3,
-            nextRetryAt: new Date(currentClock.getTime() - 1_000).toISOString(),
+            runId: oldRun.id,
+            pullRequest: 113,
+            conflict: true,
           },
         },
       });
-      // Board shows target stage, but saved pendingWrite has no receipt so reconcile() cannot confirm it.
-      unverifiedItem.stage = { id: "stage-113", name: stages.review, updatedAt: "v2" };
-      sentNotifications.length = 0;
-      expect(await work.tick()).toBe(0);
-      expect((await runFor("113"))?.pendingWrite).toMatchObject({
-        retryExhausted: true,
-        retryAttempts: 4,
+      // Reported separately so only the designated stage has unclaimed work.
+      for (const candidate of items) {
+        if (candidate !== legacyMove) {
+          candidate.stage = { ...candidate.stage, name: stages.acceptance, updatedAt: "final" };
+          candidate.owner = null;
+        }
+      }
+      legacyMove.stage = { ...legacyMove.stage, name: stages.testing, updatedAt: "v2" };
+      legacyMove.owner = { text: "Human Reviewer" };
+      currentClock = new Date("2026-12-09T02:00:00.000Z");
+      const restarted = startWorkPool();
+      expect(await restarted.scanStages()).toBe(0);
+      expect((await runFor("113"))?.pendingWrite).toBeNull();
+      expect(legacyMove.owner?.text).toBe("Human Reviewer");
+      legacyMove.owner = null;
+      // Two workers race the same scan. Only one can publish the wake.
+      expect((await Promise.all([restarted.scanStages(), work.scanStages()])).sort()).toEqual([
+        0, 1,
+      ]);
+      const testingWake = await prisma.run.findFirstOrThrow({
+        where: { botId: botsByName.Testing!.id, trigger: HOLDING_TRIGGER, status: "queued" },
+        include: { task: true },
       });
-      expect(
-        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: uvHoldingId } }),
-      ).toMatchObject({ status: "open", attentionAt: expect.any(Date) });
-      expect(sentNotifications).toContainEqual(
-        expect.objectContaining({
-          kind: "stuck",
-          botId: botsByName.Coding!.id,
-          body: expect.stringContaining("Card 113"),
-        }),
-      );
+      expect(testingWake.task.prompt).toContain("itemId: 113");
+      const tester = await lease(testingWake.id);
+      const [nextClaim, staleComment] = await Promise.all([
+        restarted.tool(tester, "work_pool_claim", { itemId: "113" }),
+        work.tool(oldRun, "work_pool_comment", { itemId: "113", body: "Old phase comment" }),
+      ]);
+      expect(nextClaim).toEqual({ owner: "Testing" });
+      expect(staleComment).toMatchObject({ error: expect.stringContaining("assignment ended") });
+      expect(legacyMove.content.comments.nodes).toHaveLength(0);
+      expect(legacyMove.owner).toEqual({ text: "Testing" });
+      // Even if it comes back to Coding, the Run whose old write was retired cannot act.
+      legacyMove.stage = { ...legacyMove.stage, name: stages.development, updatedAt: "v3" };
+      legacyMove.owner = null;
+      expect(await work.tool(oldRun, "work_pool_claim", { itemId: "113" })).toMatchObject({
+        error: expect.stringContaining("assignment ended when the item moved"),
+      });
+      expect(legacyMove.owner).toBeNull();
+      await prisma.run.update({ where: { id: tester.id }, data: { status: "completed" } });
+      legacyMove.stage = { ...legacyMove.stage, name: stages.acceptance, updatedAt: "final" };
 
-      // 14. Unverified clear_owner (board owner is null without a saved receipt) counts toward
-      //     retry exhaustion instead of looping forever.
-      const uvOwnerItem = makeItem("114", stages.development);
-      items.push(uvOwnerItem);
-      const uvOwnerTask = await prisma.task.create({
-        data: {
-          spaceId,
-          userId,
-          botId: botsByName.Coding!.id,
-          threadId: botsByName.Coding!.threadId,
-          status: "completed",
-          prompt: "unverified owner clear",
-        },
-      });
-      const uvOwnerRun = await prisma.run.create({
-        data: {
-          spaceId,
-          userId,
-          botId: botsByName.Coding!.id,
-          threadId: botsByName.Coding!.threadId,
-          taskId: uvOwnerTask.id,
-          status: "completed",
-          trigger: WORK_POOL_TRIGGER,
-          origin: WORK_POOL_TRIGGER,
-        },
-      });
-      const uvOwnerHolding = await addHoldingFromTool(
-        { prisma, now: () => currentClock },
-        {
-          spaceId,
-          botId: botsByName.Coding!.id,
-          userId,
-          title: "Card 114 unverified clear_owner",
-          threadId: botsByName.Coding!.threadId,
-          next: { afterMinutes: 30 },
-        },
-      );
-      const uvOwnerHoldingId = "item" in uvOwnerHolding ? uvOwnerHolding.item.id : "";
-      await prisma.workPoolDispatch.create({
-        data: {
-          poolId,
+      // 14. Both ambiguous PR outcomes are inspected using the original node ID and marker.
+      const ambiguous = makeItem("114", stages.development);
+      items.push(ambiguous);
+      const ambiguousRun = await createLeasedRun(botsByName.Coding!, "user");
+      const claimAmbiguous = () => work.tool(ambiguousRun, "work_pool_claim", { itemId: "114" });
+      expect(await claimAmbiguous()).toEqual({ owner: "Coding" });
+      const postAmbiguous = (body: string) =>
+        work.tool(ambiguousRun, "work_pool_comment", {
           itemId: "114",
-          revision: "uv-owner-rev-114",
-          stage: stages.development,
-          stageVersion: "stage-114:v1",
-          botId: botsByName.Coding!.id,
-          botName: "Coding",
-          spaceId,
-          userId,
-          runId: uvOwnerRun.id,
-          holdingId: uvOwnerHoldingId,
-          claimed: true,
-          progressed: true,
-          pendingWrite: {
-            step: "clear_owner",
-            key: "uv-owner-key-114",
-            target: stages.review,
-            owner: null,
-            ownerVersion: null,
-            runId: uvOwnerRun.id,
-            handoffSummary: "Cleared owner without receipt",
-            retryAttempts: 3,
-            nextRetryAt: new Date(currentClock.getTime() - 1_000).toISOString(),
-          },
-        },
-      });
-      sentNotifications.length = 0;
-      expect(await work.tick()).toBe(0);
-      expect((await runFor("114"))?.pendingWrite).toMatchObject({
-        retryExhausted: true,
-        retryAttempts: 4,
-      });
-      expect(
-        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: uvOwnerHoldingId } }),
-      ).toMatchObject({ status: "open", attentionAt: expect.any(Date) });
-      expect(sentNotifications).toContainEqual(
-        expect.objectContaining({
-          kind: "stuck",
-          botId: botsByName.Coding!.id,
-          body: expect.stringContaining("Card 114"),
-        }),
-      );
-
-      // 15. Destination-stage Bot calling work_pool_claim on an item whose source dispatch
-      //     still has an unresolved pendingWrite gets needs_verification without wiping pendingWrite.
-      const reviewCheckTask = await prisma.task.create({
-        data: {
-          spaceId,
-          userId,
-          botId: botsByName.Review!.id,
-          threadId: botsByName.Review!.threadId,
-          status: "queued",
-          prompt: "Check review stage",
-        },
-      });
-      const reviewCheckRun = await prisma.run.create({
-        data: {
-          spaceId,
-          userId,
-          botId: botsByName.Review!.id,
-          threadId: botsByName.Review!.threadId,
-          taskId: reviewCheckTask.id,
-          status: "queued",
-          trigger: "user",
-        },
-      });
-      const leasedReviewCheck = await lease(reviewCheckRun.id);
-      expect(
-        await work.tool(leasedReviewCheck, "work_pool_claim", { itemId: "113" }),
-      ).toMatchObject({
+          pullRequest: 114,
+          body,
+        });
+      failOriginalPullRequestReads = true;
+      pullRequestWrite = "lost_after_commit";
+      const beforeAmbiguous = pullRequestWrites;
+      expect(await postAmbiguous("Landed with no response")).toMatchObject({
         status: "needs_verification",
       });
-      expect(await runFor("113")).toMatchObject({
-        botId: botsByName.Coding!.id,
-        runId: uvRun.id,
-        pendingWrite: expect.objectContaining({
-          step: "stage",
-          retryExhausted: true,
+      expect((await runFor("114"))?.pendingWrite).toMatchObject({ pullRequestId: "pr-114" });
+      // Edit the issue to link to another PR. The original marker can still be confirmed.
+      ambiguous.content.body = "PR: https://github.com/fixture/repo/pull/999";
+      failOriginalPullRequestReads = false;
+      paginateOriginalPullRequest = true;
+      await startWorkPool().tick();
+      paginateOriginalPullRequest = false;
+      expect((await runFor("114"))?.pendingWrite).toBeNull();
+      expect(pullRequestComments.get("pr-114")).toHaveLength(1);
+      expect(pullRequestWrites - beforeAmbiguous).toBe(1);
+      ambiguous.content.body = "PR: https://github.com/fixture/repo/pull/114";
+      pullRequestWrite = "lost";
+      const readsBeforeAbsent = originalPullRequestReads;
+      expect(await postAmbiguous("Lost without landing")).toMatchObject({
+        status: "needs_verification",
+      });
+      expect(await postAmbiguous("Lost without landing")).toMatchObject({
+        status: "needs_verification",
+      });
+      // Restart between each check. The journal and budget survive the worker.
+      for (const minutes of [0, 1, 5, 15]) {
+        currentClock = new Date(currentClock.getTime() + minutes * 60_000);
+        await startWorkPool().tick();
+      }
+      expect((await runFor("114"))?.pendingWrite).toMatchObject({
+        verificationAttempts: 3,
+        verificationExhausted: true,
+      });
+      expect(originalPullRequestReads - readsBeforeAbsent).toBe(4);
+      expect(pullRequestWrites - beforeAmbiguous).toBe(2);
+      expect(JSON.stringify(await codingNotices())).toContain(
+        "could not be confirmed after repeated checks",
+      );
+
+      // 15. A concurrent worker restart after an hour produces one correlated log and holding.
+      currentClock = new Date(currentClock.getTime() + 41 * 60_000);
+      await Promise.all([startWorkPool().tick(), startWorkPool().tick()]);
+      const reminders = await prisma.scratchpadItem.findMany({
+        where: {
+          botId: botsByName.Coding!.id,
+          title: "Work pool write needs verification: Card 114",
+        },
+      });
+      expect(reminders).toHaveLength(1);
+      expect(reminders[0]?.attentionAt).toEqual(currentClock);
+      const blockedLogs = () =>
+        sink.events.filter((event) => event.message === "Work pool write blocked for over an hour");
+      expect(blockedLogs()).toEqual([
+        expect.objectContaining({
+          itemId: "114",
+          "run.id": ambiguousRun.id,
+          audience: "bot",
+          writeKey: expect.any(String),
+          blockedSince: expect.any(String),
         }),
+      ]);
+
+      // A stale recipient ID never redirects the notice to another Bot with the same name.
+      const orphan = makeItem("115", stages.development);
+      items.push(orphan);
+      await prisma.workPoolDispatch.create({
+        data: {
+          poolId,
+          itemId: "115",
+          stage: stages.development,
+          stageVersion: "stage-115:v1",
+          revision: "legacy",
+          botId: randomUUID(),
+          botName: "Coding",
+          spaceId,
+          userId,
+          pendingWrite: {
+            step: "comment",
+            key: "orphan-write",
+            target: null,
+            owner: null,
+            ownerVersion: null,
+            blockedSince: new Date(currentClock.getTime() - 61 * 60_000).toISOString(),
+            verificationExhausted: true,
+          },
+        },
       });
-      await prisma.run.update({
-        where: { id: reviewCheckRun.id },
-        data: { status: "completed" },
+      await startWorkPool().tick();
+      await startWorkPool().tick();
+      expect(blockedLogs()).toHaveLength(2);
+      expect(blockedLogs()[1]).toMatchObject({
+        itemId: "115",
+        audience: "administrator",
+        writeKey: "orphan-write",
       });
+      expect(
+        await prisma.scratchpadItem.count({
+          where: { spaceId, title: "Work pool write needs verification: Card 115" },
+        }),
+      ).toBe(0);
+
+      // A confirmed placement change between PR authorization and transport sends nothing.
+      const raceItem = makeItem("116", stages.development);
+      items.push(raceItem);
+      const raceRun = await createLeasedRun(botsByName.Coding!, "user");
+      await expect(work.tool(raceRun, "work_pool_claim", { itemId: "116" })).resolves.toEqual({
+        owner: "Coding",
+      });
+      const beforeConcurrentMove = pullRequestWrites;
+      moveDuringPullRequestLookup = true;
+      pullRequestWrite = "ok";
+      expect(
+        await work.tool(raceRun, "work_pool_comment", {
+          itemId: "116",
+          pullRequest: 116,
+          body: "Stop when the board moves",
+        }),
+      ).toMatchObject({
+        error: expect.stringContaining("changed owner or stage"),
+        status: "rejected",
+      });
+      expect(pullRequestWrites).toBe(beforeConcurrentMove);
+      expect((await runFor("116"))?.pendingWrite).toBeNull();
+      moveDuringPullRequestLookup = false;
 
       // Public GitHub Projects are rejected.
       publicProject = true;
       await expect(work.tick()).rejects.toThrow("requires a private GitHub Project");
       await expect(work.scanStages()).rejects.toThrow("requires a private GitHub Project");
     } finally {
+      installLogger(previousLogger);
       await prisma.workPoolDispatch.deleteMany({ where: { poolId } });
       await prisma.t3ThreadBinding.deleteMany({ where: { spaceId } });
       await prisma.organization.deleteMany({ where: { id: organizationId } });

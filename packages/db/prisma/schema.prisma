@@ -1170,6 +1170,7 @@ model WorkPoolDispatch {
   noticed      Boolean @default(false)
   manualReviewRevision String?
   pendingWrite Json?
+  retiredWriteRunIds String[] @default([])
   reopenId     String?
   runId        String? @unique
   run          Run?    @relation(fields: [runId], references: [id], onDelete: SetNull)

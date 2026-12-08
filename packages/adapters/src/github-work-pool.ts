@@ -208,13 +208,14 @@ export class GitHubWorkPool implements WorkPoolProvider {
         : null;
     const retryAfter = response.headers.get("retry-after");
     const exhausted = response.headers.get("x-ratelimit-remaining") === "0";
+    const isRateLimitError = ({ type, message }: { type?: string; message?: string }) =>
+      type === "RATE_LIMITED" || (!type && /rate limit/i.test(message ?? ""));
+    const errors = result?.errors ?? [];
     const rateLimited =
       response.status === 429 ||
       (response.status === 403 &&
         (retryAfter !== null || exhausted || /rate limit/i.test(result?.message ?? ""))) ||
-      result?.errors?.some(
-        ({ type, message }) => type === "RATE_LIMITED" || /rate limit/i.test(message ?? ""),
-      );
+      errors.some(isRateLimitError);
     if (rateLimited || (!response.ok && retryAfter !== null)) {
       const retryMs = retryAfter === null ? NaN : Number(retryAfter) * 1000;
       const retryDate = retryAfter && !Number.isFinite(retryMs) ? Date.parse(retryAfter) : NaN;
@@ -227,28 +228,52 @@ export class GitHubWorkPool implements WorkPoolProvider {
       );
       this.#retryAt = Math.max(this.#retryAt, wait || (rateLimited ? now + 60_000 : 0));
     }
-    if (rateLimited) throw new WorkPoolRequestError("rate_limited", response.status, !result?.data);
+    // Work pool mutations have one root field. A null root with a classified rejection
+    // carries no mutation receipt. Partial data with a non-null root remains ambiguous.
+    const noResult = !result?.data || Object.values(result.data).every((value) => value === null);
+    if (rateLimited)
+      throw new WorkPoolRequestError(
+        "rate_limited",
+        response.status,
+        noResult &&
+          (response.status === 403 ||
+            response.status === 429 ||
+            (response.ok && errors.every(isRateLimitError))),
+        undefined,
+        this.#retryAt,
+      );
     if (!response.ok)
       throw new WorkPoolRequestError(
         "http",
         response.status,
-        [400, 401, 403, 404, 422].includes(response.status),
+        noResult && [400, 401, 403, 404, 409, 422].includes(response.status),
       );
-    if (result?.errors?.length)
+    if (errors.length) {
+      const types = errors.map(({ type }) => type);
+      const detail = types.some((type) => type === "FORBIDDEN" || type === "UNAUTHORIZED")
+        ? "GitHub denied permission for the work pool operation."
+        : types.includes("NOT_FOUND")
+          ? "GitHub could not find the work pool write target."
+          : types.includes("CONFLICT")
+            ? "GitHub rejected the work pool operation because of a conflict."
+            : undefined;
       throw new WorkPoolRequestError(
         "graphql",
         response.status,
-        !result.data &&
-          result.errors.every(({ type }) =>
+        noResult &&
+          types.every((type) =>
             [
               "FORBIDDEN",
               "UNAUTHORIZED",
               "NOT_FOUND",
+              "CONFLICT",
               "UNPROCESSABLE",
               "VALIDATION_FAILED",
             ].includes(type ?? ""),
           ),
+        detail,
       );
+    }
     if (!result?.data)
       throw new WorkPoolRequestError(requestSignal.aborted ? "network" : "invalid_response");
     return result.data;
@@ -582,7 +607,29 @@ export class GitHubWorkPool implements WorkPoolProvider {
     key: string,
     signal: AbortSignal,
     pullRequest?: string | number,
+    resolvedPullRequestId?: string,
   ) {
+    const marker = workPoolCommentMarker(key);
+    if (resolvedPullRequestId) {
+      const { node } = await this.request<{ node: { comments: IssueComments } | null }>(
+        `query WorkPoolOriginalPullRequest($id: ID!) {
+          node(id: $id) {
+            ... on PullRequest { comments(last: ${RECENT_COMMENTS}) { ${commentPageFields} } }
+          }
+        }`,
+        { id: resolvedPullRequestId },
+        signal,
+      );
+      if (!node?.comments) throw new WorkPoolRequestError("invalid_response");
+      return Boolean(
+        await this.findComment(
+          resolvedPullRequestId,
+          node.comments,
+          (comment) => comment.body.endsWith(marker),
+          signal,
+        ),
+      );
+    }
     const fields = await this.fields(signal);
     const node = await this.node(itemId, signal);
     if (!this.belongsToPool(node, fields)) throw new WorkPoolRequestError("invalid_response");
@@ -595,7 +642,6 @@ export class GitHubWorkPool implements WorkPoolProvider {
       },
     );
     if (!target) return false;
-    const marker = workPoolCommentMarker(key);
     return Boolean(
       await this.findComment(target.id, target.comments, (c) => c.body.endsWith(marker), signal),
     );
@@ -670,7 +716,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
       throw new WorkPoolCommentTargetInvalid(
         "The linked pull request is unavailable. Check its URL and work pool access.",
       );
-    return pullRequest;
+    return { ...pullRequest, number: target.number };
   }
 
   private async addComment(
@@ -721,7 +767,20 @@ export class GitHubWorkPool implements WorkPoolProvider {
         pullRequest.id,
         `${body}\n\n${marker}`,
         signal,
-        guard.check,
+        async () => {
+          const latest = this.requirePlacement(await this.node(itemId, signal), fields, guard);
+          if (
+            latest.content?.__typename !== "Issue" ||
+            latest.content.id !== content.id ||
+            latest.content.repository.nameWithOwner !== content.repository.nameWithOwner
+          )
+            throw new WorkPoolPlacementChanged();
+          if (!(await this.linksPullRequest(latest.content, pullRequest.number, signal)))
+            throw new WorkPoolCommentTargetInvalid(
+              "The work pool item no longer links to the requested pull request.",
+            );
+          await guard.check(pullRequest.id);
+        },
       );
       // The comment was sent; a missing link leaves it for marker verification.
       if (!url) throw new WorkPoolRequestError("invalid_response");
