@@ -8831,7 +8831,7 @@ msgstr "标为完成"
 #. placeholder {0}: summary.ownerAttentionTitle
 #: src/pages/Shell.tsx
 msgid "Needs you: {0}"
-msgstr "等你决定：{0}"
+msgstr "需要你：{0}"
 
 #: src/pages/shell/on-hand.tsx
 msgid "Next"
