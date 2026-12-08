@@ -1768,7 +1768,12 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
               timezone: "Pacific/Auckland",
             });
           },
-          response: { type: "tool", id: "read-settings", name: "update_bot", arguments: {} },
+          response: {
+            type: "tool",
+            id: "read-settings",
+            name: "use_tool",
+            arguments: { name: "update_bot", arguments: {} },
+          },
         },
         {
           expect(request) {
@@ -1782,8 +1787,11 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           response: {
             type: "tool",
             id: "approve-settings",
-            name: "update_bot",
-            arguments: { instructions: after, model: replacement.model.id },
+            name: "use_tool",
+            arguments: {
+              name: "update_bot",
+              arguments: { instructions: after, model: replacement.model.id },
+            },
           },
         },
         {
@@ -1806,8 +1814,8 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           response: {
             type: "tool",
             id: "profile-notify",
-            name: "update_bot",
-            arguments: { notifyOnFinish: true },
+            name: "use_tool",
+            arguments: { name: "update_bot", arguments: { notifyOnFinish: true } },
           },
         },
         {

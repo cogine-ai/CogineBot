@@ -20,7 +20,7 @@ const describePostgres =
   process.env.VERIFY_DATABASE && process.env.DATABASE_URL ? describe.sequential : describe.skip;
 
 describePostgres(
-  "Holding outbox, CAS timer wake, handoffs, retries, and missing-plan guard (PostgreSQL)",
+  "Holding outbox, CAS timer wake, handoffs, retries, and optional timers (PostgreSQL)",
   () => {
     let db: ReturnType<typeof createDb>;
     let prisma: PrismaClient;
@@ -189,61 +189,40 @@ describePostgres(
       expect(await prisma.message.count({ where: { threadId: t.threadId, role: "bot" } })).toBe(1);
     });
 
-    it("escalates planRequired items with no live wait twice and then marks stuck without a third model call", async () => {
+    it("keeps legacy open items without timers idle and clears retired wake deliveries", async () => {
       const t = await setup();
       const holding = await prisma.scratchpadItem.create({
         data: {
           spaceId: t.spaceId,
           userId: t.userId,
           botId: t.botId,
-          title: "Forgot next wake",
+          title: "Legacy open item",
           status: "open",
           planRequired: true,
-          nextWakeAt: null,
+          missedPlans: 2,
           updatedAt: new Date("2026-12-06T11:50:00.000Z"),
         },
       });
-
-      // Attempt 1
-      let clock = new Date("2026-12-06T12:00:00.000Z");
-      await reconcileHoldings(t.deps, clock);
-      let state = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holding.id } });
-      expect(state.missedPlans).toBe(1);
-      expect(state.wakeRunId).toBeTruthy();
-
-      await prisma.run.update({
-        where: { id: state.wakeRunId! },
-        data: { status: "completed", completedAt: new Date("2026-12-06T12:00:30.000Z") },
+      const now = new Date("2026-12-06T12:00:00.000Z");
+      expect(await reconcileHoldings(t.deps, now)).toBe(0);
+      await prisma.scratchpadItem.update({
+        where: { id: holding.id },
+        data: { wakeKey: "missing:2:123", wakeAttempts: 1 },
       });
-      await processHoldingWake(t.deps, holding.id, new Date("2026-12-06T12:00:35.000Z"));
-
-      // Past 2-minute grace -> Attempt 2
-      clock = new Date("2026-12-06T12:03:00.000Z");
-      await processHoldingWake(t.deps, holding.id, clock);
-      state = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holding.id } });
-      expect(state.missedPlans).toBe(2);
-      expect(state.wakeRunId).toBeTruthy();
-
-      await prisma.run.update({
-        where: { id: state.wakeRunId! },
-        data: { status: "completed", completedAt: new Date("2026-12-06T12:03:30.000Z") },
-      });
-      await processHoldingWake(t.deps, holding.id, new Date("2026-12-06T12:03:35.000Z"));
-
-      // Past 2-minute grace -> Stuck notice, NO 3rd run
-      clock = new Date("2026-12-06T12:06:00.000Z");
-      await processHoldingWake(t.deps, holding.id, clock);
-      state = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holding.id } });
-      expect(state.attentionAt).not.toBeNull();
-      expect(await prisma.run.count({ where: { holdingId: holding.id } })).toBe(2);
-      expect(t.deps.notifications.send).toHaveBeenCalledTimes(1);
-
+      expect(await reconcileHoldings(t.deps, now)).toBe(1);
       expect(
-        await processHoldingWake(t.deps, holding.id, new Date("2026-12-06T12:15:00.000Z")),
-      ).toBe("idle");
+        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holding.id } }),
+      ).toMatchObject({
+        status: "open",
+        wakeKey: null,
+        wakeRunId: null,
+        attentionAt: null,
+      });
+      expect(await prisma.run.count({ where: { holdingId: holding.id } })).toBe(0);
+      expect(t.deps.notifications.send).not.toHaveBeenCalled();
     });
 
-    it("wakes recipient bot immediately on transactional handoff with nonce handoff:<id> and falls back if ignored", async () => {
+    it("wakes recipient bot immediately on transactional handoff with nonce handoff:<id>", async () => {
       const t = await setup();
       const recipient = await prisma.bot.create({
         data: { spaceId: t.spaceId, userId: t.userId, name: "TesterBot", color: "green" },
@@ -309,13 +288,14 @@ describePostgres(
       });
       await processHoldingWake(t.deps, newHoldingId, new Date(completedAt.getTime() + 5_000));
 
-      await processHoldingWake(t.deps, newHoldingId, new Date(completedAt.getTime() + 3 * 60_000));
-      const reminded = await prisma.scratchpadItem.findUniqueOrThrow({
-        where: { id: newHoldingId },
-      });
-      expect(reminded.missedPlans).toBe(1);
-      expect(reminded.wakeRunId).toBeTruthy();
-      expect(reminded.wakeRunId).not.toBe(wakeRun.id);
+      expect(
+        await processHoldingWake(
+          t.deps,
+          newHoldingId,
+          new Date(completedAt.getTime() + 3 * 60_000),
+        ),
+      ).toBe("idle");
+      expect(await prisma.run.count({ where: { holdingId: newHoldingId } })).toBe(1);
     });
 
     it("backfillStandingHoldings upgrades untouched legacy 24h defaults to 60m without touching custom standing rows", async () => {

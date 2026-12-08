@@ -13,6 +13,13 @@ export const FIND_TOOL = "find_tool";
 export const USE_TOOL = "use_tool";
 const FIND_TOOL_LIMIT = 3;
 
+/** Saved turns may still contain direct calls to these now-deferred built-ins. */
+export const LEGACY_DIRECT_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
+  "request_secret",
+  "schedule_create",
+  "update_bot",
+]);
+
 /**
  * Built-in tools the model always sees with full schemas: everyday work, and every tool the
  * runtime answers itself. Other built-ins offered to a run are reached through find_tool and
@@ -34,18 +41,16 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   "browser_act",
   "ask_user",
   "message_user",
+  "message_bot",
   "notify_owner",
   "request_takeover",
-  "request_secret",
   "connect_app",
   "run_subagent",
   "skill_read",
-  "update_bot",
   "update_preferences",
   "remember",
   "save_memory",
   "recall_memory",
-  "schedule_create",
   "schedule_list",
   "holding_list",
   "holding_add",

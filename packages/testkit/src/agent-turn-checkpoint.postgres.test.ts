@@ -22,6 +22,7 @@ import type { PrismaClient } from "@rakazo/db";
 import { createDb, createThreadMessage } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import type { AppHandles } from "../../../apps/api/src/app.ts";
+import { CORE_BUILTIN_TOOL_NAMES } from "../../adapters/src/builtin-tool-bridge.js";
 import { FakeWebProvider } from "../../adapters/src/fake-web.js";
 import { modelsForRequest, PiAgentRuntime } from "../../adapters/src/pi-runtime.js";
 import { readConnectionApprovalCheckpoint } from "../../adapters/src/run-turn-state.js";
@@ -1514,7 +1515,7 @@ describe.skipIf(!enabled)("parallel Pi approval checkpoint ownership", () => {
 });
 
 describe.skipIf(!enabled)("parallel Pi protected-input checkpoint ownership", () => {
-  it("binds the sole protected-input card to the saved call when two direct requests reach the default-exempt gate", async () => {
+  it("resumes the selected protected-input call from a legacy direct-tool checkpoint", async () => {
     const labels = ["Synthetic protected credential A", "Synthetic protected credential B"];
     const callIds = ["parallel-protected-a", "parallel-protected-b"];
     const destinations = ["parallel_secret_a", "parallel_secret_b"].map((name) => ({
@@ -1574,6 +1575,10 @@ describe.skipIf(!enabled)("parallel Pi protected-input checkpoint ownership", ()
       },
     );
     runId = f.sent.runId;
+    const originalCoreNames = new Set(CORE_BUILTIN_TOOL_NAMES);
+    const legacyDirectTool = vi
+      .spyOn(CORE_BUILTIN_TOOL_NAMES, "has")
+      .mockImplementation((name) => name === "request_secret" || originalCoreNames.has(name));
     let firstAttempt: Promise<void> | undefined;
     let firstFailure: unknown;
     try {
@@ -1762,6 +1767,7 @@ describe.skipIf(!enabled)("parallel Pi protected-input checkpoint ownership", ()
       expect(stored).toHaveLength(1);
       expect(stored[0]).toMatchObject(destinations[selected]!);
       expect(stored[0]!.ciphertext).not.toContain(syntheticValue);
+      legacyDirectTool.mockRestore();
       await f.restartRuntime();
       await f.continueRun("parallel-protected-resume-worker");
       expect(await f.app.prisma.run.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({
@@ -1821,6 +1827,7 @@ describe.skipIf(!enabled)("parallel Pi protected-input checkpoint ownership", ()
       expect(client).not.toContain(syntheticValue);
       expect(client).not.toContain("pendingSecretEffectId");
     } finally {
+      legacyDirectTool.mockRestore();
       release();
       await firstAttempt;
       await f.close();
@@ -1848,10 +1855,13 @@ describe.skipIf(!enabled)("parallel Pi helper protected-input ownership", () => 
         JSON.stringify(context.messages.findLast((message) => message.role === "user")?.content),
       ).toContain(`Request only ${labels[index]} through protected input.`);
       return [
-        call(helperCallIds[index]!, "request_secret", {
-          label: labels[index]!,
-          purpose: "api_key",
-          credential: destinations[index]!,
+        call(helperCallIds[index]!, "use_tool", {
+          name: "request_secret",
+          arguments: {
+            label: labels[index]!,
+            purpose: "api_key",
+            credential: destinations[index]!,
+          },
         }),
       ];
     };

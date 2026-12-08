@@ -30,7 +30,12 @@ import { MAX_SELF_RECOVERIES_PER_RUN } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { uncertainEffectResult } from "./approval-effect.js";
 import { automated } from "./automated-messages.js";
-import { FIND_TOOL, isDeferredTool, USE_TOOL } from "./builtin-tool-bridge.js";
+import {
+  FIND_TOOL,
+  isDeferredTool,
+  LEGACY_DIRECT_BUILTIN_TOOLS,
+  USE_TOOL,
+} from "./builtin-tool-bridge.js";
 import { withCloudflareGatewayAuth } from "./cloudflare-ai-gateway.js";
 import {
   ModelOutputRecoveryError,
@@ -980,7 +985,21 @@ export class PiAgentRuntime implements AgentRuntime {
                   await piSession?.appendMessage(sanitizeRecorded(agent.state.messages.at(-1)!));
                   continue;
                 }
-                const tool = tools.find((candidate) => candidate.name === call.name);
+                let invocation = call;
+                let tool = tools.find((candidate) => candidate.name === call.name);
+                // A saved call may predate a built-in moving behind the bridge.
+                if (
+                  !tool &&
+                  LEGACY_DIRECT_BUILTIN_TOOLS.has(call.name) &&
+                  deferredNames.includes(call.name)
+                ) {
+                  tool = tools.find((candidate) => candidate.name === USE_TOOL);
+                  invocation = {
+                    ...call,
+                    name: USE_TOOL,
+                    arguments: { name: call.name, arguments: call.arguments },
+                  };
+                }
                 if (!tool) throw new Error("Pending checkpoint tool is no longer available");
                 const interactionTool =
                   hasToolBridge && call.name === USE_TOOL && typeof call.arguments.name === "string"
@@ -999,9 +1018,9 @@ export class PiAgentRuntime implements AgentRuntime {
                 try {
                   signal.throwIfAborted();
                   const args = validateToolArguments(tool, {
-                    ...call,
-                    arguments: (tool.prepareArguments?.(call.arguments) ??
-                      call.arguments) as typeof call.arguments,
+                    ...invocation,
+                    arguments: (tool.prepareArguments?.(invocation.arguments) ??
+                      invocation.arguments) as typeof invocation.arguments,
                   });
                   if (interaction && interactionTool !== tool) {
                     const innerArgs = args.arguments;

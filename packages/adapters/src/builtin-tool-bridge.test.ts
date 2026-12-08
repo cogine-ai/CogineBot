@@ -42,20 +42,18 @@ describe("built-in tool bridge", () => {
       "holding_list",
       "holding_update",
       "list_files",
+      "message_bot",
       "message_user",
       "notify_owner",
       "read_file",
       "read_history",
       "remember",
-      "request_secret",
       "request_takeover",
       "run_subagent",
-      "schedule_create",
       "schedule_list",
       "search_history",
       "shell",
       "skill_read",
-      "update_bot",
       "update_preferences",
       "use_tool",
       "web_fetch",
@@ -65,7 +63,15 @@ describe("built-in tool bridge", () => {
     expect(definitionBytes(listed)).toBeLessThanOrEqual(36_000);
     expect(definitionBytes(listed)).toBeLessThan(definitionBytes(ownerChat));
     expect(deferred.map((tool) => tool.name)).toEqual(
-      expect.arrayContaining(["render_plot", "create_space", "list_secrets", "schedule_update"]),
+      expect.arrayContaining([
+        "render_plot",
+        "create_space",
+        "list_secrets",
+        "request_secret",
+        "schedule_create",
+        "schedule_update",
+        "update_bot",
+      ]),
     );
   });
 

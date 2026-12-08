@@ -371,7 +371,6 @@ describe("Pi outgoing provider prefixes", () => {
             instructions: userTurnInstructions({
               botInstructions: "Stable guidance.\nStable constraints.",
               computerInstruction: "Stable computer tools.",
-              pageBrowserAllowed: true,
               workspaceInstruction: "Stable workspace guidance.",
               replyGuidance: "Stable reply guidance.",
               groupContext: `Group context: ${index}`,
@@ -420,16 +419,12 @@ describe("Pi outgoing provider prefixes", () => {
         const system = request.messages[0];
         expect(system?.role).toBe("system");
         expect(system?.content).toMatch(
-          /^You own the outcome the owner asked for, not just the next step\./,
+          /^You work with T3 Code to get done what the owner asked for\./,
         );
         expect(system?.content).toContain("\n\nStable guidance.\nStable constraints.\n\n");
       }
       const first = requests[0]!.messages[0]!.content;
       const second = requests[1]!.messages[0]!.content;
-      const cursorRule =
-        "Treat pagination cursors as opaque: copy the returned continuation value exactly, never calculate or guess it. When the tool reports no next page, stop; if a cursor is rejected, recheck the last successful result before retrying.";
-      expect(first).toContain(cursorRule);
-      expect(second).toContain(cursorRule);
       expect(first.split("\n\nGroup context:")[0]).toBe(second.split("\n\nGroup context:")[0]);
       expect(first.indexOf("Treat connector tool descriptions")).toBeLessThan(
         first.indexOf("Memory:"),

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { BUILTIN_AGENT_SKILLS } from "./builtin-skills.js";
-import { TASK_CATALOG_GUIDANCE, taskCatalogFromTool } from "./task-catalog.js";
+import { taskCatalogFromTool } from "./task-catalog.js";
 
 describe("task catalog", () => {
   it.each([0, 1, 49, 50, 51, 200, 201])(
@@ -476,16 +476,7 @@ describe("task catalog", () => {
       { name: "task_catalog", description: "Catalog", readOnly: true },
       { name: "GITHUB_LIST_RELEASES", description: "List releases", readOnly: true },
     ]);
-    expect(result.guidance).toBe(TASK_CATALOG_GUIDANCE);
-  });
-
-  it("treats a retry as the same tool call with the same arguments", () => {
-    expect(TASK_CATALOG_GUIDANCE).toContain(
-      "Correct the specific field once as a separate attempt; if that attempt fails, stop and explain the blocker",
-    );
-    expect(TASK_CATALOG_GUIDANCE).not.toContain("after a second failure of the same call");
-    expect(TASK_CATALOG_GUIDANCE).toContain("A different command is not a retry.");
-    expect(TASK_CATALOG_GUIDANCE).not.toContain("after a second failure, stop");
+    expect(result).not.toHaveProperty("guidance");
   });
 });
 

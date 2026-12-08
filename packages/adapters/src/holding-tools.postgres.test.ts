@@ -72,7 +72,7 @@ describePostgres("Holdings persistence, standing uniqueness, and handoffs (Postg
     return { userId, orgId, spaceId, botAId: botA.id, botBId: botB.id };
   }
 
-  it("enforces required next on open items, updates timers, and clears wake fields on close", async () => {
+  it("allows open items without a timer, updates timers, and clears wake fields on close", async () => {
     const scope = await createScope();
     const now = new Date("2026-12-06T12:00:00.000Z");
     const deps = { prisma, now: () => now };
@@ -83,7 +83,7 @@ describePostgres("Holdings persistence, standing uniqueness, and handoffs (Postg
       userId: scope.userId,
       title: "Fix login",
     });
-    expect("error" in missingNext).toBe(true);
+    expect(missingNext).toMatchObject({ item: { status: "open", nextWakeAt: null } });
 
     const added = await addHoldingFromTool(deps, {
       spaceId: scope.spaceId,
@@ -94,7 +94,6 @@ describePostgres("Holdings persistence, standing uniqueness, and handoffs (Postg
     });
     expect("item" in added).toBe(true);
     if (!("item" in added)) return;
-    expect(added.item.planRequired).toBe(true);
     expect(added.item.nextWakeAt).toBe("2026-12-06T12:15:00.000Z");
 
     const retimed = await updateHoldingFromTool(deps, {
@@ -154,7 +153,6 @@ describePostgres("Holdings persistence, standing uniqueness, and handoffs (Postg
       }),
     ).rejects.toThrow();
 
-    // Legacy owner-created row starts planRequired=false; bot update flips it to true.
     const legacy = await prisma.scratchpadItem.create({
       data: {
         spaceId: scope.spaceId,
@@ -173,7 +171,9 @@ describePostgres("Holdings persistence, standing uniqueness, and handoffs (Postg
       id: legacy.id,
       next: { afterMinutes: 60 },
     });
-    expect("item" in updated && updated.item.planRequired).toBe(true);
+    expect(updated).toMatchObject({
+      item: { nextWakeAt: new Date(now.getTime() + 60 * 60_000).toISOString() },
+    });
 
     const listed = await listHoldingsFromTool(deps, {
       spaceId: scope.spaceId,
@@ -250,7 +250,6 @@ describePostgres("Holdings persistence, standing uniqueness, and handoffs (Postg
     });
     expect(targetItem.botId).toBe(scope.botBId);
     expect(targetItem.status).toBe("open");
-    expect(targetItem.planRequired).toBe(true);
     expect(targetItem.nextWakeAt).toBeNull();
     expect(targetItem.forBotId).toBe(scope.botAId);
     expect(targetItem.notes).toContain("PR #441 ready for independent test");

@@ -332,13 +332,6 @@ export async function addHoldingFromTool(
     parsedNext = result.parsed;
   }
 
-  if (status === "open" && !parsedNext?.hasTimer) {
-    return {
-      error:
-        "Open items need a next wake: provide next.at or next.afterMinutes (or set status to parked).",
-    };
-  }
-
   const nextWakeAt = status === "open" ? (parsedNext?.nextWakeAt ?? null) : null;
   const row = await deps.prisma.scratchpadItem.create({
     data: {
@@ -355,7 +348,7 @@ export async function addHoldingFromTool(
       cadenceMinutes: status === "open" ? (parsedNext?.cadenceMinutes ?? null) : null,
       wakeNote: parsedNext?.note ?? "",
       quietIfNothingNew: parsedNext?.quietIfNothingNew ?? false,
-      planRequired: true,
+      planRequired: false,
     },
   });
 
@@ -462,9 +455,7 @@ export async function updateHoldingFromTool(
       const nextStatus = input.status?.trim() ?? existing.status;
       const parking = nextStatus === "parked";
 
-      const data: Record<string, unknown> = {
-        planRequired: !standingItem,
-      };
+      const data: Record<string, unknown> = {};
       if (input.title !== undefined) data.title = input.title.trim();
       if (input.status !== undefined) data.status = nextStatus;
       if (input.notes !== undefined) data.notes = input.notes.trim();
@@ -653,7 +644,7 @@ export async function closeHoldingFromTool(
           status: "open",
           notes: input.initiatedByOwner ? updated.notes : combinedNotes,
           forBotId: input.initiatedByOwner ? updated.forBotId : input.botId,
-          planRequired: true,
+          planRequired: false,
           nextWakeAt: null,
         },
       });

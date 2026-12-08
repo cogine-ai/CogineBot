@@ -735,7 +735,7 @@ import {
   takeoverCheckpointOf,
   takeoverContinuePlan,
 } from "./takeover-resume.js";
-import { TASK_CATALOG_GUIDANCE, taskCatalogFromTool } from "./task-catalog.js";
+import { taskCatalogFromTool } from "./task-catalog.js";
 import { getActiveTeachingSession, parsePlaybook } from "./teaching-session.js";
 import {
   applyThinkingDefault,
@@ -3423,9 +3423,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
         });
         const pageToolOffered = tools.some((tool) => tool.name === SAVE_PAGE_TOOL);
         const t3ModelContext = tools.length ? deps.t3ModelContext?.(context) : undefined;
-        const taskCatalogInstruction = tools.some((tool) => tool.name === "task_catalog")
-          ? TASK_CATALOG_GUIDANCE
-          : undefined;
         const loadedApprovedEffects = await deps.prisma.externalEffect.findMany({
           where: { runId, status: "approved" },
           orderBy: APPROVED_EFFECT_REPLAY_ORDER,
@@ -10170,7 +10167,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 )}\nWhen the user asks to run a taught skill by name, follow that skill's playbook exactly. The full playbook is included in the user task when they invoke it.`
             : undefined;
         const agentSkillsLine = formatSkillsCatalogInstruction(agentSkills, {
-          catalogAvailable: Boolean(taskCatalogInstruction),
+          catalogAvailable: tools.some((tool) => tool.name === "task_catalog"),
         });
         const missingImagesInstruction = missingTurnImagesInstruction(
           turnBlocks,
@@ -10449,9 +10446,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   run.trigger !== WORK_POOL_TRIGGER && contextStrategy !== "current",
                 crossChatHistory: directHistorySource,
                 computerInstruction,
-                pageBrowserAllowed,
-                pageToolOffered,
-                taskCatalogInstruction,
                 workspaceInstruction,
                 agentEnvironmentInstruction,
                 botDirectory:

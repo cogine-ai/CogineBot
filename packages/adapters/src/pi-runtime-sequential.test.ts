@@ -42,7 +42,7 @@ vi.mock("./pi-openai-compatible-provider.js", () => ({
   registerOpenAiCompatibleRuntime: (models: unknown) => models,
 }));
 
-import { USE_TOOL } from "./builtin-tool-bridge.js";
+import { FIND_TOOL, USE_TOOL } from "./builtin-tool-bridge.js";
 import { builtinAgentTools } from "./builtin-tools.js";
 import { PiAgentRuntime } from "./pi-runtime.js";
 
@@ -138,7 +138,7 @@ describe("real Pi tool batch ordering", () => {
     vi.unstubAllEnvs();
   });
 
-  it("marks memory, core scheduling and the deferred bridge sequential in real runtime definitions", async () => {
+  it("keeps memory and the deferred scheduling bridge sequential in real runtime definitions", async () => {
     providerState.stream.mockImplementation(() => response());
     await run(
       ["remember", "schedule_create", "schedule_list", "schedule_cancel", "read_file", "shell"],
@@ -148,8 +148,10 @@ describe("real Pi tool batch ordering", () => {
     const tools = providerState.agent!.state.tools;
     expect(
       tools.filter((tool) => tool.executionMode === "sequential").map((tool) => tool.name),
-    ).toEqual(["remember", "schedule_create", "schedule_list", USE_TOOL]);
-    expect(tools.some((tool) => tool.name === "schedule_cancel")).toBe(false);
+    ).toEqual(["remember", "schedule_list", USE_TOOL]);
+    expect(tools.some((tool) => ["schedule_create", "schedule_cancel"].includes(tool.name))).toBe(
+      false,
+    );
     for (const name of ["read_file", "shell"]) {
       expect(tools.find((tool) => tool.name === name)?.executionMode).toBeUndefined();
     }
@@ -237,10 +239,16 @@ describe("real Pi tool batch ordering", () => {
     providerState.stream
       .mockImplementationOnce(() =>
         response([
-          call("create", "schedule_create", {
-            name: "Review",
-            prompt: "Prepare review",
-            delayMinutes: 10,
+          call("find", FIND_TOOL, {
+            names: ["schedule_create", "schedule_cancel"],
+          }),
+        ]),
+      )
+      .mockImplementationOnce(() =>
+        response([
+          call("create", USE_TOOL, {
+            name: "schedule_create",
+            arguments: { name: "Review", prompt: "Prepare review", delayMinutes: 10 },
           }),
           call("list-created", "schedule_list"),
           call("cancel", USE_TOOL, { name: "schedule_cancel", arguments: { name: "Review" } }),
@@ -288,7 +296,7 @@ describe("real Pi tool batch ordering", () => {
       "schedule_list:start",
       "schedule_list:end",
     ]);
-    expect(providerState.stream).toHaveBeenCalledTimes(2);
+    expect(providerState.stream).toHaveBeenCalledTimes(3);
   });
 
   it("keeps batches of ordinary reads concurrent", async () => {
