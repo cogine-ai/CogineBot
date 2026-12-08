@@ -582,18 +582,14 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
       });
       expect(sent.runId).not.toBe(oldRunId);
       await wait(() => expect(newRunId).toBe(sent.runId));
-      const lease = await f.handles.prisma.computerExecutionLease.findFirstOrThrow({
-        where: { runId: sent.runId },
-      });
-      expect(lease.expiresAt.getTime()).toBeGreaterThan(Date.now());
+      const activeNewRun = () =>
+        f.handles.prisma.run.findUniqueOrThrow({ where: { id: sent.runId } });
+      const { leaseOwner, leaseFence } = await activeNewRun();
+      expect(leaseOwner).toEqual(expect.any(String));
       releasePause();
       await oldExecution;
       expect(await protectedState()).toEqual(before);
-      expect(
-        await f.handles.prisma.computerExecutionLease.findUniqueOrThrow({
-          where: { id: lease.id },
-        }),
-      ).toMatchObject({ runId: sent.runId, fence: lease.fence, expiresAt: lease.expiresAt });
+      expect(await activeNewRun()).toMatchObject({ status: "running", leaseOwner, leaseFence });
       releaseNew();
       await wait(async () =>
         expect(
@@ -1384,7 +1380,7 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
         query: {
           bot: {
             async findUniqueOrThrow({ args, query }) {
-              if (targetBotId === args.where.id && args.select?.computerId) {
+              if (targetBotId === args.where.id && args.include?.computer) {
                 failures += 1;
                 if (kind === "busy") throw new ComputerBusyError();
                 if (kind === "database")
@@ -1470,7 +1466,7 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
       query: {
         bot: {
           async findUniqueOrThrow({ args, query }) {
-            if (targetBotId === args.where.id && args.select?.computerId && !injected) {
+            if (targetBotId === args.where.id && args.include?.computer && !injected) {
               injected = true;
               entered();
               await oldReleased;
@@ -1526,10 +1522,6 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
       expect(
         await db.prisma.attempt.findFirstOrThrow({ where: { runId: targetRunId, fence: 2 } }),
       ).toMatchObject({ status: "running", finishedAt: null });
-      const lease = await db.prisma.computerExecutionLease.findFirstOrThrow({
-        where: { runId: targetRunId },
-      });
-      expect(lease.expiresAt.getTime()).toBeGreaterThan(Date.now());
       releaseNew();
       await newWork;
       expect(await db.prisma.run.findUniqueOrThrow({ where: { id: targetRunId } })).toMatchObject({
@@ -1571,7 +1563,7 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
         query: {
           bot: {
             async findUniqueOrThrow({ args, query }) {
-              if (targetBotId === args.where.id && args.select?.computerId)
+              if (targetBotId === args.where.id && args.include?.computer)
                 throw new Error("synthetic actual setup failure");
               return query(args);
             },
@@ -1702,7 +1694,7 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
         query: {
           bot: {
             async findUniqueOrThrow({ args, query }) {
-              if (targetBotId === args.where.id && args.select?.computerId && !injected) {
+              if (targetBotId === args.where.id && args.include?.computer && !injected) {
                 injected = true;
                 entered();
                 await released;
@@ -1994,6 +1986,11 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
           await db.prisma.run.update({
             where: { id: targetRunId },
             data: { origin: "bot_peer", startedAt: new Date() },
+          });
+        if (stage === "bot-query" || stage === "computer-query" || stage === "computer-lease")
+          await db.prisma.run.update({
+            where: { id: targetRunId },
+            data: { checkpoint: "takeover-skipped" },
           });
         targetComputerId = (await db.prisma.bot.findUniqueOrThrow({ where: { id: targetBotId } }))
           .computerId!;
@@ -3187,10 +3184,23 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
   });
 
   it.each([false, true])(
-    "creates new chat behind a background takeover and preserves actual user control=%s",
+    "answers new chat independently and preserves background takeover with user control=%s",
     async (userHasScreen) => {
-      const f = await openApp();
-      let recovery: RunWorkerHost | undefined;
+      const prompt = "Reply with the next available step.";
+      const reply = "The separate task can continue.";
+      const runtime = new ScriptedAgentRuntime();
+      const scriptedRun = runtime.run.bind(runtime);
+      const runSpy = vi
+        .spyOn(runtime, "run")
+        .mockImplementation(async function* (request, context) {
+          if (request.prompt.startsWith(prompt)) {
+            yield { type: "text", text: reply };
+            yield { type: "done" };
+            return;
+          }
+          yield* scriptedRun(request, context);
+        });
+      const f = await openApp(runtime);
       try {
         const { run, cookie, ...identity } = await seed(
           f.handles,
@@ -3258,81 +3268,35 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
         const before = await oldState();
         const sent = await rpc<{ runId: string }>(f.handles, cookie, "threads/send", {
           botId: identity.botId,
-          text: "Reply with the next available step.",
+          text: prompt,
           clientNonce: `new-chat-${randomUUID()}`,
         });
         expect(sent.runId).not.toBe(run.id);
         expect(await f.handles.prisma.steeringMessage.count({ where: { runId: run.id } })).toBe(0);
-        // The immediate dispatch may claim once before observing the occupied computer.
         await wait(async () => {
-          const queued = await f.handles.prisma.run.findUniqueOrThrow({
-            where: { id: sent.runId },
-          });
-          expect(queued).toMatchObject({ status: "queued", leaseOwner: null, startedAt: null });
-          expect(queued.leaseFence).toBeGreaterThan(0);
-        });
-        const queuedBeforeRecovery = await f.handles.prisma.run.findUniqueOrThrow({
-          where: { id: sent.runId },
-        });
-        expect(queuedBeforeRecovery).toMatchObject({
-          trigger: "user",
-          botId: identity.botId,
-          threadId: identity.threadId,
-          userId: identity.userId,
-          spaceId: identity.spaceId,
-          sourceMessageId: expect.any(String),
-        });
-        expect(
-          await f.handles.prisma.steeringMessage.count({
-            where: { messageId: queuedBeforeRecovery.sourceMessageId! },
-          }),
-        ).toBe(0);
-        expect(
-          await f.handles.prisma.task.findUniqueOrThrow({
-            where: { id: queuedBeforeRecovery.taskId },
-          }),
-        ).toMatchObject({ prompt: "Reply with the next available step." });
-        expect(await f.handles.prisma.attempt.count({ where: { runId: sent.runId } })).toBe(0);
-        const fanout = new InMemoryRealtimeFanout();
-        recovery = new RunWorkerHost(f.handles.prisma, fanout, new RunStarter(fanout), {
-          intervalMs: 25,
-        });
-        // A later unrelated chat proves that recovery scanned the blocked chat's lane.
-        const sentinel = userHasScreen ? await seed(f.handles, "recovery sentinel") : undefined;
-        await recovery.start({
-          "run.continue": async ({ runId }, execution) =>
-            f.handles.executor.continueRun(
-              runId,
-              "background-handoff-recovery",
-              execution?.onRunStarted,
-            ),
-        } as BackgroundJobHandlers);
-        if (userHasScreen) {
-          await wait(async () =>
-            expect(
-              (await f.handles.prisma.run.findUniqueOrThrow({ where: { id: sentinel!.run.id } }))
-                .status,
-            ).toBe("completed"),
-          );
-          expect(await oldState()).toEqual(before);
           expect(
             await f.handles.prisma.run.findUniqueOrThrow({ where: { id: sent.runId } }),
-          ).toEqual(queuedBeforeRecovery);
-          expect(await f.handles.prisma.attempt.count({ where: { runId: sent.runId } })).toBe(0);
-        } else {
-          await wait(async () =>
-            expect(
-              (await f.handles.prisma.run.findUniqueOrThrow({ where: { id: sent.runId } })).status,
-            ).toBe("completed"),
-          );
-          expect(
-            await f.handles.prisma.run.findUniqueOrThrow({ where: { id: run.id } }),
-          ).toMatchObject({ status: "cancelled", leaseFence: before.run.leaseFence });
-          expect(await f.handles.prisma.attempt.count({ where: { runId: run.id } })).toBe(1);
-        }
+          ).toMatchObject({
+            trigger: "user",
+            status: "completed",
+            botId: identity.botId,
+            threadId: identity.threadId,
+            userId: identity.userId,
+            spaceId: identity.spaceId,
+            sourceMessageId: expect.any(String),
+          });
+        });
+        expect(
+          await f.handles.prisma.computerExecutionLease.count({ where: { runId: sent.runId } }),
+        ).toBe(0);
+        const messages = await f.handles.prisma.message.findMany({
+          where: { runId: sent.runId, role: "bot" },
+        });
+        expect(JSON.stringify(messages)).toContain(reply);
+        expect(await oldState()).toEqual(before);
       } finally {
-        await recovery?.stop();
         await f.close();
+        runSpy.mockRestore();
       }
     },
   );

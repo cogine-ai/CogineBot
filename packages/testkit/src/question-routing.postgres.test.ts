@@ -109,12 +109,17 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
       actor,
       chatGroup ? { groupId: chatGroup.id } : { botId: bot.id },
     );
-    const send = (text: string, clientNonce = randomUUID(), mentions?: string[]) =>
+    const send = (
+      text: string,
+      clientNonce = randomUUID(),
+      mentions?: string[],
+      replyToMessageId?: string,
+    ) =>
       sendThreadMessage(
         { prisma: db.prisma, jobs: { enqueue } as never, events: { notify } as never },
         actor,
         target,
-        { text, clientNonce, mentions },
+        { text, clientNonce, mentions, replyToMessageId },
       );
     return {
       ...identity,
@@ -262,7 +267,7 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
     });
   });
 
-  it("starts separate work after an intervening message and retires the old ordinary question", async () => {
+  it("starts separate work after an intervening message and keeps the previous question answerable", async () => {
     const f = await fixture();
     await createThreadMessage(db.prisma, {
       threadId: f.threadId,
@@ -273,19 +278,22 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
     const sent = await f.send("Prepare another report.");
     expect(sent.runId).not.toBe(f.run.id);
     expect(await db.prisma.run.findUniqueOrThrow({ where: { id: f.run.id } })).toMatchObject({
-      status: "cancelled",
-      checkpoint: null,
+      status: "waiting_input",
+      checkpoint: "original-checkpoint",
     });
     expect(await db.prisma.task.findUniqueOrThrow({ where: { id: f.task.id } })).toMatchObject({
-      status: "cancelled",
+      status: f.task.status,
       prompt: "Original work",
     });
     expect(await db.prisma.message.findUniqueOrThrow({ where: { id: f.card.id } })).toMatchObject({
-      blocks: [
-        { kind: "ask", text: "Which city?", status: "answered", answer: "Prepare another report." },
-      ],
+      blocks: [{ kind: "ask", text: "Which city?", status: "pending" }],
     });
     expect(sent.runIds).toEqual([sent.runId]);
+    const lateReply = await f.send("Paris", undefined, undefined, f.card.id);
+    expect(lateReply.runIds).toEqual([f.run.id]);
+    expect(await db.prisma.message.findUniqueOrThrow({ where: { id: f.card.id } })).toMatchObject({
+      blocks: [{ kind: "ask", text: "Which city?", status: "answered", answer: "Paris" }],
+    });
   });
 
   it("answers the latest ordinary question on the same Run", async () => {
@@ -357,7 +365,7 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
     );
   });
 
-  it("retires only the old ordinary Run's internal checkpoint and temporary input", async () => {
+  it("preserves an unanswered Run's checkpoint and temporary input during other work", async () => {
     const f = await fixture();
     const checkpoint = await db.prisma.externalEffect.create({
       data: {
@@ -403,8 +411,10 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
       blocks: [{ kind: "text", text: "Newer context" }],
     });
     await f.send("New task");
-    expect(await db.prisma.externalEffect.findUnique({ where: { id: checkpoint.id } })).toBeNull();
-    expect(await db.prisma.secret.findUnique({ where: { id: temporary.id } })).toBeNull();
+    expect(await db.prisma.externalEffect.findUnique({ where: { id: checkpoint.id } })).toEqual(
+      checkpoint,
+    );
+    expect(await db.prisma.secret.findUnique({ where: { id: temporary.id } })).toEqual(temporary);
     expect(await db.prisma.secret.findUniqueOrThrow({ where: { id: unrelated.id } })).toEqual(
       unrelated,
     );
@@ -618,7 +628,7 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
     ).toBe(1);
     expect(await db.prisma.run.count({ where: { threadId: f.threadId } })).toBe(2);
     expect(await db.prisma.event.count({ where: { runId: f.run.id, type: "run.cancelled" } })).toBe(
-      1,
+      0,
     );
   });
 
