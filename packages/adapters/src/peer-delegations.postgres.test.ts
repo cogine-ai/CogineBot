@@ -20,6 +20,7 @@ import {
   linkT3BindingToPeerRequest,
   loadOutstandingDelegations,
   loadTeammateDirectory,
+  MAX_OUTSTANDING_DELEGATIONS,
   ownerTeammateTaskLines,
   recallBotRequest,
   returnDeferredPeerOutcome,
@@ -764,6 +765,58 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       status: "waiting_input",
       question: { messageId: card.id, text: "Which date should I use?" },
     });
+    expect(second.workAssigneesPage?.nextOffset).toBeNull();
+  });
+
+  it("includes teammate questions beyond the summary and delegation limits in tracked-work pages", async () => {
+    const f = await fixture();
+    const questions = Array.from(
+      { length: CURRENT_WORK_LIST_LIMIT + 1 },
+      (_, index) => `Can you verify fixture ${index}?`,
+    );
+    for (const question of questions) {
+      await expect(
+        messageBot(f.deps, f.coderRun, f.coder.bot, {
+          bot_id: f.tester.bot.id,
+          intent: "question",
+          message: question,
+        }),
+      ).resolves.toMatchObject({ ok: true });
+    }
+
+    const input = {
+      spaceId: f.spaceId,
+      userId: f.spaceId,
+      botId: f.coder.bot.id,
+      workThreadId: f.coder.thread.id,
+      workAssignees: true,
+      tools: [],
+    };
+    const summary = await ownerTeammateTaskLines(prisma, input);
+    expect(summary.at(-1)).toBe(CURRENT_WORK_LIMIT_NOTE);
+    expect(summary.join("\n")).not.toContain(questions[0]);
+
+    const first = await taskCatalogFromTool({ prisma }, input);
+    expect(first.delegations).toHaveLength(MAX_OUTSTANDING_DELEGATIONS);
+    expect(
+      first.delegations?.some((item) => item.kind === "teammate" && item.text === questions[0]),
+    ).toBe(false);
+    expect(first.workAssigneesPage?.nextOffset).toBe(CURRENT_WORK_LIST_LIMIT);
+    const second = await taskCatalogFromTool(
+      { prisma },
+      { ...input, workAssigneesOffset: first.workAssigneesPage?.nextOffset },
+    );
+    const assigned = [...(first.workAssignees ?? []), ...(second.workAssignees ?? [])].filter(
+      (item) => item.kind === "teammate",
+    );
+    expect(assigned).toHaveLength(questions.length);
+    expect(assigned).toEqual(
+      expect.arrayContaining(
+        questions.map((title) =>
+          expect.objectContaining({ kind: "teammate", botId: f.tester.bot.id, title }),
+        ),
+      ),
+    );
     expect(second.workAssigneesPage?.nextOffset).toBeNull();
   });
 

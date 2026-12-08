@@ -1,5 +1,5 @@
 import type { MessageBlock } from "@rakazo/contracts";
-import { ACTIVE_RUN_STATUSES } from "@rakazo/core";
+import { ACTIVE_RUN_STATUSES, botMessageExpectsReply } from "@rakazo/core";
 import type { Prisma } from "./client.js";
 
 type Store = Pick<Prisma.TransactionClient, "run" | "scratchpadItem" | "t3ThreadBinding">;
@@ -89,7 +89,7 @@ export async function loadTrackedWork(db: Store, scope: OwnerScope): Promise<Tra
         return [{ ...run, kind: "chat", title: source.split("\n", 1)[0] ?? "", runIds: [run.id] }];
       }
       const incoming = messageBlocks.find((block) => block.kind === "bot_message_received");
-      return incoming?.intent === "request"
+      return incoming && botMessageExpectsReply(incoming.intent, incoming.handoff)
         ? [
             {
               ...run,
