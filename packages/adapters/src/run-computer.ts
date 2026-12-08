@@ -14,6 +14,8 @@ export function lazyRunComputer(
   let ready: ComputerRef | undefined;
   let failed = false;
   let failure: unknown;
+  // A caller awaiting its tool activity receipt can outlive a retry of the same start.
+  const reportedBusy = new WeakSet<object>();
   return {
     get(): Promise<ComputerRef> {
       if (!started) failed = false;
@@ -36,10 +38,16 @@ export function lazyRunComputer(
       return ready;
     },
     failedWith(error: unknown): boolean {
-      return failed && failure === error;
+      return (
+        (failed && failure === error) ||
+        (typeof error === "object" && error !== null && reportedBusy.has(error))
+      );
     },
-    retryBusyStart(error: unknown): void {
-      if (failed && failure === error) started = undefined;
+    retryBusyStart(error: object): void {
+      if (failed && failure === error) {
+        reportedBusy.add(error);
+        started = undefined;
+      }
     },
     throwIfFailed(): void {
       if (started && failed) throw failure;

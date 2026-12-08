@@ -332,6 +332,51 @@ describe("tool result fidelity", () => {
     });
   });
 
+  it.each([false, true])(
+    "keeps an unread teammate report cursor aligned when context trims a deferred call=%s",
+    (deferred) => {
+      const args = { messageId: "report", offset: 150 };
+      const name = "read_teammate_result";
+      const text = 'Report "evidence" 😀 '.repeat(240);
+      const selected = selectContext(
+        [
+          {
+            role: "assistant",
+            content: [
+              {
+                type: "toolCall",
+                id: "call",
+                name: deferred ? "use_tool" : name,
+                arguments: deferred ? { name, arguments: args } : args,
+              },
+            ],
+          },
+          {
+            role: "toolResult",
+            toolCallId: "call",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({ untrusted: true, text, offset: 150, nextOffset: null }),
+              },
+            ],
+          },
+        ],
+        {
+          strategy: "retrieval",
+          budget: { contextWindow: 1_200, outputReserve: 100, systemPrompt: "", tools: [] },
+        },
+      );
+      const content = selected.messages[1]!.content as Array<{ text: string }>;
+      const report = JSON.parse(content[0]!.text).result;
+      expect(report.text.length).toBeGreaterThan(0);
+      expect(report.text.length).toBeLessThan(text.length);
+      expect(report.text).toBe(text.slice(0, report.text.length));
+      expect(report.text).not.toMatch(/[\uD800-\uDBFF]$/);
+      expect(report.nextOffset).toBe(150 + report.text.length);
+    },
+  );
+
   it("preserves separate JSON parts through protected context selection", () => {
     const selected = selectContext(
       [

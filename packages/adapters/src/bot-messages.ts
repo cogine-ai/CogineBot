@@ -14,6 +14,7 @@ import {
   redactSecrets,
   resolveBotAddress,
   TEAMMATE_RESULT_PREVIEW_CHARS,
+  textBoundary,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
@@ -140,10 +141,12 @@ export async function readTeammateResult(
     if (JSON.stringify(fullText.slice(offset, middle)).length <= 10_000) low = middle;
     else high = middle - 1;
   }
+  const end = textBoundary(fullText, low);
   return {
     untrusted: true,
-    text: fullText.slice(offset, low),
-    nextOffset: low < fullText.length ? low : null,
+    text: fullText.slice(offset, end),
+    offset,
+    nextOffset: end < fullText.length ? end : null,
   };
 }
 

@@ -86,11 +86,19 @@ describe("a run's computer", () => {
       .mockRejectedValueOnce(busy)
       .mockResolvedValue(computer);
     const current = lazyRunComputer(start);
-    await expect(current.get()).rejects.toBe(busy);
+    const first = current.get();
+    const delayed = current.get();
+    expect(delayed).toBe(first);
+    await expect(first).rejects.toBe(busy);
     current.retryBusyStart(busy);
     expect(current.failedWith(busy)).toBe(true);
     expect(() => current.throwIfFailed()).not.toThrow();
-    await expect(current.get()).resolves.toBe(computer);
+    const retry = current.get();
+    await expect(delayed).rejects.toBe(busy);
+    expect(current.failedWith(busy)).toBe(true);
+    current.retryBusyStart(busy);
+    expect(current.get()).toBe(retry);
+    await expect(retry).resolves.toBe(computer);
     expect(start).toHaveBeenCalledTimes(2);
     expect(() => current.throwIfFailed()).not.toThrow();
   });

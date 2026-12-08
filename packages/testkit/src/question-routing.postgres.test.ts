@@ -504,6 +504,11 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
       where: { threadId_seq: { threadId: f.threadId, seq: sent.seq } },
     });
     await expect(
+      db.prisma.run.findUniqueOrThrow({ where: { id: f.run.id } }),
+    ).resolves.toMatchObject({
+      ownerMessageIds: [ownerMessage.id],
+    });
+    await expect(
       db.prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: binding.id } }),
     ).resolves.toMatchObject({ ownerMessageIds: expect.arrayContaining([ownerMessage.id]) });
     await expect(

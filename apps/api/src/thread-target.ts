@@ -946,11 +946,24 @@ async function resolveSendPageContext(
   return { pageId: page.id, title: PageTitleSchema.parse(page.title) };
 }
 
+function pendingQuestionReply(
+  message: { id: string; runId: string | null },
+  blocks: readonly MessageBlock[],
+) {
+  if (message.runId && blocks.some((block) => block.kind === "ask" && block.status === "pending"))
+    return { runId: message.runId, messageId: message.id };
+}
+
 export async function threadImageInputStatus(
   deps: { prisma: PrismaClient; imageAdmission?: ImageAdmissionConfiguration },
   actor: Actor,
   target: ThreadTarget | { kind: "draftGroup"; members: Array<{ botId: string; name: string }> },
-  input: { text?: string; mentions?: MentionTargetInput[]; pageContext?: PageReplyContext },
+  input: {
+    text?: string;
+    mentions?: MentionTargetInput[];
+    pageContext?: PageReplyContext;
+    replyToMessageId?: string;
+  },
 ): Promise<{ status: ImageInputStatus; botId?: string }> {
   const pageContext =
     target.kind === "draftGroup"
@@ -978,6 +991,16 @@ export async function threadImageInputStatus(
           },
           select: imageAdmissionRunSelect,
         });
+  const reply =
+    target.kind === "bot" && input.replyToMessageId
+      ? await deps.prisma.message.findFirst({
+          where: { id: input.replyToMessageId, threadId: target.threadId },
+          select: { id: true, runId: true, blocks: true },
+        })
+      : null;
+  const parsed = MessageBlockSchema.array().safeParse(reply?.blocks);
+  const replyQuestion =
+    reply && parsed.success ? pendingQuestionReply(reply, parsed.data) : undefined;
   let unknownBotId: string | undefined;
   for (const botId of botIds) {
     const result =
@@ -991,6 +1014,8 @@ export async function threadImageInputStatus(
             botId,
             runs.filter((run) => run.botId === botId),
             deps.imageAdmission,
+            false,
+            replyQuestion,
           );
     if (result.status === "unsupported") return { status: result.status, botId };
     if (result.status === "unknown") unknownBotId ??= botId;
@@ -1072,9 +1097,7 @@ export async function sendThreadMessage(
           const parsed = MessageBlockSchema.array().safeParse(reply.blocks);
           replyPreview = null;
           if (parsed.success) {
-            if (parsed.data.some((block) => block.kind === "ask" && block.status === "pending")) {
-              replyQuestionRunId = reply.runId;
-            }
+            replyQuestionRunId = pendingQuestionReply(reply, parsed.data)?.runId ?? null;
             replyPreview = messageReplyPreview(
               parsed.data,
               reply.role as ReplyPreview["role"],

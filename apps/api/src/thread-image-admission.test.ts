@@ -1225,6 +1225,48 @@ describe("connection-bound image capability", () => {
     expect(load.mock.calls.map(([ciphertext]) => ciphertext)).toEqual(["vision-key", "text-key"]);
   });
 
+  it("previews the model of the selected pending question", async () => {
+    const { tx } = fixture();
+    const block = { kind: "ask", text: "Question", status: "pending" };
+    tx.run.findMany.mockResolvedValue(
+      [
+        ["older", "openai/gpt-4o"],
+        ["newer", "deepseek/deepseek-v4-pro"],
+      ].map(([id, modelId]) => ({
+        id,
+        taskId: `task-${id}`,
+        botId: "bot-1",
+        status: "waiting_input",
+        trigger: "user",
+        modelProvider: "openrouter",
+        modelId,
+        thinkingLevel: null,
+        modelPinned: true,
+      })) as never,
+    );
+    tx.message.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) => ({
+      id: where.id,
+      runId: where.id === "older-card" ? "older" : "newer",
+      blocks: [block],
+    }));
+    tx.message.findMany.mockResolvedValue([
+      { id: "older-card", blocks: [block] },
+      { id: "newer-card", blocks: [block] },
+    ]);
+    const preview = (replyToMessageId: string) =>
+      threadImageInputStatus(
+        { prisma: tx as unknown as PrismaClient },
+        { userId: "user-1", spaceId: "space-1" } as Actor,
+        { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget,
+        { text: "Use this image", replyToMessageId },
+      );
+    await expect(preview("older-card")).resolves.toEqual({ status: "supported" });
+    await expect(preview("newer-card")).resolves.toEqual({
+      status: "unsupported",
+      botId: "bot-1",
+    });
+  });
+
   it("checks all eligible waiting recipients rather than only the first", async () => {
     const { tx, send } = fixture();
     tx.bot.findFirst.mockResolvedValue({
