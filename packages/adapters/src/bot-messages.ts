@@ -30,7 +30,7 @@ import { getLogger } from "@rakazo/logging";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
 import { settlePeerDelivery } from "./collaboration-policy.js";
 import { isT3TerminalStatus } from "./t3-thread-wake.js";
-import type { WorkPool, WorkPoolRun } from "./work-pool.js";
+import type { WorkPoolRun, WorkPoolToolCapability } from "./work-pool.js";
 
 // Direct messages within one owner's Space can finish after two repair rounds.
 const DIRECT_BOT_MESSAGE_MAX_HOPS = 8;
@@ -299,7 +299,7 @@ async function loadBotMessageContext(
 }
 
 export async function messageBot(
-  deps: PeerDispatchDeps & { workPool?: WorkPool },
+  deps: PeerDispatchDeps & { workPool?: WorkPoolToolCapability },
   run: {
     id: string;
     spaceId: string;

@@ -26,6 +26,7 @@ import type {
   EmulatorCloudAgentProvider,
   PluginRead,
   RemoteConnectorDependencies,
+  WorkPoolProvider,
 } from "@rakazo/adapters";
 import {
   applyMessagingOutboundStatus,
@@ -49,7 +50,7 @@ import {
   createT3ThreadReader,
   createTicketChangeNotifier,
   createWebProvider,
-  createWorkPool,
+  createWorkPoolForProcess,
   deletePushToken,
   destroyBot,
   EmailEmulator,
@@ -231,6 +232,7 @@ async function buildApp(
     openApiNow?: () => number;
     pluginRead?: PluginRead;
     deploymentTransferPeer?: DeploymentTransferPeer;
+    workPoolProvider?: WorkPoolProvider;
   } = {},
 ): Promise<AppHandles> {
   const {
@@ -256,10 +258,11 @@ async function buildApp(
     openApiNow,
     pluginRead,
     deploymentTransferPeer,
+    workPoolProvider: workPoolProviderOverride,
     ...envOverrides
   } = overrides;
   const env = { ...loadEnv(process.env), ...envOverrides };
-  const workPoolConfig = await loadWorkPoolConfig(process.env, env.wakeupDriver === "memory");
+  const workPoolConfig = await loadWorkPoolConfig(process.env);
   const logger = loggerOverride ?? createServiceLogger({ service: SERVICE_NAMES.api });
   installLogger(logger);
   const created = prismaOverride
@@ -382,15 +385,6 @@ async function buildApp(
       ),
       runs!,
     );
-  const workPool =
-    workPoolConfig &&
-    createWorkPool({
-      config: workPoolConfig.config,
-      provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
-      prisma,
-      jobs,
-      events,
-    });
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
     jobs,
@@ -547,6 +541,20 @@ async function buildApp(
   const notifications = new ExpoPushProvider(env.dataDir, (sessionId) =>
     pushSessionExpiresAt(prisma, sessionId),
   );
+  // Every process that executes Bot turns exposes the same board tools when configured;
+  // periodic polling (tick / scanStages) only runs here in single-process memory mode.
+  const workPoolRuntime =
+    workPoolConfig &&
+    createWorkPoolForProcess({
+      config: workPoolConfig.config,
+      provider:
+        workPoolProviderOverride ?? new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+      poll: Boolean(inMemoryJobs),
+      prisma,
+      jobs,
+      events,
+      notifications,
+    });
   const auth = createAuth(prisma, {
     passwordAuth: env.passwordAuth,
     oidc: env.oidc,
@@ -664,7 +672,8 @@ async function buildApp(
     jobs,
     events,
     onTicketChange: ticketChanges,
-    workPool,
+    workPool: workPoolRuntime?.tools,
+    processName: SERVICE_NAMES.api,
     ticketBoardEnabled,
     messaging: messaging ? createMessagingContextLoader(prisma) : undefined,
     web: createWebProvider(),
@@ -1284,7 +1293,7 @@ async function buildApp(
 
   oauthLogins.startCleanup();
   let stopPromise: Promise<void> | undefined;
-  workPool?.start();
+  workPoolRuntime?.poller?.start();
   return {
     app,
     prisma,
@@ -1326,7 +1335,7 @@ async function buildApp(
         await messaging?.shutdown?.();
         await teamChatBridge?.stop();
         await email?.drain?.();
-        await workPool?.stop();
+        await workPoolRuntime?.stop();
         await reconciler?.stop();
         await runsStopped;
         await executor.closeRemoteMcpSessions();
