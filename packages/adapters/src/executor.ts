@@ -7966,6 +7966,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 skillsQuery: args.skillsQuery,
                 skillsOffset: args.skillsOffset,
                 skillsLimit: args.skillsLimit,
+                workThreadId: run.threadId,
+                workAssigneesOffset: args.workAssigneesOffset,
                 workAssignees:
                   args.workAssignees === true &&
                   !messagingChannelRun &&

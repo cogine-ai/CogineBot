@@ -115,50 +115,74 @@ export function runHasTaskContext(
   );
 }
 
-export async function ownerWaitingTaskLines(
-  db: Pick<Prisma.TransactionClient, "run" | "message">,
+export function loadOwnerWaitingTasks(
+  db: Pick<Prisma.TransactionClient, "run">,
   scope: Scope & { botId: string; threadId: string },
-  currentRunId: string,
+  options: { excludeRunId?: string; take?: number } = {},
 ) {
-  const waits = await db.run.findMany({
+  return db.run.findMany({
     where: {
-      spaceId: scope.spaceId,
-      userId: scope.userId,
-      threadId: scope.threadId,
-      botId: scope.botId,
-      id: { not: currentRunId },
+      ...scope,
+      ...(options.excludeRunId && { id: { not: options.excludeRunId } }),
       holdingId: null,
       status: { in: ["waiting_input", "waiting_takeover", "waiting_limit"] },
       OR: [{ clientNonce: null }, { clientNonce: { not: { startsWith: "t3-wake:" } } }],
     },
     select: {
       id: true,
+      threadId: true,
       status: true,
       sourceMessage: { select: { blocks: true } },
       task: { select: { prompt: true } },
     },
-    orderBy: { createdAt: "asc" },
-    take: CURRENT_WORK_LIST_LIMIT + 1,
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    take: options.take,
   });
+}
+
+export async function describeOwnerWaitingTask(
+  db: Pick<Prisma.TransactionClient, "message">,
+  wait: Awaited<ReturnType<typeof loadOwnerWaitingTasks>>[number],
+) {
+  const blocks = Array.isArray(wait.sourceMessage?.blocks)
+    ? (wait.sourceMessage.blocks as MessageBlock[])
+    : [];
+  const source = blocks.find(
+    (block) => block.kind === "text" || block.kind === "bot_message_received",
+  );
+  const title = (source?.text ?? wait.task.prompt).replace(/\s+/g, " ").trim().slice(0, 100);
+  const pending =
+    wait.status === "waiting_input"
+      ? await findPendingAsk(db, { threadId: wait.threadId, runId: wait.id })
+      : null;
+  return {
+    id: wait.id,
+    title: title || "Untitled",
+    status: wait.status,
+    ...(pending && {
+      question: { messageId: pending.messageId, text: pending.pendingAsk.text.slice(0, 240) },
+    }),
+  };
+}
+
+export async function ownerWaitingTaskLines(
+  db: Pick<Prisma.TransactionClient, "run" | "message">,
+  scope: Scope & { botId: string; threadId: string },
+  currentRunId: string,
+) {
+  const waits = await loadOwnerWaitingTasks(
+    db,
+    { spaceId: scope.spaceId, userId: scope.userId, botId: scope.botId, threadId: scope.threadId },
+    { excludeRunId: currentRunId, take: CURRENT_WORK_LIST_LIMIT + 1 },
+  );
   const lines = await Promise.all(
     waits.slice(0, CURRENT_WORK_LIST_LIMIT).map(async (wait) => {
-      const blocks = Array.isArray(wait.sourceMessage?.blocks)
-        ? (wait.sourceMessage.blocks as MessageBlock[])
-        : [];
-      const source = blocks.find(
-        (block) => block.kind === "text" || block.kind === "bot_message_received",
-      );
-      const title = (source?.text ?? wait.task.prompt).replace(/\s+/g, " ").trim().slice(0, 100);
-      const status =
-        wait.status === "waiting_limit" ? "waiting on a model limit" : "waiting for owner";
-      const question =
-        wait.status === "waiting_input"
-          ? await findPendingAsk(db, { threadId: scope.threadId, runId: wait.id })
-          : undefined;
+      const { title, status, question } = await describeOwnerWaitingTask(db, wait);
+      const label = status === "waiting_limit" ? "waiting on a model limit" : "waiting for owner";
       const card = question
-        ? ` · ${JSON.stringify(question.pendingAsk.text.slice(0, 240))} (message ${JSON.stringify(question.messageId)})`
+        ? ` · ${JSON.stringify(question.text)} (message ${JSON.stringify(question.messageId)})`
         : "";
-      return `${JSON.stringify(title || "Untitled")} · ${status}${card}`;
+      return `${JSON.stringify(title)} · ${label}${card}`;
     }),
   );
   if (waits.length > CURRENT_WORK_LIST_LIMIT) lines.push(CURRENT_WORK_LIMIT_NOTE);

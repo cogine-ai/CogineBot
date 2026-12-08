@@ -9,6 +9,7 @@ import type { PrismaClient } from "@rakazo/db";
 import { createDb, createThreadEvents } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { messageBot, returnBotMessageOutcome } from "./bot-messages.js";
+import { CURRENT_WORK_LIMIT_NOTE, CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
 import type { ExecutorDeps } from "./executor.js";
 import { createRunExecutor } from "./executor.js";
 import { FakeSandboxProvider } from "./fake-sandbox.js";
@@ -32,7 +33,11 @@ import { taskCatalogFromTool } from "./task-catalog.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
-import { loadTaskOwnerMessages, taskOwnerMessageContext } from "./task-context.js";
+import {
+  loadTaskOwnerMessages,
+  ownerWaitingTaskLines,
+  taskOwnerMessageContext,
+} from "./task-context.js";
 
 const describePostgres =
   process.env.VERIFY_DATABASE && databaseUrl ? describe.sequential : describe.skip;
@@ -702,6 +707,64 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     await expect(ownerTeammateTaskLines(prisma, scope)).resolves.toEqual([
       expect.stringContaining("Older request"),
     ]);
+  });
+
+  it("recovers an omitted routine question through the next tracked-work page", async () => {
+    const f = await fixture();
+    const scope = {
+      spaceId: f.spaceId,
+      userId: f.spaceId,
+      botId: f.coder.bot.id,
+      threadId: f.coder.thread.id,
+    };
+    const task = await prisma.task.create({
+      data: { ...scope, prompt: "Routine check", status: "running" },
+    });
+    const ids = Array.from({ length: CURRENT_WORK_LIST_LIMIT + 1 }, () => randomUUID());
+    const time = Date.now();
+    await prisma.run.createMany({
+      data: ids.map((id, index) => ({
+        ...scope,
+        id,
+        taskId: task.id,
+        trigger: "routine",
+        status: "waiting_input",
+        createdAt: new Date(time + index),
+      })),
+    });
+    const omittedId = ids.at(-1)!;
+    const card = await prisma.message.create({
+      data: {
+        threadId: scope.threadId,
+        runId: omittedId,
+        botId: scope.botId,
+        seq: 100,
+        role: "bot",
+        blocks: [{ kind: "ask", status: "pending", text: "Which date should I use?" }],
+      },
+    });
+
+    const summary = await ownerWaitingTaskLines(prisma, scope, f.coderRun.id);
+    expect(summary.at(-1)).toBe(CURRENT_WORK_LIMIT_NOTE);
+    expect(summary.join("\n")).not.toContain(card.id);
+
+    const input = { ...scope, tools: [], workThreadId: scope.threadId, workAssignees: true };
+    const first = await taskCatalogFromTool({ prisma }, input);
+    expect(first.workAssignees).toHaveLength(CURRENT_WORK_LIST_LIMIT);
+    expect(first.workAssigneesPage?.nextOffset).toBe(CURRENT_WORK_LIST_LIMIT);
+    const second = await taskCatalogFromTool(
+      { prisma },
+      { ...input, workAssigneesOffset: first.workAssigneesPage?.nextOffset },
+    );
+    expect(second.workAssignees).toContainEqual({
+      id: omittedId,
+      botId: scope.botId,
+      kind: "chat",
+      title: "Routine check",
+      status: "waiting_input",
+      question: { messageId: card.id, text: "Which date should I use?" },
+    });
+    expect(second.workAssigneesPage?.nextOffset).toBeNull();
   });
 
   it("recalls a request before it starts and refuses one being worked on", async () => {

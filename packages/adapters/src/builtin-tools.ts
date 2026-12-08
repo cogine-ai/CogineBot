@@ -862,7 +862,13 @@ export const builtinAgentTools: ConnectorTool[] = [
       properties: {
         workAssignees: {
           type: "boolean",
-          description: "Include tracked work and its assigned Bot IDs for the owner in this Space.",
+          description:
+            "Include tracked work and its assigned Bot IDs, with pending questions in this chat.",
+        },
+        workAssigneesOffset: {
+          type: "integer",
+          minimum: 0,
+          description: "Tracked work page offset from workAssigneesPage.nextOffset.",
         },
         skillsQuery: {
           type: "string",
