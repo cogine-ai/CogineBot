@@ -19,6 +19,7 @@ import {
   modelConnectionPrompt,
   plainTextFromMarkdown,
   replyAttachment,
+  TAKEOVER_COMPUTER_PENDING_STATE,
   TAKEOVER_REMINDER_TEXT,
   withoutLegacyPageCardFallbacks,
   withPageReplyContext,
@@ -1043,12 +1044,12 @@ Tell me what you’re building and I’ll set them up.`
                   </span>
                   <span
                     className={
-                      block.state === "Needs you"
+                      block.state === TAKEOVER_COMPUTER_PENDING_STATE
                         ? "rounded-full bg-warning/15 px-[11px] py-1 text-[13px] text-warning"
                         : "rounded-full bg-success/15 px-[11px] py-1 text-[13px] text-success"
                     }
                   >
-                    {block.state === "Needs you" ? (
+                    {block.state === TAKEOVER_COMPUTER_PENDING_STATE ? (
                       <Trans context="computer takeover">Needs you</Trans>
                     ) : (
                       block.state
