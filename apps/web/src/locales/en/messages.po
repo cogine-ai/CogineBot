@@ -5171,7 +5171,11 @@ msgid "Starting…"
 msgstr "Starting…"
 
 #: src/pages/ActivityList.tsx
+msgid "Status"
+msgstr "Status"
+
 #: src/pages/Board.tsx
+msgctxt "ticket board"
 msgid "Status"
 msgstr "Status"
 

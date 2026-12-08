@@ -1,58 +1,100 @@
 import { expect, test } from "@playwright/test";
 import { captureScreenshot, completeOnboarding, createNamedBot, signup } from "./helpers";
 
-test("board creates a ticket and opens it", async ({ page }, testInfo) => {
-  test.skip(
-    process.env.TICKET_BOARD_ENABLED !== "true",
-    "Optional board is disabled for this integration.",
-  );
-  await page.setViewportSize({ width: 1440, height: 900 });
-  const stamp = Date.now();
-  const title = "Ship the board";
-  const description = "Track the kanban launch.";
-  await signup(page, `board-${stamp}@rakazo.test`, "password12", "Board QA");
-  await completeOnboarding(page);
-  await createNamedBot(page, "Planner");
+const copy = {
+  en: {
+    board: "Board",
+    newTicket: "New ticket",
+    title: "Title",
+    description: "Description",
+    owner: "Owner",
+    create: "Create",
+    empty: "No tickets yet",
+    status: "Status",
+    priority: "Priority",
+    comment: "Comment",
+  },
+  "zh-CN": {
+    board: "看板",
+    newTicket: "新建工单",
+    title: "标题",
+    description: "描述",
+    owner: "负责人",
+    create: "创建",
+    empty: "暂无工单",
+    status: "状态",
+    priority: "优先级",
+    comment: "评论",
+  },
+};
 
-  await page.getByTestId("user-menu-trigger").click();
-  await page.getByRole("button", { name: "Board", exact: true }).click();
-  await expect(page).toHaveURL(/\/app\/board$/);
-  await expect(page.getByTestId("board-columns")).toBeVisible();
-  await expect(page.getByText("No tickets yet", { exact: true })).toBeVisible();
-  const board = page.getByTestId("board-columns");
-  expect(await board.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
-  await expect(page.getByRole("heading", { name: "Won't do", exact: true })).toBeInViewport();
-  await page.setViewportSize({ width: 800, height: 900 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
-    true,
-  );
-  expect(
-    await board.evaluate(
-      (node) => node.parentElement!.scrollWidth > node.parentElement!.clientWidth,
-    ),
-  ).toBe(true);
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await captureScreenshot(page, testInfo, "board-kanban");
+for (const [locale, labels] of Object.entries(copy)) {
+  test(`board creates a ticket and opens it (${locale})`, async ({ page }, testInfo) => {
+    test.skip(
+      process.env.TICKET_BOARD_ENABLED !== "true",
+      "Optional board is disabled for this integration.",
+    );
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const stamp = Date.now();
+    const title = "Ship the board";
+    const description = "Track the kanban launch.";
+    await signup(page, `board-${stamp}@rakazo.test`, "password12", "Board QA");
+    await completeOnboarding(page);
+    await createNamedBot(page, "Planner");
 
-  await page.getByRole("button", { name: "New ticket", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "New ticket" });
-  await dialog.getByLabel("Title").fill(title);
-  await dialog.getByLabel("Description").fill(description);
-  const owner = dialog.getByLabel("Owner");
-  await expect(owner.locator("option", { hasText: "Planner" })).toHaveCount(1);
-  await owner.selectOption({ label: "Planner" });
-  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+    await page.evaluate((value) => localStorage.setItem("rakazo.uiLocale", value), locale);
+    await page.reload();
+    await page.getByTestId("user-menu-trigger").click();
+    await page.getByRole("button", { name: labels.board, exact: true }).click();
+    await expect(page).toHaveURL(/\/app\/board$/);
+    await expect(page.getByRole("heading", { name: labels.board, exact: true })).toBeVisible();
+    await expect(page.getByTestId("board-columns")).toBeVisible();
+    await expect(page.getByText(labels.empty, { exact: true })).toBeVisible();
+    const board = page.getByTestId("board-columns");
+    expect(await board.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await expect(page.getByRole("heading", { name: "Won't do", exact: true })).toBeInViewport();
+    await page.setViewportSize({ width: 800, height: 900 });
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+    expect(
+      await board.evaluate(
+        (node) => node.parentElement!.scrollWidth > node.parentElement!.clientWidth,
+      ),
+    ).toBe(true);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await captureScreenshot(page, testInfo, "board-kanban");
 
-  await expect(dialog).toBeHidden();
-  const card = page.locator("[data-testid^='board-card-']").filter({ hasText: title });
-  await expect(card).toBeVisible();
-  await expect(card).toContainText("Planner");
-  await captureScreenshot(page, testInfo, "board-ticket-created");
+    await page.getByRole("button", { name: labels.newTicket, exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: labels.newTicket });
+    await expect(
+      dialog.getByRole("combobox", { name: labels.priority, exact: true }),
+    ).toBeVisible();
+    await captureScreenshot(page, testInfo, "board-ticket-form");
+    await dialog.getByLabel(labels.title).fill(title);
+    await dialog.getByLabel(labels.description).fill(description);
+    const owner = dialog.getByLabel(labels.owner);
+    await expect(owner.locator("option", { hasText: "Planner" })).toHaveCount(1);
+    await owner.selectOption({ label: "Planner" });
+    await dialog.getByRole("button", { name: labels.create, exact: true }).click();
 
-  await card.click();
-  const detail = page.getByRole("dialog", { name: title });
-  await expect(detail.getByLabel("Title")).toHaveValue(title);
-  await expect(detail.getByTestId("ticket-description")).toHaveValue(description);
-  await expect(detail.getByTestId("ticket-comments")).toBeVisible();
-  await captureScreenshot(page, testInfo, "board-ticket-detail");
-});
+    await expect(dialog).toBeHidden();
+    const card = page.locator("[data-testid^='board-card-']").filter({ hasText: title });
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("Planner");
+    await captureScreenshot(page, testInfo, "board-ticket-created");
+
+    await card.click();
+    const detail = page.getByRole("dialog", { name: title });
+    await expect(detail.getByLabel(labels.title)).toHaveValue(title);
+    await expect(detail.getByTestId("ticket-description")).toHaveValue(description);
+    await expect(detail.getByTestId("ticket-comments")).toBeVisible();
+    await expect(detail.getByRole("combobox", { name: labels.status, exact: true })).toBeVisible();
+    await expect(
+      detail.getByRole("combobox", { name: labels.priority, exact: true }),
+    ).toBeVisible();
+    await expect(detail.getByRole("textbox", { name: labels.comment, exact: true })).toBeVisible();
+    await expect(detail.getByRole("button", { name: labels.comment, exact: true })).toBeVisible();
+    await captureScreenshot(page, testInfo, "board-ticket-detail");
+  });
+}

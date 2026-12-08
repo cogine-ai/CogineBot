@@ -32,6 +32,14 @@ describe("lingui catalogs", () => {
     expect(english).toContain('msgctxt "computer takeover"\nmsgid "Needs you"\nmsgstr "Needs you"');
   });
 
+  it("translates the sidebar owner attention prefix without changing the work title", () => {
+    const catalog = readFileSync(
+      fileURLToPath(new URL("../locales/zh-CN/messages.po", import.meta.url)),
+      "utf8",
+    );
+    expect(catalog).toContain('msgid "Needs you: {0}"\nmsgstr "需要你：{0}"');
+  });
+
   it("falls back to the English source message when a translation is missing", () => {
     i18n.load("de", {});
     i18n.activate("de");

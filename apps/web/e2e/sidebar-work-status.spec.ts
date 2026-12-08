@@ -52,3 +52,39 @@ test("sidebar keeps the latest message while its avatar shows activity", async (
     await rpc(page, "threads/stop", { botId }).catch(() => undefined);
   }
 });
+
+test("sidebar localizes the owner attention summary", async ({ page }, testInfo) => {
+  await signup(page, `owner-attention-${Date.now()}@rakazo.test`, "password12", "Owner Attention");
+  await completeOnboarding(page);
+
+  const botId = activeBotId(page);
+  const title = "Review draft";
+  await page.route("**/rpc/bots/holdingSummary", (route) =>
+    route.fulfill({
+      json: {
+        json: [
+          {
+            botId,
+            openCount: 1,
+            parkedCount: 0,
+            nextWakeAt: null,
+            standingNextWakeAt: null,
+            attentionTitle: null,
+            ownerAttentionTitle: title,
+            waitKinds: ["owner"],
+          },
+        ],
+      },
+    }),
+  );
+  const row = page.locator(`[data-roster-bot-id="${botId}"]`);
+  for (const [locale, label] of [
+    ["en", `Needs you: ${title}`],
+    ["zh-CN", `需要你：${title}`],
+  ] as const) {
+    await page.evaluate((value) => localStorage.setItem("rakazo.uiLocale", value), locale);
+    await page.reload();
+    await expect(row.getByText(label, { exact: true })).toBeVisible();
+    await captureSidebarRoster(page, testInfo, `sidebar-owner-attention-${locale}`);
+  }
+});
