@@ -242,7 +242,7 @@ function renderBotMessageWake(args: BotMessageWake, separateReplies = false): st
     const resultTool = `message_bot with bot_id ${safeId} and intent=result`;
     const reply = separateReplies
       ? `A separate result for this sender can be delivered via ${resultTool}.`
-      : `Your result is delivered to ${safeName}. ${resultTool} can also return a result with attachments. An explicit result replaces the automatic return.`;
+      : `Your result is automatically returned to ${safeName}. ${resultTool} can also return a result with attachments. An explicit result replaces the automatic return.`;
     action = `This is a ${intent}. ${reply}`;
   } else {
     action = `This is ${intent === "fyi" ? "an FYI" : `a ${intent}`}.`;
