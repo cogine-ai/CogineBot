@@ -95,6 +95,7 @@ import {
   appendTextSegment,
   appendToolCallSegment,
   applyJudgeDecision,
+  askUserActions,
   assertTransition,
   BOT_NOTIFICATION_PREVIEW_MAX_CHARS,
   botMessageContext,
@@ -161,6 +162,7 @@ import {
   authorizeCollaborationRunStart,
   BOT_COLLABORATION_ORIGINS,
   beginRoutineRetryExecution,
+  cancelRunsInTransaction,
   checkMemoryWritePolicy,
   claimDelegatedApprovedEffect,
   claimRunQuotaResume,
@@ -210,6 +212,8 @@ import {
   SpaceLimitError,
   searchHistory,
   settleReleasedTakeoverCards,
+  WORK_POOL_REVOKE_CHOICE,
+  WORK_POOL_SHARE_CHOICE,
   withCrossChatHistoryBudget,
   withTransactionRetry,
 } from "@rakazo/db";
@@ -248,6 +252,7 @@ import {
   connectorApprovalFromEffect,
   createApprovedEffectReplayQueue,
   DENIED_ACTION_ERROR,
+  decisionPausedToolResult,
   isToolPauseResult,
   replaceCompletedExternalEffectResult,
   resolveDuplicateEffectGate,
@@ -784,7 +789,8 @@ import { withAbort } from "./web-ssrf.js";
 import { webFetchFromTool, webSearchFromTool } from "./web-tools.js";
 import type { WorkPool, WorkPoolOwnerNotice } from "./work-pool.js";
 import { workPoolNoticeCoveredByTurnNotification } from "./work-pool.js";
-import { isWorkPoolTool } from "./work-pool-tools.js";
+import { parseWorkPoolCard } from "./work-pool-card.js";
+import { isWorkPoolTool, WORK_POOL_GUIDANCE } from "./work-pool-tools.js";
 
 export {
   APPROVED_EFFECT_REPLAY_ORDER,
@@ -871,6 +877,7 @@ const READ_ONLY_AGENT_TOOLS = new Set([
   "ticket_get",
   "work_pool_list",
   "work_pool_read",
+  "work_pool_decision",
   "skill_read",
   "web_search",
   "web_fetch",
@@ -1321,6 +1328,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
       });
       if (!routine?.active || routine.nextRunAt?.getTime() !== scheduledAt.getTime()) return;
       if (await deferFutureRoutine(deps.jobs, routineId, scheduledAt, deps.routineClock)) return;
+      const card = await deps.workPool?.routineCard(routine);
+      if (routine.workPoolCard && !card) return;
+      if (card) {
+        const state = await deps.workPool?.checkCard(card, routine);
+        if (state === "unknown" && card.observation)
+          await deps.workPool?.observationBlocked(card, routine);
+        if (state !== "open") return;
+      }
       const bot = await deps.prisma.bot.findUnique({
         where: { id: routine.botId },
         include: { thread: true },
@@ -1387,6 +1402,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         userId: routine.userId,
       });
       const claimed = await deps.prisma.$transaction(async (tx) => {
+        if (card && !(await deps.workPool?.admitCard(tx, card, routine))) return null;
         if (routine.groupScoped && !(await lockActiveRoutineGroup(tx, routine))) return null;
         const updated = await tx.routine.updateMany({
           where: {
@@ -1396,6 +1412,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             crons: { equals: routine.crons },
             timezone: routine.timezone,
             intervalBased: routine.intervalBased,
+            ...(card && { updatedAt: routine.updatedAt }),
             ...(routine.groupScoped
               ? { threadId: routine.threadId, thread: { is: groupOrigin } }
               : {}),
@@ -1466,6 +1483,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             trigger: "routine",
             routineId: routine.id,
             clientNonce: timerNonce,
+            ...(card && { workPoolCard: card }),
             ...routineRunModelPin(current),
           },
         });
@@ -1581,6 +1599,43 @@ export function createRunExecutor(deps: ExecutorDeps) {
         (!run.leaseExpiresAt || run.leaseExpiresAt.getTime() > Date.now())
       )
         return;
+      const sourceRoutine =
+        run.routineId && deps.workPool
+          ? await deps.prisma.routine.findFirst({
+              where: {
+                id: run.routineId,
+                botId: run.botId,
+                userId: run.userId,
+                spaceId: run.spaceId,
+              },
+            })
+          : null;
+      const executionCard =
+        parseWorkPoolCard(run.workPoolCard) ??
+        (sourceRoutine ? await deps.workPool?.routineCard(sourceRoutine) : undefined) ??
+        (run.holdingId ? await deps.workPool?.holdingCard(run, run.holdingId) : undefined) ??
+        (run.origin === WORK_POOL_TRIGGER ? await deps.workPool?.linkedRunCard(run) : undefined);
+      if (run.workPoolCard || executionCard) {
+        const state =
+          executionCard &&
+          (!(run.trigger === "routine" && executionCard.observation) ||
+            (sourceRoutine?.active && sourceRoutine.latestRunId === run.id))
+            ? await deps.workPool?.checkCard(executionCard, run)
+            : "stopped";
+        if (state !== "open") {
+          if (state === "stopped") {
+            await deps.prisma.$transaction(async (tx) => {
+              await tx.$queryRaw`SELECT id FROM runs WHERE id = ${run.id} FOR UPDATE`;
+              const current = await tx.run.findFirst({
+                where: { id: run.id, status: run.status, leaseFence: run.leaseFence },
+                select: { id: true, taskId: true },
+              });
+              if (current) await cancelRunsInTransaction(tx, [current], new Date());
+            });
+          }
+          return;
+        }
+      }
       const quotaResumeKind = quotaWait?.humanResume;
       let { resumeCheckpoint, heldForTakeover, resumeHeldLease, takeoverResume } =
         takeoverContinuePlan({
@@ -1706,6 +1761,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           },
           data: {
             status: "leased",
+            ...(executionCard && { workPoolCard: executionCard }),
             leaseOwner: workerId,
             leaseFence: fence,
             leaseExpiresAt: new Date(Date.now() + 5 * 60_000),
@@ -1740,6 +1796,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
           data: { status: "running" },
         });
         return started.count === 1;
+      };
+      const claimCardRun = async (tx: Prisma.TransactionClient) => {
+        if (executionCard) {
+          if (!(await deps.workPool?.admitCard(tx, executionCard, run))) return false;
+          if (executionCard.observation && run.trigger === "routine") {
+            const match = await tx.$queryRaw<{ id: string }[]>`
+              SELECT id FROM routines WHERE id = ${run.routineId} AND active
+                AND "latestRunId" = ${run.id} AND "spaceId" = ${run.spaceId}
+                AND "botId" = ${run.botId} AND "userId" = ${run.userId}
+              FOR SHARE
+            `;
+            if (!match.length) return false;
+          }
+        }
+        return claimAndStart(tx);
       };
       const lockPrivateAdmissionThread = async (tx: Prisma.TransactionClient) => {
         // Stop and history writes lock the thread before changing its runs.
@@ -1793,12 +1864,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   select: { id: true },
                 });
                 if (competing) return false;
-                return claimAndStart(tx);
+                return claimCardRun(tx);
               }),
             ),
           );
         } else {
-          started = await claimAndStart(deps.prisma);
+          started = executionCard
+            ? await deps.prisma.$transaction(claimCardRun)
+            : await claimAndStart(deps.prisma);
           if (
             started &&
             run.origin === "human" &&
@@ -3251,6 +3324,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 context.signal,
               );
         const workPoolRoot = workPoolAssignment?.runId;
+        let currentWorkPoolCard =
+          executionCard ?? (await deps.workPool?.runCard(workPoolRun, workPoolBindingId));
+        const quietWorkPoolTurn = () =>
+          Boolean(currentWorkPoolCard || run.workPoolMessageRootId) &&
+          run.trigger !== "user" &&
+          run.trigger !== "follow_up";
         const workPoolMessageReport = Boolean(
           run.workPoolReportStatus &&
             (await deps.workPool?.canReportMessage(workPoolRun).catch(() => false)),
@@ -3262,7 +3341,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
         flushWorkPoolHumanStageFallbacks = async () => {
           const pending = pendingWorkPoolOwnerNotices.splice(0);
           for (const notice of pending) {
-            if (workPoolNoticeCoveredByTurnNotification(notice, turnOwnerNotifications)) continue;
+            if (
+              !notice.itemId &&
+              workPoolNoticeCoveredByTurnNotification(notice, turnOwnerNotifications)
+            )
+              continue;
             await deps.workPool?.deliverOwnerFallback(notice);
           }
         };
@@ -3799,6 +3882,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         }) => {
           if (
             scripted ||
+            quietWorkPoolTurn() ||
             historyEvidence !== undefined ||
             (allowSilentPeerStatus && !options?.beforeHumanInput)
           )
@@ -5281,6 +5365,35 @@ export function createRunExecutor(deps: ExecutorDeps) {
             );
           const memoryWriteGated =
             !viaConnector && (await memoryWriteNeedsApproval(name, () => trust.isTainted()));
+          const observationUntil =
+            name === "schedule_create" && typeof args.observationUntil === "string"
+              ? args.observationUntil
+              : undefined;
+          const explicitScheduleCard =
+            name === "schedule_create" && typeof args.workPoolItemId === "string"
+              ? args.workPoolItemId.trim()
+              : undefined;
+          if (observationUntil !== undefined && !explicitScheduleCard) {
+            return { error: "Provide the card ID for this observation." };
+          }
+          const scheduleItemId =
+            name === "schedule_create"
+              ? explicitScheduleCard || currentWorkPoolCard?.itemId
+              : undefined;
+          const scheduleCreateCard = scheduleItemId
+            ? await deps.workPool?.scheduleCard(
+                workPoolRun,
+                scheduleItemId,
+                workPoolBindingId,
+                observationUntil,
+                typeof args.observationStageVersion === "string"
+                  ? args.observationStageVersion
+                  : undefined,
+              )
+            : undefined;
+          if (scheduleItemId && !scheduleCreateCard)
+            return { error: "Work pool item unavailable." };
+          if (scheduleCreateCard && "error" in scheduleCreateCard) return scheduleCreateCard;
           const scheduleUpdateTarget =
             name === "schedule_update"
               ? {
@@ -5349,6 +5462,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             (batch !== undefined && !batch.complete) ||
             routineSitesToReview.length > 0 ||
             historyActionNeedsApproval ||
+            (name === "schedule_create" && typeof args.observationUntil === "string") ||
             toolRequiresExplicitApproval(name);
           const mcpServerGroup =
             liveRoute?.connectorId === "mcp" ? connectorTool?.route?.catalogGroup : undefined;
@@ -6676,11 +6790,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   detail: sharedPageUpdate.detail,
                 },
                 allowSiteAlways:
+                  observationUntil === undefined &&
                   !historyActionNeedsApproval &&
                   !approvalResolved.matchingRules.some(
                     (rule) => rule.matchKind === "site" && rule.effect === "require_approval",
                   ),
                 allowToolAlways:
+                  observationUntil === undefined &&
                   !historyActionNeedsApproval &&
                   !routineUpdateGated &&
                   !pendingScheduleApproval &&
@@ -7965,12 +8081,30 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           const holdingToolDeps = {
             prisma: deps.prisma,
+            admitCardCheck: (
+              tx: Prisma.TransactionClient,
+              card: NonNullable<typeof currentWorkPoolCard>,
+            ) => deps.workPool?.admitCard(tx, card, run) ?? Promise.resolve(false),
             onNextWakeScheduled: async (holdingId: string, nextWakeAt: Date) => {
               await deps.jobs.enqueue(holdingWakeJob({ holdingId }, nextWakeAt)).catch(() => {
                 getLogger().warn("Holding wake scheduling deferred to reconciliation");
               });
             },
           };
+          const explicitHoldingCard =
+            typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : undefined;
+          const holdingItemId =
+            name === "holding_add" || name === "holding_update"
+              ? explicitHoldingCard || currentWorkPoolCard?.itemId
+              : undefined;
+          const holdingCard = holdingItemId
+            ? await deps.workPool?.scheduleCard(workPoolRun, holdingItemId, workPoolBindingId)
+            : name === "holding_update" && args.id !== "standing"
+              ? await deps.workPool?.holdingCard(run, String(args.id ?? ""))
+              : undefined;
+          if (holdingItemId && !holdingCard)
+            return finish({ error: "Work pool item unavailable." });
+          if (holdingCard && "error" in holdingCard) return finish(holdingCard);
           if (name === "holding_add") {
             const created = await addHoldingFromTool(holdingToolDeps, {
               spaceId: run.spaceId,
@@ -7982,6 +8116,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               threadId: thread.groupId ? null : thread.id,
               status: args.status !== undefined ? String(args.status) : undefined,
               next: args.next as HoldingNextInput | undefined,
+              workPoolCard: holdingCard,
             });
             const workPoolItemId =
               typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : "";
@@ -8004,6 +8139,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               appendNotes: args.appendNotes !== undefined ? String(args.appendNotes) : undefined,
               replaceInNotes: args.replaceInNotes as { old: string; new: string } | undefined,
               next: args.next as HoldingNextInput | undefined,
+              workPoolCard: holdingCard,
             });
             const workPoolItemId =
               typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : "";
@@ -8087,6 +8223,78 @@ export function createRunExecutor(deps: ExecutorDeps) {
             });
             return finish(removed);
           }
+          if (name === "work_pool_decision") {
+            if (!deps.workPool) return { error: "Work pool unavailable." };
+            const question =
+              typeof args.question === "string"
+                ? redactSecrets(args.question, runSecrets).trim()
+                : "";
+            const options = Array.isArray(args.options)
+              ? args.options.map((option: unknown) =>
+                  typeof option === "string" ? redactSecrets(option, runSecrets).trim() : "",
+                )
+              : [];
+            const asking = Boolean(question || options.length);
+            if (
+              asking &&
+              (!question ||
+                question.length > 240 ||
+                options.length < 2 ||
+                options.length > 3 ||
+                options.some((option) => !option || option.length > 80) ||
+                new Set(options).size !== options.length)
+            ) {
+              return { error: "Provide a short question and two or three distinct choices." };
+            }
+            const decision = await deps.workPool.decision(
+              workPoolRun,
+              {
+                itemId: typeof args.itemId === "string" ? args.itemId.trim() : undefined,
+                point: String(args.point ?? ""),
+                ask: asking,
+                change: args.change === true,
+              },
+              workPoolBindingId,
+              context.signal,
+            );
+            if (!decision || !("prompt" in decision) || !decision.prompt)
+              return decision ?? { error: "Work pool decision unavailable." };
+            const actions = askUserActions(
+              [
+                ...options.map((option) => WORK_POOL_SHARE_CHOICE + option),
+                ...(args.change === true ? [WORK_POOL_REVOKE_CHOICE] : []),
+              ],
+              false,
+            );
+            const prompt = decision.prompt;
+            const pause = await requestPause(async () => {
+              if (!(await renewRunLease(deps, runId, workerId, fence))) return false;
+              return await pauseRunForInput(
+                {
+                  spaceId: run.spaceId,
+                  threadId: thread.id,
+                  botId: bot.id,
+                  runId,
+                  attemptId: attempt.id,
+                  leaseOwner: workerId,
+                  leaseFence: fence,
+                  blocks: [{ kind: "ask", text: question, status: "pending", actions }],
+                  offeredActions: actions,
+                  workPoolDecision: prompt,
+                  ...(isSteeringContinuation && lastScriptedState
+                    ? { scriptedState: scriptedStateJson(lastScriptedState) }
+                    : {}),
+                },
+                executionId,
+              );
+            }, observer?.beforeInputPause);
+            if (pause.owned && !pause.result) {
+              pauseRequest = undefined;
+              return { status: "pending" };
+            }
+            approvalPausePending = true;
+            return decisionPausedToolResult();
+          }
           if (isWorkPoolTool(name)) {
             if (!deps.workPool) return { error: "Work pool unavailable" };
             const redactedUpdate =
@@ -8125,6 +8333,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 data: { workPoolReportStatus: status },
               });
               if (saved.count === 1) reportStatus = status;
+            }
+            if (name === "work_pool_claim" && "owner" in result) {
+              currentWorkPoolCard = await deps.workPool.runCard(workPoolRun, workPoolBindingId);
             }
             return finish(result);
           }
@@ -8186,6 +8397,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             );
           }
           if (name === "schedule_create") {
+            if (observationUntil !== undefined && !claimedApproval) {
+              return finish({ error: "This observation needs the owner's approval." });
+            }
             let scheduleTimezone = args.timezone
               ? String(args.timezone)
               : await savedUserTimezone(deps.prisma, run.userId);
@@ -8209,6 +8423,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ],
               timezone: scheduleTimezone ?? undefined,
               schedule: scheduleTimingArguments(args),
+              workPoolCard: scheduleCreateCard,
+              admitWorkPoolCard: (tx, proposed) =>
+                deps.workPool?.admitCard(tx, proposed, run) ?? Promise.resolve(false),
               t3ThreadId:
                 typeof args.t3ThreadId === "string" && args.t3ThreadId.trim()
                   ? args.t3ThreadId
@@ -8222,6 +8439,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 ...scheduleUpdateTarget,
                 requireRecurring: recurringScheduleUpdateAuthorized,
                 requireBotSchedule: botScheduleUpdateAuthorized,
+                admitExistingWorkPoolCard: deps.workPool?.admitRoutineUpdate,
                 name: typeof args.name === "string" ? args.name : undefined,
                 prompt: typeof args.prompt === "string" ? args.prompt : undefined,
                 active: typeof args.active === "boolean" ? args.active : undefined,
@@ -9478,6 +9696,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             });
           }
           if (name === "message_user") {
+            if (quietWorkPoolTurn()) return finish({ ok: true, sent: false });
             const rawMessage = String(args.message ?? "").trim();
             if (!rawMessage) return finish({ error: "message is required" });
             if (allowSilentPeerStatus) {
@@ -9538,9 +9757,32 @@ export function createRunExecutor(deps: ExecutorDeps) {
             });
           }
           if (name === "notify_owner") {
+            if (run.workPoolMessageRootId)
+              return finish({ error: "Report the result on the assigned work pool card." });
             const rawText = redactSecrets(String(args.text ?? ""), runSecrets);
             if (containsSecret(rawText, runSecrets)) {
               return finish({ error: "Refusing to send a secret in a notification." });
+            }
+            const explicitCard =
+              typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : "";
+            const cardId =
+              explicitCard ||
+              currentWorkPoolCard?.itemId ||
+              pendingWorkPoolOwnerNotices.at(-1)?.itemId;
+            if (cardId) {
+              if (currentWorkPoolCard && currentWorkPoolCard.itemId !== cardId)
+                return finish({ error: "This run belongs to another work pool item." });
+              const result = await deps.workPool?.notifyCard(
+                workPoolRun,
+                {
+                  itemId: cardId,
+                  kind: String(args.kind ?? ""),
+                  text: rawText,
+                },
+                workPoolBindingId,
+                context.signal,
+              );
+              return finish(result ?? { error: "Work pool item unavailable." });
             }
             const result = await notifyOwnerFromTool(
               {
@@ -9985,7 +10227,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ) {
               // Watching is best effort; a failure here must not undo the finished call.
               await recordT3ThreadBinding(
-                { prisma: deps.prisma, jobs: deps.jobs, events: deps.events },
+                {
+                  prisma: deps.prisma,
+                  jobs: deps.jobs,
+                  events: deps.events,
+                  mayCheckCard: deps.workPool?.mayCheckT3Card,
+                },
                 {
                   spaceId: run.spaceId,
                   userId: run.userId,
@@ -9993,6 +10240,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   threadId: thread.id,
                   serverId: t3Route.resourceId,
                   workPoolRunId: workPoolRoot,
+                  ...(currentWorkPoolCard && {
+                    workPoolCard: {
+                      poolId: currentWorkPoolCard.poolId,
+                      itemId: currentWorkPoolCard.itemId,
+                    },
+                  }),
                   ...(workPoolBindingId && { workPoolWakeBindingId: workPoolBindingId }),
                   toolName: t3Route.toolName,
                   args: dispatchCall.args,
@@ -10465,7 +10718,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       )}.`,
                     ].join("\n")
                   : undefined,
-                replyGuidance: runReplyGuidance(run.trigger),
+                replyGuidance:
+                  quietWorkPoolTurn() && currentWorkPoolCard
+                    ? WORK_POOL_GUIDANCE
+                    : runReplyGuidance(run.trigger),
                 disabledBuiltinTools,
               })
                 .filter((instruction): instruction is string => Boolean(instruction))
@@ -10896,6 +11152,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               });
             } else if (event.type === "ask") {
               if (historyEvidence !== undefined && !(await canReadMyChats())) continue;
+              if (run.workPoolCard || run.workPoolMessageRootId) continue;
               const pause = await requestPause(async () => {
                 if (!(await renewRunLease(deps, runId, workerId, fence))) return false;
                 const questions = [event, ...(event.additionalQuestions ?? [])];
@@ -11363,14 +11620,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 publishedTerminalSubagent || publishedMidTurnUserMessage || acknowledgedOnly,
             });
           }
-          const blocks = handedOff
-            ? []
-            : finalBlocksAfterMidTurnProgress(
-                redactBlocks(completionBlocks, runSecrets),
-                publishedMidTurnUserMessage ||
-                  runAllowsSilentEmpty(run.trigger) ||
-                  acknowledgedOnly,
-              );
+          const blocks =
+            handedOff || quietWorkPoolTurn()
+              ? []
+              : finalBlocksAfterMidTurnProgress(
+                  redactBlocks(completionBlocks, runSecrets),
+                  publishedMidTurnUserMessage ||
+                    runAllowsSilentEmpty(run.trigger) ||
+                    acknowledgedOnly,
+                );
           const references = historyEvidence?.originals.length
             ? historyEvidence.originals
             : historyEvidence?.search;
@@ -11452,6 +11710,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             completed.historyRevoked ? HISTORY_SOURCE_UNAVAILABLE : text,
           );
           if (
+            (!currentWorkPoolCard || run.trigger === "user" || run.trigger === "follow_up") &&
             runSendsFinishNotification(run.trigger) &&
             notifyBody &&
             !completed.continuationRunId

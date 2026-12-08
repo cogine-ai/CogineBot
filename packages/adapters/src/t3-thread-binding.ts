@@ -34,6 +34,7 @@ import {
 } from "./t3-wake-delivery.js";
 
 export type T3WatchDeps = {
+  mayCheckCard?: (bindingId: string) => Promise<boolean>;
   prisma: PrismaClient;
   jobs: JobPublisher;
   events: Pick<ThreadEvents, "append" | "notify">;
@@ -84,6 +85,7 @@ export type T3BindingInput = {
   threadId: string;
   serverId: string;
   workPoolRunId?: string;
+  workPoolCard?: { poolId: string; itemId: string };
   /** The source binding must still belong to this assignment when the receipt arrives. */
   workPoolWakeBindingId?: string;
   toolName: string;
@@ -118,7 +120,8 @@ function isT3ToolError(result: unknown): boolean {
  * A send re-arms a binding that had settled.
  */
 export async function recordT3ThreadBinding(
-  deps: Pick<T3WatchDeps, "prisma" | "jobs"> & Partial<Pick<T3WatchDeps, "events">>,
+  deps: Pick<T3WatchDeps, "prisma" | "jobs" | "mayCheckCard"> &
+    Partial<Pick<T3WatchDeps, "events">>,
   input: T3BindingInput,
 ): Promise<string | undefined> {
   if (!T3_BINDING_TOOLS.has(input.toolName)) return undefined;
@@ -185,12 +188,14 @@ export async function recordT3ThreadBinding(
         ...(title ? { title } : {}),
         ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
         ...(input.holdingId ? { holdingId: input.holdingId } : {}),
+        ...(input.workPoolCard ? { workPoolCard: input.workPoolCard } : {}),
         ...state,
       },
       update: {
         ...(title ? { title } : {}),
         ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
         ...(input.holdingId ? { holdingId: input.holdingId } : {}),
+        ...(input.workPoolCard ? { workPoolCard: input.workPoolCard } : {}),
         ...state,
       },
       select: { id: true },
@@ -272,7 +277,8 @@ export async function recordT3ThreadBinding(
       getLogger().warn("Work pool reassignment notice deferred to catch-up");
     });
   }
-  await scheduleWatch(deps, committed.binding.id, nextCheckAt);
+  if (!deps.mayCheckCard || (await deps.mayCheckCard(committed.binding.id)))
+    await scheduleWatch(deps, committed.binding.id, nextCheckAt);
   return committed.binding.id;
 }
 
@@ -576,6 +582,7 @@ export async function applyT3Observation(
   observation: T3Observation,
   options: { pushHealthy?: boolean; observedBindingAt?: Date } = {},
 ): Promise<T3ApplyResult | undefined> {
+  if (deps.mayCheckCard && !(await deps.mayCheckCard(bindingId))) return;
   const committed = await deps.prisma.$transaction(async (tx) => {
     // Push and poll both land here; the row lock orders them.
     await tx.$queryRaw`SELECT id FROM t3_thread_bindings WHERE id = ${bindingId} FOR UPDATE`;

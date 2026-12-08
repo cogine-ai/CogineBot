@@ -120,6 +120,7 @@ export async function writeWorkPoolConclusionInTransaction(
     },
     select: {
       workPoolItemUrl: true,
+      workPoolCard: true,
       workPoolFinalText: true,
       workPoolResult: true,
       workPoolDeliveryOutcome: true,
@@ -170,6 +171,7 @@ export async function writeWorkPoolConclusionInTransaction(
         : (deliveryOutcome ??
           (run.workPoolFinalText === WORK_POOL_NO_WORK ? "no_work" : "completed"))
       : run.status;
+  if (run.workPoolCard && (outcome === "completed" || outcome === "no_work")) return;
   const botSummary =
     outcome === "completed"
       ? botAuthoredWorkPoolSummary(delivery?.finalText ?? run.workPoolFinalText, link || null)

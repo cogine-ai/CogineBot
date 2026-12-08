@@ -395,6 +395,15 @@ export function approvalPausedToolResult(): ApprovalPausedToolResult {
   };
 }
 
+export function decisionPausedToolResult(): ApprovalPausedToolResult {
+  return {
+    kind: "agent_tool_result",
+    content: [{ type: "text", text: "Waiting for the owner's decision." }],
+    details: { decision: "paused" },
+    terminate: true,
+  };
+}
+
 export function takeoverPausedToolResult(
   state: "paused" | "stopped" = "paused",
   resumable = state === "paused",
@@ -418,10 +427,16 @@ export function isToolPauseResult(result: unknown): result is ApprovalPausedTool
   if (record.kind !== "agent_tool_result") return false;
   const details = record.details;
   if (!details || typeof details !== "object") return false;
-  const pause = details as { approval?: unknown; secret?: unknown; takeover?: unknown };
+  const pause = details as {
+    approval?: unknown;
+    secret?: unknown;
+    takeover?: unknown;
+    decision?: unknown;
+  };
   return (
     pause.approval === "paused" ||
     pause.secret === "paused" ||
+    pause.decision === "paused" ||
     pause.takeover === "paused" ||
     pause.takeover === "stopped"
   );

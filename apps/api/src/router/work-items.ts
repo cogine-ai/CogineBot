@@ -9,6 +9,7 @@ import {
   listNativeRoutineTriggers,
   listPiCatalog,
   nativeSourceJob,
+  parseWorkPoolCard,
   patchRoutineTiming,
   RoutineTimingError,
   repeatStartAt,
@@ -442,6 +443,17 @@ export function createRoutineRoutes({
                   input.modelProvider !== current.modelProvider) ||
                   (input.modelId ?? null) !== current.modelId ||
                   (input.modelCredentialId ?? null) !== current.modelCredentialId));
+            const cardCheck = parseWorkPoolCard(current.workPoolCard);
+            if (
+              cardCheck &&
+              ((active && timing.changed) ||
+                preparedNative !== undefined ||
+                (cardCheck.observation && (input.active === true || authorizationChanged)))
+            ) {
+              throw new ORPCError("BAD_REQUEST", {
+                message: "Change the work pool check from the card's Bot conversation.",
+              });
+            }
             const row = await tx.routine
               .update({
                 where: { id: existing.id, bot: { archivedAt: null } },

@@ -10,6 +10,8 @@ import {
   NOTES_MAX,
   TITLE_MAX,
 } from "./scratchpad-tools.js";
+import type { WorkPoolCard } from "./work-pool-card.js";
+import { parseWorkPoolCard } from "./work-pool-card.js";
 
 export const HOLDING_CLOSE_OUTCOMES = ["done", "handed_off", "dropped"] as const;
 export type HoldingCloseOutcome = (typeof HOLDING_CLOSE_OUTCOMES)[number];
@@ -57,6 +59,7 @@ export type HoldingToolDeps = {
   now?: () => Date;
   onNextWakeScheduled?: (holdingId: string, nextWakeAt: Date) => Promise<void>;
   onHandoffCreated?: (handoff: HoldingHandoffCreated) => Promise<void>;
+  admitCardCheck?: (tx: Prisma.TransactionClient, card: WorkPoolCard) => Promise<boolean>;
 };
 
 function isCloseOutcome(value: string): value is HoldingCloseOutcome {
@@ -311,6 +314,7 @@ export async function addHoldingFromTool(
     threadId?: string | null;
     status?: string;
     next?: HoldingNextInput;
+    workPoolCard?: WorkPoolCard;
   },
 ) {
   const title = input.title.trim();
@@ -340,24 +344,31 @@ export async function addHoldingFromTool(
   }
 
   const nextWakeAt = status === "open" ? (parsedNext?.nextWakeAt ?? null) : null;
-  const row = await deps.prisma.scratchpadItem.create({
-    data: {
-      spaceId: input.spaceId,
-      botId: input.botId,
-      userId: input.userId,
-      kind: "held",
-      title,
-      status,
-      notes,
-      forBotId: input.forBotId?.trim() || null,
-      threadId: input.threadId ?? null,
-      nextWakeAt,
-      cadenceMinutes: status === "open" ? (parsedNext?.cadenceMinutes ?? null) : null,
-      wakeNote: parsedNext?.note ?? "",
-      quietIfNothingNew: parsedNext?.quietIfNothingNew ?? false,
-      planRequired: true,
-    },
-  });
+  const data = {
+    spaceId: input.spaceId,
+    botId: input.botId,
+    userId: input.userId,
+    kind: "held",
+    title,
+    status,
+    notes,
+    forBotId: input.forBotId?.trim() || null,
+    threadId: input.threadId ?? null,
+    nextWakeAt,
+    cadenceMinutes: status === "open" ? (parsedNext?.cadenceMinutes ?? null) : null,
+    wakeNote: parsedNext?.note ?? "",
+    quietIfNothingNew: parsedNext?.quietIfNothingNew ?? false,
+    planRequired: true,
+    ...(input.workPoolCard && { workPoolCard: input.workPoolCard }),
+  };
+  const card = input.workPoolCard;
+  const row =
+    card && nextWakeAt
+      ? await inHoldingTransaction(deps.prisma, async (tx) =>
+          (await deps.admitCardCheck?.(tx, card)) ? tx.scratchpadItem.create({ data }) : null,
+        )
+      : await deps.prisma.scratchpadItem.create({ data });
+  if (!row) return { error: "This card cannot be scheduled for a work pool check." };
 
   if (nextWakeAt) {
     await deps.onNextWakeScheduled?.(row.id, nextWakeAt);
@@ -379,6 +390,7 @@ export async function updateHoldingFromTool(
     title?: string;
     status?: string;
     next?: HoldingNextInput;
+    workPoolCard?: WorkPoolCard;
   } & ScratchpadNotesEdit,
 ) {
   const rawId = input.id.trim();
@@ -448,6 +460,15 @@ export async function updateHoldingFromTool(
       const existing = await tx.scratchpadItem.findFirst({ where: scope });
       if (!existing) return { error: "Holding item not found." } as const;
       const standingItem = isStanding || existing.kind === "standing";
+      if (input.workPoolCard && !standingItem && existing.workPoolCard) {
+        const currentCard = parseWorkPoolCard(existing.workPoolCard);
+        if (
+          currentCard?.itemId !== input.workPoolCard.itemId ||
+          currentCard.poolId !== input.workPoolCard.poolId
+        ) {
+          return { error: "This holding already belongs to another work pool item." } as const;
+        }
+      }
 
       if (standingItem && input.status?.trim() === "parked") {
         return { error: "Your standing item stays open; update its next wake instead." } as const;
@@ -461,9 +482,14 @@ export async function updateHoldingFromTool(
 
       const nextStatus = input.status?.trim() ?? existing.status;
       const parking = nextStatus === "parked";
+      const card = input.workPoolCard ?? parseWorkPoolCard(existing.workPoolCard);
+      if (!parking && card && parsedNext?.hasTimer && !(await deps.admitCardCheck?.(tx, card))) {
+        return { error: "This card cannot be scheduled for a work pool check." } as const;
+      }
 
       const data: Record<string, unknown> = {
         planRequired: !standingItem,
+        ...(!standingItem && input.workPoolCard && { workPoolCard: input.workPoolCard }),
       };
       if (input.title !== undefined) data.title = input.title.trim();
       if (input.status !== undefined) data.status = nextStatus;
@@ -500,7 +526,11 @@ export async function updateHoldingFromTool(
       }
 
       const [updated] = await tx.scratchpadItem.updateManyAndReturn({
-        where: inPlace ? { ...scope, notes: existing.notes } : scope,
+        where: {
+          ...scope,
+          ...(inPlace && { notes: existing.notes }),
+          ...(input.workPoolCard && { updatedAt: existing.updatedAt }),
+        },
         data,
       });
       if (!updated) {

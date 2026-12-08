@@ -127,6 +127,7 @@ export function createT3ThreadReader(deps: {
 }
 
 export type T3PollDeps = {
+  mayCheckCard?: (bindingId: string) => Promise<boolean>;
   prisma: PrismaClient;
   jobs: JobPublisher;
   events: Pick<ThreadEvents, "append" | "notify">;
@@ -144,6 +145,7 @@ export type T3PollDeps = {
 export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise<void> {
   const binding = await deps.prisma.t3ThreadBinding.findUnique({ where: { id: bindingId } });
   if (!binding?.watching) return;
+  if (deps.mayCheckCard && !(await deps.mayCheckCard(bindingId))) return;
   const now = Date.now();
   if (binding.nextCheckAt && binding.nextCheckAt.getTime() > now + 1000) {
     // Woken early, for instance by a replaced job; the row says when the next look is due.
@@ -252,7 +254,7 @@ async function recordFailedRead(
 
 /** Queue a look for every watched thread that is due and has no job waiting. */
 export async function reconcileT3ThreadWatches(
-  deps: Pick<T3PollDeps, "prisma" | "jobs">,
+  deps: Pick<T3PollDeps, "prisma" | "jobs" | "mayCheckCard">,
 ): Promise<void> {
   const due = await runAsSystem("find T3 thread watches that are due", () =>
     deps.prisma.t3ThreadBinding.findMany({
@@ -263,6 +265,7 @@ export async function reconcileT3ThreadWatches(
     }),
   );
   for (const binding of due) {
+    if (deps.mayCheckCard && !(await deps.mayCheckCard(binding.id))) continue;
     // The replace key makes this safe when a job is already waiting.
     await deps.jobs.enqueue(t3ThreadWatchJob({ bindingId: binding.id })).catch(() => undefined);
   }

@@ -151,6 +151,19 @@ function scheduleCreateBranch(active: readonly (keyof typeof scheduleTimingSpecs
   const activeNames = new Set<string>(active);
   const properties: Record<string, unknown> = {
     ...scheduleCreateProperties,
+    workPoolItemId: {
+      type: "string",
+      description: "The work pool item ID for a check on a board card.",
+    },
+    observationUntil: {
+      type: "string",
+      description:
+        "Owner-approved one-time card observation expiry (ISO datetime). Use with workPoolItemId, observationStageVersion and runAt. Stops when the card changes placement or reopens.",
+    },
+    observationStageVersion: {
+      type: "string",
+      description: "The stageVersion from work_pool_read for an explicitly approved observation.",
+    },
     t3ThreadId: {
       type: "string",
       description:
@@ -440,6 +453,11 @@ export const builtinAgentTools: ConnectorTool[] = [
         holdingId: {
           type: "string",
           description: "Optional item id this notification relates to.",
+        },
+        workPoolItemId: {
+          type: "string",
+          description:
+            "Work pool card ID. Required for card-specific updates unless the run is already linked.",
         },
       },
       required: ["kind", "text"],

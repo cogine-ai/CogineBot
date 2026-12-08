@@ -269,6 +269,7 @@ async function main() {
     prisma,
     jobs,
     events,
+    mayCheckCard: workPool?.mayCheckT3Card,
     tokenFile: process.env.T3_EVENTS_TOKEN_FILE?.trim() || undefined,
     catalogOrigin: process.env.T3_EVENTS_ORIGIN?.trim(),
     defaultEffort: process.env.T3_DEFAULT_THINKING_EFFORT,
@@ -378,9 +379,11 @@ async function main() {
     cloudAgent,
     notifications,
     holdingBeforeTimerWake,
+    workPool,
     t3Watch: {
       readThread: createT3ThreadReader({ prisma, connector: mcp }),
       pushHealthy: () => t3Push.healthy(),
+      mayCheckCard: workPool?.mayCheckT3Card,
     },
   });
   const reconciler = createJobReconciler({
@@ -390,7 +393,8 @@ async function main() {
     notifications,
     leadership: createPostgresReconciliationLeadership(pool),
     reconcileCloudAgents: () => reconcileCloudAgents({ prisma, jobs, cloudAgent }),
-    reconcileT3Watches: () => reconcileT3ThreadWatches({ prisma, jobs }),
+    reconcileT3Watches: () =>
+      reconcileT3ThreadWatches({ prisma, jobs, mayCheckCard: workPool?.mayCheckT3Card }),
     reconcileHoldings: async () => {
       await reconcileHoldings({
         prisma,
@@ -398,12 +402,16 @@ async function main() {
         events,
         notifications,
         beforeTimerWake: holdingBeforeTimerWake,
+        workPool,
       });
     },
     reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
     reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
     reconcileGroupRunTeardowns: createGroupRunTeardownRecovery({ prisma, sandbox }).reconcile,
     reconcileNativeEvents: () => nativeEvents.reconcile(),
+    mayPlanRoutine: workPool
+      ? async (id) => (await workPool.scheduledCardState(id)) === "open"
+      : undefined,
     auditRetentionDays: auditEventRetentionDays(process.env.AUDIT_EVENT_RETENTION_DAYS),
   });
   let stopping = false;

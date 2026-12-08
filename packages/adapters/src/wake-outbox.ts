@@ -75,6 +75,7 @@ export async function createOutboxWakeRun(
     holdingId?: string | null;
     workPoolSourceRunId?: string | null;
     workPoolScope?: string | null;
+    workPoolCard?: Prisma.InputJsonObject;
   },
 ): Promise<string | undefined> {
   const existing = await tx.run.findUnique({
@@ -105,6 +106,7 @@ export async function createOutboxWakeRun(
       ...(input.holdingId ? { holdingId: input.holdingId } : {}),
       ...(input.workPoolSourceRunId ? { workPoolSourceRunId: input.workPoolSourceRunId } : {}),
       ...(input.workPoolScope ? { workPoolScope: input.workPoolScope } : {}),
+      ...(input.workPoolCard && { workPoolCard: input.workPoolCard }),
       clientNonce: input.clientNonce,
     },
   });

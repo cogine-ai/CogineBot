@@ -28,6 +28,8 @@ import {
   WAKE_MAX_ATTEMPTS,
   wakeRetryDelayMs,
 } from "./wake-outbox.js";
+import type { WorkPool } from "./work-pool.js";
+import { parseWorkPoolCard } from "./work-pool-card.js";
 
 const RECONCILE_BATCH_SIZE = 100;
 const HOLDING_WAKE_SETTLE_MS = 60_000;
@@ -38,6 +40,7 @@ export type HoldingReconcilerDeps = {
   jobs: JobPublisher;
   events: Pick<ThreadEvents, "notify">;
   notifications?: Pick<NotificationProvider, "send">;
+  workPool?: Pick<WorkPool, "holdingCard" | "admitCard">;
   /** Optional hook (wired in PR-6) to evaluate zero-model precheck and hourly wake budgets before timer wakes. */
   beforeTimerWake?: (input: {
     tx: Prisma.TransactionClient;
@@ -120,7 +123,7 @@ async function workPoolHandlesMissingPlan(
       run: { select: { spaceId: true } },
     },
   });
-  if (!dispatch || !dispatch.runId) return false;
+  if (!dispatch?.runId) return false;
   const sameScope =
     (dispatch.spaceId ?? dispatch.run?.spaceId) === holding.spaceId &&
     dispatch.botId === holding.botId;
@@ -312,6 +315,14 @@ export async function processHoldingWake(
   holdingId: string,
   now: Date = new Date(),
 ): Promise<"acted" | "idle"> {
+  const scope = deps.workPool
+    ? await deps.prisma.scratchpadItem.findUnique({
+        where: { id: holdingId },
+        select: { spaceId: true, userId: true, botId: true, workPoolCard: true },
+      })
+    : undefined;
+  const legacyCard =
+    scope && !scope.workPoolCard ? await deps.workPool?.holdingCard(scope, holdingId) : undefined;
   const outcome = await deps.prisma.$transaction(async (tx): Promise<ProcessOutcome | null> => {
     await tx.$queryRaw`SELECT id FROM scratchpad_items WHERE id = ${holdingId} FOR UPDATE`;
     const holding = await tx.scratchpadItem.findUnique({
@@ -321,6 +332,12 @@ export async function processHoldingWake(
       },
     });
     if (!holding) return null;
+    const card = parseWorkPoolCard(holding.workPoolCard) ?? legacyCard;
+    if (
+      (card && !(await deps.workPool?.admitCard(tx, card, holding))) ||
+      (holding.workPoolCard && !card)
+    )
+      return null;
 
     const targetThreadId = await resolveTargetThreadId(tx, holding);
     const waits = await loadLiveWaits(tx, holding, targetThreadId, holding.bot.archivedAt !== null);
@@ -341,7 +358,7 @@ export async function processHoldingWake(
       botId: holding.botId,
       threadId: targetThreadId,
     };
-    const wakeRunMetadata = { trigger: HOLDING_TRIGGER };
+    const wakeRunMetadata = { trigger: HOLDING_TRIGGER, ...(card && { workPoolCard: card }) };
 
     if (decision.action === "settle_delivery") {
       const wakeKey = holding.wakeKey!;

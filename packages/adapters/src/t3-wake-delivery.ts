@@ -23,6 +23,7 @@ import {
   postStallNoticeInTransaction,
   WAKE_DELIVERED_STATUSES,
 } from "./wake-outbox.js";
+import { parseWorkPoolCard } from "./work-pool-card.js";
 
 /**
  * A wake is an event the platform owes the Bot. Creating the run is not delivering it: the run
@@ -44,6 +45,7 @@ type DeliveryBinding = {
   botId: string;
   threadId: string;
   workPoolRunId: string | null;
+  workPoolCard?: Prisma.JsonValue;
 };
 
 /** The wake the binding is delivering, or nothing. */
@@ -122,10 +124,12 @@ export async function createT3WakeRun(
   clientNonce: string,
   prompt: string,
 ): Promise<string | undefined> {
+  const { workPoolCard, ...target } = binding;
   return createOutboxWakeRun(tx, {
-    ...binding,
+    ...target,
     clientNonce,
     prompt,
+    workPoolCard: parseWorkPoolCard(workPoolCard),
     trigger: binding.workPoolRunId ? WORK_POOL_TRIGGER : "cloud_agent",
     ...(binding.workPoolRunId
       ? {

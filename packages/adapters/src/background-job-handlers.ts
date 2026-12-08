@@ -70,9 +70,14 @@ export function createBackgroundJobHandlers(deps: {
   artifacts?: Pick<ArtifactStore, "get">;
   cloudAgent?: CloudAgentConnection | null;
   /** Reads a watched T3 thread; without it a watch job has nothing to look at. */
-  t3Watch?: { readThread: T3ThreadReader; pushHealthy?: () => boolean };
+  t3Watch?: {
+    readThread: T3ThreadReader;
+    pushHealthy?: () => boolean;
+    mayCheckCard?: (id: string) => Promise<boolean>;
+  };
   notifications?: Pick<NotificationProvider, "send">;
   holdingBeforeTimerWake?: HoldingReconcilerDeps["beforeTimerWake"];
+  workPool?: HoldingReconcilerDeps["workPool"];
   nativeEvents?: Pick<NativeRoutineEventService, "poll" | "notionSignal"> &
     Partial<Pick<NativeRoutineEventService, "slackSignal" | "slackLifecycle" | "discordSignal">>;
 }): BackgroundJobHandlers {
@@ -247,6 +252,7 @@ export function createBackgroundJobHandlers(deps: {
           events: deps.events,
           notifications: deps.notifications,
           beforeTimerWake: deps.holdingBeforeTimerWake,
+          workPool: deps.workPool,
         },
         payload.holdingId,
       );

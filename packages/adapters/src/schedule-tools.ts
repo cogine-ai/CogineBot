@@ -24,6 +24,8 @@ import {
   syncRoutineWakeup,
 } from "./routine-timing.js";
 import { waitingT3ChecksWhere } from "./t3-thread-wake.js";
+import type { WorkPoolCard } from "./work-pool-card.js";
+import { parseWorkPoolCard } from "./work-pool-card.js";
 
 export { isOneShotRoutineCron, ONCE_ROUTINE_CRON };
 
@@ -312,6 +314,8 @@ export async function createScheduleFromTool(
     schedule: Record<string, unknown>;
     /** The T3 thread of the delegated task this check follows; one waiting check per task. */
     t3ThreadId?: string;
+    workPoolCard?: WorkPoolCard;
+    admitWorkPoolCard?: (tx: Prisma.TransactionClient, card: WorkPoolCard) => Promise<boolean>;
   },
 ) {
   const name = input.name.trim();
@@ -325,6 +329,16 @@ export async function createScheduleFromTool(
   const timezone = String(input.timezone ?? "UTC");
   const resolved = resolveScheduleTiming(input.schedule, timezone);
   if (!resolved.ok) return { error: resolved.error };
+  const observation = input.workPoolCard?.observation;
+  if (
+    observation &&
+    (!resolved.oneShot ||
+      t3ThreadId ||
+      !isScheduleValueProvided(input.schedule.runAt) ||
+      resolved.nextRunAt.getTime() >= Date.parse(observation.until))
+  ) {
+    return { error: "An observation needs one fixed check before its expiry." };
+  }
   if (t3ThreadId && !resolved.oneShot) {
     return {
       error:
@@ -342,6 +356,9 @@ export async function createScheduleFromTool(
   const result = await withTransactionRetry(() =>
     deps.prisma.$transaction(
       async (tx) => {
+        if (input.workPoolCard && !(await input.admitWorkPoolCard?.(tx, input.workPoolCard))) {
+          return { error: "Could not verify that this work pool check is still allowed." };
+        }
         if (input.groupScoped && !(await lockActiveRoutineGroup(tx, scope))) {
           return { error: "The original conversation is no longer available." };
         }
@@ -393,6 +410,7 @@ export async function createScheduleFromTool(
                 : null,
               groupScoped: input.groupScoped,
               ...(t3ThreadId ? { t3ThreadId } : {}),
+              ...(input.workPoolCard && { workPoolCard: input.workPoolCard }),
             },
           }),
           replaced,
@@ -539,6 +557,17 @@ export async function updateScheduleFromTool(
     requireRecurring?: boolean;
     requireBotSchedule?: boolean;
     schedule: Record<string, unknown>;
+    admitExistingWorkPoolCard?: (
+      tx: Prisma.TransactionClient,
+      routine: {
+        workPoolCard: unknown;
+        spaceId: string;
+        userId: string;
+        botId: string;
+        threadId: string | null;
+        t3ThreadId: string | null;
+      },
+    ) => Promise<boolean>;
   },
 ) {
   if (!input.routineId) return { error: "id is required. Use schedule_list to find the schedule." };
@@ -557,6 +586,15 @@ export async function updateScheduleFromTool(
   const current = await deps.prisma.routine.findFirst({ where: scope });
   if (!current || (input.requireBotSchedule && current.authorizedInstructions !== null))
     return { error: "Schedule not found in this conversation." };
+  if (
+    parseWorkPoolCard(current.workPoolCard)?.observation &&
+    (input.active !== false ||
+      input.prompt !== undefined ||
+      input.timezone !== undefined ||
+      TIMING_KEYS.some((key) => isScheduleValueProvided(input.schedule[key])) ||
+      input.schedule.startAt !== undefined)
+  )
+    return { error: "Pause or cancel this observation and ask for approval for a new check." };
   if (input.requireRecurring && !isRecurringSchedule(current.crons))
     return { error: "The schedule type changed. Call schedule_list and try again." };
 
@@ -617,6 +655,13 @@ export async function updateScheduleFromTool(
   const result = await withTransactionRetry(() =>
     deps.prisma.$transaction(
       async (tx) => {
+        if (
+          patch.data.active &&
+          input.admitExistingWorkPoolCard &&
+          !(await input.admitExistingWorkPoolCard(tx, current))
+        ) {
+          return { error: "This work pool check is no longer scheduled for active work." };
+        }
         if (
           patch.data.active &&
           current.groupScoped &&

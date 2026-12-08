@@ -278,6 +278,8 @@ export const ROW_SECURITY_MODELS: ReadonlySet<string> = new Set([
   "NativeSlackHook",
   "NativeSlackEventInbox",
   "WorkPoolDispatch",
+  "WorkPoolNoticeReceipt",
+  "WorkPoolDecision",
 ]);
 
 /**

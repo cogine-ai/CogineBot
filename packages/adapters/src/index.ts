@@ -224,4 +224,5 @@ export * from "./web-provider-factory.js";
 export * from "./web-ssrf.js";
 export * from "./web-tools.js";
 export * from "./work-pool.js";
+export { parseWorkPoolCard } from "./work-pool-card.js";
 export * from "./work-pool-config.js";

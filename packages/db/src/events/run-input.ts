@@ -54,6 +54,8 @@ import { clearEndedRunState, runLoginGenerationKind } from "../run-secrets.js";
 import { loadRunTurnCheckpointSecretEffectId } from "../run-turn-checkpoint.js";
 import { withTransactionRetry } from "../transaction-retry.js";
 import { writeWorkPoolConclusionInTransaction } from "../work-pool-conclusion.js";
+import type { WorkPoolDecisionPrompt } from "../work-pool-decisions.js";
+import { reserveWorkPoolDecision, settleWorkPoolDecision } from "../work-pool-decisions.js";
 import {
   appendEventInTransaction,
   notifyCommittedEvent,
@@ -86,6 +88,7 @@ export interface PauseRunForInput {
   blocks: MessageBlock[];
   /** Set only for the runtime's ordinary ask event on a work pool assignment. */
   workPoolQuestion?: boolean;
+  workPoolDecision?: WorkPoolDecisionPrompt;
   historyGrant?: { userId: string; sourceMessageId: string | null };
   /**
    * Unredacted choice actions for resume. Persisted only on the run checkpoint
@@ -231,6 +234,7 @@ async function commitAnswerRunInput(
       userId: true,
       origin: true,
       workPoolScope: true,
+      workPoolCard: true,
       parentRunId: true,
       collaborationMessageId: true,
       collaborationSourceBotId: true,
@@ -241,6 +245,7 @@ async function commitAnswerRunInput(
     },
   });
   if (!run) return null;
+  if (run.workPoolCard && run.userId !== input.answeredByUserId) return null;
   const message = await tx.message.findFirst({
     where: {
       id: input.messageId,
@@ -326,6 +331,18 @@ async function commitAnswerRunInput(
     if (approvalEffect.kind === "schedule_update" && run.userId !== input.answeredByUserId)
       return null;
     const request = approvalEffect.request;
+    const scheduleRequest = Array.isArray(request) ? request[1] : request;
+    if (
+      approvalEffect.kind === "schedule_create" &&
+      scheduleRequest &&
+      typeof scheduleRequest === "object" &&
+      Object.hasOwn(scheduleRequest, "observationUntil") &&
+      (!fromCard ||
+        delegation ||
+        input.answer === "always" ||
+        run.userId !== input.answeredByUserId)
+    )
+      return null;
     const sharedPageRequest =
       approvalEffect.kind === "save_page" &&
       request !== null &&
@@ -614,6 +631,26 @@ async function commitAnswerRunInput(
       : block,
   );
   await tx.message.update({ where: { id: message.id }, data: { blocks } });
+  if (
+    run.workPoolCard &&
+    input.answeredByUserId === run.userId &&
+    !secretAsk &&
+    !approvalAsk &&
+    !batch
+  ) {
+    await settleWorkPoolDecision(
+      tx,
+      {
+        spaceId: input.spaceId,
+        userId: input.answeredByUserId,
+        botId: run.botId,
+        threadId: input.threadId,
+        runId: input.runId,
+        messageId: message.id,
+      },
+      fromCard && selectedChoice?.id === input.answer ? selectedChoice : undefined,
+    );
+  }
   const workPoolOwnerAnswer =
     run.workPoolScope &&
     run.origin === "work_pool" &&
@@ -692,8 +729,10 @@ export async function answerRunInput(
   resolveApprovalBatch?: ResolveApprovalBatch,
 ): Promise<boolean> {
   const commit = (writer = runSecretWriter) =>
-    prisma.$transaction(async (tx: Prisma.TransactionClient) =>
-      commitAnswerRunInput(tx, input, writer, resolveApprovalBatch),
+    withTransactionRetry(() =>
+      prisma.$transaction(async (tx: Prisma.TransactionClient) =>
+        commitAnswerRunInput(tx, input, writer, resolveApprovalBatch),
+      ),
     );
   const committed = runSecretWriter?.withPrepared
     ? await runSecretWriter.withPrepared(prisma, input, commit)
@@ -1014,12 +1053,14 @@ async function bindScriptedPause(
   if (updated.count !== 1) throw new Error("Scripted pause lost its run fence");
 }
 
+class WorkPoolDecisionAlreadyReserved extends Error {}
+
 export async function pauseRunForInput(
   prisma: PrismaClient,
   input: PauseRunForInput,
   realtime?: RealtimeFanout,
 ): Promise<boolean> {
-  const committed = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+  const persist = async (tx: Prisma.TransactionClient) => {
     // Thread row first, then run rows — the same order as clearThread and finalizeRun, so a
     // concurrent clear cannot deadlock against this transaction.
     await tx.$queryRaw`SELECT id FROM threads WHERE id = ${input.threadId} FOR UPDATE`;
@@ -1041,6 +1082,7 @@ export async function pauseRunForInput(
         spaceId: input.spaceId,
         threadId: input.threadId,
         botId: input.botId,
+        ...(input.workPoolDecision && { userId: input.workPoolDecision.userId }),
         status: "running",
         leaseOwner: input.leaseOwner,
         leaseFence: input.leaseFence,
@@ -1049,12 +1091,22 @@ export async function pauseRunForInput(
         status: "waiting_input",
         leaseOwner: null,
         leaseExpiresAt: null,
+        ...(input.workPoolDecision && {
+          workPoolCard: {
+            poolId: input.workPoolDecision.poolId,
+            itemId: input.workPoolDecision.itemId,
+          },
+        }),
         ...(input.offeredActions?.length
           ? { checkpoint: choiceAskCheckpoint(input.offeredActions) }
           : {}),
       },
     });
     if (paused.count !== 1) return null;
+    const decision = input.workPoolDecision
+      ? await reserveWorkPoolDecision(tx, input, input.workPoolDecision)
+      : undefined;
+    if (decision === null) throw new WorkPoolDecisionAlreadyReserved();
     await expireComputerExecutionLeases(tx, { runId: input.runId });
 
     const attempt = await tx.attempt.updateMany({
@@ -1088,6 +1140,9 @@ export async function pauseRunForInput(
         role: "bot",
         blocks: input.blocks,
         ...(input.workPoolQuestion && { workPoolQuestion: true }),
+        ...(decision && {
+          workPoolDecision: { ...decision, stageVersion: input.workPoolDecision!.stageVersion },
+        }),
       },
     });
     const waitingEvent = await appendEventInTransaction(tx, {
@@ -1106,7 +1161,13 @@ export async function pauseRunForInput(
       seq: waitingEvent.seq,
       firstResponseRunId: response.firstResponse ? input.runId : undefined,
     };
-  });
+  };
+  const committed = await withTransactionRetry(() => prisma.$transaction(persist)).catch(
+    (error: unknown) => {
+      if (error instanceof WorkPoolDecisionAlreadyReserved) return null;
+      throw error;
+    },
+  );
 
   if (!committed) return false;
   await notifyCommittedEvent(

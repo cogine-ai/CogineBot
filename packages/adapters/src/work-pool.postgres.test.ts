@@ -491,12 +491,14 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
         body: card101.content.url,
       });
       const fallbackMessages = await prisma.message.findMany({
-        where: { botId: reviewBotId, clientNonce: { startsWith: "notify-owner-pushed:" } },
+        where: { botId: reviewBotId, role: "bot" },
         select: { blocks: true },
       });
-      expect(fallbackMessages).toContainEqual({
-        blocks: [{ kind: "text", ownerNotice: "ready", text: card101.content.url }],
-      });
+      expect(fallbackMessages).toEqual([
+        {
+          blocks: [{ kind: "text", ownerNotice: "ready", text: card101.content.url }],
+        },
+      ]);
       await prisma.run.update({
         where: { id: leasedReview.id },
         data: { status: "completed", createdAt: currentClock, completedAt: currentClock },
@@ -1329,6 +1331,7 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
     const expectedToolNames = [
       "work_pool_list",
       "work_pool_read",
+      "work_pool_decision",
       "work_pool_claim",
       "work_pool_comment",
       "work_pool_move",
@@ -1827,6 +1830,7 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
     const expectedToolNames = [
       "work_pool_list",
       "work_pool_read",
+      "work_pool_decision",
       "work_pool_claim",
       "work_pool_comment",
       "work_pool_move",
@@ -2359,6 +2363,7 @@ it("offers work pool tools to configured role Bots across triggers", () => {
   const expectedTools = [
     "work_pool_list",
     "work_pool_read",
+    "work_pool_decision",
     "work_pool_claim",
     "work_pool_comment",
     "work_pool_move",

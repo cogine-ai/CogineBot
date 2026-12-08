@@ -9,6 +9,7 @@ import type { PrismaClient, ThreadEvents, WorkPoolDispatch } from "@rakazo/db";
 import {
   appendEventInTransaction,
   createThreadMessageInTransaction,
+  lockWorkPoolAssignment,
   Prisma,
   runAsSystem,
   runAsSystemInTransaction,
@@ -25,6 +26,8 @@ import { buildBoardFactWakePrompt } from "./holding-promise.js";
 import { CLOSE_SUMMARY_MAX, ensureStandingHolding } from "./holding-tools.js";
 import type { NotifyOwnerKind } from "./notify-owner.js";
 import {
+  isNotifyOwnerKind,
+  mapNotifyOwnerKind,
   NOTIFY_OWNER_PUSH_NONCE_PREFIX,
   NOTIFY_OWNER_TEXT_MAX,
   notifyOwnerFromTool,
@@ -38,6 +41,8 @@ import {
   WAKE_MAX_ATTEMPTS,
   wakeRetryDelayMs,
 } from "./wake-outbox.js";
+import type { WorkPoolCard } from "./work-pool-card.js";
+import { legacyRoutineCard, parseWorkPoolCard } from "./work-pool-card.js";
 import type { WorkPoolBotStage, WorkPoolConfig } from "./work-pool-config.js";
 import { workPoolBotStages } from "./work-pool-config.js";
 import type { WorkPoolItem, WorkPoolProvider } from "./work-pool-provider.js";
@@ -99,6 +104,7 @@ export type WorkPoolOwnerNotice = {
   itemId?: string;
   itemTitle?: string;
   itemUrl?: string;
+  placementVersion?: string;
   dedupeId: string;
 };
 
@@ -295,6 +301,7 @@ export function createWorkPool(deps: {
       facts: readonly string[];
       timeZone?: string | null;
       now: Date;
+      itemId?: string;
     },
   ): Promise<QueuedWorkPoolDispatch | null> {
     const { bot, clientNonce, headline, facts: factLines, timeZone, now } = input;
@@ -345,6 +352,7 @@ export function createWorkPool(deps: {
       prompt,
       trigger: HOLDING_TRIGGER,
       holdingId: standing.id,
+      ...(input.itemId && { workPoolCard: { poolId, itemId: input.itemId } }),
     });
     if (!runId) return null;
     const event = await appendEventInTransaction(tx, {
@@ -358,7 +366,149 @@ export function createWorkPool(deps: {
     return { runId, threadId: event.threadId, seq: event.seq };
   }
 
+  async function publishCardNotice(
+    tx: Prisma.TransactionClient,
+    item: Pick<WorkPoolItem, "id" | "stage" | "stageVersion" | "reopenId">,
+    notice: WorkPoolOwnerNotice,
+  ) {
+    const kind =
+      item.stage === config.stages.acceptance
+        ? "ready"
+        : item.stage === config.stages.decision
+          ? "decide"
+          : notice.kind;
+    if (!(await reserveCardNotice(tx, item, notice, kind))) return;
+    const blocks = [ownerNoticeBlock(kind, notice.text)];
+    const message = await createThreadMessageInTransaction(tx, {
+      threadId: notice.threadId,
+      botId: notice.botId,
+      role: "bot",
+      blocks,
+      markUnread: true,
+    });
+    const event = await appendEventInTransaction(tx, {
+      spaceId: notice.spaceId,
+      threadId: notice.threadId,
+      botId: notice.botId,
+      type: "thread.message.created",
+      payload: { messageId: message.id, messageSeq: message.seq, role: "bot", blocks },
+    });
+    return { kind, seq: event.seq, messageId: message.id };
+  }
+
+  async function reserveCardNotice(
+    tx: Prisma.TransactionClient,
+    item: Pick<WorkPoolItem, "id" | "stage" | "stageVersion" | "reopenId">,
+    recipient: { spaceId: string; userId: string },
+    purpose: string,
+  ) {
+    const receipt = await tx.workPoolNoticeReceipt.createMany({
+      data: {
+        spaceId: recipient.spaceId,
+        userId: recipient.userId,
+        poolId,
+        itemId: item.id,
+        version: digest([item.stage, item.stageVersion, item.reopenId, purpose]),
+      },
+      skipDuplicates: true,
+    });
+    return receipt.count === 1;
+  }
+
+  async function deliverCardNotice(
+    notice: WorkPoolOwnerNotice & { itemId: string },
+    run?: WorkPoolRun,
+    bindingId?: string,
+    stopping?: AbortSignal,
+  ) {
+    if (notice.spaceId !== config.spaceId) return { error: "Work pool item unavailable." };
+    const committed = await locked(TOOL_MS, stopping, async (tx, signal) => {
+      const item = await provider.read(notice.itemId, signal);
+      if (!item?.stageVersion || item.stage === config.stages.done) return null;
+      if (notice.placementVersion && item.stageVersion !== notice.placementVersion) return null;
+      const entry = await tx.workPoolDispatch.findUnique({
+        where: { poolId_itemId: { poolId, itemId: item.id } },
+      });
+      const bot = (await loadEligibleBots(tx)).get(notice.botName);
+      if (
+        !entry ||
+        entry.botId !== notice.botId ||
+        entry.spaceId !== notice.spaceId ||
+        entry.userId !== notice.userId ||
+        !assignedStage(entry, item) ||
+        (item.owner && item.owner !== entry.botName) ||
+        bot?.id !== notice.botId ||
+        bot.thread.id !== notice.threadId ||
+        bot.userId !== notice.userId
+      )
+        return null;
+      if (run) {
+        const role = await eligibleRoleBot(tx, run);
+        if (!role || (await isSupersededT3Wake(tx, run, role.current, bindingId))) return null;
+        const bound = await boundCard(tx, run, role.current, bindingId);
+        if (bound && (bound.poolId !== poolId || bound.itemId !== item.id)) return null;
+      }
+      await tx.$queryRaw`SELECT id FROM threads WHERE id = ${notice.threadId} FOR UPDATE`;
+      if (
+        !(await lockWorkPoolAssignment(
+          tx,
+          {
+            ...notice,
+            poolId,
+            stageVersion: item.stageVersion,
+          },
+          "notify_owner",
+        ))
+      )
+        return null;
+      return { result: await publishCardNotice(tx, item, notice) };
+    });
+    if (!committed) return { error: "This Bot cannot notify the owner for this work pool item." };
+    if (!committed.result) return { ok: true, notified: false, deduplicated: true };
+    const { kind, seq, messageId } = committed.result;
+    // Commit the chat and receipt before requesting an external push. With no provider
+    // idempotency contract, retrying a lost acknowledgement could deliver twice.
+    const notified = await runAsSystem("deliver one work pool push", async () => {
+      const bot = await prisma.bot.findFirst({
+        where: {
+          id: notice.botId,
+          spaceId: notice.spaceId,
+          userId: notice.userId,
+          archivedAt: null,
+        },
+        select: { notifyOnFinish: true },
+      });
+      if (!bot?.notifyOnFinish || !deps.notifications) return false;
+      await deps.notifications.send(
+        {
+          kind: mapNotifyOwnerKind(kind),
+          title: notice.botName,
+          body: notice.text,
+          botId: notice.botId,
+          threadId: notice.threadId,
+        },
+        {
+          operationId: `work-pool-notify:${messageId}`,
+          traceId: notice.botId,
+          spaceId: notice.spaceId,
+          userId: notice.userId,
+          botId: notice.botId,
+          signal: AbortSignal.timeout(POLL_MS),
+        },
+      );
+      return true;
+    }).catch(() => false);
+    await deps.events.notify(notice.threadId, seq).catch(() => undefined);
+    return { ok: true, notified };
+  }
+
   async function deliverOwnerNotification(notice: WorkPoolOwnerNotice): Promise<void> {
+    if (notice.itemId) {
+      await deliverCardNotice({ ...notice, itemId: notice.itemId }).catch((error) => {
+        logger.warn("Work pool owner notification delivery failed", error);
+      });
+      return;
+    }
     await runAsSystem("deliver a work pool owner notification", async () => {
       await notifyOwnerFromTool(
         {
@@ -544,6 +694,7 @@ export function createWorkPool(deps: {
             itemId: entry.itemId,
             itemTitle: movedItem.title,
             itemUrl: movedItem.url,
+            placementVersion: movedItem.stageVersion,
             dedupeId: `${entry.itemId}:${movedItem.stageVersion}:${destination}`,
           },
         };
@@ -569,6 +720,7 @@ export function createWorkPool(deps: {
       repository: item.repository,
       url: item.url,
       stage: item.stage,
+      stageVersion: item.stageVersion,
       owner: item.owner,
       comments: item.comments.map((comment) => ({
         author: comment.author,
@@ -577,6 +729,19 @@ export function createWorkPool(deps: {
       })),
       checkoutDirectory: checkoutFor(item),
     };
+  }
+
+  function completedCardRead(item: WorkPoolItem, card: WorkPoolCard | undefined) {
+    if (
+      card?.itemId === item.id &&
+      card.observation &&
+      card.observation.stageVersion === item.stageVersion &&
+      card.observation.reopenId === item.reopenId &&
+      Date.parse(card.observation.until) > currentNow().getTime()
+    ) {
+      return { ...facts(item), moveTargets: [] };
+    }
+    return { itemId: item.id, stage: item.stage, stageVersion: item.stageVersion, moveTargets: [] };
   }
 
   function writes(entry: WorkPoolDispatch, signal: AbortSignal) {
@@ -873,6 +1038,17 @@ export function createWorkPool(deps: {
           }
         }
         const fingerprint = revision(item);
+        if (item.stage === config.stages.done && !entry?.pendingWrite) {
+          if (entry?.holdingId) {
+            await closeHoldingInTransaction(
+              tx,
+              entry.holdingId,
+              entry.botId,
+              "done: work pool item completed",
+            );
+          }
+          continue;
+        }
         if (entry?.pendingWrite && !(item.reopenId && item.reopenId !== entry.reopenId)) {
           const retryPending = pendingHandoffRetry(entry);
           if (retryPending) {
@@ -1263,6 +1439,7 @@ export function createWorkPool(deps: {
           const nextAttempt = entry.redispatches + 1;
           const wake = await queueDeskFactWakeInTransaction(tx, {
             bot,
+            itemId: item.id,
             clientNonce: `work-pool-stale:${poolId}:${item.id}:${entry.revision}:${nextAttempt}`,
             headline: `Board fallback (${item.stage})`,
             facts: [
@@ -1329,6 +1506,7 @@ export function createWorkPool(deps: {
         const elapsedMinutes = Math.max(1, Math.round(elapsedMs / 60_000));
         const wake = await queueDeskFactWakeInTransaction(tx, {
           bot,
+          itemId: item.id,
           clientNonce: `work-pool-fallback:${poolId}:${item.id}:${item.stageVersion}:${fingerprint.slice(0, 12)}:${nextReminder}`,
           headline: `Board fallback (${item.stage})`,
           facts: [
@@ -1528,6 +1706,7 @@ export function createWorkPool(deps: {
         ];
         const wake = await queueDeskFactWakeInTransaction(tx, {
           bot,
+          ...(signals.length === 1 && { itemId: signals[0]!.item.id }),
           clientNonce: nonce,
           headline: `Board glance (${ownStages.join(", ")})`,
           facts: factLines,
@@ -1573,11 +1752,12 @@ export function createWorkPool(deps: {
         clientNonce: true,
         workPoolSourceRunId: true,
         workPoolMessageRootId: true,
+        workPoolCard: true,
         holdingId: true,
         createdAt: true,
         bot: { select: { name: true } },
         thread: { select: { externalConversationId: true } },
-        sourceMessage: { select: { blocks: true } },
+        sourceMessage: { select: { blocks: true, authorUserId: true, role: true } },
       },
     });
   }
@@ -1828,7 +2008,7 @@ export function createWorkPool(deps: {
     roleBot: { botId: string; botName: string; userId: string },
     item: WorkPoolItem,
   ): Promise<WorkPoolDispatch | null> {
-    const existing = await prisma.workPoolDispatch.findUnique({
+    const existing = await tx.workPoolDispatch.findUnique({
       where: { poolId_itemId: { poolId, itemId: item.id } },
     });
     if (
@@ -1875,6 +2055,91 @@ export function createWorkPool(deps: {
       create: { poolId, itemId: item.id, ...data },
       update: data,
     });
+  }
+
+  async function boundCard(
+    tx: Prisma.TransactionClient,
+    run: WorkPoolRun,
+    current: { workPoolCard: unknown },
+    bindingId?: string,
+  ): Promise<WorkPoolCard | undefined> {
+    const card = parseWorkPoolCard(current.workPoolCard);
+    if (card) return card;
+    const entry = await assignment(tx, run, bindingId);
+    return entry && { poolId: entry.poolId, itemId: entry.itemId };
+  }
+
+  type CardActor = { botId: string; userId: string; spaceId: string; threadId: string | null };
+
+  async function checkCardInTransaction(
+    tx: Prisma.TransactionClient,
+    signal: AbortSignal,
+    card: WorkPoolCard,
+    actor: CardActor,
+  ): Promise<"open" | "stopped" | "unknown"> {
+    if (card.poolId !== poolId || actor.spaceId !== config.spaceId) return "stopped";
+    const observation = card.observation;
+    if (observation && new Date(observation.until).getTime() <= currentNow().getTime()) {
+      return "stopped";
+    }
+    const item = await provider.read(card.itemId, signal);
+    if (!item || !stageByName.has(item.stage)) return "unknown";
+    const bot = [...(await loadEligibleBots(tx)).values()].find(
+      (bot) =>
+        bot?.id === actor.botId && bot.userId === actor.userId && bot.thread.id === actor.threadId,
+    );
+    if (!bot) return "stopped";
+    const entry = await tx.workPoolDispatch.findUnique({
+      where: { poolId_itemId: { poolId, itemId: item.id } },
+    });
+    const currentAssignment =
+      entry?.botId === actor.botId &&
+      entry.spaceId === actor.spaceId &&
+      entry.userId === actor.userId &&
+      (!item.owner || item.owner === bot.name);
+    if (observation) {
+      return currentAssignment &&
+        item.stageVersion === observation.stageVersion &&
+        item.reopenId === observation.reopenId
+        ? "open"
+        : "stopped";
+    }
+    const stage = route(item);
+    return (stage && config.bots[stage] === bot.name && (!item.owner || item.owner === bot.name)) ||
+      (currentAssignment && isHumanStage(item.stage) && sameStage(entry, item))
+      ? "open"
+      : "stopped";
+  }
+
+  async function checkCard(card: WorkPoolCard, actor: CardActor) {
+    if (actor.spaceId !== config.spaceId || card.poolId !== poolId) return "stopped";
+    return (
+      (await locked(POLL_MS, undefined, (tx, signal) =>
+        checkCardInTransaction(tx, signal, card, actor),
+      ).catch(() => undefined)) ?? "unknown"
+    );
+  }
+
+  async function admitCard(tx: Prisma.TransactionClient, card: WorkPoolCard, actor: CardActor) {
+    return runAsSystemInTransaction(tx, "admit a card-scoped schedule or timer", () =>
+      checkCardAdmission(tx, card, actor),
+    );
+  }
+
+  async function checkCardAdmission(
+    tx: Prisma.TransactionClient,
+    card: WorkPoolCard,
+    actor: CardActor,
+  ) {
+    const [lock] = await tx.$queryRaw<{ acquired: boolean }[]>`
+        SELECT pg_try_advisory_xact_lock(hashtextextended(${`work-pool:${poolId}`}, 0)) AS acquired
+      `;
+    return (
+      Boolean(lock?.acquired) &&
+      (await checkCardInTransaction(tx, AbortSignal.timeout(3500), card, actor).catch(
+        () => "unknown",
+      )) === "open"
+    );
   }
 
   function isHumanStage(stage: string): boolean {
@@ -2234,6 +2499,16 @@ export function createWorkPool(deps: {
               });
               if (
                 name === "work_pool_read" &&
+                item?.stage === config.stages.done &&
+                existingMatchesRole
+              ) {
+                const card = parseWorkPoolCard(role.current.workPoolCard);
+                if (card && (card.itemId !== item.id || card.poolId !== poolId))
+                  return { error: "This run belongs to another work pool item." };
+                return completedCardRead(item, card);
+              }
+              if (
+                name === "work_pool_read" &&
                 item &&
                 (existingMatchesRole || allowedForRole) &&
                 existing?.pendingWrite
@@ -2270,6 +2545,10 @@ export function createWorkPool(deps: {
 
         if (!entry) return { error: "This run has no current work pool assignment" };
         const resumed = savedHandoff(entry);
+        if (!message && name === "work_pool_read" && item?.stage === config.stages.done) {
+          const current = await liveRun(tx, run);
+          return completedCardRead(item, parseWorkPoolCard(current?.workPoolCard));
+        }
         if (name === "work_pool_read" && item && entry.pendingWrite)
           return { ...facts(item), moveTargets: [], status: "needs_verification" };
         if (!assignedStage(entry, item)) return { error: stageMismatchError(item, entry.botName) };
@@ -2328,12 +2607,7 @@ export function createWorkPool(deps: {
             const link = workPoolItemLink(item.url);
             const claimText =
               link && !rawUpdate.includes(link) ? `${rawUpdate} ${link}` : rawUpdate;
-            const nonce = `work-pool-claim:${entry.itemId}:${entry.stageVersion}:${run.id}`;
-            const existing = await tx.message.findFirst({
-              where: { threadId: run.threadId, clientNonce: nonce },
-              select: { id: true },
-            });
-            if (!existing) {
+            if (await reserveCardNotice(tx, item, run, "claim")) {
               const blocks = [{ kind: "text" as const, text: claimText }];
               const created = await createThreadMessageInTransaction(tx, {
                 threadId: run.threadId,
@@ -2341,7 +2615,6 @@ export function createWorkPool(deps: {
                 role: "bot",
                 blocks,
                 runId: run.id,
-                clientNonce: nonce,
                 markUnread: false,
               });
               const event = await appendEventInTransaction(tx, {
@@ -2609,6 +2882,247 @@ export function createWorkPool(deps: {
     tick,
     scanStages,
     tool,
+    async decision(
+      run: WorkPoolRun,
+      input: { itemId?: string; point: string; ask: boolean; change: boolean },
+      bindingId?: string,
+      stopping?: AbortSignal,
+    ) {
+      if (!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(input.point))
+        return { error: "Provide a stable decision point key." };
+      return await locked(TOOL_MS, stopping, async (tx, signal) => {
+        const role = await eligibleRoleBot(tx, run);
+        if (!role || (await isSupersededT3Wake(tx, run, role.current, bindingId)))
+          return { error: "Work pool decision unavailable." };
+        const bound = await boundCard(tx, run, role.current, bindingId);
+        const itemId = input.itemId || bound?.itemId;
+        if (!itemId || (bound && (bound.poolId !== poolId || bound.itemId !== itemId)))
+          return { error: "Work pool decision unavailable." };
+        const item = await provider.read(itemId, signal);
+        const entry = await tx.workPoolDispatch.findUnique({
+          where: { poolId_itemId: { poolId, itemId } },
+        });
+        if (!entry || !assignedStage(entry, item) || (item.owner && item.owner !== role.botName))
+          return { error: "Work pool decision unavailable." };
+        const scope = {
+          poolId,
+          itemId,
+          spaceId: run.spaceId,
+          userId: run.userId,
+          point: input.point,
+        };
+        const prompt = { ...scope, stageVersion: item.stageVersion };
+        if (!(await lockWorkPoolAssignment(tx, { ...run, ...prompt }, "work_pool_decision")))
+          return { error: "Work pool decision unavailable." };
+        const existing = await tx.workPoolDecision.findUnique({
+          where: { spaceId_userId_poolId_itemId_point: scope },
+          select: { value: true, status: true, generation: true },
+        });
+        if (
+          input.change &&
+          (!["user", "follow_up"].includes(role.current.trigger) ||
+            role.current.sourceMessage?.authorUserId !== run.userId ||
+            role.current.sourceMessage?.role !== "user")
+        )
+          return { error: "Only the owner can request a decision change from their chat." };
+        if (!input.change && existing?.value)
+          return { status: "shared" as const, decision: existing.value };
+        if (!input.ask || existing?.status === "pending" || (existing && !input.change))
+          return { status: existing?.status ?? "unverified" };
+        return { prompt: { ...prompt, replaceGeneration: existing?.generation } };
+      }).catch(() => ({ error: "Could not verify the work pool decision." }));
+    },
+    async runCard(run: WorkPoolRun, bindingId?: string) {
+      if (run.spaceId !== config.spaceId) return undefined;
+      return await runAsSystem("identify an explicitly linked work pool run", async () => {
+        const current = await liveRun(prisma, run);
+        return current ? boundCard(prisma, run, current, bindingId) : undefined;
+      });
+    },
+    async linkedRunCard(run: {
+      id: string;
+      spaceId: string;
+      userId: string;
+      botId: string;
+      threadId: string;
+      workPoolSourceRunId: string | null;
+      workPoolMessageRootId: string | null;
+    }): Promise<WorkPoolCard | undefined> {
+      if (run.spaceId !== config.spaceId) return;
+      const sourceId = run.workPoolSourceRunId ?? run.workPoolMessageRootId ?? run.id;
+      return runAsSystem("identify a previously dispatched card", async () => {
+        const root = await prisma.run.findFirst({
+          where: { id: sourceId, spaceId: run.spaceId, userId: run.userId },
+          select: {
+            workPoolCard: true,
+            workPoolDispatch: { select: { poolId: true, itemId: true } },
+          },
+        });
+        return parseWorkPoolCard(root?.workPoolCard) ?? root?.workPoolDispatch ?? undefined;
+      });
+    },
+    async scheduleCard(
+      run: WorkPoolRun,
+      explicitItemId: string | undefined,
+      bindingId: string | undefined,
+      observationUntil?: string,
+      observationStageVersion?: string,
+    ) {
+      if (run.spaceId !== config.spaceId) {
+        return explicitItemId ? { error: "Work pool item unavailable." } : undefined;
+      }
+      const result = await locked(TOOL_MS, undefined, async (tx, signal) => {
+        const role = await eligibleRoleBot(tx, run);
+        if (!role) return explicitItemId ? { error: "Work pool item unavailable." } : undefined;
+        const bound = await boundCard(tx, run, role.current, bindingId);
+        const itemId = explicitItemId || bound?.itemId;
+        if (!itemId) return undefined;
+        if (bound && (bound.poolId !== poolId || bound.itemId !== itemId)) {
+          return { error: "This run belongs to another work pool item." };
+        }
+        const item = await provider.read(itemId, signal);
+        if (!item || !stageByName.has(item.stage)) return { error: "Work pool item unavailable." };
+        const entry = await tx.workPoolDispatch.findUnique({
+          where: { poolId_itemId: { poolId, itemId } },
+        });
+        const routed = route(item);
+        const ownsPlacement =
+          entry?.botId === run.botId &&
+          entry.userId === run.userId &&
+          entry.spaceId === run.spaceId &&
+          (!item.owner || item.owner === role.botName);
+        if (observationUntil !== undefined) {
+          const expiry = Date.parse(observationUntil);
+          if (
+            !ownsPlacement ||
+            !item.stageVersion ||
+            item.stageVersion !== observationStageVersion ||
+            !Number.isFinite(expiry) ||
+            expiry <= currentNow().getTime()
+          ) {
+            return { error: "A current assignment and future observation expiry are required." };
+          }
+          return {
+            poolId,
+            itemId,
+            observation: {
+              until: new Date(expiry).toISOString(),
+              stageVersion: item.stageVersion,
+              reopenId: item.reopenId,
+            },
+          };
+        }
+        if (item.stage === config.stages.done) {
+          return { error: "Completed work pool items require an approved observation." };
+        }
+        if (!(routed && config.bots[routed] === role.botName) && !ownsPlacement) {
+          return { error: "This Bot cannot schedule this work pool item." };
+        }
+        return { poolId, itemId };
+      }).catch(() => null);
+      return result === undefined || result === null
+        ? { error: "Could not verify the work pool item." }
+        : result;
+    },
+    checkCard,
+    admitCard,
+    async admitRoutineUpdate(
+      tx: Prisma.TransactionClient,
+      routine: CardActor & {
+        workPoolCard: unknown;
+        t3ThreadId: string | null;
+      },
+    ) {
+      return runAsSystemInTransaction(tx, "admit an update to an existing card check", async () => {
+        const card =
+          parseWorkPoolCard(routine.workPoolCard) ??
+          (routine.spaceId === config.spaceId ? await legacyRoutineCard(tx, routine) : undefined);
+        return card ? checkCardAdmission(tx, card, routine) : !routine.workPoolCard;
+      });
+    },
+    async mayCheckT3Card(id: string) {
+      return runAsSystem("check the card linked to an executor watch", async () => {
+        const binding = await prisma.t3ThreadBinding.findUnique({ where: { id } });
+        if (!binding || binding.spaceId !== config.spaceId) return true;
+        const card =
+          parseWorkPoolCard(binding.workPoolCard) ??
+          (await legacyRoutineCard(prisma, binding)) ??
+          (binding.holdingId ? await holdingCard(binding, binding.holdingId) : undefined);
+        return !card || (await checkCard(card, binding)) === "open";
+      });
+    },
+    holdingCard,
+    async scheduledCardState(routineId: string) {
+      return await runAsSystem(
+        "check an existing routine before scheduling a board check",
+        async () => {
+          const routine = await prisma.routine.findUnique({ where: { id: routineId } });
+          if (!routine?.active || !routine.nextRunAt) return "stopped";
+          if (routine.spaceId !== config.spaceId) return routine.workPoolCard ? "stopped" : "open";
+          const card =
+            parseWorkPoolCard(routine.workPoolCard) ?? (await legacyRoutineCard(prisma, routine));
+          const state = card
+            ? await checkCard(card, routine)
+            : routine.workPoolCard
+              ? "stopped"
+              : "open";
+          if (state === "unknown" && card?.observation && routine.nextRunAt <= currentNow()) {
+            await observationBlocked(card, routine);
+          }
+          return state;
+        },
+      );
+    },
+    observationBlocked,
+    async routineCard(routine: {
+      workPoolCard?: unknown;
+      spaceId: string;
+      userId: string;
+      botId: string;
+      threadId: string | null;
+      t3ThreadId: string | null;
+    }) {
+      if (routine.workPoolCard != null) return parseWorkPoolCard(routine.workPoolCard);
+      if (routine.spaceId !== config.spaceId || !routine.t3ThreadId) return undefined;
+      return await runAsSystem("resolve a legacy work pool check", () =>
+        legacyRoutineCard(prisma, routine),
+      );
+    },
+    async notifyCard(
+      run: WorkPoolRun,
+      input: { itemId: string; kind: string; text: string },
+      bindingId?: string,
+      stopping?: AbortSignal,
+    ) {
+      if (
+        !isNotifyOwnerKind(input.kind) ||
+        !input.text.trim() ||
+        input.text.length > NOTIFY_OWNER_TEXT_MAX
+      )
+        return { error: "Provide a valid notification kind and short message." };
+      const bot = await runAsSystem("read work pool notice sender", () =>
+        prisma.bot.findFirst({
+          where: { id: run.botId, userId: run.userId, spaceId: run.spaceId, archivedAt: null },
+          select: { name: true },
+        }),
+      );
+      if (!bot) return { error: "Work pool item unavailable." };
+      return await deliverCardNotice(
+        {
+          ...input,
+          kind: input.kind,
+          dedupeId: "",
+          spaceId: run.spaceId,
+          userId: run.userId,
+          threadId: run.threadId,
+          botId: run.botId,
+          botName: bot.name,
+        },
+        run,
+        bindingId,
+        stopping,
+      ).catch(() => ({ error: "Could not verify the work pool item." }));
+    },
     async hasStageUpdatesForBot(botId: string, spaceId: string): Promise<boolean> {
       if (spaceId !== config.spaceId) return false;
       const bot = await runAsSystem("check bot board scope updates", () =>
@@ -2814,6 +3328,93 @@ export function createWorkPool(deps: {
       await Promise.all([task, scanTask]);
     },
   };
+
+  async function holdingCard(
+    { spaceId, botId, userId }: { spaceId: string; botId: string; userId: string },
+    holdingId: string,
+  ): Promise<WorkPoolCard | undefined> {
+    if (spaceId !== config.spaceId) return;
+    return runAsSystem("identify a card-linked holding", async () => {
+      const scope = { spaceId, botId, userId };
+      const holding = await prisma.scratchpadItem.findFirst({
+        where: { id: holdingId, ...scope },
+        select: { workPoolCard: true, kind: true },
+      });
+      if (holding?.kind === "standing") return;
+      if (holding?.workPoolCard) return parseWorkPoolCard(holding.workPoolCard);
+      return (
+        (await prisma.workPoolDispatch.findFirst({
+          where: { poolId, holdingId, ...scope },
+          select: { poolId: true, itemId: true },
+        })) ?? undefined
+      );
+    });
+  }
+
+  async function observationBlocked(
+    card: WorkPoolCard,
+    routine: {
+      id: string;
+      spaceId: string;
+      botId: string;
+      userId: string;
+      threadId: string | null;
+    },
+  ) {
+    const { observation } = card;
+    if (
+      !observation ||
+      card.poolId !== poolId ||
+      routine.spaceId !== config.spaceId ||
+      Date.parse(observation.until) <= currentNow().getTime()
+    )
+      return;
+    const saved = await locked(POLL_MS, undefined, async (tx) => {
+      const current = await tx.routine.findFirst({
+        where: {
+          id: routine.id,
+          spaceId: routine.spaceId,
+          botId: routine.botId,
+          userId: routine.userId,
+          active: true,
+        },
+        select: { workPoolCard: true },
+      });
+      if (
+        !current ||
+        parseWorkPoolCard(current.workPoolCard)?.observation?.until !== observation.until
+      )
+        return;
+      const bot = [...(await loadEligibleBots(tx)).values()].find(
+        (bot) =>
+          bot?.id === routine.botId &&
+          bot.userId === routine.userId &&
+          bot.thread.id === routine.threadId,
+      );
+      if (!bot) return;
+      const sent = await publishCardNotice(
+        tx,
+        {
+          id: card.itemId,
+          stage: "",
+          stageVersion: observation.stageVersion,
+          reopenId: observation.reopenId,
+        },
+        {
+          kind: "stuck",
+          text: "I couldn't verify the work pool card for the scheduled observation.",
+          spaceId: routine.spaceId,
+          botId: bot.id,
+          botName: bot.name,
+          userId: bot.userId,
+          threadId: bot.thread.id,
+          dedupeId: "",
+        },
+      );
+      return sent && { threadId: bot.thread.id, seq: sent.seq };
+    }).catch(() => undefined);
+    if (saved) await deps.events.notify(saved.threadId, saved.seq).catch(() => undefined);
+  }
 }
 
 export type WorkPool = ReturnType<typeof createWorkPool>;

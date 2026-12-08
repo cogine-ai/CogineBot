@@ -488,6 +488,7 @@ export function startT3PushWatcher(
   deps: T3ModelCatalogDeps & {
     jobs: JobPublisher;
     events: Pick<ThreadEvents, "append" | "notify">;
+    mayCheckCard?: (bindingId: string) => Promise<boolean>;
   },
 ): T3ShellStream {
   const stream: T3ShellStream = startT3ShellStream({

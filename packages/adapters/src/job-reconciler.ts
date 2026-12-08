@@ -125,6 +125,7 @@ export function createJobReconciler(
     reconcileT3Watches?: () => Promise<void>;
     reconcileHoldings?: () => Promise<void>;
     reconcileNativeEvents?: () => Promise<void>;
+    mayPlanRoutine?: (id: string) => Promise<boolean>;
     auditRetentionDays?: number;
   },
   options: { intervalMs?: number; batchSize?: number; maxPagesPerPass?: number } = {},
@@ -561,11 +562,14 @@ export function createJobReconciler(
               }),
         ]);
         await publishAll([
-          ...routines.flatMap((routine) =>
-            routine.nextRunAt
-              ? [deps.jobs.enqueue(routineWakeupJob(routine.id, routine.nextRunAt))]
-              : [],
-          ),
+          ...routines.map(async (routine) => {
+            if (
+              routine.nextRunAt &&
+              (!deps.mayPlanRoutine || (await deps.mayPlanRoutine(routine.id)))
+            ) {
+              await deps.jobs.enqueue(routineWakeupJob(routine.id, routine.nextRunAt));
+            }
+          }),
           ...controls.flatMap((computer) =>
             computer.controlLeaseId
               ? [

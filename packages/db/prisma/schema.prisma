@@ -61,6 +61,8 @@ model User {
   agentSecrets               AgentSecret[]
   createdTickets              Ticket[]                     @relation("TicketCreatorUser")
   ticketComments              TicketComment[]              @relation("TicketCommentAuthorUser")
+  workPoolNoticeReceipts      WorkPoolNoticeReceipt[]
+  workPoolDecisions           WorkPoolDecision[]
 
   pages Page[]
 
@@ -281,6 +283,8 @@ model Space {
   board                       Board?
   tickets                     Ticket[]
   ticketComments              TicketComment[]
+  workPoolNoticeReceipts       WorkPoolNoticeReceipt[]
+  workPoolDecisions            WorkPoolDecision[]
 
   pages Page[]
 
@@ -938,6 +942,7 @@ model Run {
   workPoolBindings     T3ThreadBinding[]
   /// Scope for ordinary card answers carried across work pool attempts.
   workPoolScope        String?
+  workPoolCard         Json?
   /// Current assignment that authorized a direct Bot request to report on one item.
   workPoolMessageRootId String?
   workPoolReportStatus String?
@@ -1107,6 +1112,7 @@ model T3ThreadBinding {
   /// Pull request a review Bot's thread reviews (`<host>/<owner>/<repo>#<number>`). A later launch for the same pull request continues this thread.
   pullRequestKey   String?
   workPoolRunId    String?
+  workPoolCard     Json?
   /// Legacy previous-run marker. Work pool watches now match the receipt runId.
   workPoolSupersededT3RunId String?
   workPoolRun      Run?      @relation(fields: [workPoolRunId], references: [id], onDelete: SetNull)
@@ -1180,6 +1186,41 @@ model WorkPoolDispatch {
   @@schema("public")
 }
 
+model WorkPoolNoticeReceipt {
+  spaceId   String
+  space     Space @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  poolId    String
+  itemId    String
+  version   String
+
+  @@id([spaceId, userId, poolId, itemId, version])
+  @@index([userId])
+  @@map("work_pool_notice_receipts")
+  @@schema("public")
+}
+
+model WorkPoolDecision {
+  id          String @id @default(cuid())
+  spaceId     String
+  space       Space @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  poolId      String
+  itemId      String
+  point       String
+  generation  Int @default(1)
+  askRunId    String
+  value       String?
+  status      String @default("pending")
+
+  @@unique([spaceId, userId, poolId, itemId, point])
+  @@index([userId])
+  @@map("work_pool_decisions")
+  @@schema("public")
+}
+
 model Routine {
   nativeEventTriggers NativeRoutineTrigger[]
   id             String    @id @default(cuid())
@@ -1225,6 +1266,8 @@ model Routine {
   autoCompletedRunId String?
   /// T3 thread of the delegated task this one-off check follows, set by the Bot when it creates the check. One waiting check per task.
   t3ThreadId     String?
+  /// Trusted card binding and, for an Owner-approved observation, its bounded scope.
+  workPoolCard   Json?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
   runs           Run[]
@@ -1237,6 +1280,7 @@ model Routine {
 
 model ScratchpadItem {
   id                String         @id @default(cuid())
+  workPoolCard      Json?
   spaceId           String
   space             Space          @relation(fields: [spaceId], references: [id], onDelete: Cascade)
   botId             String
