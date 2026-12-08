@@ -206,6 +206,7 @@ import {
   calculateDesktopWorkspaceLayout,
   useDesktopWorkspaceLayout,
 } from "../lib/desktop-workspace-layout";
+import { useGroupPeerReplies } from "../lib/group-peer-replies";
 import { syncSavedGroupSnapshot } from "../lib/group-settings-state";
 import { formatHoldingNextTime, formatHoldingSummaryLine } from "../lib/holding-summary";
 import { localTimezone } from "../lib/local-timezone";
@@ -3830,6 +3831,21 @@ export function ShellPage() {
       refreshDelegatedApprovals.current();
     }
   }, []);
+  const readGroupPeerReplies = useCallback(
+    async (botId: string, signal: AbortSignal) =>
+      (
+        await rpc.threads.messages(
+          { botId, includePeerReceipts: true },
+          { signal, context: { spaceId: bootstrapMe?.spaceId } },
+        )
+      ).messages,
+    [bootstrapMe?.spaceId],
+  );
+  const groupPeerReplies = useGroupPeerReplies(
+    inGroup && groupId && bootstrapMe?.spaceId ? `${bootstrapMe.spaceId}:${groupId}` : undefined,
+    transcriptMessages,
+    readGroupPeerReplies,
+  );
   const pageProjection = useMemo(() => projectPageCards(transcriptMessages), [transcriptMessages]);
   const transcriptArtifactTarget = useMemo<ArtifactTarget>(
     () => (inGroup ? { groupId: groupId ?? "" } : { botId: active?.id ?? "" }),
@@ -6993,6 +7009,7 @@ export function ShellPage() {
               onSentMessageScrolled={clearSentMessageScroll}
               artifactTarget={transcriptArtifactTarget}
               messages={transcriptMessages}
+              peerReplies={groupPeerReplies}
               pageProjection={pageProjection}
               showToolActivity={showToolActivity}
               olderCursor={activeSnapshot?.olderCursor ?? null}

@@ -388,8 +388,8 @@ test("group peer sources combine stored group sends and live direct replies with
     .getByTestId("peer-receipt-chip")
     .filter({ hasText: "Researcher" })
     .first();
-  // The stored reply settles the sender receipt; its accessible name includes that status.
-  await expect(chip).toHaveAccessibleName("Messaged Researcher. Done");
+  // The reply returns to Chief's direct chat; the group receipt still reports it.
+  await expect(chip).toHaveAccessibleName(/^Messaged Researcher\. Replied \d{1,2}:\d{2}/);
   await composer.fill("Keep this group thought while I read their exchange.");
   const originSubscription = page.waitForRequest(
     (request) =>

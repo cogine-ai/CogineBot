@@ -41,6 +41,7 @@ import { DelegatedApprovalCard } from "../../components/DelegatedApprovalCard";
 import type { ArtifactTarget } from "../../lib/artifact-open";
 import { botAccentStyle, botThreadAccentStyle } from "../../lib/bot-accent";
 import type { projectPageCards } from "../../lib/page-cards";
+import { mergePeerHistory } from "../../lib/peer-history";
 import type { PeerReceiptTarget } from "../../lib/peer-messages";
 import { peerConversations, peerReplyStatus } from "../../lib/peer-messages";
 import { quoteDraftForSelection } from "../../lib/quote-selection";
@@ -64,6 +65,7 @@ export const Transcript = memo(function Transcript({
   onSentMessageScrolled,
   artifactTarget,
   messages,
+  peerReplies,
   pageProjection,
   showToolActivity,
   olderCursor,
@@ -115,6 +117,8 @@ export const Transcript = memo(function Transcript({
   onSentMessageScrolled: () => void;
   artifactTarget: ArtifactTarget;
   messages: ThreadMessage[];
+  /** Replies kept outside this thread, such as those a group's senders receive in their direct chats. */
+  peerReplies?: readonly ThreadMessage[];
   pageProjection: ReturnType<typeof projectPageCards<ThreadMessage>>;
   showToolActivity: boolean;
   olderCursor: number | null;
@@ -161,7 +165,9 @@ export const Transcript = memo(function Transcript({
   const artifactDescriptions = useMemo(() => messageAttachmentLabels(messages), [messages]);
   const peerStatuses = useMemo(() => {
     const byOrigin = new Map<string | undefined, ThreadMessage[]>();
-    for (const message of messages) {
+    for (const message of peerReplies?.length
+      ? mergePeerHistory(messages, peerReplies)
+      : messages) {
       if (!isPeerReceiptBlocks(message.blocks)) continue;
       const origin = message.botId ?? singleBot?.id;
       const receipts = byOrigin.get(origin);
@@ -179,7 +185,7 @@ export const Transcript = memo(function Transcript({
         ),
       ]),
     );
-  }, [messages, singleBot?.id]);
+  }, [messages, peerReplies, singleBot?.id]);
   const [atEnd, setAtEnd] = useState(true);
   const following = useRef(true);
   const autoScrolling = useRef(false);
