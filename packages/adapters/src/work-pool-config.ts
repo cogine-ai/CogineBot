@@ -71,14 +71,14 @@ export function parseWorkPoolConfig(input: unknown): WorkPoolConfig {
   return { ...config, repositories: Object.fromEntries(normalized) };
 }
 
-export async function loadWorkPoolConfig(env: NodeJS.ProcessEnv, enabled = true) {
+export async function loadWorkPoolConfig(env: NodeJS.ProcessEnv) {
   const configFile = env.WORK_POOL_CONFIG_FILE?.trim();
   const envToken = env.WORK_POOL_GITHUB_TOKEN?.trim();
   const tokenFile = env.WORK_POOL_GITHUB_TOKEN_FILE?.trim();
   // Child processes and locally hosted tools must never inherit this credential.
   delete env.WORK_POOL_GITHUB_TOKEN;
   delete env.WORK_POOL_GITHUB_TOKEN_FILE;
-  if (!enabled || !configFile) return undefined;
+  if (!configFile) return undefined;
 
   let input: unknown;
   try {

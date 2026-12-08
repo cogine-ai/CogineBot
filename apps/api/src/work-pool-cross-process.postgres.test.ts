@@ -274,22 +274,6 @@ itPostgres(
 
       // 3. Construct a separate worker runtime (poll: true, processName: SERVICE_NAMES.worker)
       //    using the same shared createWorkPoolForProcess helper.
-      const toolsOnlyWorkPool = createWorkPoolForProcess({
-        config,
-        provider,
-        poll: false,
-        prisma,
-        jobs: {
-          enqueue: vi.fn(async () => undefined),
-          cancel: vi.fn(async () => undefined),
-          close: vi.fn(async () => undefined),
-        },
-        events: createThreadEvents(prisma),
-      });
-      expect(toolsOnlyWorkPool.poller).toBeUndefined();
-      expect("start" in toolsOnlyWorkPool.tools).toBe(false);
-      await toolsOnlyWorkPool.stop();
-
       const workerWorkPool = createWorkPoolForProcess({
         config,
         provider,

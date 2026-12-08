@@ -243,17 +243,18 @@ async function main() {
   const notifications = new ExpoPushProvider(dataDir, (sessionId) =>
     pushSessionExpiresAt(prisma, sessionId),
   );
+  const workPoolBase = workPoolConfig && {
+    config: workPoolConfig.config,
+    provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+    prisma,
+    events,
+    notifications,
+  };
   const workPoolRuntime =
-    workPoolConfig &&
-    createWorkPoolForProcess({
-      config: workPoolConfig.config,
-      provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
-      poll: process.env.WAKEUP_DRIVER !== "memory",
-      prisma,
-      jobs,
-      events,
-      notifications,
-    });
+    workPoolBase &&
+    (process.env.WAKEUP_DRIVER !== "memory"
+      ? createWorkPoolForProcess({ ...workPoolBase, poll: true, jobs })
+      : createWorkPoolForProcess({ ...workPoolBase, poll: false }));
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
     jobs,

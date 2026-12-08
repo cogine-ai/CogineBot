@@ -543,18 +543,19 @@ async function buildApp(
   );
   // Every process that executes Bot turns exposes the same board tools when configured;
   // periodic polling (tick / scanStages) only runs here in single-process memory mode.
+  const workPoolBase = workPoolConfig && {
+    config: workPoolConfig.config,
+    provider:
+      workPoolProviderOverride ?? new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+    prisma,
+    events,
+    notifications,
+  };
   const workPoolRuntime =
-    workPoolConfig &&
-    createWorkPoolForProcess({
-      config: workPoolConfig.config,
-      provider:
-        workPoolProviderOverride ?? new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
-      poll: Boolean(inMemoryJobs),
-      prisma,
-      jobs,
-      events,
-      notifications,
-    });
+    workPoolBase &&
+    (inMemoryJobs
+      ? createWorkPoolForProcess({ ...workPoolBase, poll: true, jobs })
+      : createWorkPoolForProcess({ ...workPoolBase, poll: false }));
   const auth = createAuth(prisma, {
     passwordAuth: env.passwordAuth,
     oidc: env.oidc,
