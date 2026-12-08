@@ -118,15 +118,20 @@ export function runHasTaskContext(
 export function loadOwnerWaitingTasks(
   db: Pick<Prisma.TransactionClient, "run">,
   scope: Scope & { botId: string; threadId: string },
-  options: { excludeRunId?: string; take?: number } = {},
+  options: { excludeRunId?: string; take?: number; includeAllQuestions?: boolean } = {},
 ) {
   return db.run.findMany({
     where: {
       ...scope,
       ...(options.excludeRunId && { id: { not: options.excludeRunId } }),
-      holdingId: null,
       status: { in: ["waiting_input", "waiting_takeover", "waiting_limit"] },
-      OR: [{ clientNonce: null }, { clientNonce: { not: { startsWith: "t3-wake:" } } }],
+      OR: [
+        ...(options.includeAllQuestions ? [{ status: "waiting_input" }] : []),
+        {
+          holdingId: null,
+          OR: [{ clientNonce: null }, { clientNonce: { not: { startsWith: "t3-wake:" } } }],
+        },
+      ],
     },
     select: {
       id: true,

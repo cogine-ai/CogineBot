@@ -63,6 +63,7 @@ import {
   lockRoutineRetryThread,
   lockSpaceModelSelection,
   Prisma,
+  resolveOwnerMessageWork,
   retireWaitingQuestionInTransaction,
   revokePendingRoutineRetries,
   touchGroupUpdatedAt,
@@ -811,6 +812,18 @@ async function lockImageRecipients(
   await tx.$queryRaw`SELECT id FROM runs WHERE "threadId" = ${threadId} AND status IN (${Prisma.join([...ACTIVE_RUN_STATUSES])}) FOR UPDATE`;
 }
 
+function waitingReplyRuns<Run extends { id: string; status: string }>(
+  runs: Run[],
+  replyQuestionRunId?: string | null,
+  linkedRunIds?: ReadonlySet<string>,
+) {
+  return runs.filter(
+    (run) =>
+      run.status === "waiting_input" &&
+      (replyQuestionRunId ? run.id === replyQuestionRunId : (linkedRunIds?.has(run.id) ?? true)),
+  );
+}
+
 /** Use exactly the waiting answers, steering recipient, or next turn selected by send. */
 async function imageRecipientAdmission(
   tx: Prisma.TransactionClient,
@@ -822,10 +835,10 @@ async function imageRecipientAdmission(
   configuration?: ImageAdmissionConfiguration,
   lockConnection = false,
   replyQuestion?: { runId: string; messageId: string },
+  linkedRunIds?: ReadonlySet<string>,
 ) {
   const answered: ImageAdmissionRun[] = [];
-  for (const run of runs.filter((run) => run.status === "waiting_input")) {
-    if (replyQuestion && run.id !== replyQuestion.runId) continue;
+  for (const run of waitingReplyRuns(runs, replyQuestion?.runId, linkedRunIds)) {
     if (
       await eligibleWaitingTextAnswer(tx, {
         spaceId: actor.spaceId,
@@ -1001,6 +1014,14 @@ export async function threadImageInputStatus(
   const parsed = MessageBlockSchema.array().safeParse(reply?.blocks);
   const replyQuestion =
     reply && parsed.success ? pendingQuestionReply(reply, parsed.data) : undefined;
+  const linkedWork =
+    target.kind === "bot" && !replyQuestion && input.text?.trim()
+      ? await resolveOwnerMessageWork(
+          deps.prisma,
+          { spaceId: actor.spaceId, userId: actor.userId },
+          { text: input.text, replyRunId: reply?.runId },
+        )
+      : undefined;
   let unknownBotId: string | undefined;
   for (const botId of botIds) {
     const result =
@@ -1016,6 +1037,7 @@ export async function threadImageInputStatus(
             deps.imageAdmission,
             false,
             replyQuestion,
+            linkedWork?.runIds,
           );
     if (result.status === "unsupported") return { status: result.status, botId };
     if (result.status === "unknown") unknownBotId ??= botId;
@@ -1176,6 +1198,12 @@ export async function sendThreadMessage(
         if (needsImageAdmission)
           await lockImageRecipients(tx, actor, target.threadId, [target.botId]);
         const imageRuns = needsImageAdmission ? await loadActiveRuns() : undefined;
+        const workScope = { spaceId: actor.spaceId, userId: actor.userId };
+        const selectWork = () =>
+          ownerText.trim()
+            ? resolveOwnerMessageWork(tx, workScope, { text: ownerText, replyRunId })
+            : undefined;
+        const imageWork = imageRuns ? await selectWork() : undefined;
         const admission = imageRuns
           ? await imageRecipientAdmission(
               tx,
@@ -1189,6 +1217,7 @@ export async function sendThreadMessage(
               replyQuestionRunId && replyToMessageId
                 ? { runId: replyQuestionRunId, messageId: replyToMessageId }
                 : undefined,
+              imageWork?.runIds,
             )
           : undefined;
         if (admission) assertImageInputStatus(admission.status, target.botId);
@@ -1245,20 +1274,10 @@ export async function sendThreadMessage(
           return { message, runs: [], eventSeq: receipt.seq, notifySeq: event.seq, routineRuns };
         }
         const activeRuns = imageRuns ?? (await loadActiveRuns());
-        const linkedWork = ownerText.trim()
-          ? await linkOwnerMessageToWork(
-              tx,
-              { spaceId: actor.spaceId, userId: actor.userId },
-              { id: message.id, text: ownerText, replyRunId },
-            )
-          : undefined;
+        const linkedWork = imageRuns ? imageWork : await selectWork();
+        if (linkedWork) await linkOwnerMessageToWork(tx, workScope, message.id, linkedWork);
         const answered: typeof activeRuns = [];
-        const waitingRuns = activeRuns.filter((run) => run.status === "waiting_input");
-        const eligible = replyQuestionRunId
-          ? waitingRuns.filter((run) => run.id === replyQuestionRunId)
-          : linkedWork
-            ? waitingRuns.filter((run) => linkedWork.runIds.has(run.id))
-            : waitingRuns;
+        const eligible = waitingReplyRuns(activeRuns, replyQuestionRunId, linkedWork?.runIds);
         for (const run of eligible) {
           if (
             await answerWaitingRunWithTextInTransaction(tx, {

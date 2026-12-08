@@ -15,6 +15,7 @@ import {
   requestT3WatchRead,
   type T3ThreadReader,
 } from "./t3-thread-poll.js";
+import { T3_WAKE_MAX_ATTEMPTS } from "./t3-thread-wake.js";
 import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 
 const describePostgres =
@@ -497,6 +498,48 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
             ],
       );
       expect((await state(binding.id)).watching).toBe(false);
+    },
+  );
+
+  it.each(["cancelled", "failed"])(
+    "settles an unreadable board wake when the last attempt is %s",
+    async (status) => {
+      const t = await setup(async () => ({ ok: false, reason: "Fixture read failed" }));
+      const root = await dispatch(t.bindingId, 19);
+      await prisma.t3ThreadBinding.update({
+        where: { id: t.bindingId },
+        data: { workPoolRunId: root.id, errorCount: 199 },
+      });
+      await pollT3Thread(t.deps, t.bindingId);
+      const { wakeRunId } = await state(t.bindingId);
+      await prisma.run.update({
+        where: { id: wakeRunId! },
+        data: { status, error: status === "cancelled" ? "cancelled_by_owner" : "fixture failure" },
+      });
+      await prisma.t3ThreadBinding.update({
+        where: { id: t.bindingId },
+        data: { wakeAttempts: T3_WAKE_MAX_ATTEMPTS },
+      });
+      await settleT3WakeDelivery(t.deps, t.bindingId);
+      await expect(prisma.run.findUnique({ where: { id: root.id } })).resolves.toMatchObject({
+        workPoolDeliveryOutcome: status === "cancelled" ? "cancelled" : "unverified",
+      });
+      await expect(state(t.bindingId)).resolves.toMatchObject({ watching: false, wakeKey: null });
+      const messages = await prisma.message.findMany({
+        where: { threadId: root.threadId },
+        select: { blocks: true },
+      });
+      expect(messages).toEqual(
+        status === "cancelled"
+          ? [
+              {
+                blocks: [
+                  { kind: "text", text: `Board task was cancelled.\n${root.workPoolItemUrl}` },
+                ],
+              },
+            ]
+          : [],
+      );
     },
   );
 

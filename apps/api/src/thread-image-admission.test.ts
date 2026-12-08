@@ -74,6 +74,8 @@ function fixture(group = false) {
       findMany: vi.fn().mockResolvedValue([]),
       findUnique: vi.fn().mockResolvedValue({ status: "queued", startedAt: null }),
       create: vi.fn().mockResolvedValue({ id: "run-1", taskId: "task-1", status: "queued" }),
+      updateMany: vi.fn(),
+      updateManyAndReturn: vi.fn().mockResolvedValue([]),
     },
     task: { create: vi.fn().mockResolvedValue({ id: "task-1" }) },
     steeringMessage: { create: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
@@ -1223,6 +1225,68 @@ describe("connection-bound image capability", () => {
       ),
     ).toBe("unsupported");
     expect(load.mock.calls.map(([ciphertext]) => ciphertext)).toEqual(["vision-key", "text-key"]);
+  });
+
+  it("admits a named task's image without answering an unrelated text-only question", async () => {
+    const { tx, send } = fixture();
+    const ask = { kind: "ask", text: "Which date?", status: "pending" };
+    tx.bot.findFirst.mockResolvedValue({
+      id: "bot-1",
+      modelProvider: "openrouter",
+      modelId: "openai/gpt-4o",
+    });
+    tx.run.findMany.mockImplementation(async (args: { where: { botId?: unknown } }) =>
+      args.where.botId
+        ? [
+            {
+              id: "text-wait",
+              botId: "bot-1",
+              taskId: "calendar",
+              status: "waiting_input",
+              trigger: "routine",
+              modelPinned: true,
+              modelProvider: "openrouter",
+              modelId: "deepseek/deepseek-v4-pro",
+            },
+          ]
+        : [
+            {
+              id: "layout-run",
+              botId: "bot-1",
+              origin: "human",
+              status: "queued",
+              task: { prompt: "Layout review" },
+            },
+          ],
+    );
+    tx.message.findMany.mockResolvedValue([{ id: "date-card", blocks: [ask] }]);
+    tx.message.findFirst.mockResolvedValue({
+      id: "date-card",
+      role: "bot",
+      blocks: [ask],
+    } as never);
+
+    const text = "Layout review: use this screenshot.";
+    const preview = (input: string) =>
+      threadImageInputStatus(
+        { prisma: tx as unknown as PrismaClient },
+        { userId: "user-1", spaceId: "space-1" } as Actor,
+        { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget,
+        { text: input },
+      );
+    await expect(preview("Use this screenshot.")).resolves.toEqual({
+      status: "unsupported",
+      botId: "bot-1",
+    });
+    await expect(preview(text)).resolves.toEqual({ status: "supported" });
+    await expect(send(undefined, "confirm", { text })).resolves.toMatchObject({ runId: "run-1" });
+    expect(tx.message.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: "date-card" }) }),
+    );
+    expect(tx.run.create).toHaveBeenCalledOnce();
+    expect(tx.run.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: "layout-run" }) }),
+    );
   });
 
   it("previews the model of the selected pending question", async () => {

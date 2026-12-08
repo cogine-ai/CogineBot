@@ -75,7 +75,11 @@ async function readWorkAssignees(prisma: PrismaClient, input: TaskCatalogInput) 
   const [work, waits] = await Promise.all([
     loadTrackedWork(prisma, { spaceId, userId }),
     workThreadId
-      ? loadOwnerWaitingTasks(prisma, { spaceId, userId, botId, threadId: workThreadId })
+      ? loadOwnerWaitingTasks(
+          prisma,
+          { spaceId, userId, botId, threadId: workThreadId },
+          { includeAllQuestions: true },
+        )
       : [],
   ]);
   const byId = new Map(work.map((item) => [item.id, item]));

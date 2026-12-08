@@ -710,7 +710,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     ]);
   });
 
-  it("recovers an omitted routine question through the next tracked-work page", async () => {
+  it.each([false, true])("finds an omitted routine question (holding: %s)", async (bound) => {
     const f = await fixture();
     const scope = {
       spaceId: f.spaceId,
@@ -721,7 +721,13 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     const task = await prisma.task.create({
       data: { ...scope, prompt: "Routine check", status: "running" },
     });
-    const ids = Array.from({ length: CURRENT_WORK_LIST_LIMIT + 1 }, () => randomUUID());
+    const holding = bound
+      ? await prisma.scratchpadItem.create({ data: { ...scope, title: "Routine holding" } })
+      : undefined;
+    const ids = Array.from({ length: CURRENT_WORK_LIST_LIMIT + (holding ? 2 : 1) }, () =>
+      randomUUID(),
+    );
+    const omittedId = ids.at(-1)!;
     const time = Date.now();
     await prisma.run.createMany({
       data: ids.map((id, index) => ({
@@ -730,10 +736,10 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
         taskId: task.id,
         trigger: "routine",
         status: "waiting_input",
+        ...(id === omittedId && holding ? { holdingId: holding.id } : {}),
         createdAt: new Date(time + index),
       })),
     });
-    const omittedId = ids.at(-1)!;
     const card = await prisma.message.create({
       data: {
         threadId: scope.threadId,

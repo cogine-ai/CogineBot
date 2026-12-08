@@ -134,12 +134,12 @@ function relatedWork(work: readonly TrackedWork[], root: TrackedWork): TrackedWo
   return work.filter((item) => links.has(item.id));
 }
 
-/** Link authenticated chat input by its reply target or a unique tracked work identifier. */
-export async function linkOwnerMessageToWork(
+/** Resolve a reply target or a unique tracked work identifier without writing to it. */
+export async function resolveOwnerMessageWork(
   db: Store,
   scope: OwnerScope,
-  message: { id: string; text: string; replyRunId?: string | null },
-): Promise<{ runIds: Set<string> } | undefined> {
+  message: { text: string; replyRunId?: string | null },
+) {
   const replyRunId = message.replyRunId;
   const [work, reply] = await Promise.all([
     loadTrackedWork(db, scope),
@@ -169,13 +169,25 @@ export async function linkOwnerMessageToWork(
   if (!matches[0]) return;
   const related = relatedWork(work, matches[0]);
   if (matches.some((match) => !related.includes(match))) return;
-  const guard = { ...scope, NOT: { ownerMessageIds: { has: message.id } } };
-  const data = { ownerMessageIds: { push: message.id } };
-  for (const item of related) {
+  return {
+    related,
+    runIds: new Set(related.flatMap(({ runIds }) => runIds.filter((id) => id !== null))),
+  };
+}
+
+/** Persist the same work selection that was used to route the authenticated input. */
+export async function linkOwnerMessageToWork(
+  db: Store,
+  scope: OwnerScope,
+  messageId: string,
+  work: NonNullable<Awaited<ReturnType<typeof resolveOwnerMessageWork>>>,
+) {
+  const guard = { ...scope, NOT: { ownerMessageIds: { has: messageId } } };
+  const data = { ownerMessageIds: { push: messageId } };
+  for (const item of work.related) {
     const where = { ...guard, id: item.id };
     if (item.kind === "t3") await db.t3ThreadBinding.updateMany({ where, data });
     else if (item.kind === "holding") await db.scratchpadItem.updateMany({ where, data });
     else await db.run.updateMany({ where, data });
   }
-  return { runIds: new Set(related.flatMap(({ runIds }) => runIds.filter((id) => id !== null))) };
 }

@@ -268,15 +268,17 @@ export async function settleT3WakeDelivery(
       await tx.t3ThreadBinding.update({ where: { id: binding.id }, data: clearDelivery });
       let noticeSeq: Awaited<ReturnType<typeof concludeWorkPoolDelivery>>;
       if (reachable && carrier) {
-        const outcome = key.startsWith("unreadable:")
-          ? "unverified"
-          : ownerStopped || executorOutcome === "cancelled"
-            ? "cancelled"
-            : executorOutcome === "failed" || carrier.error
-              ? "failed"
-              : carrier.status === "completed"
-                ? "completed"
-                : "cancelled";
+        const outcome = ownerStopped
+          ? "cancelled"
+          : key.startsWith("unreadable:")
+            ? "unverified"
+            : executorOutcome === "cancelled"
+              ? "cancelled"
+              : executorOutcome === "failed" || carrier.error
+                ? "failed"
+                : carrier.status === "completed"
+                  ? "completed"
+                  : "cancelled";
         noticeSeq = await closeAssignment(outcome);
       }
       return { settled: true, noticeSeq };
@@ -294,9 +296,12 @@ export async function settleT3WakeDelivery(
       if (binding.workPoolRunId) {
         await tx.t3ThreadBinding.update({ where: { id: binding.id }, data: clearDelivery });
         getLogger().warn("Work pool T3 wake could not be delivered");
-        const noticeSeq = key.startsWith("terminal:")
-          ? await closeAssignment(executorOutcome === "cancelled" ? "cancelled" : "failed")
-          : undefined;
+        let noticeSeq: Awaited<ReturnType<typeof concludeWorkPoolDelivery>>;
+        if (key.startsWith("unreadable:")) noticeSeq = await closeAssignment("unverified");
+        else if (key.startsWith("terminal:"))
+          noticeSeq = await closeAssignment(
+            executorOutcome === "cancelled" ? "cancelled" : "failed",
+          );
         return { settled: true, noticeSeq };
       }
       const noticeSeq = await postStallNoticeInTransaction(
