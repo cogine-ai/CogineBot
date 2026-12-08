@@ -3399,6 +3399,20 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     }
                   : tool,
               );
+        const offeredWorkPoolTools = tools
+          .map((tool) => tool.name)
+          .filter((name) => isWorkPoolTool(name));
+        getLogger().info("run.work_pool_tools", {
+          "run.id": runId,
+          "bot.id": bot.id,
+          trigger: run.trigger,
+          fence,
+          workPoolConfigured: Boolean(deps.workPool),
+          workPoolTools: offeredWorkPoolTools,
+          workPoolMoveTargets: workPoolAssignment?.moveTargets ?? [],
+          workPoolRoot: workPoolRoot ?? null,
+          workPoolMessageReport,
+        });
         const pageToolOffered = tools.some((tool) => tool.name === SAVE_PAGE_TOOL);
         const t3ModelContext = tools.length ? deps.t3ModelContext?.(context) : undefined;
         const taskCatalogInstruction = tools.some((tool) => tool.name === "task_catalog")

@@ -1,17 +1,32 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { BackgroundJob, NotificationMessage } from "@rakazo/adapter-kit";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type {
+  AgentRunRequest,
+  AgentRuntimeEvent,
+  BackgroundJob,
+  MemoryStore,
+  NotificationMessage,
+} from "@rakazo/adapter-kit";
 import { HOLDING_TRIGGER, WORK_POOL_TRIGGER } from "@rakazo/contracts";
-import { createDb, finalizeRun } from "@rakazo/db";
+import { createDb, createThreadEvents, finalizeRun } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { selectBuiltinToolsForRun } from "./executor/model-request.js";
+import { createRunExecutor } from "./executor.js";
+import { FakeSandboxProvider } from "./fake-sandbox.js";
 import { GitHubWorkPool } from "./github-work-pool.js";
 import { processHoldingWake, reconcileHoldings } from "./holding-reconciler.js";
 import { addHoldingFromTool } from "./holding-tools.js";
+import { LocalAgentHomeStore } from "./home.js";
 import { partitionRuntimeTools } from "./pi-agent-tools.js";
+import { ScriptedAgentRuntime } from "./scripted-runtime.js";
+import { EncryptedSecretStore } from "./secrets.js";
 import { t3WakeNonce } from "./t3-thread-wake.js";
 import type { WorkPoolOwnerNotice } from "./work-pool.js";
 import { createWorkPool } from "./work-pool.js";
 import { parseWorkPoolConfig } from "./work-pool-config.js";
+import type { WorkPoolItem, WorkPoolProvider } from "./work-pool-provider.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
 
 const runPostgres = process.env.VERIFY_DATABASE === "1" && Boolean(process.env.DATABASE_URL);
@@ -1282,6 +1297,1035 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       await pool.end();
     }
   }, 60_000);
+
+  it("always offers full work pool tools and all configured stages across ask_user resume, user follow-up, and bot_message turns with call-time validation", async () => {
+    const { prisma, pool } = createDb(process.env.DATABASE_URL!);
+    const spaceId = randomUUID();
+    const organizationId = randomUUID();
+    const userId = randomUUID();
+    const dataDir = await mkdtemp(join(tmpdir(), "work-pool-always-on-"));
+    const config = parseWorkPoolConfig({
+      organization: `fixture-always-${spaceId.slice(0, 8)}`,
+      projectNumber: 11,
+      spaceId,
+      bots: { product: "Product", development: "Coding", review: "Review", testing: "Testing" },
+      repositories: { "fixture/repo": "/checkouts/fixture" },
+      maxItemsPerBot: 2,
+    });
+    const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
+    const allConfiguredStages = Object.values(config.stages);
+    const expectedToolNames = [
+      "work_pool_list",
+      "work_pool_read",
+      "work_pool_claim",
+      "work_pool_comment",
+      "work_pool_move",
+    ];
+    const now = new Date("2026-12-07T02:00:00.000Z");
+
+    const boardItems = new Map<string, WorkPoolItem>([
+      [
+        "450",
+        {
+          id: "450",
+          title: "Card 450",
+          body: "Needs owner decision",
+          repository: "fixture/repo",
+          url: "https://github.com/fixture/repo/issues/450",
+          stage: config.stages.product,
+          stageVersion: "sv-450:1",
+          owner: null,
+          ownerVersion: null,
+          reopenId: null,
+          comments: [],
+          revisionComments: [],
+        },
+      ],
+      [
+        "451",
+        {
+          id: "451",
+          title: "Card 451",
+          body: "Ready for product then coding",
+          repository: "fixture/repo",
+          url: "https://github.com/fixture/repo/issues/451",
+          stage: config.stages.product,
+          stageVersion: "sv-451:1",
+          owner: null,
+          ownerVersion: null,
+          reopenId: null,
+          comments: [],
+          revisionComments: [],
+        },
+      ],
+    ]);
+    let seqCounter = 2;
+    let simulateBoardOutage = false;
+    const postedComments: string[] = [];
+    const provider: WorkPoolProvider = {
+      list: async () => {
+        if (simulateBoardOutage) throw new Error("board offline");
+        return [...boardItems.values()];
+      },
+      read: async (id) => {
+        if (simulateBoardOutage) throw new Error("board offline");
+        return boardItems.get(id) ?? null;
+      },
+      stages: async () => {
+        if (simulateBoardOutage) throw new Error("board offline");
+        return allConfiguredStages;
+      },
+      hasComment: async (_id, key) => postedComments.some((c) => c.includes(key)),
+      comment: async (_id, input) => {
+        postedComments.push(`${input.body}\n<!-- ${input.key} -->`);
+      },
+      setOwner: async (id, owner) => {
+        const current = boardItems.get(id)!;
+        seqCounter += 1;
+        const updated: WorkPoolItem = {
+          ...current,
+          owner,
+          ownerVersion: owner ? `ov-${id}:${seqCounter}` : null,
+        };
+        boardItems.set(id, updated);
+        return updated;
+      },
+      setStage: async (id, stage) => {
+        const current = boardItems.get(id)!;
+        seqCounter += 1;
+        const updated: WorkPoolItem = {
+          ...current,
+          stage,
+          stageVersion: `sv-${id}:${seqCounter}`,
+        };
+        boardItems.set(id, updated);
+        return updated;
+      },
+    };
+
+    try {
+      await prisma.user.create({
+        data: {
+          id: userId,
+          email: `${userId}@example.com`,
+          name: "Owner",
+          timezone: "Asia/Shanghai",
+        },
+      });
+      await prisma.organization.create({
+        data: { id: organizationId, name: "Org", slug: organizationId, createdAt: now },
+      });
+      await prisma.member.create({
+        data: { id: randomUUID(), organizationId, userId, role: "owner", createdAt: now },
+      });
+      await prisma.space.create({
+        data: { id: spaceId, organizationId, name: "Space", createdByUserId: userId },
+      });
+      await prisma.spaceMember.create({
+        data: { id: randomUUID(), spaceId, organizationId, userId, createdAt: now },
+      });
+      const computer = await prisma.computer.create({
+        data: {
+          spaceId,
+          userId,
+          state: "running",
+          scope: "team",
+          scopeKey: `team:${spaceId}`,
+          homeKey: `home:${spaceId}`,
+          kind: "sandbox",
+        },
+      });
+      const productBot = await prisma.bot.create({
+        data: {
+          spaceId,
+          userId,
+          name: "Product",
+          color: "blue",
+          role: "product",
+          computerId: computer.id,
+        },
+      });
+      const productThread = await prisma.thread.create({
+        data: { spaceId, userId, botId: productBot.id },
+      });
+      const codingBot = await prisma.bot.create({
+        data: {
+          spaceId,
+          userId,
+          name: "Coding",
+          color: "green",
+          role: "coding",
+          computerId: computer.id,
+        },
+      });
+      const codingThread = await prisma.thread.create({
+        data: { spaceId, userId, botId: codingBot.id },
+      });
+
+      const events = createThreadEvents(prisma);
+      const jobs = {
+        enqueue: vi.fn(async () => undefined),
+        cancel: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined),
+      };
+      const work = createWorkPool({ config, provider, prisma, jobs, events, now: () => now });
+
+      const offeredByTurn: Array<{
+        runId: string;
+        tools: string[];
+        moveTargets: string[];
+      }> = [];
+      let turnIndex = 0;
+
+      const executor = createRunExecutor({
+        prisma,
+        events,
+        jobs,
+        workPool: work,
+        dataDir,
+        secrets: [],
+        sandbox: new FakeSandboxProvider(),
+        memory: { read: async () => ({ documents: [] }) } as unknown as MemoryStore,
+        memoryProviders: { resolve: async () => null },
+        home: new LocalAgentHomeStore(dataDir, prisma),
+        secretStore: new EncryptedSecretStore("fixture-encryption-key"),
+        connector: {
+          describe: () => ({
+            id: "test-empty",
+            contractVersion: "1",
+            adapterVersion: "1",
+            capabilities: { discover: false, oauth: false, secretsBrokered: false },
+          }),
+          discoverTools: async () => [],
+          async *execute() {},
+        },
+        notifications: {
+          describe: () => ({
+            id: "test-notify",
+            contractVersion: "1",
+            adapterVersion: "1",
+            capabilities: { push: true, email: false },
+          }),
+          send: async () => undefined,
+        },
+        runtime: {
+          describe: () => new ScriptedAgentRuntime().describe(),
+          abort: async () => undefined,
+          async *run(request: AgentRunRequest): AsyncIterable<AgentRuntimeEvent> {
+            turnIndex += 1;
+            const wpTools = request.tools.map((t) => t.name).filter((name) => isWorkPoolTool(name));
+            const moveTool = request.tools.find((t) => t.name === "work_pool_move");
+            const moveTargets =
+              (
+                moveTool?.inputSchema as
+                  | { properties?: { stage?: { enum?: string[] } } }
+                  | undefined
+              )?.properties?.stage?.enum ?? [];
+            offeredByTurn.push({ runId: request.runId, tools: wpTools, moveTargets });
+
+            if (turnIndex === 1) {
+              // Turn 1: WORK_POOL_TRIGGER moves #450 to decision and asks owner.
+              yield {
+                type: "tool",
+                name: "work_pool_claim",
+                args: { itemId: "450" },
+                executionId: "t1-claim",
+              };
+              yield {
+                type: "tool",
+                name: "work_pool_move",
+                args: { itemId: "450", stage: config.stages.decision, body: "Waiting on decision" },
+                executionId: "t1-move",
+              };
+              yield {
+                type: "ask",
+                text: "Option A or B?",
+                actions: [{ id: "a", label: "A" }],
+              };
+              return;
+            }
+            if (turnIndex === 2) {
+              // Turn 2: ask_user resume — still gets all 5 tools; calling work_pool_list works,
+              // and Product (which placed #450 into decision) can move #450 out to development.
+              yield {
+                type: "tool",
+                name: "work_pool_list",
+                args: {},
+                executionId: "t2-list",
+              };
+              yield {
+                type: "tool",
+                name: "work_pool_move",
+                args: { itemId: "450", stage: config.stages.development, body: "Owner confirmed" },
+                executionId: "t2-move-450",
+              };
+              yield { type: "done", text: "Resumed after owner answer" };
+              return;
+            }
+            if (turnIndex === 3) {
+              // Turn 3: user follow-up — claims #451, tries moving to its own current stage (fails
+              // at call time with a readable error), then moves #451 to development.
+              yield {
+                type: "tool",
+                name: "work_pool_claim",
+                args: { itemId: "451" },
+                executionId: "t3-claim",
+              };
+              yield {
+                type: "tool",
+                name: "work_pool_move",
+                args: { itemId: "451", stage: config.stages.product, body: "Invalid same stage" },
+                executionId: "t3-same-stage",
+              };
+              yield {
+                type: "tool",
+                name: "work_pool_move",
+                args: { itemId: "451", stage: config.stages.development, body: "Spec ready" },
+                executionId: "t3-move-dev",
+              };
+              yield { type: "done", text: "Moved 451 to development" };
+              return;
+            }
+            // Turn 4: bot_message wake on Coding — claims & moves #451 to review.
+            yield {
+              type: "tool",
+              name: "work_pool_claim",
+              args: { itemId: "451" },
+              executionId: "t4-claim",
+            };
+            yield {
+              type: "tool",
+              name: "work_pool_move",
+              args: { itemId: "451", stage: config.stages.review, body: "Implemented #451" },
+              executionId: "t4-move-review",
+            };
+            yield { type: "done", text: "Moved 451 to review" };
+          },
+        },
+      });
+
+      // 1. Turn 1: WORK_POOL_TRIGGER moves #450 to decision and pauses on ask_user.
+      const task1 = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: productBot.id,
+          threadId: productThread.id,
+          status: "queued",
+          prompt: "Work #450",
+        },
+      });
+      const run1 = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: productBot.id,
+          threadId: productThread.id,
+          taskId: task1.id,
+          status: "queued",
+          trigger: WORK_POOL_TRIGGER,
+          origin: WORK_POOL_TRIGGER,
+        },
+      });
+      await prisma.workPoolDispatch.create({
+        data: {
+          poolId,
+          itemId: "450",
+          revision: "rev-450",
+          stage: config.stages.product,
+          stageVersion: "sv-450:1",
+          botId: productBot.id,
+          botName: "Product",
+          spaceId,
+          userId,
+          runId: run1.id,
+        },
+      });
+      await executor.continueRun(run1.id, "worker-always");
+      expect(boardItems.get("450")?.stage).toBe(config.stages.decision);
+      expect(
+        await prisma.run.findUnique({ where: { id: run1.id }, select: { status: true } }),
+      ).toEqual({ status: "waiting_input" });
+
+      // 2. Turn 2: Owner answers ask_user -> run1 resumes (even with #450 already in decision).
+      await prisma.run.update({
+        where: { id: run1.id },
+        data: { status: "queued", wakeAt: new Date(Date.now() - 1_000) },
+      });
+      await executor.continueRun(run1.id, "worker-always");
+      expect(offeredByTurn[1]).toEqual({
+        runId: run1.id,
+        tools: expectedToolNames,
+        moveTargets: allConfiguredStages,
+      });
+      expect(boardItems.get("450")?.stage).toBe(config.stages.development);
+      expect(boardItems.get("450")?.owner).toBeNull();
+
+      // 3. Turn 3: User follow-up (trigger: "user").
+      const msg3 = await prisma.message.create({
+        data: {
+          threadId: productThread.id,
+          seq: 100,
+          role: "user",
+          authorUserId: userId,
+          blocks: [{ kind: "text", text: "Please move #451 to development" }],
+        },
+      });
+      const task3 = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: productBot.id,
+          threadId: productThread.id,
+          status: "queued",
+          prompt: "Please move #451 to development",
+        },
+      });
+      const run3 = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: productBot.id,
+          threadId: productThread.id,
+          taskId: task3.id,
+          sourceMessageId: msg3.id,
+          status: "queued",
+          trigger: "user",
+          origin: "human",
+        },
+      });
+      await executor.continueRun(run3.id, "worker-always");
+      expect(offeredByTurn[2]).toEqual({
+        runId: run3.id,
+        tools: expectedToolNames,
+        moveTargets: allConfiguredStages,
+      });
+      expect(boardItems.get("451")?.stage).toBe(config.stages.development);
+
+      // 4. Turn 4: Bot message trigger (trigger: "bot_message", teammate handoff wake).
+      const msg4 = await prisma.message.create({
+        data: {
+          threadId: codingThread.id,
+          seq: 100,
+          role: "user",
+          blocks: [{ kind: "text", text: "Product handed off #451 to development" }],
+        },
+      });
+      const task4 = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: codingBot.id,
+          threadId: codingThread.id,
+          status: "queued",
+          prompt: "Product handed off #451 to development",
+        },
+      });
+      const run4 = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: codingBot.id,
+          threadId: codingThread.id,
+          taskId: task4.id,
+          sourceMessageId: msg4.id,
+          status: "queued",
+          trigger: "bot_message",
+          origin: "human",
+        },
+      });
+      await executor.continueRun(run4.id, "worker-always");
+      expect(offeredByTurn[3]).toEqual({
+        runId: run4.id,
+        tools: expectedToolNames,
+        moveTargets: allConfiguredStages,
+      });
+      expect(boardItems.get("451")?.stage).toBe(config.stages.review);
+
+      // 5. Even during a GitHub board outage, describeAssignment still exposes all tools & configured stages,
+      //    and call-time validation explains stage mismatches clearly.
+      simulateBoardOutage = true;
+      const outageCheck = await work.describeAssignment({
+        id: run3.id,
+        spaceId,
+        botId: productBot.id,
+        userId,
+        threadId: productThread.id,
+        trigger: "user",
+        workerId: "worker-always",
+        fence: 1,
+      });
+      expect(outageCheck).toEqual({ moveTargets: allConfiguredStages });
+      simulateBoardOutage = false;
+
+      // Direct call-time check: readable stage mismatch error when Product tries moving #450
+      // after it has already moved on to development.
+      await prisma.run.update({
+        where: { id: run3.id },
+        data: {
+          status: "running",
+          leaseOwner: "worker-check",
+          leaseFence: 9,
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+      const stageErr = await work.tool(
+        {
+          id: run3.id,
+          spaceId,
+          botId: productBot.id,
+          userId,
+          threadId: productThread.id,
+          trigger: "user",
+          workerId: "worker-check",
+          fence: 9,
+        },
+        "work_pool_move",
+        { itemId: "450", stage: config.stages.review, body: "Move out of development" },
+      );
+      expect(stageErr).toMatchObject({
+        error: expect.stringContaining(config.stages.development),
+      });
+    } finally {
+      await prisma.workPoolDispatch.deleteMany({ where: { poolId } });
+      await prisma.organization.deleteMany({ where: { id: organizationId } });
+      await prisma.user.deleteMany({ where: { id: userId } });
+      await prisma.$disconnect();
+      await pool.end();
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("moves to decision, asks the owner, and lets only the placing Bot move the item out of decision or acceptance after resume, while keeping tools across follow_up and user turns", async () => {
+    const { prisma, pool } = createDb(process.env.DATABASE_URL!);
+    const spaceId = randomUUID();
+    const organizationId = randomUUID();
+    const userId = randomUUID();
+    const dataDir = await mkdtemp(join(tmpdir(), "work-pool-resume-move-"));
+    const config = parseWorkPoolConfig({
+      organization: `fixture-resume-${spaceId.slice(0, 8)}`,
+      projectNumber: 12,
+      spaceId,
+      bots: { product: "Product", development: "Coding", review: "Review", testing: "Testing" },
+      repositories: { "example-org/example-repo": dataDir },
+    });
+    const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
+    const now = new Date();
+    const allConfiguredStages = Object.values(config.stages);
+    const expectedToolNames = [
+      "work_pool_list",
+      "work_pool_read",
+      "work_pool_claim",
+      "work_pool_comment",
+      "work_pool_move",
+    ];
+
+    let stageSeq = 1;
+    let ownerSeq = 1;
+    let item500: WorkPoolItem = {
+      id: "500",
+      title: "Clarify scope before handoff",
+      body: "Confirm option A or B before moving to development",
+      repository: "example-org/example-repo",
+      url: "https://github.com/example-org/example-repo/issues/500",
+      stage: config.stages.product,
+      stageVersion: `sv-500:${stageSeq}`,
+      owner: null,
+      ownerVersion: null,
+      reopenId: null,
+      comments: [],
+      revisionComments: [],
+    };
+    const comments: string[] = [];
+    const provider: WorkPoolProvider = {
+      list: async () => [item500],
+      read: async (id) => (id === "500" ? item500 : null),
+      stages: async () => allConfiguredStages,
+      hasComment: async (_id, key) => comments.some((body) => body.includes(key)),
+      comment: async (_id, input) => {
+        comments.push(`${input.body}\n<!-- ${input.key} -->`);
+      },
+      setOwner: async (_id, owner) => {
+        ownerSeq += 1;
+        item500 = {
+          ...item500,
+          owner,
+          ownerVersion: owner ? `ov-500:${ownerSeq}` : null,
+        };
+        return item500;
+      },
+      setStage: async (_id, stage) => {
+        stageSeq += 1;
+        item500 = {
+          ...item500,
+          stage,
+          stageVersion: `sv-500:${stageSeq}`,
+        };
+        return item500;
+      },
+    };
+
+    try {
+      await prisma.user.create({
+        data: {
+          id: userId,
+          email: `${userId}@example.com`,
+          name: "Owner",
+          timezone: "Asia/Shanghai",
+        },
+      });
+      await prisma.organization.create({
+        data: { id: organizationId, name: "Org", slug: organizationId, createdAt: now },
+      });
+      await prisma.member.create({
+        data: { id: randomUUID(), organizationId, userId, role: "owner", createdAt: now },
+      });
+      await prisma.space.create({
+        data: { id: spaceId, organizationId, name: "Space", createdByUserId: userId },
+      });
+      await prisma.spaceMember.create({
+        data: { id: randomUUID(), spaceId, organizationId, userId, createdAt: now },
+      });
+      const computer = await prisma.computer.create({
+        data: {
+          spaceId,
+          userId,
+          state: "running",
+          scope: "team",
+          scopeKey: `team:${spaceId}`,
+          homeKey: `home:${spaceId}`,
+          kind: "sandbox",
+        },
+      });
+      const productBot = await prisma.bot.create({
+        data: {
+          spaceId,
+          userId,
+          name: "Product",
+          color: "blue",
+          role: "product",
+          computerId: computer.id,
+        },
+      });
+      const productThread = await prisma.thread.create({
+        data: { spaceId, userId, botId: productBot.id },
+      });
+      const codingBot = await prisma.bot.create({
+        data: {
+          spaceId,
+          userId,
+          name: "Coding",
+          color: "green",
+          role: "coding",
+          computerId: computer.id,
+        },
+      });
+      const codingThread = await prisma.thread.create({
+        data: { spaceId, userId, botId: codingBot.id },
+      });
+      const holding = await prisma.scratchpadItem.create({
+        data: {
+          spaceId,
+          userId,
+          botId: productBot.id,
+          threadId: productThread.id,
+          kind: "standing",
+          title: "Product stage duty",
+          status: "open",
+          cadenceMinutes: 60,
+        },
+      });
+
+      const events = createThreadEvents(prisma);
+      const jobs = {
+        enqueue: vi.fn(async () => undefined),
+        cancel: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined),
+      };
+      const work = createWorkPool({ config, provider, prisma, jobs, events, now: () => now });
+      const toolCalls: Array<{ step: number; name: string; result: unknown }> = [];
+      const offeredByTurn: Array<{
+        runId: string;
+        tools: string[];
+        moveTargets: string[];
+      }> = [];
+      let turnIndex = 0;
+
+      const executor = createRunExecutor({
+        prisma,
+        events,
+        jobs,
+        workPool: work,
+        dataDir,
+        secrets: [],
+        deploymentModelKey: "fixture-key",
+        deploymentModelConfigured: true,
+        sandbox: new FakeSandboxProvider(),
+        memory: { read: async () => ({ documents: [] }) } as unknown as MemoryStore,
+        memoryProviders: { resolve: async () => null },
+        home: new LocalAgentHomeStore(dataDir, prisma),
+        secretStore: new EncryptedSecretStore("fixture-encryption-key"),
+        connector: {
+          describe: () => ({
+            id: "test-empty",
+            contractVersion: "1",
+            adapterVersion: "1",
+            capabilities: { discover: false, oauth: false, secretsBrokered: false },
+          }),
+          discoverTools: async () => [],
+          async *execute() {},
+        },
+        notifications: {
+          describe: () => ({
+            id: "test-notify",
+            contractVersion: "1",
+            adapterVersion: "1",
+            capabilities: { push: true, email: false },
+          }),
+          send: async () => undefined,
+        },
+        runtime: {
+          describe: () => ({
+            id: "pi-fixture",
+            contractVersion: "1",
+            adapterVersion: "0.1.0",
+            capabilities: {
+              streaming: true,
+              compaction: false,
+              tools: true,
+              scripted: false,
+            },
+          }),
+          abort: async () => undefined,
+          async *run(request: AgentRunRequest): AsyncIterable<AgentRuntimeEvent> {
+            turnIndex += 1;
+            const wpTools = request.tools.map((t) => t.name).filter((name) => isWorkPoolTool(name));
+            const moveTool = request.tools.find((t) => t.name === "work_pool_move");
+            const moveTargets =
+              (
+                moveTool?.inputSchema as
+                  | { properties?: { stage?: { enum?: string[] } } }
+                  | undefined
+              )?.properties?.stage?.enum ?? [];
+            offeredByTurn.push({ runId: request.runId, tools: wpTools, moveTargets });
+            const callTool = async (
+              name: string,
+              args: Record<string, unknown>,
+              executionId: string,
+            ) => {
+              const result = await (
+                request.executeTool as unknown as (
+                  toolName: string,
+                  toolArgs: Record<string, unknown>,
+                  id: string,
+                ) => Promise<unknown>
+              )(name, args, executionId);
+              toolCalls.push({ step: turnIndex, name, result });
+              return result;
+            };
+
+            if (turnIndex === 1) {
+              // Turn 1 (holding): claim #500, move it to decision first, then ask the owner.
+              await callTool("work_pool_claim", { itemId: "500" }, "h1-claim");
+              await callTool(
+                "work_pool_move",
+                {
+                  itemId: "500",
+                  stage: config.stages.decision,
+                  body: "Need owner decision on Option A vs B.",
+                },
+                "h1-move-decision",
+              );
+              yield {
+                type: "ask",
+                text: "Proceed with Option A?",
+                actions: [
+                  { id: "a", label: "Option A" },
+                  { id: "b", label: "Option B" },
+                ],
+                executionId: "h1-ask",
+              };
+              return;
+            }
+            if (turnIndex === 2) {
+              // Turn 2 (holding resume after ask_user): list my_stage (still sees #500 in decision),
+              // then move #500 out of decision to development directly (owner is null) and succeed.
+              await callTool("work_pool_list", {}, "h2-list");
+              await callTool(
+                "work_pool_move",
+                {
+                  itemId: "500",
+                  stage: config.stages.development,
+                  body: "Owner confirmed Option A; ready for development.",
+                },
+                "h2-move",
+              );
+              yield { type: "text", text: "Moved #500 to development." };
+              yield { type: "done" };
+              return;
+            }
+            if (turnIndex === 3) {
+              // Turn 3 (follow_up): still receives all work_pool_* tools and can query the board.
+              await callTool("work_pool_list", { scope: "all" }, "f3-list");
+              yield { type: "text", text: "Checked board on follow_up." };
+              yield { type: "done" };
+              return;
+            }
+            // Turn 4 (user): still receives all work_pool_* tools and can query the board.
+            await callTool("work_pool_list", { scope: "all" }, "u4-list");
+            yield { type: "text", text: "Checked board on user message." };
+            yield { type: "done" };
+          },
+        },
+      });
+
+      // 1. Turn 1: holding run claims #500 and pauses on ask_user.
+      const task1 = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: productBot.id,
+          threadId: productThread.id,
+          status: "queued",
+          prompt: "Check product stage items",
+        },
+      });
+      const run1 = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: productBot.id,
+          threadId: productThread.id,
+          taskId: task1.id,
+          status: "queued",
+          trigger: HOLDING_TRIGGER,
+          origin: "human",
+          holdingId: holding.id,
+        },
+      });
+      await executor.continueRun(run1.id, "worker-resume");
+      expect(item500.stage).toBe(config.stages.decision);
+      expect(item500.owner).toBeNull();
+      expect(
+        await prisma.run.findUnique({
+          where: { id: run1.id },
+          select: { status: true, leaseFence: true },
+        }),
+      ).toEqual({ status: "waiting_input", leaseFence: 1 });
+
+      // While #500 sits in decision, a different Bot (Coding) cannot move it out.
+      const codingTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: codingBot.id,
+          threadId: codingThread.id,
+          status: "queued",
+          prompt: "Check board",
+        },
+      });
+      const codingRunRow = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: codingBot.id,
+          threadId: codingThread.id,
+          taskId: codingTask.id,
+          status: "running",
+          trigger: "user",
+          origin: "human",
+          leaseOwner: "worker-coding",
+          leaseFence: 1,
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+      const codingRun = {
+        id: codingRunRow.id,
+        spaceId,
+        botId: codingBot.id,
+        userId,
+        threadId: codingThread.id,
+        trigger: "user",
+        workerId: "worker-coding",
+        fence: 1,
+      };
+      expect(
+        await work.tool(codingRun, "work_pool_move", {
+          itemId: "500",
+          stage: config.stages.development,
+          body: "Should be rejected for non-placing Bot",
+        }),
+      ).toMatchObject({
+        error: expect.stringContaining(config.stages.decision),
+      });
+      expect(item500.stage).toBe(config.stages.decision);
+
+      // 2. Turn 2: Owner answers the ask card through answerRunInput, resuming run1 with fence 2;
+      //    Product (which placed #500 into decision) still sees #500 in work_pool_list() and
+      //    moves #500 directly from decision to development.
+      const askMessage = await prisma.message.findFirstOrThrow({
+        where: { threadId: productThread.id, runId: run1.id, role: "bot" },
+        orderBy: { seq: "desc" },
+      });
+      await expect(
+        events.answerRunInput({
+          spaceId,
+          threadId: productThread.id,
+          runId: run1.id,
+          messageId: askMessage.id,
+          answeredByUserId: userId,
+          answer: "a",
+        }),
+      ).resolves.toBe(true);
+      await executor.continueRun(run1.id, "worker-resume");
+      expect(offeredByTurn[1]).toEqual({
+        runId: run1.id,
+        tools: expectedToolNames,
+        moveTargets: allConfiguredStages,
+      });
+      expect(
+        toolCalls.find((call) => call.step === 2 && call.name === "work_pool_list")?.result,
+      ).toMatchObject({
+        items: [expect.objectContaining({ itemId: "500", stage: config.stages.decision })],
+      });
+      expect(item500.stage).toBe(config.stages.development);
+      expect(item500.owner).toBeNull();
+      expect(
+        toolCalls.find((call) => call.step === 2 && call.name === "work_pool_move")?.result,
+      ).toEqual({
+        stage: config.stages.development,
+        owner: null,
+      });
+      expect(
+        await prisma.run.findUnique({
+          where: { id: run1.id },
+          select: { status: true, leaseFence: true },
+        }),
+      ).toEqual({ status: "completed", leaseFence: 2 });
+
+      // Acceptance stage parity: Coding claims #500 in development and moves it to acceptance;
+      // only Coding (not Product) can move it out of acceptance to done.
+      expect(await work.tool(codingRun, "work_pool_claim", { itemId: "500" })).toEqual({
+        owner: "Coding",
+      });
+      expect(
+        await work.tool(codingRun, "work_pool_move", {
+          itemId: "500",
+          stage: config.stages.acceptance,
+          body: "Ready for acceptance",
+        }),
+      ).toEqual({ stage: config.stages.acceptance, owner: null });
+      const productCheckTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: productBot.id,
+          threadId: productThread.id,
+          status: "queued",
+          prompt: "Check acceptance guardrail",
+        },
+      });
+      const productCheckRow = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: productBot.id,
+          threadId: productThread.id,
+          taskId: productCheckTask.id,
+          status: "running",
+          trigger: "user",
+          origin: "human",
+          leaseOwner: "worker-check",
+          leaseFence: 1,
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+      expect(
+        await work.tool(
+          {
+            id: productCheckRow.id,
+            spaceId,
+            botId: productBot.id,
+            userId,
+            threadId: productThread.id,
+            trigger: "user",
+            workerId: "worker-check",
+            fence: 1,
+          },
+          "work_pool_move",
+          { itemId: "500", stage: config.stages.done, body: "Product did not place in acceptance" },
+        ),
+      ).toMatchObject({
+        error: expect.stringContaining(config.stages.acceptance),
+      });
+      expect(
+        await work.tool(codingRun, "work_pool_move", {
+          itemId: "500",
+          stage: config.stages.done,
+          body: "Owner accepted; closing item.",
+        }),
+      ).toEqual({ stage: config.stages.done, owner: null });
+      await prisma.run.updateMany({
+        where: { id: { in: [codingRunRow.id, productCheckRow.id] } },
+        data: { status: "completed", completedAt: new Date() },
+      });
+
+      // 3. Turn 3: follow_up created via sendUserMessage keeps all board tools and succeeds.
+      const followUp = await events.sendUserMessage({
+        spaceId,
+        threadId: productThread.id,
+        botId: productBot.id,
+        userId,
+        trigger: "follow_up",
+        prompt: "Check board status after moving #500",
+        blocks: [{ kind: "text", text: "Check board status after moving #500" }],
+      });
+      expect(followUp.runId).toBeTruthy();
+      await executor.continueRun(followUp.runId!, "worker-resume");
+      expect(offeredByTurn[2]).toEqual({
+        runId: followUp.runId!,
+        tools: expectedToolNames,
+        moveTargets: allConfiguredStages,
+      });
+      expect(
+        toolCalls.find((call) => call.step === 3 && call.name === "work_pool_list")?.result,
+      ).toMatchObject({
+        stages: [config.stages.product],
+        items: [expect.objectContaining({ itemId: "500", stage: config.stages.done })],
+      });
+
+      // 4. Turn 4: user message created via sendUserMessage keeps all board tools and succeeds.
+      const userMessage = await events.sendUserMessage({
+        spaceId,
+        threadId: productThread.id,
+        botId: productBot.id,
+        userId,
+        trigger: "user",
+        prompt: "List all items on the board",
+        blocks: [{ kind: "text", text: "List all items on the board" }],
+      });
+      expect(userMessage.runId).toBeTruthy();
+      await executor.continueRun(userMessage.runId!, "worker-resume");
+      expect(offeredByTurn[3]).toEqual({
+        runId: userMessage.runId!,
+        tools: expectedToolNames,
+        moveTargets: allConfiguredStages,
+      });
+      expect(
+        toolCalls.find((call) => call.step === 4 && call.name === "work_pool_list")?.result,
+      ).toMatchObject({
+        stages: [config.stages.product],
+        items: [expect.objectContaining({ itemId: "500", stage: config.stages.done })],
+      });
+    } finally {
+      await prisma.workPoolDispatch.deleteMany({ where: { poolId } });
+      await prisma.organization.deleteMany({ where: { id: organizationId } });
+      await prisma.user.deleteMany({ where: { id: userId } });
+      await prisma.$disconnect();
+      await pool.end();
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 it("offers work pool tools to configured role Bots across triggers", () => {
@@ -1310,6 +2354,7 @@ it("offers work pool tools to configured role Bots across triggers", () => {
   expect(names("user", false)).toEqual([]);
   expect(names(WORK_POOL_TRIGGER, false)).toEqual([]);
   expect(names("user", true)).toEqual(expectedTools);
+  expect(names("follow_up", true)).toEqual(expectedTools);
   expect(names(HOLDING_TRIGGER, true)).toEqual(expectedTools);
   expect(names("cloud_agent", true)).toEqual(expectedTools);
   expect(names("bot_message", true)).toEqual(expectedTools);
