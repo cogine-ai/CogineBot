@@ -70,11 +70,12 @@ export async function loadPeerHistory({
     const pageSignal = AbortSignal.any([signal, deadline, AbortSignal.timeout(pageTimeoutMs)]);
     const page = await abortablePage(() => loadPage(before, pageSignal), pageSignal);
     pageSignal.throwIfAborted();
+    if (!Array.isArray(page.messages)) throw new Error("Invalid peer history page");
     if (before !== undefined && page.olderCursor !== null && page.olderCursor >= before) {
       throw new Error("Peer history cursor did not advance");
     }
-    onPage?.(page.messages);
     collected = mergePeerHistory(page.messages, collected);
+    onPage?.(page.messages);
     before = page.olderCursor ?? undefined;
   } while (before !== undefined);
   return collected;

@@ -2705,9 +2705,10 @@ it.each(
 );
 
 for (const kind of ["bot_message_sent", "handoff", "child_bot"] as const) {
+  const waitingLabel = kind === "bot_message_sent" ? "Waiting for reply" : "Waiting…";
   it.each([
     ["policy_disabled", "Automatic collaboration stopped"],
-    ["waiting_peer", "Waiting…"],
+    ["waiting_peer", waitingLabel],
     ["completed", "Done"],
     [undefined, null],
   ] as const)(
@@ -2754,16 +2755,24 @@ for (const kind of ["bot_message_sent", "handoff", "child_bot"] as const) {
       };
       boundary.bootstrap.mockResolvedValue({ ...bootstrap(), thread });
       const fallback = boundary.call.getMockImplementation()!;
-      boundary.call.mockImplementation((path, input, options) =>
-        path === "threads.get" ? Promise.resolve(thread) : fallback(path, input, options),
-      );
+      boundary.call.mockImplementation((path, input, options) => {
+        if (path === "threads.get") return Promise.resolve(thread);
+        if (path === "threads.messages" && kind === "bot_message_sent") {
+          return Promise.resolve({
+            threadId: thread.threadId,
+            olderCursor: null,
+            messages: thread.messages,
+          } satisfies ThreadMessagePage);
+        }
+        return fallback(path, input, options);
+      });
       await render();
       const row = container.querySelector<HTMLElement>('[data-message-id="delivery-receipt"]');
       expect(row).not.toBeNull();
       if (label) expect(row?.textContent).toContain(label);
       else {
         expect(row?.textContent).not.toContain("Automatic collaboration stopped");
-        expect(row?.textContent).not.toContain("Waiting…");
+        expect(row?.textContent).not.toContain(waitingLabel);
       }
       if (kind === "bot_message_sent") {
         expect(row?.textContent).not.toContain("Private peer body");
@@ -2771,8 +2780,17 @@ for (const kind of ["bot_message_sent", "handoff", "child_bot"] as const) {
         expect(chip?.getAttribute("aria-label")).toContain("Messaged Worker");
         if (label) expect(chip?.getAttribute("aria-label")).toContain(label);
         await click(chip!);
-        await act(async () => vi.dynamicImportSettled());
-        expect(container.querySelector('[data-testid="peer-conversation-view"]')).not.toBeNull();
+        const panel = container.querySelector(
+          '[data-testid="side-panel"][data-panel="peer-messages"]',
+        );
+        expect(
+          panel?.querySelector('[data-testid="peer-conversation-view"]')?.textContent,
+        ).toContain("Private peer body");
+        expect(boundary.call).toHaveBeenCalledWith(
+          "threads.messages",
+          { botId: "chief", before: undefined, includePeerRuns: true },
+          expect.anything(),
+        );
       } else if (kind === "child_bot") {
         await click(row!.querySelector("button")!);
         expect(
