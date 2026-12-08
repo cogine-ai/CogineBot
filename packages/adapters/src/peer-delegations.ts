@@ -529,11 +529,87 @@ export async function recallBotRequest(
       error: "That request has not reached the teammate yet. Try again shortly.",
     };
 
-  if (run.status === "completed" && run.collaborationStatus === "waiting_peer") {
-    await deps.prisma.t3ThreadBinding.updateMany({
-      where: { requestRunId: run.id },
-      data: { requestRunId: null },
+  const outcome = await deps.prisma.$transaction(async (tx) => {
+    // Thread row first, then run row — matching messageBot, clearThread, and run lifecycle locks.
+    await tx.$queryRaw`SELECT id FROM threads WHERE id = ${run.threadId} FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM runs WHERE id = ${run.id} FOR UPDATE`;
+    const current = await tx.run.findUnique({
+      where: { id: run.id },
+      select: {
+        ...peerRunSelect,
+        taskId: true,
+        status: true,
+        startedAt: true,
+        collaborationStatus: true,
+        botOutcomeReturnedAt: true,
+      },
     });
+    if (!current) {
+      return {
+        kind: "error" as const,
+        error: "That request changed state meanwhile. Check it again.",
+      };
+    }
+    if (current.status === "completed" && current.collaborationStatus === "waiting_peer") {
+      await tx.t3ThreadBinding.updateMany({
+        where: { requestRunId: current.id },
+        data: { requestRunId: null },
+      });
+      return { kind: "detached" as const };
+    }
+    const unstarted =
+      !current.startedAt && (current.status === "queued" || current.status === "leased");
+    if (!unstarted && current.status !== "waiting_input") {
+      return {
+        kind: "error" as const,
+        error:
+          current.status === "running"
+            ? `${block.toBotName} is working on it now. Its result will come back to you; recall works before it starts, while it waits for the owner, or while its executor works.`
+            : "That request has already finished.",
+      };
+    }
+    const inbox = await loadDirectPeerInputs(tx, current);
+    const otherSender = inbox.some((input) => {
+      const blocks = Array.isArray(input.blocks) ? (input.blocks as MessageBlock[]) : [];
+      return blocks.some((b) => b.kind === "bot_message_received" && b.fromBotId !== bot.id);
+    });
+    if (otherSender) {
+      return {
+        kind: "error" as const,
+        error: `${block.toBotName} is handling it together with other teammates' requests, so it cannot be withdrawn without stopping theirs.`,
+      };
+    }
+    const winners = await cancelRunsInTransaction(tx, [current], new Date());
+    if (!winners.length) {
+      return {
+        kind: "error" as const,
+        error: "That request changed state meanwhile. Check it again.",
+      };
+    }
+    await tx.run.updateMany({
+      where: { id: current.id },
+      data: { error: "recalled_by_requester" },
+    });
+    const event = await appendEventInTransaction(tx, {
+      spaceId: current.spaceId,
+      threadId: current.threadId,
+      botId: current.botId,
+      type: "run.cancelled",
+      runId: current.id,
+      allowCancelledRun: true,
+      payload: { reason: "recalled_by_requester" },
+    });
+    return {
+      kind: "cancelled" as const,
+      recalled: unstarted
+        ? ("cancelled_before_start" as const)
+        : ("cancelled_while_waiting" as const),
+      event,
+    };
+  });
+
+  if (outcome.kind === "error") return { ok: false, error: outcome.error };
+  if (outcome.kind === "detached") {
     await settlePeerDelivery(deps, run.id, "completed");
     return {
       ok: true,
@@ -541,48 +617,12 @@ export async function recallBotRequest(
       note: `Detached. ${block.toBotName}'s executor keeps running in its own chat until ${block.toBotName} stops it; no result will come back to you. Tell ${block.toBotName} with message_bot if that work should stop.`,
     };
   }
-  const unstarted = !run.startedAt && (run.status === "queued" || run.status === "leased");
-  if (!unstarted && run.status !== "waiting_input")
-    return {
-      ok: false,
-      error:
-        run.status === "running"
-          ? `${block.toBotName} is working on it now. Its result will come back to you; recall works before it starts, while it waits for the owner, or while its executor works.`
-          : "That request has already finished.",
-    };
-  const inbox = await loadDirectPeerInputs(deps.prisma, run);
-  const otherSender = inbox.some((input) => {
-    const blocks = Array.isArray(input.blocks) ? (input.blocks as MessageBlock[]) : [];
-    return blocks.some((b) => b.kind === "bot_message_received" && b.fromBotId !== bot.id);
-  });
-  if (otherSender)
-    return {
-      ok: false,
-      error: `${block.toBotName} is handling it together with other teammates' requests, so it cannot be withdrawn without stopping theirs.`,
-    };
-  const cancelled = await deps.prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM threads WHERE id = ${run.threadId} FOR UPDATE`;
-    const winners = await cancelRunsInTransaction(tx, [run], new Date());
-    if (!winners.length) return null;
-    await tx.run.updateMany({ where: { id: run.id }, data: { error: "recalled_by_requester" } });
-    return appendEventInTransaction(tx, {
-      spaceId: run.spaceId,
-      threadId: run.threadId,
-      botId: run.botId,
-      type: "run.cancelled",
-      runId: run.id,
-      allowCancelledRun: true,
-      payload: { reason: "recalled_by_requester" },
-    });
-  });
-  if (!cancelled)
-    return { ok: false, error: "That request changed state meanwhile. Check it again." };
-  await deps.events.notify(cancelled.threadId, cancelled.seq).catch(() => undefined);
+  await deps.events.notify(outcome.event.threadId, outcome.event.seq).catch(() => undefined);
   await deps.jobs.cancel?.(runJobKey(run.id)).catch(() => undefined);
   await settlePeerDelivery(deps, run.id, "completed");
   return {
     ok: true,
-    recalled: unstarted ? "cancelled_before_start" : "cancelled_while_waiting",
+    recalled: outcome.recalled,
     note: `Withdrawn. ${block.toBotName} will not work on it.`,
   };
 }

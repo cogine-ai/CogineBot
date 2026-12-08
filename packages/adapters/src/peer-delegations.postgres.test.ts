@@ -181,6 +181,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     };
     return {
       spaceId,
+      addBot,
       coder,
       tester,
       coderRun,
@@ -389,6 +390,123 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     await expect(recallBotRequest(f.deps, f.coder.bot, requestId)).resolves.toMatchObject({
       ok: false,
     });
+  });
+
+  it("revalidates run status under the thread lock so a run started concurrently is not cancelled", async () => {
+    const f = await fixture();
+    const queued = await f.request();
+    const { id: requestId } = await f.receipt();
+
+    const locker = await db.pool.connect();
+    try {
+      await locker.query("BEGIN");
+      await locker.query("SELECT id FROM threads WHERE id = $1 FOR UPDATE", [f.tester.thread.id]);
+
+      const recallPromise = recallBotRequest(f.deps, f.coder.bot, requestId);
+      // Wait until recallBotRequest's transaction is blocked on the threads row lock.
+      await vi.waitFor(async () => {
+        const waiting = await locker.query<{ count: string }>(
+          `SELECT count(*)::text AS count
+           FROM pg_locks waiting
+           JOIN pg_locks held
+             ON held.locktype = 'transactionid'
+            AND held.transactionid = waiting.transactionid
+            AND held.granted
+            AND held.pid = pg_backend_pid()
+           WHERE NOT waiting.granted
+             AND waiting.locktype = 'transactionid'`,
+        );
+        expect(Number(waiting.rows[0]?.count ?? 0)).toBeGreaterThan(0);
+      });
+
+      // Concurrent worker starts the run while recall is waiting for the thread lock.
+      await locker.query(`UPDATE runs SET status = 'running', "startedAt" = NOW() WHERE id = $1`, [
+        queued.id,
+      ]);
+      await locker.query("COMMIT");
+
+      await expect(recallPromise).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringContaining("working on it now"),
+      });
+      expect(await prisma.run.findUniqueOrThrow({ where: { id: queued.id } })).toMatchObject({
+        status: "running",
+      });
+    } catch (error) {
+      await locker.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      locker.release();
+    }
+  });
+
+  it("revalidates peer inputs under the thread lock so a concurrently batched teammate request prevents cancellation", async () => {
+    const f = await fixture();
+    const reviewer = await f.addBot("Reviewer");
+    const queued = await f.request();
+    const { id: requestId } = await f.receipt();
+
+    const locker = await db.pool.connect();
+    try {
+      await locker.query("BEGIN");
+      await locker.query("SELECT id FROM threads WHERE id = $1 FOR UPDATE", [f.tester.thread.id]);
+
+      const recallPromise = recallBotRequest(f.deps, f.coder.bot, requestId);
+      await vi.waitFor(async () => {
+        const waiting = await locker.query<{ count: string }>(
+          `SELECT count(*)::text AS count
+           FROM pg_locks waiting
+           JOIN pg_locks held
+             ON held.locktype = 'transactionid'
+            AND held.transactionid = waiting.transactionid
+            AND held.granted
+            AND held.pid = pg_backend_pid()
+           WHERE NOT waiting.granted
+             AND waiting.locktype = 'transactionid'`,
+        );
+        expect(Number(waiting.rows[0]?.count ?? 0)).toBeGreaterThan(0);
+      });
+
+      // Concurrent messageBot batches a second teammate's request into the queued run under the thread lock.
+      const nextSeqRow = await locker.query<{ seq: number }>(
+        `SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM messages WHERE "threadId" = $1`,
+        [f.tester.thread.id],
+      );
+      const nextSeq = Number(nextSeqRow.rows[0]?.seq ?? 10);
+      await locker.query(
+        `INSERT INTO messages (id, "threadId", seq, role, "runId", blocks, "createdAt")
+         VALUES ($1, $2, $3, 'user', $4, $5::jsonb, NOW())`,
+        [
+          randomUUID(),
+          f.tester.thread.id,
+          nextSeq,
+          queued.id,
+          JSON.stringify([
+            {
+              kind: "bot_message_received",
+              fromBotId: reviewer.bot.id,
+              fromBotName: reviewer.bot.name,
+              text: "Also check security lint",
+              intent: "request",
+            },
+          ]),
+        ],
+      );
+      await locker.query("COMMIT");
+
+      await expect(recallPromise).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringContaining("other teammates"),
+      });
+      expect(await prisma.run.findUniqueOrThrow({ where: { id: queued.id } })).toMatchObject({
+        status: "queued",
+      });
+    } catch (error) {
+      await locker.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      locker.release();
+    }
   });
 
   it("detaches a request handed to the teammate's executor so its later result stays there", async () => {

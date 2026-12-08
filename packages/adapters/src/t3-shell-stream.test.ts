@@ -88,6 +88,8 @@ describe("T3 push stream", () => {
     options: Pick<T3ShellStreamDeps, "readModelContext"> & {
       mode?: number;
       catalogOnly?: boolean;
+      catalogOrigin?: string | null;
+      extraTargets?: T3ShellTarget[];
     } = {},
   ) {
     dir = await mkdtemp(join(tmpdir(), "t3-stream-"));
@@ -125,15 +127,18 @@ describe("T3 push stream", () => {
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const seen: Array<{ serverIds: string[]; threadId: string; observation: T3Observation }> = [];
-    const targets: T3ShellTarget[] = options.catalogOnly
-      ? []
-      : [{ origin, serverIds: ["s1"], threadIds: ["t-a"] }];
+    const targets: T3ShellTarget[] = [
+      ...(options.catalogOnly ? [] : [{ origin, serverIds: ["s1"], threadIds: ["t-a"] }]),
+      ...(options.extraTargets ?? []),
+    ];
+    const catalogOrigin = options.catalogOrigin === undefined ? origin : options.catalogOrigin;
     stream = startT3ShellStream({
       tokenFile,
       allowPrivateEndpoint: true,
       refreshMs: 50,
+      ...(catalogOrigin !== null ? { catalogOrigin } : {}),
       ...(options.catalogOnly
-        ? { catalogOrigin: origin }
+        ? {}
         : {
             listTargets: async () => targets,
             onThread: async (
@@ -295,6 +300,7 @@ describe("T3 push stream", () => {
     ];
     stream = startT3ShellStream({
       tokenFile: undefined,
+      catalogOrigin: "http://127.0.0.1:9",
       allowPrivateEndpoint: true,
       refreshMs: 50,
       listTargets: async () => targets,
@@ -302,5 +308,51 @@ describe("T3 push stream", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(stream.healthy()).toBe(false);
+  });
+
+  it("never connects or sends the token to origins other than the configured T3 events origin", async () => {
+    const untrustedUpgrades: IncomingMessage[] = [];
+    const untrustedServer = createServer();
+    untrustedServer.on("upgrade", (req, socket: Socket) => {
+      untrustedUpgrades.push(req);
+      socket.destroy();
+    });
+    await new Promise<void>((resolve) => untrustedServer.listen(0, "127.0.0.1", resolve));
+    const untrustedOrigin = `http://127.0.0.1:${(untrustedServer.address() as AddressInfo).port}`;
+    try {
+      const t = await setup(
+        (send) => {
+          send([
+            { kind: "snapshot", snapshot: { snapshotSequence: 1, threads: [thread("t-a")] } },
+            { kind: "synchronized" },
+          ]);
+        },
+        {
+          extraTargets: [{ origin: untrustedOrigin, serverIds: ["s-user"], threadIds: ["t-user"] }],
+        },
+      );
+      await vi.waitFor(() => expect(t.seen).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(t.upgrades[0]?.headers.authorization).toBe("Bearer test-events-token");
+      expect(untrustedUpgrades).toHaveLength(0);
+      // Because an untrusted origin still has watched threads on MCP polling, push is not covering all targets.
+      expect(stream?.healthy()).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => untrustedServer.close(() => resolve()));
+    }
+  });
+
+  it("refuses to connect or send the token when no T3 events origin is configured", async () => {
+    const t = await setup(() => undefined, { catalogOrigin: null });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(t.upgrades).toHaveLength(0);
+    expect(stream?.healthy()).toBe(false);
+  });
+
+  it("refuses to connect when the configured T3 events origin is malformed", async () => {
+    const t = await setup(() => undefined, { catalogOrigin: "http://127.0.0.1:9/mcp" });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(t.upgrades).toHaveLength(0);
+    expect(stream?.healthy()).toBe(false);
   });
 });

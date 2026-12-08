@@ -83,6 +83,13 @@ async function readToken(file: string): Promise<string> {
   return token;
 }
 
+function parseEventsOrigin(raw: string | undefined): string | undefined {
+  const origin = URL.parse(raw ?? "");
+  return origin && /^https?:$/.test(origin.protocol) && origin.href === `${origin.origin}/`
+    ? origin.origin
+    : undefined;
+}
+
 function signature(observation: T3Observation): string {
   const { status, latestRunId, activeRunId, pending } = observation;
   return JSON.stringify([status, latestRunId, activeRunId, pending?.id ?? null, pending?.blocking]);
@@ -163,17 +170,21 @@ class ShellConnection {
 
   private async connectOnce(): Promise<void> {
     if (!this.deps.tokenFile) throw new TokenUnavailable("No T3 events token file is configured.");
+    const trustedOrigin = parseEventsOrigin(this.deps.catalogOrigin);
+    if (!trustedOrigin || this.origin !== trustedOrigin) {
+      throw new TokenUnavailable("T3 push origin does not match the configured T3 events origin.");
+    }
     const token = await readToken(this.deps.tokenFile);
     const policy = { allowPrivateEndpoint: this.deps.allowPrivateEndpoint };
     const endpoint = await assertSafeRemoteUrl(this.origin, undefined, policy);
+    if (endpoint.origin !== trustedOrigin) {
+      throw new TokenUnavailable("T3 push origin does not match the configured T3 events origin.");
+    }
     const url = new URL("/ws", endpoint.origin);
     url.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("orchestrationProtocol", "2");
     const dispatcher = new Agent({ connect: { lookup: createSafeLookup(undefined, policy) } });
-    const readModelContext =
-      !this.deps.catalogOrigin || this.origin === this.deps.catalogOrigin
-        ? this.deps.readModelContext
-        : undefined;
+    const readModelContext = this.origin === trustedOrigin ? this.deps.readModelContext : undefined;
     const catalog = new AbortController();
     let modelRevision = 0;
     let providerSignature: string | undefined;
@@ -338,17 +349,28 @@ export type T3ShellStream = {
   stop(): Promise<void>;
 };
 
-/** Keep one push connection per T3 origin needed for thread events or the model catalog. */
+/** Keep one push connection to the administrator-configured T3 origin for thread events and the model catalog. */
 export function startT3ShellStream(deps: T3ShellStreamDeps): T3ShellStream {
+  const trustedOrigin = parseEventsOrigin(deps.catalogOrigin);
   const connections = new Map<string, ShellConnection>();
   const stopping = new AbortController();
+  let hasUnwatchedTargets = false;
   let refreshing: Promise<void> | undefined;
   const refresh = async () => {
-    const targets = [...((await deps.listTargets?.()) ?? [])];
+    const rawTargets = [...((await deps.listTargets?.()) ?? [])];
     if (stopping.signal.aborted) return;
-    const catalogOrigin = deps.tokenFile && deps.catalogOrigin;
-    if (catalogOrigin && !targets.some(({ origin }) => origin === catalogOrigin))
-      targets.push({ origin: catalogOrigin, serverIds: [], threadIds: [] });
+    // Never send the deployment-wide T3 events token to user-registered MCP origins.
+    // Watched threads on other origins stay on normal MCP polling.
+    hasUnwatchedTargets = rawTargets.some(
+      ({ origin, threadIds }) =>
+        threadIds.length > 0 && (!trustedOrigin || origin !== trustedOrigin),
+    );
+    const targets =
+      deps.tokenFile && trustedOrigin
+        ? rawTargets.filter(({ origin }) => origin === trustedOrigin)
+        : [];
+    if (deps.tokenFile && trustedOrigin && !targets.some(({ origin }) => origin === trustedOrigin))
+      targets.push({ origin: trustedOrigin, serverIds: [], threadIds: [] });
     const wanted = new Set(targets.map((target) => target.origin));
     for (const target of targets) {
       let connection = connections.get(target.origin);
@@ -380,17 +402,13 @@ export function startT3ShellStream(deps: T3ShellStreamDeps): T3ShellStream {
   timer?.unref();
   return {
     healthy: () => {
+      if (hasUnwatchedTargets) return false;
       const watchers = [...connections.values()].filter((connection) => connection.watchingThreads);
       return watchers.length > 0 && watchers.every((connection) => connection.healthy);
     },
     modelContext: (origins) => {
-      if (!origins) return undefined;
-      if (deps.catalogOrigin)
-        return origins.has(deps.catalogOrigin)
-          ? connections.get(deps.catalogOrigin)?.modelContext
-          : undefined;
-      const lines = [...origins].flatMap((origin) => connections.get(origin)?.modelContext ?? []);
-      return lines.length === 1 ? lines[0] : undefined;
+      if (!origins || !trustedOrigin) return undefined;
+      return origins.has(trustedOrigin) ? connections.get(trustedOrigin)?.modelContext : undefined;
     },
     stop: async () => {
       stopping.abort();
@@ -452,14 +470,10 @@ type T3ModelCatalogDeps = {
 };
 
 function modelCatalogStreamOptions(deps: T3ModelCatalogDeps) {
-  const origin = URL.parse(deps.catalogOrigin ?? "");
   return {
     tokenFile: deps.tokenFile,
     allowPrivateEndpoint: deps.allowPrivateEndpoint,
-    catalogOrigin:
-      origin && /^https?:$/.test(origin.protocol) && origin.href === `${origin.origin}/`
-        ? origin.origin
-        : undefined,
+    catalogOrigin: parseEventsOrigin(deps.catalogOrigin),
     readModelContext: createT3ModelContextReader(deps),
   };
 }
