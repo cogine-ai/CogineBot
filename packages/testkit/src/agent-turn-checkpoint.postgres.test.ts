@@ -146,7 +146,7 @@ async function fixture(
     executionId: string;
     args: Record<string, unknown>;
   }> = [];
-  // Only the instance changes: the app still constructs and executes every real request.
+  // These cases exercise Pi checkpoints that contain direct computer tool calls.
   const forwarder: AgentRuntime = {
     describe: () => activeRuntime.describe(),
     run(request, context) {
@@ -170,7 +170,7 @@ async function fixture(
           return executeTool(name, args, executionId, route, observer);
         };
       }
-      return activeRuntime.run(request, context);
+      return activeRuntime.run({ ...request, deferComputerTools: undefined }, context);
     },
     abort: (runId) => activeRuntime.abort(runId),
   };

@@ -115,7 +115,7 @@ describe("addressing", () => {
 });
 
 describe("directory", () => {
-  it("lists teammates with ids and says delivery is asynchronous", () => {
+  it("lists teammates with ids", () => {
     const directory =
       renderBotDirectory([
         { ...bots[0]!, description: "Investigates source-backed questions" },
@@ -124,7 +124,6 @@ describe("directory", () => {
     expect(directory).toContain("Researcher (id: b_1) — Finds things");
     expect(directory).toContain("Investigates source-backed questions");
     expect(directory).toContain("Analyst (id: b_2)");
-    expect(directory).toContain("async");
   });
 
   it("treats directory fields as untrusted prompt data", () => {
@@ -260,12 +259,8 @@ describe("directory", () => {
     expect(directory).not.toContain("role:");
   });
 
-  it("ends with the message_bot usage note", () => {
-    const directory = renderBotDirectory([bots[0]!]) ?? "";
-    const footer = directory.slice(directory.indexOf("</teammate_directory>"));
-    expect(footer).toContain(
-      "Use message_bot for useful updates, questions, and results. Delivery is async and does not end your turn.",
-    );
+  it("ends with the teammate directory", () => {
+    expect(renderBotDirectory([bots[0]!])?.endsWith("</teammate_directory>")).toBe(true);
   });
 });
 

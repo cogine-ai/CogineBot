@@ -324,7 +324,7 @@ export class PiAgentRuntime implements AgentRuntime {
         resumeHost = host;
         const tools = toAgentTools(toolDefs, host);
         const deferredNames = toolDefs
-          .filter((tool) => isDeferredTool(tool.name))
+          .filter((tool) => isDeferredTool(tool.name, request.deferComputerTools))
           .map(({ name }) => name);
         const hasToolBridge = deferredNames.length > 0;
         const bridgeToolNames = hasToolBridge

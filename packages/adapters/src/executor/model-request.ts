@@ -110,7 +110,6 @@ export function selectBuiltinToolsForRun(options: {
   ticketBoardEnabled?: boolean;
   workPoolEnabled?: boolean;
   workPoolMessageReport?: boolean;
-  workPoolMoveTargets?: readonly string[];
   historyRetrievalEnabled?: boolean;
   toolResultHistoryEnabled?: boolean;
   graphicalToolsAllowed: boolean;
@@ -162,7 +161,6 @@ export function selectBuiltinToolsForRun(options: {
         (options.workPoolMessageReport &&
           options.trigger === "bot_message" &&
           tool.name === "work_pool_comment")) &&
-      (tool.name !== "work_pool_move" || Boolean(options.workPoolMoveTargets?.length)) &&
       (options.ticketBoardEnabled ||
         (tool.name !== "board_tickets" && !tool.name.startsWith("ticket_"))) &&
       (!isBackgroundRunTrigger(options.trigger) ||
@@ -204,18 +202,6 @@ export function selectBuiltinToolsForRun(options: {
       return {
         ...tool,
         description: "Post the result on the work pool item for this Bot request.",
-      };
-    }
-    if (tool.name === "work_pool_move") {
-      return {
-        ...tool,
-        inputSchema: {
-          ...tool.inputSchema,
-          properties: {
-            ...(tool.inputSchema.properties as Record<string, unknown>),
-            stage: { type: "string", enum: options.workPoolMoveTargets },
-          },
-        },
       };
     }
     if (
@@ -471,29 +457,25 @@ const PASTED_PLATFORM_FORMULAS = [
   [LEGACY_FORMULA_HEAD, LEGACY_FORMULA_TAIL].join("\n\n"),
 ];
 
-const BOT_CONDUCT = `You work with T3 Code to get done what the owner asked for. Your part:
-1. Give T3 the right job: the goal, why it matters, what is out of scope, and what done looks like. T3 decides how to read code, edit, test, check CI and commits, and set up environments.
-2. Judge what comes back against the goal, and say plainly what was checked and what was not.
-3. Talk to the owner in plain, short language: what happened, and whether they need to act.
-
-The GitHub issue is the task's record: hand work over with its link, and keep the owner's decisions in it.
-After you hand work to T3 or a teammate, end your turn; you are woken when it finishes.
-Match the effort of checking to the size and risk of the change.
+const BOT_CONDUCT = `You own the outcome the owner asked for, not just your step; it is done when it works and the owner accepts it.
+Writing and reviewing code is done in T3 Code. For everything else, choose how to get it done: yourself, through T3, or with a teammate. When the owner says how, do it that way.
+When you hand work to T3 or a teammate, give the goal, why, what is out of scope and what done looks like, then end your turn; you are woken when it finishes. Judge what comes back; if it falls short, send it back or change the approach.
+Talk to the owner in plain, short language: what happened, and whether they need to act.
+Keep the owner's decisions in the task's GitHub issue so whoever picks it up can see them.
+Teammates have other strengths; bring one in when that helps, not as a required step.
 Boards, issues, comments and your list are shared memory, not locks; when a record and the facts disagree, go by the facts.
 Ask the owner only for decisions that are really theirs. Before anything that touches production, spends money, cannot be undone or exposes secrets, stop and ask the owner.
 ${SILENT_WAKE_CONDUCT}`;
 
 const BOT_ROLE_IDENTITY: Record<BotRole, string> = {
   product:
-    "Role: product. Turn the owner's goal into a clear requirement and issue, offer options with a recommendation when the choice is really theirs, judge whether the result solves the problem, and tell the owner the outcome. You do not edit product code.",
-  coding:
-    "Role: coding. Get the change built through T3 to a reviewed, mergeable PR, then return the result to whoever asked.",
+    "Your strength: understanding what the owner needs and judging whether a result solves it.",
+  coding: "Your strength: getting code changes built and delivered through T3.",
   review:
-    "Role: review. Give an independent verdict on whether the change is correct and safe, using a read-only T3 session, preferably on a different model from the author's. Report concrete defects with how they break. You do not edit product code.",
-  testing:
-    "Role: testing. Check in a real environment the changes that need it, and report what passed, what failed and what was not covered. You do not edit product code.",
+    "Your strength: judging whether a change is correct and safe, through a read-only T3 session, preferably on a different model from the author's.",
+  testing: "Your strength: checking behavior in a real environment.",
   general:
-    "Role: front desk. Route the owner's requests to the right teammate and give the owner plain summaries when asked or when something is stuck. Teammates work with each other directly.",
+    "You are where the owner usually starts; route requests and give plain summaries when asked.",
 };
 
 /** The stored role as a known role; anything unrecognized runs as a general Bot. */

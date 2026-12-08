@@ -1198,7 +1198,7 @@ describe("userTurnInstructions", () => {
     replyGuidance,
   };
   const outcomeFormula = expect.stringMatching(
-    /^You work with T3 Code to get done what the owner asked for\./,
+    /^You own the outcome the owner asked for, not just your step;/,
   );
 
   it("includes the platform outcome formula even when the Bot has no instructions", () => {
@@ -1238,10 +1238,10 @@ describe("userTurnInstructions", () => {
     it("gives every Bot the shared conduct as one block", () => {
       const formula = userTurnInstructions(quiet)[0]!;
       expect(formula).toContain(
-        "Give T3 the right job: the goal, why it matters, what is out of scope, and what done looks like.",
+        "give the goal, why, what is out of scope and what done looks like",
       );
-      expect(formula).toContain("After you hand work to T3 or a teammate, end your turn");
-      expect(formula).toContain("Match the effort of checking to the size and risk of the change.");
+      expect(formula).toContain("then end your turn; you are woken when it finishes");
+      expect(formula).toContain("When the owner says how, do it that way.");
       expect(formula).toContain(
         "Before anything that touches production, spends money, cannot be undone or exposes secrets, stop and ask the owner.",
       );
@@ -1263,14 +1263,14 @@ describe("userTurnInstructions", () => {
     });
 
     it.each([
-      ["product", "Role: product. Turn the owner's goal into a clear requirement and issue"],
-      ["coding", "Role: coding. Get the change built through T3 to a reviewed, mergeable PR"],
+      ["product", "Your strength: understanding what the owner needs"],
+      ["coding", "Your strength: getting code changes built and delivered through T3."],
       [
         "review",
-        "Role: review. Give an independent verdict on whether the change is correct and safe, using a read-only T3 session",
+        "Your strength: judging whether a change is correct and safe, through a read-only T3 session",
       ],
-      ["testing", "Role: testing. Check in a real environment the changes that need it"],
-      ["general", "Role: front desk. Route the owner's requests to the right teammate"],
+      ["testing", "Your strength: checking behavior in a real environment."],
+      ["general", "You are where the owner usually starts"],
     ] as const)("renders the %s role identity right after the conduct", (role, identity) => {
       const instructions = userTurnInstructions({ ...quiet, role }).filter(Boolean);
       expect(instructions[0]).toEqual(outcomeFormula);
@@ -1310,7 +1310,9 @@ describe("userTurnInstructions", () => {
         continuationInstruction: "Delegated work in flight",
       }).filter(Boolean);
       expect(busy.slice(0, stable.length)).toEqual(stable);
-      expect(busy.filter((block) => block!.startsWith("Role: coding."))).toHaveLength(1);
+      expect(
+        busy.filter((block) => block!.startsWith("Your strength: getting code changes")),
+      ).toHaveLength(1);
     });
 
     it("equips a new coding Bot with no owner instructions without anyone reminding it", () => {
@@ -1336,11 +1338,11 @@ describe("userTurnInstructions", () => {
       })
         .filter(Boolean)
         .join("\n\n");
-      expect(prompt).toContain("After you hand work to T3 or a teammate, end your turn");
-      expect(prompt).toContain("Get the change built through T3 to a reviewed, mergeable PR");
+      expect(prompt).toContain("then end your turn; you are woken when it finishes");
+      expect(prompt).toContain("getting code changes built and delivered through T3");
       expect(prompt).not.toContain("Code review workflow");
       expect(prompt).toContain("Tess (id: bot_tess) — Checks work [role: testing]");
-      expect(prompt).toContain("- T3 使用说明: 调用 T3 编码会话（改代码、跑测试、验收）前读。");
+      expect(prompt).toContain("- T3 使用说明: T3 会话的续派、授权、署名与唤醒。");
       expect(prompt).toContain("call skill_read for that name");
     });
 
@@ -1418,7 +1420,7 @@ Ask the owner before anything irreversible, costly or outside your bounds. Other
       }).join("\n\n");
 
       expect(
-        instructions.match(/^You work with T3 Code to get done what the owner asked for\./gm),
+        instructions.match(/^You own the outcome the owner asked for, not just your step;/gm),
       ).toHaveLength(1);
       expect(instructions).toContain("Keep project-specific rules.");
       expect(instructions.includes(bot.description)).toBe(trigger === "created");
@@ -1442,7 +1444,7 @@ Ask the owner before anything irreversible, costly or outside your bounds. Other
 
     expect(instructions).toEqual([
       outcomeFormula,
-      "Role: front desk. Route the owner's requests to the right teammate and give the owner plain summaries when asked or when something is stuck. Teammates work with each other directly.",
+      "You are where the owner usually starts; route requests and give plain summaries when asked.",
       "Bot instructions",
       computerInstruction,
       "This entire computer workspace is your private home.",
@@ -1477,7 +1479,7 @@ Ask the owner before anything irreversible, costly or outside your bounds. Other
 
     expect(instructions).toEqual([
       outcomeFormula,
-      "Role: front desk. Route the owner's requests to the right teammate and give the owner plain summaries when asked or when something is stuck. Teammates work with each other directly.",
+      "You are where the owner usually starts; route requests and give plain summaries when asked.",
       "Bot instructions",
       computerInstruction,
       "This entire computer workspace is your private home.",

@@ -83,7 +83,11 @@ describe.skipIf(!enabled)("a fresh check after history retrieval", () => {
                   type: "tool-batch",
                   calls: [
                     history,
-                    { id: "read-current", name: "read_file", arguments: { path: file } },
+                    {
+                      id: "read-current",
+                      name: "use_tool",
+                      arguments: { name: "read_file", arguments: { path: file } },
+                    },
                   ],
                 }
               : { type: "tool", ...history };
@@ -100,15 +104,18 @@ describe.skipIf(!enabled)("a fresh check after history retrieval", () => {
                 response: (request) => ({
                   type: "tool",
                   id: "read-current",
-                  name: "read_file",
+                  name: "use_tool",
                   arguments: {
-                    path: correctSource
-                      ? tool(request, "read-constraint")
-                          .messages.find(
-                            (row: { messageId: string }) => row.messageId === originalId,
-                          )
-                          .text.match(/read only (\S+)\. Do not edit it\.$/)[1]
-                      : file,
+                    name: "read_file",
+                    arguments: {
+                      path: correctSource
+                        ? tool(request, "read-constraint")
+                            .messages.find(
+                              (row: { messageId: string }) => row.messageId === originalId,
+                            )
+                            .text.match(/read only (\S+)\. Do not edit it\.$/)[1]
+                        : file,
+                    },
                   },
                 }),
               } satisfies ModelEmulatorStep,

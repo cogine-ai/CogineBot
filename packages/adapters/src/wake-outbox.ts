@@ -74,6 +74,7 @@ export async function createOutboxWakeRun(
     origin?: string;
     holdingId?: string | null;
     workPoolSourceRunId?: string | null;
+    peerRequestRunId?: string | null;
     workPoolScope?: string | null;
   },
 ): Promise<string | undefined> {
@@ -103,6 +104,7 @@ export async function createOutboxWakeRun(
       trigger: input.trigger,
       ...(input.origin ? { origin: input.origin } : {}),
       ...(input.holdingId ? { holdingId: input.holdingId } : {}),
+      ...(input.peerRequestRunId ? { peerRequestRunId: input.peerRequestRunId } : {}),
       ...(input.workPoolSourceRunId ? { workPoolSourceRunId: input.workPoolSourceRunId } : {}),
       ...(input.workPoolScope ? { workPoolScope: input.workPoolScope } : {}),
       clientNonce: input.clientNonce,

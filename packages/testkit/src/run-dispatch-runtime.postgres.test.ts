@@ -871,7 +871,7 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
           executions.push({ name, id });
           return execute(name, args, id, route, observer);
         };
-        return pi.run(request, context);
+        return pi.run({ ...request, deferComputerTools: undefined }, context);
       },
       abort: (runId) => pi.abort(runId),
     };
@@ -2325,7 +2325,7 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
             return result;
           })();
         };
-        const events = pi.run(request, context);
+        const events = pi.run({ ...request, deferComputerTools: undefined }, context);
         if (scenario === "progress-results")
           return (async function* () {
             for await (const event of events)
@@ -2714,7 +2714,10 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
           return executionScope.run(id, () => execute(name, args, id, route, observer));
         };
         return (async function* () {
-          for await (const event of pi.run(request, context)) {
+          for await (const event of pi.run(
+            { ...request, deferComputerTools: undefined },
+            context,
+          )) {
             if (
               event.type === "tool" &&
               event.executionId === JSON.stringify(["pi-tool", "main", "repeated-message-6"])
@@ -3049,7 +3052,10 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
           });
         };
         return (async function* () {
-          for await (const event of pi.run(request, context)) {
+          for await (const event of pi.run(
+            { ...request, deferComputerTools: undefined },
+            context,
+          )) {
             if (
               event.type === "tool" &&
               event.executionId === JSON.stringify(["pi-tool", "main", "dirty-repeat-6"])

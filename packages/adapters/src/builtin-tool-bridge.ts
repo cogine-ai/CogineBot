@@ -13,11 +13,21 @@ export const FIND_TOOL = "find_tool";
 export const USE_TOOL = "use_tool";
 const FIND_TOOL_LIMIT = 3;
 
+const BOT_COMPUTER_TOOLS: ReadonlySet<string> = new Set([
+  "shell",
+  "user_computer_shell",
+  "read_file",
+  "write_file",
+  "list_files",
+  "attach_file",
+]);
+
 /** Saved turns may still contain direct calls to these now-deferred built-ins. */
 export const LEGACY_DIRECT_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
   "request_secret",
   "schedule_create",
   "update_bot",
+  ...BOT_COMPUTER_TOOLS,
 ]);
 
 /**
@@ -26,12 +36,7 @@ export const LEGACY_DIRECT_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
  * use_tool, so the listed tools stay small and never change mid-run.
  */
 export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "shell",
-  "user_computer_shell",
-  "read_file",
-  "write_file",
-  "list_files",
-  "attach_file",
+  ...BOT_COMPUTER_TOOLS,
   "web_search",
   "web_fetch",
   "computer_observe",
@@ -62,6 +67,7 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
+  ["computer", (name) => BOT_COMPUTER_TOOLS.has(name)],
   ["secrets", (name) => name.includes("secret")],
   ["bots", (name) => name.endsWith("_bot")],
   [
@@ -78,21 +84,24 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
   ["purchases", (name) => name.includes("purchase") || name === "paid_request"],
 ];
 
-export function isDeferredTool(name: string): boolean {
+export function isDeferredTool(name: string, deferComputerTools = false): boolean {
   return (
     BUILTIN_AGENT_TOOL_NAMES.has(name) &&
-    !CORE_BUILTIN_TOOL_NAMES.has(name) &&
+    (!CORE_BUILTIN_TOOL_NAMES.has(name) || (deferComputerTools && BOT_COMPUTER_TOOLS.has(name))) &&
     !isWorkPoolTool(name)
   );
 }
 
 /** Splits a run's offered tools into the ones listed to the model and the deferred built-ins. */
-export function partitionTools(tools: readonly ConnectorTool[]): {
+export function partitionTools(
+  tools: readonly ConnectorTool[],
+  deferComputerTools = false,
+): {
   listed: ConnectorTool[];
   deferred: ConnectorTool[];
 } {
-  const deferred = tools.filter((tool) => isDeferredTool(tool.name));
-  const listed = tools.filter((tool) => !isDeferredTool(tool.name));
+  const deferred = tools.filter((tool) => isDeferredTool(tool.name, deferComputerTools));
+  const listed = tools.filter((tool) => !isDeferredTool(tool.name, deferComputerTools));
   return { listed: deferred.length ? [...listed, ...bridgeTools(deferred)] : listed, deferred };
 }
 

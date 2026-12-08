@@ -32,33 +32,28 @@ const definitionBytes = (tools: readonly ConnectorTool[]) =>
 
 describe("built-in tool bridge", () => {
   it("lists a pinned smaller tool set on an owner chat run", () => {
-    const { listed, deferred } = partitionTools(ownerChat);
+    const { listed, deferred } = partitionTools(ownerChat, true);
     expect(listed.map((tool) => tool.name).sort()).toEqual([
       "ask_user",
-      "attach_file",
       "find_tool",
       "holding_add",
       "holding_close",
       "holding_list",
       "holding_update",
-      "list_files",
       "message_bot",
       "message_user",
       "notify_owner",
-      "read_file",
       "read_history",
       "remember",
       "request_takeover",
       "run_subagent",
       "schedule_list",
       "search_history",
-      "shell",
       "skill_read",
       "update_preferences",
       "use_tool",
       "web_fetch",
       "web_search",
-      "write_file",
     ]);
     expect(definitionBytes(listed)).toBeLessThanOrEqual(36_000);
     expect(definitionBytes(listed)).toBeLessThan(definitionBytes(ownerChat));
@@ -76,10 +71,10 @@ describe("built-in tool bridge", () => {
   });
 
   it("lists only core tools the run actually offered", () => {
-    const shell = ownerChat.find((tool) => tool.name === "shell")!;
+    const search = ownerChat.find((tool) => tool.name === "web_search")!;
     const chart = ownerChat.find((tool) => tool.name === "render_plot")!;
-    expect(partitionTools([shell, chart]).listed.map((tool) => tool.name)).toEqual([
-      "shell",
+    expect(partitionTools([search, chart]).listed.map((tool) => tool.name)).toEqual([
+      "web_search",
       FIND_TOOL,
       USE_TOOL,
     ]);
@@ -118,7 +113,7 @@ describe("built-in tool bridge", () => {
     expect(isDeferredTool("holding_add")).toBe(false);
     expect(isDeferredTool("holding_unknown")).toBe(false);
     expect(isDeferredTool("mcp__memory__save")).toBe(false);
-    expect(isDeferredTool("shell")).toBe(false);
+    expect(isDeferredTool("shell", true)).toBe(true);
     for (const tool of agentConnectionTools) {
       expect(BUILTIN_AGENT_TOOL_NAMES.has(tool.name)).toBe(true);
       expect(isDeferredTool(tool.name)).toBe(true);

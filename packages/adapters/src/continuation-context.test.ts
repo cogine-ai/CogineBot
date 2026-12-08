@@ -29,8 +29,7 @@ describe("the instruction a continuation run carries", () => {
   });
 
   it("states whose request a continued task works on, as one line", () => {
-    const fact =
-      "This task works on a request from Coder (bot id bot-1); your final reply returns to them.";
+    const fact = "This task works on a request from Coder (bot id bot-1).";
     const text = formatContinuationInstruction({
       tasks: [{ title: "Fix the parser", t3ThreadId: "t3-a" }],
       servedRequest: fact,
@@ -39,8 +38,7 @@ describe("the instruction a continuation run carries", () => {
   });
 
   it("still carries the served request when no task is named", () => {
-    const fact =
-      "This task works on a request from Coder (bot id bot-1); your final reply returns to them.";
+    const fact = "This task works on a request from Coder (bot id bot-1).";
     expect(formatContinuationInstruction({ servedRequest: fact })).toBe(fact);
   });
 });

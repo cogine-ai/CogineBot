@@ -24,18 +24,17 @@ import {
   createThreadMessageInTransaction,
   isDirectPeerRun,
   loadDirectPeerInputs,
+  settleCollaborationReturnInTransaction,
   withTransactionRetry,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
-import { settlePeerDelivery } from "./collaboration-policy.js";
+import { notifyCollaborationNotices, settlePeerDelivery } from "./collaboration-policy.js";
 import { isT3TerminalStatus } from "./t3-thread-wake.js";
 import type { WorkPoolRun, WorkPoolToolCapability } from "./work-pool.js";
 
 // Direct messages within one owner's Space can finish after two repair rounds.
 const DIRECT_BOT_MESSAGE_MAX_HOPS = 8;
-const PAUSED_SOURCE_STATUSES = ["waiting_input", "waiting_takeover"] as const;
-
 const PAUSED_HUMAN_WAIT_STATUSES = ["waiting_input", "waiting_takeover"] as const;
 const ALWAYS_BLOCKING_ACTIVE_STATUSES = ACTIVE_RUN_STATUSES.filter(
   (status) => status !== "queued" && status !== "waiting_input" && status !== "waiting_takeover",
@@ -259,6 +258,7 @@ export async function separateRestrictedPeerInbox(
 
 type PeerRun = {
   id: string;
+  peerRequestRunId?: string | null;
   threadId: string;
   sourceMessageId?: string | null;
   trigger?: string;
@@ -310,6 +310,7 @@ export async function messageBot(
     origin?: string;
     trigger?: string;
     receivedOutsideMessage?: boolean | null;
+    peerRequestRunId?: string | null;
   },
   sender: { id: string; name: string },
   input: {
@@ -324,8 +325,7 @@ export async function messageBot(
   },
   options?: {
     allowTerminalSource?: boolean;
-    /** The platform reports, for a turn paused on the owner, that it is waiting. */
-    allowPausedSource?: boolean;
+    servedRequest?: Parameters<typeof loadPeerSourceContexts>[1];
     workPoolSource?: { workerId: WorkPoolRun["workerId"]; fence: number; bindingId?: string };
   },
 ) {
@@ -343,8 +343,13 @@ export async function messageBot(
   if (handoff && input.intent !== undefined && input.intent !== "request")
     return { ok: false as const, error: "a task handoff must use request intent" };
 
+  const served = options?.servedRequest;
   const sourceContexts = await loadPeerSourceContexts(deps.prisma, run);
-  const hop = nextBotMessageHop(highestHop(sourceContexts));
+  const requestContexts =
+    served && served.id !== run.id
+      ? await loadPeerSourceContexts(deps.prisma, served)
+      : sourceContexts;
+  const hop = nextBotMessageHop(Math.max(highestHop(sourceContexts), highestHop(requestContexts)));
 
   const candidates = await deps.prisma.bot.findMany({
     where: { spaceId: run.spaceId, userId: run.userId, archivedAt: null },
@@ -358,7 +363,7 @@ export async function messageBot(
   if (target.id === sender.id) return { ok: false as const, error: "a bot cannot message itself" };
   if (!target.thread)
     return { ok: false as const, error: `${target.name} has no chat to deliver to` };
-  const request = sourceContexts.find(
+  const request = requestContexts.find(
     (context) =>
       context.fromBotId === target.id && botMessageExpectsReply(context.intent, context.handoff),
   );
@@ -366,10 +371,10 @@ export async function messageBot(
     request ?? sourceContexts.find((context) => context.fromBotId === target.id);
   const intent = handoff ? "request" : (input.intent ?? (request ? "result" : "request"));
   const expectsWorkPoolReport = run.trigger === "work_pool" && intent === "request";
-  const platformReturn =
-    options?.allowTerminalSource === true || options?.allowPausedSource === true;
   const returnsToSender =
-    platformReturn && (intent === "result" || intent === "status") && Boolean(request);
+    options?.allowTerminalSource === true &&
+    (intent === "result" || intent === "status") &&
+    Boolean(request);
   const returnsToPeer =
     (intent === "result" || intent === "status") && sourceContext?.fromBotId === target.id;
   if (botMessageHopExhausted(hop, DIRECT_BOT_MESSAGE_MAX_HOPS) && !returnsToSender) {
@@ -379,6 +384,15 @@ export async function messageBot(
         "bot-to-bot message limit reached for this chain; report back to the user instead of messaging another bot",
     };
   }
+
+  // A child request and its terminal return keep their place in the original request chain.
+  const peerRequestRunId = botMessageExpectsReply(intent, handoff)
+    ? served?.id
+    : returnsToPeer && (intent === "result" || options?.allowTerminalSource)
+      ? served
+        ? served.peerRequestRunId
+        : run.peerRequestRunId
+      : undefined;
 
   const targetThreadId = target.thread.id;
   const files = input.files ?? [];
@@ -426,6 +440,7 @@ export async function messageBot(
         targetEventSeq: number;
         senderEventSeq: number;
         workPoolReportStatus?: string;
+        settlement?: Awaited<ReturnType<typeof settleCollaborationReturnInTransaction>>;
       }
     | {
         ok: false;
@@ -450,7 +465,6 @@ export async function messageBot(
           targetUserId: run.userId,
           toolName: "message_bot",
           allowTerminalSource: options?.allowTerminalSource,
-          allowPausedSource: options?.allowPausedSource,
         });
         for (const threadId of [run.threadId, targetThreadId].sort()) {
           await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} FOR UPDATE`;
@@ -484,9 +498,7 @@ export async function messageBot(
             userId: run.userId,
             status: options?.allowTerminalSource
               ? { in: ["completed", "failed", "cancelled"] }
-              : options?.allowPausedSource
-                ? { in: [...PAUSED_SOURCE_STATUSES] }
-                : "running",
+              : "running",
           },
           select: { id: true },
         });
@@ -557,7 +569,7 @@ export async function messageBot(
             : "unavailable"
           : undefined;
         const pending =
-          handoff || expectsWorkPoolReport
+          handoff || expectsWorkPoolReport || peerRequestRunId
             ? null
             : await tx.run.findFirst({
                 where: {
@@ -568,6 +580,7 @@ export async function messageBot(
                   origin: { in: ["bot_peer", "peer_return"] },
                   trigger: "bot_message",
                   workPoolReportStatus: null,
+                  peerRequestRunId: null,
                   status: "queued",
                   leaseFence: 0,
                   collaborationStatus: "waiting_peer",
@@ -631,6 +644,7 @@ export async function messageBot(
               status: "queued",
               trigger: "bot_message",
               sourceMessageId: inbound.id,
+              peerRequestRunId,
               workPoolMessageRootId,
               workPoolReportStatus,
             },
@@ -672,6 +686,10 @@ export async function messageBot(
             blocks: [outboundBlock],
           },
         });
+        const settlement =
+          returnsToPeer && peerRequestRunId
+            ? await settleCollaborationReturnInTransaction(tx, served?.id ?? run.id)
+            : undefined;
         return {
           ok: true as const,
           runId: nextRun.id,
@@ -679,6 +697,7 @@ export async function messageBot(
           targetEventSeq: inboundEvent.seq,
           senderEventSeq: outboundEvent.seq,
           workPoolReportStatus,
+          settlement,
         };
       }),
     );
@@ -717,6 +736,7 @@ export async function messageBot(
   await deps.events.notify(run.threadId, committed.senderEventSeq).catch((error) => {
     getLogger().error("bot message sender echo notification", error);
   });
+  if (committed.settlement) await notifyCollaborationNotices(deps.events, committed.settlement);
   if (committed.enqueue) {
     await deps.jobs.enqueue(runContinueJob(committed.runId)).catch((error) => {
       getLogger().error("bot message enqueue", error);
@@ -770,6 +790,7 @@ export async function returnBotMessageOutcome(
       collaborationStatus: true,
       status: true,
       workPoolReportStatus: true,
+      peerRequestRunId: true,
     },
   });
   if (current?.collaborationStatus === "policy_disabled") {
@@ -783,8 +804,13 @@ export async function returnBotMessageOutcome(
   };
   const report = workPoolReportNote(current?.workPoolReportStatus);
   const message = clampBotMessage([report, text].filter(Boolean).join("\n\n"));
-  if (!message || current?.origin === "external_agent") return finish();
-  const sourceRun = { ...run, origin: current?.origin, trigger: current?.trigger };
+  if (current?.origin === "external_agent") return finish();
+  const sourceRun = {
+    ...run,
+    origin: current?.origin,
+    trigger: current?.trigger,
+    peerRequestRunId: current?.peerRequestRunId,
+  };
   const inbox = await loadPeerSourceContexts(deps.prisma, sourceRun);
   // A whole-task report belongs to the recipient's conversation.
   if (inbox.some((context) => context.handoff)) return finish();
@@ -810,18 +836,18 @@ export async function returnBotMessageOutcome(
     return finish();
   }
   if (current?.status === "completed" && (await peerRequestWorkInFlight(deps.prisma, run.id))) {
-    // The work continues through this Bot's own executor. Its end, not this turn, answers the
-    // request, so the delivery stays waiting and nothing is sent now.
+    // The request stays open until its linked work returns.
     await markBotOutcomeReturned(deps.prisma, run.id);
     return true;
   }
+  if (!message && !current?.peerRequestRunId) return finish();
   const outcome = await messageBot(
     deps,
     sourceRun,
     sender,
     {
       bot_id: source.fromBotId,
-      message,
+      message: message || `${sender.name} finished your request without a final report.`,
       intent: alreadyReturned && report ? "status" : intent,
       // One key per run so status vs result (executor vs reconciler) cannot double-deliver.
       deliveryKey: `auto-outcome:${run.id}`,
@@ -846,7 +872,7 @@ export function workPoolReportNote(status: string | null | undefined) {
   return "Work pool report was not posted.";
 }
 
-async function markBotOutcomeReturned(prisma: PrismaClient, runId: string) {
+export async function markBotOutcomeReturned(prisma: PrismaClient, runId: string) {
   await prisma.run.updateMany({
     where: {
       id: runId,
@@ -862,12 +888,11 @@ function isUniqueConstraintError(error: unknown) {
 }
 
 /**
- * Whether executor work started for a teammate request is still under way: a T3 thread linked to
- * it that has not reported its end, or whose last event has not yet reached the Bot. The run in
- * `currentRunId` is the one handling that event now, so its own wake does not count.
+ * Whether a linked T3 thread or teammate request is still underway or has a wake to process.
+ * The wake currently handling a result does not count.
  */
 export async function peerRequestWorkInFlight(
-  prisma: Pick<PrismaClient, "t3ThreadBinding">,
+  prisma: Pick<PrismaClient, "t3ThreadBinding" | "run">,
   requestRunId: string,
   options: { currentRunId?: string } = {},
 ): Promise<boolean> {
@@ -875,10 +900,26 @@ export async function peerRequestWorkInFlight(
     where: { requestRunId, stoppedAt: null },
     select: { status: true, terminalRunId: true, watching: true, wakeKey: true, wakeRunId: true },
   });
-  return bindings.some((binding) => {
-    const ended =
-      !binding.watching || (binding.terminalRunId !== null && isT3TerminalStatus(binding.status));
-    const wakePending = binding.wakeKey !== null && binding.wakeRunId !== options.currentRunId;
-    return !ended || wakePending;
-  });
+  if (
+    bindings.some((binding) => {
+      const ended =
+        !binding.watching || (binding.terminalRunId !== null && isT3TerminalStatus(binding.status));
+      const wakePending = binding.wakeKey !== null && binding.wakeRunId !== options.currentRunId;
+      return !ended || wakePending;
+    })
+  )
+    return true;
+  return Boolean(
+    await prisma.run.findFirst({
+      where: {
+        peerRequestRunId: requestRunId,
+        ...(options.currentRunId && { id: { not: options.currentRunId } }),
+        OR: [
+          { origin: "bot_peer", collaborationStatus: "waiting_peer" },
+          { origin: "peer_return", status: { in: [...ACTIVE_RUN_STATUSES] } },
+        ],
+      },
+      select: { id: true },
+    }),
+  );
 }

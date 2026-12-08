@@ -77,6 +77,7 @@ type PeerRunRef = {
   origin?: string;
   sourceMessageId?: string | null;
   receivedOutsideMessage?: boolean | null;
+  peerRequestRunId?: string | null;
 };
 
 const peerRunSelect = {
@@ -89,6 +90,7 @@ const peerRunSelect = {
   origin: true,
   sourceMessageId: true,
   receivedOutsideMessage: true,
+  peerRequestRunId: true,
 } as const;
 
 /** The one teammate a request run owes an answer, when it owes exactly one. */
@@ -97,8 +99,7 @@ async function requesterOf(prisma: Pick<PrismaClient, "message">, run: PeerRunRe
   const contexts = await loadPeerSourceContexts(prisma, run);
   // A turn that carries several teammates' messages answers each through the tool instead.
   if (new Set(contexts.map((context) => context.fromBotId)).size !== 1) return undefined;
-  return contexts.find((context) => botMessageExpectsReply(context.intent, context.handoff))
-    ?.fromBotId;
+  return contexts.find((context) => botMessageExpectsReply(context.intent, context.handoff));
 }
 
 /**
@@ -109,30 +110,56 @@ export async function servedPeerRequest(
   prisma: Pick<PrismaClient, "message" | "run" | "t3ThreadBinding">,
   run: PeerRunRef,
   continuationBindingId?: string,
-): Promise<{ request: PeerRunRef; requesterId: string; deferred: boolean } | undefined> {
-  if (run.trigger === "bot_message") {
-    const requesterId = await requesterOf(prisma, run);
-    return requesterId ? { request: run, requesterId, deferred: false } : undefined;
+): Promise<
+  | { request: PeerRunRef; requesterId: string; requestReceiptId?: string; deferred: boolean }
+  | undefined
+> {
+  let requestId =
+    run.origin === "peer_return" || run.trigger === "cloud_agent" || run.trigger === "work_pool"
+      ? run.peerRequestRunId
+      : undefined;
+  if (!requestId && run.trigger === "bot_message") {
+    const source = await requesterOf(prisma, run);
+    return source
+      ? {
+          request: run,
+          requesterId: source.fromBotId,
+          requestReceiptId: source.returnToMessageId,
+          deferred: false,
+        }
+      : undefined;
   }
-  if (!continuationBindingId) return undefined;
-  const binding = await prisma.t3ThreadBinding.findFirst({
-    where: { id: continuationBindingId, botId: run.botId, spaceId: run.spaceId },
-    select: { requestRunId: true },
-  });
-  if (!binding?.requestRunId) return undefined;
+  if (!requestId && continuationBindingId) {
+    const binding = await prisma.t3ThreadBinding.findFirst({
+      where: { id: continuationBindingId, botId: run.botId, spaceId: run.spaceId },
+      select: { requestRunId: true },
+    });
+    requestId = binding?.requestRunId;
+  }
+  if (!requestId) return undefined;
   const request = await prisma.run.findFirst({
-    where: { id: binding.requestRunId, botId: run.botId, ...DEFERRED_PEER_REQUEST },
+    where: {
+      id: requestId,
+      spaceId: run.spaceId,
+      userId: run.userId,
+      botId: run.botId,
+      ...DEFERRED_PEER_REQUEST,
+    },
     select: peerRunSelect,
   });
   if (!request) return undefined;
-  const requesterId = await requesterOf(prisma, request);
-  return requesterId ? { request, requesterId, deferred: true } : undefined;
+  const source = await requesterOf(prisma, request);
+  return source
+    ? {
+        request,
+        requesterId: source.fromBotId,
+        requestReceiptId: source.returnToMessageId,
+        deferred: true,
+      }
+    : undefined;
 }
 
-/**
- * For a wake or check of a T3 task started for a teammate's request: the one fact that says whose
- * request it is. How to behave is the Bot's built-in conduct, not part of the fact.
- */
+/** Identify the original requester on a continuation wake. */
 export async function formatServedRequestFact(
   prisma: Pick<PrismaClient, "bot">,
   served: { requesterId: string; deferred: boolean } | undefined,
@@ -143,7 +170,7 @@ export async function formatServedRequestFact(
     select: { name: true },
   });
   const name = clip(requester?.name ?? "", 60) || "a teammate";
-  return `This task works on a request from ${name} (bot id ${served.requesterId}); your final reply returns to them.`;
+  return `This task works on a request from ${name} (bot id ${served.requesterId}).`;
 }
 
 /** Record that a T3 thread the Bot started or steered works on this teammate request. */
@@ -157,96 +184,38 @@ export async function linkT3BindingToPeerRequest(
   });
 }
 
-const BLOCKED_DETAIL_MAX_CHARS = 300;
-
-/** What the owner is asked for, from the blocks of the paused turn. */
-export function blockedDetail(blocks: readonly MessageBlock[]): string {
-  const ask = blocks.find((block) => block.kind === "ask");
-  const text = ask && "text" in ask ? String(ask.text ?? "") : "";
-  const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > BLOCKED_DETAIL_MAX_CHARS
-    ? `${flat.slice(0, BLOCKED_DETAIL_MAX_CHARS)}...`
-    : flat;
-}
-
-/**
- * Tell the requester that work on its request is paused on the owner. A paused request run sends
- * this itself; a T3 wake or check that serves a deferred request sends it from that request.
- * One report per pause.
- */
-export async function reportPeerRunBlocked(
-  deps: PeerDispatchDeps,
-  run: PeerRunRef,
-  sender: { id: string; name: string },
-  input: { pauseKey: string; detail: string; continuationBindingId?: string },
-): Promise<void> {
-  const served = await servedPeerRequest(deps.prisma, run, input.continuationBindingId);
-  if (!served) return;
-  const asked = input.detail ? `: ${input.detail}` : ".";
-  const outcome = await messageBot(
-    deps,
-    served.request,
-    sender,
-    {
-      bot_id: served.requesterId,
-      message: `Paused on your request, waiting for the owner${asked} It continues once the owner responds.`,
-      intent: "status",
-      deliveryKey: `peer-blocked:${run.id}:${input.pauseKey}`,
-    },
-    served.deferred ? { allowTerminalSource: true } : { allowPausedSource: true },
-  );
-  if (!outcome.ok) getLogger().warn("peer blocked report not sent", { error: outcome.error });
-}
-
-/**
- * A run that continued the Bot's T3 task for a teammate request finished. While executor work for
- * that request is still under way, anything it reports goes back as progress. Once it has all
- * ended, this run's final text is the request's one result.
- */
+/** Return the request's outcome after the last linked task has settled. */
 export async function returnDeferredPeerOutcome(
   deps: PeerDispatchDeps,
   run: PeerRunRef,
   sender: { id: string; name: string },
   input: {
-    continuationBindingId: string;
+    continuationBindingId?: string;
     outcome: { text: string; intent: "result" | "status" } | null;
   },
-): Promise<void> {
+): Promise<boolean> {
   const served = await servedPeerRequest(deps.prisma, run, input.continuationBindingId);
-  if (!served?.deferred) return;
-  const { request, requesterId } = served;
-  if (await peerRequestWorkInFlight(deps.prisma, request.id, { currentRunId: run.id })) {
-    if (!input.outcome) return;
-    const progress = await messageBot(
-      deps,
-      request,
-      sender,
-      {
-        bot_id: requesterId,
-        message: input.outcome.text,
-        intent: "status",
-        deliveryKey: `deferred-status:${run.id}`,
+  if (!served?.deferred) return true;
+  const { request, requesterId, requestReceiptId } = served;
+  if (await peerRequestWorkInFlight(deps.prisma, request.id, { currentRunId: run.id })) return true;
+  const explicit =
+    requestReceiptId &&
+    (await deps.prisma.message.findFirst({
+      where: {
+        thread: { spaceId: request.spaceId, userId: request.userId, botId: requesterId },
+        role: "user",
+        replyToMessageId: requestReceiptId,
+        blocks: {
+          array_contains: [
+            { kind: "bot_message_received", fromBotId: request.botId, intent: "result" },
+          ],
+        },
       },
-      { allowTerminalSource: true },
-    );
-    if (!progress.ok) getLogger().warn("deferred peer status not sent", { error: progress.error });
-    return;
-  }
-  const explicit = await deps.prisma.message.findFirst({
-    where: {
-      threadId: request.threadId,
-      botId: request.botId,
-      role: "bot",
-      createdAt: { gte: (await requestStartedAt(deps.prisma, request.id)) ?? new Date(0) },
-      blocks: {
-        array_contains: [{ kind: "bot_message_sent", toBotId: requesterId, intent: "result" }],
-      },
-    },
-    select: { id: true },
-  });
+      select: { id: true },
+    }));
   if (explicit) {
     await settlePeerDelivery(deps, request.id, "completed");
-    return;
+    return true;
   }
   const outcome = await messageBot(
     deps,
@@ -256,22 +225,22 @@ export async function returnDeferredPeerOutcome(
       bot_id: requesterId,
       message:
         input.outcome?.text ||
-        `${sender.name} finished the work for your request without a final report. Ask it directly if you need the details.`,
-      intent: input.outcome ? input.outcome.intent : "status",
-      // The same key the request's own turn would have used, so it is answered once.
+        `${sender.name} finished the work for your request without a final report.`,
+      intent: "result",
       deliveryKey: `auto-outcome:${request.id}`,
     },
     { allowTerminalSource: true },
   );
-  if (outcome.ok) await settlePeerDelivery(deps, request.id, "completed");
-  else if (outcome.error === "policy_disabled")
+  if (outcome.ok) {
+    await settlePeerDelivery(deps, request.id, "completed");
+    return true;
+  }
+  if (outcome.error === "policy_disabled") {
     await settlePeerDelivery(deps, request.id, "policy_disabled");
-  else getLogger().warn("deferred peer result not sent", { error: outcome.error });
-}
-
-async function requestStartedAt(prisma: Pick<PrismaClient, "run">, runId: string) {
-  return (await prisma.run.findUnique({ where: { id: runId }, select: { createdAt: true } }))
-    ?.createdAt;
+    return true;
+  }
+  getLogger().warn("deferred peer result not sent", { error: outcome.error });
+  return false;
 }
 
 export type OutstandingDelegation =
@@ -391,7 +360,7 @@ function teammateStatus(
       return "paused on a model limit";
     case "completed":
       return run.collaborationStatus === "waiting_peer" && run.botOutcomeReturnedAt
-        ? "in progress through its own executor"
+        ? "waiting for delegated work"
         : "finishing";
     default:
       return run.status;

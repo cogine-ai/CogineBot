@@ -92,6 +92,7 @@ export function createRunTurnCheckpointState(input: {
   blob?: string;
   model: { provider: string; id: string };
   tools: readonly ConnectorTool[];
+  deferComputerTools?: boolean;
   instructionsBaseline: string;
   counts?: Map<string, number>;
   recoveredMemoryApprovals?: ReadonlyMap<string, { value: unknown; isError: boolean }>;
@@ -105,7 +106,7 @@ export function createRunTurnCheckpointState(input: {
       : readSharedPageApprovalCheckpoint(input.blob, input.runId);
   const approval = connectionApproval ?? sharedPageApproval;
   const transcript = approval ? approval.transcript : input.blob;
-  const { listed, deferred } = partitionRuntimeTools(input.tools);
+  const { listed, deferred } = partitionRuntimeTools(input.tools, input.deferComputerTools);
   const namedTools = namedAgentTools(listed);
   const runnable = new Map(
     [

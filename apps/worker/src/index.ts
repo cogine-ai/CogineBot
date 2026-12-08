@@ -35,7 +35,7 @@ import {
   createT3ThreadReader,
   createTicketChangeNotifier,
   createWebProvider,
-  createWorkPoolForProcess,
+  createWorkPoolTools,
   databaseCapacityBackoffMs,
   drainRuns,
   ExpoPushProvider,
@@ -239,22 +239,17 @@ async function main() {
   const runs = new RunStarter(realtime, { signal: shutdown.signal });
   const jobs: JobPublisher =
     inMemoryJobs ?? new RunJobPublisher(prisma, new GraphileJobPublisher(pool, prisma), runs);
-  // Shared with the reconciler and work pool so stuck/handoff notices use the same push path.
   const notifications = new ExpoPushProvider(dataDir, (sessionId) =>
     pushSessionExpiresAt(prisma, sessionId),
   );
-  const workPoolBase = workPoolConfig && {
-    config: workPoolConfig.config,
-    provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
-    prisma,
-    events,
-    notifications,
-  };
-  const workPoolRuntime =
-    workPoolBase &&
-    (process.env.WAKEUP_DRIVER !== "memory"
-      ? createWorkPoolForProcess({ ...workPoolBase, poll: true, jobs })
-      : createWorkPoolForProcess({ ...workPoolBase, poll: false }));
+  const workPool =
+    workPoolConfig &&
+    createWorkPoolTools({
+      config: workPoolConfig.config,
+      provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+      prisma,
+      events,
+    });
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
     jobs,
@@ -318,7 +313,7 @@ async function main() {
     jobs,
     events,
     onTicketChange: ticketChanges,
-    workPool: workPoolRuntime?.tools,
+    workPool,
     processName: SERVICE_NAMES.worker,
     ticketBoardEnabled,
     messaging: messaging ? createMessagingContextLoader(prisma) : undefined,
@@ -350,14 +345,7 @@ async function main() {
         shutdown.abort();
       },
     );
-  const holdingBeforeTimerWake = createHoldingTimerPrecheck({
-    ...(workPoolRuntime
-      ? {
-          hasScopeUpdate: ({ botId, spaceId }) =>
-            workPoolRuntime.tools.hasStageUpdatesForBot(botId, spaceId),
-        }
-      : {}),
-  });
+  const holdingBeforeTimerWake = createHoldingTimerPrecheck();
   const jobHandlers = createBackgroundJobHandlers({
     nativeEvents,
     executor,
@@ -415,7 +403,6 @@ async function main() {
     shutdown.abort();
     stopPromise = (async () => {
       try {
-        await workPoolRuntime?.stop();
         await reconciler.stop();
         await t3Push.stop();
         await jobHost.stop();
@@ -489,7 +476,6 @@ async function main() {
   }
   if (stopping) return;
   reconciler.start();
-  workPoolRuntime?.poller?.start();
 
   logger.info("worker ready", { degraded: secrets.describe().capabilities.degraded ?? false });
 }

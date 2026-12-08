@@ -78,19 +78,6 @@ export function buildHoldingWakePrompt(input: {
   return lines.join("\n");
 }
 
-export function buildBoardFactWakePrompt(input: {
-  now: Date;
-  timeZone?: string | null;
-  headline: string;
-  facts: readonly string[];
-}): string {
-  return [
-    `Current time: ${localPartsInTimeZone(input.now, input.timeZone).label}`,
-    `Desk update — ${escapeLine(input.headline, 160)}`,
-    ...input.facts.map((fact) => `- ${escapeLine(fact, 400)}`),
-  ].join("\n");
-}
-
 export function buildHandoffWakePrompt(input: {
   id: string;
   title: string;

@@ -419,7 +419,7 @@ describe("Pi outgoing provider prefixes", () => {
         const system = request.messages[0];
         expect(system?.role).toBe("system");
         expect(system?.content).toMatch(
-          /^You work with T3 Code to get done what the owner asked for\./,
+          /^You own the outcome the owner asked for, not just your step;/,
         );
         expect(system?.content).toContain("\n\nStable guidance.\nStable constraints.\n\n");
       }

@@ -36,13 +36,12 @@ authorize another Slack user to send messages to this Bot.
 
 ## GitHub Projects work pool
 
-A self-hosted instance can poll one private, organization-owned GitHub Projects v2 board
-and route its issues and drafts to Bots in one Space. Create a single-select field for
-the stages and a text field for ownership. The ownership field shows the Bot's name
-for both issues and drafts.
+Bots in one Space can use a private, organization-owned GitHub Projects v2
+board as a shared record. Create a single-select stage field and a text owner
+field. Bots can list, read, claim, comment on, and move cards across stages.
+Use a Bot request or message to start work on a card.
 
-Set `WORK_POOL_CONFIG_FILE` on the worker. With the in-process memory queue, set it
-on the API instead. For example:
+Set `WORK_POOL_CONFIG_FILE` on the processes that execute Bot turns. For example:
 
 ```json
 {
@@ -51,82 +50,30 @@ on the API instead. For example:
   "spaceId": "example-space-id",
   "stageField": "阶段",
   "ownerField": "负责人",
-  "stages": {
-    "product": "待产品",
-    "development": "待开发",
-    "review": "待审查",
-    "testing": "待测试",
-    "decision": "等你决定",
-    "acceptance": "等你验收",
-    "done": "完成"
-  },
-  "bots": {
-    "product": "Product",
-    "development": "Coding",
-    "review": "Review",
-    "testing": "Testing"
-  },
   "repositories": {
     "example-org/example-repo": "/checkouts/example-repo"
-  },
-  "intervalSeconds": 300,
-  "maxItemsPerBot": 2
+  }
 }
 ```
 
-The field names, stage options, interval and item limit above are the defaults.
-Match each Bot name exactly to one active Bot in the Space. Repository keys are
-case-insensitive and paths are absolute on the machine running the T3 checkout.
-Drafts and issues without a mapped checkout go to the product Bot when they are
-in a Bot stage. Decision, acceptance and done wait for manual action.
+Repository keys are case-insensitive and checkout paths are absolute on the T3
+machine. Existing configuration may keep its `stages` labels. The previous
+`bots`, `intervalSeconds`, `scanIntervalMinutes`, `unclaimedFallbackMinutes`,
+and `maxItemsPerBot` settings are accepted for upgrade compatibility.
 
 Set either `WORK_POOL_GITHUB_TOKEN` or `WORK_POOL_GITHUB_TOKEN_FILE` on the same
 service. A token file must be a regular file with mode `0600`, outside Bot
 workspaces. Use organization Projects read/write permissions and issue read/write
-access to the repositories on the board. Restart the polling service after
-changing its configuration or token. Configure model access for the assigned Bots
-before enabling the pool. Polling and dispatch use GitHub and Postgres only.
+access to the repositories on the board. Restart the execution processes after
+changing the configuration or token.
 [GitHub Projects API permissions](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)
 
-A Bot claims an item before starting. A handoff writes its comment, clears
-ownership and moves the stage. Issue comments inherit the issue's visibility.
-Draft comments are appended to the draft body. A reviewer or tester can also
-post its verdict on a pull request linked from the issue. To release an
-abandoned claim, clear the ownership field. When manually handing a claimed
-item to another stage, clear its owner as part of the handoff. An unchanged item
-stays deduplicated across restarts, so edit the item or move its stage to
-request a fresh wake.
-
-GitHub Projects has no shared lock for people and automation. Before each
-claim, owner clear, stage move or draft update, the work pool reads the item
-again and compares its owner and stage with what the Bot saw. A stage move also
-requires the handoff comment to be present. After each write it reads the item
-back. If anything changed in between, the Bot stops for that item and its
-conversation receives one manual review notice per item revision. Check the
-comment, owner and stage, then finish the handoff on the board or explicitly
-reopen the issue if the Bot should resume. If the owner clear was verified and
-the Run ended before the stage change was sent, the conversation receives one
-notice with those details. For a draft that must restart after review, retire
-the old item and continue on a fresh one.
-
-After two retries without progress on a revision, the work pool posts one
-exhaustion notice on the issue or draft. If an explicit rejection and readback
-confirm the notice did not land, the Bot conversation receives it instead. A
-board outage defers delivery. An uncertain write stays in verification before
-any other notice is sent.
-
-Before upgrading the work pool, stop the old workers for the board, apply the
-database migrations, then start workers on the new version. Keep one worker
-version per board. A legacy item whose original Bot and Space cannot be verified
-stays dormant. Review the old board item and use a fresh item if it still needs
-dispatch.
-
-The Bot's conversation shows when a work pool run is queued or working. A
-question pauses the working indicator until the owner answers. New assignments
-leave one short, linked conclusion per dispatch. Work details stay on the issue
-or draft. Redacted final assistant text is stored with the run for diagnosis and
-is excluded from the conversation API. Upgrading does not reconstruct prior
-conclusions or recover discarded replies.
+Claiming sets the owner field. Moving records a comment, clears ownership, and
+sets the stage. Issue comments inherit the issue's visibility, and draft comments
+are appended to the draft body. Bots can also comment on PRs linked to an issue.
+Writes check the current board state. If an operation could not be verified,
+read the card before trying again. Comment markers prevent duplicate posts when
+retrying the same action.
 
 ## Database role preparation
 

@@ -5,7 +5,6 @@ import { createDb } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   backfillStandingHoldings,
-  deliverHandoffWake,
   processHoldingWake,
   reconcileHoldings,
 } from "./holding-reconciler.js";
@@ -222,81 +221,98 @@ describePostgres(
       expect(t.deps.notifications.send).not.toHaveBeenCalled();
     });
 
-    it("wakes recipient bot immediately on transactional handoff with nonce handoff:<id>", async () => {
-      const t = await setup();
-      const recipient = await prisma.bot.create({
-        data: { spaceId: t.spaceId, userId: t.userId, name: "TesterBot", color: "green" },
-      });
-      const recipientThread = await prisma.thread.create({
-        data: { spaceId: t.spaceId, userId: t.userId, botId: recipient.id },
-      });
+    it.each(["immediate", "recovery"])(
+      "wakes the handoff recipient once via %s delivery",
+      async (delivery) => {
+        const t = await setup();
+        const recipient = await prisma.bot.create({
+          data: { spaceId: t.spaceId, userId: t.userId, name: "TesterBot", color: "green" },
+        });
+        const recipientThread = await prisma.thread.create({
+          data: { spaceId: t.spaceId, userId: t.userId, botId: recipient.id },
+        });
 
-      const t0 = new Date("2026-12-06T12:00:00.000Z");
-      const added = await addHoldingFromTool(
-        { prisma, now: () => t0 },
-        {
-          spaceId: t.spaceId,
-          botId: t.botId,
-          userId: t.userId,
-          title: "Verify PR #444",
-          next: { afterMinutes: 15 },
-        },
-      );
-      if (!("item" in added)) throw new Error("expected item");
-
-      const closed = await closeHoldingFromTool(
-        {
-          prisma,
-          now: () => t0,
-          onHandoffCreated: async (handoff) => {
-            await deliverHandoffWake({ prisma, jobs: t.deps.jobs }, handoff, t0);
+        const t0 = new Date("2026-12-06T12:00:00.000Z");
+        const added = await addHoldingFromTool(
+          { prisma, now: () => t0 },
+          {
+            spaceId: t.spaceId,
+            botId: t.botId,
+            userId: t.userId,
+            title: "Verify PR #444",
+            next: { afterMinutes: 15 },
           },
-        },
-        {
-          spaceId: t.spaceId,
-          botId: t.botId,
-          userId: t.userId,
-          id: added.item.id,
-          outcome: "handed_off",
-          summary: "PR #444 ready for independent verification",
-          toBotId: recipient.id,
-        },
-      );
-      expect("item" in closed).toBe(true);
-      if (!("item" in closed) || !closed.handedOffHoldingId) throw new Error("expected handoff");
-      const newHoldingId = closed.handedOffHoldingId;
+        );
+        if (!("item" in added)) throw new Error("expected item");
 
-      const recipientHolding = await prisma.scratchpadItem.findUniqueOrThrow({
-        where: { id: newHoldingId },
-      });
-      expect(recipientHolding.botId).toBe(recipient.id);
-      expect(recipientHolding.wakeKey).toBe("handoff");
-      expect(recipientHolding.wakeRunId).toBeTruthy();
+        const closed = await closeHoldingFromTool(
+          {
+            prisma,
+            now: () => t0,
+            onHandoffCreated: async (handoff) => {
+              if (delivery === "recovery") throw new Error("wake dispatch unavailable");
+              await processHoldingWake(t.deps, handoff.newHoldingId, t0);
+            },
+          },
+          {
+            spaceId: t.spaceId,
+            botId: t.botId,
+            userId: t.userId,
+            id: added.item.id,
+            outcome: "handed_off",
+            summary: "PR #444 ready for independent verification",
+            toBotId: recipient.id,
+          },
+        );
+        expect("item" in closed).toBe(true);
+        if (!("item" in closed) || !closed.handedOffHoldingId) throw new Error("expected handoff");
+        const newHoldingId = closed.handedOffHoldingId;
 
-      const wakeRun = await prisma.run.findUniqueOrThrow({
-        where: { id: recipientHolding.wakeRunId! },
-        include: { task: true },
-      });
-      expect(wakeRun.clientNonce).toBe(`handoff:${newHoldingId}`);
-      expect(wakeRun.threadId).toBe(recipientThread.id);
-      expect(wakeRun.task.prompt).toContain("PR #444 ready for independent verification");
+        if (delivery === "recovery") {
+          expect(
+            await prisma.scratchpadItem.findUnique({ where: { id: newHoldingId } }),
+          ).toMatchObject({
+            wakeKey: "handoff",
+            wakeRunId: null,
+            nextWakeAt: null,
+          });
+          await reconcileHoldings(t.deps, t0);
+          await reconcileHoldings(t.deps, t0);
+        }
+        expect(await prisma.run.count({ where: { holdingId: newHoldingId } })).toBe(1);
+        const recipientHolding = await prisma.scratchpadItem.findUniqueOrThrow({
+          where: { id: newHoldingId },
+        });
+        expect(recipientHolding.botId).toBe(recipient.id);
+        expect(recipientHolding.wakeKey).toBe("handoff");
+        expect(recipientHolding.wakeRunId).toBeTruthy();
+        expect(recipientHolding.handoffWakePrompt).toBeNull();
 
-      const completedAt = new Date(recipientHolding.updatedAt.getTime() + 30_000);
-      await prisma.run.update({
-        where: { id: wakeRun.id },
-        data: { status: "completed", completedAt },
-      });
-      await processHoldingWake(t.deps, newHoldingId, new Date(completedAt.getTime() + 5_000));
+        const wakeRun = await prisma.run.findUniqueOrThrow({
+          where: { id: recipientHolding.wakeRunId! },
+          include: { task: true },
+        });
+        expect(wakeRun.clientNonce).toBe(`handoff:${newHoldingId}`);
+        expect(wakeRun.threadId).toBe(recipientThread.id);
+        expect(wakeRun.task.prompt).toContain("PR #444 ready for independent verification");
 
-      expect(
-        await processHoldingWake(
-          t.deps,
-          newHoldingId,
-          new Date(completedAt.getTime() + 3 * 60_000),
-        ),
-      ).toBe("idle");
-      expect(await prisma.run.count({ where: { holdingId: newHoldingId } })).toBe(1);
-    });
+        const completedAt = new Date(recipientHolding.updatedAt.getTime() + 30_000);
+        await prisma.run.update({
+          where: { id: wakeRun.id },
+          data: { status: "completed", completedAt },
+        });
+        await processHoldingWake(t.deps, newHoldingId, new Date(completedAt.getTime() + 5_000));
+
+        expect(
+          await processHoldingWake(
+            t.deps,
+            newHoldingId,
+            new Date(completedAt.getTime() + 3 * 60_000),
+          ),
+        ).toBe("idle");
+        expect(await prisma.run.count({ where: { holdingId: newHoldingId } })).toBe(1);
+      },
+    );
 
     it("backfillStandingHoldings upgrades untouched legacy 24h defaults to 60m without touching custom standing rows", async () => {
       const t = await setup();
@@ -380,12 +396,12 @@ describePostgres(
       });
       const ensured = await ensureStandingHolding(
         { prisma, now: () => now },
-        { spaceId: t.spaceId, userId: t.userId, botId: scannedBot.id, stageNames: ["Development"] },
+        { spaceId: t.spaceId, userId: t.userId, botId: scannedBot.id },
       );
       expect(ensured.id).toBe(scannedLegacy.id);
       expect(ensured.cadenceMinutes).toBe(60);
       expect(ensured.quietIfNothingNew).toBe(false);
-      expect(ensured.notes).toContain("Development");
+      expect(ensured.notes).toBe("");
       expect(ensured.nextWakeAt!.getTime()).toBeLessThanOrEqual(now.getTime() + 75 * 60_000);
     });
   },

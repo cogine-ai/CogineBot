@@ -25,6 +25,7 @@ export type BotFileContext = {
   computer: { mode: ComputerMode; get: () => Promise<ComputerRef> };
   context: AdapterContext;
   secrets: string[];
+  servedRequest?: NonNullable<Parameters<typeof messageBot>[4]>["servedRequest"];
   workPoolSource?: NonNullable<Parameters<typeof messageBot>[4]>["workPoolSource"];
 };
 export type BotFileCall = {
@@ -272,9 +273,13 @@ export async function messageBotWithFiles(ctx: BotFileContext, call: BotFileCall
       ? { attachmentFingerprints: stored.attachmentFingerprints }
       : {}),
   };
-  return ctx.workPoolSource
-    ? messageBot(deps, run, sender, input, { workPoolSource: ctx.workPoolSource })
-    : messageBot(deps, run, sender, input);
+  if (ctx.workPoolSource || ctx.servedRequest) {
+    return messageBot(deps, run, sender, input, {
+      ...(ctx.workPoolSource && { workPoolSource: ctx.workPoolSource }),
+      ...(ctx.servedRequest && { servedRequest: ctx.servedRequest }),
+    });
+  }
+  return messageBot(deps, run, sender, input);
 }
 
 export async function handoffToBotWithFiles(ctx: BotFileContext, call: BotFileCall) {

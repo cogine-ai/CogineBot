@@ -605,6 +605,8 @@ export type AgentContextStrategy = "current" | "retrieval" | "snapshots" | "cach
 export const DEFAULT_CONTEXT_STRATEGY: AgentContextStrategy = "retrieval";
 
 export interface AgentRunRequest {
+  /** Persistent Bot turns discover their local shell and file tools on demand. */
+  deferComputerTools?: true;
   /** Product thread activity is opt-in for runtimes consumed by the executor. */
   reportActivity?: true;
   /** Awaited producer-side accounting, independent of event-consumer cancellation. */

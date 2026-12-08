@@ -14,10 +14,11 @@ import type { Pool, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { AUDIT_PRUNE_BATCH_SIZE, BOT_COLLABORATION_ORIGINS, pruneAuditEvents } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { PoolClient } from "pg";
-import { returnBotMessageOutcome } from "./bot-messages.js";
+import { markBotOutcomeReturned, returnBotMessageOutcome } from "./bot-messages.js";
 import { settlePeerDelivery } from "./collaboration-policy.js";
 import { scheduleComputerControlExpiry } from "./computer-control.js";
 import { MESSAGING_CLAIM_TTL_MS, MESSAGING_PENDING_STATUSES } from "./messaging-delivery.js";
+import { returnDeferredPeerOutcome } from "./peer-delegations.js";
 import { findRunRecoveryBlockers } from "./run-recovery.js";
 import { reconcileStuckWork } from "./stuck-work.js";
 import { isUserProgressClientNonce } from "./user-progress.js";
@@ -337,11 +338,20 @@ export function createJobReconciler(
       if (events) {
         const outcomes = await deps.prisma.run.findMany({
           where: {
-            trigger: "bot_message",
             botOutcomeReturnedAt: null,
             OR: [
-              { status: { in: ["completed", "failed"] } },
-              { status: "cancelled", error: { in: [...stuckWorkStatusMessages()] } },
+              {
+                trigger: "bot_message",
+                OR: [
+                  { status: { in: ["completed", "failed"] } },
+                  { status: "cancelled", error: { in: [...stuckWorkStatusMessages()] } },
+                ],
+              },
+              {
+                trigger: { in: ["cloud_agent", "work_pool"] },
+                status: "completed",
+                peerRequestRunId: { not: null },
+              },
             ],
           },
           orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
@@ -353,6 +363,9 @@ export function createJobReconciler(
             botId: true,
             userId: true,
             sourceMessageId: true,
+            origin: true,
+            trigger: true,
+            peerRequestRunId: true,
             status: true,
             error: true,
             bot: { select: { name: true } },
@@ -377,13 +390,26 @@ export function createJobReconciler(
               run.status === "failed" || stuckCancel || transcript.progressOnly
                 ? "status"
                 : ("result" as const);
-            const returned = await returnBotMessageOutcome(
-              { prisma: deps.prisma, jobs: deps.jobs, events },
-              run,
-              { id: run.botId, name: run.bot.name },
-              text,
-              intent,
-            ).catch((error) => {
+            const returned = await (async () => {
+              const deliveryDeps = { prisma: deps.prisma, jobs: deps.jobs, events };
+              const bot = { id: run.botId, name: run.bot.name };
+              if (
+                run.peerRequestRunId &&
+                (run.origin === "peer_return" || run.trigger !== "bot_message")
+              ) {
+                if (
+                  !(await returnDeferredPeerOutcome(deliveryDeps, run, bot, {
+                    outcome: text ? { text, intent } : null,
+                  }))
+                )
+                  return false;
+                if (run.trigger !== "bot_message") {
+                  await markBotOutcomeReturned(deps.prisma, run.id);
+                  return true;
+                }
+              }
+              return returnBotMessageOutcome(deliveryDeps, run, bot, text, intent);
+            })().catch((error) => {
               getLogger().error("bot message outcome reconciliation", error);
               return false;
             });

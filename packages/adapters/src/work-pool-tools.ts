@@ -13,19 +13,8 @@ const itemIdProperty = {
 export const workPoolTools = [
   {
     name: "work_pool_list",
-    description:
-      "List items on the work pool board. Defaults to your configured stage(s) so you can inspect available or owned items and choose an itemId.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        scope: {
-          type: "string",
-          enum: ["my_stage", "all"],
-          description: 'Defaults to "my_stage". Use "all" to view items across stages.',
-        },
-      },
-      additionalProperties: false,
-    },
+    description: "List items across the work pool board.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
     readOnly: true,
   },
   {
@@ -40,8 +29,7 @@ export const workPoolTools = [
   },
   {
     name: "work_pool_claim",
-    description:
-      "Claim a work pool item before beginning work. Pass `update` in the owner's language to post one short line in your chat stating which item you took, what you will do first, and its link.",
+    description: "Set the work pool item owner to this Bot.",
     inputSchema: {
       type: "object",
       properties: {
@@ -50,8 +38,7 @@ export const workPoolTools = [
           type: "string",
           minLength: 1,
           maxLength: 500,
-          description:
-            "One short line in the owner's language posted to your chat when claiming: which item you took, what you will do first, and the item link.",
+          description: "Optional chat update about the claim.",
         },
       },
       additionalProperties: false,
@@ -60,8 +47,7 @@ export const workPoolTools = [
   },
   {
     name: "work_pool_comment",
-    description:
-      "Comment on a work pool item. Call again with pullRequest to post your review or test verdict on its linked pull request too.",
+    description: "Comment on a work pool item or its linked pull request.",
     inputSchema: {
       type: "object",
       properties: {
@@ -81,7 +67,7 @@ export const workPoolTools = [
   {
     name: "work_pool_move",
     description:
-      "Post a handoff comment, change your claimed item's stage, and release ownership. After moving to acceptance or decision, notify the owner yourself with notify_owner.",
+      "Move a work pool item to a new stage, record a comment, and clear the owner field.",
     inputSchema: {
       type: "object",
       properties: {

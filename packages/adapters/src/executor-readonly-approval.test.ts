@@ -3422,9 +3422,9 @@ describe("bot instructions in actual model requests", () => {
         .join("\n");
       const request = f.runtimeRun.mock.calls[0]![0];
       expect(request.instructions).toMatch(
-        /^You work with T3 Code to get done what the owner asked for\./,
+        /^You own the outcome the owner asked for, not just your step;/,
       );
-      expect(system).toMatch(/^You work with T3 Code to get done what the owner asked for\./);
+      expect(system).toMatch(/^You own the outcome the owner asked for, not just your step;/);
       return { payload, system, request };
     } finally {
       vi.unstubAllGlobals();
@@ -3471,15 +3471,15 @@ describe("bot instructions in actual model requests", () => {
   );
 
   it.each([
-    ["product", "Role: product."],
-    ["coding", "Role: coding."],
-    ["testing", "Role: testing."],
+    ["product", "Your strength: understanding what the owner needs"],
+    ["coding", "Your strength: getting code changes"],
+    ["testing", "Your strength: checking behavior"],
   ])(
     "renders a %s Bot's role identity after the shared conduct in the actual request",
     async (role, opening) => {
       const { system, request } = await modelRequest("PRIVATE_RULE_CANARY", "user", role);
       for (const text of [request.instructions, system]) {
-        const conduct = text.indexOf("You work with T3 Code to get done what the owner asked for");
+        const conduct = text.indexOf("You own the outcome the owner asked for, not just your step");
         const identity = text.indexOf(opening);
         const owner = text.indexOf("PRIVATE_RULE_CANARY");
         expect(conduct).toBeGreaterThan(-1);
@@ -3493,8 +3493,8 @@ describe("bot instructions in actual model requests", () => {
   it("gives a general Bot the front desk role", async () => {
     const { system, request } = await modelRequest("PRIVATE_RULE_CANARY", "user", "general");
     for (const text of [request.instructions, system]) {
-      expect(text).toContain("You work with T3 Code to get done what the owner asked for");
-      expect(text).toContain("Role: front desk.");
+      expect(text).toContain("You own the outcome the owner asked for, not just your step");
+      expect(text).toContain("You are where the owner usually starts");
     }
   });
 

@@ -18,7 +18,6 @@ import {
   loadOutstandingDelegations,
   loadTeammateDirectory,
   recallBotRequest,
-  reportPeerRunBlocked,
   returnDeferredPeerOutcome,
   servedPeerRequest,
 } from "./peer-delegations.js";
@@ -224,7 +223,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       expect.objectContaining({
         kind: "teammate",
         botName: "Tester",
-        status: "in progress through its own executor",
+        status: "waiting for delegated work",
       }),
     ]);
 
@@ -264,7 +263,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     });
   });
 
-  it("returns progress while the executor still works and stays quiet on a silent wake", async () => {
+  it("keeps intermediate and silent executor wakes in the recipient chat", async () => {
     const f = await fixture();
     const delivery = await f.start((await f.request()).id);
     const t3 = await f.binding(f.tester, { requestRunId: delivery.id });
@@ -289,49 +288,68 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       continuationBindingId: t3.id,
       outcome: { text: "T3 is waiting for the owner to approve a command.", intent: "result" },
     });
-    const inbox = await f.coderInbox();
-    expect(inbox).toHaveLength(1);
-    expect(inbox[0]!.received).toMatchObject({ intent: "status" });
+    expect(await f.coderInbox()).toEqual([]);
     expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
   });
 
-  it("wakes the requester once when the teammate pauses for the owner", async () => {
+  it("waits for a nested teammate's result before returning one outcome to the requester", async () => {
     const f = await fixture();
+    const helper = await f.addBot("Helper");
     const delivery = await f.start((await f.request()).id);
-    const paused = await prisma.run.update({
-      where: { id: delivery.id },
-      data: { status: "waiting_input" },
+    await expect(
+      messageBot(
+        f.deps,
+        delivery,
+        f.tester.bot,
+        {
+          bot_id: helper.bot.id,
+          intent: "request",
+          message: "Check the fixture",
+          deliveryKey: "nested-fixture",
+        },
+        { servedRequest: delivery },
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    const child = await prisma.run.findFirstOrThrow({
+      where: { botId: helper.bot.id, peerRequestRunId: delivery.id },
     });
-    const report = () =>
-      reportPeerRunBlocked(f.deps, paused, f.tester.bot, {
-        pauseKey: "1",
-        detail: "Review before t3_thread_launch",
-      });
-    await report();
-    await report();
-    const inbox = await f.coderInbox();
-    expect(inbox).toHaveLength(1);
-    expect(inbox[0]!.received).toMatchObject({ intent: "status" });
-    expect(inbox[0]!.received?.text).toContain("Review before t3_thread_launch");
-    expect(
-      await loadOutstandingDelegations(prisma, {
-        spaceId: f.spaceId,
-        userId: f.spaceId,
-        botId: f.coder.bot.id,
-      }),
-    ).toEqual([expect.objectContaining({ status: "paused, waiting for the owner" })]);
-
-    // The status does not stand in for the result once the turn resumes and finishes.
-    await prisma.run.update({ where: { id: delivery.id }, data: { status: "running" } });
+    const t3 = await f.binding(f.tester, { requestRunId: delivery.id });
     await f.finish(delivery.id);
-    await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "All checks passed.");
-    const delivered = await prisma.message.findMany({
-      where: { threadId: f.coder.thread.id, role: "user" },
-      orderBy: { seq: "asc" },
+    await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "Asked my teammate.");
+    expect(await f.coderInbox()).toEqual([]);
+    const t3Wake = await f.startRun(f.tester, { trigger: "cloud_agent" });
+    await prisma.t3ThreadBinding.update({
+      where: { id: t3.id },
+      data: { status: "completed", terminalRunId: "t3-run-1", wakeRunId: t3Wake.id },
     });
-    expect(
-      delivered.map((message) => (message.blocks as Array<{ intent?: string }>)[0]?.intent),
-    ).toEqual(["status", "result"]);
+    await f.finish(t3Wake.id);
+    await returnDeferredPeerOutcome(f.deps, t3Wake, f.tester.bot, {
+      continuationBindingId: t3.id,
+      outcome: { text: "T3 finished checking the changes.", intent: "result" },
+    });
+    expect(await f.coderInbox()).toEqual([]);
+    await f.start(child.id);
+    await f.finish(child.id);
+    await returnBotMessageOutcome(f.deps, child, helper.bot, "The fixture passed.");
+    const wake = await prisma.run.findFirstOrThrow({
+      where: { botId: f.tester.bot.id, origin: "peer_return", peerRequestRunId: delivery.id },
+    });
+    expect(await f.coderInbox()).toEqual([]);
+    await f.finish(wake.id);
+    for (let index = 0; index < 2; index++) {
+      await returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
+        outcome: { text: "Confirmed that the fixture passed.", intent: "result" },
+      });
+    }
+    expect(await f.coderInbox()).toEqual([
+      expect.objectContaining({
+        received: expect.objectContaining({
+          intent: "result",
+          text: "Confirmed that the fixture passed.",
+        }),
+      }),
+    ]);
+    expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
   });
 
   it("lists T3 tasks and teammate requests as bounded data", async () => {
@@ -657,7 +675,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
         // The wake states whose request it serves as one fact; how to behave is built-in conduct.
         const wakeRequest = JSON.stringify(h.runScript.mock.calls[1]?.[0]);
         expect(wakeRequest).toContain(
-          `This task works on a request from Coder (bot id ${f.coder.bot.id}); your final reply returns to them.`,
+          `This task works on a request from Coder (bot id ${f.coder.bot.id}).`,
         );
         expect(wakeRequest).not.toContain("report to the requester, not the owner");
         expect(wakeRequest).not.toContain("Your final text in this turn goes back to them");
@@ -673,7 +691,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       }
     });
 
-    it("pauses spawn_bot for the owner and tells the requester it is waiting", async () => {
+    it("pauses spawn_bot for the owner without waking the requester", async () => {
       const f = await fixture();
       const delivery = await f.request("Set up a helper for the release");
       await f.finish(f.coderRun.id);
@@ -698,10 +716,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
           orderBy: { seq: "desc" },
         });
         expect(JSON.stringify(ask.blocks)).toContain("Create bot “Helper”?");
-        const inbox = await f.coderInbox();
-        expect(inbox).toHaveLength(1);
-        expect(inbox[0]!.received).toMatchObject({ intent: "status" });
-        expect(inbox[0]!.received?.text).toContain("Create bot “Helper”");
+        expect(await f.coderInbox()).toEqual([]);
       } finally {
         await h.cleanup();
       }

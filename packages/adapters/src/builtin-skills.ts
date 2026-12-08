@@ -23,7 +23,7 @@ const SKILLS: Array<{ name: string; description: string; body: string }> = [
   },
   {
     name: "T3 使用说明",
-    description: "调用 T3 编码会话（改代码、跑测试、验收）前读。",
+    description: "T3 会话的续派、授权、署名与唤醒。",
     body: `- 同一件事的后续用 t3_thread_send 发到原会话。新任务用 t3_thread_launch。
 - runtimeMode 被拒时，请主人到 T3 重新授权。
 - 编码会话新建的提交保留署名 Co-Authored-By: CogineBot <noreply@cogine.bot>。
