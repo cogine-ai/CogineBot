@@ -193,6 +193,33 @@ describe("inline peer chat", () => {
     expect(container.textContent).toContain("Now connected");
   });
 
+  it("shows loading and then the outcome while retrying an empty panel", async () => {
+    vi.mocked(rpc.threads.messages).mockRejectedValueOnce(new Error("offline"));
+    await render();
+    expect(container.textContent).toContain("Couldn’t load earlier messages.");
+    expect(container.textContent).not.toContain("Loading messages…");
+
+    const retry = deferred<Awaited<ReturnType<typeof rpc.threads.messages>>>();
+    vi.mocked(rpc.threads.messages).mockReturnValueOnce(retry.promise);
+    await act(async () => button("Retry").click());
+    expect(container.textContent).toContain("Loading messages…");
+    expect(container.textContent).not.toContain("No messages with Researcher yet.");
+
+    await act(async () => retry.reject(new Error("still offline")));
+    expect(container.textContent).not.toContain("Loading messages…");
+    expect(container.textContent).toContain("Couldn’t load earlier messages.");
+
+    vi.mocked(rpc.threads.messages).mockResolvedValueOnce({
+      threadId: "direct",
+      messages: [],
+      olderCursor: null,
+    });
+    await act(async () => button("Retry").click());
+    expect(container.textContent).not.toContain("Loading messages…");
+    expect(container.textContent).not.toContain("Couldn’t load earlier messages.");
+    expect(container.textContent).toContain("No messages with Researcher yet.");
+  });
+
   it("aborts stale history on Bot and Space changes and ignores the late response", async () => {
     const old = deferred<Awaited<ReturnType<typeof rpc.threads.messages>>>();
     vi.mocked(rpc.threads.messages).mockReturnValueOnce(old.promise);

@@ -116,7 +116,9 @@ function PeerMessagesContent({
   const peerBotName = conversation?.peerBotName ?? initialPeerBotName;
   const peerMessages = conversation?.messages;
   const { waiting } = peerReplyStatus(peerMessages ?? []);
-  const initialLoading = !historyReady && !hasHistoryPage && reloadKey === 0;
+  // A retry keeps loaded messages in view and only takes over an otherwise empty panel.
+  const initialLoading =
+    !historyReady && !hasHistoryPage && (reloadKey === 0 || !peerMessages?.length);
   const peerAccent = botThreadAccentStyle(peerBotId, peerBotColor);
   const separatorIds = useMemo(() => timeSeparatorIds(peerMessages ?? []), [peerMessages]);
 
