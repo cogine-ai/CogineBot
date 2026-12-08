@@ -46,6 +46,10 @@ msgstr "No se pudo previsualizar OpenAPI."
 msgid "Could not update the selection."
 msgstr "No se pudo actualizar la selección."
 
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Couldn’t load earlier messages."
+msgstr "No se pudieron cargar los mensajes anteriores."
+
 #: src/lib/openapi-diagnostic.ts
 msgid "External references are not supported."
 msgstr "Las referencias externas no son compatibles."
@@ -58,9 +62,17 @@ msgstr "Importar OpenAPI"
 msgid "Installation pending."
 msgstr "Instalación pendiente."
 
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Loading messages…"
+msgstr "Cargando mensajes…"
+
 #: src/components/integrations/OpenApiImportReview.tsx
 msgid "Not imported"
 msgstr "No importadas"
+
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Open chat with {peerBotName}"
+msgstr "Abrir el chat con {peerBotName}"
 
 #: src/pages/PluginsOverlay.tsx
 msgid "Preview"
@@ -86,6 +98,14 @@ msgstr "Listas"
 #: src/components/computer/ComputerStorage.tsx
 msgid "Files stay in place."
 msgstr "Los archivos permanecen en su sitio."
+
+#: src/pages/shell/MessageView.tsx
+msgid "Replied {time} · waiting for the next reply"
+msgstr "Respondió a las {time} · esperando la próxima respuesta"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Replied {time}"
+msgstr "Respondió a las {time}"
 
 #: src/components/computer/ComputerStorage.tsx
 msgid "Selection expired. Diagnose storage again."
@@ -142,6 +162,14 @@ msgstr "Este parámetro no se puede enviar de forma segura."
 #: src/lib/openapi-diagnostic.ts
 msgid "Use one JSON or YAML OpenAPI document."
 msgstr "Usa un único documento OpenAPI JSON o YAML."
+
+#: src/pages/shell/MessageView.tsx
+msgid "Waiting for reply"
+msgstr "Esperando respuesta"
+
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Waiting for {peerBotName}…"
+msgstr "Esperando a {peerBotName}…"
 
 #. placeholder {0}: group.entries.length
 #: src/pages/ModelSettingsOverlay.tsx

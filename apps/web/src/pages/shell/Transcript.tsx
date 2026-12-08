@@ -41,6 +41,8 @@ import { DelegatedApprovalCard } from "../../components/DelegatedApprovalCard";
 import type { ArtifactTarget } from "../../lib/artifact-open";
 import { botAccentStyle, botThreadAccentStyle } from "../../lib/bot-accent";
 import type { projectPageCards } from "../../lib/page-cards";
+import type { PeerReceiptTarget } from "../../lib/peer-messages";
+import { peerConversations, peerReplyStatus } from "../../lib/peer-messages";
 import { quoteDraftForSelection } from "../../lib/quote-selection";
 import { messageHasVisibleBlocks } from "../../lib/tool-activity-view";
 import { transcriptIsNearEnd, transcriptMovedDown } from "../../lib/transcript-scroll";
@@ -84,6 +86,7 @@ export const Transcript = memo(function Transcript({
   onReact,
   onJumpToMessage,
   onOpenPeerMessages,
+  selectedPeerReceiptId,
   memberName,
   peerBot,
   mentionTargets,
@@ -137,7 +140,8 @@ export const Transcript = memo(function Transcript({
   onQuote: (message: ThreadMessage, quote: string) => void;
   onReact: (message: ThreadMessage, reaction: MessageReaction) => Promise<void>;
   onJumpToMessage: (messageId: string) => void;
-  onOpenPeerMessages: (peer: { botId?: string; peerBotId: string; peerBotName: string }) => void;
+  onOpenPeerMessages: (peer: PeerReceiptTarget, trigger: HTMLButtonElement) => void;
+  selectedPeerReceiptId?: string;
   memberName?: (botId: string | undefined) => string | undefined;
   peerBot: (botId: string) => { name?: string; color: string; status?: string } | undefined;
   mentionTargets: readonly ComposerMention[];
@@ -155,6 +159,27 @@ export const Transcript = memo(function Transcript({
 }) {
   const { t } = useLingui();
   const artifactDescriptions = useMemo(() => messageAttachmentLabels(messages), [messages]);
+  const peerStatuses = useMemo(() => {
+    const byOrigin = new Map<string | undefined, ThreadMessage[]>();
+    for (const message of messages) {
+      if (!isPeerReceiptBlocks(message.blocks)) continue;
+      const origin = message.botId ?? singleBot?.id;
+      const receipts = byOrigin.get(origin);
+      if (receipts) receipts.push(message);
+      else byOrigin.set(origin, [message]);
+    }
+    return new Map(
+      [...byOrigin].map(([origin, receipts]) => [
+        origin,
+        new Map(
+          peerConversations(receipts).map(({ peerBotId, messages }) => [
+            peerBotId,
+            peerReplyStatus(messages),
+          ]),
+        ),
+      ]),
+    );
+  }, [messages, singleBot?.id]);
   const [atEnd, setAtEnd] = useState(true);
   const following = useRef(true);
   const autoScrolling = useRef(false);
@@ -636,6 +661,8 @@ export const Transcript = memo(function Transcript({
                         onOpenBot={onOpenBot}
                         onOpenLink={onOpenLink}
                         onOpenPeerMessages={onOpenPeerMessages}
+                        selectedPeerReceiptId={selectedPeerReceiptId}
+                        peerStatuses={peerStatuses.get(message.botId ?? singleBot?.id)}
                         onAnswer={onAnswer}
                         speakerName={
                           peerReceipt || continues

@@ -213,6 +213,7 @@ import { groupCreationIntent, newChatDraft } from "../lib/new-chat";
 import { projectPageCards } from "../lib/page-cards";
 import type { PageSession } from "../lib/pages";
 import { PAGE_PARAM, PagesProvider, usePagesForChat } from "../lib/pages";
+import type { PeerReceiptTarget } from "../lib/peer-messages";
 import { readFileAsBase64, revokePendingAttachmentPreviews } from "../lib/pending-attachments";
 import { markAfterPaint, markOnce } from "../lib/performance";
 import {
@@ -271,6 +272,7 @@ import { ActivityList } from "./ActivityList";
 import type { ContextMenuPosition } from "./BotContextMenu";
 import { GroupSettings, memberName } from "./GroupPanel";
 import { HostComputerPrompt } from "./HostComputerPrompt";
+import { PeerMessagesPanel } from "./PeerMessagesPanel";
 import type { IntegrationView } from "./PluginsOverlay";
 import { ResizableSidePanel } from "./ResizableSidePanel";
 import type { RoutineDraftState } from "./RoutineEditor";
@@ -334,10 +336,6 @@ const BotContextMenu = lazyOverlay(() =>
 
 const SettingsOverlay = lazyOverlay(() =>
   import("./SettingsOverlay").then((module) => module.SettingsOverlay),
-);
-
-const PeerMessagesOverlay = lazyOverlay(() =>
-  import("./PeerMessagesOverlay").then((module) => module.PeerMessagesOverlay),
 );
 
 type PendingBrowserNotification = {
@@ -497,7 +495,19 @@ export function ShellPage() {
   const pendingExplicitPanel = useRef(false);
   const panelSearch = useRef({ searchParams, setSearchParams });
   panelSearch.current = { searchParams, setSearchParams };
+  const [peerSelection, setPeerConversation] = useState<
+    (PeerReceiptTarget & { botId: string; scope: string }) | null
+  >(null);
+  const peerTrigger = useRef<HTMLButtonElement | null>(null);
+  const closePeerConversation = useCallback(() => {
+    const trigger = peerTrigger.current;
+    setPeerConversation(null);
+    requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
+  }, []);
+  const peerFullPageRef = useRef(false);
+  const hadPeerFullPage = useRef(false);
   const setPanel = useCallback((next: Panel | ((current: Panel) => Panel)) => {
+    setPeerConversation(null);
     // A user navigation wins over a saved routine still waiting for its list.
     pendingPanelRestore.current = null;
     pendingExplicitPanel.current = panelStorageKeyRef.current === null;
@@ -511,14 +521,6 @@ export function ShellPage() {
       currentSearch.setSearchParams(params, { replace: true });
     }
   }, []);
-  const [peerConversation, setPeerConversation] = useState<{
-    botId: string;
-    peerBotId: string;
-    peerBotName: string;
-  } | null>(null);
-  const peerConversationRef = useRef(peerConversation);
-  peerConversationRef.current = peerConversation;
-  const hadPeerConversation = useRef(false);
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [routinesBotId, setRoutinesBotId] = useState<string | null>(null);
   const [taughtSkills, setTaughtSkills] = useState<TaughtSkill[]>([]);
@@ -1137,6 +1139,15 @@ export function ShellPage() {
           targetId: inNewChat ? pendingChat.id : inGroup ? groupId! : active!.id,
         })
       : null;
+  const peerConversation = !panel && peerSelection?.scope === draftScopeKey ? peerSelection : null;
+  const responsiveOnHand = panel === "on-hand" && restoredOnHand;
+  const { layout, resizePanel, isDesktop, panelVisible, peerFullPage } = useDesktopWorkspaceLayout({
+    sidebarCollapsed: botsSidebarCollapsed,
+    panelOpen: Boolean(panel && (active || activeGroup || panel === "create")),
+    panelRequiresWideLayout: responsiveOnHand,
+    peerPanelOpen: Boolean(peerConversation),
+  });
+  peerFullPageRef.current = peerFullPage;
   const { draft: composerDraft, updateDraft: updateComposerDraft } =
     useComposerDraft(draftScopeKey);
   const draftScopeKeyRef = useRef(draftScopeKey);
@@ -1424,7 +1435,7 @@ export function ShellPage() {
         ? `bot:${botId}`
         : `space:${creationSpaceId}`;
     const saved = consumePreloadRecoverySnapshot(scope);
-    if (saved && !peerConversation) {
+    if (saved && !peerFullPage) {
       if (saved.overlayKind === "settings" && saved.targetId.startsWith("space:")) {
         const settingsTarget = saved.targetId.slice(6);
         if (spaces.some((space) => space.id === settingsTarget)) {
@@ -1441,7 +1452,7 @@ export function ShellPage() {
     const selection = selectedSpaceId();
     const generation = currentSpaceSelectionGeneration();
     const snapshot =
-      peerConversation || panel === "create" || panel === "create-group"
+      peerFullPage || panel === "create" || panel === "create-group"
         ? null
         : settingsOpen
           ? {
@@ -1469,7 +1480,7 @@ export function ShellPage() {
     botId,
     groupId,
     spaces,
-    peerConversation,
+    peerFullPage,
     panel,
     settingsOpen,
     settingsSection,
@@ -1623,11 +1634,7 @@ export function ShellPage() {
   // otherwise the auto-read below would undo the action on the next window focus.
   const markBotReadIfVisible = useCallback(
     (id: string) => {
-      if (
-        activeBotId.current !== id ||
-        peerConversationRef.current ||
-        manuallyUnread.current.has(id)
-      )
+      if (activeBotId.current !== id || peerFullPageRef.current || manuallyUnread.current.has(id))
         return;
       if (document.visibilityState === "visible" && document.hasFocus()) {
         void markBotRead(id).catch(() => undefined);
@@ -2713,7 +2720,7 @@ export function ShellPage() {
     const markVisibleGroupRead = () => {
       if (
         activeGroupId.current !== groupId ||
-        peerConversationRef.current ||
+        peerFullPageRef.current ||
         manuallyUnread.current.has(groupId) ||
         document.visibilityState !== "visible" ||
         !document.hasFocus() ||
@@ -2823,8 +2830,8 @@ export function ShellPage() {
   ]);
 
   useEffect(() => {
-    const closed = hadPeerConversation.current && !peerConversation;
-    hadPeerConversation.current = Boolean(peerConversation);
+    const closed = hadPeerFullPage.current && !peerFullPage;
+    hadPeerFullPage.current = peerFullPage;
     if (!closed) return;
     if (activeGroupId.current) {
       const id = activeGroupId.current;
@@ -2840,7 +2847,7 @@ export function ShellPage() {
       manuallyUnread.current.delete(activeBotId.current);
       markBotReadIfVisible(activeBotId.current);
     }
-  }, [peerConversation, markBotReadIfVisible, setConversationUnread]);
+  }, [peerFullPage, markBotReadIfVisible, setConversationUnread]);
 
   const sidebarGroups = useMemo(() => {
     const sidebarSpaces =
@@ -3527,7 +3534,7 @@ export function ShellPage() {
       activeSnapshot?.threadId,
     ]),
     activeSnapshot,
-    Boolean(peerConversation) ||
+    peerFullPage ||
       Boolean(call && call.botId === active?.id) ||
       mobileSidebarOpen ||
       bootstrapLoad.pending ||
@@ -3552,7 +3559,7 @@ export function ShellPage() {
       bootstrapLoad.pending ||
       bootstrapLoad.error ||
       inNewChat ||
-      peerConversation ||
+      peerFullPage ||
       (groupId ? activeSnapshot.groupId !== groupId : activeSnapshot.botId !== botId)
     )
       return;
@@ -3592,7 +3599,7 @@ export function ShellPage() {
     botId,
     groupId,
     inNewChat,
-    peerConversation,
+    peerFullPage,
     settingsOwner,
     sending,
     call,
@@ -3624,17 +3631,14 @@ export function ShellPage() {
       key: draftScopeKey,
       botId: active?.id,
       blocked:
-        !canOfferTemplateExample ||
-        Boolean(peerConversation) ||
-        Boolean(recordingSkill) ||
-        composerRunning,
+        !canOfferTemplateExample || peerFullPage || Boolean(recordingSkill) || composerRunning,
     }),
     [
       creationScope,
       draftScopeKey,
       active?.id,
       canOfferTemplateExample,
-      peerConversation,
+      peerFullPage,
       recordingSkill,
       composerRunning,
     ],
@@ -5394,12 +5398,7 @@ export function ShellPage() {
     showComputerRecoveryHint;
 
   const userName = session.data?.user.name ?? t`You`;
-  const responsiveOnHand = panel === "on-hand" && restoredOnHand;
-  const { layout, resizePanel, isDesktop, panelVisible } = useDesktopWorkspaceLayout({
-    sidebarCollapsed: botsSidebarCollapsed,
-    panelOpen: Boolean(panel && (active || activeGroup || panel === "create")),
-    panelRequiresWideLayout: responsiveOnHand,
-  });
+
   const compactSidebar = isDesktop && layout.sidebarCollapsed;
   const desktop = desktopBridge();
   const currentSpace = spaces.find((space) => space.id === bootstrapMe?.spaceId);
@@ -6660,9 +6659,13 @@ export function ShellPage() {
 
       {/* Keep the composer's z-index inside the chat so phone overlays like the side panel cover it. */}
       <main
-        aria-hidden={mobileSidebarOpen || undefined}
-        inert={mobileSidebarOpen}
-        className="@container/conversation relative isolate flex min-w-0 flex-1 flex-col bg-background"
+        aria-hidden={mobileSidebarOpen || peerFullPage || undefined}
+        inert={mobileSidebarOpen || peerFullPage}
+        style={peerFullPage ? { width: layout.panelWidth } : undefined}
+        className={cn(
+          "@container/conversation isolate flex min-w-0 flex-1 flex-col bg-background",
+          peerFullPage ? "pointer-events-none invisible absolute inset-y-0 end-0" : "relative",
+        )}
       >
         {slackEntryUnavailable ? (
           <p
@@ -6689,14 +6692,7 @@ export function ShellPage() {
             className="absolute bottom-20 start-0 top-16 z-20 w-8 touch-none md:hidden"
           />
         ) : null}
-        <div
-          aria-hidden={Boolean(peerConversation) || undefined}
-          inert={Boolean(peerConversation)}
-          className={cn(
-            "flex min-h-0 flex-1 flex-col",
-            peerConversation && "pointer-events-none invisible absolute inset-0",
-          )}
-        >
+        <div className="flex min-h-0 flex-1 flex-col">
           <div
             className={cn(
               "app-drag workspace-header flex items-center justify-between gap-3 px-3 md:ps-[22px] md:pe-4",
@@ -6981,7 +6977,7 @@ export function ShellPage() {
             <Transcript
               key={activeSnapshot?.threadId ?? cachedTranscript?.threadId}
               scrollRef={messageScroll}
-              paused={Boolean(peerConversation)}
+              paused={peerFullPage}
               readOnly={Boolean(cachedTranscript)}
               loading={Boolean(
                 bootstrapMe && active && !activeSnapshot && !cachedTranscript && threadReadPending,
@@ -7023,9 +7019,17 @@ export function ShellPage() {
               }}
               onReact={reactToMessage}
               onJumpToMessage={jumpToReplyMessage}
-              onOpenPeerMessages={(peer) => {
+              selectedPeerReceiptId={peerConversation?.receiptId}
+              onOpenPeerMessages={(peer, trigger) => {
                 const originBotId = peer.botId ?? active?.id;
-                if (originBotId) setPeerConversation({ ...peer, botId: originBotId });
+                if (!originBotId || !draftScopeKey) return;
+                if (peerConversation?.receiptId === peer.receiptId) {
+                  closePeerConversation();
+                  return;
+                }
+                peerTrigger.current = trigger;
+                setPanel(null);
+                setPeerConversation({ ...peer, botId: originBotId, scope: draftScopeKey });
               }}
               memberName={resolveTranscriptMemberName}
               peerBot={resolveTranscriptBot}
@@ -7066,7 +7070,7 @@ export function ShellPage() {
               pageSession={pages.session}
               draftKey={draftScopeKey}
               key={draftScopeKey}
-              active={!peerConversation}
+              active={!peerFullPage}
               draftState={composerDraft}
               onDraftChange={updateComposerDraft}
               historyMessages={transcriptMessages}
@@ -7172,32 +7176,6 @@ export function ShellPage() {
             />
           ) : null}
         </div>
-        {peerConversation ? (
-          <Suspense
-            fallback={
-              <div className="flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground">
-                <Trans>Loading…</Trans>
-              </div>
-            }
-          >
-            <PeerMessagesOverlay
-              key={`${bootstrapMe?.spaceId}:${activeSnapshot?.threadId}:${peerConversation.botId}:${peerConversation.peerBotId}`}
-              botId={peerConversation.botId}
-              botName={resolveTranscriptBot(peerConversation.botId)?.name ?? active?.name ?? t`Bot`}
-              botColor={resolveTranscriptBot(peerConversation.botId)?.color ?? FALLBACK_BOT_COLOR}
-              peerBotId={peerConversation.peerBotId}
-              peerBotName={peerConversation.peerBotName}
-              peerBotColor={
-                resolveTranscriptBot(peerConversation.peerBotId)?.color ?? FALLBACK_BOT_COLOR
-              }
-              messages={activeSnapshot?.messages ?? []}
-              threadId={activeSnapshot?.threadId}
-              groupId={groupId}
-              spaceId={bootstrapMe?.spaceId}
-              onClose={() => setPeerConversation(null)}
-            />
-          </Suspense>
-        ) : null}
       </main>
 
       <PageViewHost bots={bots} groups={groups} />
@@ -7207,9 +7185,36 @@ export function ShellPage() {
         layout={layout}
         onWidthChange={resizePanel}
         open={panelVisible}
-        animateWidth={!responsiveOnHand}
-        panel={panelVisible ? (panel ?? "closed") : "closed"}
+        animateWidth={!responsiveOnHand && !peerConversation}
+        fullPage={peerFullPage}
+        panel={peerConversation ? "peer-messages" : panelVisible ? (panel ?? "closed") : "closed"}
       >
+        {peerConversation ? (
+          <PeerMessagesPanel
+            botId={peerConversation.botId}
+            botName={resolveTranscriptBot(peerConversation.botId)?.name ?? active?.name ?? t`Bot`}
+            botColor={resolveTranscriptBot(peerConversation.botId)?.color ?? FALLBACK_BOT_COLOR}
+            peerBotId={peerConversation.peerBotId}
+            peerBotName={peerConversation.peerBotName}
+            peerBotColor={
+              resolveTranscriptBot(peerConversation.peerBotId)?.color ?? FALLBACK_BOT_COLOR
+            }
+            messages={activeSnapshot?.messages ?? []}
+            threadId={activeSnapshot?.threadId}
+            groupId={groupId}
+            spaceId={bootstrapMe?.spaceId}
+            fullPage={peerFullPage}
+            onOpenPeerChat={
+              bots.some((bot) => bot.id === peerConversation.peerBotId)
+                ? () => {
+                    setPeerConversation(null);
+                    openBot(peerConversation.peerBotId);
+                  }
+                : undefined
+            }
+            onClose={closePeerConversation}
+          />
+        ) : null}
         {panel === "t3-session" && t3Session?.scope === panelStorageKey && bootstrapMe ? (
           <T3SessionPanel
             key={t3Session.openCount}

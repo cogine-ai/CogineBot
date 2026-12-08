@@ -53,11 +53,13 @@ function abortablePage(
 export async function loadPeerHistory({
   signal,
   loadPage,
+  onPage,
   pageTimeoutMs = PEER_HISTORY_PAGE_TIMEOUT_MS,
   totalTimeoutMs = PEER_HISTORY_TOTAL_TIMEOUT_MS,
 }: {
   signal: AbortSignal;
   loadPage: (before: number | undefined, signal: AbortSignal) => Promise<PeerHistoryPage>;
+  onPage?: (messages: readonly ThreadMessage[]) => void;
   pageTimeoutMs?: number;
   totalTimeoutMs?: number;
 }): Promise<ThreadMessage[]> {
@@ -67,9 +69,11 @@ export async function loadPeerHistory({
   do {
     const pageSignal = AbortSignal.any([signal, deadline, AbortSignal.timeout(pageTimeoutMs)]);
     const page = await abortablePage(() => loadPage(before, pageSignal), pageSignal);
+    pageSignal.throwIfAborted();
     if (before !== undefined && page.olderCursor !== null && page.olderCursor >= before) {
       throw new Error("Peer history cursor did not advance");
     }
+    onPage?.(page.messages);
     collected = mergePeerHistory(page.messages, collected);
     before = page.olderCursor ?? undefined;
   } while (before !== undefined);

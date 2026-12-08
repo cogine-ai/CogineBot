@@ -18,8 +18,8 @@ describe("collaboration transcript markers", () => {
     expect(html).toContain('data-testid="peer-receipt-chip"');
     expect(html).toContain('aria-label="Message from Research"');
     expect(html).toContain('class="flex justify-start ps-8"');
-    expect(html).toContain('class="inline-flex min-h-8 max-w-full');
-    expect(html).toContain('class="truncate"');
+    expect(html).toContain('class="grid min-h-8 w-fit max-w-full');
+    expect(html).toContain('class="truncate font-medium text-foreground"');
     expect(html).toContain("rakazo-bot-avatar");
     expect(html).toContain("Message from Research");
     expect(html).not.toContain("{peer}");

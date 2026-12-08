@@ -1,5 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { calculateDesktopWorkspaceLayout, clampPanelPreference } from "./desktop-workspace-layout";
+import {
+  calculateDesktopWorkspaceLayout,
+  calculatePeerPanelLayout,
+  clampPanelPreference,
+} from "./desktop-workspace-layout";
+
+describe("peer message panel", () => {
+  it.each([
+    [767, undefined, true, 767],
+    [768, undefined, false, 384],
+    [1000, undefined, false, 500],
+    [1000, 300, false, 384],
+    [1000, 750, false, 616],
+    [1200, 750, false, 750],
+  ] as const)(
+    "fits within %i px of conversation space with a %s px preference",
+    (chatWidth, preference, fullPage, panelWidth) => {
+      const workspace = calculateDesktopWorkspaceLayout({
+        viewportWidth: chatWidth + 280,
+        sidebarCollapsed: false,
+        panelOpen: false,
+      });
+      const result = calculatePeerPanelLayout(workspace, chatWidth, preference);
+      expect(result).toMatchObject({ fullPage, layout: { panelWidth, panelOverlay: false } });
+      if (!fullPage) expect(result.layout.chatWidth).toBe(chatWidth - panelWidth);
+    },
+  );
+});
 
 describe("desktop workspace pane budget", () => {
   it.each([

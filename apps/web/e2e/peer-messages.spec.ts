@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type {
   DelegatedApproval,
+  MessageBlock,
   RunsListOutput,
   ThreadMessagePage,
   ThreadSnapshot,
@@ -243,13 +244,13 @@ test("peer sources open a live exchange inside the same chat shell", async ({ pa
   ).toHaveCount(2);
   await expect(view.getByRole("dialog")).toHaveCount(0);
   await expect(view.getByText("This chat is view-only")).toHaveCount(0);
-  await expect(view.getByRole("button", { name: "Close chat", exact: true })).toHaveCount(1);
-  await expect(composer).toBeHidden();
+  await expect(view.getByRole("button", { name: "Close panel", exact: true })).toHaveCount(1);
+  await expect(composer).toBeEditable();
   await expect(view.getByText("peer-exchange-alpha").first()).toBeVisible({
     timeout: 30_000,
   });
   await expect(view.getByRole("textbox")).toHaveCount(0);
-  await expect(view.getByText("Loading…", { exact: true })).toHaveCount(0);
+  await expect(view.getByText("Loading messages…", { exact: true })).toHaveCount(0);
   const peerTranscript = view.getByTestId("peer-conversation-transcript");
   await peerTranscript.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
@@ -276,7 +277,7 @@ test("peer sources open a live exchange inside the same chat shell", async ({ pa
   await expect(peerTranscript.locator(".rakazo-bot-avatar").first()).toBeVisible();
   await captureScreenshot(page, testInfo, "peer-same-shell-live");
 
-  await view.getByRole("button", { name: "Close chat", exact: true }).click();
+  await view.getByRole("button", { name: "Close panel", exact: true }).click();
   await expect(view).toHaveCount(0);
   await expect(composer).toHaveValue("Keep this thought while I read their exchange.");
   await expect
@@ -409,7 +410,7 @@ test("group peer sources combine stored group sends and live direct replies with
   await expect(view.getByRole("dialog")).toHaveCount(0);
   await expect(view.getByRole("textbox")).toHaveCount(0);
   await expect(view.getByText("This chat is view-only")).toHaveCount(0);
-  await expect(composer).toBeHidden();
+  await expect(composer).toBeEditable();
   await expect(peerTranscript.locator(`[data-peer-message-id="${firstSend!.key}"]`)).toContainText(
     alpha,
   );
@@ -495,10 +496,216 @@ test("group peer sources combine stored group sends and live direct replies with
   await expect(peerTranscript.locator(`[data-peer-message-id="${nextReply!.key}"]`)).toHaveCount(0);
   await captureScreenshot(page, testInfo, "group-peer-live-after-direct-clear");
 
-  await view.getByRole("button", { name: "Close chat", exact: true }).click();
+  await view.getByRole("button", { name: "Close panel", exact: true }).click();
   await expect(view).toHaveCount(0);
   await expect(composer).toHaveValue("Keep this group thought while I read their exchange.");
   await expect(page.getByTestId("bots-sidebar")).toBeVisible();
   await captureScreenshot(page, testInfo, "group-peer-return-keeps-draft");
   expect(browserErrors).toEqual([]);
 });
+
+async function seedPanelHistory(threadId: string, botId: string, peerId: string) {
+  const databaseUrl = process.env.DATABASE_URL;
+  const databaseName = process.env.VERIFY_ISOLATED_DATABASE;
+  if (!databaseUrl || !databaseName) throw new Error("Requires the isolated E2E database");
+  const connection = new URL(databaseUrl);
+  if (
+    !["127.0.0.1", "localhost", "[::1]"].includes(connection.hostname) ||
+    connection.pathname !== `/${databaseName}` ||
+    connection.search
+  ) {
+    throw new Error("Refusing to seed a non-isolated E2E database");
+  }
+  const { createDb, createThreadMessageInTransaction } = await import(
+    "../../../packages/db/src/index"
+  );
+  const db = createDb(databaseUrl, { poolMax: 1 });
+  const sent = (
+    text: string,
+    deliveryStatus: "waiting_peer" | "completed" = "completed",
+  ): MessageBlock => ({
+    kind: "bot_message_sent",
+    toBotId: peerId,
+    toBotName: "Vera",
+    text,
+    deliveryStatus,
+  });
+  try {
+    await db.prisma.$transaction(async (tx) => {
+      const add = (block: MessageBlock) =>
+        createThreadMessageInTransaction(tx, { threadId, botId, role: "bot", blocks: [block] });
+      await add(
+        sent(
+          [
+            "Earlier message from the first history page.",
+            "Compare the latest order history with the customer receipt. Check that the date, delivery method, and final total match.",
+            "Open the order again from the receipt. The review should preserve the original date filter and the customer’s selected store.",
+            "If the receipt lists a partial shipment, verify both shipment dates and make sure the order history connects back to the same receipt.",
+          ].join("\n\n"),
+        ),
+      );
+      for (let index = 0; index < 104; index += 1) {
+        await add({ kind: "text", text: `Stored conversation note ${index + 1}.` });
+      }
+      await add(
+        sent("Please recheck the order history and confirm which findings are still open."),
+      );
+      await add({
+        kind: "bot_message_received",
+        fromBotId: peerId,
+        fromBotName: "Vera",
+        intent: "result",
+        text: [
+          "**No blockers left.** I checked the changes against the previous findings.",
+          "",
+          "- The retry stops once the old request has been replaced.",
+          "- The order history opens from the receipt and keeps the existing filter.",
+          "- The tests pass on desktop and in the narrow layout.",
+          "",
+          "I’ll check the remaining build when it completes.",
+        ].join("\n"),
+      });
+      await add(sent("Thanks. Post the link once the build is green.", "waiting_peer"));
+    });
+  } finally {
+    await db.prisma.$disconnect();
+    await db.pool.end();
+  }
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test(`peer side panel layout and history states in ${theme}`, async ({ page }, testInfo) => {
+    const browserErrors: string[] = [];
+    page.on("pageerror", (error) => browserErrors.push(error.message));
+    await page.setViewportSize({ width: 1320, height: 740 });
+    await page.emulateMedia({ colorScheme: theme });
+    await signup(page, `panel-${theme}-${Date.now()}@example.test`, "password12", "Panel Review");
+    await completeOnboarding(page);
+    const botId = activeBotId(page);
+    await rpc(page, "bots/update", { botId, name: "Noah", title: "Review" });
+    const vera = await rpc<{ id: string }>(page, "bots/create", {
+      name: "Vera",
+      title: "Quality",
+      description: "Checks order history.",
+    });
+    const { threadId } = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
+    await seedPanelHistory(threadId, botId, vera.id);
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+
+    const conversation = page.locator("main");
+    const composer = page.getByRole("combobox", { name: "Message Noah" });
+    const panel = page.getByTestId("side-panel");
+    const view = panel.getByTestId("peer-conversation-view");
+    const peerTranscript = view.getByTestId("peer-conversation-transcript");
+    const latest = peerTranscript.getByText("Thanks. Post the link once the build is green.");
+    const older = peerTranscript.getByText("Earlier message from the first history page.");
+    const receipt = conversation.getByRole("button", { name: /^Messaged Vera/ }).last();
+    await expect(receipt).toContainText(/Replied .*waiting for the next reply/);
+    const sidebarWidth = (await page.getByTestId("bots-sidebar").boundingBox())!.width;
+    const available = 1320 - sidebarWidth;
+
+    let releaseInitial!: () => void;
+    const initialRequest = new Promise<void>((resolve) => {
+      releaseInitial = resolve;
+    });
+    let holdLatest = true;
+    let failOlder = true;
+    await page.route("**/rpc/threads/messages", async (route) => {
+      const input = route.request().postDataJSON()?.json;
+      if (input?.botId === botId && input.includePeerRuns) {
+        if (input.before === undefined && holdLatest) await initialRequest;
+        if (input.before !== undefined && failOlder) {
+          await route.abort();
+          return;
+        }
+      }
+      await route.continue();
+    });
+
+    await receipt.click();
+    await expect(panel).toHaveAttribute("data-panel-overlay", "false");
+    await expect(receipt).toHaveAttribute("aria-expanded", "true");
+    await expect(view.getByText("Loading messages…", { exact: true })).toBeVisible();
+    await captureScreenshot(page, testInfo, `peer-panel-${theme}-loading`);
+    holdLatest = false;
+    releaseInitial();
+
+    const error = view.getByRole("alert");
+    await expect(error).toHaveText("Couldn’t load earlier messages.");
+    await expect(latest).toBeVisible();
+    await expect(older).toHaveCount(0);
+    await captureScreenshot(page, testInfo, `peer-panel-${theme}-earlier-failed`);
+    failOlder = false;
+    await view.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(older).toHaveCount(1);
+    await expect(error).toHaveCount(0);
+    await expect(view.getByText("Waiting for Vera…", { exact: true }).last()).toBeVisible();
+    await expect(conversation).toBeVisible();
+    await composer.fill("Keep this draft while I read Vera’s reply.");
+    await expect(composer).toHaveValue("Keep this draft while I read Vera’s reply.");
+    expect((await panel.boundingBox())!.width).toBe(available / 2);
+    expect((await conversation.boundingBox())!.width).toBe(available / 2);
+    await captureScreenshot(page, testInfo, `peer-panel-${theme}-waiting-and-draft`);
+
+    await peerTranscript.hover();
+    await page.mouse.wheel(0, -850);
+    const jump = view.getByRole("button", { name: "Jump to latest" });
+    await expect(jump).toBeVisible();
+    await captureScreenshot(page, testInfo, `peer-panel-${theme}-jump-to-latest`);
+    await jump.click();
+    await expect(jump).toHaveCount(0);
+    await expect(latest).toBeInViewport();
+
+    const handle = panel.getByRole("separator", { name: "Resize panel" });
+    const dragBy = async (delta: number) => {
+      const box = (await handle.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2 + delta, box.y + box.height / 2, { steps: 6 });
+      await page.mouse.up();
+    };
+    await dragBy(400);
+    expect((await panel.boundingBox())!.width).toBe(384);
+    await dragBy(-140);
+    expect((await panel.boundingBox())!.width).toBe(524);
+    await expect(composer).toBeEditable();
+    await receipt.click();
+    await expect(view).toHaveCount(0);
+    await expect(receipt).toHaveAttribute("aria-expanded", "false");
+    await expect(composer).toHaveValue("Keep this draft while I read Vera’s reply.");
+    await page.reload();
+    await receipt.click();
+    expect((await panel.boundingBox())!.width).toBe(524);
+    await composer.fill("Keep this draft while I read Vera’s reply.");
+
+    await page.setViewportSize({ width: sidebarWidth + 768, height: 740 });
+    await expect(handle).toBeVisible();
+    await expect(composer).toBeEditable();
+    expect((await panel.boundingBox())!.width).toBe(384);
+    await page.setViewportSize({ width: sidebarWidth + 767, height: 740 });
+    const back = view.getByRole("button", { name: "Back", exact: true });
+    await expect(back).toBeVisible();
+    await expect(composer).toBeHidden();
+    expect((await panel.boundingBox())!.width).toBe(767);
+    await expect(latest).toBeInViewport();
+    await captureScreenshot(page, testInfo, `peer-panel-${theme}-full-page`);
+    await back.click();
+    await expect(view).toHaveCount(0);
+    await expect(composer).toHaveValue("Keep this draft while I read Vera’s reply.");
+
+    await page.setViewportSize({ width: 1320, height: 740 });
+    await receipt.click();
+    expect((await panel.boundingBox())!.width).toBe(524);
+    await page.getByRole("button", { name: "On hand", exact: true }).click();
+    await expect(panel).toHaveAttribute("data-panel", "on-hand");
+    await expect(view).toHaveCount(0);
+    await receipt.click();
+    await expect(panel).toHaveAttribute("data-panel", "peer-messages");
+    await view.getByRole("button", { name: "Open chat with Vera" }).click();
+    await expect(page).toHaveURL(new RegExp(`/app/${vera.id}$`));
+    await expect(page.getByRole("combobox", { name: "Message Vera" })).toBeEditable();
+    await expect(view).toHaveCount(0);
+    expect(browserErrors).toEqual([]);
+  });
+}

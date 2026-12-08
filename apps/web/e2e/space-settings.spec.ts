@@ -1121,10 +1121,10 @@ test("a stored stopped collaboration receipt remains readable without sending or
   const peerConversation = page.getByTestId("peer-conversation-view");
   await expect(peerConversation).toBeVisible();
   await expect(peerConversation.getByRole("textbox")).toHaveCount(0);
-  await expect(composer).toBeHidden();
+  await expect(composer).toBeEditable();
   expect(page.url()).toBe(currentUrl);
   expect(await page.evaluate(() => localStorage.getItem("rakazo:space-id"))).toBe(support.id);
-  await peerConversation.getByRole("button", { name: "Close chat", exact: true }).click();
+  await peerConversation.getByRole("button", { name: "Close panel", exact: true }).click();
   await expect(peerConversation).toHaveCount(0);
   await expect(composer).toHaveValue("Keep the human draft. 保留草稿。");
   expect(sends).toBe(0);

@@ -7,6 +7,7 @@ export function ResizableSidePanel({
   open,
   panel,
   animateWidth = true,
+  fullPage = false,
   layout,
   onWidthChange,
   children,
@@ -14,6 +15,7 @@ export function ResizableSidePanel({
   open: boolean;
   panel: string;
   animateWidth?: boolean;
+  fullPage?: boolean;
   layout: DesktopWorkspaceLayout;
   onWidthChange: (width: number) => void;
   children: ReactNode;
@@ -35,9 +37,9 @@ export function ResizableSidePanel({
       data-panel={panel}
       data-panel-overlay={layout.panelOverlay ? "true" : "false"}
       style={{ "--panel-width": `${width}px` } as CSSProperties}
-      className={`absolute inset-y-0 end-0 z-20 flex min-h-0 shrink-0 flex-col overflow-hidden bg-background ${layout.panelOverlay ? "shadow-xl" : "md:relative"} ${animateWidth && !dragging ? "transition-[width] duration-150 ease-out" : ""} ${open ? "w-full max-w-[384px] border-s border-border md:w-(--panel-width) md:max-w-none" : "pointer-events-none w-0"}`}
+      className={`z-20 flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden bg-background ${fullPage ? "relative flex-1" : `absolute inset-y-0 end-0 ${layout.panelOverlay ? "shadow-xl" : "md:relative"} ${animateWidth && !dragging ? "transition-[width] duration-150 ease-out" : ""} ${open ? "w-full max-w-[384px] border-s border-border md:w-(--panel-width) md:max-w-none" : "pointer-events-none w-0"}`}`}
     >
-      {open ? (
+      {open && !fullPage ? (
         <hr
           tabIndex={0}
           aria-label={t`Resize panel`}

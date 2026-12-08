@@ -7,6 +7,7 @@ export const MIN_PANEL_WIDTH = 320;
 export const DEFAULT_PANEL_WIDTH = 384;
 export const MAX_PANEL_WIDTH = 1000;
 const PANEL_WIDTH_STORAGE_KEY = "rakazo:right-panel-width";
+const PEER_PANEL_WIDTH_STORAGE_KEY = "rakazo:peer-panel-width";
 
 export type DesktopWorkspaceLayout = {
   sidebarCollapsed: boolean;
@@ -65,6 +66,38 @@ export function calculateDesktopWorkspaceLayout({
   };
 }
 
+export function calculatePeerPanelLayout(
+  workspace: DesktopWorkspaceLayout,
+  chatWidth: number,
+  preference?: number,
+) {
+  const fullPage = chatWidth < 2 * DEFAULT_PANEL_WIDTH;
+  const panelMaxWidth = fullPage ? chatWidth : chatWidth - DEFAULT_PANEL_WIDTH;
+  const panelWidth = fullPage
+    ? chatWidth
+    : Math.max(DEFAULT_PANEL_WIDTH, Math.min(panelMaxWidth, preference ?? chatWidth / 2));
+  return {
+    fullPage,
+    layout: {
+      ...workspace,
+      panelOverlay: false,
+      panelWidth,
+      panelMinWidth: Math.min(DEFAULT_PANEL_WIDTH, panelMaxWidth),
+      panelMaxWidth,
+      chatWidth: chatWidth - panelWidth,
+    },
+  };
+}
+
+function readPeerPanelWidth(): number | undefined {
+  try {
+    const saved = Number(window.localStorage.getItem(PEER_PANEL_WIDTH_STORAGE_KEY));
+    if (Number.isFinite(saved) && saved >= DEFAULT_PANEL_WIDTH) return saved;
+  } catch {
+    // Storage may be disabled; resizing still works in memory.
+  }
+}
+
 function readPreferredPanelWidth(): number {
   try {
     const saved = Number(window.localStorage.getItem(PANEL_WIDTH_STORAGE_KEY));
@@ -80,13 +113,16 @@ export function useDesktopWorkspaceLayout({
   sidebarCollapsed,
   panelOpen,
   panelRequiresWideLayout = false,
+  peerPanelOpen = false,
 }: {
   sidebarCollapsed: boolean;
   panelOpen: boolean;
   panelRequiresWideLayout?: boolean;
+  peerPanelOpen?: boolean;
 }) {
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [preferredPanelWidth, setPreferredPanelWidth] = useState(readPreferredPanelWidth);
+  const [peerPanelWidth, setPeerPanelWidth] = useState(readPeerPanelWidth);
   const isDesktop = viewportWidth >= 768;
   const visiblePanel =
     panelOpen &&
@@ -96,12 +132,20 @@ export function useDesktopWorkspaceLayout({
           (sidebarCollapsed ? COMPACT_SIDEBAR_WIDTH : DESKTOP_SIDEBAR_WIDTH) +
             MIN_CHAT_WIDTH +
             MIN_PANEL_WIDTH));
-  const layout = calculateDesktopWorkspaceLayout({
+  const workspace = calculateDesktopWorkspaceLayout({
     viewportWidth,
     sidebarCollapsed,
-    panelOpen: visiblePanel,
+    panelOpen: visiblePanel && !peerPanelOpen,
     preferredPanelWidth,
   });
+  const peerPanel = peerPanelOpen
+    ? calculatePeerPanelLayout(
+        workspace,
+        isDesktop ? workspace.chatWidth : viewportWidth,
+        peerPanelWidth,
+      )
+    : null;
+  const layout = peerPanel?.layout ?? workspace;
 
   useEffect(() => {
     function syncViewport() {
@@ -121,10 +165,27 @@ export function useDesktopWorkspaceLayout({
 
   const resizePanel = useCallback(
     (next: number) => {
+      if (peerPanel) {
+        if (peerPanel.fullPage) return;
+        const width = Math.max(layout.panelMinWidth, Math.min(layout.panelMaxWidth, next));
+        setPeerPanelWidth(width);
+        try {
+          window.localStorage.setItem(PEER_PANEL_WIDTH_STORAGE_KEY, String(width));
+        } catch {
+          // Keep the in-memory preference when storage is unavailable.
+        }
+        return;
+      }
       setPreferredPanelWidth(clampPanelPreference(Math.min(layout.panelMaxWidth, next)));
     },
-    [layout.panelMaxWidth],
+    [peerPanel, layout.panelMinWidth, layout.panelMaxWidth],
   );
 
-  return { layout, resizePanel, isDesktop, panelVisible: visiblePanel };
+  return {
+    layout,
+    resizePanel,
+    isDesktop,
+    panelVisible: visiblePanel || peerPanelOpen,
+    peerFullPage: peerPanel?.fullPage ?? false,
+  };
 }

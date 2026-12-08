@@ -7,7 +7,7 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rpc } from "../lib/rpc";
-import { PeerMessagesOverlay } from "./PeerMessagesOverlay";
+import { PeerMessagesPanel } from "./PeerMessagesPanel";
 
 const streams = vi.hoisted(() => [] as Parameters<typeof runThreadSubscription>[0][]);
 vi.mock("@rakazo/core", async (original) => ({
@@ -30,8 +30,16 @@ vi.mock("@lingui/react/macro", () => ({
 }));
 vi.mock("@rakazo/ui-web", () => ({
   BotAvatar: ({ identity }: { identity: string }) => <span data-avatar-id={identity} />,
-  Button: ({ children, onClick }: { children: ReactNode; onClick: () => void }) => (
-    <button type="button" onClick={onClick}>
+  Button: ({
+    children,
+    onClick,
+    "aria-label": label,
+  }: {
+    children: ReactNode;
+    onClick: () => void;
+    "aria-label"?: string;
+  }) => (
+    <button type="button" onClick={onClick} aria-label={label}>
       {children}
     </button>
   ),
@@ -53,6 +61,7 @@ const props = {
   spaceId: "space-one",
   threadId: "direct",
   messages: [] as ThreadMessage[],
+  fullPage: false,
   onClose: vi.fn(),
 };
 function receipt(
@@ -108,14 +117,16 @@ afterEach(() => {
   container.remove();
   vi.unstubAllGlobals();
 });
-function render(next: Parameters<typeof PeerMessagesOverlay>[0] = props) {
-  return act(async () => root.render(<PeerMessagesOverlay {...next} />));
+function render(next: Parameters<typeof PeerMessagesPanel>[0] = props) {
+  return act(async () => root.render(<PeerMessagesPanel {...next} />));
 }
 function rows() {
   return [...container.querySelectorAll<HTMLElement>("[data-peer-message-id]")];
 }
 function button(label: string) {
-  return [...container.querySelectorAll("button")].find((node) => node.textContent === label)!;
+  return [...container.querySelectorAll("button")].find(
+    (node) => node.textContent === label || node.getAttribute("aria-label") === label,
+  )!;
 }
 
 describe("inline peer chat", () => {
@@ -157,7 +168,7 @@ describe("inline peer chat", () => {
         .querySelector('[data-testid="peer-conversation-header"]')
         ?.querySelectorAll("[data-avatar-id]"),
     ).toHaveLength(2);
-    expect(button("Close chat")).toBeDefined();
+    expect(container.querySelector('header button[aria-label="Close panel"]')).not.toBeNull();
     expect(runThreadSubscription).not.toHaveBeenCalled();
     expect(rpc.threads.messages).toHaveBeenCalledWith(
       expect.objectContaining({ botId: "chief", includePeerRuns: true }),
@@ -170,15 +181,15 @@ describe("inline peer chat", () => {
     const first = receipt("first", 1, "Still here");
     await render({ ...props, messages: [first] });
     expect(rows()).toHaveLength(1);
-    expect(container.textContent).toContain("Could not load this chat.");
+    expect(container.textContent).toContain("Couldn’t load earlier messages.");
     vi.mocked(rpc.threads.messages).mockResolvedValueOnce({
       threadId: "direct",
       messages: [first, receipt("reply", 2, "Now connected", "received")],
       olderCursor: null,
     });
-    await act(async () => button("Retry now").click());
+    await act(async () => button("Retry").click());
     expect(rows()).toHaveLength(2);
-    expect(container.textContent).not.toContain("Could not load this chat.");
+    expect(container.textContent).not.toContain("Couldn’t load earlier messages.");
     expect(container.textContent).toContain("Now connected");
   });
 
@@ -359,7 +370,7 @@ describe("inline peer chat", () => {
     act(() => stream.applyEvent({ ...event, seq: 7, type: "thread.cleared", payload: {} }));
     expect(rows()).toHaveLength(1);
     expect(container.textContent).toContain("Group request");
-    await act(async () => button("Close chat").click());
+    await act(async () => button("Close panel").click());
     expect(props.onClose).toHaveBeenCalledOnce();
     await act(async () => root.render(null));
     expect(stream.signal.aborted).toBe(true);

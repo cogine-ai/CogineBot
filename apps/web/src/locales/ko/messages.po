@@ -46,6 +46,10 @@ msgstr "OpenAPI를 미리 볼 수 없습니다."
 msgid "Could not update the selection."
 msgstr "선택을 업데이트하지 못했습니다."
 
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Couldn’t load earlier messages."
+msgstr "이전 메시지를 불러오지 못했습니다."
+
 #: src/lib/openapi-diagnostic.ts
 msgid "External references are not supported."
 msgstr "외부 참조는 지원되지 않습니다."
@@ -58,9 +62,17 @@ msgstr "OpenAPI 가져오기"
 msgid "Installation pending."
 msgstr "설치 대기 중입니다."
 
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Loading messages…"
+msgstr "메시지를 불러오는 중…"
+
 #: src/components/integrations/OpenApiImportReview.tsx
 msgid "Not imported"
 msgstr "가져오지 않음"
+
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Open chat with {peerBotName}"
+msgstr "{peerBotName}와(과)의 대화 열기"
 
 #: src/pages/PluginsOverlay.tsx
 msgid "Preview"
@@ -86,6 +98,14 @@ msgstr "가져오기 가능"
 #: src/components/computer/ComputerStorage.tsx
 msgid "Files stay in place."
 msgstr "파일은 그대로 유지됩니다."
+
+#: src/pages/shell/MessageView.tsx
+msgid "Replied {time} · waiting for the next reply"
+msgstr "{time}에 답장 · 다음 답장 대기 중"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Replied {time}"
+msgstr "{time}에 답장"
 
 #: src/components/computer/ComputerStorage.tsx
 msgid "Selection expired. Diagnose storage again."
@@ -142,6 +162,14 @@ msgstr "이 매개변수는 안전하게 보낼 수 없습니다."
 #: src/lib/openapi-diagnostic.ts
 msgid "Use one JSON or YAML OpenAPI document."
 msgstr "하나의 JSON 또는 YAML OpenAPI 문서를 사용하세요."
+
+#: src/pages/shell/MessageView.tsx
+msgid "Waiting for reply"
+msgstr "답장 대기 중"
+
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Waiting for {peerBotName}…"
+msgstr "{peerBotName}의 답장 대기 중…"
 
 #. placeholder {0}: group.entries.length
 #: src/pages/ModelSettingsOverlay.tsx

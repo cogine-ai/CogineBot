@@ -1,4 +1,8 @@
 import type { MessageBlock, ThreadMessage } from "@rakazo/contracts";
+import { botMessageExpectsReply } from "@rakazo/core";
+
+type PeerBlock = Extract<MessageBlock, { kind: "bot_message_sent" | "bot_message_received" }>;
+type SentBlock = Extract<PeerBlock, { kind: "bot_message_sent" }>;
 
 export interface PeerMessage {
   id: string;
@@ -8,6 +12,7 @@ export interface PeerMessage {
   peerBotName: string;
   text: string;
   createdAt: string;
+  replyDeliveryStatus?: SentBlock["deliveryStatus"];
 }
 
 export interface PeerConversation {
@@ -18,7 +23,16 @@ export interface PeerConversation {
   lastAt: string;
 }
 
-type PeerBlock = Extract<MessageBlock, { kind: "bot_message_sent" | "bot_message_received" }>;
+export type PeerReceiptTarget = {
+  receiptId: string;
+  botId?: string;
+  peerBotId: string;
+  peerBotName: string;
+};
+
+export function peerReceiptId(message: ThreadMessage, blockIndex: number): string {
+  return `${message.threadId}:${message.id}:${blockIndex}`;
+}
 
 export function isPeerBlock(block: MessageBlock): block is PeerBlock {
   return block.kind === "bot_message_sent" || block.kind === "bot_message_received";
@@ -37,16 +51,23 @@ export function peerMessagesFrom(
       collected.push(
         block.kind === "bot_message_sent"
           ? {
-              id: `${message.threadId}:${message.id}:${index}`,
+              id: peerReceiptId(message, index),
               messageId: message.id,
               direction: "sent",
               peerBotId: block.toBotId,
               peerBotName: block.toBotName,
               text: block.text,
               createdAt: message.createdAt,
+              ...(block.deliveryStatus && {
+                replyDeliveryStatus:
+                  block.deliveryStatus === "waiting_peer" &&
+                  !botMessageExpectsReply(block.intent, block.handoff)
+                    ? undefined
+                    : block.deliveryStatus,
+              }),
             }
           : {
-              id: `${message.threadId}:${message.id}:${index}`,
+              id: peerReceiptId(message, index),
               messageId: message.id,
               direction: "received",
               peerBotId: block.fromBotId,
@@ -58,6 +79,16 @@ export function peerMessagesFrom(
     }
   }
   return collected;
+}
+
+export function peerReplyStatus(messages: readonly PeerMessage[]) {
+  const latest = messages.at(-1);
+  const lastReply = messages.findLast((message) => message.direction === "received");
+  return {
+    repliedAt: lastReply?.createdAt,
+    waiting: latest?.replyDeliveryStatus === "waiting_peer",
+    delivery: latest?.replyDeliveryStatus,
+  };
 }
 
 /** One conversation per peer, most recently active first. */

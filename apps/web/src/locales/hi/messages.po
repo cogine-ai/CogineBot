@@ -46,6 +46,10 @@ msgstr "OpenAPI का पूर्वावलोकन नहीं हो स
 msgid "Could not update the selection."
 msgstr "चयन अपडेट नहीं हो सका।"
 
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Couldn’t load earlier messages."
+msgstr "पहले के संदेश लोड नहीं हो सके।"
+
 #: src/lib/openapi-diagnostic.ts
 msgid "External references are not supported."
 msgstr "बाहरी संदर्भ समर्थित नहीं हैं।"
@@ -58,9 +62,17 @@ msgstr "OpenAPI आयात करें"
 msgid "Installation pending."
 msgstr "इंस्टॉलेशन लंबित है।"
 
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Loading messages…"
+msgstr "संदेश लोड हो रहे हैं…"
+
 #: src/components/integrations/OpenApiImportReview.tsx
 msgid "Not imported"
 msgstr "आयात नहीं किए गए"
+
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Open chat with {peerBotName}"
+msgstr "{peerBotName} के साथ चैट खोलें"
 
 #: src/pages/PluginsOverlay.tsx
 msgid "Preview"
@@ -86,6 +98,14 @@ msgstr "तैयार"
 #: src/components/computer/ComputerStorage.tsx
 msgid "Files stay in place."
 msgstr "फ़ाइलें अपनी जगह बनी रहेंगी।"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Replied {time} · waiting for the next reply"
+msgstr "{time} पर जवाब मिला · अगले जवाब की प्रतीक्षा है"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Replied {time}"
+msgstr "{time} पर जवाब मिला"
 
 #: src/components/computer/ComputerStorage.tsx
 msgid "Selection expired. Diagnose storage again."
@@ -142,6 +162,14 @@ msgstr "यह पैरामीटर सुरक्षित रूप स�
 #: src/lib/openapi-diagnostic.ts
 msgid "Use one JSON or YAML OpenAPI document."
 msgstr "एक JSON या YAML OpenAPI दस्तावेज़ का उपयोग करें।"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Waiting for reply"
+msgstr "जवाब की प्रतीक्षा है"
+
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Waiting for {peerBotName}…"
+msgstr "{peerBotName} की प्रतीक्षा है…"
 
 #. placeholder {0}: group.entries.length
 #: src/pages/ModelSettingsOverlay.tsx
