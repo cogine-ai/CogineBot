@@ -297,6 +297,7 @@ async function mockChat(page: Page) {
       if (state.list) return state.list(route, data);
       return json(route, data);
     }
+    if (path === "bots/holdingSummary") return json(route, []);
     if (path === "me") return json(route, me(spaceId));
     if (path === "threads/get") {
       state.threadReads.push({ botId: input.botId ?? "chief", spaceId });
@@ -385,8 +386,12 @@ async function mockChat(page: Page) {
       return json(route, state.computer);
     }
     if (path === "computer/screenUrl") return json(route, { url: null });
+    if (path === "holdings/timeline")
+      return json(route, { events: [], sessions: [], waitingRunId: null });
     const empty = [
       "groups/listArchived",
+      "holdings/list",
+      "bots/t3Sessions",
       "agentSkills/catalog",
       "agentSkills/list",
       "routines/list",
@@ -699,8 +704,14 @@ for (const target of ["peer", "group"] as const) {
         await expect(senderProgress).toContainText("Read file");
       }
       await stream.emit(delivered);
-      const file = transcript.getByRole("button", { name: /selected-report\.xlsx application/ });
+      const file = transcript.getByTestId("message-file-card").filter({
+        has: page.getByRole("link", { name: /^selected-report\.xlsx/ }),
+      });
       await expect(file).toBeVisible();
+      await expect(file.getByRole("link")).toHaveAttribute(
+        "href",
+        "/app/artifacts/selected-report",
+      );
       if (target === "peer") {
         await expect(transcript.getByTestId("peer-receipt-chip")).toContainText("Research One");
         await expect(transcript).not.toContainText("Internal delivery instructions");
@@ -721,7 +732,9 @@ for (const target of ["peer", "group"] as const) {
       await expect(file).toHaveCount(1);
       await captureScreenshot(page, testInfo, `selected-${target}-file-${width}`);
       const completed = page.waitForEvent("download");
-      await file.click();
+      await file
+        .getByRole("button", { name: "Download selected-report.xlsx", exact: true })
+        .click();
       const download = await completed;
       expect(download.suggestedFilename()).toBe("selected-report.xlsx");
       const readable = await download.createReadStream();
@@ -1100,6 +1113,7 @@ test("connected account highlight survives refreshed candidates without altering
   page,
 }, testInfo) => {
   const { state, errors } = await mockChat(page);
+  await controlledStream(page);
   const companionName = "Research Two — Planning and source verification companion";
   const accountName = "Mail Secondary — Personal documents and research workspace";
   state.bots = state.bots.map((row) =>
@@ -1163,6 +1177,7 @@ for (const failure of ["network", 500] as const) {
     page,
   }, testInfo) => {
     const { state, errors, unknown } = await mockChat(page);
+    await controlledStream(page);
     state.bootstrap = (route) =>
       failure === 500 ? internalReadFailure(route) : route.abort("failed");
     state.list = (route) => route.abort("failed");
@@ -1584,7 +1599,7 @@ test("a lost send receipt is never replayed automatically, and manual retry reta
 });
 
 for (const failure of ["network", 500] as const) {
-  test(`an interrupted ${failure} stream preserves editing and sending while reconnecting, then clears its hint`, async ({
+  test(`an interrupted ${failure} stream preserves the draft and pauses sending until recovery`, async ({
     page,
   }, testInfo) => {
     const { state, errors } = await mockChat(page);
@@ -1615,11 +1630,16 @@ for (const failure of ["network", 500] as const) {
     );
     await captureScreenshot(page, testInfo, "stream-reconnecting-light-800-keeps-editing");
     await composer.press("Enter");
-    await expect.poll(() => state.sends.length).toBe(1);
-    await expect(composer).toHaveValue("");
+    expect(state.sends).toHaveLength(0);
+    await expect(composer).toHaveValue(
+      "An existing draft remains editable.\nThe second line stays intact.",
+    );
     await expect(page.getByTestId("composer-error")).toHaveCount(0);
     await failStream(false);
     await expect(page.getByTestId("connection-status")).toHaveCount(0);
+    await composer.press("Enter");
+    await expect.poll(() => state.sends.length).toBe(1);
+    await expect(composer).toHaveValue("");
     expect(state.sends).toHaveLength(1);
     expect(errors).toEqual([]);
   });
@@ -1670,7 +1690,7 @@ test("HTTP 500 snapshot and head reads recover automatically with the draft and 
   // Restart the reader once to exercise both initial snapshot and head fallback failures.
   await page
     .getByTestId("connection-status")
-    .getByRole("button", { name: "Retry", exact: true })
+    .getByRole("button", { name: "Retry now", exact: true })
     .click();
   await expect.poll(() => headFailures).toBeGreaterThanOrEqual(2);
   await expect(composer).toHaveValue(text);
@@ -1748,7 +1768,7 @@ for (const status of [401, 403]) {
     await failStream(false);
     await page
       .getByTestId("connection-status")
-      .getByRole("button", { name: "Retry", exact: true })
+      .getByRole("button", { name: "Retry now", exact: true })
       .click();
     await expect(page.getByTestId("connection-status")).toHaveCount(0);
     await expect(composer).toHaveValue("Keep this draft when only this chat read is rejected.");
@@ -1800,7 +1820,7 @@ test("retrying the same chat connection preserves loaded earlier messages and re
   await failStream(false);
   await page
     .getByTestId("connection-status")
-    .getByRole("button", { name: "Retry", exact: true })
+    .getByRole("button", { name: "Retry now", exact: true })
     .click();
   await expect(page.getByTestId("connection-status")).toHaveCount(0);
   await expect(earlier).toHaveCount(1);
@@ -1953,7 +1973,12 @@ for (const scenario of [
     blocked = false;
     const beforeRetry = (await stream.cursors()).length;
     if (!scenario.race) await stream(false);
-    await page.getByTestId("connection-status").getByRole("button", { name: "Retry" }).click();
+    const retryReading = async () => {
+      await page.getByTestId("connection-status").getByRole("button", { name: "Retry" }).click();
+      // The disappearing banner can leave the pointer over a message and show its hover controls.
+      await page.mouse.move(0, 0);
+    };
+    await retryReading();
     if (scenario.race) {
       await expect.poll(async () => (await stream.cursors()).length).toBeGreaterThan(beforeRetry);
       expect((await stream.cursors()).at(-1)).toBe(149);
@@ -1996,7 +2021,7 @@ for (const scenario of [
           "Chat access interrupted",
         );
         await stream(false);
-        await page.getByTestId("connection-status").getByRole("button", { name: "Retry" }).click();
+        await retryReading();
         await expect(page.getByTestId("connection-status")).toHaveCount(0);
         await expect
           .poll(() =>
@@ -3198,6 +3223,7 @@ for (const refreshFails of [false, true]) {
       await listStarted.promise;
       await openNewBot(page);
       const form = page.getByTestId("create-bot-form");
+      await form.getByRole("button", { name: "Blank bot", exact: true }).click();
       await form.locator("label:has-text('Name') input").fill("Created Companion");
       await form.getByRole("button", { name: "Create", exact: true }).click();
       await createCommitted.promise;
@@ -3208,7 +3234,7 @@ for (const refreshFails of [false, true]) {
       await expect(page).toHaveURL(/\/app\/chief$/);
       releaseCreate.resolve();
       await expect(page).toHaveURL(/\/app\/created-bot$/, { timeout: 3000 });
-      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
       releaseList.resolve();
       await listDelivered.promise;
       await page.clock.runFor(34);
@@ -3242,7 +3268,7 @@ for (const refreshFails of [false, true]) {
       await readOutcome;
       await page.clock.runFor(34);
       expect(refreshAttempts).toBe(1);
-      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
       await expect(page.locator('[data-roster-bot-id="created-bot"]')).toBeVisible({
         timeout: 3000,
       });
@@ -3254,7 +3280,7 @@ for (const refreshFails of [false, true]) {
       await pollOutcome;
       await page.clock.runFor(34);
       expect(refreshAttempts).toBe(2);
-      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
       await expect(page.locator('[data-roster-bot-id="created-bot"]')).toBeVisible({
         timeout: 3000,
       });
@@ -3294,6 +3320,7 @@ test("a committed creation without its receipt leaves the other Space isolated a
   try {
     await openNewBot(page);
     const form = page.getByTestId("create-bot-form");
+    await form.getByRole("button", { name: "Blank bot", exact: true }).click();
     await form.locator("label:has-text('Name') input").fill("Created Companion");
     await form.getByRole("button", { name: "Create", exact: true }).click();
     await createCommitted.promise;

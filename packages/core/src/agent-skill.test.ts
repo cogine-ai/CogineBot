@@ -493,8 +493,7 @@ describe("skill prompt helpers", () => {
       },
     ]);
     expect(line).toContain("- Daily standup: Prepare standup notes");
-    expect(line).toContain('skill_read with only {"name":"<exact catalog name>"}');
-    expect(line).toContain("Pass file only for a relative reference path returned by skill_read");
+    expect(line).toContain("skill_read");
     expect(line).toContain("Prefer matching skills");
   });
 

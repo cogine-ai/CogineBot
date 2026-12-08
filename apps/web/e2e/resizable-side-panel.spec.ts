@@ -48,9 +48,9 @@ test("computer rail resizes its preview and remembers width", async ({ page }, t
   await page.setViewportSize({ width: 800, height: 1000 });
   const sidebar = page.getByTestId("bots-sidebar");
   await expect(sidebar).toHaveAttribute("data-sidebar-compact", "true");
-  await expect(sidebar).toHaveCSS("width", "88px");
-  await expect(separator).toHaveAttribute("aria-valuemax", "392");
-  await expect.poll(async () => Math.round((await panel.boundingBox())!.width)).toBe(392);
+  await expect(sidebar).toHaveCSS("width", "76px");
+  await expect(separator).toHaveAttribute("aria-valuemax", "404");
+  await expect.poll(async () => Math.round((await panel.boundingBox())!.width)).toBe(404);
   expect(Math.round((await page.locator("main").boundingBox())!.width)).toBeGreaterThanOrEqual(320);
   expect(await page.evaluate(() => localStorage.getItem("rakazo:right-panel-width"))).toBe(
     String(preferredWidth),

@@ -15,13 +15,9 @@ import {
   TICKET_STATUSES,
 } from "@rakazo/contracts";
 import { z } from "zod";
+import { askUserParameters } from "./ask-user.js";
 import { allowPrivateHttpSecretOrigins } from "./bot-secrets.js";
 import { BROWSER_ACT_KINDS } from "./browser-tools.js";
-import {
-  codingExecutionLaunchSchema,
-  codingExecutionResultSchema,
-  codingExecutionTargetsSchema,
-} from "./cloud-agent-tools.js";
 import { ConnectAppInput } from "./connect-app.js";
 import { MemoryCorrection } from "./memory-tools.js";
 import {
@@ -29,6 +25,8 @@ import {
   MAX_WEB_FETCH_MAX_CHARS,
   MAX_WEB_FETCH_OFFSET,
 } from "./web-limits.js";
+
+import { workPoolTools } from "./work-pool-tools.js";
 
 // The owner flag can land in process.env after static imports run (loadRootEnv
 // parses .env once the entry module is already executing), so the model-facing
@@ -94,6 +92,7 @@ export const DELEGATION_TOOL_NAMES = new Set([
   "delete_bot",
   "handoff_to_bot",
   "message_bot",
+  "recall_bot_request",
 ]);
 
 const scheduleCreateProperties = {
@@ -152,6 +151,11 @@ function scheduleCreateBranch(active: readonly (keyof typeof scheduleTimingSpecs
   const activeNames = new Set<string>(active);
   const properties: Record<string, unknown> = {
     ...scheduleCreateProperties,
+    t3ThreadId: {
+      type: "string",
+      description:
+        "For a check on a T3 task you delegated: that task's T3 threadId. One-time only. The check run continues that task, the platform keeps one waiting check per task (this one replaces an earlier one) and cancels it when the task ends.",
+    },
     startAt:
       activeNames.has("cron") || activeNames.has("every") ? startAtSpec : blankScheduleTiming,
   };
@@ -178,6 +182,13 @@ const scheduleCreateInputSchema = {
 };
 
 export const builtinAgentTools: ConnectorTool[] = [
+  ...workPoolTools,
+  {
+    name: "request_t3_connection",
+    description:
+      "Ask the chat owner to connect or reopen T3 Code and end this turn. Use only when their current request needs work in a codebase and T3 Code tools are unavailable or failed to connect. The platform posts a connection button and continues the task after authorization.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
   {
     name: "computer_observe",
     description:
@@ -316,7 +327,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "write_file",
     description:
-      "Write a UTF-8 file into this bot's home. Use this directly for source files, tests, and documents; independent files can be written in one turn. On a Team Computer, relative paths use the bot folder; use shared/... only for work other bots should share.",
+      "Write a UTF-8 file into this bot's home. On a Team Computer, relative paths use the bot folder; use shared/... only for work other bots should share.",
     inputSchema: {
       type: "object",
       properties: {
@@ -389,21 +400,8 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "ask_user",
     description:
-      "Ask the user one short multiple-choice question with two to four distinct tappable options, then wait for their selection. Use it when an answer or next action depends on a choice they still need to make. If they asked you to pick, make the choice yourself and respect any separate instruction to wait before acting.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        question: { type: "string", maxLength: 240 },
-        options: {
-          type: "array",
-          items: { type: "string", minLength: 1, maxLength: 80 },
-          minItems: 2,
-          maxItems: 4,
-          uniqueItems: true,
-        },
-      },
-      required: ["question", "options"],
-    },
+      "Ask with two to four options per question. Set multiple to true if more than one option can apply. Users can also write an answer. Use question and options for one question, or questions for two to four independent questions answered together. Ask dependent questions separately.",
+    inputSchema: { ...askUserParameters() },
   },
   {
     name: "message_user",
@@ -423,6 +421,31 @@ export const builtinAgentTools: ConnectorTool[] = [
     },
   },
   {
+    name: "notify_owner",
+    description:
+      "Send the owner a notification, not only a chat line. Use it when they must decide something (prefer ask_user when you can offer choices), when something is ready for them, when you are stuck and cannot resolve it yourself, or when you have a proposal worth their time. Everything else stays in your chat.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: {
+          type: "string",
+          enum: ["decide", "ready", "stuck", "proposal"],
+          description: "Why the owner should be notified.",
+        },
+        text: {
+          type: "string",
+          maxLength: 300,
+          description: "Short notification text, up to 300 characters.",
+        },
+        holdingId: {
+          type: "string",
+          description: "Optional item id this notification relates to.",
+        },
+      },
+      required: ["kind", "text"],
+    },
+  },
+  {
     name: "request_secret",
     get description() {
       return secretAskToolSurface().description;
@@ -437,7 +460,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "connect_app",
     description:
-      "When a requested task needs access to an application and no suitable connection is available, call this proactively with its name or slug, including GitHub for private repositories or CI. Show the connection card directly. Keep private repository access scoped to the requested repository. Explain required administrator setup if reported. Never ask for tokens in chat. While a connection is pending, finish independent local work.",
+      "When the user asks to connect an application, look up its name or slug in the managed catalog. If a connection card is shown, wait for the user to authorize it. If the app is unavailable, report that without asking for tokens or setup values. Keep private repository access scoped to the requested repository. Never ask for tokens in chat.",
     inputSchema: z.toJSONSchema(ConnectAppInput, { io: "input" }),
   },
   {
@@ -507,7 +530,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "save_page",
     description:
-      'Save a page the user opens from the chat: a dashboard, report, tracker or comparison. Pass the page as JSX source written against the CogineBot page kit; call with {"help": true} first for the kit guide. Problems come back with line numbers and nothing is saved. To change a page, pass its pageId with edits (applied together, or not at all) or full source; pass only pageId to read its current source. A result with sharedByLink identifies a shared page. Anyone with its link can see the current saved version, so the owner reviews each change before it is saved.',
+      'Save a page the user opens from the chat: a dashboard, report, tracker, comparison or clickable prototype of a screen. Pass the page as JSX source written against the CogineBot page kit; call with {"help": true} first for the kit guide. Problems come back with line numbers and nothing is saved. To change a page, pass its pageId with edits (applied together, or not at all) or full source; pass only pageId to read its current source. A result with sharedByLink identifies a shared page. Anyone with its link can see the current saved version, so the owner reviews each change before it is saved.',
     inputSchema: {
       type: "object",
       properties: {
@@ -615,7 +638,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "web_fetch",
     description:
-      "Fetch readable text from a public HTTP(S) page without JavaScript. A site discovered in a file or an earlier message may pause the run for the user's approval. Deliver independent results before making that call in a separate batch. If truncated, continue with the same URL and returned nextOffset. A truncated page without a nextOffset has reached its read limit.",
+      "Fetch a public http(s) page and return readable text. A site discovered in a file or an earlier message may pause the run for the user's approval. If truncated, pass the returned nextOffset with the same URL to continue. A truncated page without a nextOffset has reached its read limit. Read-only; no JavaScript.",
     inputSchema: {
       type: "object",
       properties: {
@@ -632,26 +655,6 @@ export const builtinAgentTools: ConnectorTool[] = [
       },
       required: ["url"],
     },
-    readOnly: true,
-  },
-  {
-    name: "execution_targets",
-    description:
-      "Find connected coding machines and their projects, models, and reasoning options. Search for a model if needed.",
-    inputSchema: z.toJSONSchema(codingExecutionTargetsSchema),
-    readOnly: true,
-  },
-  {
-    name: "execution_launch",
-    description:
-      "Dispatch a coding task to a listed machine and model with numbered acceptance criteria and a reason for the choice. Set openPr when authorized to open a pull request and read its checks. The platform follows the run and wakes you with the verdict. End the turn after dispatch.",
-    inputSchema: z.toJSONSchema(codingExecutionLaunchSchema, { io: "input" }),
-  },
-  {
-    name: "execution_result",
-    description:
-      "Read a dispatched coding task's verdict, unresolved items, and observed PR and CI status. Evidence is available from the task card.",
-    inputSchema: z.toJSONSchema(codingExecutionResultSchema),
     readOnly: true,
   },
   {
@@ -853,7 +856,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "task_catalog",
     description:
-      "Read-only inventory and source of truth for this bot's real open tasks, saved routines, taught skills, reusable skills, and currently exposed tools. Call it before claiming a task or skill exists. Use the returned ids and exact names; do not infer capabilities from memory or conversation text.",
+      "Read-only inventory and source of truth for this bot's real open tasks, work it handed out that has not come back (delegations), saved routines, taught skills, reusable skills, and currently exposed tools. Call it before claiming a task or skill exists. Use the returned ids and exact names; do not infer capabilities from memory or conversation text.",
     inputSchema: {
       type: "object",
       properties: {
@@ -878,71 +881,136 @@ export const builtinAgentTools: ConnectorTool[] = [
     readOnly: true,
   },
   {
-    name: "scratchpad_list",
+    name: "holding_list",
     description:
-      "List this bot's scratchpad / open-work items (todos and parked work). By default omits completed items.",
+      "Read your list: what you hold, what each item waits for, and its next wake. Closed items are left out unless includeClosed is true.",
     inputSchema: {
       type: "object",
       properties: {
-        includeDone: {
+        includeClosed: {
           type: "boolean",
-          description: "When true, include completed items.",
+          description: "When true, include closed items.",
         },
       },
     },
+    readOnly: true,
   },
   {
-    name: "scratchpad_add",
+    name: "holding_add",
     description:
-      "Add an open-work item to this bot's scratchpad. Use for todos or parked work that should outlive this turn. Not a reminder or schedule.",
+      "Put something you have taken on onto your list: work you claimed or were given, a promise you made, work you handed to a teammate or an executor, or a goal or promise someone mentioned that you should follow up. It stays yours until you close it. Give it a next wake so you come back to it.",
     inputSchema: {
       type: "object",
       properties: {
         title: { type: "string", description: "Short title for the item." },
+        notes: { type: "string", description: "Optional notes (at most 4000 characters)." },
+        forBotId: {
+          type: "string",
+          description: "Teammate bot ID when you hold this on their behalf.",
+        },
+        workPoolItemId: {
+          type: "string",
+          description:
+            "Work pool item ID from work_pool_list when this holding tracks follow-up work on a board item.",
+        },
         status: {
           type: "string",
-          enum: ["open", "parked", "done"],
-          description: "Defaults to open.",
+          enum: ["open", "parked"],
+          description: "Defaults to open. Open items require next.",
         },
-        notes: { type: "string", description: "Optional notes." },
+        next: {
+          type: "object",
+          description:
+            "When to come back to this item. Provide at or afterMinutes so you wake on schedule. Choose the time by how soon something can change: far apart early on, closer together near the end.",
+          properties: {
+            at: { type: "string", description: "ISO-8601 timestamp when you will look again." },
+            afterMinutes: {
+              type: "number",
+              minimum: 1,
+              description: "Relative minutes until you look again (at least 1).",
+            },
+            note: {
+              type: "string",
+              description:
+                "Short note for your next look (data, not instructions; at most 500 chars).",
+            },
+          },
+        },
       },
       required: ["title"],
     },
   },
   {
-    name: "scratchpad_update",
-    description: "Update a scratchpad item's title, status, or notes.",
+    name: "holding_update",
+    description:
+      'Change an item: title, notes, status (open or parked) or its next wake. Use id "standing" for your standing duties: the owner\'s goals, the sources and channels you serve, and anything you noticed earlier. Holding wakes are capped at 6 per bot per hour, and standing wakes are at least 30 minutes apart. Change notes with the smallest edit that works: appendNotes adds a line, replaceInNotes swaps one exact substring, and notes replaces all notes.',
     inputSchema: {
       type: "object",
       properties: {
-        itemId: { type: "string" },
+        id: { type: "string", description: 'Item id, or "standing" for your standing duties.' },
+        workPoolItemId: {
+          type: "string",
+          description:
+            "Work pool item ID from work_pool_list when linking this holding to a board item.",
+        },
         title: { type: "string" },
-        status: { type: "string", enum: ["open", "parked", "done"] },
-        notes: { type: "string" },
+        status: { type: "string", enum: ["open", "parked"] },
+        notes: { type: "string", description: "Replaces all of the notes." },
+        appendNotes: {
+          type: "string",
+          description: "Added after the current notes on a new line.",
+        },
+        replaceInNotes: {
+          type: "object",
+          description: "Swaps one exact piece of the current notes. old must match exactly once.",
+          properties: {
+            old: { type: "string", description: "Exact text to replace." },
+            new: { type: "string", description: "Replacement text; empty removes old." },
+          },
+          required: ["old", "new"],
+        },
+        next: {
+          type: "object",
+          description: "Update when to come back to this item (at or afterMinutes).",
+          properties: {
+            at: { type: "string", description: "ISO-8601 timestamp when you will look again." },
+            afterMinutes: {
+              type: "number",
+              minimum: 1,
+              description: "Relative minutes until you look again (at least 1).",
+            },
+            note: {
+              type: "string",
+              description:
+                "Short note for your next look (data, not instructions; at most 500 chars).",
+            },
+            quietIfNothingNew: {
+              type: "boolean",
+              description: "Skip the timed look when nothing changed since the last one.",
+            },
+          },
+        },
       },
-      required: ["itemId"],
+      required: ["id"],
     },
   },
   {
-    name: "scratchpad_complete",
-    description: "Mark a scratchpad item done.",
+    name: "holding_close",
+    description:
+      "Close an item once the result or handoff has actually been delivered. Give a one-line outcome. Use handed_off when someone else now owns it (pass toBotId for a teammate bot in this space to put it on their list and wake them immediately) and dropped when it no longer needs doing.",
     inputSchema: {
       type: "object",
       properties: {
-        itemId: { type: "string" },
+        id: { type: "string" },
+        outcome: { type: "string", enum: ["done", "handed_off", "dropped"] },
+        summary: { type: "string", description: "One-line summary of the outcome." },
+        toBotId: {
+          type: "string",
+          description:
+            'Optional teammate bot id when outcome is "handed_off"; adds the item to their list and wakes them immediately.',
+        },
       },
-      required: ["itemId"],
-    },
-  },
-  {
-    name: "scratchpad_remove",
-    description: "Permanently remove a scratchpad item.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        itemId: { type: "string" },
-      },
-      required: ["itemId"],
+      required: ["id", "outcome", "summary"],
     },
   },
   {
@@ -1090,18 +1158,18 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "skill_read",
     description:
-      "Load an Agent Skill recipe. For a unique catalog name, pass only name, exactly as listed. Use skillId only when you have the exact catalog ID. The result includes SKILL.md and any available reference paths.",
+      "Load an Agent Skill by exact skillId or a unique exact name. The default returns SKILL.md and available reference paths. Call again with a listed path when you need that file.",
     inputSchema: {
       type: "object",
       properties: {
         skillId: {
           type: ["string", "null"],
-          description: "Exact ID returned by the catalog. Omit when reading by name.",
+          description: "Exact skill id; preferred for ambiguous names.",
         },
-        name: { type: ["string", "null"], description: "Exact displayed name from the catalog." },
+        name: { type: ["string", "null"], description: "Exact skill name from the catalog." },
         file: {
           type: ["string", "null"],
-          description: "Omit on the first read. Use only a returned relative reference path.",
+          description: "Relative reference file path listed by skill_read.",
         },
       },
     },
@@ -1329,7 +1397,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "message_bot",
     description:
-      "Send an asynchronous request, question, or useful update to a teammate. Follow the incoming wake's reply instructions for delegated work. When the final text returns automatically, use this tool only for an interim update or a result that needs attachments. An explicit result replaces the automatic return. Use FYI for useful context that needs no action or reply.",
+      'Send a useful update, question, or result to another of the user\'s bots. You must call this tool to actually deliver it — writing the message in your own reply text (e.g. "[to Comms] ...") does not send anything and the recipient never sees it. Delivery is async and does not end your turn. Continue independent work; do not poll or send ack-only messages. Later updates only if they add something new. An explicit result replaces the automatic return.',
     inputSchema: {
       type: "object",
       properties: {
@@ -1352,8 +1420,7 @@ export const builtinAgentTools: ConnectorTool[] = [
         intent: {
           type: "string",
           enum: ["request", "result", "question", "status", "fyi"],
-          description:
-            "What the teammate should do. Defaults to request, or to result when replying to the teammate who requested this work.",
+          description: "What the recipient should do with this message. Defaults to request.",
         },
         handoff: {
           type: "boolean",
@@ -1362,6 +1429,21 @@ export const builtinAgentTools: ConnectorTool[] = [
         },
       },
       required: ["message"],
+    },
+  },
+  {
+    name: "recall_bot_request",
+    description:
+      "Withdraw a request you sent a teammate that has not come back, using the request id from the delegations task_catalog returns. It works before the teammate starts, while it waits for the owner, or while its own executor works; then no result comes back. Recalling during executor work only detaches the request: the teammate's executor keeps running in its own chat until the teammate stops it. A request the teammate is working on right now returns its result as usual.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        request_id: {
+          type: "string",
+          description: "Request id from the delegations task_catalog returns.",
+        },
+      },
+      required: ["request_id"],
     },
   },
   {

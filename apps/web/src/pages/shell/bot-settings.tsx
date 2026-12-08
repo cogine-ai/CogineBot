@@ -36,7 +36,7 @@ import {
   Textarea,
   Toggle,
 } from "@rakazo/ui-web";
-import { ChevronLeft, ChevronRight, Settings, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import type { ReactNode } from "react";
 import {
   lazy,
@@ -61,10 +61,6 @@ import { errorCode, errorText } from "../../lib/user-error";
 import { AvatarStudioPopover } from "./avatar-studio-popover";
 import { BotCredentialsSection } from "./bot-credentials";
 
-const ScratchpadSection = lazy(() =>
-  import("../ScratchpadSection").then((module) => ({ default: module.ScratchpadSection })),
-);
-
 const KnowledgeSection = lazy(() =>
   import("../KnowledgeSection").then((module) => ({ default: module.KnowledgeSection })),
 );
@@ -81,22 +77,23 @@ type Field =
   | "model"
   | "thinking"
   | "computer"
+  | "role"
   | "memory"
   | "notifications"
   | "readAloud"
   | "voice"
   | "tools";
-type Page = "work" | "knowledge" | "credentials" | "tools" | "export" | "receive";
+type Page = "knowledge" | "credentials" | "tools" | "export" | "receive";
 type Issue = { message: string; action?: () => void; label?: string };
 type Save = {
   run: () => Promise<void>;
   failure?: (error: unknown) => Issue | undefined;
 };
 
-const sectionClass = "border-t border-sidebar-border py-2.5";
+const sectionClass = "border-t border-border py-2.5";
 const selectClass =
   "min-w-0 max-w-[62%] has-[select:disabled]:opacity-55 [&_select]:h-9 [&_select]:truncate [&_select]:rounded-xl [&_select]:bg-card [&_select]:duration-200 [&_select]:focus-visible:border-bot [&_select]:focus-visible:ring-bot-ring [&_select[aria-invalid=true]]:border-destructive [&_select[aria-invalid=true]]:ring-0";
-const textAreaClass = `w-full rounded-[14px] px-3.5 py-2.5 text-[14.5px] leading-relaxed md:text-[14.5px] ${botCardFieldClass}`;
+const textAreaClass = `w-full rounded-[14px] px-3.5 py-2.5 text-[15px] leading-relaxed md:text-[15px] ${botCardFieldClass}`;
 const emptyTools: string[] = [];
 
 function useSettingSaves(generation: number) {
@@ -261,7 +258,6 @@ type Props = {
   onReloadInstructions?: () => Promise<string>;
   onClear: () => void;
   onClose?: () => void;
-  onShowComputer?: () => void;
   packageTools?: ReactNode;
   packageSkills?: ReactNode;
   transferTools?: ReactNode;
@@ -288,7 +284,6 @@ function SettingsContent({
   onReloadInstructions,
   onClear,
   onClose,
-  onShowComputer,
   packageTools,
   packageSkills,
   transferTools,
@@ -303,6 +298,7 @@ function SettingsContent({
   const instructions = useSettingValue(bot.instructions);
   const color = useSettingValue(bot.color);
   const computer = useSettingValue(bot.computerMode);
+  const role = useSettingValue(bot.role);
   const memory = useSettingValue(bot.memoryScope);
   const notifications = useSettingValue(bot.notifyOnFinish ?? true, bot);
   const voice = useSettingValue(bot.voiceId);
@@ -337,7 +333,6 @@ function SettingsContent({
 
   const [page, setPage] = useState<Page | null>(null);
   const labels: Record<Page, string> = {
-    work: t`Open work`,
     knowledge: t`Memory and skills`,
     credentials: t`Credentials`,
     tools: t`Disabled tools`,
@@ -349,7 +344,6 @@ function SettingsContent({
   const mainScroll = useRef(0);
   const previousPage = useRef<Page | null>(null);
   const drillTrigger = useRef<HTMLButtonElement>(null);
-  const [workCount, setWorkCount] = useState(0);
   useLayoutEffect(() => {
     if (!scroll.current || previousPage.current === page) return;
     previousPage.current = page;
@@ -357,18 +351,6 @@ function SettingsContent({
     if (page) heading.current?.focus({ preventScroll: true });
     else drillTrigger.current?.focus({ preventScroll: true });
   }, [page]);
-  useEffect(() => {
-    if (page !== null || !rpc.scratchpad) return;
-    const controller = new AbortController();
-    void rpc.scratchpad
-      .list({ botId: bot.id }, { signal: controller.signal })
-      .then((items) => {
-        if (!controller.signal.aborted) setWorkCount(items.length);
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [bot.id, page]);
-
   function drill(next: Page, count = 0) {
     return (
       <Button
@@ -385,9 +367,7 @@ function SettingsContent({
         {labels[next]}
         <span className="flex shrink-0 items-center gap-1.5">
           {count ? (
-            <span className="text-sm font-semibold tabular-nums text-bot-ink transition-colors duration-200">
-              {count}
-            </span>
+            <span className="text-sm font-semibold tabular-nums text-bot-ink">{count}</span>
           ) : null}
           <ChevronRight aria-hidden className="size-4 text-muted-foreground rtl:rotate-180" />
         </span>
@@ -811,7 +791,7 @@ function SettingsContent({
       style={botAccentStyle(bot.id, color.value)}
       className="flex h-full min-h-0 flex-col text-foreground"
     >
-      <div className="flex min-h-[30px] items-center gap-2.5 px-6 pt-[18px] pb-4">
+      <div className="workspace-header flex items-center gap-2.5 ps-5 pe-3">
         {page ? (
           <Button
             variant="ghost"
@@ -823,16 +803,8 @@ function SettingsContent({
             <ChevronLeft className="size-4 rtl:rotate-180" />
           </Button>
         ) : null}
-        <h2
-          ref={heading}
-          tabIndex={-1}
-          className={
-            page
-              ? "text-[15px] font-semibold outline-none"
-              : "text-sm text-muted-foreground outline-none"
-          }
-        >
-          {page ? labels[page] : t`Settings`}
+        <h2 ref={heading} tabIndex={-1} className="text-[15px] font-medium outline-none">
+          {page ? labels[page] : t`Bot settings`}
         </h2>
         <span
           role="status"
@@ -849,16 +821,6 @@ function SettingsContent({
           ) : null}
         </span>
         <div className="ms-auto flex shrink-0 gap-1">
-          {!page && onShowComputer ? (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t`Show computer`}
-              onClick={onShowComputer}
-            >
-              <Settings className="size-[17px]" strokeWidth={1.7} />
-            </Button>
-          ) : null}
           {onClose ? (
             <Button
               variant="ghost"
@@ -872,7 +834,7 @@ function SettingsContent({
           ) : null}
         </div>
       </div>
-      <div ref={scroll} className="rk-scroll @container min-h-0 flex-1 overflow-y-auto px-6 pb-7">
+      <div ref={scroll} className="rk-scroll @container min-h-0 flex-1 overflow-y-auto px-5 py-6">
         <div hidden={page !== null}>
           <div className="flex items-center gap-4 pb-6">
             <AvatarStudioPopover
@@ -906,17 +868,14 @@ function SettingsContent({
                 onChange={(event) => title.setDraft({ value: event.target.value })}
                 onBlur={(event) => saveProfile("title", event.currentTarget.value)}
                 placeholder={t`e.g. Hivenet Agent, Presales, Timesheets bot`}
-                className={`-ms-2 h-auto w-full border-transparent bg-transparent px-2 py-0.5 text-[14.5px] text-muted-foreground shadow-none hover:border-input md:text-[14.5px] dark:bg-transparent ${botFieldFocusClass}`}
+                className={`-ms-2 h-auto w-full border-transparent bg-transparent px-2 py-0.5 text-sm text-fg2 shadow-none hover:border-input md:text-sm dark:bg-transparent ${botFieldFocusClass}`}
               />
               {fieldError("title")}
             </div>
           </div>
           {fieldError("color")}
           <div className="mb-[18px]">
-            <label
-              htmlFor={`${ids}-description`}
-              className="mb-2 block text-[13.5px] text-muted-foreground"
-            >
+            <label htmlFor={`${ids}-description`} className="mb-2 block text-[13px] text-fg2">
               <Trans>Description</Trans>
             </label>
             <Textarea
@@ -932,10 +891,7 @@ function SettingsContent({
             {fieldError("description")}
           </div>
           <div className="mb-4">
-            <label
-              htmlFor={`${ids}-instructions`}
-              className="mb-2 block text-[13.5px] text-muted-foreground"
-            >
+            <label htmlFor={`${ids}-instructions`} className="mb-2 block text-[13px] text-fg2">
               <Trans>Instructions</Trans>
             </label>
             <Textarea
@@ -1030,6 +986,30 @@ function SettingsContent({
                 {fieldError("thinking")}
               </>
             ) : null}
+            <SettingRow label={t`Role`} htmlFor={`${ids}-role`}>
+              <NativeSelect
+                id={`${ids}-role`}
+                className={selectClass}
+                {...invalid("role")}
+                disabled={pending.has("role")}
+                value={role.value}
+                onChange={(event) => {
+                  const value = event.target.value as Bot["role"];
+                  storeValue("role", role, value, { role: value });
+                }}
+              >
+                <NativeSelectOption value="general">{t`General`}</NativeSelectOption>
+                <NativeSelectOption value="product">
+                  {t({ id: "botSettings.role.product", message: "Product" })}
+                </NativeSelectOption>
+                <NativeSelectOption value="coding">{t`Coding`}</NativeSelectOption>
+                <NativeSelectOption value="review">
+                  {t({ id: "botSettings.role.review", message: "Review" })}
+                </NativeSelectOption>
+                <NativeSelectOption value="testing">{t`Testing`}</NativeSelectOption>
+              </NativeSelect>
+            </SettingRow>
+            {fieldError("role")}
           </div>
           <div className={sectionClass}>
             <SettingRow
@@ -1166,7 +1146,6 @@ function SettingsContent({
             ) : null}
           </div>
           <div className={sectionClass}>
-            {drill("work", workCount)}
             {drill("knowledge")}
             {drill("credentials")}
             {drill("tools", tools.value.length)}
@@ -1190,13 +1169,6 @@ function SettingsContent({
             key={page}
             className="motion-safe:animate-in motion-safe:slide-in-from-right-4 motion-safe:duration-200"
           >
-            {page === "work" ? (
-              <ErrorBoundary fallback={<SectionLoadFailed />}>
-                <Suspense fallback={null}>
-                  <ScratchpadSection botId={bot.id} onCountChange={setWorkCount} />
-                </Suspense>
-              </ErrorBoundary>
-            ) : null}
             {page === "knowledge" ? (
               <ErrorBoundary fallback={<SectionLoadFailed />}>
                 <Suspense fallback={null}>

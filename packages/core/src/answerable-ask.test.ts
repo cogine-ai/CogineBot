@@ -1,11 +1,70 @@
+import type { MessageBlock } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
+  askUserActions,
+  askUserBatchQuestions,
+  customAskChoiceAnswer,
   latestAnswerableAskMessageId,
   reconcileWebsiteLoginAnswer,
   resolveAskChoice,
+  resolveAskUserBatchAnswer,
+  resolveAskUserCardAnswer,
   selectedAskActionLabel,
   WebsiteLoginAnswerUnconfirmed,
 } from "./answerable-ask.js";
+
+it("requires a complete answer tied to each question in a grouped card", () => {
+  const blocks: MessageBlock[] = [
+    { kind: "ask", text: "Which city?", actions: askUserActions(["Berlin", "Seoul"], false, 0) },
+    { kind: "ask", text: "Which days?", actions: askUserActions(["Monday", "Friday"], true, 1) },
+  ];
+  const questions = askUserBatchQuestions(blocks)!;
+  expect(questions).toEqual(blocks);
+  expect(askUserBatchQuestions([...blocks].reverse())).toBeNull();
+  expect(
+    askUserBatchQuestions([{ ...blocks[0]!, input: "secret" } as MessageBlock, blocks[1]!]),
+  ).toBeNull();
+
+  const day = "ask-batch-2-choice-multiple-1";
+  const city = "ask-batch-1-choice-1";
+  expect(resolveAskUserBatchAnswer(JSON.stringify([city, day]), questions)).toEqual([
+    { recorded: city, selected: [{ id: city, label: "Berlin" }] },
+    { recorded: day, selected: [{ id: day, label: "Monday" }] },
+  ]);
+  for (const invalid of [[city], [day, city], [city, `${day},${day}`], ["choice-text: ", day]]) {
+    expect(resolveAskUserBatchAnswer(JSON.stringify(invalid), questions)).toBeNull();
+  }
+});
+
+it("validates every selected ID against its card and keeps the offered order", () => {
+  const actions = askUserActions(["Berlin", "Seoul"], true);
+  expect(resolveAskUserCardAnswer("choice-multiple-2,choice-multiple-1", actions)).toEqual({
+    kind: "multiple",
+    selected: actions,
+  });
+  for (const invalid of [
+    "choice-multiple-1,choice-multiple-1",
+    "choice-multiple-1,choice-multiple-3",
+    "choice-multiple-1,",
+    "choice-multiple-1,choice-multiple-2,choice-multiple-1,choice-multiple-2",
+  ]) {
+    expect(resolveAskUserCardAnswer(invalid, actions)).toEqual({ kind: "invalid" });
+  }
+  expect(selectedAskActionLabel("choice-multiple-1,choice-multiple-2", actions)).toBe(
+    "Berlin, Seoul",
+  );
+  expect(
+    selectedAskActionLabel("choice-multiple-12", [{ id: "choice-multiple-12", label: "Kyoto" }]),
+  ).toBe("Kyoto");
+});
+
+it("keeps a custom answer verbatim even when it equals an offered choice ID", () => {
+  const actions = askUserActions(["Berlin", "Seoul"], false);
+  const answer = customAskChoiceAnswer(" choice-2 ");
+  expect(resolveAskUserCardAnswer(answer, actions)).toEqual({ kind: "text", text: "choice-2" });
+  expect(selectedAskActionLabel(answer, actions)).toBe("choice-2");
+  expect(resolveAskUserCardAnswer(answer, [{ id: "allow", label: "Allow once" }])).toBeUndefined();
+});
 
 it("checks the same card again without resubmitting when the first read fails", async () => {
   const original = {

@@ -2,7 +2,7 @@
 
 import type * as UiWeb from "@rakazo/ui-web";
 import type { ComponentProps, ReactNode } from "react";
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -34,6 +34,7 @@ vi.mock("./AccountSettingsOverlay", () => ({
 }));
 vi.mock("./BillingSettingsPanel", () => ({ BillingSettingsPanel: () => null }));
 vi.mock("./KnowledgeSection", () => ({ SpaceMemorySection: () => null }));
+vi.mock("../components/DisconnectProviderButton", () => ({ DisconnectProviderButton: () => null }));
 vi.mock("@rakazo/ui-web", async (importOriginal) => {
   const actual = await importOriginal<typeof UiWeb>();
   const Pass = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
@@ -247,9 +248,9 @@ async function setup() {
     );
   };
   const click = async (name: string) => {
-    const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
-      (node) => node.textContent?.trim() === name,
-    );
+    const button = [
+      ...container.querySelectorAll<HTMLElement>('button, input[type="checkbox"], [role="switch"]'),
+    ].find((node) => node.textContent?.trim() === name || node.getAttribute("aria-label") === name);
     if (!button) throw new Error(`Missing ${name}`);
     await act(async () => button.click());
   };
@@ -369,7 +370,7 @@ it("uses the edited memory and never publishes a previous target's late save", a
   }
 });
 
-it("keeps navigation and the target locked while the edited memory save is pending", async () => {
+it("keeps a pending memory save scoped while allowing navigation", async () => {
   const h = await setup();
   const pending = deferred<unknown>();
   h.held.set("memory/setDefaultScope", pending.promise);
@@ -386,7 +387,6 @@ it("keeps navigation and the target locked while the edited memory save is pendi
         ownerKey="account-a/session-1"
         onSpaceChange={() => undefined}
         onUsageOpen={() => undefined}
-        memoryConfig={null}
         onMemoryConfigChange={() => undefined}
         onClose={() => undefined}
         initialSection="memory"
@@ -396,14 +396,60 @@ it("keeps navigation and the target locked while the edited memory save is pendi
     expect(h.calls.find((call) => call.path === "memory/setDefaultScope")?.space).toBe("space-b");
     expect(
       h.container.querySelector<HTMLButtonElement>('[data-testid="settings-space"]')?.disabled,
-    ).toBe(true);
-    expect(
-      h.container.querySelector<HTMLButtonElement>('[data-testid="settings-nav-models"]')?.disabled,
-    ).toBe(true);
+    ).toBe(false);
+    await act(async () =>
+      h.container.querySelector<HTMLButtonElement>('[data-testid="settings-nav-models"]')!.click(),
+    );
     await act(async () => pending.resolve({ ...memory, defaultMemoryScope: "shared" }));
     expect(
-      h.container.querySelector<HTMLButtonElement>('[data-testid="settings-space"]')?.disabled,
-    ).toBe(false);
+      h.container
+        .querySelector('[data-testid="settings-nav-models"]')
+        ?.getAttribute("aria-current"),
+    ).toBe("page");
+  } finally {
+    await h.close();
+  }
+});
+
+it("refreshes the reopened Memory pane after a detached save settles", async () => {
+  const h = await setup();
+  const pending = deferred<unknown>();
+  const saved = vi.fn();
+  h.held.set("memory/setDefaultScope", pending.promise);
+  function SettingsWithReload() {
+    const [revision, setRevision] = useState(0);
+    return (
+      <SettingsOverlay
+        name="Example"
+        space={{ id: "space-a", name: "Alpha" }}
+        currentSpaceId="space-a"
+        ownerKey="account-a/session-1"
+        onUsageOpen={() => undefined}
+        memoryReloadRevision={revision}
+        onMemoryConfigChange={saved}
+        onDetachedMemorySaveSettled={() => setRevision((value) => value + 1)}
+        onClose={() => undefined}
+        initialSection="memory"
+      />
+    );
+  }
+  const scopeButton = (label: string) =>
+    [...h.container.querySelectorAll("button")].find((button) => button.textContent === label);
+  try {
+    await h.render(<SettingsWithReload />);
+    await h.click("Shared");
+    await h.click("General");
+    await h.click("Memory");
+    expect(scopeButton("Isolated")?.getAttribute("aria-pressed")).toBe("true");
+
+    const next = { ...memory, defaultMemoryScope: "shared" };
+    h.held.set("memory/providerConfig", Promise.resolve(next));
+    await act(async () => pending.resolve(next));
+    expect(scopeButton("Shared")?.getAttribute("aria-pressed")).toBe("true");
+    expect(saved).not.toHaveBeenCalled();
+    expect(
+      h.calls.filter(({ path }) => path === "memory/providerConfig").map(({ space }) => space),
+    ).toEqual(["space-a", "space-a", "space-a"]);
   } finally {
     await h.close();
   }

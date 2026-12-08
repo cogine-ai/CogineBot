@@ -13,12 +13,15 @@ import {
   SHARED_PAGE_UPDATE_REQUEST_KIND,
   SharedPageUpdateRequestSchema,
   sharedPageUpdateApprovalTitle,
+  WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import type { ConnectorBatchActionNames } from "@rakazo/core";
 import {
   ACTIVE_RUN_STATUSES,
+  askUserBatchQuestions,
   callIdFromClientNonce,
   canonicalApprovalSite,
+  customAskChoiceAnswer,
   displayedBatchApprovalRuleNames,
   formatBotSecretHttpApprovalDetail,
   isApprovalAskBlock,
@@ -28,6 +31,8 @@ import {
   readBotSecretHttpEffect,
   releasedTakeoverComputerBlocks,
   resolveAskChoice,
+  resolveAskUserBatchAnswer,
+  resolveAskUserCardAnswer,
   SITE_SENDING_TOOLS,
 } from "@rakazo/core";
 import { urlSite } from "@rakazo/core/egress";
@@ -48,6 +53,7 @@ import { createThreadMessageInTransaction, findPendingAsk } from "../messages.js
 import { clearEndedRunState, runLoginGenerationKind } from "../run-secrets.js";
 import { loadRunTurnCheckpointSecretEffectId } from "../run-turn-checkpoint.js";
 import { withTransactionRetry } from "../transaction-retry.js";
+import { writeWorkPoolConclusionInTransaction } from "../work-pool-conclusion.js";
 import {
   appendEventInTransaction,
   notifyCommittedEvent,
@@ -78,6 +84,8 @@ export interface PauseRunForInput {
   leaseOwner: string;
   leaseFence: number;
   blocks: MessageBlock[];
+  /** Set only for the runtime's ordinary ask event on a work pool assignment. */
+  workPoolQuestion?: boolean;
   historyGrant?: { userId: string; sourceMessageId: string | null };
   /**
    * Unredacted choice actions for resume. Persisted only on the run checkpoint
@@ -222,12 +230,14 @@ async function commitAnswerRunInput(
       botId: true,
       userId: true,
       origin: true,
+      workPoolScope: true,
       parentRunId: true,
       collaborationMessageId: true,
       collaborationSourceBotId: true,
       collaborationSourceSpaceId: true,
       checkpoint: true,
       quotaWait: true,
+      trigger: true,
     },
   });
   if (!run) return null;
@@ -254,9 +264,19 @@ async function commitAnswerRunInput(
   if ((pendingAsk.approvalEffectId || pendingAsk.reviewMode) && !approvalAsk) return null;
   const secretAsk = isSecretAskBlock(pendingAsk);
   const choiceAsk = !approvalAsk && !secretAsk && Boolean(pendingAsk.actions?.length);
-  const selectedChoice = choiceAsk
-    ? resolveAskChoice(input.choiceAnswer ?? input.answer, pendingAsk.actions)
-    : undefined;
+  const batch = askUserBatchQuestions(parsed.data);
+  const fromCard = !input.answerSourceMessageId && !isCallClientNonce(input.clientNonce);
+  const batchAnswer = batch && fromCard ? resolveAskUserBatchAnswer(input.answer, batch) : null;
+  if (batch && (!batchAnswer || batch.some(({ status }) => status === "answered"))) return null;
+  const cardAnswer =
+    choiceAsk && !batch && fromCard
+      ? resolveAskUserCardAnswer(input.answer, pendingAsk.actions)
+      : undefined;
+  if (cardAnswer?.kind === "invalid") return null;
+  const selectedChoice =
+    choiceAsk && !batch && !cardAnswer
+      ? resolveAskChoice(input.choiceAnswer ?? input.answer, pendingAsk.actions)
+      : undefined;
   if (secretAsk && !runSecretWriter) return null;
   if (secretAsk && pendingAsk.credential && run.userId !== input.answeredByUserId) return null;
   const loginAsk = secretAsk && pendingAsk.credential?.auth.type === "login";
@@ -410,7 +430,13 @@ async function commitAnswerRunInput(
   });
   if (queued.count !== 1) return null;
 
-  const recordedAnswer = secretAsk ? "" : (selectedChoice?.id ?? input.answer);
+  const recordedAnswer = secretAsk
+    ? ""
+    : cardAnswer?.kind === "multiple"
+      ? cardAnswer.selected.map(({ id }) => id).join(",")
+      : cardAnswer?.kind === "text"
+        ? customAskChoiceAnswer(cardAnswer.text)
+        : (selectedChoice?.id ?? input.answer);
   const callId = callIdFromClientNonce(input.clientNonce);
   const recordsCallUtterance = Boolean(callId && !secretAsk);
 
@@ -553,7 +579,20 @@ async function commitAnswerRunInput(
       throw new Error("Protected input request changed; retry");
   } else {
     let prompt = input.taskPrompt ?? input.answer;
-    if (selectedChoice) {
+    if (batchAnswer && batch) {
+      const answers = batchAnswer.map((answer, index) => ({
+        question: batch[index]!.text,
+        answer: answer.selected
+          ? answer.selected.map((action) => resumeChoiceLabel(action, run.checkpoint))
+          : answer.text,
+      }));
+      prompt = `Answers: ${JSON.stringify(answers)}`;
+    } else if (cardAnswer?.kind === "text") {
+      prompt = cardAnswer.text;
+    } else if (cardAnswer?.kind === "multiple") {
+      const labels = cardAnswer.selected.map((action) => resumeChoiceLabel(action, run.checkpoint));
+      prompt = `Selected choices: ${JSON.stringify(labels)}`;
+    } else if (selectedChoice) {
       prompt = `Selected choice ${selectedChoice.id}: ${resumeChoiceLabel(selectedChoice, run.checkpoint)}`;
       if (input.choiceAnswer !== undefined && input.taskPrompt !== undefined)
         prompt += `\n\n${input.taskPrompt}`;
@@ -565,16 +604,40 @@ async function commitAnswerRunInput(
     if (task.count !== 1) throw new Error("Run task was not available to answer");
   }
 
-  const blocks = parsed.data.map((block) =>
-    block === pendingAsk
+  const blocks = parsed.data.map((block, index) =>
+    block.kind === "ask" && (block === pendingAsk || batchAnswer)
       ? {
           ...block,
           status: "answered" as const,
-          answer: recordedAnswer,
+          answer: batchAnswer?.[index]?.recorded ?? recordedAnswer,
         }
       : block,
   );
   await tx.message.update({ where: { id: message.id }, data: { blocks } });
+  const workPoolOwnerAnswer =
+    run.workPoolScope &&
+    run.origin === "work_pool" &&
+    input.answeredByUserId === run.userId &&
+    !isCallClientNonce(input.clientNonce) &&
+    !secretAsk &&
+    !approvalAsk &&
+    !pendingAsk.botSettings &&
+    !pendingAsk.loginRequestEffectId &&
+    !pendingAsk.credential &&
+    (await tx.event.findFirst({
+      where: {
+        runId: input.runId,
+        threadId: input.threadId,
+        spaceId: input.spaceId,
+        botId: run.botId,
+        type: "thread.message.created",
+        AND: [
+          { payload: { path: ["messageId"], equals: message.id } },
+          { payload: { path: ["workPoolQuestion"], equals: true } },
+        ],
+      },
+      select: { id: true },
+    }));
   const updated = await appendEventInTransaction(tx, {
     spaceId: input.spaceId,
     threadId: input.threadId,
@@ -586,14 +649,26 @@ async function commitAnswerRunInput(
       messageSeq: message.seq,
       role: "bot",
       blocks,
+      ...(workPoolOwnerAnswer && { workPoolOwnerAnswer: true }),
       ...(input.answerSourceMessageId
         ? { answerSourceMessageId: input.answerSourceMessageId }
         : {}),
     },
   });
+  const stateEvent =
+    run.trigger === WORK_POOL_TRIGGER
+      ? await appendEventInTransaction(tx, {
+          spaceId: input.spaceId,
+          threadId: input.threadId,
+          botId: run.botId,
+          runId: input.runId,
+          type: "run.queued",
+          payload: { trigger: WORK_POOL_TRIGGER },
+        })
+      : updated;
   return {
     threadId: updated.threadId,
-    seq: updated.seq,
+    seq: stateEvent.seq,
     ...(ordinaryApproval ? { ordinaryApproval: true } : {}),
     ...(approvalEffect
       ? {
@@ -735,7 +810,10 @@ export async function retireWaitingQuestionInTransaction(
     botId: input.botId,
     status: "waiting_input",
   };
-  const run = await tx.run.findFirst({ where, select: { taskId: true, userId: true } });
+  const run = await tx.run.findFirst({
+    where,
+    select: { taskId: true, userId: true, trigger: true },
+  });
   if (!run) return false;
   const messages = await tx.message.findMany({
     where: { threadId: input.threadId, runId: input.runId, role: "bot" },
@@ -759,9 +837,11 @@ export async function retireWaitingQuestionInTransaction(
       questions.push({
         id: message.id,
         seq: message.seq,
-        blocks: parsed.data.map((block) =>
-          pending.includes(block) ? { ...block, status: "answered" as const, answer } : block,
-        ),
+        blocks: askUserBatchQuestions(parsed.data)
+          ? parsed.data
+          : parsed.data.map((block) =>
+              pending.includes(block) ? { ...block, status: "answered" as const, answer } : block,
+            ),
       });
     }
   }
@@ -771,6 +851,7 @@ export async function retireWaitingQuestionInTransaction(
     where,
     data: {
       status: "cancelled",
+      ...(run.trigger === WORK_POOL_TRIGGER && { error: "question_retired" }),
       completedAt: now,
       checkpoint: null,
       leaseOwner: null,
@@ -801,6 +882,7 @@ export async function retireWaitingQuestionInTransaction(
       },
     });
   }
+  if (run.trigger === WORK_POOL_TRIGGER) await writeWorkPoolConclusionInTransaction(tx, input);
   await appendEventInTransaction(tx, { ...input, type: "run.cancelled", payload: {} });
   return true;
 }
@@ -1005,6 +1087,7 @@ export async function pauseRunForInput(
         messageSeq: message.seq,
         role: "bot",
         blocks: input.blocks,
+        ...(input.workPoolQuestion && { workPoolQuestion: true }),
       },
     });
     const waitingEvent = await appendEventInTransaction(tx, {

@@ -85,13 +85,15 @@ postgres("private Pages migration (isolated PostgreSQL)", () => {
     verifyRuntimeDatabase(runtime!.prisma, { allowPrePages });
 
   async function withPagesPredecessorCatalog<T>(work: () => Promise<T>): Promise<T> {
-    // The fixture is cloned from the latest schema. Move the later Slack
-    // tables out of the frozen public catalog only while replaying the old SQL.
+    // Move tables added after the Pages migration out of the current fixture's
+    // public catalog while replaying the historical SQL.
     const held = identifier(`pages_fixture_later_tables_${suffix}`);
     const tables = [
       "messaging_install_sessions",
       "messaging_installations",
       "messaging_credential_cleanups",
+      "t3_thread_bindings",
+      "work_pool_dispatches",
     ];
     const pool = owner!.pool;
     await pool.query(

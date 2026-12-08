@@ -1,25 +1,33 @@
 import { i18n } from "@lingui/core";
 import { t } from "@lingui/core/macro";
-import { Trans, useLingui } from "@lingui/react/macro";
+import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import { useDelegatedApprovals } from "@rakazo/chat-ui/delegated-approvals";
 import type {
   AgentSkillCatalogEntry,
   Bot,
+  BotHoldingSummary,
+  BotHoldingWaitKind,
   BotSection,
+  BotT3Session,
   ComputerReleaseReason,
   ComputerStatus,
   Connection,
   ConnectionCatalogItem,
   DelegatedApproval,
+  ExternalConversation,
   Group,
+  HoldingActivity,
+  HoldingListItem,
   Me,
   MessageReaction,
   ProductEvent,
   RemovedBotSection,
   Routine,
+  ScratchpadItem,
   SearchHit,
   Space,
   SpaceMemoryConfig,
+  T3SessionRef,
   TaughtSkill,
   ThreadMessage,
   ThreadSnapshot,
@@ -34,6 +42,8 @@ import {
   currentComputerStatus,
   DelegatedApprovalAction,
   isReadAloudConflict,
+  parseT3SessionLink,
+  t3SessionLink,
 } from "@rakazo/contracts";
 import type {
   AnnouncementEvent,
@@ -79,6 +89,7 @@ import {
   AccountAvatar,
   BotAvatar,
   Button,
+  buttonVariants,
   CogineBotWordmark,
   cn,
   DropdownMenu,
@@ -107,6 +118,7 @@ import {
   LogOut,
   Maximize2,
   Menu,
+  MessageSquare,
   Monitor,
   PanelLeftClose,
   PanelLeftOpen,
@@ -116,9 +128,11 @@ import {
   Settings,
   SquareKanban,
   Trash2,
+  TriangleAlert,
+  Users,
   X,
 } from "lucide-react";
-import type { MutableRefObject } from "react";
+import type { CSSProperties, MutableRefObject } from "react";
 import {
   Suspense,
   useCallback,
@@ -129,7 +143,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { BotPackageSkills, BotPackageTools } from "../components/BotPackageTools";
 import { ComputerMaintenanceActions } from "../components/ComputerMaintenanceActions";
 import {
@@ -193,6 +207,7 @@ import {
   useDesktopWorkspaceLayout,
 } from "../lib/desktop-workspace-layout";
 import { syncSavedGroupSnapshot } from "../lib/group-settings-state";
+import { formatHoldingNextTime, formatHoldingSummaryLine } from "../lib/holding-summary";
 import { localTimezone } from "../lib/local-timezone";
 import { groupCreationIntent, newChatDraft } from "../lib/new-chat";
 import { projectPageCards } from "../lib/page-cards";
@@ -204,6 +219,7 @@ import {
   consumePreloadRecoverySnapshot,
   registerPreloadRecoverySnapshot,
 } from "../lib/preload-recovery-state";
+import { formatRelativeTime } from "../lib/relative-time";
 import { getResponseStreamingEnabled, subscribeResponseStreaming } from "../lib/response-streaming";
 import type { Panel, RightPanelState } from "../lib/right-panel-state";
 import {
@@ -255,6 +271,7 @@ import { ActivityList } from "./ActivityList";
 import type { ContextMenuPosition } from "./BotContextMenu";
 import { GroupSettings, memberName } from "./GroupPanel";
 import { HostComputerPrompt } from "./HostComputerPrompt";
+import type { IntegrationView } from "./PluginsOverlay";
 import { ResizableSidePanel } from "./ResizableSidePanel";
 import type { RoutineDraftState } from "./RoutineEditor";
 import {
@@ -285,6 +302,7 @@ import {
 import { GroupTitle } from "./shell/group-title";
 import { InlineSectionName } from "./shell/inline-section-name";
 import { FALLBACK_BOT_COLOR, previewMessageText } from "./shell/MessageView";
+import { OnHandPanel, SessionStatus } from "./shell/on-hand";
 import { SidebarSectionHeader } from "./shell/sidebar-section-header";
 import {
   collapsedRosterParentsStorageKey,
@@ -300,6 +318,7 @@ import {
 } from "./shell/space-sidebar";
 import { Transcript } from "./shell/Transcript";
 import { useContextPress } from "./shell/use-context-press";
+import { T3SessionPanel } from "./T3SessionPanel";
 import { WindowChrome } from "./WindowChrome";
 
 export { Composer } from "./shell/Composer";
@@ -313,24 +332,12 @@ const BotContextMenu = lazyOverlay(() =>
   import("./BotContextMenu").then((module) => module.BotContextMenu),
 );
 
-const MessagingSettingsOverlay = lazyOverlay(() =>
-  import("./MessagingSettingsOverlay").then((module) => module.MessagingSettingsOverlay),
-);
-
 const SettingsOverlay = lazyOverlay(() =>
   import("./SettingsOverlay").then((module) => module.SettingsOverlay),
 );
 
 const PeerMessagesOverlay = lazyOverlay(() =>
   import("./PeerMessagesOverlay").then((module) => module.PeerMessagesOverlay),
-);
-
-const PluginsOverlay = lazyOverlay(() =>
-  import("./PluginsOverlay").then((module) => module.PluginsOverlay),
-);
-
-const McpServersOverlay = lazyOverlay(() =>
-  import("./McpServersOverlay").then((module) => module.McpServersOverlay),
 );
 
 type PendingBrowserNotification = {
@@ -368,7 +375,48 @@ export function ShellPage() {
   const session = authClient.useSession();
   const userId = session.data?.user.id;
   const [groups, setGroups] = useState<Group[]>([]);
+  const [externalConversations, setExternalConversations] = useState<ExternalConversation[]>([]);
   const [bots, setBots] = useState<Bot[]>([]);
+  const [holdingSummaries, setHoldingSummaries] = useState<Record<string, BotHoldingSummary>>({});
+  const holdingSummaryEpochRef = useRef(0);
+  const refreshHoldingSummaries = useCallback(async () => {
+    const fn = rpc.bots?.holdingSummary;
+    if (typeof fn !== "function") return;
+    const epoch = ++holdingSummaryEpochRef.current;
+    try {
+      const summaries = await fn();
+      if (epoch !== holdingSummaryEpochRef.current) return;
+      const next: Record<string, BotHoldingSummary> = {};
+      for (const summary of summaries) {
+        next[summary.botId] = summary;
+      }
+      setHoldingSummaries(next);
+    } catch {
+      // Advisory summary; keep prior state on transient network failure.
+    }
+  }, []);
+  const formatBotHoldingSummary = useCallback(
+    (summary: BotHoldingSummary | undefined) =>
+      summary?.ownerAttentionTitle
+        ? t`Needs you: ${summary.ownerAttentionTitle}`
+        : (formatHoldingSummaryLine(summary, {
+            stuck: (title) => t`Stuck: ${title}`,
+            holding: (count) => t`${count} on hand`,
+            next: (time) => t`next ${time}`,
+            waitKind: (kind: BotHoldingWaitKind) =>
+              kind === "t3_thread"
+                ? t`T3`
+                : kind === "owner"
+                  ? t`Owner`
+                  : kind === "teammate"
+                    ? t`Teammate`
+                    : t`Running`,
+          }) ??
+          (summary?.standingNextWakeAt
+            ? t`On standby · ${formatHoldingNextTime(summary.standingNextWakeAt)}`
+            : null)),
+    [t],
+  );
   const botsRef = useRef(bots);
   botsRef.current = bots;
   const botOrderEpochRef = useRef(0);
@@ -392,6 +440,7 @@ export function ShellPage() {
     setBotsSidebarCollapsed(readBotsSidebarCollapsed(userId));
   }, [userId]);
   const [query, setQuery] = useState("");
+  const [sidebarSearchFocused, setSidebarSearchFocused] = useState(false);
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [snapshot, setSnapshot] = useState<ThreadSnapshot | null>(null);
@@ -434,6 +483,12 @@ export function ShellPage() {
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [panel, setPanelState] = useState<Panel>(null);
+  const [restoredOnHand, setRestoredOnHand] = useState(false);
+  const [t3Session, setT3Session] = useState<{
+    scope: string;
+    session: T3SessionRef;
+    openCount: number;
+  }>();
   const [restoredPanelKey, setRestoredPanelKey] = useState<string | null>(null);
   const panelStorageKeyRef = useRef<string | null>(null);
   const observedPanelKey = useRef<string | null>(null);
@@ -447,6 +502,7 @@ export function ShellPage() {
     pendingPanelRestore.current = null;
     pendingExplicitPanel.current = panelStorageKeyRef.current === null;
     setRestoredPanelKey(panelStorageKeyRef.current);
+    setRestoredOnHand(false);
     setPanelState(next);
     const currentSearch = panelSearch.current;
     if (currentSearch.searchParams.has("routine")) {
@@ -701,12 +757,18 @@ export function ShellPage() {
   function updateSnapshot(update: (prev: ThreadSnapshot | null) => ThreadSnapshot | null) {
     commitSnapshot(update(snapshotRef.current));
   }
-  const [pluginsOpen, setPluginsOpen] = useState(false);
   const [connectionsRevision, setConnectionsRevision] = useState(0);
   const connectionsChanged = useCallback(() => setConnectionsRevision((value) => value + 1), []);
-  const [mcpOpen, setMcpOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const [settingsOpen, setSettingsOpen] = useState(() => {
+    const entry = searchParams.get("slackInstallation");
+    return Boolean(entry && !(entry === "settings" && searchParams.get("spaceId")));
+  });
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(() =>
+    searchParams.has("slackInstallation") ? "messaging" : "general",
+  );
+  const [integrationView, setIntegrationView] = useState<IntegrationView>("all");
+  const [integrationEntry, setIntegrationEntry] = useState(0);
+  const [mcpReviewId, setMcpReviewId] = useState<string>();
   const [settingsSpaceId, setSettingsSpaceId] = useState<string | null>(null);
   const [slackOutcome, setSlackOutcome] = useState(
     () => searchParams.get("slackInstallation") ?? undefined,
@@ -715,9 +777,7 @@ export function ShellPage() {
     slackOutcome === "settings" ? searchParams.get("spaceId") : null,
   );
   const [slackEntryUnavailable, setSlackEntryUnavailable] = useState(false);
-  const [messagingSettingsOpen, setMessagingSettingsOpen] = useState(
-    Boolean(slackOutcome && !slackEntrySpaceId),
-  );
+  const messagingSettingsOpen = settingsOpen && settingsSection === "messaging";
   useEffect(() => {
     if (!searchParams.has("slackInstallation")) return;
     const cleaned = new URLSearchParams(searchParams);
@@ -731,6 +791,7 @@ export function ShellPage() {
     SpaceMemoryConfig | null | undefined
   >(undefined);
   const memoryProviderConfigRevision = useRef(0);
+  const [memoryReloadRevision, setMemoryReloadRevision] = useState(0);
   const call = useCallSession();
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
@@ -1102,6 +1163,105 @@ export function ShellPage() {
       ? rightPanelStorageKey(userId, bootstrapMe.spaceId, inGroup ? "group" : "bot", panelTarget)
       : null;
   panelStorageKeyRef.current = panelStorageKey;
+  const openChatLink = useCallback(
+    (href: string) => {
+      const session = parseT3SessionLink(href);
+      if (!session || !panelStorageKey) return false;
+      setT3Session((current) => ({
+        scope: panelStorageKey,
+        session,
+        openCount: (current?.openCount ?? 0) + 1,
+      }));
+      setPanel("t3-session");
+      return true;
+    },
+    [panelStorageKey, setPanel],
+  );
+  const onHandBotId = active?.id;
+  const [onHandRevision, setOnHandRevision] = useState(0);
+  const [onHandSelection, setOnHandSelection] = useState<{
+    scope: string | null;
+    id: string | null;
+  }>();
+  const [onHandData, setOnHandData] = useState<{
+    scope: string;
+    refreshCount?: number;
+    items?: HoldingListItem[];
+    events?: HoldingActivity[];
+    sessions?: BotT3Session[];
+    failed?: boolean;
+  }>();
+  const currentOnHand = onHandData?.scope === panelStorageKey ? onHandData : undefined;
+  const onHandCount = currentOnHand?.items
+    ? currentOnHand.items.filter((item) => item.status === "open" && item.kind !== "standing")
+        .length
+    : (holdingSummaries[onHandBotId ?? ""]?.openCount ?? 0);
+  const selectedHoldingId = onHandSelection?.scope === panelStorageKey ? onHandSelection.id : null;
+  const requestOnHand = useCallback(
+    (id: string) => {
+      setOnHandSelection({ scope: panelStorageKey, id });
+      setPanel("on-hand");
+    },
+    [panelStorageKey, setPanel],
+  );
+  const openHoldingSession = useCallback(
+    (session: BotT3Session) => {
+      if (session.session) openChatLink(t3SessionLink(session.session));
+    },
+    [openChatLink],
+  );
+  useEffect(() => {
+    if (!panelStorageKey || !onHandBotId || !rpc.holdings || !rpc.bots.t3Sessions) return;
+    const scope = panelStorageKey;
+    const id = onHandBotId;
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    let pending = false;
+    async function load() {
+      if (pending) return;
+      pending = true;
+      setOnHandData((previous) => {
+        const current = previous?.scope === scope ? previous : undefined;
+        return { ...current, scope, refreshCount: (current?.refreshCount ?? 0) + 1 };
+      });
+      function update(value: Partial<NonNullable<typeof onHandData>>) {
+        if (controller.signal.aborted) return;
+        setOnHandData((previous) => ({
+          ...(previous?.scope === scope ? previous : {}),
+          ...value,
+          scope,
+        }));
+      }
+      await Promise.allSettled([
+        rpc.holdings
+          .list({ botId: id }, options)
+          .then((items) => update({ items, failed: false }))
+          .catch(() => update({ failed: true })),
+        rpc.holdings.timeline({ botId: id }, options).then(({ events }) => update({ events })),
+        rpc.bots.t3Sessions({ botId: id }, options).then((sessions) => update({ sessions })),
+      ]);
+      pending = false;
+    }
+    void load();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, 15_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [panelStorageKey, onHandBotId, onHandRevision]);
+  function updateOnHand(item: ScratchpadItem | null, id: string) {
+    setOnHandData((previous) => {
+      if (!previous?.items || previous.scope !== panelStorageKey) return previous;
+      const items = item
+        ? previous.items.map((row) => (row.id === id ? { ...item, waitKinds: [] } : row))
+        : previous.items.filter((row) => row.id !== id);
+      return { ...previous, items };
+    });
+    setOnHandRevision((value) => value + 1);
+    void refreshHoldingSummaries();
+  }
   const activeTaughtSkills = taughtSkillsBotId === active?.id ? taughtSkills : [];
   const recordingSkill = activeTaughtSkills.find((skill) => skill.status === "recording") ?? null;
   const routeBotId = useRef<string | undefined>(botId);
@@ -1127,6 +1287,25 @@ export function ShellPage() {
     settingsCurrentSpaceId,
   );
   const settingsOwner = useMemo(() => ({ key: settingsOwnerKey }), [settingsOwnerKey]);
+  const voiceStatusRequest = useRef(0);
+  const refreshSettingsVoiceStatus = useCallback(async () => {
+    const owner = settingsOwner;
+    const spaceId = settingsCurrentSpaceId;
+    const generation = currentSpaceSelectionGeneration();
+    const current = () =>
+      owner === committedSettingsOwner.current &&
+      generation === currentSpaceSelectionGeneration() &&
+      (selectedSpaceId() ?? groupSettingsActor.current.spaceId ?? null) === spaceId;
+    if (!current()) return;
+    const request = ++voiceStatusRequest.current;
+    const client = createSpaceRpc(spaceId, current);
+    try {
+      const status = await Promise.race([client.voice.status(), voiceStatusRefreshTimeout()]);
+      if (request === voiceStatusRequest.current && current()) setVoiceStatus(status);
+    } catch {
+      if (request === voiceStatusRequest.current && current()) setVoiceStatus(null);
+    }
+  }, [settingsOwner, settingsCurrentSpaceId]);
   const sidebarAnnouncements = useSidebarAnnouncements(
     JSON.stringify([settingsOwnerKey, bootstrapMe?.spaceId, currentSpaceSelectionGeneration()]),
   );
@@ -1181,7 +1360,7 @@ export function ShellPage() {
     setSlackEntrySpaceId(null);
     if (spaces.some(({ id }) => id === slackEntrySpaceId)) {
       if (slackEntrySpaceId === creationSpaceId) {
-        setMessagingSettingsOpen(true);
+        openSettings("messaging");
         return;
       }
       if (selectSpace(slackEntrySpaceId)) {
@@ -1200,8 +1379,6 @@ export function ShellPage() {
     spaceId: creationSpaceId,
     enabled: panel === "create",
   });
-  const [creationAppsEditor, setCreationAppsEditor] = useState<typeof botCreationEditor>(null);
-  const [creationMcpEditor, setCreationMcpEditor] = useState<typeof botCreationEditor>(null);
   const [, refreshTemplateExample] = useState(0);
 
   const saveAccountTimezone = useAccountTimezone({
@@ -1256,9 +1433,9 @@ export function ShellPage() {
           setSettingsOpen(true);
         }
       } else if (saved.targetId === targetId) {
-        if (saved.overlayKind === "messaging") setMessagingSettingsOpen(true);
-        if (saved.overlayKind === "plugins") setPluginsOpen(true);
-        if (saved.overlayKind === "mcp") setMcpOpen(true);
+        if (saved.overlayKind === "messaging") openSettings("messaging");
+        if (saved.overlayKind === "plugins") openSettings("integrations");
+        if (saved.overlayKind === "mcp") openSettings("integrations", "sources");
       }
     }
     const selection = selectedSpaceId();
@@ -1274,19 +1451,7 @@ export function ShellPage() {
               targetId: `space:${settingsTargetId ?? creationSpaceId}`,
               section: settingsSection,
             }
-          : messagingSettingsOpen || pluginsOpen || mcpOpen
-            ? {
-                ...scope,
-                version: 1 as const,
-                overlayKind: messagingSettingsOpen
-                  ? ("messaging" as const)
-                  : mcpOpen
-                    ? ("mcp" as const)
-                    : ("plugins" as const),
-                targetId,
-                section: null,
-              }
-            : null;
+          : null;
     return registerPreloadRecoverySnapshot(
       snapshot,
       () =>
@@ -1310,8 +1475,6 @@ export function ShellPage() {
     settingsSection,
     settingsTargetId,
     messagingSettingsOpen,
-    pluginsOpen,
-    mcpOpen,
   ]);
   const groupEditorBinding = useMemo(
     () => ({
@@ -1564,6 +1727,7 @@ export function ShellPage() {
         if (archivedFresh && archived) setArchivedBots(archived);
         if (archivedFresh && archivedGroupList) setArchivedGroups(archivedGroupList);
         if (!botsFresh) return;
+        setExternalConversations(navigation.current.externalConversations ?? []);
         if (
           botOrderEpoch === botOrderEpochRef.current &&
           (replaceBotOrder || (!preserveBotOrder && !savingBotOrderRef.current))
@@ -1580,6 +1744,7 @@ export function ShellPage() {
         setSpaces(navigation.spaces);
         setInitialBotsLoaded(true);
         botsRefreshApplied.current = request;
+        void refreshHoldingSummaries();
         const pageSearch = privatePageSearch(searchParamsRef.current);
         if (
           !pageSearch &&
@@ -2127,18 +2292,32 @@ export function ShellPage() {
   useEffect(() => {
     let cancelled = false;
     const providerConfigRevision = memoryProviderConfigRevision.current;
-    void rpc.memory
+    const selection = currentSpaceSelectionGeneration();
+    const current = () =>
+      !cancelled &&
+      committedSettingsOwner.current === settingsOwner &&
+      currentSpaceSelectionGeneration() === selection &&
+      (selectedSpaceId() ?? groupSettingsActor.current.spaceId ?? null) === settingsCurrentSpaceId;
+    const client = createSpaceRpc(settingsCurrentSpaceId, current);
+    void client.memory
       .providerConfig()
       .then((providerConfig) => {
-        if (!cancelled && memoryProviderConfigRevision.current === providerConfigRevision) {
+        if (current() && memoryProviderConfigRevision.current === providerConfigRevision) {
           setMemoryProviderConfig(providerConfig);
         }
       })
       .catch(() => {
-        if (!cancelled && memoryProviderConfigRevision.current === providerConfigRevision) {
+        if (current() && memoryProviderConfigRevision.current === providerConfigRevision) {
           setMemoryProviderConfig(null);
         }
       });
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsOwner, settingsCurrentSpaceId, memoryReloadRevision]);
+
+  useEffect(() => {
+    let cancelled = false;
     let bootstrapInFlight = false;
     let bootstrapReady = false;
     let bootstrapBlocked = false;
@@ -3094,7 +3273,7 @@ export function ShellPage() {
     [userId],
   );
   const spaceQuery = query.trim();
-  const showSpaceSearch = spaceQuery.length > 0;
+  const showSpaceSearch = sidebarSearchFocused && spaceQuery.length > 0;
 
   useEffect(() => {
     if (!showSpaceSearch) {
@@ -3103,10 +3282,11 @@ export function ShellPage() {
       return;
     }
     const abort = new AbortController();
+    setSearchHits([]);
+    setSearchLoading(true);
     const timer = window.setTimeout(() => {
-      setSearchLoading(true);
       void rpc.search
-        .query({ q: spaceQuery })
+        .query({ q: spaceQuery }, { signal: abort.signal })
         .then((result) => {
           if (!abort.signal.aborted) setSearchHits(result.hits);
         })
@@ -3575,6 +3755,10 @@ export function ShellPage() {
   const threadTarget = inGroup ? `group:${groupId}` : `bot:${active?.id}`;
   const currentThreadConnection =
     threadConnection?.target === threadTarget ? threadConnection : null;
+  const threadDisconnected =
+    !inNewChat &&
+    (currentThreadConnection?.status === "recovering" ||
+      currentThreadConnection?.status === "failed");
   const threadReadPending =
     !currentThreadConnection || currentThreadConnection.status === "loading";
   const transcriptCache = botTranscriptCache.current;
@@ -3822,7 +4006,7 @@ export function ShellPage() {
     return () => {
       cancelled = true;
     };
-  }, [initialBotsLoaded, mentionBotsKey, pluginsOpen, connectionsRevision]);
+  }, [initialBotsLoaded, mentionBotsKey, connectionsRevision]);
 
   useLayoutEffect(() => {
     if (initialBotsLoaded) {
@@ -4034,6 +4218,21 @@ export function ShellPage() {
     },
     [updateComposerDraft],
   );
+  const refreshModelConnection = useCallback(async () => {
+    const selection = currentSpaceSelectionGeneration();
+    const me = await rpc.me();
+    if (selection !== currentSpaceSelectionGeneration()) return;
+    setBootstrapMe((current) =>
+      current?.userId === me.userId && current.spaceId === me.spaceId
+        ? {
+            ...current,
+            needsModel: me.needsModel,
+            defaultModelUnavailable: me.defaultModelUnavailable,
+          }
+        : current,
+    );
+  }, []);
+
   const sendMessage = useCallback(
     async (
       text: string,
@@ -4228,13 +4427,19 @@ export function ShellPage() {
             throw error;
           });
           if (!isCurrentAttempt()) return false;
-          if (!sent?.runId || !sent?.taskId || !Number.isSafeInteger(sent.seq) || sent.seq < 0) {
+          if (
+            !sent ||
+            !Number.isSafeInteger(sent.seq) ||
+            sent.seq < 0 ||
+            (!("modelRequired" in sent && sent.modelRequired === true) &&
+              !("runId" in sent && sent.runId && sent.taskId))
+          ) {
             throw new Error(t`Send not confirmed. Your draft is kept.`);
           }
           if (!newChat && !reroutedToGroup && stillHere()) {
             setSentMessageScroll({ scope: originThreadKey, seq: sent.seq });
           }
-          if (botTarget && stillHere()) {
+          if (botTarget && stillHere() && "runId" in sent) {
             updateSnapshot((current) =>
               applyThreadSendReceipt(
                 current,
@@ -4247,6 +4452,9 @@ export function ShellPage() {
                 terminalRunReceipts.current,
               ),
             );
+          }
+          if (botTarget && stillHere() && "modelRequired" in sent) {
+            void refreshModelConnection().catch(() => undefined);
           }
           if (sent.deliveredImageHandling && sent.deliveredImageHandling !== input.imageHandling) {
             // The nonce was acknowledged, but the requested change was not sent.
@@ -4312,6 +4520,7 @@ export function ShellPage() {
       bootstrapMe?.spaceId,
       userId,
       flushPendingBrowserNotifications,
+      refreshModelConnection,
       navigate,
       t,
       pages,
@@ -4501,8 +4710,15 @@ export function ShellPage() {
     writeBotsSidebarCollapsed(userId, collapsed);
   }
 
-  function openSettings(section: SettingsSection = "general") {
+  function openSettings(
+    section: SettingsSection = "general",
+    view: IntegrationView = "all",
+    reviewServerId?: string,
+  ) {
     setSettingsSpaceId(null);
+    setIntegrationView(view);
+    setIntegrationEntry((value) => value + 1);
+    setMcpReviewId(reviewServerId);
     setSettingsSection(section);
     setSettingsOpen(true);
   }
@@ -4802,7 +5018,10 @@ export function ShellPage() {
         setRestoredPanelKey(null);
         return;
       }
-      pendingPanelRestore.current = readRightPanelState(panelStorageKey);
+      pendingPanelRestore.current = readRightPanelState(
+        panelStorageKey,
+        inGroup ? null : "on-hand",
+      );
     }
     const saved = pendingPanelRestore.current;
     if (!saved) return;
@@ -4821,6 +5040,7 @@ export function ShellPage() {
       resetRoutineEditor(routine ?? null);
     }
     pendingPanelRestore.current = null;
+    setRestoredOnHand(next === "on-hand");
     setPanelState(next);
     setRestoredPanelKey(panelStorageKey);
   }, [
@@ -4857,16 +5077,6 @@ export function ShellPage() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [computerOpen]);
-
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (!isCommandPaletteHotkey(event)) return;
-      event.preventDefault();
-      setCommandPaletteOpen((open) => !open);
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
 
   useEffect(() => {
     const heartbeatBotId = computerBot?.id ?? active?.id;
@@ -5184,15 +5394,18 @@ export function ShellPage() {
     showComputerRecoveryHint;
 
   const userName = session.data?.user.name ?? t`You`;
-  const panelVisible = Boolean(panel && (active || activeGroup || panel === "create"));
-  const { layout, resizePanel, isDesktop } = useDesktopWorkspaceLayout({
+  const responsiveOnHand = panel === "on-hand" && restoredOnHand;
+  const { layout, resizePanel, isDesktop, panelVisible } = useDesktopWorkspaceLayout({
     sidebarCollapsed: botsSidebarCollapsed,
-    panelOpen: panelVisible,
+    panelOpen: Boolean(panel && (active || activeGroup || panel === "create")),
+    panelRequiresWideLayout: responsiveOnHand,
   });
   const compactSidebar = isDesktop && layout.sidebarCollapsed;
+  const desktop = desktopBridge();
   const currentSpace = spaces.find((space) => space.id === bootstrapMe?.spaceId);
   const currentSpaceName = currentSpace?.name ?? t`My space`;
-  const expandSidebar = () => {
+  const groupMembers = activeSnapshot?.members ?? activeGroup?.members ?? [];
+  const expandSidebar = useCallback(() => {
     if (
       compactSidebar &&
       panelVisible &&
@@ -5204,7 +5417,26 @@ export function ShellPage() {
     )
       setPanel(null);
     setBotsSidebarCollapsedPref(false);
-  };
+  }, [compactSidebar, panelVisible, setPanel, userId]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (!isCommandPaletteHotkey(event)) return;
+      event.preventDefault();
+      if (!isDesktop) {
+        setCommandPaletteOpen((open) => !open);
+        return;
+      }
+      if (compactSidebar) {
+        expandSidebar();
+        requestAnimationFrame(() => sidebarSearchRef.current?.focus());
+      } else {
+        sidebarSearchRef.current?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [compactSidebar, expandSidebar, isDesktop]);
 
   const shell = (
     <div
@@ -5273,15 +5505,11 @@ export function ShellPage() {
         data-testid="bots-sidebar"
         data-collapsed={compactSidebar ? "true" : "false"}
         data-sidebar-compact={compactSidebar ? "true" : "false"}
-        className={`absolute inset-y-0 start-0 z-40 flex w-[calc(100%-48px)] max-w-[316px] shrink-0 flex-col border-e border-sidebar-border bg-sidebar transition-[transform,width] md:static md:z-auto md:translate-x-0 md:max-w-none ${
+        style={{ "--sidebar-width": `${layout.sidebarWidth}px` } as CSSProperties}
+        className={`absolute inset-y-0 start-0 z-40 flex w-[calc(100%-48px)] max-w-[316px] shrink-0 flex-col border-e border-border bg-sidebar transition-[transform,width] md:static md:z-auto md:w-(--sidebar-width) md:translate-x-0 md:max-w-none ${
           mobileSidebarOpen ? "translate-x-0" : "-translate-x-full rtl:translate-x-full"
-        } ${compactSidebar ? "md:w-[88px]" : "md:w-[280px]"}`}
+        }`}
       >
-        {desktopBridge() ? (
-          <div className="app-drag flex h-9 shrink-0 items-center px-2">
-            <WindowChrome />
-          </div>
-        ) : null}
         <div
           role="status"
           aria-live="polite"
@@ -5292,10 +5520,21 @@ export function ShellPage() {
           {sidebarAnnouncements.text}
         </div>
         <div
-          className={`app-drag flex h-16 shrink-0 items-center ${compactSidebar ? "justify-center px-2" : "justify-between px-5"}`}
+          className={cn(
+            "app-drag workspace-header relative flex items-center",
+            compactSidebar
+              ? desktop
+                ? "justify-end px-1 pt-5"
+                : "justify-center px-2"
+              : "justify-between ps-[18px] pe-3",
+          )}
         >
-          {!compactSidebar ? (
-            <CogineBotWordmark className="h-auto max-h-6 w-32 text-foreground" />
+          {desktop ? (
+            <div className={compactSidebar ? "absolute start-1 top-4" : undefined}>
+              <WindowChrome />
+            </div>
+          ) : !compactSidebar ? (
+            <CogineBotWordmark className="h-auto max-h-6 w-24 text-foreground" />
           ) : null}
           <button
             type="button"
@@ -5315,13 +5554,13 @@ export function ShellPage() {
             )}
           </button>
         </div>
-        <div className={compactSidebar ? "px-5 pb-2" : "px-3 pb-2"}>
+        <div className={compactSidebar ? "px-5" : "px-2.5"}>
           <Popover open={spacePickerOpen} onOpenChange={setSpacePickerOpen}>
             <PopoverTrigger
               data-testid="space-menu-trigger"
               aria-label={t`Switch space`}
               title={currentSpaceName}
-              className={`flex w-full items-center rounded-lg text-[12px] text-foreground hover:bg-sidebar-accent ${compactSidebar ? "h-9 justify-center" : "gap-3 px-2 py-2"}`}
+              className={`flex h-9 w-full items-center rounded-lg text-[13px] text-foreground hover:bg-sidebar-hover ${compactSidebar ? "justify-center" : "gap-2 px-2"}`}
               onContextMenu={(event) => {
                 if (spaces.length !== 1 || !currentSpace) return;
                 event.preventDefault();
@@ -5366,13 +5605,13 @@ export function ShellPage() {
               <PopoverContent
                 side="bottom"
                 align="start"
-                className="w-60 max-w-[calc(100vw-2rem)] gap-0 rounded-xl p-1.5 text-[12px] data-closed:animate-none"
+                className="w-[260px] max-w-[calc(100vw-2rem)] gap-0 rounded-[14px] p-1.5 text-sm shadow-pop data-closed:animate-none"
               >
                 {spaces.map((space) => (
                   <Button
                     key={space.id}
                     variant="ghost"
-                    className="h-9 w-full justify-start gap-2 font-normal text-[12px]"
+                    className="h-9 w-full justify-start gap-2 rounded-lg text-sm font-normal"
                     onClick={() => {
                       setSpacePickerOpen(false);
                       const firstBot = space.bots[0];
@@ -5398,7 +5637,7 @@ export function ShellPage() {
                 <Button
                   data-testid="create-new-space"
                   variant="ghost"
-                  className="h-9 w-full justify-start gap-2 text-[12px] font-normal"
+                  className="h-9 w-full justify-start gap-2 rounded-lg text-sm font-normal"
                   onClick={() => {
                     setSpacePickerOpen(false);
                     setNewSpaceOpen(true);
@@ -5407,10 +5646,23 @@ export function ShellPage() {
                   <Plus size={15} className="text-muted-foreground" />
                   <Trans>Create space</Trans>
                 </Button>
+                {currentSpace ? (
+                  <Button
+                    variant="ghost"
+                    className="h-9 w-full justify-start gap-2 rounded-lg text-sm font-normal"
+                    onClick={() => {
+                      setSpacePickerOpen(false);
+                      openSettings("models");
+                    }}
+                  >
+                    <Settings size={15} className="text-muted-foreground" />
+                    <Trans>Space settings</Trans>
+                  </Button>
+                ) : null}
                 {currentSpace?.canRename ? (
                   <Button
                     variant="ghost"
-                    className="h-9 w-full justify-start gap-2 text-[12px] font-normal"
+                    className="h-9 w-full justify-start gap-2 rounded-lg text-sm font-normal"
                     onClick={() => {
                       setSpacePickerOpen(false);
                       setRenameSpaceTarget(currentSpace);
@@ -5423,7 +5675,7 @@ export function ShellPage() {
                 {currentSpace?.canDelete ? (
                   <Button
                     variant="ghost"
-                    className="h-9 w-full justify-start gap-2 text-[12px] font-normal text-destructive"
+                    className="h-9 w-full justify-start gap-2 rounded-lg text-sm font-normal text-destructive hover:text-destructive"
                     onClick={() => {
                       setSpacePickerOpen(false);
                       setDeleteSpaceTarget(currentSpace);
@@ -5437,8 +5689,12 @@ export function ShellPage() {
             ) : null}
           </Popover>
         </div>
-        <div
-          className={`flex shrink-0 gap-1 pb-3 ${compactSidebar ? "flex-col items-center px-3" : "items-center px-3"}`}
+        <fieldset
+          className={`relative flex min-w-0 shrink-0 gap-1.5 border-0 px-2.5 pt-2 pb-2.5 ${compactSidebar ? "flex-col items-center" : "items-center"}`}
+          onBlur={(event) => {
+            if (isDesktop && !event.currentTarget.contains(event.relatedTarget))
+              setSidebarSearchFocused(false);
+          }}
         >
           {compactSidebar ? (
             <button
@@ -5457,7 +5713,7 @@ export function ShellPage() {
           ) : (
             <InputGroup
               data-testid="sidebar-search"
-              className="h-8 min-w-0 flex-1 rounded-lg border-border bg-transparent text-muted-foreground focus-within:border-ring"
+              className="h-9 min-w-0 flex-1 rounded-md border-border bg-card text-fg2 focus-within:border-ring dark:bg-card"
             >
               <InputGroupAddon>
                 <Search size={14} strokeWidth={1.7} />
@@ -5466,21 +5722,45 @@ export function ShellPage() {
                 ref={sidebarSearchRef}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
+                onFocus={() => setSidebarSearchFocused(true)}
+                onKeyDown={(event) => {
+                  if (!showSpaceSearch) return;
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setQuery("");
+                  } else if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    document.querySelector<HTMLButtonElement>("[data-space-search-hit]")?.focus();
+                  }
+                }}
                 placeholder={t`Search`}
                 autoComplete="off"
                 name="sidebar-search"
-                className="text-[12px]"
+                className="text-[13px]"
               />
               <InputGroupAddon align="inline-end">
-                <span className="text-[10px] text-muted-foreground">
+                <span className="text-xs text-muted-foreground group-focus-within/input-group:invisible">
                   {navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}
                 </span>
               </InputGroupAddon>
             </InputGroup>
           )}
+          {showSpaceSearch && isDesktop && !compactSidebar ? (
+            <SpaceSearchResults
+              floating
+              query={spaceQuery}
+              hits={searchHits}
+              loading={searchLoading}
+              onEscape={() => {
+                setQuery("");
+                sidebarSearchRef.current?.focus();
+              }}
+              onSelect={(hit) => void jumpToSearchHit(hit)}
+            />
+          ) : null}
           <Popover open={createMenuOpen} onOpenChange={setCreateMenuOpen}>
             <PopoverTrigger
-              className="grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+              className="grid size-9 shrink-0 place-items-center rounded-md border border-border bg-card text-fg2 hover:bg-accent hover:text-foreground"
               title={t`Create`}
               aria-label={t`Create`}
               data-testid="create-menu-trigger"
@@ -5523,7 +5803,7 @@ export function ShellPage() {
               </PopoverContent>
             ) : null}
           </Popover>
-        </div>
+        </fieldset>
         {botOrderStatus ? (
           <div
             role="status"
@@ -5536,10 +5816,15 @@ export function ShellPage() {
         <div
           className={`rk-scroll flex flex-1 flex-col gap-0.5 overflow-y-auto pb-2.5 ${compactSidebar ? "px-3" : "px-2.5"}`}
         >
-          {showSpaceSearch && !compactSidebar ? (
+          {showSpaceSearch && !isDesktop ? (
             <SpaceSearchResults
+              query={spaceQuery}
               hits={searchHits}
               loading={searchLoading}
+              onEscape={() => {
+                setQuery("");
+                sidebarSearchRef.current?.focus();
+              }}
               onSelect={(hit) => void jumpToSearchHit(hit)}
             />
           ) : (
@@ -5561,7 +5846,7 @@ export function ShellPage() {
                   group.kind === "unassigned" && group.baseTitle
                     ? t`Unassigned`
                     : pinnedSection
-                      ? null
+                      ? t`Pinned`
                       : group.baseTitle;
                 const collapsible = !pinnedSection && Boolean(group.baseTitle);
                 const collapsed =
@@ -5689,8 +5974,12 @@ export function ShellPage() {
                     ) : null}
                     {!compactSidebar && displayTitle ? (
                       <div className="pt-3 pb-0.5">
-                        {renameSectionTarget?.section.id === group.sectionId &&
-                        renameSectionTarget.spaceId === group.spaceId ? (
+                        {pinnedSection ? (
+                          <div className="flex h-[30px] items-center px-2 text-xs text-muted-foreground">
+                            {displayTitle}
+                          </div>
+                        ) : renameSectionTarget?.section.id === group.sectionId &&
+                          renameSectionTarget.spaceId === group.spaceId ? (
                           <InlineSectionName
                             key={`${group.spaceId}:${group.sectionId}`}
                             defaultValue={renameSectionTarget.section.name}
@@ -5750,7 +6039,10 @@ export function ShellPage() {
                                   group.sectionId,
                                   group.spaceId,
                                   event.currentTarget,
-                                  { x: event.clientX, y: event.clientY },
+                                  {
+                                    x: event.clientX,
+                                    y: event.clientY,
+                                  },
                                 );
                               else if (group.kind !== "unassigned" && hasSpaceActions) {
                                 spaceMenuAnchor.current = event.currentTarget;
@@ -5772,7 +6064,10 @@ export function ShellPage() {
                                   group.sectionId,
                                   group.spaceId,
                                   event.currentTarget,
-                                  { x: rect.left, y: rect.bottom },
+                                  {
+                                    x: rect.left,
+                                    y: rect.bottom,
+                                  },
                                 );
                               } else if (event.key === "F2" && group.sectionId) {
                                 event.preventDefault();
@@ -5795,7 +6090,13 @@ export function ShellPage() {
                           const selected =
                             (item.kind === "bot" && !inGroup && active?.id === item.chat.id) ||
                             (item.kind === "group" && inGroup && activeGroup?.id === item.chat.id);
-                          const rosterLine = item.chat.preview ?? "";
+                          const holdingLine =
+                            item.kind === "bot"
+                              ? formatBotHoldingSummary(holdingSummaries[item.chat.id])
+                              : null;
+                          const rosterLine = holdingLine ?? item.chat.preview ?? "";
+                          const summary =
+                            item.kind === "bot" ? holdingSummaries[item.chat.id] : undefined;
                           return (
                             <div
                               key={`${item.kind}:${item.chat.id}`}
@@ -5960,7 +6261,11 @@ export function ShellPage() {
                                   });
                                 }}
                                 name={item.chat.name}
+                                pinned={pinnedSection}
                                 preview={rosterLine}
+                                previewWarning={Boolean(
+                                  summary?.ownerAttentionTitle || summary?.attentionTitle,
+                                )}
                                 bot={item.kind === "bot"}
                                 compact={compactSidebar}
                                 selected={selected}
@@ -5981,7 +6286,7 @@ export function ShellPage() {
                                     <BotAvatar
                                       color={item.chat.color}
                                       identity={item.chat.id}
-                                      size={38}
+                                      size={36}
                                       status={item.chat.status}
                                     />
                                   ) : (
@@ -5991,11 +6296,88 @@ export function ShellPage() {
                                           ? (activeSnapshot.members ?? item.chat.members)
                                           : item.chat.members
                                       }
-                                      size={38}
+                                      size={36}
                                     />
                                   )
                                 }
                               />
+                              {selected && item.kind === "bot" && !compactSidebar && active ? (
+                                <div
+                                  className="ms-10 border-s border-border ps-2"
+                                  data-testid="selected-bot-conversations"
+                                >
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    className="w-full justify-between px-2 font-normal"
+                                    onClick={() => setPeerConversation(null)}
+                                  >
+                                    <MessageSquare className="size-3.5 text-muted-foreground" />
+                                    <span className="flex-1 text-start">
+                                      <Trans>Main chat</Trans>
+                                    </span>
+                                    <span className="text-muted-foreground">
+                                      {formatRelativeTime(active.updatedAt)}
+                                    </span>
+                                  </Button>
+                                  <div className="ms-3">
+                                    {currentOnHand?.sessions?.map((session) => (
+                                      <Button
+                                        key={session.id}
+                                        variant="ghost"
+                                        size="xs"
+                                        className="w-full justify-between gap-2 px-2 font-normal"
+                                        disabled={!session.session}
+                                        title={session.title || t`T3 session`}
+                                        onClick={() => openHoldingSession(session)}
+                                      >
+                                        <span className="truncate">
+                                          {session.title || t`T3 session`}
+                                        </span>
+                                        <SessionStatus session={session} />
+                                      </Button>
+                                    ))}
+                                  </div>
+                                  {groups
+                                    .filter((group) =>
+                                      group.members.some((member) => member.botId === active.id),
+                                    )
+                                    .map((group) => (
+                                      <Link
+                                        key={group.id}
+                                        to={`/app/g/${group.id}`}
+                                        className={buttonVariants({
+                                          variant: "ghost",
+                                          size: "xs",
+                                          className:
+                                            "w-full justify-start gap-1.5 px-2 font-normal",
+                                        })}
+                                      >
+                                        <Users className="size-3.5 shrink-0 text-muted-foreground" />
+                                        <span className="truncate">{group.name}</span>
+                                      </Link>
+                                    ))}
+                                  {externalConversations
+                                    .filter((conversation) => conversation.botId === active.id)
+                                    .map((conversation) => (
+                                      <Button
+                                        key={conversation.id}
+                                        variant="ghost"
+                                        size="xs"
+                                        className="w-full justify-start gap-1.5 px-2 font-normal"
+                                        onClick={() => openSettings("messaging")}
+                                      >
+                                        <span className="text-muted-foreground">
+                                          {conversation.provider}
+                                        </span>
+                                        <span className="truncate">
+                                          {conversation.displayName ||
+                                            conversation.participantNames.join(", ")}
+                                        </span>
+                                      </Button>
+                                    ))}
+                                </div>
+                              ) : null}
                             </div>
                           );
                         })}
@@ -6125,16 +6507,22 @@ export function ShellPage() {
           ) : null}
         </div>
         <div
-          className={`mx-2.5 flex shrink-0 border-t border-sidebar-border py-2 ${compactSidebar ? "flex-col-reverse items-center gap-1" : "items-center justify-between"}`}
+          className={`mx-2.5 flex shrink-0 border-t border-border px-1.5 ${compactSidebar ? "flex-col-reverse items-center gap-1 py-2" : "h-[60px] items-center justify-between"}`}
         >
           <Popover open={menuOpen} onOpenChange={setMenuOpen}>
             <PopoverTrigger
               data-testid="user-menu-trigger"
               aria-label={userName}
               title={userName}
-              className="grid size-10 shrink-0 place-items-center rounded-full hover:bg-sidebar-accent"
+              className={cn(
+                "flex min-w-0 items-center gap-2 rounded-lg hover:bg-sidebar-hover",
+                compactSidebar ? "size-10 justify-center" : "text-start",
+              )}
             >
               <AccountAvatar size={32} />
+              {!compactSidebar ? (
+                <span className="truncate text-sm font-medium">{userName}</span>
+              ) : null}
             </PopoverTrigger>
             {menuOpen ? (
               <PopoverContent
@@ -6188,7 +6576,7 @@ export function ShellPage() {
                   className="h-9 w-full justify-start gap-2 text-[12px] font-normal"
                   onClick={() => {
                     setMenuOpen(false);
-                    setPluginsOpen(true);
+                    openSettings("integrations");
                   }}
                 >
                   <LayoutGrid size={16} className="text-muted-foreground" />
@@ -6309,7 +6697,12 @@ export function ShellPage() {
             peerConversation && "pointer-events-none invisible absolute inset-0",
           )}
         >
-          <div className="app-drag flex items-center justify-between gap-3 border-b border-sidebar-border px-3 py-[17px] md:px-[22px]">
+          <div
+            className={cn(
+              "app-drag workspace-header flex items-center justify-between gap-3 px-3 md:ps-[22px] md:pe-4",
+              inNewChat && "h-auto min-h-14 items-start py-3",
+            )}
+          >
             {inNewChat ? (
               <>
                 <ChatRecipients
@@ -6349,42 +6742,51 @@ export function ShellPage() {
                     >
                       <Menu size={19} strokeWidth={1.7} />
                     </button>
-                    <button
-                      type="button"
-                      data-testid="bot-settings-trigger"
-                      onClick={() => setPanel(inGroup ? "group-settings" : "settings")}
-                      className="app-no-drag flex min-w-0 items-center gap-3"
-                    >
-                      {inGroup ? (
-                        <GroupAvatar
-                          members={activeSnapshot?.members ?? activeGroup?.members ?? []}
-                          size={26}
-                        />
-                      ) : active ? (
-                        <BotAvatar
-                          color={active.color}
-                          identity={active.id}
-                          size={26}
-                          status={active.status}
-                        />
-                      ) : null}
-                      {!inGroup ? (
-                        <span className="min-w-0">
-                          <span
-                            className="block truncate text-[16px] font-medium text-foreground"
-                            dir="auto"
-                          >
-                            {inGroup
-                              ? (activeGroup?.name ?? activeSnapshot?.groupName ?? t`Group`)
-                              : (active?.name ?? t`Select a bot`)}
+                    {active || inGroup ? (
+                      <button
+                        type="button"
+                        data-testid="bot-settings-trigger"
+                        aria-label={inGroup ? t`Group settings` : active?.name}
+                        aria-describedby={
+                          !inGroup && active?.title ? "workspace-bot-title" : undefined
+                        }
+                        onClick={() => setPanel(inGroup ? "group-settings" : "settings")}
+                        className="app-no-drag flex min-w-0 items-center gap-3"
+                      >
+                        {inGroup ? (
+                          <GroupAvatar members={groupMembers} size={28} />
+                        ) : active ? (
+                          <BotAvatar
+                            color={active.color}
+                            identity={active.id}
+                            size={28}
+                            status={active.status}
+                          />
+                        ) : null}
+                        {!inGroup ? (
+                          <span className="flex min-w-0 items-baseline gap-2">
+                            <span
+                              className="min-w-0 truncate text-[15px] font-medium text-foreground"
+                              dir="auto"
+                            >
+                              {active?.name ?? t`Select a bot`}
+                            </span>
+                            {active?.title ? (
+                              <span
+                                id="workspace-bot-title"
+                                className="hidden truncate text-[13px] text-fg2 md:inline"
+                              >
+                                {active.title}
+                              </span>
+                            ) : null}
                           </span>
-                        </span>
-                      ) : null}
-                    </button>
+                        ) : null}
+                      </button>
+                    ) : null}
                     {inGroup ? (
                       <GroupTitle
                         key={activeGroup?.id ?? groupId}
-                        className="text-[16px]"
+                        className="text-[15px]"
                         name={activeGroup?.name ?? activeSnapshot?.groupName ?? t`Group`}
                         onRename={async (name) => {
                           const actor = groupSettingsActor.current;
@@ -6395,25 +6797,52 @@ export function ShellPage() {
                         }}
                       />
                     ) : null}
+                    {inGroup && groupMembers.length > 0 ? (
+                      <span className="hidden shrink-0 text-[13px] text-fg2 md:inline">
+                        <Plural value={groupMembers.length} one="# bot" other="# bots" />
+                      </span>
+                    ) : null}
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
+                  {!inGroup && active ? (
+                    <Button
+                      className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
+                      variant="ghost"
+                      size="sm"
+                      aria-expanded={panel === "on-hand" && panelVisible}
+                      onClick={() => {
+                        setOnHandSelection(undefined);
+                        setPanel(panel === "on-hand" && panelVisible ? null : "on-hand");
+                      }}
+                    >
+                      <Trans>On hand</Trans>
+                      {onHandCount > 0 ? (
+                        <span className="text-xs tabular-nums text-muted-foreground">
+                          {onHandCount}
+                        </span>
+                      ) : null}
+                    </Button>
+                  ) : null}
                   {active || activeGroup ? (
                     <Button
-                      className="app-no-drag"
+                      className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                       variant="ghost"
                       size="sm"
                       aria-label={t`Pages`}
                       aria-expanded={panel === "pages"}
                       onClick={() => setPanel(panel === "pages" ? null : "pages")}
                     >
+                      <Layers className="size-4" />
                       <Trans>Pages</Trans>
                     </Button>
                   ) : null}
                   {!inGroup && active ? (
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="sm"
                       title={t`Agent computer`}
+                      aria-expanded={panel === "computer"}
                       onClick={() => {
                         const next = panel === "computer" ? null : "computer";
                         setPanel(next);
@@ -6422,11 +6851,13 @@ export function ShellPage() {
                           void refreshThread(active.id).catch(() => undefined);
                         }
                       }}
-                      data-active={panel === "computer" ? "" : undefined}
-                      className="app-no-drag grid h-[30px] w-[34px] place-items-center rounded-[9px] hover:bg-accent data-active:bg-accent"
+                      className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                     >
-                      <Monitor size={18} strokeWidth={1.6} className="text-foreground/75" />
-                    </button>
+                      <Monitor className="size-4" strokeWidth={1.6} />
+                      <span className="hidden md:inline">
+                        <Trans>Computer</Trans>
+                      </span>
+                    </Button>
                   ) : null}
                 </div>
               </>
@@ -6484,9 +6915,10 @@ export function ShellPage() {
             <div
               role="status"
               data-testid="bootstrap-status"
-              className="flex items-center justify-center gap-3 px-4 py-2 text-[12px] text-muted-foreground"
+              className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-4 text-[13px] text-fg2 md:px-[22px]"
             >
-              <span>
+              <TriangleAlert aria-hidden="true" className="size-4 shrink-0 text-warning" />
+              <span className="flex-1 truncate">
                 {bootstrapLoad.error && !isRecoverableReadError(bootstrapLoad.error)
                   ? errorText(bootstrapLoad.error, t`Could not load this chat.`)
                   : t`Waiting for connection`}
@@ -6497,35 +6929,53 @@ export function ShellPage() {
                 disabled={bootstrapLoad.pending}
                 onClick={() => retryBootstrap.current()}
               >
-                <Trans>Retry</Trans>
+                <Trans>Retry now</Trans>
               </Button>
             </div>
           ) : !inNewChat &&
-            currentThreadConnection &&
-            (!active || currentThreadConnection.status !== "loading") &&
-            currentThreadConnection.status !== "ready" ? (
+            (threadDisconnected || (!active && currentThreadConnection?.status === "loading")) ? (
             <div
               role="status"
               data-testid="connection-status"
-              className="flex items-center justify-center gap-3 px-4 py-2 text-[12px] text-muted-foreground"
+              className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-4 text-[13px] text-fg2 md:px-[22px]"
             >
-              <span>
-                {currentThreadConnection.error ??
+              <TriangleAlert
+                aria-hidden="true"
+                className={cn(
+                  "size-4 shrink-0",
+                  currentThreadConnection?.status === "failed"
+                    ? "text-destructive"
+                    : "text-warning",
+                )}
+              />
+              <span className="flex-1 truncate">
+                {currentThreadConnection?.error ??
                   (activeSnapshot ? t`Reconnecting` : t`Waiting for connection`)}
               </span>
               <Button variant="ghost" size="sm" onClick={retryCurrentThread}>
-                <Trans>Retry</Trans>
+                <Trans>Retry now</Trans>
               </Button>
             </div>
           ) : null}
           {inNewChat ? (
             <div data-testid="pending-group-chat" className="min-h-0 flex-1" />
           ) : !active && !activeGroup && initialBotsLoaded ? (
-            <div className="grid flex-1 place-items-center">
-              <Button disabled={!bootstrapMe} onClick={() => setPanel("create")}>
-                <Plus size={16} aria-hidden="true" />
-                <Trans>Create new Bot</Trans>
-              </Button>
+            <div className="grid flex-1 place-items-center px-6">
+              <div className="flex flex-col items-center gap-3 text-center">
+                <div className="grid size-16 place-items-center rounded-[18px] bg-muted text-fg2">
+                  <Plus size={27} aria-hidden="true" />
+                </div>
+                <h1 className="text-xl font-semibold">
+                  <Trans>Create your first bot</Trans>
+                </h1>
+                <p className="text-sm text-fg2">
+                  <Trans>Give it a name and a job.</Trans>
+                </p>
+                <Button disabled={!bootstrapMe} onClick={() => setPanel("create")}>
+                  <Plus size={16} aria-hidden="true" />
+                  <Trans>Create new Bot</Trans>
+                </Button>
+              </div>
             </div>
           ) : (
             <Transcript
@@ -6550,12 +7000,16 @@ export function ShellPage() {
               showToolActivity={showToolActivity}
               olderCursor={activeSnapshot?.olderCursor ?? null}
               loadingOlder={loadingOlder}
+              holdingItems={currentOnHand?.items}
+              holdingActivity={currentOnHand?.events?.length ? currentOnHand.events : undefined}
+              onOpenHolding={requestOnHand}
               answerableAskMessageId={answerableAskMessageId}
               answerableApprovalMessageIds={answerableApprovalMessageIds}
               workingStatus={workingStatus}
               quotaWaits={quotaWaits}
               onLoadOlder={loadOlder}
               onOpenBot={openBot}
+              onOpenLink={openChatLink}
               onAnswer={answerMessage}
               delegatedApprovals={delegatedApprovals}
               onAnswerDelegated={answerDelegated}
@@ -6579,6 +7033,11 @@ export function ShellPage() {
               onRefresh={refreshActiveThread}
               onBotChanged={refreshBots}
               onConnectionsChanged={connectionsChanged}
+              modelConnected={
+                bootstrapMe?.needsModel === false && !bootstrapMe.defaultModelUnavailable
+              }
+              onConnectModel={() => openSettings("models")}
+              onReviewMcp={(serverId) => openSettings("integrations", "sources", serverId)}
               onAddRoutine={addSkillRoutine}
               canSpeakBot={canSpeakBot}
               speakingMessageId={speakingMessageId}
@@ -6610,7 +7069,7 @@ export function ShellPage() {
               active={!peerConversation}
               draftState={composerDraft}
               onDraftChange={updateComposerDraft}
-              historyMessages={activeSnapshot ? transcriptMessages : undefined}
+              historyMessages={transcriptMessages}
               onLoadOlderHistory={activeSnapshot?.olderCursor == null ? undefined : loadOlder}
               activeName={
                 inNewChat
@@ -6623,6 +7082,7 @@ export function ShellPage() {
                     : active?.name
               }
               running={composerRunning}
+              disconnected={threadDisconnected}
               disabled={
                 !draftScopeKey ||
                 Boolean(recordingSkill) ||
@@ -6747,8 +7207,39 @@ export function ShellPage() {
         layout={layout}
         onWidthChange={resizePanel}
         open={panelVisible}
-        panel={panel ?? "closed"}
+        animateWidth={!responsiveOnHand}
+        panel={panelVisible ? (panel ?? "closed") : "closed"}
       >
+        {panel === "t3-session" && t3Session?.scope === panelStorageKey && bootstrapMe ? (
+          <T3SessionPanel
+            key={t3Session.openCount}
+            session={t3Session.session}
+            spaceId={bootstrapMe.spaceId}
+            onClose={() => setPanel(null)}
+          />
+        ) : null}
+        {panel === "on-hand" && panelVisible && active ? (
+          <OnHandPanel
+            key={panelStorageKey}
+            bot={active}
+            bots={bots}
+            items={currentOnHand?.items}
+            loadFailed={Boolean(currentOnHand?.failed)}
+            selectedId={selectedHoldingId}
+            onSelect={(id) => setOnHandSelection({ scope: panelStorageKey, id })}
+            onClose={() => setPanel(null)}
+            onMutate={updateOnHand}
+            onOpenSession={openHoldingSession}
+            routines={activeRoutines}
+            onOpenRoutine={(routine) => {
+              resetRoutineEditor(routine);
+              setPanel("routine");
+            }}
+            askMessage={transcriptMessages.find((message) => message.id === answerableAskMessageId)}
+            onAnswer={answerMessage}
+            activityRevision={currentOnHand?.refreshCount ?? 0}
+          />
+        ) : null}
         {panel === "settings" && active ? (
           <BotSettings
             key={active.id}
@@ -6832,11 +7323,20 @@ export function ShellPage() {
             }}
             onClear={() => setClearTarget({ kind: "bot", chat: active })}
             onClose={() => setPanel(null)}
-            onShowComputer={() => setPanel("computer")}
           />
         ) : null}
-        {panel && panel !== "settings" && (active || activeGroup || panel === "create") ? (
-          <div className="rk-scroll h-full w-full overflow-y-auto px-5 py-[17px]">
+        {panel &&
+        panel !== "settings" &&
+        panel !== "t3-session" &&
+        panel !== "on-hand" &&
+        (active || activeGroup || panel === "create") ? (
+          <div
+            className={
+              panel === "create"
+                ? "h-full w-full overflow-hidden"
+                : "rk-scroll h-full w-full overflow-y-auto px-5 py-[17px]"
+            }
+          >
             {panel !== "routine" &&
             panel !== "create" &&
             panel !== "create-group" &&
@@ -7082,7 +7582,7 @@ export function ShellPage() {
                 creation={botCreationEditor.creation}
                 onCreated={publishCreatedBot}
                 onOpen={openCreatedBot}
-                onConnectEmail={() => setCreationAppsEditor(botCreationEditor)}
+                onConnectEmail={() => openSettings("integrations")}
                 packageImport={
                   creationSpaceId
                     ? {
@@ -7096,7 +7596,7 @@ export function ShellPage() {
                           navigate(`/app/${botId}`);
                           setPanel(null);
                         },
-                        onConnections: () => setCreationAppsEditor(botCreationEditor),
+                        onConnections: () => openSettings("integrations"),
                       }
                     : undefined
                 }
@@ -7138,7 +7638,7 @@ export function ShellPage() {
                 }}
                 connectionsRevision={connectionsRevision}
                 scopeKey={active.id}
-                onOpenApplications={() => setPluginsOpen(true)}
+                onOpenApplications={() => openSettings("integrations")}
                 onAddKey={() => openSettings("models")}
                 saving={savingRoutine}
                 running={runningRoutine}
@@ -7473,7 +7973,7 @@ export function ShellPage() {
               aria-label={t`Actions for space`}
               align="start"
               sideOffset={0}
-              className="w-[220px]"
+              className="w-[260px] rounded-[14px] border border-border p-1.5 shadow-pop ring-0 [&_[data-slot=dropdown-menu-item]]:h-9 [&_[data-slot=dropdown-menu-item]]:rounded-lg"
             >
               {spaceMenuTarget ? (
                 <DropdownMenuItem
@@ -7875,50 +8375,6 @@ export function ShellPage() {
             }}
           />
         ) : null}
-
-        {creationAppsEditor && creationAppsEditor === botCreationEditor && panel === "create" ? (
-          <PluginsOverlay
-            key={`${settingsOwnerKey}:${creationSpaceId}:${currentSpaceSelectionGeneration()}`}
-            ownerKey={userId ? settingsOwnerKey : null}
-            spaceId={creationSpaceId}
-            onConnectionsChanged={connectionsChanged}
-            onClose={() => setCreationAppsEditor(null)}
-            onOpenMcp={() => {
-              setCreationAppsEditor(null);
-              setCreationMcpEditor(botCreationEditor);
-            }}
-          />
-        ) : null}
-        {creationMcpEditor && creationMcpEditor === botCreationEditor && panel === "create" ? (
-          <McpServersOverlay onClose={() => setCreationMcpEditor(null)} />
-        ) : null}
-        {pluginsOpen ? (
-          <PluginsOverlay
-            key={`${settingsOwnerKey}:${creationSpaceId}:${currentSpaceSelectionGeneration()}`}
-            ownerKey={userId ? settingsOwnerKey : null}
-            spaceId={creationSpaceId}
-            activeBotId={activeBotId.current}
-            onConnectionsChanged={connectionsChanged}
-            onClose={() => setPluginsOpen(false)}
-            onOpenMcp={() => {
-              setPluginsOpen(false);
-              setMcpOpen(true);
-            }}
-          />
-        ) : null}
-        {mcpOpen ? <McpServersOverlay onClose={() => setMcpOpen(false)} /> : null}
-        {messagingSettingsOpen ? (
-          <MessagingSettingsOverlay
-            slackOutcome={slackOutcome}
-            key={`${settingsOwnerKey}:${creationSpaceId}:${currentSpaceSelectionGeneration()}`}
-            ownerKey={userId ? settingsOwnerKey : null}
-            spaceId={creationSpaceId}
-            onClose={() => {
-              setSlackOutcome(undefined);
-              setMessagingSettingsOpen(false);
-            }}
-          />
-        ) : null}
       </Suspense>
 
       <Suspense fallback={null}>
@@ -7944,38 +8400,27 @@ export function ShellPage() {
             onSandboxProviderChange={(sandboxProvider) =>
               setBootstrapMe((prev) => (prev ? { ...prev, sandboxProvider } : prev))
             }
-            messagingEnabled={messagingSurfaceEnabled}
-            onOpenMessaging={() => {
-              setSettingsOpen(false);
-              setMessagingSettingsOpen(true);
-            }}
-            memoryConfig={memoryProviderConfig}
+            messagingEnabled={messagingSurfaceEnabled || Boolean(slackOutcome)}
+            slackOutcome={slackOutcome}
+            integrationView={integrationView}
+            integrationEntry={integrationEntry}
+            mcpReviewId={mcpReviewId}
+            onConnectionsChanged={connectionsChanged}
+            memoryReloadRevision={memoryReloadRevision}
             onMemoryConfigChange={(config) => {
               memoryProviderConfigRevision.current += 1;
               setMemoryProviderConfig(config);
             }}
-            onVoiceStatusMaybeChanged={async () => {
-              const owner = settingsOwner;
-              const spaceId = settingsCurrentSpaceId;
-              const generation = currentSpaceSelectionGeneration();
-              const current = () =>
-                owner === committedSettingsOwner.current &&
-                generation === currentSpaceSelectionGeneration() &&
-                (selectedSpaceId() ?? groupSettingsActor.current.spaceId ?? null) === spaceId;
-              const client = createSpaceRpc(spaceId, current);
-              try {
-                const status = await Promise.race([
-                  client.voice.status(),
-                  voiceStatusRefreshTimeout(),
-                ]);
-                if (current()) setVoiceStatus(status);
-              } catch {
-                if (current()) setVoiceStatus(null);
-              }
+            onDetachedMemorySaveSettled={() => {
+              if (settingsOwner === committedSettingsOwner.current)
+                setMemoryReloadRevision((revision) => revision + 1);
             }}
+            onVoiceStatusMaybeChanged={refreshSettingsVoiceStatus}
             onClose={() => {
+              setSlackOutcome(undefined);
               setSettingsOpen(false);
               setSettingsSection("general");
+              void refreshModelConnection().catch(() => undefined);
             }}
           />
         ) : null}

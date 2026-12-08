@@ -213,6 +213,19 @@ describe("builtin tools", () => {
       messagingChannelRun: false,
       voiceCall: true,
     };
+    const t3Tool = "request_t3_connection";
+    expect(selectBuiltinToolsForRun(options).map((tool) => tool.name)).not.toContain(t3Tool);
+    expect(
+      selectBuiltinToolsForRun({ ...options, t3ConnectionEnabled: true }).map((tool) => tool.name),
+    ).toContain(t3Tool);
+    expect(
+      selectBuiltinToolsForRun({
+        ...options,
+        t3ConnectionEnabled: true,
+        disabledBuiltinTools: [t3Tool],
+      }).map((tool) => tool.name),
+    ).not.toContain(t3Tool);
+
     const ticketNames = [
       "board_tickets",
       "ticket_get",

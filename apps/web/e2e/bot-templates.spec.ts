@@ -19,6 +19,7 @@ type CreatePayload = {
   notifyOnFinish: boolean;
   computerMode: "team" | "dedicated";
   spawnKey: string;
+  color?: string;
 };
 type SendPayload = { botId?: string; text?: string; clientNonce?: string };
 type MessagePage = {
@@ -29,6 +30,7 @@ const scenarios = [
   {
     id: "research-v1",
     name: "资料研究",
+    color: "#6AA8F0::shape_3",
     title: "查证资料并给出来源",
     description: "围绕问题检索资料、核对关键事实，整理有出处的结论。",
     instructions:
@@ -38,6 +40,7 @@ const scenarios = [
   {
     id: "documents-v1",
     name: "文档整理",
+    color: "#A982F0::shape_6",
     title: "把材料整理成可交付文档",
     description: "整理用户提供的材料，保留原意、出处和待确认项。",
     instructions:
@@ -47,6 +50,7 @@ const scenarios = [
   {
     id: "email-draft-v1",
     name: "邮件草稿",
+    color: "#F08DB6::shape_10",
     title: "整理邮件并准备回复",
     description: "归纳邮件上下文，起草供用户审阅的回复。",
     instructions:
@@ -55,30 +59,43 @@ const scenarios = [
   },
   {
     id: "coding-v1",
+    role: "coding",
     name: "编程",
+    color: "#A5ADEB::shape_1",
     title: "实现并验证代码改动",
     description: "处理代码任务，提供可复现的验证结果。",
-    instructions:
-      "你负责把一件代码工作做到底。用 skill_read 读取「派活与验收」，将实现、自验和换模型独立审查一次交给编码会话，按完成标准读回交付后直接向用户汇报。",
+    instructions: "",
     example: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
   },
   {
-    id: "testing-v1",
-    name: "测试",
-    title: "独立验收并反馈问题",
-    description: "从行为基线写用例，跑回归并把问题交回开发。",
-    instructions:
-      "用户明确委托时，用 skill_read 读取「独立验收」，只读验证指定候选并向委托人一次交回问题和证据。",
-    example: "按已确认的行为验收这项改动，给我可复现的测试结果。",
+    id: "product-v1",
+    role: "product",
+    name: "产品",
+    color: "#F3AE6F::shape_4",
+    title: "把想法变成需求并验收结果",
+    description: "帮你把想法说清楚，调研后给出方案，写成需求交给开发，最后按用户体验验收。",
+    instructions: "",
+    example: "我觉得搜索不太好用，帮我看看该怎么改。",
   },
   {
-    id: "coordinator-v1",
-    name: "主 Bot",
-    title: "把整件任务交给负责人",
-    description: "接收需求，交给一个合适的 Bot 负责到底。",
-    instructions:
-      "你是用户的任务入口。用 skill_read 读取「任务协调」，把目标和完成标准一次交给一个合适的 Bot。转交成功后结束，由接手的 Bot 直接向用户汇报。",
-    example: "把这项改动交给合适的 Bot，让它做好后直接告诉我结果。",
+    id: "review-v1",
+    role: "review",
+    name: "审查",
+    color: "#A982F0::shape_8",
+    title: "审查代码改动",
+    description: "对照需求审查 PR 并给出结论，把可复现的问题交回编程。",
+    instructions: "",
+    example: "对照需求审查这个 PR，列出会影响结果的问题。",
+  },
+  {
+    id: "testing-v1",
+    role: "testing",
+    name: "测试",
+    color: "#8DC9AC::shape_0",
+    title: "独立验收并反馈问题",
+    description: "按验收标准逐条检查交来的改动，把结论交回请求方。",
+    instructions: "",
+    example: "按已确认的行为验收这项改动，给我可复现的测试结果。",
   },
 ] as const;
 
@@ -129,6 +146,85 @@ function frame(page: Page) {
   );
 }
 
+for (const theme of ["light", "dark"] as const) {
+  test(`creation steps and recovery in ${theme}`, async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme: theme });
+    await account(page, `creation-steps-${theme}`);
+    await page.evaluate(() => localStorage.setItem("rakazo.uiLocale", "zh-CN"));
+    await page.reload();
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+    await openNewBot(page);
+    const panel = page.getByTestId("side-panel");
+    const form = panel.getByTestId("create-bot-form");
+    const shot = async (name: string) => {
+      await panel.screenshot({
+        animations: "disabled",
+        caret: "hide",
+        path: info.outputPath(`a6-c-${name}-${theme}.png`),
+      });
+    };
+    await expect(form.getByTestId("bot-template-choices").getByRole("button")).toHaveCount(
+      scenarios.length,
+    );
+    await expect(panel).toHaveCSS("width", "384px");
+    await shot("c1-start");
+    const back = form.getByRole("button", { name: "返回", exact: true });
+    const name = form.getByLabel("名称", { exact: true });
+    await form.getByRole("button", { name: "空白机器人", exact: true }).click();
+    await expect(name).toBeFocused();
+    await expect(form.getByRole("button", { name: "创建", exact: true })).toBeDisabled();
+    await shot("c2-blank");
+    await back.click();
+    await form.getByRole("button", { name: /^资料研究/ }).click();
+    await expect(name).toHaveValue("资料研究");
+    await shot("c2-template");
+    await back.click();
+    await form.getByRole("button", { name: "导入 Bot", exact: true }).click();
+    await expect(form.getByLabel("Bot 包或 Grok JSON", { exact: true })).toBeVisible();
+    await shot("c4-import");
+    await back.click();
+    await form.getByRole("button", { name: /^邮件草稿/ }).click();
+    await expect(name).toHaveValue("邮件草稿");
+    await expect(form.getByRole("button", { name: "连接邮箱账号" })).toBeVisible();
+
+    let begin!: () => void;
+    let finish!: () => void;
+    const began = new Promise<void>((resolve) => {
+      begin = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    await page.route("**/rpc/bots/create", async (route) => {
+      begin();
+      await release;
+      await route.abort("failed");
+    });
+    try {
+      await form.getByRole("button", { name: "创建", exact: true }).click();
+      await began;
+      const creating = form.getByRole("button", { name: "正在创建…", exact: true });
+      await expect(creating).toBeDisabled();
+      await expect(creating).toBeInViewport({ ratio: 1 });
+      await expect(name).toBeEditable();
+      await shot("c3-creating");
+      finish();
+      await expect(form.getByRole("alert")).toBeVisible();
+      const retry = form.getByRole("button", { name: "重试", exact: true });
+      await expect(retry).toBeEnabled();
+      await expect(retry).toBeInViewport({ ratio: 1 });
+      await shot("c3-error");
+      await page.unroute("**/rpc/bots/create");
+      await retry.click();
+      await expect(composer(page)).toHaveAccessibleName(/邮件草稿/);
+    } finally {
+      finish();
+    }
+  });
+}
+
 // The official offline harness uses the scripted runtime. Its creation intro is
 // skipped; SDK/intro Task and Run behavior is covered by separate integration tests.
 for (const scenario of scenarios) {
@@ -142,6 +238,10 @@ for (const scenario of scenarios) {
     let form = await choose(page, scenario);
     const computerMode = scenario.id === "testing-v1" ? "dedicated" : "team";
     const computerOption = computerMode === "dedicated" ? "private" : "team";
+    const role = "role" in scenario ? scenario.role : "general";
+    const preview = form.locator("header .rakazo-bot-avatar svg");
+    const expectedShape = await preview.getAttribute("data-shape");
+    const expectedFill = await preview.locator("path").first().getAttribute("fill");
     await expect(form.getByTestId(`create-bot-${computerOption}`)).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -178,6 +278,10 @@ for (const scenario of scenarios) {
       await form.getByRole("button", { name: "Connect an email account", exact: true }).click();
       const integrations = page.getByRole("dialog", { name: "Integrations", exact: true });
       await expect(integrations).toBeVisible();
+      await expect(integrations.getByTestId("settings-nav-integrations")).toHaveAttribute(
+        "aria-current",
+        "page",
+      );
       await expect(
         integrations.getByRole("textbox", { name: "Search apps", exact: true }),
       ).toBeVisible();
@@ -193,7 +297,7 @@ for (const scenario of scenarios) {
       await expect(create).toBeInViewport({ ratio: 1 });
       await captureScreenshot(page, testInfo, "a6-optional-email-preview");
     }
-    if (["coding-v1", "testing-v1", "coordinator-v1"].includes(scenario.id)) {
+    if (["coding-v1", "product-v1", "review-v1", "testing-v1"].includes(scenario.id)) {
       await captureScreenshot(page, testInfo, `a6-${scenario.id.split("-")[0]}-template-preview`);
     }
     await create.click();
@@ -203,20 +307,27 @@ for (const scenario of scenarios) {
     expect(creates).toHaveLength(1);
     expect(creates[0]).toEqual({
       name,
+      color: scenario.color,
       title: scenario.title,
       description: "Public team role",
       instructions: rules,
       notifyOnFinish: true,
       computerMode,
+      role,
       spawnKey: expect.stringMatching(/^bot-create:.+/),
     });
     const botId = activeBotId(page);
     expect(await rpc<Bot>(page, "bots/get", { botId })).toMatchObject({
       name,
+      color: scenario.color,
       description: "Public team role",
       instructions: rules,
       computerMode,
+      role,
     });
+    const avatar = page.locator(`[data-roster-bot-id="${botId}"] .rakazo-bot-avatar svg`);
+    await expect(avatar).toHaveAttribute("data-shape", expectedShape!);
+    await expect(avatar.locator("path").first()).toHaveAttribute("fill", expectedFill!);
     const example = page.getByRole("button", { name: "Try example", exact: true });
     await expect(example).toBeEnabled();
     await expect(composer(page)).toHaveValue("");
@@ -230,19 +341,19 @@ for (const scenario of scenarios) {
     await expect(composer(page)).toHaveValue(scenario.example);
     await expect(example).toHaveCount(0);
     expect(sends).toEqual([]);
-    if (scenario.id === "testing-v1" || scenario.id === "coordinator-v1") {
+    if (scenario.id === "testing-v1") {
       await captureScreenshot(page, testInfo, `a6-${scenario.id.split("-")[0]}-template-example`);
     }
     if (scenario.id === "coding-v1") {
       await captureScreenshot(page, testInfo, "a6-coding-template-example");
-      await composer(page).fill("/派活");
+      await composer(page).fill("/T3");
       const dispatchSkill = page
         .getByTestId("slash-picker")
-        .getByRole("button", { name: "Skill 派活与验收", exact: true });
+        .getByRole("button", { name: "Skill T3 使用说明", exact: true });
       await expect(dispatchSkill).toBeVisible();
       await captureScreenshot(page, testInfo, "a6-coding-template-dispatch-skill-picker");
       await dispatchSkill.click();
-      await expect(page.getByTestId("skill-chip")).toContainText("派活与验收");
+      await expect(page.getByTestId("skill-chip")).toContainText("T3 使用说明");
       expect(sends).toEqual([]);
       await captureScreenshot(page, testInfo, "a6-coding-template-dispatch-skill-selected");
     }
@@ -459,6 +570,7 @@ test("a committed creation without its receipt cannot carry a preview or example
       await form.getByRole("button", { name: "Cancel new bot", exact: true }).click();
     await openNewBot(page);
     const fresh = page.getByTestId("create-bot-form");
+    await fresh.getByRole("button", { name: "Blank bot", exact: true }).click();
     await fresh.getByLabel("Name", { exact: true }).fill("Fresh editor after return");
     await fresh
       .getByRole("textbox", { name: "Instructions", exact: true })

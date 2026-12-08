@@ -7,6 +7,7 @@ import {
   groupedNames,
   rankCatalogEntries,
 } from "./lazy-tool-catalog.js";
+import { isWorkPoolTool } from "./work-pool-tools.js";
 
 export const FIND_TOOL = "find_tool";
 export const USE_TOOL = "use_tool";
@@ -33,6 +34,7 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   "browser_act",
   "ask_user",
   "message_user",
+  "notify_owner",
   "request_takeover",
   "request_secret",
   "connect_app",
@@ -45,6 +47,10 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   "recall_memory",
   "schedule_create",
   "schedule_list",
+  "holding_list",
+  "holding_add",
+  "holding_update",
+  "holding_close",
   "search_history",
   "read_history",
   "end_call",
@@ -56,19 +62,23 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
   [
     "tasks",
     (name) =>
-      /^(scratchpad_|ticket_)/.test(name) || ["board_tickets", "task_catalog"].includes(name),
+      /^(holding_|scratchpad_|ticket_)/.test(name) ||
+      ["board_tickets", "task_catalog"].includes(name),
   ],
   ["skills", (name) => name.startsWith("skill_")],
   ["schedules", (name) => name.startsWith("schedule_")],
   ["memory", (name) => name.includes("memory")],
   ["media", (name) => name.startsWith("generate_") || name === "render_plot"],
   ["cloud agents", (name) => name.startsWith("cloud_agent_")],
-  ["coding execution", (name) => name.startsWith("execution_")],
   ["purchases", (name) => name.includes("purchase") || name === "paid_request"],
 ];
 
 export function isDeferredTool(name: string): boolean {
-  return BUILTIN_AGENT_TOOL_NAMES.has(name) && !CORE_BUILTIN_TOOL_NAMES.has(name);
+  return (
+    BUILTIN_AGENT_TOOL_NAMES.has(name) &&
+    !CORE_BUILTIN_TOOL_NAMES.has(name) &&
+    !isWorkPoolTool(name)
+  );
 }
 
 /** Splits a run's offered tools into the ones listed to the model and the deferred built-ins. */

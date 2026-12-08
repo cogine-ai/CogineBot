@@ -34,42 +34,6 @@ export const cloudAgentLaunchSchema = cloudAgentPromptSchema.extend({
     .optional(),
   openPr: z.boolean().optional(),
 });
-const selectionId = z.string().trim().min(1).max(160);
-const oneLine = z.string().trim().min(1).max(240);
-
-const executionRequest = z.strictObject({
-  machineId: selectionId,
-  projectId: selectionId,
-  title: oneLine,
-  providerId: selectionId,
-  modelId: selectionId,
-  effort: selectionId.optional(),
-  reason: oneLine,
-  criteria: z.array(oneLine).min(1).max(8),
-  baseBranch: z
-    .string()
-    .trim()
-    .min(1)
-    .max(160)
-    .regex(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/)
-    .refine((branch) => !branch.includes("..") && !branch.endsWith(".lock")),
-});
-
-export const codingExecutionLaunchSchema = z.strictObject({
-  prompt: z.string().trim().min(1).max(24_000),
-  openPr: z.boolean().optional(),
-  execution: executionRequest,
-});
-export const codingExecutionTargetsSchema = z.strictObject({
-  search: z.string().trim().min(1).max(120).optional(),
-});
-export const codingExecutionResultSchema = z.strictObject({ id: selectionId });
-export function validCodingExecutionArgs(name: string, args: unknown) {
-  if (name === "execution_launch") return codingExecutionLaunchSchema.safeParse(args).success;
-  if (name === "execution_targets") return codingExecutionTargetsSchema.safeParse(args).success;
-  return codingExecutionResultSchema.safeParse(args).success;
-}
-
 const idSchema = z.object({ id: z.string().trim().min(1) }).strict();
 export const cloudAgentReplySchema = cloudAgentPromptSchema.extend({
   id: z.string().trim().min(1),

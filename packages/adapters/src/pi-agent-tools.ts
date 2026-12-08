@@ -21,6 +21,7 @@ import {
 } from "@rakazo/core";
 import { getLogger } from "@rakazo/logging";
 import { isToolPauseResult } from "./approval-effect.js";
+import { askUserParameters, askUserQuestions } from "./ask-user.js";
 import { automated } from "./automated-messages.js";
 import { connectionIdArgument, credentialArgument } from "./bot-secrets.js";
 import { FIND_TOOL, findTools, partitionTools, USE_TOOL } from "./builtin-tool-bridge.js";
@@ -66,7 +67,6 @@ import type { PiAgentRuntimeOptions } from "./pi-runtime.js";
 import { clipToolResultContent, clipToolResultText } from "./pi-runtime-limits.js";
 import type { PiDispatchBudget } from "./pi-usage.js";
 import { observedPiStream } from "./pi-usage.js";
-import { buildReplyMaterial } from "./reply-material.js";
 import { createRuntimeContextPolicy, VERBATIM_TOOL_RESULTS } from "./runtime-context.js";
 import { SCHEDULE_TOOL_NAMES } from "./schedule-tools.js";
 import type { FinishedShellCommand } from "./shell-command-stream.js";
@@ -388,15 +388,6 @@ function toAgentTool(
       if (tool.name === "request_takeover") {
         return { reason: String(raw.reason ?? "I need you on the screen.") };
       }
-      if (tool.name === "ask_user") {
-        const options = Array.isArray(raw.options) ? raw.options.map(String) : raw.options;
-        return {
-          question: String(raw.question ?? "What should I use?"),
-          // Keep a missing/invalid options value as-is so schema minItems can reject it;
-          // do not coerce to [] (that used to look like a valid empty list upstream).
-          options,
-        };
-      }
       if (tool.name === "request_secret") {
         return prepareRequestSecretArguments(raw);
       }
@@ -597,26 +588,12 @@ function toAgentTool(
             };
           }
           if (tool.name === "ask_user") {
-            const options = Array.isArray(args.options)
-              ? args.options.map((option) => String(option).trim())
-              : [];
-            if (
-              options.length < 2 ||
-              options.length > 4 ||
-              options.some((option) => option.length === 0 || option.length > 80) ||
-              new Set(options).size !== options.length
-            ) {
-              throw new Error("ask_user requires two to four unique, non-empty options");
-            }
+            const questions = askUserQuestions(args);
             host.pausePending = true;
             host.queue.push({
               type: "ask",
               ...(host.request.onCheckpoint ? { executionId } : {}),
-              text: String(args.question ?? "What should I use?"),
-              actions: options.map((label, index) => ({
-                id: `choice-${index + 1}`,
-                label,
-              })),
+              ...questions,
             });
             return {
               content: [{ type: "text", text: "Waiting for the user's choice." }],
@@ -761,23 +738,6 @@ function toAgentTool(
               }
               return boundAgentToolResult(result, historyReference, true);
             }
-            if (
-              tool.name === "execution_launch" &&
-              (!tool.route || tool.route.connectorId === "builtin") &&
-              result &&
-              typeof result === "object" &&
-              "id" in result &&
-              typeof result.id === "string" &&
-              !("error" in result)
-            ) {
-              // This request is durable. Its result starts a new turn when it arrives.
-              host.pausePending = true;
-              return {
-                content: [],
-                details: result,
-                terminate: true,
-              };
-            }
             const serialized = serializeToolResultView(
               result,
               host.request.contextStrategy,
@@ -806,43 +766,11 @@ function toAgentTool(
             details: { error: "no executor" },
           };
         })();
-        const verbatim =
+        const prepared =
           VERBATIM_TOOL_RESULTS.has(tool.name) ||
-          isVerbatimMcpResult(resolvedRoute, host.request.verbatimMcpServers);
-        let prepared = result as AgentToolResult<unknown>;
-        if (!verbatim) {
-          prepared = boundAgentToolResult(prepared);
-          const [primary, ...otherParts] = prepared.content;
-          if (
-            host.request.replyEvidence &&
-            !host.pausePending &&
-            primary?.type === "text" &&
-            primary.text.length > 320 &&
-            otherParts.length === 0 &&
-            !isJsonToolText(primary.text)
-          ) {
-            const secrets = host.request.pageToolSecrets?.() ?? [];
-            const evidence = buildReplyMaterial(
-              [
-                {
-                  kind: "tool result",
-                  author: redactSecrets(resolvedRoute?.toolName ?? tool.name, secrets),
-                  text: redactSecrets(primary.text, secrets),
-                },
-              ],
-              host.request.prompt,
-            );
-            if (evidence) {
-              prepared = {
-                ...prepared,
-                content: copyToolResultProvenance(prepared.content, [
-                  primary,
-                  { type: "text", text: evidence },
-                ]),
-              };
-            }
-          }
-        }
+          isVerbatimMcpResult(resolvedRoute, host.request.verbatimMcpServers)
+            ? (result as AgentToolResult<unknown>)
+            : boundAgentToolResult(result as AgentToolResult<unknown>);
         if (resolvedRoute?.connectorId !== "mcp" && !mcpToolResultRoute(prepared.content))
           return prepared;
         // Sessions may reuse a content array; each MCP execution owns a distinct identity.
@@ -1354,16 +1282,7 @@ function builtinParameters(tool: ConnectorTool) {
   if (tool.name === "request_takeover") {
     return Type.Object({ reason: Type.String() });
   }
-  if (tool.name === "ask_user") {
-    return Type.Object({
-      question: Type.String({ maxLength: 240 }),
-      options: Type.Array(Type.String({ minLength: 1, maxLength: 80 }), {
-        minItems: 2,
-        maxItems: 4,
-        uniqueItems: true,
-      }),
-    });
-  }
+  if (tool.name === "ask_user") return askUserParameters();
   if (tool.name === "shell") {
     return Type.Object({
       command: Type.String(),
@@ -1564,6 +1483,17 @@ export function jsonField(spec: unknown): ReturnType<typeof Type.String> {
       options,
     ) as never;
   }
+  // A field with no type, shape or value constraint accepts any JSON value. Defaulting it to
+  // string told the model to send an object- or array-valued field as text.
+  if (
+    !("type" in definition) &&
+    !("properties" in definition) &&
+    !("items" in definition) &&
+    !("format" in definition) &&
+    !("pattern" in definition)
+  ) {
+    return Type.Unknown(options) as never;
+  }
   const type = "type" in definition ? String(definition.type) : "string";
   if (type === "null") return Type.Null(options) as never;
   if (type === "number" || type === "integer") return Type.Number(options) as never;
@@ -1677,16 +1607,6 @@ function boundAgentToolResult<T>(
       fresh || !toolResultContentProvenance(result.content),
     ),
   };
-}
-
-// Some providers concatenate text parts into a single tool response string.
-function isJsonToolText(text: string): boolean {
-  try {
-    JSON.parse(text);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /** Origin + path only for activity chips; drop userinfo, query, and fragment. */

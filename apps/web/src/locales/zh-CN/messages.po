@@ -1008,7 +1008,7 @@ msgstr "区块 ID"
 
 #: src/lib/ticket-status.ts
 msgid "Blocked"
-msgstr ""
+msgstr "卡住"
 
 #: src/pages/Board.tsx
 #: src/pages/Shell.tsx
@@ -1426,6 +1426,10 @@ msgstr "云端"
 msgid "Code"
 msgstr "代码"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Coding"
+msgstr "编程"
+
 #. placeholder {0}: item.chat.name
 #: src/pages/Shell.tsx
 msgid "Collapse {0}"
@@ -1533,6 +1537,7 @@ msgid "Connect"
 msgstr "连接"
 
 #: src/pages/Onboarding.tsx
+#: src/pages/shell/FirstRunAction.tsx
 msgid "Connect a model"
 msgstr "连接模型"
 
@@ -2602,6 +2607,14 @@ msgstr "编辑"
 msgid "Edit application"
 msgstr "编辑应用"
 
+#: src/components/AskCard.tsx:751
+msgid "Pick any"
+msgstr "可多选"
+
+#: src/components/AskCard.tsx
+msgid "Other, I’ll answer"
+msgstr "其他，我自己说"
+
 #: src/components/AskCard.tsx
 msgid "Edit first"
 msgstr "先编辑"
@@ -2692,7 +2705,7 @@ msgstr "输入集成 ID，或在 Notion 中做一次更改以获取 ID。"
 
 #: src/lib/roster-status.ts
 msgid "Error"
-msgstr ""
+msgstr "错误"
 
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Event"
@@ -2881,6 +2894,7 @@ msgid "Gateway ID"
 msgstr "网关 ID"
 
 #: src/pages/SettingsOverlay.tsx
+#: src/pages/shell/bot-settings.tsx
 msgid "General"
 msgstr "通用"
 
@@ -3020,7 +3034,7 @@ msgstr "图片上传区域"
 
 #: src/lib/ticket-status.ts
 msgid "In progress"
-msgstr ""
+msgstr "进行中"
 
 #: src/lib/ticket-status.ts
 msgid "In review"
@@ -3195,7 +3209,7 @@ msgstr "加载更早的消息"
 
 #: src/pages/Artifacts.tsx
 msgid "Load more"
-msgstr ""
+msgstr "加载更多"
 
 #: src/pages/RoutineRunHistory.tsx
 msgid "Load older runs"
@@ -4009,7 +4023,7 @@ msgstr "其他来源保持连接，已发出的操作仍可能完成。"
 #: src/components/pages/PageShareControl.tsx
 #: src/pages/Board.tsx
 msgid "Owner"
-msgstr ""
+msgstr "负责人"
 
 #: src/components/pages/PageCard.tsx
 #: src/pages/RoutineNativeEvents.tsx
@@ -4555,6 +4569,10 @@ msgstr "检查工具权限"
 msgid "Revoke"
 msgstr "撤销"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Role"
+msgstr "角色"
+
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Room guidance"
 msgstr ""
@@ -4997,6 +5015,7 @@ msgstr "技能 {0}"
 
 #: src/components/integrations/IntegrationSetup.tsx
 #: src/pages/Shell.tsx
+#: src/pages/Onboarding.tsx
 msgid "Skip"
 msgstr "跳过"
 
@@ -5246,6 +5265,10 @@ msgstr "测试运行"
 #: src/components/ModelConnectionPreflightNotice.tsx
 msgid "Test sign-in"
 msgstr "测试登录"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Testing"
+msgstr "测试"
 
 #: src/components/ModelConnectionPreflightNotice.tsx
 msgid "Testing…"
@@ -8334,3 +8357,567 @@ msgstr "查看拉取请求"
 #: src/components/ToolActivityDisclosure.tsx
 msgid "Wait for work session"
 msgstr "等待工作会话"
+
+#: src/pages/first-run-demo.tsx
+msgid "2 flows checked"
+msgstr "已验证 2 条路径"
+
+#: src/pages/first-run-demo.tsx
+msgid "3 bots"
+msgstr "3 个 Bot"
+
+#: src/pages/first-run-demo.tsx
+msgid "42 tests passed"
+msgstr "42 项测试通过"
+
+#: src/pages/first-run-demo.tsx
+msgid "Add a reorder button to past orders in the shop app."
+msgstr "给商城的历史订单加一个再买一次按钮。"
+
+#: src/pages/first-run-t3.tsx
+msgid "Advanced options"
+msgstr "高级选项"
+
+#: src/lib/use-local-t3.ts
+msgid "Allow pop-ups to connect T3 Code."
+msgstr "请允许弹出窗口以连接 T3 Code。"
+
+#: src/pages/first-run-t3.tsx
+msgid "Approve in T3 Code to finish."
+msgstr "在 T3 Code 中同意以完成连接。"
+
+#: src/pages/first-run-demo.tsx
+msgid "by Milo"
+msgstr "Milo 编写"
+
+#: src/pages/first-run-demo.tsx
+msgid "Checked it on web and iOS. Out-of-stock items are skipped with a note."
+msgstr "已在网页和 iOS 验证。缺货商品会跳过并提示。"
+
+#: src/pages/first-run-demo.tsx
+msgid "Coding works through T3"
+msgstr "开发通过 T3 写代码"
+
+#: src/pages/ModelSettingsOverlay.tsx
+#: src/pages/Onboarding.tsx
+msgid "Confirm this model for the current API key, or choose another."
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Connect T3"
+msgstr "连接 T3"
+
+#: src/pages/first-run-demo.tsx
+#: src/pages/first-run-t3.tsx
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Connect T3 Code"
+msgstr "连接 T3 Code"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Copy failed"
+msgstr ""
+
+#: src/lib/use-local-t3.ts
+msgid "Could not connect T3 Code"
+msgstr "无法连接 T3 Code"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Could not continue the task"
+msgstr "无法继续任务"
+
+#: src/pages/Onboarding.tsx
+msgid "Could not load onboarding"
+msgstr "无法加载首次设置"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Could not send message"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Demo progress"
+msgstr "演示进度"
+
+#: src/pages/first-run-demo.tsx
+msgid "Done when"
+msgstr "验收条件"
+
+#: src/pages/first-run-demo.tsx
+msgid "Done. Pull request #128 is ready."
+msgstr "完成了。拉取请求 #128 已就绪。"
+
+#: src/pages/first-run-demo.tsx
+msgid "Edge cases"
+msgstr "边界情况"
+
+#: src/pages/first-run-t3.tsx
+msgid "Enable T3 Code in Apps, then check again."
+msgstr "在「应用」中启用 T3 Code，然后再检查。"
+
+#: src/pages/first-run-demo.tsx
+msgid "Flow"
+msgstr "流程"
+
+#: src/pages/first-run-t3.tsx
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Get T3 Code"
+msgstr "下载 T3 Code"
+
+#: src/pages/first-run-demo.tsx
+msgid "Goal"
+msgstr "目标"
+
+#: src/pages/first-run-demo.tsx
+msgid "Handing it to T3 Code."
+msgstr "交给 T3 Code 处理。"
+
+#: src/pages/shell/MessageView.tsx
+msgid "I need T3 Code to work on your code. Connect it here and I’ll pick this up."
+msgstr "要改你的代码，我需要 T3 Code。在这里连上，我就接着做。"
+
+#: src/pages/first-run-demo.tsx
+msgid "I wrote the spec. Reorder copies the old cart and checks stock first."
+msgstr "规格写好了。再买一次会复制原购物车，并先检查库存。"
+
+#: src/pages/shell/MessageView.tsx
+msgid "I’m Chief. I can bring in bots that do real engineering work with you:\n"
+"\n"
+"- **Product** turns your idea into a spec.\n"
+"- **Coding** writes the code through T3 Code on this computer.\n"
+"- **Testing** runs it and tells you what breaks.\n"
+"\n"
+"Tell me what you’re building and I’ll set them up."
+msgstr "我是 Chief。我可以拉来几个 Bot，和你一起做真正的工程活：\n\n- **产品**：把你的想法写成需求说明。\n- **开发**：通过这台电脑上的 T3 Code 写代码。\n- **测试**：跑起来，告诉你哪里出了问题。\n\n告诉我你在做什么，我来把它们配好。"
+
+#: src/pages/model-picker.tsx
+msgid "No matching providers"
+msgstr "没有匹配的提供商"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Not responding on this computer"
+msgstr "这台电脑上没有响应"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Not running on this computer"
+msgstr "未在这台电脑上运行"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Open CogineBot on the computer running T3 Code."
+msgstr "请在运行 T3 Code 的电脑上打开 CogineBot。"
+
+#: src/pages/first-run-demo.tsx
+msgid "Orders → Reorder → cart opens with the same items."
+msgstr "订单 → 再买一次 → 打开有相同商品的购物车。"
+
+#: src/pages/first-run-demo.tsx
+msgid "Out-of-stock items are skipped with a note."
+msgstr "跳过缺货商品，并显示提示。"
+
+#: src/pages/first-run-demo.tsx
+msgid "Page · spec"
+msgstr "页面 · 规格"
+
+#: src/pages/first-run-demo.tsx
+msgid "Product"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "Product writes the spec"
+msgstr "产品写规格"
+
+#: src/pages/model-picker.tsx
+msgid "Provider options"
+msgstr "提供商选项"
+
+#: src/pages/first-run-demo.tsx
+msgid "Ready for your review."
+msgstr "可以审阅了。"
+
+#: src/pages/first-run-demo.tsx
+msgid "Rebuy a past order in one tap."
+msgstr "一键再买一次。"
+
+#: src/pages/first-run-demo.tsx
+msgid "Reorder from past orders"
+msgstr "从历史订单再买一次"
+
+#: src/pages/Welcome.tsx
+msgid "Replay demo"
+msgstr "重播演示"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Runs coding agents on this computer"
+msgstr "在这台电脑上运行编码 Agent"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Set up the product, coding and testing bots"
+msgstr "配置产品、开发和测试 Bot"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Set up the team"
+msgstr "组建团队"
+
+#: src/pages/first-run-demo.tsx
+msgid "Shop team"
+msgstr "商城团队"
+
+#: src/pages/Welcome.tsx
+msgid "Step {step} of {total}"
+msgstr "第 {step} 步，共 {total} 步"
+
+#: src/pages/first-run-demo.tsx
+#: src/pages/first-run-t3.tsx
+#: src/pages/shell/FirstRunAction.tsx
+msgid "T3 Code connected"
+msgstr "T3 Code 已连接"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "T3 Code isn’t available here."
+msgstr "这里无法使用 T3 Code。"
+
+#: src/pages/first-run-t3.tsx
+msgid "T3 Code isn’t running on this computer."
+msgstr "T3 Code 未在这台电脑上运行。"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "T3 Code was connected, but it isn’t responding on this computer. Open T3 Code, then retry."
+msgstr "T3 Code 之前连过，但现在这台电脑上没有响应。打开 T3 Code 后点重试。"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "T3 Code isn’t running on this computer. Open T3 Code or install it, then connect it here."
+msgstr "T3 Code 未在这台电脑上运行。请打开或安装 T3 Code，然后在这里连接。"
+
+#: src/pages/first-run-demo.tsx
+msgid "Testing checks it"
+msgstr "测试验证"
+
+#: src/pages/first-run-demo.tsx
+msgid "Works on web and iOS; tests pass."
+msgstr "网页和 iOS 均可用，测试通过。"
+
+#: src/pages/first-run-demo.tsx
+msgid "You ask"
+msgstr "你提需求"
+
+#: src/pages/first-run-t3.tsx
+msgid "Your bots hand coding work to T3 Code on this computer."
+msgstr "你的 Bot 会把编程任务交给这台电脑上的 T3 Code。"
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Completed"
+msgstr "已完成"
+
+#: src/pages/T3SessionPanel.tsx
+msgid "T3 session"
+msgstr "T3 会话"
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Open in T3"
+msgstr "在 T3 中打开"
+
+#: src/pages/T3SessionPanel.tsx
+msgid "You don’t have access to this T3 session."
+msgstr "你无权查看此 T3 会话。"
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Could not refresh the T3 session."
+msgstr "无法刷新 T3 会话。"
+
+#: src/pages/shell/MessageView.tsx
+msgid "I need a model to help with your requests. Connect one here to get started."
+msgstr "我需要连接模型才能处理你的请求。请在这里连接一个模型。"
+
+#: src/pages/shell/FirstRunAction.tsx
+msgid "Model connected"
+msgstr "模型已连接"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Bot settings"
+msgstr "Bot 设置"
+
+#: src/pages/Shell.tsx
+msgid "Create your first bot"
+msgstr "创建你的第一个 Bot"
+
+#: src/pages/Shell.tsx
+msgid "Give it a name and a job."
+msgstr "给它起个名字，再分配一项工作。"
+
+#: src/pages/SpaceSearch.tsx
+msgid "Messages"
+msgstr "消息"
+
+#: src/pages/shell/chat-context.tsx
+msgid "Replying to {author}"
+msgstr "正在回复 {author}"
+
+#: src/pages/Shell.tsx
+msgid "Space settings"
+msgstr "空间设置"
+
+#. placeholder {0}: groupMembers.length
+#: src/pages/Shell.tsx
+msgid "{0, plural, one {# bot} other {# bots}}"
+msgstr "{0, plural, other {# 个 Bot}}"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "File change"
+msgstr "文件改动"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Reasoning"
+msgstr "推理"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "Plan"
+msgstr "计划"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "To-do list"
+msgstr "待办列表"
+
+#: src/pages/shell/bot-panel.tsx
+msgid "Templates"
+msgstr "模板"
+
+#: src/pages/shell/bot-panel.tsx
+msgid "Bot package, Grok JSON, or Agent backup"
+msgstr "Bot 包、Grok JSON 或 Agent 备份"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "{count, plural, one {Ran # command} other {Ran # commands}}"
+msgstr "{count, plural, other {运行了 # 条命令}}"
+
+#: src/pages/T3ActivityEntry.tsx
+msgid "{failures, plural, one {# failed} other {# failed}}"
+msgstr "{failures, plural, other {# 条失败}}"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Theme"
+msgstr "主题"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Runs"
+msgstr "运行次数"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Tokens"
+msgstr "令牌数"
+
+#: src/pages/BillingSettingsPanel.tsx
+msgid "Price"
+msgstr "价格"
+
+#: src/pages/shell/bot-credentials.tsx
+msgid "Credential actions"
+msgstr "凭据操作"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Authentication"
+msgstr "身份验证"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Header"
+msgstr "请求头"
+
+#. js-lingui-explicit-id
+#: src/pages/shell/bot-settings.tsx
+msgid "botSettings.role.product"
+msgstr "产品"
+
+#. js-lingui-explicit-id
+#: src/pages/shell/bot-settings.tsx
+msgid "botSettings.role.review"
+msgstr "审查"
+
+#. placeholder {0}: open.length
+#: src/pages/shell/on-hand.tsx
+msgid "{0} open"
+msgstr "{0} 件进行中"
+
+#: src/pages/Shell.tsx
+msgid "{count} on hand"
+msgstr "手上 {count} 件"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Added"
+msgstr "已记下"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Back to On hand"
+msgstr "返回手上的事"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Change owner…"
+msgstr "改负责人…"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Change status"
+msgstr "更改状态"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Closed"
+msgstr "已关闭"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Could not load On hand"
+msgstr "无法加载手上的事"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Could not update item"
+msgstr "无法更新事项"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Delete this item?"
+msgstr "删除这件事？"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Dropped"
+msgstr "已放弃"
+
+#: src/pages/shell/on-hand.tsx
+msgid "For"
+msgstr "为谁做"
+
+#. placeholder {0}: beneficiary(row)
+#: src/pages/shell/on-hand.tsx
+msgid "For {0}"
+msgstr "为 {0}"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Handed off"
+msgstr "已交接"
+
+#: src/pages/Shell.tsx
+#: src/pages/shell/on-hand.tsx
+msgid "Main chat"
+msgstr "主对话"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Mark done"
+msgstr "标为完成"
+
+#. placeholder {0}: summary.ownerAttentionTitle
+#: src/pages/Shell.tsx
+msgid "Needs you: {0}"
+msgstr "等你决定：{0}"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Next"
+msgstr "下次"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Next {next}"
+msgstr "下次 {next}"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Next {nextTime}"
+msgstr "下次 {nextTime}"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Nothing on hand"
+msgstr "手上没有待处理的事"
+
+#: src/pages/Shell.tsx
+#: src/pages/shell/on-hand.tsx
+msgid "On hand"
+msgstr "手上的事"
+
+#: src/pages/shell/on-hand.tsx
+msgid "On standby"
+msgstr "待命"
+
+#. placeholder {0}: formatHoldingNextTime(summary.standingNextWakeAt)
+#: src/pages/Shell.tsx
+msgid "On standby · {0}"
+msgstr "待命 · {0}"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Pause"
+msgstr "暂停"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Proposal"
+msgstr "提议"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Ready to check"
+msgstr "可验收"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Result"
+msgstr "结果"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Run"
+msgstr "运行"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Run in progress"
+msgstr "正在运行"
+
+#. placeholder {0}: formatHoldingNextTime(item.createdAt) ?? ""
+#: src/pages/shell/on-hand.tsx
+msgid "Since {0}"
+msgstr "始于 {0}"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Standby check"
+msgstr "待命巡看"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Standing"
+msgstr "待命与定时"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Started T3 session"
+msgstr "已启动 T3 会话"
+
+#: src/pages/shell/MessageView.tsx
+#: src/pages/shell/on-hand.tsx
+msgid "Stuck"
+msgstr "卡住"
+
+#: src/pages/shell/on-hand.tsx
+msgid "T3 session completed"
+msgstr "T3 会话已完成"
+
+#: src/pages/shell/on-hand.tsx
+msgid "T3 session ended"
+msgstr "T3 会话已结束"
+
+#: src/pages/Shell.tsx
+#: src/pages/shell/on-hand.tsx
+msgid "Teammate"
+msgstr "队友"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Waiting on"
+msgstr "在等什么"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Worked for {duration}"
+msgstr "耗时 {duration}"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Your answer"
+msgstr "你的答复"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Woke as planned"
+msgstr "按计划唤醒"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Waiting on {liveWait}"
+msgstr "等待 {liveWait}"
+
+#: src/pages/Shell.tsx
+msgid "Stuck: {title}"
+msgstr "卡住：{title}"
+
+#: src/pages/Shell.tsx
+msgid "next {time}"
+msgstr "下次 {time}"
+
+#: src/pages/Shell.tsx
+msgid "T3"
+msgstr "T3 会话"

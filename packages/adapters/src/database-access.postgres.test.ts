@@ -1389,6 +1389,8 @@ describePostgres("runtime role preparation (isolated PostgreSQL)", () => {
       "history.compact": noop,
       "messaging.deliver": noop,
       "cloud_agent.poll": noop,
+      "t3.thread.watch": noop,
+      "holding.wake": noop,
     };
     const payload = NativeDiscordSignalJobSchema.parse({
       triggerId: "fixture-trigger",

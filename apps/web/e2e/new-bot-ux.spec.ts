@@ -27,6 +27,7 @@ test("create opens the existing form and sidebar keeps a compact avatar rail", a
 
   await picker.getByTestId("create-new-bot").click();
   const form = page.getByTestId("create-bot-form");
+  await form.getByRole("button", { name: "Blank bot", exact: true }).click();
   await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "create");
   await expect(form).toBeVisible();
   await expect(form.locator("label:has-text('Name') input")).toBeVisible();
@@ -41,13 +42,13 @@ test("create opens the existing form and sidebar keeps a compact avatar rail", a
   await form.getByRole("button", { name: "Create", exact: true }).click();
   await page.waitForURL(/\/app\/[^/]+$/);
   await expect(page.getByPlaceholder("Message New Bot")).toBeVisible();
-  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
   await expect(page.getByText("What do you want me on first?", { exact: true })).toHaveCount(0);
-  await captureScreenshot(page, testInfo, "create-chat-sidepanel-closed");
+  await captureScreenshot(page, testInfo, "create-chat-on-hand");
 
   await page.getByTestId("minimize-bots-sidebar").click();
   await expect(page.getByTestId("bots-sidebar")).toHaveAttribute("data-collapsed", "true");
-  await expect(page.getByTestId("bots-sidebar")).toHaveCSS("width", "88px");
+  await expect(page.getByTestId("bots-sidebar")).toHaveCSS("width", "76px");
   const restore = page.getByTestId("restore-bots-sidebar");
   await expect(restore).toBeVisible();
   await expect(
@@ -57,7 +58,7 @@ test("create opens the existing form and sidebar keeps a compact avatar rail", a
 
   await page.reload();
   await expect(page.getByTestId("bots-sidebar")).toHaveAttribute("data-collapsed", "true");
-  await expect(page.getByTestId("bots-sidebar")).toHaveCSS("width", "88px");
+  await expect(page.getByTestId("bots-sidebar")).toHaveCSS("width", "76px");
   await restore.click();
   await expect(page.getByTestId("bots-sidebar")).toHaveAttribute("data-collapsed", "false");
   await expect(page.getByTestId("bots-sidebar")).toHaveCSS("width", "280px");
@@ -155,6 +156,7 @@ test("second bot from plus opens create form before persist", async ({ page }, t
 
   await openNewBot(page);
   const form = page.getByTestId("create-bot-form");
+  await form.getByRole("button", { name: "Blank bot", exact: true }).click();
   await expect(form).toBeVisible();
   await form.locator("label:has-text('Name') input").fill("Researcher");
   await form.locator("label:has-text('Title') input").fill("Finds sources");
@@ -168,6 +170,6 @@ test("second bot from plus opens create form before persist", async ({ page }, t
   await create;
   await page.waitForURL(/\/app\/[^/]+$/);
   await expect(page.getByPlaceholder("Message Researcher")).toBeVisible();
-  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
   await captureScreenshot(page, testInfo, "second-bot-created");
 });

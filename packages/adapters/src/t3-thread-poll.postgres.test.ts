@@ -1,0 +1,613 @@
+import { randomUUID } from "node:crypto";
+import type { BackgroundJob, ConnectorCall, JobPublisher } from "@rakazo/adapter-kit";
+import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import { createDb, finalizeRun, type PrismaClient } from "@rakazo/db";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  applyT3Observation,
+  recordT3ThreadBinding,
+  recordT3ThreadStop,
+} from "./t3-thread-binding.js";
+import {
+  createT3ThreadReader,
+  pollT3Thread,
+  reconcileT3ThreadWatches,
+  type T3ThreadReader,
+} from "./t3-thread-poll.js";
+import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
+
+const describePostgres =
+  process.env.VERIFY_DATABASE && process.env.DATABASE_URL ? describe.sequential : describe.skip;
+
+const readResult = (overrides: Record<string, unknown> = {}) => ({
+  thread: {
+    threadId: "t3-a",
+    title: "Fix the parser",
+    status: "running",
+    latestRunId: "run-1",
+    activeRunId: "run-1",
+    pendingRequestCount: 0,
+    ...overrides,
+  },
+  recentRuns: [],
+  items: [],
+});
+
+describePostgres("T3 thread polling (PostgreSQL)", () => {
+  let db: ReturnType<typeof createDb>;
+  let prisma: PrismaClient;
+  const owners: string[] = [];
+
+  beforeAll(() => {
+    db = createDb(process.env.DATABASE_URL!);
+    prisma = db.prisma;
+  });
+  afterAll(async () => {
+    if (!db) return;
+    await prisma.t3ThreadBinding.deleteMany({ where: { userId: { in: owners } } });
+    await prisma.organization.deleteMany({ where: { id: { in: owners } } });
+    await prisma.user.deleteMany({ where: { id: { in: owners } } });
+    await db.prisma.$disconnect();
+    await db.pool.end();
+  });
+
+  async function setup(readThread: T3ThreadReader) {
+    const id = randomUUID();
+    owners.push(id);
+    await prisma.user.create({
+      data: { id, name: "T3 poll", email: `${id}@example.test`, emailVerified: true },
+    });
+    await prisma.organization.create({
+      data: { id, name: "T3 poll", slug: id, createdAt: new Date() },
+    });
+    await prisma.space.create({
+      data: { id, organizationId: id, name: "T3 poll", isDefault: true },
+    });
+    await prisma.member.create({
+      data: { id, organizationId: id, userId: id, role: "owner", createdAt: new Date() },
+    });
+    const bot = await prisma.bot.create({
+      data: { spaceId: id, userId: id, name: "Coding", color: "test-color" },
+    });
+    const thread = await prisma.thread.create({ data: { spaceId: id, userId: id, botId: bot.id } });
+    const enqueued: BackgroundJob[] = [];
+    const jobs: JobPublisher = {
+      enqueue: vi.fn(async (job: BackgroundJob) => {
+        enqueued.push(job);
+      }),
+      cancel: async () => undefined,
+      close: async () => undefined,
+    };
+    const deps = {
+      prisma,
+      jobs,
+      events: {
+        append: vi.fn(async () => ({}) as never),
+        notify: vi.fn(async () => undefined),
+      },
+      readThread,
+    };
+    const bindingId = (await recordT3ThreadBinding(deps, {
+      spaceId: id,
+      userId: id,
+      botId: bot.id,
+      threadId: thread.id,
+      serverId: `server-${id}`,
+      toolName: "t3_thread_launch",
+      args: { title: "Fix the parser", environmentId: "mac" },
+      result: { structuredContent: { threadId: "t3-a", runId: "run-1" } },
+    }))!;
+    // The launch scheduled the first look a minute out; make it due.
+    await prisma.t3ThreadBinding.update({
+      where: { id: bindingId },
+      data: { nextCheckAt: new Date(Date.now() - 1000) },
+    });
+    enqueued.length = 0;
+    return { id, deps, bindingId, enqueued };
+  }
+
+  const state = (bindingId: string) =>
+    prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: bindingId } });
+  const wakes = (id: string) =>
+    prisma.run.findMany({ where: { spaceId: id, trigger: "cloud_agent" } });
+
+  async function dispatch(bindingId: string, issue: number, status = "completed") {
+    const { threadId, botId, spaceId, userId } = await state(bindingId);
+    const identity = { threadId, botId, spaceId, userId };
+    const task = await prisma.task.create({
+      data: { ...identity, prompt: "Fixture assignment", status },
+    });
+    return prisma.run.create({
+      data: {
+        ...identity,
+        taskId: task.id,
+        status,
+        trigger: WORK_POOL_TRIGGER,
+        origin: WORK_POOL_TRIGGER,
+        workPoolItemUrl: `https://github.com/example-org/example-repo/issues/${issue}`,
+        ...(status === "running" && { leaseOwner: "worker", leaseFence: 1 }),
+      },
+    });
+  }
+
+  const terminal = (runId: string, status: string) => ({
+    source: "read" as const,
+    status,
+    latestRunId: runId,
+    activeRunId: null,
+    pending: null,
+    latestMessage: null,
+  });
+
+  it("rebinds a reused executor to the new assignment and ignores the old terminal observation", async () => {
+    const t = await setup(async () => ({ ok: true, data: readResult() }));
+    const binding = await state(t.bindingId);
+    const previous = await dispatch(t.bindingId, 1);
+    const current = await dispatch(t.bindingId, 2, "running");
+    await prisma.t3ThreadBinding.update({
+      where: { id: t.bindingId },
+      data: { workPoolRunId: previous.id },
+    });
+    await applyT3Observation(t.deps, binding.id, terminal("run-1", "completed"));
+    const { wakeRunId: obsoleteWakeId } = await state(binding.id);
+    expect(obsoleteWakeId).toBeTruthy();
+    const { spaceId, userId, botId, threadId, serverId } = binding;
+    const send = {
+      spaceId,
+      userId,
+      botId,
+      threadId,
+      serverId,
+      workPoolRunId: current.id,
+      toolName: "t3_thread_send",
+      args: { threadId: "t3-a" },
+      result: { structuredContent: { threadId: "t3-a", runId: "run-2" } },
+    };
+    expect(await recordT3ThreadBinding(t.deps, send)).toBe(binding.id);
+    expect(
+      await recordT3ThreadBinding(t.deps, {
+        ...send,
+        workPoolRunId: previous.id,
+        workPoolWakeBindingId: binding.id,
+      }),
+    ).toBeUndefined();
+    expect(await state(binding.id)).toMatchObject({ workPoolRunId: current.id, wakeRunId: null });
+    expect(
+      await applyT3Observation(t.deps, binding.id, terminal("run-1", "completed")),
+    ).toBeUndefined();
+
+    const attempt = await prisma.attempt.create({
+      data: { runId: current.id, fence: 1, status: "running" },
+    });
+    await finalizeRun(prisma, {
+      spaceId,
+      botId,
+      threadId,
+      runId: current.id,
+      taskId: current.taskId,
+      attemptId: attempt.id,
+      leaseOwner: "worker",
+      leaseFence: 1,
+      outcome: "completed",
+      blocks: [],
+    });
+    await expect(prisma.run.findUnique({ where: { id: current.id } })).resolves.toMatchObject({
+      workPoolConclusionMessageId: null,
+    });
+
+    await applyT3Observation(t.deps, binding.id, terminal("run-2", "failed"));
+    const { wakeRunId } = await state(binding.id);
+    await prisma.run.update({ where: { id: wakeRunId! }, data: { status: "completed" } });
+    await settleT3WakeDelivery(t.deps, binding.id);
+    const settled = await prisma.run.findUniqueOrThrow({ where: { id: current.id } });
+    expect(settled.workPoolDeliveryOutcome).toBe("failed");
+    await expect(
+      prisma.message.findUnique({ where: { id: settled.workPoolConclusionMessageId! } }),
+    ).resolves.toMatchObject({
+      blocks: [
+        {
+          kind: "text",
+          text: "I couldn't finish processing the [work item](https://github.com/example-org/example-repo/issues/2).",
+        },
+      ],
+    });
+  });
+
+  it("waits for a second T3 thread delegated by the first terminal wake", async () => {
+    const t = await setup(async () => ({ ok: true, data: readResult() }));
+    const binding = await state(t.bindingId);
+    const root = await dispatch(binding.id, 11);
+    await prisma.t3ThreadBinding.update({
+      where: { id: binding.id },
+      data: { workPoolRunId: root.id },
+    });
+    await applyT3Observation(t.deps, binding.id, terminal("run-1", "completed"));
+    const { wakeRunId } = await state(binding.id);
+    const { spaceId, userId, botId, threadId, serverId } = binding;
+    const second = {
+      spaceId,
+      userId,
+      botId,
+      threadId,
+      serverId,
+      workPoolRunId: root.id,
+      workPoolWakeBindingId: binding.id,
+      toolName: "t3_thread_launch",
+      args: {},
+      result: { structuredContent: { threadId: "t3-second", runId: "second-run" } },
+    };
+    const secondId = await recordT3ThreadBinding(t.deps, second);
+    expect(secondId).toBeTruthy();
+    await expect(state(secondId!)).resolves.toMatchObject({
+      workPoolRunId: root.id,
+      runId: "second-run",
+      watching: true,
+    });
+    await prisma.run.update({ where: { id: wakeRunId! }, data: { status: "completed" } });
+    await settleT3WakeDelivery(t.deps, binding.id);
+    await expect(prisma.run.findUnique({ where: { id: root.id } })).resolves.toMatchObject({
+      workPoolConclusionMessageId: null,
+    });
+
+    await applyT3Observation(t.deps, secondId!, terminal("second-run", "failed"));
+    const { wakeRunId: secondWakeId } = await state(secondId!);
+    await prisma.run.update({ where: { id: secondWakeId! }, data: { status: "completed" } });
+    await settleT3WakeDelivery(t.deps, secondId!);
+    await expect(prisma.run.findUnique({ where: { id: root.id } })).resolves.toMatchObject({
+      workPoolDeliveryOutcome: "failed",
+      workPoolConclusionMessageId: expect.any(String),
+    });
+    expect(await prisma.message.count({ where: { threadId } })).toBe(1);
+  });
+
+  it.each([false, true])(
+    "rejects the oldest terminal after three assignments (previous failure observed: %s)",
+    async (observedFailure) => {
+      const t = await setup(async () => ({ ok: true, data: readResult() }));
+      const { spaceId, userId, botId, threadId, serverId } = await state(t.bindingId);
+      const first = await dispatch(t.bindingId, 21);
+      const second = await dispatch(t.bindingId, 22);
+      const third = await dispatch(t.bindingId, 23);
+      const send = (workPoolRunId: string, runId: string) =>
+        recordT3ThreadBinding(t.deps, {
+          spaceId,
+          userId,
+          botId,
+          threadId,
+          serverId,
+          workPoolRunId,
+          toolName: "t3_thread_send",
+          args: { threadId: "t3-a" },
+          result: { structuredContent: { threadId: "t3-a", runId } },
+        });
+      await send(first.id, "run-1");
+      if (observedFailure) {
+        await applyT3Observation(t.deps, t.bindingId, terminal("run-1", "failed"));
+      }
+      await send(second.id, "run-2");
+      const old = await prisma.run.findUniqueOrThrow({ where: { id: first.id } });
+      expect(old.workPoolDeliveryOutcome).toBe(observedFailure ? "failed" : "cancelled");
+      await expect(
+        prisma.message.findUniqueOrThrow({ where: { id: old.workPoolConclusionMessageId! } }),
+      ).resolves.toMatchObject({
+        blocks: [
+          {
+            kind: "text",
+            text: `${observedFailure ? "I couldn't finish processing" : "I stopped processing"} the [work item](https://github.com/example-org/example-repo/issues/21).`,
+          },
+        ],
+      });
+      await send(third.id, "run-3");
+      for (const runId of ["run-1", "run-2"]) {
+        expect(
+          await applyT3Observation(t.deps, t.bindingId, {
+            ...terminal(runId, "failed"),
+            source: "push",
+          }),
+        ).toBeUndefined();
+      }
+      await expect(state(t.bindingId)).resolves.toMatchObject({
+        workPoolRunId: third.id,
+        runId: "run-3",
+        wakeRunId: null,
+      });
+      expect(await prisma.run.count({ where: { workPoolSourceRunId: third.id } })).toBe(0);
+    },
+  );
+
+  it("keeps the read failure when the same T3 run subsequently goes idle", async () => {
+    const t = await setup(async () => ({ ok: true, data: readResult() }));
+    const root = await dispatch(t.bindingId, 31);
+    await prisma.t3ThreadBinding.update({
+      where: { id: t.bindingId },
+      data: { workPoolRunId: root.id },
+    });
+    await applyT3Observation(t.deps, t.bindingId, terminal("run-1", "failed"));
+    await applyT3Observation(t.deps, t.bindingId, { ...terminal("run-1", "idle"), source: "push" });
+    const { wakeRunId } = await state(t.bindingId);
+    await prisma.run.update({ where: { id: wakeRunId! }, data: { status: "completed" } });
+    await settleT3WakeDelivery(t.deps, t.bindingId);
+    await expect(prisma.run.findUnique({ where: { id: root.id } })).resolves.toMatchObject({
+      workPoolDeliveryOutcome: "failed",
+      workPoolConclusionMessageId: expect.any(String),
+    });
+  });
+
+  it("recovers an outstanding terminal wake after the last failed read commits", async () => {
+    const readThread = vi.fn<T3ThreadReader>(async () => ({
+      ok: false,
+      reason: "Fixture read failed",
+    }));
+    const t = await setup(readThread);
+    const root = await dispatch(t.bindingId, 41);
+    await prisma.t3ThreadBinding.update({
+      where: { id: t.bindingId },
+      data: { workPoolRunId: root.id },
+    });
+    await applyT3Observation(t.deps, t.bindingId, terminal("run-1", "failed"));
+    const { wakeRunId } = await state(t.bindingId);
+    await prisma.run.update({ where: { id: wakeRunId! }, data: { status: "completed" } });
+    await prisma.t3ThreadBinding.update({
+      where: { id: t.bindingId },
+      data: { errorCount: 199, nextCheckAt: new Date(Date.now() - 1000) },
+    });
+    const transaction = prisma.$transaction.bind(prisma);
+    const crash = vi
+      .spyOn(prisma, "$transaction")
+      .mockImplementationOnce(transaction)
+      .mockRejectedValueOnce(new Error("Fixture worker exited before settlement"));
+    try {
+      await pollT3Thread(t.deps, t.bindingId);
+    } finally {
+      crash.mockRestore();
+    }
+    await expect(state(t.bindingId)).resolves.toMatchObject({
+      errorCount: 200,
+      watching: true,
+      nextCheckAt: expect.any(Date),
+      wakeRunId,
+    });
+    await expect(prisma.run.findUnique({ where: { id: root.id } })).resolves.toMatchObject({
+      workPoolConclusionMessageId: null,
+    });
+
+    await prisma.t3ThreadBinding.update({
+      where: { id: t.bindingId },
+      data: { nextCheckAt: new Date(Date.now() - 120_000) },
+    });
+    t.enqueued.length = 0;
+    await reconcileT3ThreadWatches(t.deps);
+    expect(t.enqueued).toContainEqual(
+      expect.objectContaining({ name: "t3.thread.watch", payload: { bindingId: t.bindingId } }),
+    );
+    await pollT3Thread(t.deps, t.bindingId);
+    await settleT3WakeDelivery(t.deps, t.bindingId);
+    await expect(prisma.run.findUnique({ where: { id: root.id } })).resolves.toMatchObject({
+      workPoolDeliveryOutcome: "failed",
+      workPoolConclusionMessageId: expect.any(String),
+    });
+    expect(await prisma.message.count({ where: { threadId: root.threadId } })).toBe(1);
+    expect(readThread).toHaveBeenCalledOnce();
+    await expect(state(t.bindingId)).resolves.toMatchObject({
+      watching: false,
+      nextCheckAt: null,
+      wakeKey: null,
+    });
+  });
+
+  it.each(["interrupted", "unverified"])(
+    "closes one pool dispatch when its final watch is %s",
+    async (reason) => {
+      const t = await setup(async () => ({ ok: false, reason: "Fixture read failed" }));
+      const run = await dispatch(t.bindingId, 3);
+      const binding = await prisma.t3ThreadBinding.update({
+        where: { id: t.bindingId },
+        data: { workPoolRunId: run.id, errorCount: 199 },
+      });
+      const stop =
+        reason === "interrupted"
+          ? () =>
+              recordT3ThreadStop(t.deps, {
+                botId: binding.botId,
+                serverId: binding.serverId,
+                toolName: "t3_thread_interrupt",
+                args: { threadId: "t3-a" },
+                result: { structuredContent: { threadId: "t3-a" } },
+              })
+          : () => pollT3Thread(t.deps, binding.id);
+      await Promise.all([stop(), stop()]);
+      const item = "[work item](https://github.com/example-org/example-repo/issues/3)";
+      const expected =
+        reason === "interrupted"
+          ? `I stopped processing the ${item}.`
+          : `I couldn't verify the executor result for the ${item}.`;
+      const messages = await prisma.message.findMany({
+        where: { threadId: run.threadId },
+        select: { blocks: true },
+      });
+      expect(messages).toEqual([{ blocks: [{ kind: "text", text: expected }] }]);
+      expect((await state(binding.id)).watching).toBe(false);
+    },
+  );
+
+  it("wakes the Bot when a read shows the run finished, and settles on the next read", async () => {
+    const reads = [
+      readResult({ status: "completed", activeRunId: null }),
+      readResult({ status: "completed", activeRunId: null }),
+    ];
+    const readThread = vi.fn<T3ThreadReader>(async () => ({ ok: true, data: reads.shift() }));
+    const t = await setup(readThread);
+
+    await pollT3Thread(t.deps, t.bindingId);
+    expect(await wakes(t.id)).toHaveLength(1);
+    expect(readThread).toHaveBeenCalledWith(
+      expect.objectContaining({ t3ThreadId: "t3-a", environmentId: "mac" }),
+    );
+    expect((await state(t.bindingId)).watching).toBe(true);
+    expect(t.enqueued.map((job) => job.name)).toEqual(
+      expect.arrayContaining(["run.continue", "t3.thread.watch"]),
+    );
+
+    // The Bot's wake run finishes, so the watch can end on the next read.
+    await prisma.run.updateMany({
+      where: { spaceId: t.id, trigger: "cloud_agent" },
+      data: { status: "completed", completedAt: new Date() },
+    });
+    await prisma.t3ThreadBinding.update({
+      where: { id: t.bindingId },
+      data: { nextCheckAt: new Date(Date.now() - 1000) },
+    });
+    await pollT3Thread(t.deps, t.bindingId);
+    expect(await wakes(t.id)).toHaveLength(1);
+    // That look still saw the wake open; delivering it is settled right after the read.
+    expect(await state(t.bindingId)).toMatchObject({ watching: true, wakeKey: null });
+    await prisma.t3ThreadBinding.update({
+      where: { id: t.bindingId },
+      data: { nextCheckAt: new Date(Date.now() - 1000) },
+    });
+    reads.push(readResult({ status: "completed", activeRunId: null }));
+    await pollT3Thread(t.deps, t.bindingId);
+    expect(await wakes(t.id)).toHaveLength(1);
+    expect(await state(t.bindingId)).toMatchObject({ watching: false, nextCheckAt: null });
+  });
+
+  it("schedules a quiet poll while the run is still going", async () => {
+    const t = await setup(async () => ({ ok: true, data: readResult() }));
+    await pollT3Thread(t.deps, t.bindingId);
+    expect(await wakes(t.id)).toHaveLength(0);
+    const watch = t.enqueued.find((job) => job.name === "t3.thread.watch");
+    expect(watch?.availableAt?.getTime()).toBeGreaterThan(Date.now() + 30_000);
+  });
+
+  it("defers a look that arrives before it is due", async () => {
+    const readThread = vi.fn<T3ThreadReader>(async () => ({ ok: true, data: readResult() }));
+    const t = await setup(readThread);
+    await prisma.t3ThreadBinding.update({
+      where: { id: t.bindingId },
+      data: { nextCheckAt: new Date(Date.now() + 120_000) },
+    });
+    await pollT3Thread(t.deps, t.bindingId);
+    expect(readThread).not.toHaveBeenCalled();
+    expect(t.enqueued.map((job) => job.name)).toEqual(["t3.thread.watch"]);
+  });
+
+  it("backs off after a failed read and gives up after many", async () => {
+    const t = await setup(async () => ({ ok: false, reason: "T3 is down" }));
+    await pollT3Thread(t.deps, t.bindingId);
+    const first = await state(t.bindingId);
+    expect(first).toMatchObject({ errorCount: 1, watching: true });
+    expect(first.nextCheckAt!.getTime()).toBeGreaterThan(Date.now() + 30_000);
+
+    await prisma.t3ThreadBinding.update({
+      where: { id: t.bindingId },
+      data: { errorCount: 199, nextCheckAt: new Date(Date.now() - 1000) },
+    });
+    await pollT3Thread(t.deps, t.bindingId);
+    expect(await state(t.bindingId)).toMatchObject({ watching: false, nextCheckAt: null });
+    expect(await wakes(t.id)).toHaveLength(0);
+  });
+
+  it("treats an unrecognized payload as a failed read", async () => {
+    const t = await setup(async () => ({ ok: true, data: { nothing: true } }));
+    await pollT3Thread(t.deps, t.bindingId);
+    expect(await state(t.bindingId)).toMatchObject({ errorCount: 1, watching: true });
+  });
+
+  it("re-queues a watch whose job was lost", async () => {
+    const t = await setup(async () => ({ ok: true, data: readResult() }));
+    // A look only counts as lost once it is well past due.
+    await reconcileT3ThreadWatches(t.deps);
+    expect(t.enqueued.map((job) => job.name)).not.toContain("t3.thread.watch");
+    await prisma.t3ThreadBinding.update({
+      where: { id: t.bindingId },
+      data: { nextCheckAt: new Date(Date.now() - 120_000) },
+    });
+    await reconcileT3ThreadWatches(t.deps);
+    expect(t.enqueued.map((job) => job.name)).toContain("t3.thread.watch");
+  });
+
+  describe("reading through the user's MCP server", () => {
+    it("calls t3_thread_read on the registered server and unwraps the result", async () => {
+      const t = await setup(async () => ({ ok: false, reason: "unused" }));
+      const binding = await state(t.bindingId);
+      const server = await prisma.mcpServer.create({
+        data: {
+          id: binding.serverId,
+          spaceId: t.id,
+          userId: t.id,
+          slug: "t3",
+          name: "T3",
+          transport: "streamable_http",
+          endpoint: "http://127.0.0.1:3773/mcp",
+          allowedTools: ["t3_thread_read"],
+        },
+      });
+      const calls: ConnectorCall[] = [];
+      const read = createT3ThreadReader({
+        prisma,
+        connector: {
+          async *execute(call) {
+            calls.push(call);
+            yield {
+              type: "result" as const,
+              data: { structuredContent: readResult(), content: [] },
+            };
+          },
+        },
+      });
+      const result = await read(binding);
+      expect(result).toEqual({ ok: true, data: readResult() });
+      expect(calls[0]).toMatchObject({
+        tool: "mcp__t3__t3_thread_read",
+        args: { threadId: "t3-a", environmentId: "mac" },
+        route: {
+          connectorId: "mcp",
+          toolName: "t3_thread_read",
+          resourceId: server.id,
+          resourceRevision: server.revision,
+        },
+      });
+      expect(calls[0]?.args).toEqual({ threadId: "t3-a", environmentId: "mac" });
+
+      await read(binding, { afterPosition: -1 });
+      expect(calls[1]?.args).toMatchObject({
+        threadId: "t3-a",
+        view: "activity",
+        afterPosition: -1,
+      });
+    });
+
+    it("reports an error result and a missing server", async () => {
+      const t = await setup(async () => ({ ok: false, reason: "unused" }));
+      const binding = await state(t.bindingId);
+      const failing = createT3ThreadReader({
+        prisma,
+        connector: {
+          async *execute() {
+            yield { type: "error" as const, message: "MCP tool is not enabled for this space" };
+          },
+        },
+      });
+      expect(await failing(binding)).toEqual({
+        ok: false,
+        reason: "The T3 server is not registered or is disabled.",
+      });
+      await prisma.mcpServer.create({
+        data: {
+          id: binding.serverId,
+          spaceId: t.id,
+          userId: t.id,
+          slug: "t3",
+          name: "T3",
+          transport: "streamable_http",
+          endpoint: "http://127.0.0.1:3773/mcp",
+          allowedTools: [],
+        },
+      });
+      expect(await failing(binding)).toEqual({
+        ok: false,
+        reason: "MCP tool is not enabled for this space",
+      });
+    });
+  });
+});

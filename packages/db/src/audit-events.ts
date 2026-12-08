@@ -474,7 +474,7 @@ export function recordCloudAgentApprovalAudit(
   input: {
     spaceId: string;
     userId: string;
-    kind: "cloud_agent_launch" | "cloud_agent_reply" | "cloud_agent_cancel" | "execution_launch";
+    kind: "cloud_agent_launch" | "cloud_agent_reply" | "cloud_agent_cancel";
     effectId: string;
     happenedAt: Date;
   },

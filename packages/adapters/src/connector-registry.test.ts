@@ -73,6 +73,43 @@ describe("ConnectorRegistry", () => {
   });
 });
 
+describe("ConnectorRegistry.loadTools", () => {
+  class Loading extends StubConnector {
+    constructor(
+      id: string,
+      private readonly loadable: ConnectorTool[],
+      private readonly failure?: Error,
+    ) {
+      super(id, []);
+    }
+
+    async loadTools(ids: readonly string[]) {
+      if (this.failure) throw this.failure;
+      return this.loadable.filter((entry) => ids.includes(entry.name));
+    }
+  }
+
+  it("collects the tools every provider that can list them returns", async () => {
+    const registry = new ConnectorRegistry(new DestinationEmulator(), [
+      new Loading("first", [tool("a"), tool("b")]),
+      new Loading("second", [tool("c")]),
+      new StubConnector("without", [tool("d")]),
+    ]);
+    const loaded = await registry.loadTools(["a", "c", "d"], context);
+    expect(loaded.map((entry) => entry.name)).toEqual(["a", "c"]);
+  });
+
+  it("skips a provider that fails and keeps the rest", async () => {
+    const registry = new ConnectorRegistry(new DestinationEmulator(), [
+      new Loading("broken", [tool("a")], new Error("offline")),
+      new Loading("fine", [tool("c")]),
+    ]);
+    expect((await registry.loadTools(["a", "c"], context)).map((entry) => entry.name)).toEqual([
+      "c",
+    ]);
+  });
+});
+
 function tool(name: string): ConnectorTool {
   return { name, description: name, inputSchema: { type: "object", properties: {} } };
 }

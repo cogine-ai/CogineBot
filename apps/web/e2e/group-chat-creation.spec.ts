@@ -469,7 +469,7 @@ test("ten long-named recipients fit the narrow desktop with a persistent compact
   await page.getByTestId("minimize-bots-sidebar").click();
   const sidebar = page.getByTestId("bots-sidebar");
   await expect(sidebar).toHaveAttribute("data-sidebar-compact", "true");
-  await expect.poll(async () => (await sidebar.boundingBox())?.width).toBe(88);
+  await expect.poll(async () => (await sidebar.boundingBox())?.width).toBe(76);
   const creates: unknown[] = [];
   page.on("request", (request) => {
     if (request.url().endsWith("/rpc/groups/create")) creates.push(request.postDataJSON());
@@ -523,7 +523,8 @@ test("ten long-named recipients fit the narrow desktop with a persistent compact
     if (avatar.motionOverflow !== null) expect(avatar.motionOverflow).toBe("hidden");
   }
   const close = (await page.getByTestId("chat-close").boundingBox())!;
-  expect(close.x).toBeGreaterThanOrEqual(88);
+  const rail = (await sidebar.boundingBox())!;
+  expect(close.x).toBeGreaterThanOrEqual(rail.x + rail.width);
   expect(close.x + close.width).toBeLessThanOrEqual(800);
   expect(close.y).toBeGreaterThanOrEqual(0);
   expect(close.y + close.height).toBeLessThanOrEqual(800);

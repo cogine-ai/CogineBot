@@ -3,7 +3,6 @@ import type { CloudAgentProvider } from "@rakazo/adapter-kit";
 import { EmulatorCloudAgentProvider } from "./cloud-agent-emulator.js";
 import { resolveCloudAgentProvider } from "./cloud-agent-provider-env.js";
 import { CursorCloudAgentProvider } from "./cursor-cloud-agent.js";
-import { createT3CloudAgentConnection } from "./t3-cloud-agent.js";
 
 /** The composition root binds a credential to exactly one authorized Space. */
 export interface CloudAgentConnection {
@@ -12,7 +11,6 @@ export interface CloudAgentConnection {
   key: string;
   /** Only the offline emulator may be available in every Space. */
   spaceId?: string;
-  coding?: ReturnType<typeof createT3CloudAgentConnection>["coding"];
 }
 
 export function cloudAgentsEnabled(
@@ -33,12 +31,6 @@ export function createCloudAgentConnection(
   const kind = resolveCloudAgentProvider(source);
   if (kind === "emulator") {
     return { provider: offlineProvider ?? new EmulatorCloudAgentProvider(), key: "emulator" };
-  }
-  if (kind === "t3") {
-    return createT3CloudAgentConnection(
-      source.CODING_EXECUTION_CONFIG_FILE!.trim(),
-      source.MCP_ALLOW_PRIVATE_ENDPOINT === "true",
-    );
   }
   if (kind !== "cursor") return null;
   const apiKey = source.CURSOR_API_KEY!.trim();

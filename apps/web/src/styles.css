@@ -2,6 +2,10 @@
 @import "@rakazo/ui-web/styles.css";
 @import "@fontsource-variable/geist/wght.css";
 
+@theme {
+  --shadow-pop: 0 12px 32px -12px rgb(20 25 35 / 22%), 0 2px 6px rgb(20 25 35 / 6%);
+}
+
 @source "../../packages/ui-web/src/**/*.{ts,tsx}";
 @source "./src/**/*.{ts,tsx}";
 
@@ -40,6 +44,131 @@ body,
 
 .app-no-drag {
   -webkit-app-region: no-drag;
+}
+
+@utility workspace-header {
+  @apply h-14 shrink-0 border-b border-border;
+}
+
+.conversation-chart g[aria-label="bar"]:not([fill]) > rect:not([fill]) {
+  fill: color-mix(in oklab, var(--foreground) 16%, transparent);
+}
+
+.ask-choice-list {
+  --ask-choice-fill: var(--chat-user);
+  --ask-choice-ink: var(--chat-user-foreground);
+
+  display: grid;
+}
+
+[data-colored-user-bubble] .ask-choice-list {
+  --ask-choice-fill: var(--bot);
+  --ask-choice-ink: white;
+}
+
+.ask-choice-row {
+  position: relative;
+  display: flex;
+  min-height: 44px;
+  height: auto;
+  align-items: center;
+  justify-content: start;
+  gap: 12px;
+  padding: 4px 10px;
+  margin-inline: -10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 400;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.ask-choice-row[data-custom] {
+  color: var(--muted-foreground);
+}
+
+.ask-choice-row:not([data-selected], :disabled, :has([data-disabled])):hover {
+  background: var(--accent);
+}
+
+.ask-choice-row:not([data-selected]) + .ask-choice-row:not([data-selected])::before {
+  position: absolute;
+  inset: 0 10px auto;
+  border-top: 1px solid var(--border);
+  content: "";
+  pointer-events: none;
+}
+
+.ask-choice-row[data-selected] {
+  background: var(--ask-choice-fill);
+  color: var(--ask-choice-ink);
+  font-weight: 600;
+}
+
+.ask-choice-row[data-selected] + .ask-choice-row[data-selected] {
+  margin-block-start: 4px;
+}
+
+.ask-choice-row:focus-visible,
+.ask-choice-row:has(:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.ask-choice-radio,
+.ask-choice-checkbox {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--foreground) 38%, transparent);
+}
+
+.ask-choice-checkbox {
+  border-radius: 5px;
+}
+
+.ask-choice-row[data-selected] :is(.ask-choice-radio, .ask-choice-checkbox) {
+  background: var(--ask-choice-ink);
+  color: var(--ask-choice-fill);
+  box-shadow: none;
+}
+
+.ask-choice-row[data-selected] .ask-choice-radio::after {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+.ask-choice-checkbox [data-slot="checkbox-indicator"] svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 3;
+}
+
+@utility conversation-gutter {
+  @apply px-4 @[480px]/conversation:px-8;
+}
+
+@utility conversation-column {
+  @apply mx-auto w-full max-w-[760px];
+}
+
+@utility conversation-dock {
+  > * {
+    @apply conversation-column;
+  }
 }
 
 @keyframes rkPulse {

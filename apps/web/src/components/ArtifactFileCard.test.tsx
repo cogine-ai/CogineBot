@@ -2,6 +2,7 @@
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ArtifactFileCard } from "./ArtifactFileCard";
 
@@ -34,18 +35,22 @@ describe("duplicate artifact identities", () => {
       container.style.width = "320px";
       const root = createRoot(container);
       const name = `${"同名👩‍👩‍👧‍👦".repeat(20)}.pdf`;
+      const filesHref = "/app/artifacts/artifact-second";
       api.download.mockClear();
       try {
         await act(async () =>
           root.render(
-            <ArtifactFileCard
-              target={{ botId: "bot" }}
-              artifactId="artifact-second"
-              name={name}
-              description="2 · 10 MiB"
-              mimeType={mimeType}
-              size={10_485_760}
-            />,
+            <MemoryRouter>
+              <ArtifactFileCard
+                target={{ botId: "bot" }}
+                filesHref={filesHref}
+                artifactId="artifact-second"
+                name={name}
+                description="2 · 10 MiB"
+                mimeType={mimeType}
+                size={10_485_760}
+              />
+            </MemoryRouter>,
           ),
         );
         const identity = [...container.querySelectorAll("span, div")].find(
@@ -54,13 +59,9 @@ describe("duplicate artifact identities", () => {
         expect(identity).toBeDefined();
         expect(identity.closest(".truncate")).toBeNull();
         expect(identity.className).toContain("wrap-anywhere");
-        const download =
-          mimeType === "application/pdf"
-            ? container.querySelector<HTMLButtonElement>('button[title^="Download"]')!
-            : container.querySelector<HTMLButtonElement>("button")!;
-        if (mimeType === "application/pdf")
-          expect(download.getAttribute("aria-describedby")).toBe(identity.id);
-        else expect(download.contains(identity)).toBe(true);
+        expect(identity.closest("a")?.getAttribute("href")).toBe(filesHref);
+        const download = container.querySelector<HTMLButtonElement>('button[title^="Download"]')!;
+        expect(download.getAttribute("aria-describedby")).toBe(identity.id);
         await act(async () => download.click());
         expect(api.download).toHaveBeenCalledExactlyOnceWith(
           { botId: "bot" },

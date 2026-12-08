@@ -7,6 +7,8 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageCaption } from "../components/message-caption";
+import { MessageTextCard } from "../components/thread/MessageTextCard";
+import type { MobileMessage } from "./api";
 
 const linking = vi.hoisted(() => ({
   canOpenURL: vi.fn(async () => true),
@@ -15,6 +17,13 @@ const linking = vi.hoisted(() => ({
 }));
 
 vi.mock("./use-open-page", () => ({ useOpenPrivatePage: () => linking.openPage }));
+vi.mock("./appearance", () => ({ mobileTokens: () => lightTokens }));
+vi.mock("./native", () => ({ useResolvedAppearance: () => "light" }));
+vi.mock("./i18n", () => ({ useI18n: () => ({ t: (text: string) => text }) }));
+vi.mock("./api", () => ({
+  blockText: ({ blocks }: MobileMessage) =>
+    blocks.flatMap((block) => (block.kind === "text" ? [block.text] : [])).join("\n"),
+}));
 
 vi.mock("react-native", () => {
   function View({ children }: { children?: ReactNode }) {
@@ -59,7 +68,7 @@ vi.mock("react-native", () => {
   };
 });
 
-describe("attachment captions", () => {
+describe("message captions", () => {
   let root: Root;
   let container: HTMLDivElement;
   const caption = "**important** https://example.test/docs";
@@ -99,6 +108,19 @@ describe("attachment captions", () => {
     expect(container.textContent).toBe("important \u2060\u2068example.test/docs\u2069");
     expect(container.querySelector('[style*="font-weight: 700"]')?.textContent).toBe("important");
     expect(container.textContent).not.toContain("**");
+  });
+
+  it("shows a structured owner notice before the Bot message body", () => {
+    const message: MobileMessage = {
+      id: "notice",
+      role: "bot",
+      blocks: [{ kind: "text", ownerNotice: "stuck", text: "An input is missing." }],
+    };
+    act(() => {
+      root.render(<MessageTextCard message={message} actionProps={{}} />);
+    });
+    expect(container.querySelector("span")?.textContent).toBe("Stuck");
+    expect(container.textContent).toContain("An input is missing.");
   });
 
   it("keeps user Markdown literal through LinkifiedText and links explicit URLs", async () => {

@@ -21,6 +21,7 @@ export const ProductEventType = z.enum([
   "thread.subagent",
   "thread.cloud_agent",
   "thread.call.ended",
+  "run.queued",
   "run.started",
   "run.activity",
   "run.checkpointed",
@@ -147,6 +148,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("text"),
     text: z.string(),
+    ownerNotice: z.enum(["decide", "ready", "stuck", "proposal"]).optional(),
     /** Only the authenticated send transaction adds the resolved Page title. */
     pageContext: PageTextContextSchema.optional(),
     /** Transport-only text companion for clients without Page cards. */
@@ -156,6 +158,10 @@ export const MessageBlock = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("card"),
     lines: z.array(z.object({ k: z.string(), v: z.string() })),
+  }),
+  z.object({
+    kind: z.literal("first_run_action"),
+    action: z.enum(["chief_welcome", "connect_t3", "connect_model"]),
   }),
   AskMessageBlock,
   z.object({

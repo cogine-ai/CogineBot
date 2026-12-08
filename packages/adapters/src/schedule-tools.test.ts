@@ -179,6 +179,18 @@ describe("filterBuiltinToolsForThread", () => {
     );
   });
 
+  it("keeps schedule creation for a routine run that is allowed to set the next check", () => {
+    const names = filterBuiltinToolsForRun(tools, "routine", { allowSchedulePrompts: true }).map(
+      (tool) => tool.name,
+    );
+    expect(names).toEqual(expect.arrayContaining(["schedule_create", "schedule_cancel"]));
+    expect(
+      filterBuiltinToolsForRun(tools, "routine", { allowSchedulePrompts: false }).map(
+        (tool) => tool.name,
+      ),
+    ).not.toContain("schedule_create");
+  });
+
   it("composes thread then run filters without dropping group schedule tools", () => {
     const groupTools = filterBuiltinToolsForRun(
       filterBuiltinToolsForThread(tools, "group-1"),

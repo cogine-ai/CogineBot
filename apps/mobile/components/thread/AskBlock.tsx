@@ -1,11 +1,20 @@
+import { Checkbox, Column, Host } from "@expo/ui";
+import { useAskUserBatch } from "@rakazo/chat-ui/ask-user-batch";
 import type { MessageBlock, WebsiteLoginAnswer } from "@rakazo/contracts";
 import type { WebsiteLoginAnswerUnconfirmed } from "@rakazo/core";
-import { isApprovalAskBlock, isSecretAskBlock, selectedAskActionLabel } from "@rakazo/core";
-import { useState } from "react";
-import { StyleSheet, Text, TextInput, View } from "react-native";
+import {
+  askUserSelectionMode,
+  customAskChoiceAnswer,
+  isApprovalAskBlock,
+  isSecretAskBlock,
+  multipleAskChoiceAnswer,
+  selectedAskActionLabel,
+} from "@rakazo/core";
+import { useRef, useState } from "react";
+import { Alert, StyleSheet, Text, TextInput, View } from "react-native";
 import type { MobileMessage } from "../../lib/api";
 import { t, useI18n } from "../../lib/i18n";
-import { useMobileTokens } from "../../lib/native";
+import { useMobileTokens, useResolvedAppearance } from "../../lib/native";
 import { secretDestinationLabel } from "../../lib/secret-destination";
 import { errorText } from "../../lib/user-error";
 import { AskActions } from "../AskActions";
@@ -15,6 +24,126 @@ import { WebsiteLoginSheet } from "../website-login-sheet";
 import type { MessageActionProps } from "./MessageRow";
 
 type AskAction = NonNullable<Extract<MessageBlock, { kind: "ask" }>["actions"]>[number];
+
+function ChoiceAnswerControls({
+  actions,
+  multiple,
+  onAnswer,
+}: {
+  actions: AskAction[];
+  multiple: boolean;
+  onAnswer: (answer: string) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const tokens = useMobileTokens();
+  const input = useRef<TextInput>(null);
+  const [editing, setEditing] = useState(false);
+  const [answer, setAnswer] = useState("");
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const [pending, setPending] = useState<string | null>(null);
+  const submitting = pending !== null;
+  const selection = multipleAskChoiceAnswer(actions, selected);
+  const custom = customAskChoiceAnswer(answer);
+
+  async function submit(value: string) {
+    if (!value || submitting) return;
+    setPending(value);
+    try {
+      await onAnswer(value);
+    } catch (error) {
+      Alert.alert(t("Could not submit answer"), errorText(error, t("Please try again.")));
+    } finally {
+      setPending(null);
+    }
+  }
+
+  return (
+    <View style={{ marginTop: 12, gap: 6 }}>
+      {multiple ? (
+        <>
+          <AskCheckboxes
+            actions={actions}
+            checked={(id) => selected.has(id)}
+            disabled={submitting}
+            onChange={(id, checked) =>
+              setSelected((previous) => {
+                const next = new Set(previous);
+                if (checked) next.add(id);
+                else next.delete(id);
+                return next;
+              })
+            }
+          />
+          <NativeActionButton
+            label={t("Confirm")}
+            disabled={!selection || submitting}
+            busy={pending === selection}
+            fill={false}
+            onPress={() => void submit(selection)}
+          />
+        </>
+      ) : (
+        actions.map((action) => (
+          <NativeActionButton
+            key={action.id}
+            label={action.label}
+            prominence="secondary"
+            fill
+            disabled={submitting}
+            busy={pending === action.id}
+            onPress={() => void submit(action.id)}
+          />
+        ))
+      )}
+      <NativeActionButton
+        label={t("Other, I’ll answer")}
+        prominence="quiet"
+        disabled={submitting}
+        onPress={() => {
+          setEditing(true);
+          input.current?.focus();
+        }}
+      />
+      {editing ? (
+        <>
+          <TextInput
+            ref={input}
+            autoFocus
+            accessibilityLabel={t("Answer")}
+            value={answer}
+            onChangeText={setAnswer}
+            placeholder={t("Type your answer")}
+            placeholderTextColor={tokens.mutedForeground}
+            editable={!submitting}
+            returnKeyType="send"
+            onSubmitEditing={() => {
+              if (answer.trim()) void submit(custom);
+            }}
+            style={[askInputStyles.field, { borderColor: tokens.border, color: tokens.foreground }]}
+          />
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <NativeActionButton
+              label={t("Send answer")}
+              fill={false}
+              disabled={!answer.trim() || submitting}
+              busy={pending === custom}
+              onPress={() => void submit(custom)}
+            />
+            <NativeActionButton
+              label={t("Cancel")}
+              prominence="secondary"
+              disabled={submitting}
+              onPress={() => {
+                setAnswer("");
+                setEditing(false);
+              }}
+            />
+          </View>
+        </>
+      ) : null}
+    </View>
+  );
+}
 
 function formatApprovalAnswer(
   answer: string | undefined,
@@ -47,6 +176,10 @@ export function ChoiceAskCard({
   const { t } = useI18n();
   const actions = ask.actions ?? [];
   const approval = isApprovalAskBlock(ask);
+  const choiceMode =
+    approval || isSecretAskBlock(ask) || ask.approvalEffectId || ask.botSettings || ask.reviewMode
+      ? null
+      : askUserSelectionMode(actions);
   return (
     <View
       style={{
@@ -92,14 +225,22 @@ export function ChoiceAskCard({
           {formatApprovalAnswer(ask.answer, ask.actions, approval)}
         </Text>
       ) : canAnswer ? (
-        <AskActions
-          site={ask.site}
-          approvalScope={ask.approvalScope}
-          actions={actions}
-          accessibilityActions={actionProps?.accessibilityActions}
-          onAccessibilityAction={actionProps?.onAccessibilityAction}
-          onAnswer={onAnswer}
-        />
+        choiceMode ? (
+          <ChoiceAnswerControls
+            actions={actions}
+            multiple={choiceMode === "multiple"}
+            onAnswer={onAnswer}
+          />
+        ) : (
+          <AskActions
+            site={ask.site}
+            approvalScope={ask.approvalScope}
+            actions={actions}
+            accessibilityActions={actionProps?.accessibilityActions}
+            onAccessibilityAction={actionProps?.onAccessibilityAction}
+            onAnswer={onAnswer}
+          />
+        )
       ) : (
         <Text
           {...actionProps}
@@ -307,3 +448,156 @@ const askInputStyles = StyleSheet.create({
     paddingVertical: 9,
   },
 });
+
+function AskCheckboxes({
+  actions,
+  checked,
+  disabled,
+  onChange,
+}: {
+  actions: AskAction[];
+  checked: (id: string) => boolean;
+  disabled: boolean;
+  onChange: (id: string, checked: boolean) => void;
+}) {
+  const tokens = useMobileTokens();
+  const scheme = useResolvedAppearance();
+  return (
+    <Host colorScheme={scheme} seedColor={tokens.primary} matchContents={{ vertical: true }}>
+      <Column spacing={6}>
+        {actions.map((action) => (
+          <Checkbox
+            key={action.id}
+            label={action.label}
+            value={checked(action.id)}
+            disabled={disabled}
+            onValueChange={(value) => onChange(action.id, value)}
+          />
+        ))}
+      </Column>
+    </Host>
+  );
+}
+
+export function AskBatchCard({
+  questions,
+  canAnswer,
+  onAnswer,
+  actionProps,
+}: {
+  questions: Extract<MessageBlock, { kind: "ask" }>[];
+  canAnswer: boolean;
+  onAnswer: (answer: string) => Promise<void>;
+  actionProps: MessageActionProps;
+}) {
+  const tokens = useMobileTokens();
+  const { t } = useI18n();
+  const { drafts, choose, write, submit, complete, submitting, error } = useAskUserBatch(
+    questions,
+    onAnswer,
+  );
+  const inputs = useRef<Array<TextInput | null>>([]);
+  const answered = questions.every(({ status }) => status === "answered");
+
+  return (
+    <View
+      style={{
+        width: "90%",
+        borderRadius: 18,
+        borderWidth: 1,
+        borderColor: tokens.border,
+        backgroundColor: tokens.card,
+        paddingHorizontal: 16,
+        paddingVertical: 14,
+        gap: 14,
+      }}
+    >
+      {questions.map((question, index) => {
+        const draft = drafts[index];
+        const actions = question.actions ?? [];
+        const checked = (id: string) => draft?.kind === "choices" && draft.selected.has(id);
+        return (
+          <View key={actions[0]?.id ?? index} style={{ gap: 6 }}>
+            <Text
+              {...actionProps}
+              style={{ color: tokens.foreground, fontSize: 15.5, lineHeight: 23 }}
+            >
+              {question.text}
+            </Text>
+            {answered ? (
+              <Text style={{ color: tokens.success, fontSize: 13.5, fontWeight: "600" }}>
+                {formatApprovalAnswer(question.answer, actions, false)}
+              </Text>
+            ) : canAnswer ? (
+              <>
+                {askUserSelectionMode(actions) === "multiple" ? (
+                  <AskCheckboxes
+                    actions={actions}
+                    checked={checked}
+                    disabled={submitting}
+                    onChange={(id, selected) => choose(index, id, selected)}
+                  />
+                ) : (
+                  actions.map((action) => (
+                    <NativeActionButton
+                      key={action.id}
+                      label={action.label}
+                      prominence="secondary"
+                      selected={checked(action.id)}
+                      fill
+                      disabled={submitting}
+                      onPress={() => choose(index, action.id, true)}
+                    />
+                  ))
+                )}
+                <NativeActionButton
+                  label={t("Other, I’ll answer")}
+                  prominence="quiet"
+                  disabled={submitting}
+                  onPress={() => {
+                    write(index);
+                    inputs.current[index]?.focus();
+                  }}
+                />
+                {draft?.kind === "text" ? (
+                  <TextInput
+                    ref={(element) => {
+                      inputs.current[index] = element;
+                    }}
+                    autoFocus
+                    accessibilityLabel={question.text}
+                    value={draft.text}
+                    onChangeText={(value) => write(index, value)}
+                    placeholder={t("Type your answer")}
+                    placeholderTextColor={tokens.mutedForeground}
+                    editable={!submitting}
+                    style={[
+                      askInputStyles.field,
+                      { borderColor: tokens.border, color: tokens.foreground },
+                    ]}
+                  />
+                ) : null}
+              </>
+            ) : null}
+          </View>
+        );
+      })}
+      {canAnswer && !answered ? (
+        <NativeActionButton
+          label={t("Confirm")}
+          disabled={!complete}
+          busy={submitting}
+          fill={false}
+          onPress={() => void submit()}
+        />
+      ) : !answered ? (
+        <Text style={{ color: tokens.mutedForeground }}>{t("No longer active")}</Text>
+      ) : null}
+      {error !== null ? (
+        <Text accessibilityRole="alert" style={{ color: tokens.destructive }}>
+          {errorText(error, t("Could not send answer"))}
+        </Text>
+      ) : null}
+    </View>
+  );
+}

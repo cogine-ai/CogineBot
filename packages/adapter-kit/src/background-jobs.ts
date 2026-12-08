@@ -42,6 +42,8 @@ const payloadSchemas = {
   "history.compact": z.object({ threadId: z.string().min(1) }),
   "messaging.deliver": z.object({ runId: z.string().min(1).optional() }),
   "cloud_agent.poll": z.object({ agentId: z.string().min(1) }),
+  "t3.thread.watch": z.object({ bindingId: z.string().min(1) }),
+  "holding.wake": z.object({ holdingId: z.string().min(1) }),
 } satisfies { [Name in BackgroundJobName]: z.ZodType<BackgroundJobPayloads[Name]> };
 
 export function parseBackgroundJob(name: string, payload: unknown): BackgroundJob {
@@ -212,6 +214,38 @@ export function cloudAgentPollJob(
     name: "cloud_agent.poll",
     payload,
     replaceKey: cloudAgentPollJobKey(payload.agentId),
+    ...(availableAt ? { availableAt } : {}),
+  };
+}
+
+export function t3ThreadWatchJobKey(bindingId: string): string {
+  return `t3.thread.watch:${bindingId}`;
+}
+
+export function t3ThreadWatchJob(
+  payload: BackgroundJobPayloads["t3.thread.watch"],
+  availableAt?: Date,
+): BackgroundJob {
+  return {
+    name: "t3.thread.watch",
+    payload,
+    replaceKey: t3ThreadWatchJobKey(payload.bindingId),
+    ...(availableAt ? { availableAt } : {}),
+  };
+}
+
+export function holdingWakeJobKey(holdingId: string): string {
+  return `holding:${holdingId}`;
+}
+
+export function holdingWakeJob(
+  payload: BackgroundJobPayloads["holding.wake"],
+  availableAt?: Date,
+): BackgroundJob {
+  return {
+    name: "holding.wake",
+    payload,
+    replaceKey: holdingWakeJobKey(payload.holdingId),
     ...(availableAt ? { availableAt } : {}),
   };
 }

@@ -6,7 +6,12 @@ import type {
   ScriptedRuntimeState,
   ScriptedTurn,
 } from "@rakazo/adapter-kit";
-import { abortableDelay, BOT_MESSAGE_WAKE_CUE, inferHandoffTargetName } from "@rakazo/core";
+import {
+  abortableDelay,
+  askUserActions,
+  BOT_MESSAGE_WAKE_CUE,
+  inferHandoffTargetName,
+} from "@rakazo/core";
 import { composeScriptedTurns, parseScriptedState, scriptedStateDigest } from "./scripted-state.js";
 
 const running = new Map<string, AbortController>();
@@ -170,9 +175,7 @@ export class ScriptedAgentRuntime implements AgentRuntime {
         if (turn.ask) {
           yield {
             type: "ask",
-            text: turn.ask.text,
-            detail: turn.ask.detail,
-            actions: turn.ask.actions,
+            ...turn.ask,
           };
           return;
         }
@@ -381,9 +384,7 @@ async function* runDurableScript(
       }
       yield {
         type: "ask",
-        text: turn.ask.text,
-        detail: turn.ask.detail,
-        actions: turn.ask.actions,
+        ...turn.ask,
       };
       return;
     }
@@ -429,6 +430,24 @@ export function inferScript(
   resumeFromCheckpoint?: string,
 ): NonNullable<AgentRunRequest["script"]> {
   const lower = prompt.toLowerCase();
+  const t3Repair =
+    /^(?:fix the flaky sign-in test in the shop repo\.|修一下 shop 仓库里不稳定的登录测试。)/i.test(
+      prompt,
+    );
+  const t3Retry = /^(?:run the sign-in tests again\.|再跑一遍登录测试。)/i.test(prompt);
+  if (t3Repair || t3Retry) {
+    if (prompt.includes("T3 Code is now connected.")) {
+      return [
+        {
+          assistant: t3Retry
+            ? "Back online. Running the sign-in tests now."
+            : "Connected. Starting on the sign-in test now.",
+          complete: true,
+        },
+      ];
+    }
+    return [{ toolCalls: [{ name: "request_t3_connection", args: {} }], complete: true }];
+  }
   const connectApp = /^connect (.+) to this chat\.$/i.exec(prompt.trim());
   if (!resumeFromCheckpoint && connectApp) {
     return [{ toolCalls: [{ name: "connect_app", args: { app: connectApp[1] } }], complete: true }];
@@ -449,6 +468,9 @@ export function inferScript(
         complete: true,
       },
     ];
+  }
+  if (prompt.startsWith("Answers: [")) {
+    return [{ assistant: prompt, complete: true }];
   }
   // Relay the result before interpreting words in it as another action.
   const report = delegatedReport(prompt);
@@ -616,23 +638,35 @@ code-b
       },
     ];
   }
+  if (lower.includes("ask about destination and travel dates")) {
+    return [
+      {
+        ask: {
+          text: "Which city should I use?",
+          actions: askUserActions(["Berlin", "Seoul"], false, 0),
+          additionalQuestions: [
+            {
+              text: "Which days work for you?",
+              actions: askUserActions(["Monday", "Wednesday", "Friday"], true, 1),
+            },
+          ],
+        },
+      },
+    ];
+  }
   if (
     lower.includes("tappable choices") ||
     lower.includes("choice buttons") ||
-    lower.includes("pick from these cities")
+    lower.includes("pick from these cities") ||
+    lower.includes("pick multiple cities")
   ) {
+    const multiple = lower.includes("pick multiple cities");
     return [
       {
-        assistant: "pick one to continue.",
+        assistant: multiple ? "pick the cities to continue." : "pick one to continue.",
         ask: {
-          text: "Which city should I use?",
-          detail: "Tap one option.",
-          actions: [
-            { id: "choice-1", label: "Berlin" },
-            { id: "choice-2", label: "Seoul" },
-            { id: "choice-3", label: "Toronto" },
-            { id: "choice-4", label: "Lisbon" },
-          ],
+          text: multiple ? "Which cities should I use?" : "Which city should I use?",
+          actions: askUserActions(["Berlin", "Seoul", "Toronto", "Lisbon"], multiple),
         },
       },
     ];

@@ -103,14 +103,13 @@ test("a new space auto-completes onboarding and can be deleted from its menu", a
   await dialog.getByLabel("Name").fill("Temporary");
   await dialog.getByRole("button", { name: "Create space", exact: true }).click();
 
-  // Model is already connected, so onboarding skips the form and lands in Chief.
-  await completeOnboarding(page);
-  await expect(page).toHaveURL(/\/app\//);
+  // Creating a later Space opens its Chief without repeating first-run setup.
   await expect(sidebar.getByText("Temporary", { exact: true }).first()).toBeVisible();
   const temporarySpace = sidebar
     .locator('[data-sidebar-group^="space:"]')
     .filter({ hasText: "Temporary" });
   await expect(temporarySpace.getByRole("button", { name: /^Chief/ })).toBeVisible();
+  await expect(page).toHaveURL(/\/app\//);
   await expect(sidebar.getByRole("button", { name: /^Chief/ })).toHaveCount(2);
   await captureScreenshot(page, testInfo, "new-space-after-onboarding");
 

@@ -1,6 +1,7 @@
 import {
   BOT_DESCRIPTION_MAX_LENGTH,
   type BotMessageIntent,
+  BotRoleSchema,
   type MessageBlock,
 } from "@rakazo/contracts";
 
@@ -24,7 +25,15 @@ export interface BotAddress {
   name: string;
   title?: string;
   description?: string;
+  /** The teammate's built-in role; a general role is not shown. */
+  role?: string;
+  /** Model the teammate runs on; `undefined` with `load` set means the Space default. */
+  model?: string;
+  /** Runs and delegated requests the teammate is working on now. */
+  load?: number;
 }
+
+const BOT_DIRECTORY_MODEL_MAX_LENGTH = 80;
 
 export function clampBotMessage(text: string): string {
   const trimmed = text.trim();
@@ -77,6 +86,16 @@ export function formatBotRosterLines(bots: readonly BotAddress[]): string[] {
   return bots.map((bot) => {
     const name = escapeDirectoryField(bot.name.trim());
     const title = bot.title?.trim() ? escapeDirectoryField(bot.title.trim()) : undefined;
+    let routing = "";
+    if (bot.load !== undefined) {
+      const model =
+        escapeDirectoryField(bot.model?.trim() || "Space default")
+          .replaceAll("]", ")")
+          .slice(0, BOT_DIRECTORY_MODEL_MAX_LENGTH) || "Space default";
+      routing = ` [model: ${model}; in progress: ${Math.max(0, Math.trunc(bot.load))}]`;
+      // Routing details share the description budget, so the directory does not grow.
+      descriptionBudget = Math.max(0, descriptionBudget - routing.length);
+    }
     const rawDescription = bot.description?.trim();
     let description: string | undefined;
     if (rawDescription && descriptionBudget > 0) {
@@ -88,7 +107,9 @@ export function formatBotRosterLines(bots: readonly BotAddress[]): string[] {
         description = escaped;
       }
     }
-    return `- ${name} (id: ${bot.id})${title ? ` — ${title}` : ""}${description ? `: ${description}` : ""}`;
+    const role = BotRoleSchema.safeParse(bot.role);
+    const roleTag = role.success && role.data !== "general" ? ` [role: ${role.data}]` : "";
+    return `- ${name} (id: ${bot.id})${title ? ` — ${title}` : ""}${roleTag}${routing}${description ? `: ${description}` : ""}`;
   });
 }
 
@@ -103,7 +124,7 @@ export function renderBotDirectory(bots: readonly BotAddress[]): string | undefi
     "<teammate_directory>",
     ...formatBotRosterLines(bots),
     "</teammate_directory>",
-    "Use message_bot for an asynchronous request or useful update. Set handoff to true only when a teammate should own the whole task and report directly to the user. Follow incoming messages' reply instructions. Use FYI for useful context that needs no action or reply. Continue independent work and send further updates only when they add something new.",
+    "Use message_bot for useful updates, questions, and results. Delivery is async and does not end your turn. Continue independent work; do not poll or send ack-only messages. Later updates only if they add something new.",
   ].join("\n");
 }
 
@@ -184,7 +205,7 @@ export function buildBotMessageBatchWakePrompt(
   const separateReplies =
     options.repliesViaTool || new Set(messages.map(({ from }) => from.id)).size > 1;
   return [
-    "These teammate messages arrived while your inbox was waiting. Handle them together in this turn, keeping each sender's work distinct.",
+    "These teammate messages arrived while your inbox was waiting.",
     ...messages.map((message) => renderBotMessageWake(message, separateReplies)),
   ].join("\n\n");
 }
@@ -202,15 +223,15 @@ function renderBotMessageWake(args: BotMessageWake, separateReplies = false): st
     action = `Use the approved connection to respond when useful: call message_agent with address ${JSON.stringify(address)}. Your final text stays in this chat.`;
   } else if (args.handoff) {
     action =
-      "This is a whole-task handoff. Own the task through completion and report directly to the user in this chat. The sender has handed over responsibility and does not need acknowledgements, progress updates, or the final result. Ask the user here if their action is required.";
+      "This is a whole-task handoff. Your replies go directly to the user in this chat, not to the sender.";
   } else if (botMessageExpectsReply(intent)) {
     const resultTool = `message_bot with bot_id ${safeId} and intent=result`;
     const reply = separateReplies
-      ? `Send any useful result for this sender via ${resultTool}. Keep other senders' work out of that reply.`
+      ? `Send any useful result for this sender via ${resultTool}.`
       : `Your useful final text is automatically returned to ${safeName}. Use ${resultTool} only when the result needs attachments. An explicit result replaces the automatic return.`;
-    action = `This is a ${intent}. ${intent === "question" ? "Answer it if you can." : "Complete the requested work."} ${reply} Send a separate interim message only when it helps advance the work.`;
+    action = `This is a ${intent}. ${reply}`;
   } else {
-    action = `This is ${intent === "fyi" ? "an FYI" : `a ${intent}`}. Act or report the relevant substance if it advances the work or changes the user's outcome. Skip acknowledgements.`;
+    action = `This is ${intent === "fyi" ? "an FYI" : `a ${intent}`}.`;
   }
   const source =
     args.connectedAddress === undefined ? "one of the user's teammates" : "a connected agent";
@@ -223,6 +244,5 @@ function renderBotMessageWake(args: BotMessageWake, separateReplies = false): st
     "</bot_message>",
     "",
     action,
-    "If there is nothing useful to do or report, finish with NO_RESPONSE.",
   ].join("\n");
 }

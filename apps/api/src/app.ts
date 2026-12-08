@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { ORPCError, onError } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/fetch";
@@ -45,13 +46,16 @@ import {
   createRunSandbox,
   createRunSecretWriter,
   createSecretStore,
+  createT3ThreadReader,
   createTicketChangeNotifier,
   createWebProvider,
+  createWorkPool,
   deletePushToken,
   destroyBot,
   EmailEmulator,
   ExpoPushProvider,
   endSessionPushToken,
+  GitHubWorkPool,
   GraphileJobPublisher,
   InMemoryJobQueue,
   InMemoryRealtimeFanout,
@@ -62,6 +66,7 @@ import {
   isPipedreamEnabled,
   LocalAgentHomeStore,
   LocalArtifactStore,
+  loadWorkPoolConfig,
   McpConnector,
   McpOAuthBroker,
   MessagingInstallations,
@@ -86,6 +91,7 @@ import {
   SpaceMemoryProviderResolver,
   StripeBillingProvider,
   sandboxProviderOptionsFromEnv,
+  startT3ModelCatalog,
   stripeBillingConfigFromEnv,
   toTeamChatInbound,
   withAbort,
@@ -221,6 +227,7 @@ async function buildApp(
     secretStore?: SecretStore;
     codexCatalog?: CodexLiveCatalog;
     catalogProbe?: RouterDeps["catalogProbe"];
+    localT3Probe?: RouterDeps["localT3Probe"];
     openApiNow?: () => number;
     pluginRead?: PluginRead;
     deploymentTransferPeer?: DeploymentTransferPeer;
@@ -245,12 +252,14 @@ async function buildApp(
     secretStore: secretStoreOverride,
     codexCatalog: codexCatalogOverride,
     catalogProbe,
+    localT3Probe,
     openApiNow,
     pluginRead,
     deploymentTransferPeer,
     ...envOverrides
   } = overrides;
   const env = { ...loadEnv(process.env), ...envOverrides };
+  const workPoolConfig = await loadWorkPoolConfig(process.env, env.wakeupDriver === "memory");
   const logger = loggerOverride ?? createServiceLogger({ service: SERVICE_NAMES.api });
   installLogger(logger);
   const created = prismaOverride
@@ -373,6 +382,15 @@ async function buildApp(
       ),
       runs!,
     );
+  const workPool =
+    workPoolConfig &&
+    createWorkPool({
+      config: workPoolConfig.config,
+      provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+      prisma,
+      jobs,
+      events,
+    });
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
     jobs,
@@ -539,7 +557,7 @@ async function buildApp(
     signupAllowlist: env.signupAllowlist,
     email,
     onEmailError: (error) => getLogger().error("transactional email delivery failed", error),
-    extraOrigins: MOBILE_AUTH_ORIGINS,
+    extraOrigins: [...MOBILE_AUTH_ORIGINS, ...env.extraWebOrigins],
     beforeDeleteUser: async (userId) => {
       // First, so a provider failure aborts deletion before anything is destroyed.
       await billing?.cancelForDeletedUser(userId);
@@ -587,8 +605,6 @@ async function buildApp(
       CLOUD_AGENT_PROVIDER: env.cloudAgentProvider,
       CURSOR_API_KEY: env.cursorApiKey,
       CLOUD_AGENT_SPACE_ID: env.cloudAgentSpaceId,
-      CODING_EXECUTION_CONFIG_FILE: env.codingExecutionConfigFile,
-      MCP_ALLOW_PRIVATE_ENDPOINT: String(env.mcpAllowPrivateEndpoint),
     },
     cloudAgentEmulator,
   );
@@ -596,6 +612,14 @@ async function buildApp(
   // resolution alike, so a list call warms the run path in this process.
   const codexCatalog = codexCatalogOverride ?? new CodexCatalogCache();
   const providerCatalogSelections = new ProviderCatalogSelections(env.encryptionKey);
+  const t3Catalog = startT3ModelCatalog({
+    prisma,
+    connector: mcp,
+    tokenFile: process.env.T3_EVENTS_TOKEN_FILE?.trim() || undefined,
+    catalogOrigin: process.env.T3_EVENTS_ORIGIN?.trim(),
+    defaultEffort: process.env.T3_DEFAULT_THINKING_EFFORT,
+    allowPrivateEndpoint: env.mcpAllowPrivateEndpoint,
+  });
   const executor = createRunExecutor({
     contextStrategy,
     routineClock,
@@ -609,6 +633,7 @@ async function buildApp(
     home,
     artifacts,
     connector: stack.connector,
+    t3ModelContext: (context) => t3Catalog.modelContext(mcp.offeredMcpOrigins(context)),
     connectors: stack.connector,
     listConnectedPluginSlugs: async (userId) => {
       const provider = await integrationSettings.resolve("composio");
@@ -639,6 +664,7 @@ async function buildApp(
     jobs,
     events,
     onTicketChange: ticketChanges,
+    workPool,
     ticketBoardEnabled,
     messaging: messaging ? createMessagingContextLoader(prisma) : undefined,
     web: createWebProvider(),
@@ -729,7 +755,9 @@ async function buildApp(
     integrationSettings,
     nativeConnectors: native,
     mcpOAuth,
+    localT3Probe,
     mcpConnector: mcp,
+    readT3Thread: createT3ThreadReader({ prisma, connector: mcp }),
     composio: stack.composio,
     connectors: stack.connector,
     remoteConnectors,
@@ -745,6 +773,10 @@ async function buildApp(
     env: {
       ticketBoardEnabled,
       agentRuntime: env.agentRuntime,
+      containerized:
+        Boolean(env.desktopStackToken) ||
+        existsSync("/.dockerenv") ||
+        existsSync("/run/.containerenv"),
       modelLiveCatalogEnabled: env.modelLiveCatalogEnabled,
       platformModelAllowlist: env.platformModelAllowlist,
       defaultProvider: env.defaultProvider,
@@ -1252,6 +1284,7 @@ async function buildApp(
 
   oauthLogins.startCleanup();
   let stopPromise: Promise<void> | undefined;
+  workPool?.start();
   return {
     app,
     prisma,
@@ -1293,11 +1326,13 @@ async function buildApp(
         await messaging?.shutdown?.();
         await teamChatBridge?.stop();
         await email?.drain?.();
+        await workPool?.stop();
         await reconciler?.stop();
         await runsStopped;
         await executor.closeRemoteMcpSessions();
         await jobs.close();
         await deploymentTransfer.close();
+        await t3Catalog.stop();
         await mcp.close();
         await mcpOAuth.close();
         await secrets.close();
@@ -1315,12 +1350,18 @@ async function buildApp(
 
 export function isTrustedOrigin(
   origin: string,
-  env: Pick<AppEnv, "webOrigin" | "apiUrl" | "authUrl">,
+  env: Pick<AppEnv, "webOrigin" | "apiUrl" | "authUrl"> & Partial<Pick<AppEnv, "extraWebOrigins">>,
 ) {
   if (!origin) return true;
   if (origin.startsWith("coginebot://")) return true;
   const allowed = new Set(
-    [env.webOrigin, env.apiUrl, env.authUrl, ...MOBILE_AUTH_ORIGINS].flatMap(originVariants),
+    [
+      env.webOrigin,
+      env.apiUrl,
+      env.authUrl,
+      ...(env.extraWebOrigins ?? []),
+      ...MOBILE_AUTH_ORIGINS,
+    ].flatMap(originVariants),
   );
   return allowed.has(origin);
 }

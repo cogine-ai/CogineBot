@@ -3,7 +3,9 @@ import type { LinkFavicons } from "@rakazo/chat-ui/web";
 import { LinkFaviconsContext, RemoteImagesContext } from "@rakazo/chat-ui/web";
 import { isPageShareDocumentPath, LOCAL_SETTINGS_PAGE } from "@rakazo/contracts";
 import { parseDeploymentTransferPage } from "@rakazo/core";
-import { Button, Skeleton } from "@rakazo/ui-web";
+import { Button, CogineBotWordmark, Skeleton } from "@rakazo/ui-web";
+import { PanelLeftClose } from "lucide-react";
+import type { ReactNode } from "react";
 import {
   lazy,
   Suspense,
@@ -13,6 +15,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { createPortal } from "react-dom";
 import { Navigate, Outlet, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
 import { LoadingState } from "./components/ai/primitives";
 import { DesktopUpdatesProvider } from "./components/DesktopUpdates";
@@ -27,6 +30,9 @@ import {
   takeInitialBootstrap,
 } from "./lib/bootstrap";
 import { synchronizeComposerSession } from "./lib/composer-session";
+import { desktopBridge } from "./lib/desktop";
+import { DESKTOP_SIDEBAR_WIDTH } from "./lib/desktop-workspace-layout";
+import { rememberSignedIn } from "./lib/first-run-visit";
 import { markAfterPaint, markOnce } from "./lib/performance";
 import { getRemoteImagesEnabled, subscribeRemoteImages } from "./lib/remote-images-preference";
 import { clearSpaceSelection, rpc, synchronizeRpcSession } from "./lib/rpc";
@@ -37,15 +43,14 @@ import {
   showSessionUnavailable,
 } from "./lib/session-gate";
 import { completeSsoCallback, SSO_CALLBACK_PATH } from "./lib/sso-flow";
+import { FirstRunPane } from "./pages/first-run-panel";
 import { IntegrationSetupPage } from "./pages/IntegrationSetup";
 import { LocalSettingsPage } from "./pages/LocalSettings";
 import { McpOAuthCallbackPage } from "./pages/McpOAuthCallback";
 import { SharedPagePage } from "./pages/SharedPage";
 import { ShellPage } from "./pages/Shell";
+import { WindowChrome } from "./pages/WindowChrome";
 
-const AuthPage = lazy(() =>
-  import("./pages/Auth").then((module) => ({ default: module.AuthPage })),
-);
 const PasswordResetPage = lazy(() =>
   import("./pages/Auth").then((module) => ({ default: module.PasswordResetPage })),
 );
@@ -167,9 +172,18 @@ function SessionApp() {
   const signInDestination = authDestination(searchParams.get("next"));
   const session = authClient.useSession();
   const gate = sessionGate(session);
+  const firstRun = ["", "/sign-in", "/sign-up", "/forgot-password", "/onboarding"].includes(
+    location.pathname.replace(/\/$/, ""),
+  );
+  const firstRunLoaded = useRef(false);
   const [holdingUnreachable, setHoldingUnreachable] = useState(false);
   const nextHolding = holdUnreachableGate(gate, holdingUnreachable);
   if (nextHolding !== holdingUnreachable) setHoldingUnreachable(nextHolding);
+
+  useLayoutEffect(() => {
+    if (!firstRun) firstRunLoaded.current = false;
+    else if (gate === "authenticated" || gate === "anonymous") firstRunLoaded.current = true;
+  }, [firstRun, gate]);
 
   useLayoutEffect(() => {
     synchronizeRpcSession(gate, session.data?.user.id, session.data?.session?.id);
@@ -183,10 +197,14 @@ function SessionApp() {
     markAfterPaint("rk:renderer:session-painted");
   }, [session.isPending]);
 
+  useEffect(() => {
+    if (session.data?.user) rememberSignedIn();
+  }, [session.data?.user]);
+
   if (showSessionUnavailable(gate, nextHolding)) {
     return <SessionUnavailable refetch={session.refetch} />;
   }
-  if (gate === "loading") {
+  if (gate === "loading" && !(firstRun && firstRunLoaded.current)) {
     return window.location.pathname.startsWith("/app") ? (
       <ShellSkeleton />
     ) : (
@@ -207,27 +225,36 @@ function SessionApp() {
     <div className="h-full" data-rakazo-app-state="ready">
       <Suspense fallback={<div className="h-full bg-background" />}>
         <Routes>
-          <Route path="/" element={user ? <Navigate to="/app" replace /> : <WelcomePage />} />
-          <Route
-            path="/sign-in"
-            element={
-              user ? (
-                <SignInRedirect destination={signInDestination} />
-              ) : (
-                <AuthPage key="in" mode="in" />
-              )
-            }
-          />
-          <Route
-            path="/sign-up"
-            element={user ? <Navigate to="/onboarding" replace /> : <AuthPage key="up" mode="up" />}
-          />
-          <Route
-            path="/forgot-password"
-            element={
-              user ? <Navigate to="/app" replace /> : <AuthPage key="forgot" mode="forgot" />
-            }
-          />
+          <Route element={<WelcomePage authenticated={Boolean(user)} />}>
+            <Route path="/" element={user ? <Navigate to="/app" replace /> : null} />
+            <Route
+              path="/sign-in"
+              element={user ? <SignInRedirect destination={signInDestination} /> : null}
+            />
+            <Route path="/sign-up" element={user ? <Navigate to="/onboarding" replace /> : null} />
+            <Route path="/forgot-password" element={user ? <Navigate to="/app" replace /> : null} />
+            <Route
+              path="/onboarding"
+              element={
+                user ? (
+                  <SubscriptionGate
+                    key={`${user.id}:${session.data?.session?.id ?? ""}`}
+                    userId={user.id}
+                    fallback={<FirstRunLoading />}
+                    renderInitialPaywall={renderFirstRunPaywall}
+                  >
+                    <Suspense fallback={<FirstRunLoading />}>
+                      <OnboardingPage />
+                    </Suspense>
+                  </SubscriptionGate>
+                ) : gate === "loading" ? (
+                  <FirstRunLoading />
+                ) : (
+                  <Navigate to="/sign-in" replace />
+                )
+              }
+            />
+          </Route>
           <Route path="/reset-password" element={<PasswordResetPage />} />
           <Route
             path="/transfers/*"
@@ -266,7 +293,6 @@ function SessionApp() {
               )
             }
           >
-            <Route path="/onboarding" element={<OnboardingPage />} />
             <Route path="/app" element={<ShellPage key={user?.id} />} />
             <Route path="/app/g/:groupId" element={<ShellPage key={user?.id} />} />
             <Route path="/app/artifacts" element={<ArtifactsPage />} />
@@ -277,6 +303,23 @@ function SessionApp() {
         </Routes>
       </Suspense>
     </div>
+  );
+}
+
+function FirstRunLoading() {
+  return (
+    <FirstRunPane wide>
+      <p role="status">
+        <Trans>Loading…</Trans>
+      </p>
+    </FirstRunPane>
+  );
+}
+
+function renderFirstRunPaywall(content: ReactNode) {
+  return createPortal(
+    <div className="fixed inset-0 z-50 overflow-y-auto">{content}</div>,
+    document.body,
   );
 }
 
@@ -372,11 +415,29 @@ function ShellSkeleton() {
       className="flex h-full overflow-hidden bg-background"
       data-rakazo-app-state="session-pending"
     >
-      <aside className="hidden w-[316px] shrink-0 border-e border-sidebar-border bg-sidebar px-3.5 pt-16 md:block">
-        <Skeleton className="h-10 rounded-xl" />
-        <div className="mt-5 space-y-2 px-1">
-          {[0, 1, 2, 3].map((row) => (
-            <div key={row} className="flex items-center gap-3 rounded-xl px-2 py-2.5">
+      <aside
+        className="hidden shrink-0 flex-col border-e border-border bg-sidebar md:flex"
+        style={{ width: DESKTOP_SIDEBAR_WIDTH }}
+      >
+        <div className="app-drag workspace-header flex items-center justify-between ps-[18px] pe-5">
+          {desktopBridge() ? (
+            <WindowChrome />
+          ) : (
+            <CogineBotWordmark className="h-auto max-h-6 w-24" />
+          )}
+          <PanelLeftClose aria-hidden="true" className="size-4 text-muted-foreground" />
+        </div>
+        <div className="flex-1 px-2.5">
+          <div className="flex h-9 items-center gap-2 px-2">
+            <Skeleton className="size-5 rounded-md" />
+            <Skeleton className="h-3 w-28 rounded-md" />
+          </div>
+          <div className="flex gap-1.5 pt-2 pb-2.5">
+            <Skeleton className="h-9 flex-1 rounded-lg" />
+            <Skeleton className="size-9 rounded-lg" />
+          </div>
+          {[0, 1, 2, 3, 4, 5, 6].map((row) => (
+            <div key={row} className="flex h-14 items-center gap-3 px-2.5">
               <Skeleton className="size-9 rounded-full" />
               <div className="flex-1 space-y-2">
                 <Skeleton className="h-3 w-2/5" />
@@ -385,13 +446,24 @@ function ShellSkeleton() {
             </div>
           ))}
         </div>
-      </aside>
-      <main className="flex flex-1 flex-col">
-        <div className="h-[74px] border-b border-sidebar-border" />
-        <div className="flex flex-1 items-center justify-center text-[14px] text-muted-foreground">
-          <Trans>Opening your Space…</Trans>
+        <div className="mx-2.5 flex h-[60px] shrink-0 items-center gap-2 border-t border-border px-1.5">
+          <Skeleton className="size-8 rounded-full" />
+          <Skeleton className="h-3 w-20 rounded-md" />
         </div>
-        <div className="mx-6 mb-6 h-[54px] rounded-full border border-border bg-background" />
+      </aside>
+      <main className="@container/conversation flex min-w-0 flex-1 flex-col">
+        <div className="workspace-header flex items-center gap-3 px-4 md:px-[22px]">
+          <Skeleton className="size-7 rounded-full" />
+          <Skeleton className="h-3 w-28 rounded-md" />
+        </div>
+        <div className="flex flex-1 items-center justify-center text-[13px] text-fg2" role="status">
+          <span className="-translate-y-16">
+            <Trans>Opening your Space…</Trans>
+          </span>
+        </div>
+        <div className="conversation-gutter pt-2 pb-5">
+          <Skeleton className="conversation-column h-[54px] rounded-[24px]" />
+        </div>
       </main>
     </div>
   );

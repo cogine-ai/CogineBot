@@ -237,6 +237,19 @@ vi.mock("react-native", () => {
       announceForAccessibility: () => {},
     },
     Alert: { alert: vi.fn() },
+    Button: ({
+      title,
+      disabled,
+      onPress,
+    }: {
+      title: string;
+      disabled?: boolean;
+      onPress(): void;
+    }) => (
+      <button type="button" disabled={disabled} onClick={onPress}>
+        {title}
+      </button>
+    ),
     ActionSheetIOS: {},
     Linking: { openURL: vi.fn() },
     I18nManager: { isRTL: false },
@@ -762,4 +775,67 @@ it.each([
     "review.xlsx",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   );
+});
+
+it("keeps narration and downloadable results alongside the localized T3 guidance", async () => {
+  resetI18nForTests("zh-CN");
+  state.block = { kind: "text", text: "I found the failing test." };
+  state.files = [
+    {
+      kind: "file",
+      artifactId: "result-file",
+      name: "review.xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      size: 42,
+    },
+    {
+      kind: "text",
+      text: "I need T3 Code to work on your code. Connect it here and I’ll pick this up.",
+    },
+    { kind: "first_run_action", action: "connect_t3" },
+  ];
+
+  await act(async () => root.render(<ThreadRoute />));
+
+  expect(container.textContent).toContain("I found the failing test.");
+  expect(container.textContent).toContain("我需要 T3 Code 来改你的代码。连上后我就接着做。");
+  expect(container.textContent).toContain("请在运行 T3 Code 的电脑上打开 CogineBot。");
+  const file = [...container.querySelectorAll("button")].find((button) =>
+    button.textContent?.includes("review.xlsx"),
+  );
+  expect(file).toBeDefined();
+  await act(async () => file?.click());
+  expect(state.openArtifact).toHaveBeenCalledWith(
+    { botId: "bot-a" },
+    "result-file",
+    "review.xlsx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  );
+});
+
+it("retries Chief's team setup after a model-required receipt", async () => {
+  state.params.readOnly = "0";
+  state.block = { kind: "first_run_action", action: "chief_welcome" };
+  const originalRpc = state.rpc.getMockImplementation()!;
+  let needsModel = true;
+  state.rpc.mockImplementation((procedure, body) => {
+    if (procedure !== "threads/send") return originalRpc(procedure, body);
+    return Promise.resolve(needsModel ? { modelRequired: true } : { runId: "run-a", seq: 4 });
+  });
+  await act(async () => root.render(<ThreadRoute />));
+
+  const button = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Set up the team",
+  );
+  expect(button).toBeDefined();
+  await act(async () => button?.click());
+  needsModel = false;
+  await act(async () => button?.click());
+  await act(async () => button?.click());
+
+  const sends = state.rpc.mock.calls.filter(([procedure]) => procedure === "threads/send");
+  expect(sends).toHaveLength(3);
+  const [blocked, accepted, repeated] = sends.map(([, body]) => body.clientNonce);
+  expect(blocked).not.toBe(accepted);
+  expect(repeated).toBe(accepted);
 });

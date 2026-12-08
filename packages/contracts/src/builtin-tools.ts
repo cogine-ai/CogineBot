@@ -17,8 +17,10 @@ export const BUILTIN_TOOL_NAMES = [
   "request_takeover",
   "ask_user",
   "message_user",
+  "notify_owner",
   "request_secret",
   "connect_app",
+  "request_t3_connection",
   "generate_secret",
   "list_secrets",
   "secret_request",
@@ -34,25 +36,26 @@ export const BUILTIN_TOOL_NAMES = [
   "cloud_agent_status",
   "cloud_agent_reply",
   "cloud_agent_cancel",
-  "execution_targets",
-  "execution_launch",
-  "execution_result",
   "search_history",
   "read_history",
   "save_memory",
   "recall_memory",
   "forget_memory",
   "task_catalog",
-  "scratchpad_list",
-  "scratchpad_add",
-  "scratchpad_update",
-  "scratchpad_complete",
-  "scratchpad_remove",
+  "holding_list",
+  "holding_add",
+  "holding_update",
+  "holding_close",
   "board_tickets",
   "ticket_get",
   "ticket_create",
   "ticket_update",
   "ticket_comment",
+  "work_pool_list",
+  "work_pool_read",
+  "work_pool_claim",
+  "work_pool_comment",
+  "work_pool_move",
   "schedule_create",
   "schedule_list",
   "schedule_update",
@@ -69,6 +72,7 @@ export const BUILTIN_TOOL_NAMES = [
   "update_preferences",
   "archive_bot",
   "message_bot",
+  "recall_bot_request",
   "handoff_to_bot",
   "connect_agent",
   "respond_agent_connection",
@@ -84,22 +88,52 @@ export function isBuiltinToolName(name: string): name is BuiltinToolName {
   return builtinToolNameSet.has(name);
 }
 
+/** Legacy scratchpad tool names map to their holding equivalents without a data migration. */
+const LEGACY_BUILTIN_TOOL_ALIASES: Readonly<Record<string, BuiltinToolName>> = {
+  scratchpad_list: "holding_list",
+  scratchpad_add: "holding_add",
+  scratchpad_update: "holding_update",
+  scratchpad_complete: "holding_close",
+};
+
+/** Retired tool names still accepted in stored bot configs without disabling active replacements. */
+const RETIRED_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set(["scratchpad_remove"]);
+
+function isKnownOrLegacyBuiltinToolName(name: string): boolean {
+  return (
+    isBuiltinToolName(name) ||
+    Object.hasOwn(LEGACY_BUILTIN_TOOL_ALIASES, name) ||
+    RETIRED_BUILTIN_TOOL_NAMES.has(name)
+  );
+}
+
 export function disabledBuiltinToolSet(names: readonly string[] | undefined): Set<string> {
   const disabled = new Set<string>();
   if (!names) return disabled;
   for (const raw of names) {
     const name = raw.trim();
-    if (isBuiltinToolName(name)) disabled.add(name);
+    const mapped = LEGACY_BUILTIN_TOOL_ALIASES[name];
+    if (mapped) {
+      disabled.add(name);
+      disabled.add(mapped);
+      continue;
+    }
+    if (!isBuiltinToolName(name)) continue;
+    disabled.add(name);
   }
   return disabled;
 }
 
 export const DisabledBuiltinToolsSchema = z
   .array(z.string().trim().min(1).max(64))
-  .max(BUILTIN_TOOL_NAMES.length)
+  .max(
+    BUILTIN_TOOL_NAMES.length +
+      Object.keys(LEGACY_BUILTIN_TOOL_ALIASES).length +
+      RETIRED_BUILTIN_TOOL_NAMES.size,
+  )
   .superRefine((names, ctx) => {
     names.forEach((name, index) => {
-      if (!isBuiltinToolName(name)) {
+      if (!isKnownOrLegacyBuiltinToolName(name)) {
         ctx.addIssue({
           code: "custom",
           message: `Unknown built-in tool: ${name}`,

@@ -93,6 +93,7 @@ vi.mock("@lingui/react/macro", () => {
   return {
     useLingui: () => ({ t, i18n: { locale: "en" } }),
     Trans: ({ children }: { children: ReactNode }) => children,
+    Plural: () => null,
   };
 });
 
@@ -123,6 +124,7 @@ const chief: Bot = {
   status: "idle",
   runErrorId: null,
   computerMode: "team",
+  role: "general",
   updatedAt: "2026-01-01T00:00:00Z",
   createdAt: "2026-01-01T00:00:00Z",
   voiceId: null,
@@ -1863,7 +1865,7 @@ it("keeps a valid computer provision when only the same bot's conversation histo
   await click(button("Clear conversation"));
   await click(button("Clear"));
   expect(boundary.call.mock.calls.filter(([path]) => path === "threads.clear")).toHaveLength(1);
-  await click(button("Show computer"));
+  await click(button("Agent computer"));
   await click(container.querySelector<HTMLElement>('[data-testid="computer-preview-open"]')!);
   expect(bootCalls).toEqual(["chief"]);
   await act(async () => firstBoot.resolve(currentComputer));

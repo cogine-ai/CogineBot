@@ -7,9 +7,54 @@ import {
   completeOnboarding,
   createBotFromPicker,
   openNewBot,
+  openUserSettings,
   rpc,
   signup,
 } from "./helpers";
+
+for (const locale of ["en", "zh-CN"] as const) {
+  test(`Bot settings role options and persistence (${locale})`, async ({ page }, testInfo) => {
+    await signup(page, `bot-role-${locale}-${Date.now()}@rakazo.test`, "password12", "Bot Roles");
+    await completeOnboarding(page);
+    await page.goto("/app");
+    await page.waitForURL(/\/app\/[^/]+$/);
+    const botId = activeBotId(page);
+
+    if (locale === "zh-CN") {
+      const account = await openUserSettings(page);
+      await account.getByTestId("ui-locale-select").click();
+      await account.getByRole("option", { name: "简体中文", exact: true }).click();
+      await expect(page.locator("html")).toHaveAttribute("lang", locale);
+      await page.reload();
+    }
+
+    const settings = page.getByTestId("bot-settings");
+    const role = settings.getByLabel(locale === "en" ? "Role" : "角色", { exact: true });
+    const openSettings = () =>
+      page.locator("main").getByRole("button", { name: "Chief", exact: true }).click();
+
+    await openSettings();
+    await expect(role.locator("option")).toHaveText(
+      locale === "en"
+        ? ["General", "Product", "Coding", "Review", "Testing"]
+        : ["通用", "产品", "编程", "审查", "测试"],
+    );
+    await captureScreenshot(page, testInfo, `bot-role-before-${locale}`);
+
+    for (const value of ["product", "review"] as const) {
+      const saved = page.waitForResponse(
+        (response) => response.ok() && new URL(response.url()).pathname === "/rpc/bots/update",
+      );
+      await role.selectOption(value);
+      await saved;
+      expect((await rpc<Bot>(page, "bots/get", { botId })).role).toBe(value);
+      await page.reload();
+      await openSettings();
+      await expect(role).toHaveValue(value);
+      await captureScreenshot(page, testInfo, `bot-role-${value}-${locale}`);
+    }
+  });
+}
 
 test("bot creation, editing, and deletion persist", async ({ page }, testInfo) => {
   const stamp = Date.now();
@@ -33,6 +78,7 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
   });
   await openNewBot(page);
   const form = page.getByTestId("create-bot-form");
+  await form.getByRole("button", { name: "Blank bot", exact: true }).click();
   await form.locator("label:has-text('Name') input").fill("New Bot");
   await form.getByRole("button", { name: "Create", exact: true }).click();
   await createAborted;
@@ -67,8 +113,8 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
   await captureScreenshot(page, testInfo, "27-created-bot");
 
   await page.locator("main").getByRole("button", { name: "New Bot", exact: true }).click();
-  await expect(page.getByText("Settings", { exact: true })).toBeVisible();
   const settings = page.getByTestId("bot-settings");
+  await expect(settings.getByRole("heading", { name: "Bot settings", exact: true })).toBeVisible();
   const nameInput = settings.getByLabel("Name", { exact: true });
   const titleInput = settings.getByLabel("Title", { exact: true });
   const descriptionInput = settings.getByLabel("Description", { exact: true });
@@ -112,10 +158,9 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
   await studio.press("Escape");
   const modelSelect = settings.getByRole("combobox", { name: "Model", exact: true });
   const teamComputer = settings.getByRole("button", { name: "Team" });
-  const openWork = settings.getByTestId("bot-scratchpad");
   await expect(teamComputer).toBeVisible();
   await expect(modelSelect).toBeVisible();
-  await expect(openWork).toBeHidden();
+  await expect(settings.getByRole("button", { name: "Open work" })).toHaveCount(0);
   await expect(settings.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
   await expect(settings.getByRole("button", { name: "Recover computer" })).toHaveCount(0);
   await expect(settings.getByRole("button", { name: "Reset computer" })).toHaveCount(0);
@@ -133,15 +178,12 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
   await expect(settings.getByRole("button", { name: "Enable", exact: true })).toBeVisible();
   await captureScreenshot(page, testInfo, "27c-disabled-builtin-tools");
   await settings.getByRole("button", { name: "Back", exact: true }).click();
-  await settings.getByRole("button", { name: "Open work" }).click();
-  await expect(openWork).toBeVisible();
-  await settings.getByRole("button", { name: "Back", exact: true }).click();
   await expect(teamComputer).toBeVisible();
   await expect(modelSelect).toBeVisible();
   await expect(modelSelect).toContainText("Space default");
   await modelSelect.scrollIntoViewIfNeeded();
   await captureScreenshot(page, testInfo, "27a-bot-settings-model");
-  await page.getByRole("button", { name: "Show computer" }).click();
+  await page.getByTitle("Agent computer", { exact: true }).click();
   const sidePanel = page.getByTestId("side-panel");
   await expect(sidePanel).toHaveAttribute("data-panel", "computer");
   await expect(page.getByRole("button", { name: "Show settings" })).toBeVisible();

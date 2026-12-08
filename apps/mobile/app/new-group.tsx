@@ -14,6 +14,7 @@ import { BotMemberPicker } from "../components/bot-member-picker";
 import { NativeActionButton } from "../components/native-action-button";
 import type { MobileBot } from "../lib/api";
 import { isSpaceSelectionPending, rpc, subscribeSpaceSelectionPending } from "../lib/api";
+import { newClientNonce } from "../lib/client-nonce";
 import { useI18n } from "../lib/i18n";
 import type { MobileScope } from "../lib/mobile-scope";
 import {
@@ -169,10 +170,4 @@ function NewGroupForm({ scope }: { scope: MobileScope }) {
       </ScrollView>
     </>
   );
-}
-
-function newClientNonce(): string {
-  const webCrypto = globalThis.crypto;
-  if (webCrypto && typeof webCrypto.randomUUID === "function") return webCrypto.randomUUID();
-  return `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }

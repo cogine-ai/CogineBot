@@ -689,15 +689,30 @@ describePostgres("bot creation intent HTTP acceptance", () => {
     expect(await database.prisma.task.count({ where: { botId: bot.id } })).toBe(1);
   });
 
-  it("keeps historical onboarding archive keys and unkeyed creation behavior", async () => {
+  it("seeds one Chief welcome per onboarding bot and preserves archive and unkeyed creation", async () => {
     const draft = input("onboarding:first");
     const original = await rpc<Bot>(cookie, "bots/create", draft);
     expect((await rpc<Bot>(cookie, "bots/create", draft)).id).toBe(original.id);
-    expect(await runs(original.id)).toHaveLength(2);
+    const messages = (bot: Bot) =>
+      database.prisma.message.findMany({
+        where: { threadId: bot.threadId! },
+        select: { role: true, blocks: true },
+      });
+    const welcome = {
+      role: "bot",
+      blocks: [
+        expect.objectContaining({ kind: "text", text: expect.stringContaining("I’m Chief.") }),
+        { kind: "first_run_action", action: "chief_welcome" },
+      ],
+    };
+    expect(await runs(original.id)).toHaveLength(0);
+    expect(await messages(original)).toEqual([welcome]);
     await rpc(cookie, "bots/archive", { botId: original.id });
     const recreated = await rpc<Bot>(cookie, "bots/create", draft);
     expect(recreated.id).not.toBe(original.id);
     expect(recreated.archivedAt).toBeNull();
+    expect(await runs(recreated.id)).toHaveLength(0);
+    expect(await messages(recreated)).toEqual([welcome]);
     expect(
       (await database.prisma.bot.findUniqueOrThrow({ where: { id: original.id } })).spawnKey,
     ).toBeNull();

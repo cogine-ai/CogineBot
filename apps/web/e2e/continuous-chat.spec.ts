@@ -127,7 +127,7 @@ async function expectInlineComposerLayout(page: Page, composer: Locator) {
   const bar = page.getByTestId("composer-bar");
   await expect(bar).toHaveAttribute("data-expanded", "false");
   await expectSingleLine(page, composer);
-  await expect.poll(async () => (await bar.boundingBox())?.height).toBe(48);
+  await expect.poll(async () => (await bar.boundingBox())?.height).toBe(54);
   for (const name of ["Attach file", "Send"]) {
     const control = bar.getByRole("button", { name, exact: true });
     await expect
@@ -173,6 +173,7 @@ test("composer grows to six rows, retains drafts and raw line breaks, and safely
     );
   });
   const { chiefId, composer } = await openChat(page, "one-line");
+  await page.getByTestId("side-panel").getByRole("button", { name: "Close panel" }).click();
   const submissions: SendPayload[] = [];
   page.on("request", (request) => {
     if (request.url().endsWith("/rpc/threads/send")) {

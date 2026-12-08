@@ -26,19 +26,12 @@ export async function rpc<T>(page: Page, procedure: string, body: unknown): Prom
 
 export async function completeOnboarding(page: Page, testInfo?: TestInfo) {
   await page.waitForURL(/\/(onboarding|app)/, { timeout: 20_000 });
-  // Optional Server integrations step (needsSetup). Skip when shown, then the
-  // first bot is created automatically — land in Chief's chat with no form.
-  const integrations = page.getByRole("heading", { name: "Server integrations", exact: true });
-  const chief = page.getByText("Chief").first();
+  const integrations = page.getByRole("heading", {
+    name: /^(Server integrations|Connect T3 Code|T3 Code connected)$/,
+  });
+  const chief = page.getByText("Chief", { exact: true }).first();
   await integrations.or(chief).or(page.getByText("Opening chat…")).waitFor({ timeout: 20_000 });
-  if ((await chief.isVisible().catch(() => false)) && page.url().includes("/app")) {
-    if (testInfo) {
-      await captureScreenshot(page, testInfo, "03-create-first-bot");
-      await captureScreenshot(page, testInfo, "06-onboarding-complete");
-    }
-    return;
-  }
-  if (await integrations.isVisible().catch(() => false)) {
+  if (await integrations.isVisible()) {
     if (testInfo) await captureScreenshot(page, testInfo, "02-connect-apps");
     await page.getByRole("button", { name: "Skip", exact: true }).click();
   }
@@ -99,6 +92,11 @@ export async function openIntegrations(page: Page) {
   await page.getByRole("button", { name: "Integrations", exact: true }).click();
 }
 
+export async function openIntegrationAdd(page: Page, action: string) {
+  await page.getByTestId("integration-add-menu").click();
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
 export async function openActivityMenu(page: Page) {
   await page.getByTestId("user-menu-trigger").click();
   const activity = page.locator("button[data-activity-mode]");
@@ -126,6 +124,7 @@ export async function createBotFromPicker(
   const name = options.name ?? "New Bot";
   await openNewBot(page);
   const form = page.getByTestId("create-bot-form");
+  await form.getByRole("button", { name: "Blank bot", exact: true }).click();
   await form.locator("label:has-text('Name') input").fill(name);
   if (options.title != null) {
     await form.locator("label:has-text('Title') input").fill(options.title);
@@ -140,7 +139,7 @@ export async function createBotFromPicker(
   }
   await form.getByRole("button", { name: "Create", exact: true }).click();
   await page.waitForURL(/\/app\/[^/]+$/);
-  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+  await expect(page.getByTestId("side-panel")).not.toHaveAttribute("data-panel", "create");
 }
 
 /** Open the user Settings overlay, optionally switching to a sidebar section. */

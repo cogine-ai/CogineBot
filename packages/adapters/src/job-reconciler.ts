@@ -122,6 +122,8 @@ export function createJobReconciler(
     reconcileComputerActiveLimits?: () => Promise<void>;
     reconcileGroupRunTeardowns?: () => Promise<void>;
     reconcileCloudAgents?: () => Promise<void>;
+    reconcileT3Watches?: () => Promise<void>;
+    reconcileHoldings?: () => Promise<void>;
     reconcileNativeEvents?: () => Promise<void>;
     auditRetentionDays?: number;
   },
@@ -228,6 +230,8 @@ export function createJobReconciler(
       const auxiliary = await Promise.allSettled(
         [
           deps.reconcileCloudAgents,
+          deps.reconcileT3Watches,
+          deps.reconcileHoldings,
           deps.reconcileComputerUpdates,
           deps.reconcileNativeEvents,
           async () => {

@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { captureScreenshot, signup } from "./helpers";
 
-test("onboarding requires a model when the deployment has none", async ({ page }, testInfo) => {
+test("onboarding offers model setup and Skip when the deployment has no model", async ({
+  page,
+}, testInfo) => {
   await page.route("**/rpc/me", async (route) => {
     const response = await route.fetch();
     const body = (await response.json()) as { json: Record<string, unknown> };
@@ -29,7 +31,7 @@ test("onboarding requires a model when the deployment has none", async ({ page }
     timeout: 20_000,
   });
 
-  await expect(page.getByRole("button", { name: "Skip for now" })).toBeHidden();
+  await expect(page.getByRole("button", { name: "Skip", exact: true })).toBeEnabled();
   const continueButton = page.getByRole("button", { name: "Continue", exact: true });
   await expect(continueButton).toBeDisabled();
   await page.getByLabel("API key", { exact: true }).fill("   ");
@@ -41,7 +43,7 @@ test("onboarding requires a model when the deployment has none", async ({ page }
 });
 
 for (const unavailable of ["empty", "failed"] as const) {
-  test(`onboarding cannot continue with a ${unavailable} model catalog`, async ({ page }) => {
+  test(`onboarding offers Skip with a ${unavailable} model catalog`, async ({ page }) => {
     await page.route("**/rpc/me", async (route) => {
       const response = await route.fetch();
       const body = (await response.json()) as { json: Record<string, unknown> };
@@ -54,6 +56,7 @@ for (const unavailable of ["empty", "failed"] as const) {
     await signup(page, `catalog-${unavailable}-${stamp}@rakazo.test`, "password12", "Model setup");
     await expect(page.getByRole("heading", { name: "Connect a model" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Skip", exact: true })).toBeEnabled();
     await expect(page.getByRole("heading", { name: "Create your first bot" })).toHaveCount(0);
     await expect(page.getByRole("combobox", { name: "Message Chief" })).toHaveCount(0);
   });

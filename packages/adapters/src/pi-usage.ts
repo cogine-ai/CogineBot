@@ -524,6 +524,7 @@ function usageOperationKind(
 export type PiDispatchBudget = {
   inputTokens: number;
   maxOutputTokens: number;
+  providerStatus?: number;
   providerRetryAfterMs?: number;
   providerQuotaResetAt?: number;
 };
@@ -621,6 +622,7 @@ export function observedPiStream(
       );
       return {
         ...budget,
+        ...(providerResponse ? { providerStatus: providerResponse.status } : {}),
         ...(retryAfterMs === undefined ? {} : { providerRetryAfterMs: retryAfterMs }),
         ...(quotaResetAt ? { providerQuotaResetAt: quotaResetAt } : {}),
       };

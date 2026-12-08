@@ -75,7 +75,7 @@ export function SpaceWebsiteAccessSettings() {
               <Trans>Allow access to all websites</Trans>
             </Label>
             {space.websiteAccess.allowAllWebsites ? (
-              <p id={`${id}-risk`} className="text-sm text-muted-foreground">
+              <p id={`${id}-risk`} className="text-sm text-warning">
                 <Trans>Websites can trick Bots into sending information to other sites.</Trans>
               </p>
             ) : null}

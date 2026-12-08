@@ -69,6 +69,8 @@ export interface AuthorizeBotCollaborationInput {
   targetUserId: string;
   toolName: "message_bot" | "message_agent" | "handoff_to_bot" | "spawn_bot";
   allowTerminalSource?: boolean;
+  /** A platform report from a turn paused on the owner. */
+  allowPausedSource?: boolean;
 }
 
 /** Validate current database scope and policy inside the delivery transaction.
@@ -97,7 +99,9 @@ export async function authorizeBotCollaboration(tx: Tx, input: AuthorizeBotColla
         userId: input.sourceUserId,
         status: input.allowTerminalSource
           ? { in: ["completed", "failed", "cancelled"] }
-          : "running",
+          : input.allowPausedSource
+            ? { in: ["waiting_input", "waiting_takeover"] }
+            : "running",
       },
     }),
     tx.bot.findFirst({
@@ -134,6 +138,7 @@ export async function authorizeBotCollaboration(tx: Tx, input: AuthorizeBotColla
       },
     }),
   ]);
+  const platformReturn = input.allowTerminalSource || input.allowPausedSource;
   if (
     !sourceSpace?.allowBotCollaboration ||
     sourceSpace.deletingAt ||
@@ -144,9 +149,9 @@ export async function authorizeBotCollaboration(tx: Tx, input: AuthorizeBotColla
     !targetThread ||
     !sourceMember ||
     !targetMember ||
-    (!(input.allowTerminalSource && input.toolName === "message_bot") &&
+    (!(platformReturn && input.toolName === "message_bot") &&
       sourceBot.disabledBuiltinTools.includes(input.toolName)) ||
-    (input.allowTerminalSource && source?.collaborationStatus === "policy_disabled")
+    (platformReturn && source?.collaborationStatus === "policy_disabled")
   )
     throw new BotCollaborationDisabledError();
   if (!source) {
@@ -214,8 +219,11 @@ export async function absorbQueuedPeerDeliveries(
     trigger: string;
     origin: string;
     sourceMessageId?: string | null;
+    workPoolReportStatus?: string | null;
   },
 ) {
+  // A work pool report must keep its exact source message and assignment.
+  if (recipient.workPoolReportStatus) return { absorbed: false, notices: [] };
   const queued = await tx.run.findMany({
     where: {
       id: { not: recipient.id },
@@ -226,6 +234,7 @@ export async function absorbQueuedPeerDeliveries(
       userId: recipient.userId,
       trigger: "bot_message",
       origin: { in: ["bot_peer", "peer_return"] },
+      workPoolReportStatus: null,
       status: "queued",
       collaborationStatus: "waiting_peer",
       startedAt: null,

@@ -6,6 +6,7 @@ import type {
   BackgroundJobHandlers,
   JobPublisher,
   MessagingSurface,
+  NotificationProvider,
   SandboxProvider,
   SecretStore,
 } from "@rakazo/adapter-kit";
@@ -21,6 +22,8 @@ import { scheduleComputerSleep, sleepComputerIfIdle } from "./computer-idle.js";
 import { performComputerUpdate } from "./computer-update.js";
 import type { createRunExecutor } from "./executor.js";
 import { compactHistory } from "./history-compaction.js";
+import type { HoldingReconcilerDeps } from "./holding-reconciler.js";
+import { processHoldingWake } from "./holding-reconciler.js";
 import type { MemoryProviderResolver } from "./memory-provider-factory.js";
 import { deliverMessagingOutbound, mirrorMessagingOutbound } from "./messaging-delivery.js";
 import type { NativeRoutineEventService } from "./native-connectors/events/service.js";
@@ -29,6 +32,7 @@ import {
   verifyRoutineRetryNativeSource,
 } from "./native-connectors/events/store.js";
 import { pauseRoutineAfterRepeatedFailures } from "./routine-failure-pause.js";
+import { pollT3Thread, type T3ThreadReader } from "./t3-thread-poll.js";
 import { expireTaughtSkillTeaching } from "./teaching-session.js";
 
 type Tenant = { spaceId: string; userId: string };
@@ -65,6 +69,10 @@ export function createBackgroundJobHandlers(deps: {
   messaging?: MessagingSurface;
   artifacts?: Pick<ArtifactStore, "get">;
   cloudAgent?: CloudAgentConnection | null;
+  /** Reads a watched T3 thread; without it a watch job has nothing to look at. */
+  t3Watch?: { readThread: T3ThreadReader; pushHealthy?: () => boolean };
+  notifications?: Pick<NotificationProvider, "send">;
+  holdingBeforeTimerWake?: HoldingReconcilerDeps["beforeTimerWake"];
   nativeEvents?: Pick<NativeRoutineEventService, "poll" | "notionSignal"> &
     Partial<Pick<NativeRoutineEventService, "slackSignal" | "slackLifecycle" | "discordSignal">>;
 }): BackgroundJobHandlers {
@@ -80,6 +88,10 @@ export function createBackgroundJobHandlers(deps: {
     deps.prisma.taughtSkill.findUnique({ where: { id: skillId }, select: OWNER });
   const cloudAgent = ({ agentId }: { agentId: string }) =>
     deps.prisma.cloudAgent.findUnique({ where: { id: agentId }, select: OWNER });
+  const t3Binding = ({ bindingId }: { bindingId: string }) =>
+    deps.prisma.t3ThreadBinding.findUnique({ where: { id: bindingId }, select: OWNER });
+  const holdingItem = ({ holdingId }: { holdingId: string }) =>
+    deps.prisma.scratchpadItem.findUnique({ where: { id: holdingId }, select: OWNER });
   const updatedComputer = async ({ updateId }: { updateId: string }) =>
     (
       await deps.prisma.computerUpdate.findUnique({
@@ -213,6 +225,30 @@ export function createBackgroundJobHandlers(deps: {
           cloudAgent: deps.cloudAgent,
         },
         payload,
+      );
+    }),
+    "t3.thread.watch": asOwner(t3Binding, async (payload) => {
+      if (!deps.t3Watch) return;
+      await pollT3Thread(
+        {
+          prisma: deps.prisma,
+          jobs: deps.jobs,
+          events: deps.events,
+          ...deps.t3Watch,
+        },
+        payload.bindingId,
+      );
+    }),
+    "holding.wake": asOwner(holdingItem, async (payload) => {
+      await processHoldingWake(
+        {
+          prisma: deps.prisma,
+          jobs: deps.jobs,
+          events: deps.events,
+          notifications: deps.notifications,
+          beforeTimerWake: deps.holdingBeforeTimerWake,
+        },
+        payload.holdingId,
       );
     }),
     "history.compact": asOwner(thread, async (payload) => {

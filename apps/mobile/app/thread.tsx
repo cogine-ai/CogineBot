@@ -156,6 +156,7 @@ import {
   startCall,
   useCallSession,
 } from "../lib/call-session";
+import { newClientNonce } from "../lib/client-nonce";
 import { transparentColor } from "../lib/color";
 import { loadDeviceVoiceEnabled } from "../lib/device-voice";
 import { available as dictationAvailable } from "../lib/dictation";
@@ -237,14 +238,6 @@ import {
 } from "../lib/voice-call-entry";
 
 type PendingAttachment = PickedAttachment & { threadKey: string };
-
-function newClientNonce(): string {
-  const webCrypto = globalThis.crypto;
-  if (webCrypto && typeof webCrypto.randomUUID === "function") {
-    return webCrypto.randomUUID();
-  }
-  return `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
 
 function formatAttachmentSkip(item: { name: string; reason: string }): string {
   const name = item.name === "camera" ? t("Camera") : item.name;
@@ -761,6 +754,13 @@ function Thread({
     currentSpaceSelectionGeneration,
   );
   const [snap, setSnap] = useState<MobileSnapshot | null>(null);
+  const modelScope = JSON.stringify([ownerUserId, sessionEpoch, spaceEpoch]);
+  const latestModelGuidance = snap?.messages.findLast((message) =>
+    message.blocks.some(
+      (block) => block.kind === "first_run_action" && block.action === "connect_model",
+    ),
+  )?.id;
+  const [modelConnection, setModelConnection] = useState<{ scope: string; connected: boolean }>();
   const snapRef = useRef<MobileSnapshot | null>(null);
   const seenMemoryCleanupNotices = useRef(new Map<string, boolean>());
   const pendingMemoryCleanupClears = useRef(new Set<string>());
@@ -2135,6 +2135,23 @@ function Thread({
     }, [botId, readOnly, markReadIfVisible, refreshMentionBots]),
   );
 
+  useFocusEffect(
+    useCallback(() => {
+      if (!botId || !latestModelGuidance) return;
+      const abort = new AbortController();
+      void rpc<MobileMe>("me", {}, { signal: abort.signal })
+        .then((me) => {
+          if (!abort.signal.aborted && me.userId === ownerUserId)
+            setModelConnection({
+              scope: modelScope,
+              connected: !me.needsModel && !me.defaultModelUnavailable,
+            });
+        })
+        .catch(() => undefined);
+      return () => abort.abort();
+    }, [botId, latestModelGuidance, modelScope, ownerUserId]),
+  );
+
   // Kept apart from the effect above: its callbacks change with every streamed message, and
   // each re-run would close and reopen the thread, restarting the Android notification poller.
   useFocusEffect(
@@ -2306,6 +2323,7 @@ function Thread({
                 event.type === "thread.cleared" ||
                 event.type === "run.waiting_input" ||
                 event.type === "run.waiting_limit" ||
+                event.type === "run.queued" ||
                 event.type === "run.started" ||
                 event.type === "run.activity" ||
                 event.type === "computer.takeover.requested" ||
@@ -3270,6 +3288,9 @@ function Thread({
           onCall={onCall}
           canSpeak={canSpeak(speaker?.voiceId)}
           canAnswer={!readOnly && message.id === answerableAskMessageId}
+          modelConnected={
+            modelConnection?.scope === modelScope ? modelConnection.connected : undefined
+          }
           delegatedApprovals={delegatedApprovals.get(message.id)}
           onAnswerDelegated={answerDelegated}
           highlighted={highlightedMessageId === message.id}
@@ -3294,6 +3315,8 @@ function Thread({
       snap?.activeRuns,
       snap?.run,
       mentionBots,
+      modelConnection,
+      modelScope,
       displayName,
       reactionView.reactions,
       inGroup,

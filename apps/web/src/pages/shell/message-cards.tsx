@@ -7,10 +7,19 @@ import { NativeAppIdSchema } from "@rakazo/contracts";
 import { MANAGED_APP_OAUTH_POPUP_NAME } from "@rakazo/contracts/connection-popup";
 import { Button, Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
 import { cn } from "@rakazo/ui-web/lib/utils";
-import { X } from "lucide-react";
+import { ChartColumn, Globe, Image as ImageIcon, Plug, X } from "lucide-react";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { BuiCard, SuccessPop } from "../../components/ai/primitives";
+import {
+  ConversationCard,
+  ConversationCardHeader,
+  ConversationCardStatus,
+} from "../../components/ai/ConversationCard";
+import {
+  QuestionCardHeader,
+  QuestionOption,
+  questionBodyClass,
+} from "../../components/ai/QuestionCard";
 import { lazyOverlay } from "../../components/ErrorBoundary";
 import type { ArtifactTarget } from "../../lib/artifact-open";
 import { chartViewport } from "../../lib/chart-viewport";
@@ -24,7 +33,6 @@ import {
 } from "../../lib/rpc";
 import { useArtifactImage } from "../../lib/use-artifact-image";
 import { errorText } from "../../lib/user-error";
-import { McpServersOverlay } from "../McpServersOverlay";
 
 const AppIntegrationsOverlay = lazyOverlay(() =>
   import("../PluginsOverlay").then((module) => module.PluginsOverlay),
@@ -44,9 +52,7 @@ const historySourceClient = {
 
 export function HistorySourcesCard({
   block,
-  className,
 }: {
-  className?: string;
   block: Extract<MessageBlock, { kind: "history_sources" }>;
 }) {
   const navigate = useNavigate();
@@ -68,7 +74,7 @@ export function HistorySourcesCard({
   if (!sources.length && !unavailable && !requestFailed) return null;
   const formatDate = new Intl.DateTimeFormat(i18n.locale, { dateStyle: "medium" });
   return (
-    <BuiCard className={cn("w-[420px] max-w-full px-4 py-3", !className && "mt-2", className)}>
+    <ConversationCard>
       {sources.map((source) => (
         <div key={source.messageId} className="py-2">
           <div className="truncate text-sm font-medium" dir="auto">
@@ -116,7 +122,7 @@ export function HistorySourcesCard({
           </Button>
         </div>
       ) : null}
-    </BuiCard>
+    </ConversationCard>
   );
 }
 
@@ -124,9 +130,7 @@ export function ChoiceCard({
   botId,
   block,
   onBotChanged,
-  className,
 }: {
-  className?: string;
   botId: string;
   block: Extract<MessageBlock, { kind: "choice" }>;
   onBotChanged: () => Promise<void>;
@@ -165,63 +169,45 @@ export function ChoiceCard({
   if (dismissed) return null;
 
   return (
-    <div className="flex justify-start">
-      <div
-        className={cn(
-          "relative w-[420px] max-w-full rounded-[20px] border border-border bg-card px-[18px] py-[14px]",
-          className,
-        )}
-      >
-        {!block.answerId ? (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t`Dismiss`}
-            disabled={pending}
-            onClick={() => void dismiss()}
-            className="absolute end-2 top-2 text-muted-foreground"
-          >
-            <X size={16} strokeWidth={1.8} />
-          </Button>
-        ) : null}
-        <div className="pe-8 text-[15.5px] text-foreground/90">
-          <OnboardingFocusQuestion question={block.question} />
-        </div>
+    <ConversationCard data-testid="message-choice-card">
+      <QuestionCardHeader answered={Boolean(block.answerId)} waiting />
+      <div className={questionBodyClass} data-question-body="">
+        <OnboardingFocusQuestion question={block.question} />
         {block.subtitle ? (
-          <div className="mt-0.5 text-[13px] text-foreground/75">{block.subtitle}</div>
+          <p className="mt-1 text-sm text-muted-foreground">{block.subtitle}</p>
         ) : null}
-        <div className="mt-3 space-y-2.5">
-          {block.options
-            .filter((option) => !block.answerId || option.id === block.answerId)
-            .map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                disabled={Boolean(block.answerId) || pending}
-                onClick={() => void choose(option.id)}
-                className={`flex w-full items-start gap-3 rounded-xl px-3.5 py-3.5 text-start text-foreground disabled:opacity-60 ${block.answerId ? "bg-accent" : "bg-muted hover:bg-accent"}`}
-              >
-                <span className="mt-0.5 grid h-[24px] w-[24px] shrink-0 place-items-center rounded-[7px] bg-background text-[12.5px] font-medium text-foreground/75">
-                  {option.letter}
-                </span>
-                <span
-                  className={`flex-1 text-[15px] leading-[1.35] ${block.answerId ? "text-foreground/75" : "text-foreground"}`}
-                >
-                  <OnboardingFocusOptionLabel
-                    id={option.id}
-                    label={option.label}
-                    question={block.question}
-                  />
-                </span>
-                {block.answerId === option.id ? (
-                  <span className="mt-0.5 text-foreground/75">✓</span>
-                ) : null}
-              </button>
-            ))}
-        </div>
-        {error ? <p className="mt-2 text-xs text-destructive">{error}</p> : null}
       </div>
-    </div>
+      <div className="divide-y divide-border">
+        {block.options.map((option) => (
+          <QuestionOption
+            key={option.id}
+            letter={option.letter}
+            disabled={pending}
+            selected={block.answerId ? block.answerId === option.id : undefined}
+            onSelect={block.answerId ? undefined : () => void choose(option.id)}
+          >
+            <OnboardingFocusOptionLabel
+              id={option.id}
+              label={option.label}
+              question={block.question}
+            />
+          </QuestionOption>
+        ))}
+      </div>
+      {!block.answerId ? (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t`Dismiss`}
+          disabled={pending}
+          onClick={() => void dismiss()}
+          className="self-end rounded-full text-muted-foreground"
+        >
+          <X size={16} strokeWidth={1.8} />
+        </Button>
+      ) : null}
+      {error ? <p className="mt-2 text-xs text-destructive">{error}</p> : null}
+    </ConversationCard>
   );
 }
 
@@ -274,9 +260,7 @@ export function AppConnectCard({
   messageId,
   block,
   onConnectionsChanged,
-  className,
 }: {
-  className?: string;
   botId: string;
   messageId: string;
   block: Extract<MessageBlock, { kind: "app_connect" }>;
@@ -308,67 +292,52 @@ export function AppConnectCard({
     setAppsOpen(true);
   }
   return (
-    <BuiCard
+    <ConversationCard
       role="group"
       aria-label={t`${block.name} connection`}
-      className={cn("max-w-full px-4 py-3.5", readyToOpen ? "w-56" : "w-[420px]", className)}
+      data-testid="message-app-connect-card"
     >
-      <div
-        className={
-          readyToOpen
-            ? "grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3.5 gap-y-2"
-            : "flex items-center gap-3.5"
+      <ConversationCardHeader
+        icon={
+          block.logo ? (
+            <img src={block.logo} alt="" className="size-5 object-contain" />
+          ) : (
+            <Plug className="size-5" />
+          )
         }
-      >
-        {block.logo ? (
-          <img
-            src={block.logo}
-            alt=""
-            className="h-10 w-10 rounded-[10px] bg-white object-contain p-1"
-          />
-        ) : (
-          <span className="grid h-10 w-10 place-items-center rounded-[10px] bg-muted text-[15px] text-foreground">
-            {block.name.slice(0, 1).toUpperCase()}
-          </span>
-        )}
-        <span className="min-w-0 flex-1">
-          <span
-            className={cn(
-              "block text-[15px] font-medium text-foreground",
-              readyToOpen && "wrap-anywhere",
-            )}
-          >
-            {block.name}
-          </span>
-          <span className="block truncate text-[13px] text-muted-foreground">
-            {block.description}
-          </span>
-        </span>
-        {status === "connected" ? (
-          <SuccessPop label={t`Connected`} />
-        ) : (
-          <Button
-            variant="secondary"
-            className={cn(
-              "rounded-full hover:border-border hover:bg-accent hover:text-foreground",
-              readyToOpen &&
-                "col-span-2 h-auto min-h-8 max-w-full justify-self-end whitespace-normal",
-            )}
-            disabled={busy}
-            onClick={() => void authorize()}
-          >
-            {busy
-              ? t`Waiting…`
-              : block.connectorId === "native"
-                ? t`Connect`
-                : checkOnly
-                  ? t`Check status`
-                  : readyToOpen
-                    ? t`Continue authorization`
-                    : t`Authorize`}
-          </Button>
-        )}
-      </div>
+        title={block.name}
+        subtitle={block.description}
+        wrapTitle={readyToOpen}
+        trailing={
+          status === "connected" ? (
+            <ConversationCardStatus tone="success">
+              <Trans>Connected</Trans>
+            </ConversationCardStatus>
+          ) : busy ? (
+            <ConversationCardStatus tone="pending">
+              <Trans>Waiting…</Trans>
+            </ConversationCardStatus>
+          ) : !readyToOpen && !checkOnly ? (
+            <Button
+              size="sm"
+              className="h-8 shrink-0 rounded-full"
+              onClick={() => void authorize()}
+            >
+              {block.connectorId === "native" ? t`Connect` : t`Authorize`}
+            </Button>
+          ) : null
+        }
+      />
+      {status !== "connected" && !busy && (readyToOpen || checkOnly) ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="h-8 self-start rounded-full"
+          onClick={() => void authorize()}
+        >
+          {checkOnly ? t`Check status` : t`Continue authorization`}
+        </Button>
+      ) : null}
       {error ? (
         <div className="mt-2 flex items-center justify-between gap-2">
           <p className="text-xs text-destructive">{error}</p>
@@ -402,7 +371,7 @@ export function AppConnectCard({
           />
         </Suspense>
       ) : null}
-    </BuiCard>
+    </ConversationCard>
   );
 }
 
@@ -411,11 +380,13 @@ function ChartCanvas({
   data,
   width,
   height,
+  showTitle = true,
 }: {
   spec: Record<string, unknown>;
   data: unknown[];
   width: number;
   height?: number;
+  showTitle?: boolean;
 }) {
   const { t } = useLingui();
   const ref = useRef<HTMLDivElement>(null);
@@ -465,7 +436,7 @@ function ChartCanvas({
     );
   return (
     <div className="text-foreground/75">
-      {meta.title ? (
+      {showTitle && meta.title ? (
         <div className="mb-1 text-[14.5px] font-semibold text-foreground">{meta.title}</div>
       ) : null}
       {meta.swatches.length > 0 ? (
@@ -485,7 +456,7 @@ function ChartCanvas({
           ))}
         </div>
       ) : null}
-      <div ref={ref} className="[&_svg]:max-w-full" />
+      <div ref={ref} className="[&_svg]:h-auto [&_svg]:max-w-full" />
     </div>
   );
 }
@@ -500,9 +471,9 @@ export function McpApprovalCard({
   botId,
   threadId,
   block,
-  className,
+  onReviewMcp,
 }: {
-  className?: string;
+  onReviewMcp: (serverId?: string) => void;
   botId: string | undefined;
   threadId: string | undefined;
   block: Extract<MessageBlock, { kind: "mcp_approval" }>;
@@ -512,7 +483,6 @@ export function McpApprovalCard({
   const [localStatus, setLocalStatus] = useState<McpApprovalState>("pending");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   // A removal repaints the block to pending. Drop an in-session connected
   // override so the card does not keep the old decision.
   useEffect(() => {
@@ -525,6 +495,10 @@ export function McpApprovalCard({
   const state =
     savedStatus === "connected" || savedStatus === "dismissed" ? savedStatus : localStatus;
 
+  function reviewToolAccess() {
+    onReviewMcp(block.serverRevision === undefined ? serverId : undefined);
+  }
+
   async function authorize() {
     if (!botId || busy) {
       if (!botId) setError(t`This server cannot be assigned without a bot.`);
@@ -536,7 +510,7 @@ export function McpApprovalCard({
     try {
       if (block.serverRevision === undefined) {
         setLocalStatus("pending");
-        setSettingsOpen(true);
+        reviewToolAccess();
         return;
       }
       if (needsOAuth) {
@@ -546,7 +520,7 @@ export function McpApprovalCard({
           return;
         }
         setLocalStatus("pending");
-        setSettingsOpen(true);
+        reviewToolAccess();
         return;
       }
       await rpc.mcp.assignments.approve({
@@ -583,19 +557,19 @@ export function McpApprovalCard({
 
   const summary = endpoint ?? `stdio · ${transport}`;
   return (
-    <BuiCard
-      data-testid="mcp-approval-card"
-      className={cn("max-w-[74%] p-4", className && "max-w-full", className)}
-    >
-      <div className="flex items-center gap-2">
-        <span className="grid h-7 w-7 place-items-center rounded-lg bg-muted text-xs text-foreground">
-          M
-        </span>
-        <span className="text-[14.5px] font-medium text-foreground">
-          <Trans>Connect MCP server “{name}”</Trans>
-        </span>
-      </div>
-      <p className="mt-1.5 truncate text-[12px] text-muted-foreground">{summary}</p>
+    <ConversationCard data-testid="mcp-approval-card">
+      <ConversationCardHeader
+        icon={<Globe className="size-5" />}
+        title={<Trans>Connect MCP server “{name}”</Trans>}
+        subtitle={summary}
+        trailing={
+          state === "connecting" ? (
+            <ConversationCardStatus tone="pending">
+              <Trans>Connecting…</Trans>
+            </ConversationCardStatus>
+          ) : null
+        }
+      />
       {state === "pending" || state === "connecting" ? (
         <>
           {block.serverRevision !== undefined ? (
@@ -608,7 +582,8 @@ export function McpApprovalCard({
           {error ? <p className="mt-2 text-xs text-destructive">{error}</p> : null}
           <div className="mt-3 flex flex-wrap gap-2">
             <Button
-              className="rounded-full"
+              size="sm"
+              className="h-8 rounded-full"
               disabled={state !== "pending" || busy}
               onClick={() => void authorize()}
             >
@@ -621,8 +596,9 @@ export function McpApprovalCard({
                     : t`Share tools`}
             </Button>
             <Button
-              variant="secondary"
-              className="rounded-full"
+              variant="ghost"
+              size="sm"
+              className="h-8 rounded-full"
               disabled={state !== "pending" || busy}
               onClick={() => void dismiss()}
             >
@@ -630,7 +606,7 @@ export function McpApprovalCard({
             </Button>
           </div>
           {error ? (
-            <Button variant="link" onClick={() => setSettingsOpen(true)}>
+            <Button variant="link" onClick={reviewToolAccess}>
               <Trans>Review tool access</Trans>
             </Button>
           ) : null}
@@ -638,7 +614,9 @@ export function McpApprovalCard({
       ) : null}
       {state === "connected" ? (
         <div className="mt-3">
-          <SuccessPop label={t`Connected. Its tools are available from your next message.`} />
+          <ConversationCardStatus tone="success">
+            <Trans>Connected. Its tools are available from your next message.</Trans>
+          </ConversationCardStatus>
         </div>
       ) : null}
       {state === "dismissed" ? (
@@ -646,13 +624,7 @@ export function McpApprovalCard({
           <Trans>Dismissed. Reconnect anytime from MCP settings.</Trans>
         </p>
       ) : null}
-      {settingsOpen ? (
-        <McpServersOverlay
-          onClose={() => setSettingsOpen(false)}
-          reviewServerId={block.serverRevision === undefined ? serverId : undefined}
-        />
-      ) : null}
-    </BuiCard>
+    </ConversationCard>
   );
 }
 
@@ -660,9 +632,7 @@ export function ChartBlockView({
   name,
   spec,
   data,
-  className,
 }: {
-  className?: string;
   name: string;
   spec: Record<string, unknown>;
   data: unknown[];
@@ -681,25 +651,26 @@ export function ChartBlockView({
     return () => window.removeEventListener("resize", onResize);
   }, [expanded]);
   const expandedViewport = chartViewport(viewport.width, viewport.height);
+  const title = typeof spec.title === "string" && spec.title ? spec.title : name;
   return (
     <>
-      <div
-        className={cn(
-          "group relative max-w-[74%] rounded-[20px] bg-muted p-4",
-          className && "max-w-full",
-          className,
-        )}
-      >
-        <ChartCanvas spec={spec} data={data} width={520} />
-        <Button
-          variant="outline"
-          size="xs"
-          onClick={() => setExpanded(true)}
-          className="absolute end-3 top-3 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-        >
-          <Trans>Expand</Trans>
-        </Button>
-      </div>
+      <ConversationCard wide className="conversation-chart" data-testid="message-chart-card">
+        <ConversationCardHeader
+          icon={<ChartColumn className="size-5" />}
+          title={title}
+          trailing={
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setExpanded(true)}
+              className="h-8 shrink-0 rounded-full"
+            >
+              <Trans>Expand</Trans>
+            </Button>
+          }
+        />
+        <ChartCanvas spec={spec} data={data} width={720} showTitle={false} />
+      </ConversationCard>
       <Dialog open={expanded} onOpenChange={setExpanded}>
         <DialogContent
           showCloseButton={false}
@@ -763,20 +734,19 @@ export function ArtifactImage({
   }, []);
 
   return (
-    <div ref={container}>
-      {src ? (
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          className="max-w-[240px] overflow-hidden rounded-[20px]"
-        >
-          <img src={src} alt={name} className="max-h-48 w-full object-cover" />
-        </button>
-      ) : (
-        <div className="rounded-[20px] border border-border bg-muted px-4 py-3 text-[14px] text-muted-foreground">
-          {name}
-        </div>
-      )}
+    <div ref={container} className="w-full">
+      <ConversationCard wide data-testid="message-image-card">
+        {src ? (
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            className="w-full overflow-hidden rounded-lg"
+          >
+            <img src={src} alt={name} className="mx-auto max-h-[150px] w-full object-contain" />
+          </button>
+        ) : null}
+        <ConversationCardHeader icon={<ImageIcon className="size-5" />} title={name} />
+      </ConversationCard>
       {src ? (
         <Dialog open={open} onOpenChange={setOpen}>
           <DialogContent

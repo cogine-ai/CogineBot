@@ -31,6 +31,7 @@
     "test:pi": "vitest run packages/testkit/src/model-emulator.test.ts packages/testkit/src/pi-offline.test.ts",
     "test:evals": "tsx packages/testkit/src/cli/evals.ts",
     "test:computer-replay": "tsx packages/testkit/src/cli/computer-replay.ts",
+    "test:bot-replay": "tsx packages/testkit/src/cli/bot-replay.ts",
     "test:computer": "tsx packages/testkit/src/cli/computer.ts",
     "perf:desktop": "tsx packages/testkit/src/cli/desktop-performance.ts",
     "perf:compare": "tsx packages/testkit/src/cli/compare-performance.ts",

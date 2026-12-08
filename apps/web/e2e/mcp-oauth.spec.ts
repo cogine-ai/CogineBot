@@ -1,7 +1,14 @@
 import { expect, type Route, test } from "@playwright/test";
 import type { McpServer } from "@rakazo/contracts";
 import { MCP_OAUTH_CHANNEL } from "../src/lib/mcp-connect";
-import { captureScreenshot, completeOnboarding, openIntegrations, signup } from "./helpers";
+import {
+  captureScreenshot,
+  completeOnboarding,
+  createNamedBot,
+  openIntegrationAdd,
+  openIntegrations,
+  signup,
+} from "./helpers";
 
 function serverFixture(overrides: Partial<McpServer> = {}): McpServer {
   return {
@@ -94,11 +101,8 @@ test("connects an MCP server through the OAuth popup callback", async ({ page },
   });
 
   await openIntegrations(page);
-  await page.getByTestId("integrations-advanced").evaluate((element) => {
-    (element as HTMLDetailsElement).open = true;
-  });
-  await page.getByRole("button", { name: "Manage MCP servers", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "MCP servers" })).toBeVisible();
+  await page.getByRole("tab", { name: "Tool sources", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Configured servers" })).toBeVisible();
   await expect(page.getByText("Linear MCP", { exact: true })).toBeVisible();
   await expect(page.getByText("Connection status unavailable.", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Disconnect", exact: true })).toHaveCount(0);
@@ -110,9 +114,10 @@ test("connects an MCP server through the OAuth popup callback", async ({ page },
   await expect(page.getByLabel("Access token (optional)")).toBeHidden();
   await captureScreenshot(page, testInfo, "mcp-oauth-ready");
 
-  await page.getByText("Advanced", { exact: true }).click();
+  await openIntegrationAdd(page, "Add MCP server");
+  await page.getByLabel("Authentication", { exact: true }).selectOption("bearer");
   await expect(page.getByLabel("Access token (optional)")).toBeVisible();
-  await page.getByText("Advanced", { exact: true }).click();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
 
   const popupPromise = page.waitForEvent("popup");
   await page.getByRole("button", { name: "Connect OAuth", exact: true }).click();
@@ -137,6 +142,66 @@ test("connects an MCP server through the OAuth popup callback", async ({ page },
   }, MCP_OAUTH_CHANNEL);
   await expect(page.getByText("OAuth expired", { exact: true })).toBeVisible();
   await captureScreenshot(page, testInfo, "mcp-oauth-expired");
+});
+
+test("starts T3 OAuth from the integrations list", async ({ page }, testInfo) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await signup(page, `t3-oauth-${Date.now()}@example.test`, "password12", "Local integrations");
+  await page.waitForURL(/\/(onboarding|app)/);
+  await createNamedBot(page, "Local Bot");
+  const origin = new URL(page.url()).origin;
+  const serverId = "local-t3-test-server";
+  let connected = false;
+  await page.route("**/rpc/mcp/servers/localT3", (route) =>
+    route.fulfill({ json: { json: connected ? "connected" : "ready" } }),
+  );
+  await page.route("**/rpc/mcp/servers/prepareLocalT3", (route) =>
+    route.fulfill({ json: { json: { id: serverId } } }),
+  );
+  await page.route("**/rpc/mcp/oauth/begin", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      json: { serverId, redirectUri: `${origin}/mcp/oauth/callback` },
+    });
+    return route.fulfill({
+      json: {
+        json: {
+          status: "authorization_required",
+          sessionId: "t3-fixture-session",
+          authorizationUrl: `${origin}/fixture-t3-authorize`,
+        },
+      },
+    });
+  });
+  await page.context().route("**/fixture-t3-authorize", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: '<a href="/mcp/oauth/callback?code=fixture-code&amp;state=t3-fixture-session">Approve</a>',
+    }),
+  );
+  await page.context().route("**/rpc/mcp/oauth/complete", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      json: {
+        sessionId: "t3-fixture-session",
+        code: "fixture-code",
+        state: "t3-fixture-session",
+      },
+    });
+    connected = true;
+    return route.fulfill({ json: { json: { ok: true } } });
+  });
+
+  await openIntegrations(page);
+  const tile = page.getByRole("button", { name: "T3", exact: true });
+  await expect(tile).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await captureScreenshot(page, testInfo, "t3-integration-light");
+  const popup = page.waitForEvent("popup");
+  await tile.click();
+  await (await popup).getByRole("link", { name: "Approve" }).click();
+  await expect(page.getByRole("button", { name: "T3 Connected", exact: true })).toBeVisible();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await captureScreenshot(page, testInfo, "t3-integration-dark");
 });
 
 test("offers OAuth only for enabled stdio servers with a registered client", async ({
@@ -203,10 +268,7 @@ test("offers OAuth only for enabled stdio servers with a registered client", asy
   });
 
   await openIntegrations(page);
-  await page.getByTestId("integrations-advanced").evaluate((element) => {
-    (element as HTMLDetailsElement).open = true;
-  });
-  await page.getByRole("button", { name: "Manage MCP servers", exact: true }).click();
+  await page.getByRole("tab", { name: "Tool sources", exact: true }).click();
   await expect(page.getByText("Static MCP", { exact: true })).toBeVisible();
   await expect(page.getByText("Disabled MCP", { exact: true })).toBeVisible();
   const connect = page.getByRole("button", { name: "Connect OAuth", exact: true });

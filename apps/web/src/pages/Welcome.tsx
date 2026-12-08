@@ -1,44 +1,147 @@
 import { Trans } from "@lingui/react/macro";
-import { Link, useNavigate } from "react-router-dom";
+import "@fontsource-variable/geist-mono/wght.css";
+import { Button, CogineBotWordmark } from "@rakazo/ui-web";
+import { Play } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { hasSignedIn } from "../lib/first-run-visit";
+import { AuthPage } from "./Auth";
+import { demoDuration, FirstRunDemo, firstRunMark, useDemoPlayback } from "./first-run-demo";
+import { FirstRunPane, FirstRunPanel, useFirstRunView } from "./first-run-panel";
 import { WindowChrome } from "./WindowChrome";
+import "./first-run.css";
 
-export function WelcomePage() {
+export function WelcomePage({ authenticated }: { authenticated: boolean }) {
+  const pathname = useLocation().pathname.replace(/\/$/, "") || "/";
   const navigate = useNavigate();
+  const mode =
+    pathname === "/sign-in"
+      ? "in"
+      : pathname === "/sign-up"
+        ? "up"
+        : pathname === "/forgot-password"
+          ? "forgot"
+          : null;
+  const [email, setEmail] = useState("");
+  const [automaticMode, setAutomaticMode] = useState<"in" | "up" | null>(() =>
+    authenticated
+      ? null
+      : hasSignedIn()
+        ? "in"
+        : window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches
+          ? "up"
+          : null,
+  );
+  const activeMode = mode ?? automaticMode;
+  const onboarding = pathname === "/onboarding";
+  const { view, leaving } = useFirstRunView<typeof activeMode | "onboarding">(
+    onboarding ? "onboarding" : activeMode,
+    (from, to) => Boolean(from && to === "onboarding"),
+  );
+  const authMode = view === "onboarding" ? null : view;
+  const [elapsed, setElapsed] = useState(() => (view ? demoDuration : 0));
+  const [reducedMotion] = useState(
+    () => window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
+  );
+  const playing = !view && !reducedMotion && !authenticated;
+  useDemoPlayback(playing, (frame) => {
+    setElapsed(frame);
+    if (frame === demoDuration) navigate("/sign-up");
+  });
+
+  function replay() {
+    setAutomaticMode(null);
+    setElapsed(0);
+    navigate(reducedMotion ? "/sign-up" : "/");
+  }
+
+  useEffect(() => {
+    if (authenticated || pathname !== "/" || !automaticMode) return;
+    navigate(automaticMode === "in" ? "/sign-in" : "/sign-up");
+    setAutomaticMode(null);
+  }, [authenticated, automaticMode, navigate, pathname]);
+
+  useEffect(() => {
+    if (!activeMode || onboarding) return;
+    function close(event: KeyboardEvent) {
+      if (event.key === "Escape" && !event.defaultPrevented && !event.repeat) {
+        setAutomaticMode(null);
+        setElapsed(0);
+        navigate(reducedMotion ? "/sign-up" : "/");
+      }
+    }
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [activeMode, navigate, onboarding, reducedMotion]);
+
   return (
-    <div className="flex min-h-full flex-col bg-background" data-rakazo-surface="welcome">
-      <div className="app-drag flex gap-2 px-5 py-[18px]">
+    <FirstRunStage elapsed={elapsed} box={Boolean(view)}>
+      {!onboarding && <Outlet />}
+      {view && (
+        <>
+          <FirstRunPanel close={authMode && !leaving ? replay : undefined}>
+            {authMode ? (
+              <div className="first-run-pane-flow" data-leaving={leaving} inert={leaving}>
+                <FirstRunPane>
+                  <AuthPage
+                    key={authMode}
+                    mode={authMode}
+                    embedded
+                    emailDraft={{ email, setEmail }}
+                  />
+                </FirstRunPane>
+              </div>
+            ) : (
+              <Outlet />
+            )}
+          </FirstRunPanel>
+          {authMode && !leaving && !reducedMotion && (
+            <Button className="first-run-replay" variant="ghost" onClick={replay}>
+              <Play fill="currentColor" strokeWidth={0} />
+              <Trans>Replay demo</Trans>
+            </Button>
+          )}
+        </>
+      )}
+    </FirstRunStage>
+  );
+}
+
+function FirstRunStage({
+  children,
+  elapsed,
+  box,
+}: {
+  children?: React.ReactNode;
+  elapsed: number;
+  box: boolean;
+}) {
+  const [hidden, setHidden] = useState(() => document.hidden);
+  useEffect(() => {
+    const refresh = () => setHidden(document.hidden);
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
+  }, []);
+  return (
+    <div
+      className="first-run-stage"
+      data-first-run
+      data-paused={hidden}
+      data-rakazo-surface="welcome"
+    >
+      <header className="first-run-top app-drag">
         <WindowChrome />
-      </div>
-      <main className="flex flex-1 flex-col items-center justify-center gap-11 px-5 pb-[90px]">
-        <div className="flex items-center gap-[18px] sm:gap-[26px]">
-          <img src="/icon-192.png" alt="" className="size-16 shrink-0 sm:size-[88px]" />
-          <h1 className="text-[40px] leading-none tracking-[-0.03em] text-foreground sm:text-[76px]">
-            CogineBot
-          </h1>
-        </div>
-        <p className="max-w-[600px] text-center text-[27px] leading-[1.4] text-foreground/75">
-          <Trans>
-            Your team of always-on agents
-            <br />
-            that you can give real work to.
-          </Trans>
-        </p>
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          <button
-            type="button"
-            onClick={() => navigate("/sign-up")}
-            className="app-no-drag rounded-full bg-accent px-[34px] py-[15px] text-[19px] text-foreground transition hover:scale-[1.04] hover:bg-accent"
-          >
-            <Trans>Sign up</Trans>
-            <span aria-hidden="true">&nbsp;&nbsp;→</span>
-          </button>
-          <Link
-            to="/sign-in"
-            className="app-no-drag rounded-full px-[34px] py-[15px] text-[19px] text-foreground/75 transition hover:text-foreground"
-          >
+        <img src={firstRunMark} alt="" />
+        <CogineBotWordmark className="h-5 w-auto" />
+        {!box && (
+          <Link className="app-no-drag" to="/sign-in">
             <Trans>Sign in</Trans>
           </Link>
-        </div>
+        )}
+      </header>
+      <FirstRunDemo elapsed={elapsed} dim={box} />
+      <main className="first-run-overlay" data-open={box}>
+        {children}
       </main>
     </div>
   );

@@ -22,6 +22,7 @@ import {
   MessageBlock as MessageBlockSchema,
   PageTitleSchema,
   runQuotaWaitStateSchema,
+  WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import {
   ACTIVE_RUN_STATUSES,
@@ -31,6 +32,7 @@ import {
   isMessagingChannelRun,
   messageBypassesQuotaWait,
   messageBypassesTakeoverWait,
+  modelConnectionBlocks,
   pageReplyTaskPrompt,
   projectMessages,
   reduceRunActivities,
@@ -64,6 +66,7 @@ import {
   revokePendingRoutineRetries,
   touchGroupUpdatedAt,
   updateTaskConnectionSelection,
+  writeWorkPoolConclusionInTransaction,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import {
@@ -224,12 +227,20 @@ async function replayExistingSend(
   const linkedRun =
     message.sourceRuns[0] ??
     (message.runId ? await deps.prisma.run.findUnique({ where: { id: message.runId } }) : null);
-  if (!linkedRun && orderedReceiptRuns.length === 0) return null;
+  const payload = receiptEvent?.payload;
+  const modelRequired =
+    payload !== null &&
+    typeof payload === "object" &&
+    !Array.isArray(payload) &&
+    payload.modelRequired === true;
+  if (!linkedRun && orderedReceiptRuns.length === 0 && !modelRequired) return null;
   const runs = orderedReceiptRuns.length
     ? orderedReceiptRuns
     : message.sourceRuns.length
       ? message.sourceRuns
-      : [linkedRun!];
+      : linkedRun
+        ? [linkedRun]
+        : [];
   await enqueueRunsNeedingContinue(deps.jobs, runs);
   const latestEvent = await deps.prisma.event.findFirst({
     where: { threadId },
@@ -242,7 +253,7 @@ async function replayExistingSend(
       getLogger().error("thread send realtime notification", error);
     });
   }
-  return sendResult(message, runs, receiptEvent?.seq);
+  return sendResult(message, runs, receiptEvent?.seq, modelRequired);
 }
 
 function sendEventRunIds(payload: Prisma.JsonValue | undefined): string[] {
@@ -255,9 +266,10 @@ function sendResult(
   message: { seq: number; blocks?: Prisma.JsonValue },
   runs: Array<{ id: string; taskId: string }>,
   eventSeq?: number,
+  modelRequired = false,
 ) {
   const first = runs[0];
-  if (!first) throw new IsolationError("Send did not create a run");
+  if (!first && !modelRequired) throw new IsolationError("Send did not create a run");
   const blocks = Array.isArray(message.blocks) ? (message.blocks as MessageBlock[]) : [];
   // A replay describes the message already committed under this nonce.
   const deliveredImageHandling = blocks.some((block) => block.kind === "image")
@@ -266,8 +278,7 @@ function sendResult(
       ? ("file" as const)
       : undefined;
   return {
-    taskId: first.taskId,
-    runId: first.id,
+    ...(first ? { taskId: first.taskId, runId: first.id } : { modelRequired: true as const }),
     seq: message.seq,
     ...(eventSeq !== undefined ? { eventSeq } : {}),
     runIds: runs.map((run) => run.id),
@@ -416,7 +427,7 @@ export async function threadSnapshot(
           >`
             SELECT id, "memoryCleanupUnconfirmed", "memoryCleanupIntents", "historyCompactionGeneration" FROM threads WHERE id = ${target.threadId} FOR SHARE
           `;
-          const [messagePage, last, waitingRun, busyOrFailed, quotaRuns, attention] =
+          const [messagePage, last, waitingRun, busyOrFailed, quotaRuns, poolRuns, attention] =
             await Promise.all([
               loadMessagePage(tx, target.threadId, undefined, THREAD_MESSAGE_PAGE_SIZE),
               tx.event.findFirst({
@@ -438,7 +449,6 @@ export async function threadSnapshot(
                 where: {
                   botId: target.botId,
                   threadId: target.threadId,
-                  // Hide peer bot_message and background ticket busy/failed noise; waiting is handled above.
                   trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] },
                   status: { in: [...ACTIVE_RUN_STATUSES, "failed"] },
                 },
@@ -455,9 +465,23 @@ export async function threadSnapshot(
                 },
                 orderBy: [{ createdAt: "desc" }, { id: "desc" }],
               }),
+              tx.run.findMany({
+                where: {
+                  botId: target.botId,
+                  threadId: target.threadId,
+                  trigger: WORK_POOL_TRIGGER,
+                  status: { in: [...ACTIVE_RUN_STATUSES] },
+                },
+                orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+              }),
               loadThreadAttention(tx, [target.threadId]),
             ]);
-          const run = waitingRun ?? busyOrFailed;
+          const poolRun = poolRuns.find((run) => run.status === "running") ?? poolRuns[0];
+          const run =
+            waitingRun ??
+            (busyOrFailed && busyOrFailed.status !== "failed"
+              ? busyOrFailed
+              : (poolRun ?? busyOrFailed));
           // A failed run is only the thread's word while it is still the newest
           // terminal run; otherwise a stale failure would resurface in the
           // composer error strip on every load, forever. Instead of comparing
@@ -479,14 +503,32 @@ export async function threadSnapshot(
                 })
               : null;
           const currentRun = run?.status === "failed" && newestTerminal?.id !== run.id ? null : run;
+          const concurrentRuns =
+            currentRun?.trigger === WORK_POOL_TRIGGER &&
+            (currentRun.status === "waiting_input" || currentRun.status === "waiting_takeover")
+              ? await tx.run.findMany({
+                  where: {
+                    botId: target.botId,
+                    threadId: target.threadId,
+                    trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] },
+                    status: { in: ["queued", "leased", "running"] },
+                  },
+                  orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+                })
+              : [];
+          const liveRun =
+            concurrentRuns.find(({ status }) => status === "running") ??
+            concurrentRuns[0] ??
+            currentRun;
           const liveEvents =
-            currentRun &&
-            currentRun.status !== "waiting_limit" &&
-            isActive(currentRun.status as RunStatus)
+            liveRun &&
+            liveRun.trigger !== WORK_POOL_TRIGGER &&
+            liveRun.status !== "waiting_limit" &&
+            isActive(liveRun.status as RunStatus)
               ? await tx.event.findMany({
                   where: {
                     threadId: target.threadId,
-                    runId: currentRun.id,
+                    runId: liveRun.id,
                     type: { in: eventTypes },
                   },
                   orderBy: { seq: "asc" },
@@ -496,7 +538,8 @@ export async function threadSnapshot(
             messagePage,
             last,
             run: currentRun,
-            quotaRuns,
+            supplementalRuns: [...concurrentRuns, ...quotaRuns, ...poolRuns],
+            liveRun,
             liveEvents,
             attention,
             cleanupUnconfirmed: cleanupState?.memoryCleanupUnconfirmed === true,
@@ -511,11 +554,10 @@ export async function threadSnapshot(
     ]);
     const run = core.run ? mapRun(core.run) : null;
     // Keep the action/error primary while exposing other waits the user can still stop.
-    const supplementalWaits = core.quotaRuns
+    const supplementalRuns = core.supplementalRuns
       .filter((waiting) => waiting.id !== run?.id)
       .map(mapRun);
-    const activeRuns =
-      run && isActive(run.status) ? [run, ...supplementalWaits] : supplementalWaits;
+    const activeRuns = run && isActive(run.status) ? [run, ...supplementalRuns] : supplementalRuns;
     return {
       botId: target.botId,
       threadId: target.threadId,
@@ -527,10 +569,13 @@ export async function threadSnapshot(
       run,
       ...(includeRunActivity
         ? {
-            runActivities: projectRunActivities(core.liveEvents, core.run ? [core.run] : []),
+            runActivities: projectRunActivities(
+              core.liveEvents,
+              core.liveRun ? [core.liveRun] : [],
+            ),
           }
         : {}),
-      ...(supplementalWaits.length ? { activeRuns } : {}),
+      ...(supplementalRuns.length ? { activeRuns } : {}),
       attentionMessageId: core.attention.get(target.threadId)?.attentionMessageId ?? null,
       answerableApprovalMessageIds:
         core.attention.get(target.threadId)?.answerableApprovalMessageIds ?? [],
@@ -728,12 +773,14 @@ function mapRun(run: {
   quotaWait: Prisma.JsonValue;
 }) {
   const diagnostic =
-    run.status === "failed"
-      ? runFailureError(
-          { type: "run.failed", payload: { error: run.error } },
-          { preserveDetails: true },
-        )
-      : run.error;
+    run.trigger === WORK_POOL_TRIGGER
+      ? null
+      : run.status === "failed"
+        ? runFailureError(
+            { type: "run.failed", payload: { error: run.error } },
+            { preserveDetails: true },
+          )
+        : run.error;
   const quotaWait =
     run.status === "waiting_limit"
       ? runQuotaWaitStateSchema.safeParse(run.quotaWait).data
@@ -964,7 +1011,7 @@ export async function sendThreadMessage(
     jobs: JobPublisher;
     imageAdmission?: ImageAdmissionConfiguration;
     /** New sends are admitted after an existing nonce receipt has been returned. */
-    beforeSend?: () => Promise<void>;
+    beforeSend?: () => Promise<"model_required" | undefined>;
     prepareRoutines?: () => Promise<
       (tx: Prisma.TransactionClient) => Promise<Array<{ id: string; status: string }>>
     >;
@@ -985,7 +1032,7 @@ export async function sendThreadMessage(
 ) {
   const existing = await replayExistingSend(deps, target.threadId, input.clientNonce);
   if (existing) return existing;
-  await deps.beforeSend?.();
+  const modelRequired = (await deps.beforeSend?.()) === "model_required";
   const createRoutineRuns = await deps.prepareRoutines?.();
   // Live events carry the call id so a spoken turn joins the call card on first
   // paint; without it the bubble shows loose until a refetch reads the nonce.
@@ -1100,6 +1147,7 @@ export async function sendThreadMessage(
             select: imageAdmissionRunSelect,
           });
         const needsImageAdmission =
+          !modelRequired &&
           input.imageHandling !== "file" &&
           attachmentBlocks.some((block) => block.kind === "image");
         if (needsImageAdmission)
@@ -1133,6 +1181,43 @@ export async function sendThreadMessage(
           replyQuote,
           clientNonce: input.clientNonce,
         });
+        if (modelRequired) {
+          const receipt = await appendEventInTransaction(tx, {
+            spaceId: actor.spaceId,
+            threadId: target.threadId,
+            botId: target.botId,
+            type: "thread.message.created",
+            payload: {
+              messageId: message.id,
+              messageSeq: message.seq,
+              role: "user",
+              blocks,
+              callId,
+              replyToMessageId,
+              replyQuote,
+              replyPreview,
+              modelRequired: true,
+            },
+          });
+          const guidance = await createThreadMessageInTransaction(tx, {
+            threadId: target.threadId,
+            role: "bot",
+            blocks: modelConnectionBlocks,
+          });
+          const event = await appendEventInTransaction(tx, {
+            spaceId: actor.spaceId,
+            threadId: target.threadId,
+            botId: target.botId,
+            type: "thread.message.created",
+            payload: {
+              messageId: guidance.id,
+              messageSeq: guidance.seq,
+              role: "bot",
+              blocks: modelConnectionBlocks,
+            },
+          });
+          return { message, runs: [], eventSeq: receipt.seq, notifySeq: event.seq, routineRuns };
+        }
         const activeRuns = imageRuns ?? (await loadActiveRuns());
         const answered: typeof activeRuns = [];
         for (const run of activeRuns.filter((run) => run.status === "waiting_input")) {
@@ -1520,14 +1605,16 @@ export async function sendThreadMessage(
     throw error;
   });
   if ("replay" in committed) return committed.replay;
-  await deps.events.notify(target.threadId, committed.eventSeq).catch((error) => {
-    // Subscribers catch up from the durable event cursor after a missed realtime wake.
-    getLogger().error("thread send realtime notification", error);
-  });
+  await deps.events
+    .notify(target.threadId, committed.notifySeq ?? committed.eventSeq)
+    .catch((error) => {
+      // Subscribers catch up from the durable event cursor after a missed realtime wake.
+      getLogger().error("thread send realtime notification", error);
+    });
   const runsToWake = new Map(committed.routineRuns.map((run) => [run.id, run]));
   for (const run of committed.runs) runsToWake.set(run.id, run);
   await enqueueRunsNeedingContinue(deps.jobs, [...runsToWake.values()]);
-  return sendResult(committed.message, committed.runs, committed.eventSeq);
+  return sendResult(committed.message, committed.runs, committed.eventSeq, modelRequired);
 }
 
 /**
@@ -1651,6 +1738,15 @@ export async function stopThreadRuns(
     // whose cursor pointed at one never discards later refreshes as stale.
     let eventSeq: number | null = null;
     for (const run of cancelled) {
+      if (run.origin === WORK_POOL_TRIGGER) {
+        await tx.run.update({ where: { id: run.id }, data: { error: "cancelled_by_owner" } });
+        await writeWorkPoolConclusionInTransaction(tx, {
+          spaceId: run.spaceId,
+          threadId: target.threadId,
+          botId: run.botId,
+          runId: run.id,
+        });
+      }
       const event = await appendEventInTransaction(tx, {
         spaceId: actor.spaceId,
         threadId: target.threadId,

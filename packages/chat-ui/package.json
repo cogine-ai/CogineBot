@@ -9,6 +9,7 @@
     "./web": "./src/markdown.web.tsx",
     "./mermaid": "./src/mermaid.ts",
     "./announcement-visibility": "./src/announcement-visibility.ts",
+    "./ask-user-batch": "./src/ask-user-batch.ts",
     "./app-connect": "./src/app-connect.ts",
     "./approval-model-settings": "./src/approval-model-settings.ts",
     "./bot-settings": "./src/bot-settings.ts",

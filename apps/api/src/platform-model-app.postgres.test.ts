@@ -124,18 +124,29 @@ describePostgres("platform model app composition", () => {
               mode === "denied" ? null : mode === "byok" ? "user-model" : "deployment-model",
           },
         });
-        const send = await call("threads/send", { botId: bot.id, text: "hello" });
+        const message = { botId: bot.id, text: "hello", clientNonce: "offline-policy-send" };
+        const send = await call("threads/send", message);
         const sendBody = await send.json();
-        expect(send.status, JSON.stringify(sendBody)).toBe(mode === "denied" ? 403 : 200);
+        expect(send.status, JSON.stringify(sendBody)).toBe(200);
         if (mode === "denied") {
-          expect(sendBody).toMatchObject({
-            json: {
-              code: "FORBIDDEN",
-              message: "platform_model_forbidden",
-              data: { action: "add_key" },
+          expect(sendBody).toMatchObject({ json: { modelRequired: true, runIds: [] } });
+          const retry = await call("threads/send", message);
+          expect(retry.status).toBe(200);
+          await expect(retry.json()).resolves.toEqual(sendBody);
+          const snapshot = await call("threads/get", { botId: bot.id });
+          const { json } = await snapshot.json();
+          expect(json.messages).toMatchObject([
+            { role: "user", blocks: [{ kind: "text", text: "hello" }] },
+            {
+              role: "bot",
+              blocks: [expect.any(Object), { kind: "first_run_action", action: "connect_model" }],
             },
-          });
+          ]);
           expect(await handles.prisma.task.count({ where: { botId: bot.id } })).toBe(0);
+          expect(await handles.prisma.run.count({ where: { botId: bot.id } })).toBe(0);
+          expect(handles.jobs.enqueue).not.toHaveBeenCalledWith(
+            expect.objectContaining({ name: "run.continue" }),
+          );
         } else {
           expect(sendBody).toMatchObject({
             json: { runId: expect.any(String), taskId: expect.any(String) },

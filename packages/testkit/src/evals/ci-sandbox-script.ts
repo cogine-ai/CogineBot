@@ -23,7 +23,7 @@ type DeferredTool =
   | "cloud_agent_launch"
   | "cloud_agent_status"
   | "cloud_agent_reply"
-  | "scratchpad_add";
+  | "holding_add";
 
 function object(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -234,17 +234,15 @@ export function ciSandboxScript() {
           .find(({ number }) => number === runnerIssue);
         assert.ok(String(issue?.body).includes(runnerSha));
       }),
-      call("find_tool", { names: ["scratchpad_add"] }, (request) =>
-        assertCi(request, "error", "Runner capacity exhausted before checkout. No code was run."),
-      ),
-      useTool(
-        "scratchpad_add",
-        () => ({
+      call(
+        "holding_add",
+        {
           title: "Nightly runner outage",
           status: "parked",
           notes: `Issue #52 and check on ${runnerSha} show runner capacity was exhausted before checkout. No application code ran.`,
-        }),
-        (request) => deferredDefinitions(request, ["scratchpad_add"]),
+        },
+        (request) =>
+          assertCi(request, "error", "Runner capacity exhausted before checkout. No code was run."),
       ),
       github("ci.status", { ref: skipSha }, (request) => {
         assert.equal(object(result(request).item).status, "parked");

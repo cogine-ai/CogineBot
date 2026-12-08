@@ -5,6 +5,7 @@ import path from "node:path";
 import { loadRootEnv } from "@rakazo/core/node/load-root-env";
 import type { runAsSystem as RunAsSystem } from "@rakazo/db";
 import type { createApp } from "../../../../apps/api/src/app.ts";
+import { t3SessionFixture } from "../t3-session-fixture.js";
 import { startHarnessDatabase } from "./harness-database.js";
 import { runProcess } from "./process.js";
 import {
@@ -120,6 +121,7 @@ async function main() {
     "apps/api/src/tenant-database-context.postgres.test.ts",
     "apps/api/src/model-bindings.postgres.test.ts",
     "apps/api/src/platform-model-app.postgres.test.ts",
+    "apps/api/src/t3-model-context.postgres.test.ts",
     "apps/api/src/space-collaboration.postgres.test.ts",
     "packages/db/src/space-collaboration.postgres.test.ts",
     "packages/db/src/space-collaboration-migration.postgres.test.ts",
@@ -189,6 +191,11 @@ async function main() {
     "packages/testkit/src/history-fresh-check.postgres.test.ts",
     "apps/api/src/model-oauth.postgres.test.ts",
     "apps/api/src/search.postgres.test.ts",
+    "packages/adapters/src/work-pool.postgres.test.ts",
+    "packages/adapters/src/holding-tools.postgres.test.ts",
+    "packages/adapters/src/holding-reconciler.postgres.test.ts",
+    "packages/adapters/src/bot-messages.postgres.test.ts",
+    "packages/adapters/src/standing-precheck.postgres.test.ts",
   ];
   const selectedSuites = integration ? selectIntegrationSuites(suites, e2eSpec, shard) : [];
   const mode = integration ? "integration" : "e2e";
@@ -416,8 +423,11 @@ async function main() {
       sandboxProvider === "fake" && agentRuntime === "scripted"
         ? (await import("../run-status-fixture.js")).runStatusFixture()
         : undefined;
+    const t3Fixture = t3SessionFixture();
     const handles = await createApp({
       ...scriptedFixture,
+      mcpAllowPrivateEndpoint: true,
+      localT3Probe: async () => true,
       databaseUrl,
       prisma: undefined,
       pageSharingEnabled: true,
@@ -425,7 +435,7 @@ async function main() {
       pipedream,
       email,
       remoteConnectors: {
-        fetch: thirdParties.fetch,
+        fetch: async (input, init) => t3Fixture(input, init) ?? thirdParties.fetch(input, init),
         resolveHostname: thirdParties.resolveHostname,
       },
       integrationsCatalogUrl: "https://catalog.example.test/",

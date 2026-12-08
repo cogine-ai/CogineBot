@@ -115,8 +115,9 @@ test("actions run by default while optional confirmations live in Space settings
   await expect(settings.getByTestId("auto-review-toggle")).toBeVisible();
   await expect(settings.getByTestId("auto-review-toggle")).not.toBeChecked();
   await expect(settings.getByText("Flag unexpected actions")).toBeVisible();
-  await settings.getByRole("button", { name: "Ask before sending external email" }).click();
-  await expect(settings.getByText("Ask before email actions", { exact: true })).toBeVisible();
+  const confirmEmail = settings.getByRole("switch", { name: "Ask before sending external email" });
+  await confirmEmail.click();
+  await expect(confirmEmail).toBeChecked();
   await captureScreenshot(page, testInfo, "52-advanced-action-confirmations");
   await settings.getByRole("button", { name: "Close user settings" }).click();
 
@@ -140,13 +141,10 @@ test("actions run by default while optional confirmations live in Space settings
   expect(allowBox).toBeTruthy();
   expect(alwaysBox).toBeTruthy();
   expect(denyBox).toBeTruthy();
-  expect(alwaysBox!.y).toBeGreaterThan(allowBox!.y + allowBox!.height - 2);
-  expect(denyBox!.y).toBeGreaterThan(alwaysBox!.y + alwaysBox!.height - 2);
-  expect(Math.abs(allowBox!.x - alwaysBox!.x)).toBeLessThan(2);
-  const optionList = allowOnce.locator("xpath=ancestor::div[contains(@class,'space-y-1.5')][1]");
-  const listBox = await optionList.boundingBox();
-  expect(listBox).toBeTruthy();
-  expect(Math.abs(allowBox!.width - listBox!.width)).toBeLessThan(2);
+  expect(alwaysBox!.x).toBeGreaterThan(allowBox!.x + allowBox!.width);
+  expect(denyBox!.x).toBeGreaterThan(alwaysBox!.x + alwaysBox!.width);
+  expect(Math.abs(allowBox!.y - alwaysBox!.y)).toBeLessThan(2);
+  expect(allowBox!.height).toBe(32);
   await captureScreenshot(page, testInfo, "53-action-confirmation-pending");
   await expect(page.getByText("A rule requires confirmation for this action.")).toBeVisible();
   const details = page.getByTestId("action-approval-details");

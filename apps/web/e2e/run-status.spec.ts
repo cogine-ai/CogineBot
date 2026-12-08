@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { ThreadSnapshot } from "@rakazo/contracts";
+import type { Me, ThreadSnapshot } from "@rakazo/contracts";
 import { activeBotId, captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
 
 test.skip(
@@ -55,3 +55,160 @@ for (const scenario of [
     await expect(status).toHaveCount(0);
   });
 }
+
+test("a work pool dispatch shows its status, waits for an answer and leaves one linked reply", async ({
+  page,
+}, info) => {
+  const database = process.env.VERIFY_ISOLATED_DATABASE;
+  const databaseUrl = process.env.DATABASE_URL;
+  test.skip(!database || !databaseUrl, "Requires the isolated E2E database");
+  const url = new URL(databaseUrl!);
+  expect(["127.0.0.1", "localhost", "[::1]"]).toContain(url.hostname);
+  expect(url.pathname).toBe(`/${database}`);
+  const [{ appendEventInTransaction, createDb, createThreadEvents }, { PostgresRealtimeFanout }] =
+    await Promise.all([
+      import("../../../packages/db/src/index"),
+      import("../../../packages/adapters/src/realtime"),
+    ]);
+  const db = createDb(url.href, { poolMax: 2 });
+  const realtime = new PostgresRealtimeFanout({ connectionString: url.href, publisher: db.pool });
+  const events = createThreadEvents(db.prisma, realtime);
+  const itemUrl = "https://github.com/example-org/example-repo/issues/42";
+  const question = "Which city should I use for this work item?";
+  try {
+    await signup(page, `pool-status-${Date.now()}@rakazo.test`, "password12", "Pool Status");
+    await completeOnboarding(page);
+    const botId = activeBotId(page);
+    const { userId, spaceId } = await rpc<Me>(page, "me", {});
+    const { threadId } = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
+    const transcript = page.getByTestId("transcript");
+    const status = transcript.getByTestId("run-status");
+    const queued = await db.prisma.$transaction(async (tx) => {
+      const task = await tx.task.create({
+        data: { spaceId, userId, botId, threadId, status: "queued", prompt: "Review the fixture" },
+      });
+      const createdRun = await tx.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId,
+          threadId,
+          taskId: task.id,
+          status: "queued",
+          trigger: "work_pool",
+          origin: "work_pool",
+          workPoolItemUrl: itemUrl,
+        },
+      });
+      const event = await appendEventInTransaction(tx, {
+        spaceId,
+        threadId,
+        botId,
+        runId: createdRun.id,
+        type: "run.queued",
+        payload: { trigger: "work_pool" },
+      });
+      return { run: createdRun, seq: event.seq };
+    });
+    await events.notify(threadId, queued.seq);
+    await expect(status).toHaveText("Queued");
+    await page.reload();
+    await expect(status).toHaveText("Queued");
+    await captureScreenshot(page, info, "work-pool-dispatched");
+
+    const run = queued.run;
+    const leaseOwner = "browser-pool-fixture";
+    const leaseFence = 1;
+    await db.prisma.run.update({
+      where: { id: run.id },
+      data: {
+        status: "running",
+        leaseOwner,
+        leaseFence,
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    const attempt = await db.prisma.attempt.create({
+      data: { runId: run.id, fence: leaseFence, status: "running" },
+    });
+    expect(
+      await events.pauseRunForInput({
+        spaceId,
+        threadId,
+        botId,
+        runId: run.id,
+        attemptId: attempt.id,
+        leaseOwner,
+        leaseFence,
+        blocks: [
+          {
+            kind: "ask",
+            text: question,
+            status: "pending",
+            actions: [
+              { id: "paris", label: "Paris" },
+              { id: "tokyo", label: "Tokyo" },
+            ],
+          },
+        ],
+      }),
+    ).toBe(true);
+    const answer = transcript.getByRole("button", { name: "Paris", exact: true });
+    await expect(answer).toBeVisible();
+    await expect(status).toHaveCount(0);
+    await captureScreenshot(page, info, "work-pool-waiting-for-answer");
+
+    const ordinaryTask = await db.prisma.task.create({
+      data: {
+        spaceId,
+        userId,
+        botId,
+        threadId,
+        prompt: "Concurrent conversation",
+        status: "running",
+      },
+    });
+    const ordinaryRun = await db.prisma.run.create({
+      data: {
+        spaceId,
+        userId,
+        botId,
+        threadId,
+        taskId: ordinaryTask.id,
+        trigger: "user",
+        status: "running",
+        leaseOwner,
+        leaseFence,
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    try {
+      await page.reload();
+      await expect(answer).toBeVisible();
+      await expect(status).toHaveText("Working");
+      await captureScreenshot(page, info, "work-pool-concurrent-refresh");
+    } finally {
+      await db.prisma.run.delete({ where: { id: ordinaryRun.id } });
+      await db.prisma.task.delete({ where: { id: ordinaryTask.id } });
+    }
+    await page.reload();
+    await expect(status).toHaveCount(0);
+    await answer.click();
+    const conclusion = transcript.locator(`a[href="${itemUrl}"]`);
+    await expect(conclusion).toHaveCount(1);
+    await expect(conclusion).toHaveAttribute("href", itemUrl);
+    await expect(status).toHaveCount(0);
+    await page.reload();
+    await expect(conclusion).toHaveCount(1);
+    await expect(conclusion).toHaveAttribute("href", itemUrl);
+    await expect(status).toHaveCount(0);
+    await expect(
+      db.prisma.run.findUnique({ where: { id: run.id, userId } }),
+    ).resolves.toMatchObject({ status: "completed", workPoolFinalText: expect.any(String) });
+    await captureScreenshot(page, info, "work-pool-conclusion");
+  } finally {
+    await realtime.close();
+    await db.prisma.$disconnect();
+    await db.pool.end();
+  }
+});

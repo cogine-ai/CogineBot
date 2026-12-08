@@ -63,30 +63,29 @@ describe("window chrome", () => {
   it("keeps conversation header controls clickable", () => {
     const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "../pages");
     const shell = readFileSync(path.join(root, "Shell.tsx"), "utf8");
-    const headerClasses = shell
-      .match(/className="(app-drag [^"]*border-sidebar-border[^"]*)"/)?.[1]
-      ?.split(/\s+/);
-    expect(headerClasses).toEqual(
-      expect.arrayContaining([
-        "app-drag",
-        "flex",
-        "items-center",
-        "justify-between",
-        "border-b",
-        "border-sidebar-border",
-      ]),
+    const header = shell.slice(
+      shell.indexOf('"app-drag workspace-header flex items-center justify-between'),
+      shell.indexOf("{bootstrapLoad.error ? ("),
     );
-    expect(shell).toContain('className="app-no-drag grid h-8 w-8');
-    expect(shell).toContain('className="app-no-drag flex min-w-0 items-center gap-3"');
-    expect(shell.match(/className="app-no-drag grid h-\[30px\] w-\[34px\]/g)).toHaveLength(1);
+    expect(header).toContain('className="app-no-drag grid h-8 w-8');
+    expect(header).toContain('className="app-no-drag flex min-w-0 items-center gap-3"');
+    const buttons = [...header.matchAll(/<Button\b[\s\S]*?<\/Button>/g)].map(([button]) => button);
+    for (const panel of ["on-hand", "pages", "computer"]) {
+      const toggle = buttons.find((button) =>
+        button.includes(`aria-expanded={panel === "${panel}"`),
+      );
+      expect(toggle, `The ${panel} toggle stays outside the drag region`).toMatch(
+        /className="[^"]*\bapp-no-drag\b/,
+      );
+    }
   });
 
   it("keeps window chrome in the persistent sidebar while chat views change", () => {
     const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "../pages");
     const shell = readFileSync(path.join(root, "Shell.tsx"), "utf8");
     const sidebar = shell.slice(shell.indexOf("<aside"), shell.indexOf("</aside>"));
-    expect(sidebar).toContain("{desktopBridge() ? (");
-    expect(sidebar).toContain("<WindowChrome />");
+    expect(shell).toContain("const desktop = desktopBridge();");
+    expect(sidebar).toMatch(/\{desktop \? \(\s*<div[^>]*>\s*<WindowChrome \/>/);
     expect(shell.match(/<WindowChrome \/>/g)).toHaveLength(1);
   });
 

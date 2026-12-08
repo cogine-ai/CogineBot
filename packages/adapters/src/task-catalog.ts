@@ -1,6 +1,12 @@
 import type { ConnectorTool } from "@rakazo/adapter-kit";
 import type { SkillSource } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
+import {
+  type CatalogDelegation,
+  describeOutstandingDelegations,
+  loadOutstandingDelegations,
+  OUTSTANDING_DELEGATIONS_NOTE,
+} from "./peer-delegations.js";
 import { listSchedulesFromTool } from "./schedule-tools.js";
 import { listScratchpadItems } from "./scratchpad-tools.js";
 import { listAgentSkillRecords } from "./skill-tools.js";
@@ -37,14 +43,38 @@ const SKILLS_PAGE_BYTE_LIMIT = 8192;
 export const TASK_CATALOG_GUIDANCE = [
   "Task execution: task_catalog is the source of truth for this bot's open work, routines, skills, and exposed tools; conversation or memory text is not proof that a task exists.",
   "When a request refers to an existing task, routine, skill, or capability, call task_catalog first and use the exact returned id/name.",
-  "For an open task, perform the work with the exposed tools, verify the result, then use scratchpad_update or scratchpad_complete. Never mark work done before verification.",
+  "For an open task, perform the work with the exposed tools, verify the result, then use holding_update or holding_close. Never mark work done before verification.",
   "For a new schedule, provide one timing mode to schedule_create (cron, every+unit, runAt, delayMinutes, or delaySeconds). A repeat can include startAt. To edit an existing schedule, find its ID with schedule_list, check editableInConversation, and call schedule_update with only the requested changes.",
   "If a tool returns an error, do not repeat the same tool call with the same arguments. Correct the specific field once as a separate attempt; if that attempt fails, stop and explain the blocker instead of narrating more retries. A different command is not a retry.",
 ].join("\n");
 
+/** Work handed out and not yet back; a failed read is reported, never filled in with older facts. */
+async function readDelegations(
+  deps: TaskCatalogToolDeps,
+  input: TaskCatalogInput,
+): Promise<{
+  delegations?: CatalogDelegation[];
+  delegationsNote?: string;
+  delegationsError?: string;
+}> {
+  try {
+    const items = await loadOutstandingDelegations(deps.prisma, {
+      spaceId: input.spaceId,
+      userId: input.userId,
+      botId: input.botId,
+    });
+    return {
+      delegations: describeOutstandingDelegations(items),
+      ...(items.length ? { delegationsNote: OUTSTANDING_DELEGATIONS_NOTE } : {}),
+    };
+  } catch {
+    return { delegationsError: "Could not read delegated work right now." };
+  }
+}
+
 export async function taskCatalogFromTool(deps: TaskCatalogToolDeps, input: TaskCatalogInput) {
   const { query, offset, limit } = skillsCatalogOptions(input);
-  const [tasks, schedules, taughtSkills, skills] = await Promise.all([
+  const [tasks, schedules, taughtSkills, skills, delegated] = await Promise.all([
     listScratchpadItems(deps, {
       spaceId: input.spaceId,
       botId: input.botId,
@@ -69,6 +99,7 @@ export async function taskCatalogFromTool(deps: TaskCatalogToolDeps, input: Task
       spaceId: input.spaceId,
       userId: input.userId,
     }),
+    readDelegations(deps, input),
   ]);
 
   const seenTools = new Set<string>();
@@ -111,6 +142,7 @@ export async function taskCatalogFromTool(deps: TaskCatalogToolDeps, input: Task
       notes: task.notes,
       source: "scratchpad",
     })),
+    ...delegated,
     routines: schedules.routines,
     taughtSkills: taughtSkills.map((skill) => ({
       id: skill.id,

@@ -1,4 +1,3 @@
-import { getBotTemplate } from "@rakazo/contracts";
 import { buildSkillMd, formatSkillsCatalogInstruction, parseSkillMd } from "@rakazo/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_AGENT_SKILLS } from "./builtin-skills.js";
@@ -301,22 +300,79 @@ describe("skill tools", () => {
     });
   });
 
-  it.each([
-    ["coding-v1", "派活与验收"],
-    ["testing-v1", "独立验收"],
-    ["coordinator-v1", "任务协调"],
-  ])("lets a new %s bot discover and read %s", async (templateId, name) => {
+  it("lets a Bot discover and read the T3 manual", async () => {
+    const name = "T3 使用说明";
     const records = await listAgentSkillRecords(prisma as never, owner);
     expect(formatSkillsCatalogInstruction(records)).toContain(`- ${name}:`);
     const skill = await skillReadFromTool(prisma as never, owner, { name });
     expect(skill).toMatchObject({ name, source: "builtin", readOnly: true });
-    expect(getBotTemplate(templateId, 1)?.instructions).toContain(`skill_read 读取「${name}」`);
+  });
+
+  it("lets a Bot discover and read the code review workflow", async () => {
+    const name = "Code review workflow";
+    const records = await listAgentSkillRecords(prisma as never, owner);
+    expect(formatSkillsCatalogInstruction(records)).toContain(`- ${name}:`);
+    const skill = await skillReadFromTool(prisma as never, owner, { name });
+    expect(skill).toMatchObject({ name, source: "builtin", readOnly: true });
+    for (const step of [
+      "original coding T3 session",
+      "review-agent",
+      "merge base",
+      "existing automated PR comments",
+      "Before dispatch, announce the chosen model and thinking effort with a one-line reason",
+      "full reviewed SHA, CI status, executor choice and findings",
+      "ready for testing, fix before testing, pending CI, or blocked",
+      "Always post the verdict on the PR itself and verify it was published",
+      "If a linked issue exists, post and verify the same verdict there",
+      "A standalone PR only needs the verified PR post",
+      "report which destination failed and withhold a ready handoff",
+    ])
+      expect(skill.content).toContain(step);
+  });
+
+  it.each([
+    [
+      "a normal re-review",
+      [
+        "For a first review, ask",
+        "the same work item and PR after fixes",
+        "immediately preceding review round",
+        "report fixed or still unresolved for each finding",
+        "give a passing review verdict, subject to the handoff gates below",
+        "During a re-review, apply the same scoped instructions and previous-round list to the new head",
+      ],
+    ],
+    ["an unresolved prior blocker", ["Any unresolved prior blocker still blocks"]],
+    [
+      "missing prior findings or session",
+      [
+        "If the previous list cannot be obtained or verified, report blocked",
+        "never assume an empty list or restart a first review",
+        "if it is unavailable, use one new read-only session with the same scoped instructions",
+      ],
+    ],
+    [
+      "an exceptional new blocker",
+      [
+        "in scope, was introduced or directly exposed by the current fixes",
+        "a concrete, verifiable trigger and wrong result",
+        "materially prevents merge",
+        "explain its link to the fixes and why it blocks",
+      ],
+    ],
+    [
+      "unrelated old issues and non-blocking suggestions",
+      ["Keep unrelated pre-existing issues and non-blocking suggestions as follow-ups"],
+    ],
+  ])("ships scoped guidance for %s", async (_scenario, instructions) => {
+    const skill = await skillReadFromTool(prisma as never, owner, { name: "Code review workflow" });
+    for (const instruction of instructions) expect(skill.content).toContain(instruction);
   });
 
   it.each(["", "SKILL.md", "./SKILL.md"])(
     "reads the main builtin recipe with file %j",
     async (file) => {
-      const name = "派活与验收";
+      const name = "T3 使用说明";
       const skill = await skillReadFromTool(prisma as never, owner, { name });
       await expect(
         skillReadFromTool(prisma as never, owner, { name, file }),
@@ -327,45 +383,18 @@ describe("skill tools", () => {
     },
   );
 
-  it("requires the coding session to verify attribution for its delivery", async () => {
-    const skill = await skillReadFromTool(prisma as never, owner, { name: "派活与验收" });
-    const content = String(skill.content);
-    const dispatch = content.match(/^3\..*$/m)?.[0];
-    const acceptance = content.match(/^5\..*$/m)?.[0];
-    const trailer = "Co-Authored-By: CogineBot <noreply@cogine.bot>";
-    const attribution = "Dispatched by CogineBot.";
-
-    expect(dispatch).toContain(`每个提交说明的最后一行加 ${trailer}`);
-    expect(dispatch).toContain(`PR 描述末尾另起一行写 ${attribution}`);
-    expect(dispatch).toContain("接续已有 PR 时先记录其当前 head");
-    expect(acceptance).toContain("执行层负责核对实际 PR、署名、提交和检查证据");
-  });
-
-  it.each([
-    ["独立验收", "最终回执", "可直接复制的复现命令"],
-    ["派活与验收", "最终汇报", "可直接复制的复现命令"],
-    ["任务协调", "确认成功转交后", "由接手 Bot 直接向用户报告"],
-  ])("describes the expected ownership and handback in %s", async (name, stage, evidence) => {
-    const skill = await skillReadFromTool(prisma as never, owner, { name });
-
-    expect(String(skill.content)).toContain(stage);
-    expect(String(skill.content)).toContain(evidence);
-  });
-
-  it("keeps independent review in the coding session and bounds follow-up", async () => {
-    const skill = await skillReadFromTool(prisma as never, owner, { name: "派活与验收" });
-    const content = String(skill.content);
-    expect(content).toContain("execution_targets");
-    expect(content).toContain("execution_launch");
-    expect(content).toContain("execution_result");
-    expect(content).toContain("平台收到结果后会唤醒你");
-    expect(content).not.toMatch(/t3_thread_|clientRequestId|outputSchema/);
-    expect(content).toContain("与实际写代码不同");
-    expect(content).toContain("最多两次审查");
-    expect(content).toContain("到上限记录未决问题");
-    const coordinator = await skillReadFromTool(prisma as never, owner, { name: "任务协调" });
-    expect(String(coordinator.content)).toContain("handoff: true");
-    expect(String(coordinator.content)).toContain("然后结束当前工作");
+  it("keeps only the PR reachability, the authorization boundary and the attribution in the T3 manual", async () => {
+    const content = String(
+      (await skillReadFromTool(prisma as never, owner, { name: "T3 使用说明" })).content,
+    );
+    expect(content).toContain(
+      "pull_request_read、pull_request_list 在这里调用不了，改用 list_thread_pull_requests 和 ci_logs；读不到就照实说读不到。",
+    );
+    expect(content).toContain("runtimeMode 被拒时，请主人到 T3 重新授权，不要绕过。");
+    expect(content).toContain(
+      "每个提交说明最后一行加 Co-Authored-By: CogineBot <noreply@cogine.bot>（与正文之间空一行），PR 描述末尾另起一行写 Dispatched by CogineBot.",
+    );
+    expect(content).not.toMatch(/modelSelection|workspaceStrategy|startFromOrigin|baseRef/);
   });
 
   it("ships builtin skills as valid, readable, read-only SKILL.md records", async () => {

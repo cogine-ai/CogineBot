@@ -1,8 +1,10 @@
 import { i18n } from "@lingui/core";
-import { useLingui } from "@lingui/react/macro";
+import { Trans, useLingui } from "@lingui/react/macro";
 import type {
   Bot,
   DelegatedApproval,
+  HoldingActivity,
+  HoldingListItem,
   MessageReaction,
   ThreadMessage,
   WebsiteLoginAnswer,
@@ -44,6 +46,7 @@ import { messageHasVisibleBlocks } from "../../lib/tool-activity-view";
 import { transcriptIsNearEnd, transcriptMovedDown } from "../../lib/transcript-scroll";
 import { TimeSeparator } from "./chat-context";
 import { MessageHoverActions, MessageView, MessagingDeliveryLabel } from "./MessageView";
+import { HoldingActivityLine } from "./on-hand";
 import { continuesSingleBotGroup } from "./single-bot-message-layout";
 
 export const Transcript = memo(function Transcript({
@@ -63,12 +66,16 @@ export const Transcript = memo(function Transcript({
   showToolActivity,
   olderCursor,
   loadingOlder,
+  holdingItems,
+  holdingActivity,
+  onOpenHolding,
   answerableAskMessageId,
   answerableApprovalMessageIds,
   workingStatus,
   quotaWaits,
   onLoadOlder,
   onOpenBot,
+  onOpenLink,
   onAnswer,
   delegatedApprovals,
   onAnswerDelegated,
@@ -83,6 +90,9 @@ export const Transcript = memo(function Transcript({
   onRefresh,
   onBotChanged,
   onConnectionsChanged,
+  modelConnected,
+  onConnectModel,
+  onReviewMcp,
   onAddRoutine,
   canSpeakBot,
   speakingMessageId,
@@ -90,6 +100,7 @@ export const Transcript = memo(function Transcript({
   onOpenComputer,
 }: {
   paused: boolean;
+  onOpenLink?: (href: string) => boolean;
   readOnly: boolean;
   loading: boolean;
   botName?: string;
@@ -105,6 +116,9 @@ export const Transcript = memo(function Transcript({
   showToolActivity: boolean;
   olderCursor: number | null;
   loadingOlder: boolean;
+  holdingItems?: HoldingListItem[];
+  holdingActivity?: HoldingActivity[];
+  onOpenHolding?: (id: string) => void;
   answerableAskMessageId: string | null;
   answerableApprovalMessageIds: ReadonlySet<string>;
   workingStatus?: { bot: GroupAvatarMember; label: string };
@@ -130,6 +144,9 @@ export const Transcript = memo(function Transcript({
   onRefresh: () => Promise<void>;
   onBotChanged: () => Promise<void>;
   onConnectionsChanged: () => void;
+  modelConnected?: boolean;
+  onConnectModel?: () => void;
+  onReviewMcp: (serverId?: string) => void;
   onAddRoutine: (name: string, prompt: string) => void;
   canSpeakBot: (botId?: string) => boolean;
   speakingMessageId: string | null;
@@ -142,6 +159,7 @@ export const Transcript = memo(function Transcript({
   const following = useRef(true);
   const autoScrolling = useRef(false);
   const lastScrollTop = useRef<number | null>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
   const autoScrollTimer = useRef<number | undefined>(undefined);
   const jumpButtonRef = useRef<HTMLButtonElement>(null);
   const messageById = useMemo(
@@ -173,6 +191,31 @@ export const Transcript = memo(function Transcript({
       .flatMap((item) => (item.kind === "message" ? [item.message] : item.messages))
       .filter((message) => messageHasVisibleBlocks(message.blocks, showToolActivity)),
   );
+  const displayItems = useMemo(() => {
+    if (!holdingItems?.length || !holdingActivity?.length || !onOpenHolding) return items;
+    const titles = new Map(holdingItems.map((item) => [item.id, item.title]));
+    const eventRows = holdingActivity.slice(-24).flatMap((event) => {
+      const title = titles.get(event.itemId);
+      return title ? [{ kind: "holding" as const, event, title }] : [];
+    });
+    const eventTime = (item: (typeof items)[number] | (typeof eventRows)[number]) =>
+      item.kind === "holding"
+        ? item.event.at
+        : item.kind === "message"
+          ? item.message.createdAt
+          : (item.messages[0]?.createdAt ?? "");
+    // The transcript is sequenced by the server. Insert activity without sorting messages.
+    let index = 0;
+    return [
+      ...items.flatMap((item) => {
+        const start = index;
+        while (index < eventRows.length && eventRows[index]!.event.at <= eventTime(item))
+          index += 1;
+        return [...eventRows.slice(start, index), item];
+      }),
+      ...eventRows.slice(index),
+    ];
+  }, [holdingItems, holdingActivity, items, onOpenHolding]);
   const singleChat = Boolean(singleBot);
   const threadAccent = useMemo(
     () => (singleBot ? botThreadAccentStyle(singleBot.id, singleBot.color) : undefined),
@@ -360,6 +403,7 @@ export const Transcript = memo(function Transcript({
     }
   }, [
     messages,
+    holdingActivity,
     workingStatus?.label,
     snapToEnd,
     paused,
@@ -367,6 +411,18 @@ export const Transcript = memo(function Transcript({
     onSentMessageScrolled,
     endJumpScroll,
   ]);
+
+  useLayoutEffect(() => {
+    const viewport = scrollRef.current;
+    const column = columnRef.current;
+    if (paused || !viewport || !column || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (following.current && !jumpScrolling.current && !autoScrolling.current) snapToEnd();
+    });
+    observer.observe(viewport);
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, [paused, scrollRef, snapToEnd]);
 
   useLayoutEffect(() => {
     const button = jumpButtonRef.current;
@@ -448,30 +504,43 @@ export const Transcript = memo(function Transcript({
             following.current = false;
           }
         }}
-        className="rk-scroll @container/chat min-h-0 flex-1 overflow-y-auto px-4 py-5 @[480px]/conversation:px-7 @[480px]/conversation:py-6"
+        className="conversation-gutter rk-scroll @container/chat min-h-0 flex-1 overflow-y-auto pt-7 pb-2"
       >
         <div
+          ref={columnRef}
           data-testid="conversation-column"
           data-single-bot-thread={singleBot ? "" : undefined}
           data-bot-accent={singleBot ? "" : undefined}
+          data-colored-user-bubble={threadAccent ? "" : undefined}
           style={
             threadAccent ?? (singleBot ? botAccentStyle(singleBot.id, singleBot.color) : undefined)
           }
-          className={cn("mx-auto flex w-full max-w-[764px] flex-col", !singleChat && "gap-5")}
+          className="conversation-column flex flex-col"
         >
           {olderCursor != null ? (
             <button
               type="button"
               disabled={loadingOlder}
               onClick={() => void loadOlder()}
-              className="self-center rounded-lg px-3 py-1.5 text-[13px] text-muted-foreground hover:bg-muted hover:text-foreground/75 disabled:opacity-50"
+              className="mb-6 h-[30px] self-center rounded-full border border-border bg-card px-3 text-[13px] text-fg2 hover:bg-accent disabled:opacity-50"
             >
               {loadingOlder ? t`Loading…` : t`Load earlier messages`}
             </button>
           ) : null}
-          {items.map((item, index) => {
+          {displayItems.map((item, index) => {
             const hasPreviousRow = index > 0 || olderCursor != null;
-            const separatedSpace = singleChat && hasPreviousRow ? "mt-[22px]" : undefined;
+            const separatedSpace = hasPreviousRow ? "mt-6" : undefined;
+            if (item.kind === "holding") {
+              return (
+                <div key={item.event.id} className="ms-10 mt-2.5">
+                  <HoldingActivityLine
+                    event={item.event}
+                    title={item.title}
+                    onOpen={() => onOpenHolding?.(item.event.itemId)}
+                  />
+                </div>
+              );
+            }
             if (item.kind === "voiceChat") {
               return (
                 <div key={item.key} className={separatedSpace}>
@@ -479,30 +548,32 @@ export const Transcript = memo(function Transcript({
                     <TimeSeparator
                       createdAt={item.messages[0].createdAt}
                       locale={i18n.locale || "en"}
-                      className={singleChat ? "mt-0 mb-[22px]" : undefined}
+                      className="mt-0 mb-6"
                     />
                   ) : null}
-                  <VoiceChatCard group={item} revealMessageId={scrollRequest?.messageId} />
+                  <div className="ms-10">
+                    <VoiceChatCard group={item} revealMessageId={scrollRequest?.messageId} />
+                  </div>
                 </div>
               );
             }
             const { message } = item;
-            const previous = items[index - 1];
-            const next = items[index + 1];
-            const continues = singleBot
-              ? continuesSingleBotGroup(
-                  previous?.kind === "message" ? previous.message : undefined,
-                  message,
-                  singleBot.id,
-                  separatorIds,
-                )
-              : false;
+            const previous = displayItems[index - 1];
+            const next = displayItems[index + 1];
+            const continues =
+              !message.blocks.some((block) => block.kind === "text" && block.ownerNotice) &&
+              continuesSingleBotGroup(
+                previous?.kind === "message" ? previous.message : undefined,
+                message,
+                singleBot?.id,
+                separatorIds,
+              );
             const userContinues =
               singleBot && message.role === "user" && next?.kind === "message"
                 ? continuesSingleBotGroup(message, next.message, singleBot.id, separatorIds)
                 : false;
             const peerReceipt = isPeerReceiptBlocks(message.blocks);
-            const alignedBot = singleChat && message.role === "bot" && !peerReceipt;
+            const alignedBot = message.role === "bot" && !peerReceipt;
             const hasSeparator = separatorIds.has(message.id);
             const messageReactions = reactionView.reactions.get(message.id);
             return (
@@ -511,11 +582,7 @@ export const Transcript = memo(function Transcript({
                   <TimeSeparator
                     createdAt={message.createdAt}
                     locale={i18n.locale || "en"}
-                    className={
-                      singleChat
-                        ? cn(hasPreviousRow ? "mt-[22px]" : "mt-0", "mb-[22px]")
-                        : undefined
-                    }
+                    className={cn(hasPreviousRow ? "mt-6" : "mt-0", "mb-6")}
                   />
                 ) : null}
                 <div
@@ -540,10 +607,12 @@ export const Transcript = memo(function Transcript({
                           : cn(
                               "relative min-w-0",
                               alignedBot
-                                ? "w-full max-w-full @min-[800px]/chat:@max-[960px]/chat:[@media(hover:hover)_and_(pointer:fine)]:max-w-[88%]"
+                                ? "w-full @min-[800px]/chat:@max-[960px]/chat:[@media(hover:hover)_and_(pointer:fine)]:max-w-[88%]"
                                 : message.role === "user"
                                   ? "w-fit max-w-[85%]"
-                                  : message.blocks.some((block) => block.kind === "page")
+                                  : message.blocks.some(
+                                        (block) => block.kind === "page" || block.kind === "image",
+                                      )
                                     ? "w-full max-w-[88%]"
                                     : "w-fit max-w-[88%]",
                             )
@@ -565,10 +634,11 @@ export const Transcript = memo(function Transcript({
                             : message.id === answerableAskMessageId)
                         }
                         onOpenBot={onOpenBot}
+                        onOpenLink={onOpenLink}
                         onOpenPeerMessages={onOpenPeerMessages}
                         onAnswer={onAnswer}
                         speakerName={
-                          peerReceipt
+                          peerReceipt || continues
                             ? undefined
                             : message.role === "bot"
                               ? (memberName?.(message.botId) ??
@@ -589,6 +659,9 @@ export const Transcript = memo(function Transcript({
                         onRefresh={onRefresh}
                         onBotChanged={onBotChanged}
                         onConnectionsChanged={onConnectionsChanged}
+                        modelConnected={modelConnected}
+                        onConnectModel={onConnectModel}
+                        onReviewMcp={onReviewMcp}
                         onAddRoutine={onAddRoutine}
                         voiceReady={
                           !readOnly &&
@@ -619,7 +692,7 @@ export const Transcript = memo(function Transcript({
                       {delegatedApprovals.get(message.id)?.map((approval) => (
                         <div
                           key={approval.effectId}
-                          className={alignedBot ? "ms-8 mt-2.5" : undefined}
+                          className={alignedBot ? "ms-10 mt-2.5" : undefined}
                         >
                           <DelegatedApprovalCard
                             approval={approval}
@@ -658,7 +731,7 @@ export const Transcript = memo(function Transcript({
                       data-testid="message-reactions"
                       className={cn(
                         "mt-1 flex flex-wrap gap-1",
-                        alignedBot && "ms-8",
+                        alignedBot && "ms-10",
                         message.role === "user" && "justify-end",
                       )}
                     >
@@ -714,11 +787,12 @@ export const Transcript = memo(function Transcript({
         aria-hidden={atEnd}
         tabIndex={atEnd ? -1 : 0}
         onClick={jumpToLatest}
-        className={`absolute bottom-4 left-1/2 z-20 grid h-9 w-9 -translate-x-1/2 place-items-center rounded-full border border-border bg-muted/95 text-foreground/75 shadow-md backdrop-blur transition-[opacity,transform,background-color] duration-200 ease-[cubic-bezier(.22,1,.36,1)] hover:bg-border motion-reduce:transition-none ${
+        className={`absolute bottom-4 left-1/2 z-20 flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-[13px] text-foreground shadow-pop transition-[opacity,transform,background-color] duration-200 ease-[cubic-bezier(.22,1,.36,1)] hover:bg-accent motion-reduce:transition-none ${
           atEnd ? "pointer-events-none translate-y-2 opacity-0" : "translate-y-0 opacity-100"
         }`}
       >
-        <ArrowDown size={17} strokeWidth={1.8} />
+        <ArrowDown size={14} strokeWidth={1.8} />
+        <Trans>Jump to latest</Trans>
       </button>
     </div>
   );

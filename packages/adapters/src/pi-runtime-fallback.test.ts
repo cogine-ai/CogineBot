@@ -12,6 +12,7 @@ import type {
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import type { AgentRunRequest, AgentRuntimeEvent, ModelCallObserver } from "@rakazo/adapter-kit";
 import type * as Core from "@rakazo/core";
+import { MODEL_NETWORK_RETRY_EXHAUSTED_ERROR } from "@rakazo/core";
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as CurrentModels from "./pi-current-models.js";
@@ -697,7 +698,7 @@ describe("Pi runtime completion recovery", () => {
     let calls = 0;
     providerState.stream.mockImplementation(() => {
       calls += 1;
-      if (calls === 4)
+      if (calls === 11)
         return stream(
           primary,
           message(
@@ -713,7 +714,7 @@ describe("Pi runtime completion recovery", () => {
             "toolUse",
           ),
         );
-      if (calls === 8)
+      if (calls === 22)
         return stream(primary, message(primary, [{ type: "text", text: "Saved once." }], "stop"));
       return stream(primary, message(primary, [], "error", "Stream ended without finish_reason"));
     });
@@ -721,21 +722,36 @@ describe("Pi runtime completion recovery", () => {
     const events = await run(input);
     expect(events.at(-1)).toEqual({ type: "done", text: "Saved once." });
     expect(input.executeTool).toHaveBeenCalledOnce();
-    expect(providerState.stream).toHaveBeenCalledTimes(8);
-    expect(providerState.delay.mock.calls.map(([delay]) => delay)).toEqual([
-      2_000, 8_000, 20_000, 2_000, 8_000, 20_000,
-    ]);
-    for (const call of providerState.stream.mock.calls.slice(4)) {
+    expect(providerState.stream).toHaveBeenCalledTimes(22);
+    expect(providerState.delay).toHaveBeenCalledTimes(20);
+    for (const call of providerState.stream.mock.calls.slice(11)) {
       expect((call[1] as Context).messages).toContainEqual(
         expect.objectContaining({ role: "toolResult", toolCallId: "effect-once" }),
       );
     }
   });
 
+  it("reports exhausted network retries only after ten same-model redispatches", async () => {
+    const input = request([{ provider: backupA.provider, id: backupA.id, apiKey: "backup-key" }]);
+    providerState.stream.mockImplementation(() =>
+      stream(primary, message(primary, [], "error", "Connection error.")),
+    );
+
+    await expect(run(input)).rejects.toThrow(MODEL_NETWORK_RETRY_EXHAUSTED_ERROR);
+    expect(providerState.stream).toHaveBeenCalledTimes(11);
+    expect(providerState.delay).toHaveBeenCalledTimes(10);
+    for (const [target, , options] of providerState.stream.mock.calls) {
+      expect(target.id).toBe(primary.id);
+      expect(options.maxRetries).toBe(0);
+    }
+    expect(input.executeTool).not.toHaveBeenCalled();
+  });
+
   it.each([
     "HTTP 401; 503 service unavailable",
     "HTTP 403; 429 rate limit",
     "invalid api key; terminated",
+    "invalid request; fetch failed",
     "context_length_exceeded; 503 overloaded",
     "user declined consent; 429 rate limit",
     "Codex stream idle timeout",
@@ -833,7 +849,7 @@ describe("Pi runtime completion recovery", () => {
   it.each(["text", "toolCall"])(
     "does not retry after a %s event even if the error loses its content",
     async (kind) => {
-      const failure = message(primary, [], "error", "Stream ended without finish_reason");
+      const failure = message(primary, [], "error", "HTTP 503 interrupted");
       providerState.stream.mockImplementation(() => {
         const result = new AssistantMessageEventStream();
         const partial = message(primary, [], "stop");
@@ -845,7 +861,7 @@ describe("Pi runtime completion recovery", () => {
         return result;
       });
       const input = request([{ provider: backupA.provider, id: backupA.id, apiKey: "backup-key" }]);
-      await expect(run(input)).rejects.toThrow("Stream ended without finish_reason");
+      await expect(run(input)).rejects.toThrow("HTTP 503 interrupted");
       expect(providerState.stream).toHaveBeenCalledOnce();
       expect(providerState.delay).not.toHaveBeenCalled();
       expect(input.executeTool).not.toHaveBeenCalled();
@@ -1068,7 +1084,7 @@ describe("Pi runtime ordered model fallback", () => {
       });
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(started).toBe(false);
-      expect(providerState.stream.mock.lastCall?.[2]).toMatchObject(options);
+      expect(providerState.stream.mock.lastCall?.[2]).toMatchObject({ ...options, maxRetries: 0 });
       upstream.push({ type: "error", reason: "error", error: failure });
       upstream.end(failure);
       expect((await first).value).toBe(start);
@@ -3677,6 +3693,48 @@ describe("Pi current-call output recovery", () => {
     expect(visible(events)).toBe(cut);
     expect(input.executeTool).toHaveBeenCalledOnce();
     expect(providerState.stream).toHaveBeenCalledTimes(3);
+  });
+
+  it("shares ten retries across successive cuts and keeps the text written between them", async () => {
+    const input = request();
+    input.reserveSelfRecovery = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+    let attempt = 0;
+    providerState.stream.mockImplementation(() => disconnected(`Segment ${++attempt}. `));
+    const events: AgentRuntimeEvent[] = [];
+
+    await expect(run(input, events)).rejects.toThrow(MODEL_NETWORK_RETRY_EXHAUSTED_ERROR);
+    expect(visible(events)).toBe(
+      Array.from({ length: 11 }, (_, index) => `Segment ${index + 1}. `).join(""),
+    );
+    expect(providerState.stream).toHaveBeenCalledTimes(11);
+    expect(providerState.delay).toHaveBeenCalledTimes(10);
+    expect(input.reserveSelfRecovery).toHaveBeenCalledOnce();
+    expect(input.executeTool).not.toHaveBeenCalled();
+  });
+
+  it("discards an uncommitted tool call from a disconnected stream", async () => {
+    const input = request();
+    const call = write("fixture-call", "once");
+    providerState.stream
+      .mockImplementationOnce(() => {
+        const result = new AssistantMessageEventStream();
+        const proposed = message(primary, [call], "toolUse");
+        const failure = message(primary, [], "error", "socket hang up");
+        result.push({ type: "start", partial: { ...proposed, content: [] } });
+        result.push({ type: "toolcall_end", contentIndex: 0, toolCall: call, partial: proposed });
+        result.push({ type: "error", reason: "error", error: failure });
+        result.end(failure);
+        return result;
+      })
+      .mockImplementationOnce(() => stream(primary, message(primary, [call], "toolUse")))
+      .mockImplementationOnce(() => reply("Saved once."));
+
+    expect(visible(await run(input))).toBe("Saved once.");
+    expect(input.executeTool).toHaveBeenCalledOnce();
+    expect(providerState.stream).toHaveBeenCalledTimes(3);
+    expect(providerState.stream.mock.calls[1]?.[1]).toEqual(
+      providerState.stream.mock.calls[0]?.[1],
+    );
   });
 
   it.each([

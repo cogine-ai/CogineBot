@@ -28,12 +28,14 @@ export function VoiceDefaultSettings({
   catalog,
   busy,
   onChange,
+  onMutationSettled,
   beginWrite,
   endWrite,
 }: {
   catalog: { provider: string; voices: VoiceInfo[] } | null;
   busy: boolean;
   onChange: () => Promise<unknown>;
+  onMutationSettled?: () => void;
   beginWrite: () => boolean;
   endWrite: () => void;
 }) {
@@ -45,10 +47,12 @@ export function VoiceDefaultSettings({
     () => ({
       read: (signal: AbortSignal) => rpc.voice.defaults({}, { signal }),
       write: (input: UpdateVoiceDefaultsInput, signal: AbortSignal) =>
-        rpc.voice.updateDefaults(input, { signal }),
+        rpc.voice
+          .updateDefaults(input, onMutationSettled ? undefined : { signal })
+          .finally(onMutationSettled),
       isCurrent,
     }),
-    [rpc, isCurrent],
+    [rpc, isCurrent, onMutationSettled],
   );
   const { settings, pending, problem, save, load } = usePreferenceSettings(transport);
   const [intent, setIntent] = useState<{

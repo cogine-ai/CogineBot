@@ -48,32 +48,19 @@ test("a failed page chunk shows Refresh instead of a blank app", async ({ page }
   await expect(page.getByText("Something went wrong. Try again.", { exact: true })).toHaveCount(0);
 });
 
-for (const [failing, pageName, intactPage, intact] of [
-  ["ScratchpadSection", "Open work", "Memory and skills", "bot-knowledge"],
-  ["KnowledgeSection", "Memory and skills", "Open work", "bot-scratchpad"],
-] as const) {
-  test(`a failed ${failing} chunk keeps the rest of the bot settings panel`, async ({ page }) => {
-    const stamp = Date.now();
-    await signup(page, `section-load-${stamp}@rakazo.test`, "password12", "Section Load");
-    await completeOnboarding(page);
+test("a failed knowledge chunk keeps the rest of the bot settings panel", async ({ page }) => {
+  const stamp = Date.now();
+  await signup(page, `section-load-${stamp}@rakazo.test`, "password12", "Section Load");
+  await completeOnboarding(page);
 
-    const composer = page.getByRole("combobox", { name: "Message Chief" });
-    await composer.fill("Keep this draft");
-
-    await page.route(new RegExp(`/pages/${failing}\\.tsx`), (route) =>
-      route.fulfill({ status: 404 }),
-    );
-    await page
-      .locator("main")
-      .getByRole("button", { name: /^Chief/ })
-      .click();
-
-    const settings = page.getByTestId("bot-settings");
-    await settings.getByRole("button", { name: pageName, exact: true }).click();
-    await expect(settings.getByText("Could not load", { exact: true })).toBeVisible();
-    await settings.getByRole("button", { name: "Back", exact: true }).click();
-    await settings.getByRole("button", { name: intactPage, exact: true }).click();
-    await expect(settings.getByTestId(intact)).toBeVisible();
-    await expect(composer).toHaveValue("Keep this draft");
-  });
-}
+  const composer = page.getByRole("combobox", { name: "Message Chief" });
+  await composer.fill("Keep this draft");
+  await page.route(/\/pages\/KnowledgeSection\.tsx/, (route) => route.fulfill({ status: 404 }));
+  await page.getByTestId("bot-settings-trigger").click();
+  const settings = page.getByTestId("bot-settings");
+  await settings.getByRole("button", { name: "Memory and skills", exact: true }).click();
+  await expect(settings.getByText("Could not load", { exact: true })).toBeVisible();
+  await settings.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(settings.getByRole("button", { name: "Credentials", exact: true })).toBeVisible();
+  await expect(composer).toHaveValue("Keep this draft");
+});

@@ -6,7 +6,7 @@ import {
   SHARED_PAGE_UPDATE_REQUEST_KIND,
 } from "@rakazo/contracts";
 import type { ToolStepOutcome } from "@rakazo/core";
-import { AGENT_CONNECTION_RESPONSE_TOOL } from "@rakazo/core";
+import { AGENT_CONNECTION_RESPONSE_TOOL, MAX_ASK_USER_QUESTIONS } from "@rakazo/core";
 import {
   isToolEffectIdempotencyKey,
   toolEffectIdempotencyKey,
@@ -63,6 +63,32 @@ function strings(value: unknown, keys: string[]): boolean {
   return object(value) && keys.every((key) => typeof value[key] === "string");
 }
 
+function ask(value: unknown, allowGroup = true): boolean {
+  return (
+    object(value) &&
+    strings(value, ["text"]) &&
+    fields(
+      value,
+      allowGroup
+        ? ["text", "detail", "actions", "additionalQuestions"]
+        : ["text", "detail", "actions"],
+    ) &&
+    (value.detail === undefined || typeof value.detail === "string") &&
+    (value.actions === undefined ||
+      (Array.isArray(value.actions) &&
+        value.actions.every(
+          (action) =>
+            strings(action, ["id", "label"]) && object(action) && fields(action, ["id", "label"]),
+        ))) &&
+    (value.additionalQuestions === undefined ||
+      (allowGroup &&
+        Array.isArray(value.additionalQuestions) &&
+        value.additionalQuestions.length >= 1 &&
+        value.additionalQuestions.length < MAX_ASK_USER_QUESTIONS &&
+        value.additionalQuestions.every((question) => ask(question, false))))
+  );
+}
+
 function turn(value: unknown): value is ScriptedTurn {
   if (!object(value)) return false;
   const allowed = new Set([
@@ -89,20 +115,7 @@ function turn(value: unknown): value is ScriptedTurn {
       ))
   )
     return false;
-  if (
-    value.ask !== undefined &&
-    (!strings(value.ask, ["text"]) ||
-      !object(value.ask) ||
-      !fields(value.ask, ["text", "detail", "actions"]) ||
-      (value.ask.detail !== undefined && typeof value.ask.detail !== "string") ||
-      (value.ask.actions !== undefined &&
-        (!Array.isArray(value.ask.actions) ||
-          !value.ask.actions.every(
-            (action) =>
-              strings(action, ["id", "label"]) && object(action) && fields(action, ["id", "label"]),
-          ))))
-  )
-    return false;
+  if (value.ask !== undefined && !ask(value.ask)) return false;
   if (
     value.takeover !== undefined &&
     (!strings(value.takeover, ["reason"]) ||

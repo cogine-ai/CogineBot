@@ -275,6 +275,22 @@ export function loadCatalogEntry(
   );
 }
 
+/** The tools whose exact catalog id is listed, as a load by id would find them. */
+export function loadCatalogTools(entries: CatalogEntry[], ids: readonly string[]): ConnectorTool[] {
+  const wanted = new Set(ids);
+  const loaded: ConnectorTool[] = [];
+  for (const entry of entries) {
+    if (!wanted.has(entry.id)) continue;
+    try {
+      assertSchemaSize(entry);
+    } catch {
+      continue;
+    }
+    loaded.push(entry.tool);
+  }
+  return loaded;
+}
+
 export const GROUP_SEPARATORS = [":", "/", "__"];
 
 function matchesGroupQualifiedName(entry: CatalogEntry, id: string): boolean {

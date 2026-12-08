@@ -6,13 +6,14 @@ import type {
   AgentSteeringMessage,
   AutoReviewProvider,
 } from "@rakazo/adapter-kit";
-import type { MessageBlock } from "@rakazo/contracts";
-import { MessageBlock as MessageBlockSchema } from "@rakazo/contracts";
+import type { MessageBlock, ThreadSnapshot } from "@rakazo/contracts";
+import { MessageBlock as MessageBlockSchema, WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { blocksToAgentHistoryText, pageReplyTaskPrompt, withPageReplyContext } from "@rakazo/core";
 import { approvalEffectKey, toolEffectIdempotencyKey } from "@rakazo/core/node/approval-effect-key";
 import {
   createThreadEvents,
   createThreadMessage,
+  finalizeRun,
   loadRunHistoryMessages,
   Prisma,
   runAsTenant,
@@ -76,6 +77,212 @@ describeIntegration("run executor lifecycle", () => {
     expect(run.status).toBe("completed");
     expect(attempts).toHaveLength(1);
     expect(attempts[0]).toMatchObject({ fence: 1, status: "completed" });
+  });
+
+  const poolIssue = "https://github.com/example-org/example-repo/issues/42";
+
+  async function seedPoolRun(label: string, prompt: string, trigger: string = WORK_POOL_TRIGGER) {
+    const seeded = await seedRun(label, prompt);
+    await handles.prisma.run.update({
+      where: { id: seeded.run.id },
+      data: {
+        trigger,
+        origin: trigger,
+        workPoolItemUrl: trigger === WORK_POOL_TRIGGER ? poolIssue : null,
+      },
+    });
+    return seeded;
+  }
+
+  it("resumes a work pool run through the answer API and publishes exactly one linked conclusion", async () => {
+    const seeded = await seedPoolRun("pool-answer", "ask me which city to use");
+    const { run, bot, cookie } = seeded;
+    const held = holdContinuationJobs(bot.id);
+    const snapshot = () =>
+      rpc<ThreadSnapshot>(cookie, "threads/get", { botId: bot.id, includeRunActivity: true });
+    try {
+      expect((await snapshot()).run).toMatchObject({ id: run.id, status: "queued" });
+      await handles.executor.continueRun(run.id, "first-worker");
+      const waiting = await snapshot();
+      expect(waiting.run).toMatchObject({ id: run.id, status: "waiting_input" });
+      const ordinaryTask = await handles.prisma.task.create({
+        data: {
+          spaceId: seeded.me.spaceId,
+          userId: seeded.me.userId,
+          botId: bot.id,
+          threadId: seeded.thread.id,
+          prompt: "Concurrent conversation",
+          status: "running",
+        },
+      });
+      const ordinaryRun = await handles.prisma.run.create({
+        data: {
+          spaceId: seeded.me.spaceId,
+          userId: seeded.me.userId,
+          botId: bot.id,
+          threadId: seeded.thread.id,
+          taskId: ordinaryTask.id,
+          trigger: "user",
+          status: "running",
+        },
+      });
+      try {
+        const refreshed = await snapshot();
+        expect(refreshed.run).toMatchObject({ id: run.id, status: "waiting_input" });
+        expect(refreshed.activeRuns).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: ordinaryRun.id, status: "running" }),
+          ]),
+        );
+      } finally {
+        await handles.prisma.run.delete({ where: { id: ordinaryRun.id } });
+        await handles.prisma.task.delete({ where: { id: ordinaryTask.id } });
+      }
+      const card = waiting.messages.find(
+        (message) =>
+          message.runId === run.id && message.blocks.some((block) => block.kind === "ask"),
+      )!;
+      expect(card).toBeDefined();
+      await rpc(cookie, "threads/answer", {
+        botId: bot.id,
+        runId: run.id,
+        messageId: card.id,
+        answer: "Paris",
+      });
+      const resumed = await snapshot();
+      expect(resumed.run).toMatchObject({ id: run.id, status: "queued" });
+      await expect(
+        handles.prisma.event.findFirst({ where: { runId: run.id }, orderBy: { seq: "desc" } }),
+      ).resolves.toMatchObject({ type: "run.queued" });
+
+      await Promise.all([
+        handles.executor.continueRun(run.id, "answer-worker"),
+        handles.executor.continueRun(run.id, "duplicate-worker"),
+      ]);
+      const ended = await handles.prisma.run.findUniqueOrThrow({ where: { id: run.id } });
+      expect(ended).toMatchObject({ status: "completed", workPoolFinalText: expect.any(String) });
+      expect(await handles.prisma.attempt.count({ where: { runId: run.id } })).toBe(2);
+      const finished = await snapshot();
+      expect(finished.run).toBeNull();
+      const replies = finished.messages.filter((message) =>
+        JSON.stringify(message.blocks).includes(poolIssue),
+      );
+      expect(replies).toMatchObject([
+        {
+          id: ended.workPoolConclusionMessageId,
+          blocks: [
+            {
+              kind: "text",
+              text: `${ended.workPoolFinalText}\n${poolIssue}`,
+            },
+          ],
+        },
+      ]);
+      expect(finished.messages.find((message) => message.id === card.id)?.blocks).toContainEqual(
+        expect.objectContaining({ kind: "ask", status: "answered", answer: "Paris" }),
+      );
+    } finally {
+      held.restore();
+    }
+  });
+
+  it.each([
+    { outcome: "completed", conclusion: "No action was needed" },
+    { outcome: "failed", conclusion: "I couldn't finish processing" },
+    { outcome: "cancelled", conclusion: "I stopped processing" },
+  ] as const)(
+    "keeps one pool conclusion and private diagnostics on $outcome",
+    async ({ outcome, conclusion }) => {
+      const { me, bot, thread, run, cookie } = await seedPoolRun(`pool-${outcome}`, "Fixture");
+      const scope = { spaceId: me.spaceId, botId: bot.id, threadId: thread.id, runId: run.id };
+      if (outcome === "cancelled") {
+        await rpc(cookie, "threads/stop", { botId: bot.id });
+        await rpc(cookie, "threads/stop", { botId: bot.id });
+      } else {
+        const leaseOwner = "fixture-worker";
+        const leaseFence = 1;
+        await handles.prisma.run.update({
+          where: { id: run.id },
+          data: { status: "running", leaseOwner, leaseFence },
+        });
+        const attempt = await handles.prisma.attempt.create({
+          data: { runId: run.id, status: "running", fence: leaseFence },
+        });
+        const input = {
+          ...scope,
+          taskId: run.taskId,
+          attemptId: attempt.id,
+          leaseOwner,
+          leaseFence,
+        };
+        const result =
+          outcome === "completed"
+            ? { outcome, blocks: [], workPoolFinalText: "NO_WORK" }
+            : {
+                outcome,
+                error: "Early failure, token=SYNTHETIC_PRIVATE_VALUE",
+                workPoolFinalText: "Partial diagnosis, password=SYNTHETIC_PASSWORD",
+              };
+        const results = await Promise.all([
+          finalizeRun(handles.prisma, { ...input, ...result }),
+          finalizeRun(handles.prisma, { ...input, ...result }),
+        ]);
+        expect(results.filter(Boolean)).toHaveLength(1);
+      }
+      const ended = await handles.prisma.run.findUniqueOrThrow({ where: { id: run.id } });
+      expect(ended).toMatchObject({
+        status: outcome,
+        workPoolConclusionMessageId: expect.any(String),
+      });
+      if (outcome === "failed") {
+        expect(ended.error).toContain("Early failure");
+        expect(ended.workPoolFinalText).toContain("Partial diagnosis");
+        expect(JSON.stringify([ended.error, ended.workPoolFinalText])).not.toContain("SYNTHETIC_");
+      }
+      const view = await rpc<ThreadSnapshot>(cookie, "threads/get", { botId: bot.id });
+      expect(view.run).toBeNull();
+      expect(
+        view.messages.filter((message) => JSON.stringify(message.blocks).includes(poolIssue)),
+      ).toMatchObject([
+        {
+          id: ended.workPoolConclusionMessageId,
+          blocks: [{ kind: "text", text: expect.stringContaining(conclusion) }],
+        },
+      ]);
+      expect(JSON.stringify(view)).not.toMatch(/Early failure|Partial diagnosis|SYNTHETIC_/);
+    },
+  );
+
+  it("keeps the fenced pool diagnostic when Stop commits as the Model returns", async () => {
+    const { bot, run, cookie } = await seedPoolRun("pool-stop-final", "Review the work item");
+    const runtime = vi.spyOn(handles.runtime, "run").mockImplementation(async function* () {
+      const text = "Review result was ready, password=SYNTHETIC_POOL_PASSWORD";
+      await rpc(cookie, "threads/stop", { botId: bot.id });
+      yield { type: "done", text };
+    });
+    try {
+      await handles.executor.continueRun(run.id, "stopped-before-finalization");
+      const ended = await handles.prisma.run.findUniqueOrThrow({ where: { id: run.id } });
+      expect(ended).toMatchObject({
+        status: "cancelled",
+        error: "cancelled_by_owner",
+        workPoolFinalText: expect.stringContaining("Review result was ready"),
+        workPoolConclusionMessageId: expect.any(String),
+      });
+      expect(ended.workPoolFinalText).not.toContain("SYNTHETIC_POOL_PASSWORD");
+      const view = await rpc<ThreadSnapshot>(cookie, "threads/get", { botId: bot.id });
+      expect(JSON.stringify(view)).not.toContain("Review result was ready");
+      expect(
+        view.messages.filter((message) => JSON.stringify(message.blocks).includes(poolIssue)),
+      ).toMatchObject([
+        {
+          id: ended.workPoolConclusionMessageId,
+          blocks: [{ kind: "text", text: expect.stringContaining("I stopped processing") }],
+        },
+      ]);
+    } finally {
+      runtime.mockRestore();
+    }
   });
 
   it("records memory review evidence only for the bound direct messaging sender", async () => {
@@ -3977,8 +4184,7 @@ describeIntegration("run executor lifecycle", () => {
           queued: fresh ? 1 : 0,
           wokenRuns: fresh ? 1 : 0,
         });
-        expect(held.published.length).toBeLessThanOrEqual(fresh ? 2 : 0);
-        const wakesBeforeFresh = [...held.published];
+        const wakesBeforeFresh = new Set(held.published);
         if (fresh) {
           expect(queued[0]).toMatchObject({
             id: held.published[0],
@@ -4018,7 +4224,8 @@ describeIntegration("run executor lifecycle", () => {
             where: { botId: seeded.bot.id, trigger: { not: "created" } },
           }),
         ).toBe(fresh ? 3 : 2);
-        expect(held.published).toEqual(wakesBeforeFresh);
+        // Queue recovery can republish the same held job while it waits to be claimed.
+        expect(new Set(held.published)).toEqual(wakesBeforeFresh);
         if (fresh)
           expect(await handles.prisma.attempt.count({ where: { runId: queued[0]!.id } })).toBe(1);
       } finally {
@@ -4606,7 +4813,9 @@ describeIntegration("run executor lifecycle", () => {
     ).toEqual([source.id, publicSend.messageId].sort());
   });
 
-  it("keeps Page steering pending for another group bot out of model and searchable history", async () => {
+  it("keeps Page steering pending for another group bot out of model and searchable history", async ({
+    onTestFinished,
+  }) => {
     const seeded = await seedRun("group-page-history", "Unused", { status: "cancelled" });
     const peer = await rpc<{ id: string }>(seeded.cookie, "bots/create", {
       name: "Page group peer",
@@ -4615,6 +4824,9 @@ describeIntegration("run executor lifecycle", () => {
       instructions: "",
       notifyOnFinish: false,
     });
+    // Keep the other Bot's steering pending while this test drives the observing run itself.
+    const held = holdContinuationJobs(seeded.bot.id, peer.id);
+    onTestFinished(() => cleanupHeldRuns([seeded.bot.id, peer.id], held.restore));
     const group = await rpc<{ id: string }>(seeded.cookie, "groups/create", {
       name: "Page history group",
       botIds: [seeded.bot.id, peer.id],
@@ -4940,13 +5152,13 @@ describeIntegration("run executor lifecycle", () => {
     return { published, restore: () => spy.mockRestore() };
   }
 
-  function holdContinuationJobs(botId: string) {
+  function holdContinuationJobs(...botIds: string[]) {
     const published: string[] = [];
     const enqueue = handles.jobs.enqueue.bind(handles.jobs);
     const spy = vi.spyOn(handles.jobs, "enqueue").mockImplementation(async (job) => {
       if (job.name === "run.continue") {
         const run = await handles.prisma.run.findUnique({ where: { id: job.payload.runId } });
-        if (run?.botId === botId) {
+        if (run && botIds.includes(run.botId)) {
           published.push(job.payload.runId);
           return;
         }
@@ -4956,11 +5168,14 @@ describeIntegration("run executor lifecycle", () => {
     return { published, restore: () => spy.mockRestore() };
   }
 
-  async function cleanupHeldRuns(botId: string, restore: () => void) {
+  async function cleanupHeldRuns(botId: string | string[], restore: () => void) {
     // Teardown follows all assertions and cannot turn a non-consuming run into a pass.
     try {
       await handles.prisma.run.updateMany({
-        where: { botId, status: { in: ["queued", "leased", "running"] } },
+        where: {
+          botId: typeof botId === "string" ? botId : { in: botId },
+          status: { in: ["queued", "leased", "running"] },
+        },
         data: {
           status: "cancelled",
           leaseOwner: null,

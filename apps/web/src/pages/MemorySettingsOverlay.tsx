@@ -13,8 +13,10 @@ import {
   NativeSelectOption,
   Toggle,
 } from "@rakazo/ui-web";
-import { XIcon } from "lucide-react";
+import { Brain, XIcon } from "lucide-react";
 import { useEffect, useId, useState } from "react";
+import { DisconnectProviderButton } from "../components/DisconnectProviderButton";
+import { SettingsGroup, SettingsRow } from "../components/SettingsGroup";
 import { useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
 import { SpaceMemorySection } from "./KnowledgeSection";
@@ -35,9 +37,9 @@ function ScopePicker({
   onChange: (scope: "isolated" | "shared") => void;
 }) {
   return (
-    <div className="text-[13.5px] text-muted-foreground">
+    <div className="flex w-full items-center justify-between gap-3 text-sm">
       <Trans>Default scope</Trans>
-      <div className="mt-2 flex gap-2">
+      <div className="flex gap-2">
         {(["isolated", "shared"] as const).map((option) => (
           <Toggle
             key={option}
@@ -45,7 +47,7 @@ function ScopePicker({
             pressed={value === option}
             disabled={disabled}
             onPressedChange={() => onChange(option)}
-            className="flex-1 font-normal text-muted-foreground aria-pressed:text-foreground"
+            className="flex-1 font-normal text-muted-foreground aria-pressed:bg-primary aria-pressed:text-primary-foreground"
           >
             {option === "isolated" ? <Trans>Isolated</Trans> : <Trans>Shared</Trans>}
           </Toggle>
@@ -59,15 +61,15 @@ export function MemorySettingsOverlay({
   onClose,
   config,
   onConfigChange,
+  onDetachedSaveSettled,
   embedded = false,
-  onBusyChange,
 }: {
   onClose: () => void;
   config: SpaceMemoryConfig | null | undefined;
   onConfigChange: (config: SpaceMemoryConfig | null) => void;
+  onDetachedSaveSettled?: () => void;
   /** Render panel body only for the shared Settings shell. */
   embedded?: boolean;
-  onBusyChange?: (busy: boolean) => void;
 }) {
   const { t } = useLingui();
   const rpc = useSpaceRpc();
@@ -97,19 +99,15 @@ export function MemorySettingsOverlay({
   const registration = memoryProviderSettings(config?.provider ?? selectedProvider);
   const busy = pending !== null;
 
-  useEffect(() => {
-    return () => onBusyChange?.(false);
-  }, [onBusyChange]);
-
-  function markPending(next: "connect" | "disconnect" | "scope" | null) {
-    setPending(next);
-    onBusyChange?.(next !== null);
+  function finishSave() {
+    if (current()) setPending(null);
+    else onDetachedSaveSettled?.();
   }
 
   async function connect(draft: MemoryProviderConnectionDraft) {
     if (!registration || !current()) return false;
     setError(null);
-    markPending("connect");
+    setPending("connect");
     try {
       const next = await rpc.memory.connectProvider({
         provider: registration.id,
@@ -124,14 +122,14 @@ export function MemorySettingsOverlay({
       setError(errorText(err, t`Could not connect ${registration.name}`));
       return false;
     } finally {
-      if (current()) markPending(null);
+      finishSave();
     }
   }
 
   async function disconnect() {
     if (!current()) return;
     setError(null);
-    markPending("disconnect");
+    setPending("disconnect");
     try {
       await rpc.memory.disconnectProvider();
       if (!current()) return;
@@ -140,14 +138,14 @@ export function MemorySettingsOverlay({
       if (!current()) return false;
       setError(errorText(err, t`Could not disconnect memory provider`));
     } finally {
-      if (current()) markPending(null);
+      finishSave();
     }
   }
 
   async function updateDefaultScope(scope: "isolated" | "shared") {
     if (!current() || scope === defaultScope) return;
     setError(null);
-    markPending("scope");
+    setPending("scope");
     try {
       const next = await rpc.memory.setDefaultScope({ defaultMemoryScope: scope });
       if (!current()) return;
@@ -156,7 +154,7 @@ export function MemorySettingsOverlay({
       if (!current()) return false;
       setError(errorText(err, t`Could not update the default memory scope`));
     } finally {
-      if (current()) markPending(null);
+      finishSave();
     }
   }
 
@@ -182,11 +180,7 @@ export function MemorySettingsOverlay({
             <XIcon />
           </DialogClose>
         </div>
-      ) : (
-        <p className="px-6 pt-1 text-[13.5px] text-muted-foreground/70 sm:px-8">
-          {registration?.description ?? <Trans>Manage the Space semantic memory provider.</Trans>}
-        </p>
-      )}
+      ) : null}
 
       <div className="rk-scroll min-h-0 flex-1 overflow-y-auto px-6 py-6 sm:px-8">
         {error ? <p className="mb-4 text-sm text-destructive">{error}</p> : null}
@@ -196,31 +190,35 @@ export function MemorySettingsOverlay({
             <Trans>Loading memory settings…</Trans>
           </p>
         ) : config ? (
-          <div className="rounded-xl border border-border px-4 py-3">
-            <div className="text-[12.5px] uppercase tracking-[0.08em] text-muted-foreground/80">
-              <Trans>Connected</Trans>
-            </div>
-            <div className="mt-1 text-[15px] text-foreground">
-              {registration?.connectedLabel(config) ?? config.provider}
-            </div>
-            <div className="mt-3">
+          <SettingsGroup title={<Trans>Provider</Trans>}>
+            <SettingsRow>
+              <Brain aria-hidden className="size-5 shrink-0 text-muted-foreground" />
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">
+                  {registration?.connectedLabel(config) ?? config.provider}
+                </p>
+                {registration?.description ? (
+                  <p className="text-xs text-muted-foreground">{registration.description}</p>
+                ) : null}
+              </div>
+              <span className="text-xs text-success">
+                <Trans>Connected</Trans>
+              </span>
+              <DisconnectProviderButton
+                disconnectName={registration?.connectedLabel(config) ?? config.provider}
+                disabled={busy}
+                pending={pending === "disconnect"}
+                onDisconnect={() => void disconnect()}
+              />
+            </SettingsRow>
+            <SettingsRow>
               <ScopePicker
                 value={defaultScope}
                 disabled={busy}
                 onChange={(scope) => void updateDefaultScope(scope)}
               />
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() => void disconnect()}
-              className="mt-3"
-            >
-              {pending === "disconnect" ? <Trans>Disconnecting…</Trans> : <Trans>Disconnect</Trans>}
-            </Button>
-          </div>
+            </SettingsRow>
+          </SettingsGroup>
         ) : registration ? (
           <>
             {MEMORY_PROVIDER_SETTINGS.length > 1 ? (

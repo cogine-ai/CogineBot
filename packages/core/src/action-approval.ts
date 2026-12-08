@@ -20,11 +20,15 @@ const APPROVAL_EXEMPT_TOOLS = new Set([
   "request_takeover",
   "request_secret",
   "run_subagent",
-  "spawn_bot",
   "schedule_create",
   "schedule_list",
   "schedule_update",
   "schedule_cancel",
+  "holding_list",
+  "holding_add",
+  "holding_update",
+  "holding_close",
+  "notify_owner",
 ]);
 
 const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
@@ -37,16 +41,18 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
   "cloud_agent_launch",
   "cloud_agent_reply",
   "cloud_agent_cancel",
-  "execution_launch",
 ]);
 export const AGENT_CONNECTION_RESPONSE_TOOL = "respond_agent_connection";
-const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set(["create_space", AGENT_CONNECTION_RESPONSE_TOOL]);
+// A Bot may suggest a new teammate; only the owner decides that it is created.
+const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set([
+  "create_space",
+  "spawn_bot",
+  AGENT_CONNECTION_RESPONSE_TOOL,
+]);
 
 const UNATTENDED_SAFE_BUILTIN_TOOLS = new Set([
   "browser_snapshot",
   "cloud_agent_status",
-  "execution_result",
-  "execution_targets",
   "computer_observe",
   "list_files",
   "list_secrets",
@@ -56,6 +62,7 @@ const UNATTENDED_SAFE_BUILTIN_TOOLS = new Set([
   "run_subagent",
   "task_catalog",
   "schedule_list",
+  "holding_list",
   "scratchpad_list",
   "skill_read",
   "web_fetch",
@@ -151,6 +158,7 @@ const OWN_STATE_RESULT_TOOLS = new Set([
   "generate_secret",
   "list_secrets",
   "message_user",
+  "notify_owner",
   "recall_memory",
   "remember",
   "render_plot",
@@ -163,6 +171,10 @@ const OWN_STATE_RESULT_TOOLS = new Set([
   "schedule_create",
   "schedule_list",
   "schedule_update",
+  "holding_add",
+  "holding_close",
+  "holding_list",
+  "holding_update",
   "scratchpad_add",
   "scratchpad_complete",
   "scratchpad_list",

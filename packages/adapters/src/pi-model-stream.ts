@@ -17,7 +17,12 @@ import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-s
 import type { AgentRunRequest, ConnectorTool } from "@rakazo/adapter-kit";
 import type { RunQuotaTarget } from "@rakazo/contracts";
 import { canonicalPiProviderId } from "@rakazo/contracts";
-import { abortableDelay, MODEL_OUTPUT_CUT_ERROR, MODEL_OUTPUT_LIMIT_ERROR } from "@rakazo/core";
+import {
+  abortableDelay,
+  MODEL_NETWORK_RETRY_EXHAUSTED_ERROR,
+  MODEL_OUTPUT_CUT_ERROR,
+  MODEL_OUTPUT_LIMIT_ERROR,
+} from "@rakazo/core";
 import { automatedToolMessages } from "./automated-messages.js";
 import { ModelImageLimitError, pruneForRebuild } from "./context-pruning.js";
 import { ContextBudgetError, protectedContextIndexes, selectContext } from "./context-selection.js";
@@ -71,6 +76,7 @@ import { verbatimMcpToolResultIndexes } from "./verbatim-mcp-result.js";
 export const MODEL_PARTIAL_FAILURE_ERROR = "The model failed after writing a response.";
 
 const MODEL_PROVIDER_RETRY_DELAYS_MS = [2_000, 8_000, 20_000] as const;
+const MODEL_NETWORK_MAX_RETRIES = 10;
 
 export function assistantText(message: unknown): string {
   if (!message || typeof message !== "object" || !("content" in message)) return "";
@@ -242,6 +248,7 @@ export type CutReplyReason = "connection" | "limit";
 type PendingOutputRecovery = {
   kind: CutReplyReason | "tool";
   deadline: number;
+  networkRetries: number;
   settings?: LengthRecovery;
 };
 
@@ -310,7 +317,10 @@ export async function continueCutReply(
 ): Promise<ActiveReplyJoin | undefined> {
   let recovery = state.cutReplies.has(message.content) ? state.nextRecovery : undefined;
   const added = previous ? streamed.slice(previous.start) : text;
-  const tail = added || previous?.output.tail || text;
+  const tail =
+    recovery?.kind === "connection" && previous
+      ? previous.output.tail + added
+      : added || previous?.output.tail || text;
   if (
     !recovery &&
     previous &&
@@ -398,39 +408,55 @@ function blocksModelRecovery({ text, statuses }: ReturnType<typeof errorFacts>):
   );
 }
 
-/** Only provider availability failures may advance the user's explicit chain. */
-export function isRetryableProviderUnavailable(error: unknown): boolean {
-  const facts = errorFacts(error);
+function isTransientModelNetworkFailure(
+  facts: ReturnType<typeof errorFacts>,
+  budget: PiDispatchBudget,
+): boolean {
+  return (
+    (budget.providerStatus === undefined || budget.providerStatus < 400) &&
+    facts.statuses.size === 0 &&
+    !providerRejectedRequest(facts) &&
+    /\b(?:eai_again|econnreset|econnrefused|econnaborted|ehostunreach|enetunreach|epipe|etimedout|err_stream_premature_close|und_err_(?:socket|connect_timeout|headers_timeout|body_timeout)|network(?:[ _]error| request failed)|connection (?:error|reset|refused|closed)|fetch failed|socket hang up|terminated|websocket closed|stream ended without finish_reason|incomplete json segment at the end)\b/.test(
+      facts.text,
+    )
+  );
+}
+
+function providerRejectedRequest(facts: ReturnType<typeof errorFacts>): boolean {
   const { text, statuses } = facts;
-  if (blocksModelRecovery(facts)) return false;
+  if (blocksModelRecovery(facts)) return true;
   if (
     [400, 401, 403].some((status) => statuses.has(status)) ||
     /\b(?:http(?:\s+status(?:\s+code)?)?|status(?:\s+code)?|error\s+code)\s*[:=]?\s*(?:400|401|403)\b/.test(
       text,
     )
   ) {
-    return false;
+    return true;
   }
   if (
     /\b(bad request|invalid request|invalid input|invalid argument|context length|model not found|unsupported parameter)\b/.test(
       text,
     )
   ) {
-    return false;
+    return true;
   }
   if (
     /context[ _-](?:length|window)|too many tokens|maximum context|token limit|request too large|invalid_api_key|authentication_error|permission_error|bad_request|invalid_request/.test(
       text,
     )
   )
-    return false;
+    return true;
   // Some fetch implementations quote an invalid credential header in their diagnostic.
-  if (
-    /\bheaders\.append: "[\s\S]*" is an invalid header value\.|\bcannot convert argument to a bytestring because\b/.test(
-      text,
-    )
-  )
-    return false;
+  return /\bheaders\.append: "[\s\S]*" is an invalid header value\.|\bcannot convert argument to a bytestring because\b/.test(
+    text,
+  );
+}
+
+/** Only provider availability failures may advance the user's explicit chain. */
+export function isRetryableProviderUnavailable(error: unknown): boolean {
+  const facts = errorFacts(error);
+  const { text, statuses } = facts;
+  if (providerRejectedRequest(facts)) return false;
   if (statuses.has(402)) {
     return /quota|billing|credit|payment limit|insufficient funds/.test(text);
   }
@@ -650,13 +676,14 @@ export function fallbackAwareModelStream(
   state.nextRecovery = undefined;
   const textOnly = inherited !== undefined && inherited.kind !== "tool";
   const executedCalls = new Set(
-    inherited?.kind === "tool"
-      ? context.messages.flatMap((message) =>
-          message.role === "assistant" && message.stopReason !== "length"
-            ? message.content.flatMap((part) => (part.type === "toolCall" ? [part.id] : []))
-            : [],
-        )
-      : [],
+    context.messages.flatMap((message) => {
+      if (inherited?.kind !== "tool") {
+        return message.role === "toolResult" ? [message.toolCallId] : [];
+      }
+      // Pi includes synthetic tool results for a truncated batch that never ran.
+      if (message.role !== "assistant" || message.stopReason === "length") return [];
+      return message.content.flatMap((part) => (part.type === "toolCall" ? [part.id] : []));
+    }),
   );
   const requestContext = (switching = false) => {
     // Pi has already folded tool definitions into system-message deltas.
@@ -790,12 +817,13 @@ export function fallbackAwareModelStream(
   const run = async () => {
     let buffered: AssistantMessageEvent[] = [];
     let retries = 0;
+    let networkRetries = inherited?.networkRetries ?? 0;
     let earlierTargetsTransient = true;
     const verifiedTransientFailures = new WeakSet<AssistantMessage>();
     // Same-model retries and backoff share the original completion budget.
     // Explicit backups retain their existing header and post-header idle bounds.
-    const initialDeadline =
-      inherited?.deadline ?? Date.now() + (options?.timeoutMs ?? MODEL_STREAM_TIMEOUT_MS);
+    const completionTimeout = options?.timeoutMs ?? MODEL_STREAM_TIMEOUT_MS;
+    const initialDeadline = inherited?.deadline ?? Date.now() + completionTimeout;
     let deadline = initialDeadline;
     let retriedIdle = false;
     let outputSettings = inherited?.settings;
@@ -839,25 +867,26 @@ export function fallbackAwareModelStream(
         stopReason: "stop",
       };
       state.cutReplies.set(cut.content, kind);
-      state.nextRecovery = { kind, deadline, settings };
+      state.nextRecovery = { kind, deadline, networkRetries, settings };
       output.push({ type: "done", reason: "stop", message: cut });
       output.end(cut);
     };
     let firstRetryableError: Extract<AssistantMessageEvent, { type: "error" }> | undefined;
+    let lastNetworkError: Extract<AssistantMessageEvent, { type: "error" }> | undefined;
     let signatureRetryError: Extract<AssistantMessageEvent, { type: "error" }> | undefined;
     let sizingRetryError: Extract<AssistantMessageEvent, { type: "error" }> | undefined;
-    // Keep SDK retries disabled once this completion starts sharing the outer allowance.
-    let usedRequestCorrection = false;
     let nextCorrection: PiBudgetCorrection | undefined;
     let firstBackupAttempt = false;
     while (!signalAborted()) {
       const remainingMs = deadline - Date.now();
-      const budgetError = sizingRetryError ?? firstRetryableError ?? signatureRetryError;
+      const budgetError =
+        sizingRetryError ?? firstRetryableError ?? signatureRetryError ?? lastNetworkError;
       const sharesDeadline =
         !firstBackupAttempt &&
         (inherited !== undefined ||
           lengthRecovered ||
           retries > 0 ||
+          networkRetries > 0 ||
           signatureRetryError !== undefined);
       firstBackupAttempt = false;
       if (sharesDeadline && remainingMs <= 0) {
@@ -939,17 +968,11 @@ export function fallbackAwareModelStream(
         }
         const apiKey = target.credentials?.accessToken ?? target.apiKey;
         const reasoning = thinkingLevel === "off" ? undefined : thinkingLevel;
-        // The outer loop reauthorizes retries. SDK-internal retries would bypass that boundary.
+        // Count each dispatch here so retries reauthorize and settle usage individually.
         const authorizedOptions = {
           ...attemptOptions,
           ...((thinkingLevelMap || outputSettings?.thinkingLevel) && { reasoning }),
-          ...((target.config.authorize ||
-            (target.config.quotaConnectionRevision !== undefined && quotaTarget(dispatchTarget)) ||
-            usedRequestCorrection ||
-            inherited ||
-            lengthRecovered) && {
-            maxRetries: 0,
-          }),
+          maxRetries: 0,
         };
         stream = state.stream(
           dispatchTarget,
@@ -996,6 +1019,52 @@ export function fallbackAwareModelStream(
             const idle = activeFailure && isModelStreamIdleTimeout(event.error);
             const toolOutput = sawToolOutput || messageHasToolCall(event.error);
             const textOutput = sawTextOutput || Boolean(assistantText(event.error));
+            const partial = assistantText(event.error) ? event.error : lastPartial;
+            if (providerFailure && isTransientModelNetworkFailure(failureFacts, providerFailure)) {
+              if (networkRetries === MODEL_NETWORK_MAX_RETRIES) {
+                for (const pending of buffered) output.push(pending);
+                failOutput(partial ?? event.error, MODEL_NETWORK_RETRY_EXHAUSTED_ERROR);
+                return;
+              }
+              const continuation = sawTextOutput && assistantText(partial) ? partial : undefined;
+              const status = providerFailure.providerStatus ?? 0;
+              if (networkRetries === 0 && (continuation || (status >= 200 && status < 300))) {
+                // A live stream may have generated for longer than its headers budget.
+                deadline = Math.max(deadline, Date.now() + completionTimeout);
+              }
+              const delay = networkRetries === 0 ? 2_000 : 8_000;
+              if (
+                (!sawTextOutput || continuation) &&
+                state.canRecover() &&
+                Date.now() + delay < deadline &&
+                (!continuation || inherited?.kind === "connection" || (await reserve()))
+              ) {
+                await abortableDelay(delay, signal);
+                if (authorizationError) throw authorizationError;
+                if (failIfAborted(target)) return;
+                if (state.canRecover() && Date.now() < deadline) {
+                  networkRetries += 1;
+                  if (continuation) {
+                    // Pi hasn't executed this attempt's tool calls. Continue the visible
+                    // text with tools disabled and keep previous completed results in context.
+                    cutReply(continuation, "connection", outputSettings);
+                    return;
+                  }
+                  lastNetworkError = event;
+                  buffered = [];
+                  restart = true;
+                  break;
+                }
+              }
+              if (failIfAborted(target)) return;
+              if (continuation) state.outputRecoveryFailed = true;
+              for (const pending of buffered) output.push(pending);
+              finishWithErrorEvent(
+                partial ? { ...event, error: { ...event.error, content: partial.content } } : event,
+                false,
+              );
+              return;
+            }
             const retryable = isRetryableProviderUnavailable(event.error);
             const canRetry = canRetrySameModel(event.error);
             const providerBudget =
@@ -1061,7 +1130,6 @@ export function fallbackAwareModelStream(
                   state.thinkingLevels ??= new WeakMap();
                   state.thinkingLevels.set(target, accepted);
                   retries += 1;
-                  usedRequestCorrection = true;
                   firstRetryableError ??= event;
                   buffered = [];
                   restart = true;
@@ -1108,7 +1176,6 @@ export function fallbackAwareModelStream(
                 });
                 // Budget correction uses the same completion retry allowance and deadline.
                 retries += 1;
-                usedRequestCorrection = true;
                 sizingRetryError = event;
                 nextCorrection = {
                   previous: providerBudget,
@@ -1183,7 +1250,6 @@ export function fallbackAwareModelStream(
                 terminalEvent = firstRetryableError;
               }
             }
-            const partial = assistantText(event.error) ? event.error : lastPartial;
             const transientCut =
               idle || (providerFailure && !failureFacts.statuses.has(429) && retryable && canRetry);
             if (
@@ -1218,7 +1284,8 @@ export function fallbackAwareModelStream(
             if (
               hasCalls &&
               (textOnly ||
-                (message.stopReason !== "length" &&
+                ((networkRetries > 0 || inherited?.kind === "tool") &&
+                  message.stopReason !== "length" &&
                   message.content.some(
                     (part) => part.type === "toolCall" && executedCalls.has(part.id),
                   )))
@@ -1272,7 +1339,12 @@ export function fallbackAwareModelStream(
                 }
                 if (authorizationError) throw authorizationError;
                 // Pi emits failed results for all calls in a truncated batch without executing them.
-                state.nextRecovery = { kind: "tool", deadline, settings: nextSettings };
+                state.nextRecovery = {
+                  kind: "tool",
+                  deadline,
+                  networkRetries,
+                  settings: nextSettings,
+                };
               } else if (text) {
                 if (!sent || !(await reserve())) {
                   if (failIfAborted(target)) return;
@@ -1312,9 +1384,9 @@ export function fallbackAwareModelStream(
             content: event.partial.content.map((part) => ({ ...part })),
           };
           sawPartialOutput ||= eventHasPartialOutput(event);
-          // A failed attempt that only thought must not leave an assistant message
-          // in Pi's transcript when a transient retry succeeds.
-          if (sawTextOutput || sawToolOutput) {
+          // Hold private reasoning and tool-only output until the attempt settles.
+          // A disconnected attempt can then be discarded before Pi sees it.
+          if (sawTextOutput) {
             for (const pending of buffered) output.push(pending);
             buffered = [];
             output.push(event);

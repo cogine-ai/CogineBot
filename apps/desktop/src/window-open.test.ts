@@ -1,3 +1,4 @@
+import { LOCAL_T3_OAUTH_POPUP_NAME } from "@rakazo/contracts/connection-popup";
 import { describe, expect, it } from "vitest";
 import { oauthPopupSessionPreferences, shouldOpenInAppPopup } from "./window-open.js";
 
@@ -55,11 +56,21 @@ it("keeps SSO popups sandboxed in the parent session without a privileged preloa
   );
 });
 
-it("allows only the named SSO blank popup before provider navigation", () => {
+it("allows the named SSO and local T3 blank popups before provider navigation", () => {
   expect(shouldOpenInAppPopup(appOrigin, "about:blank", "rakazo-sso-oauth")).toBe(true);
+  expect(shouldOpenInAppPopup(appOrigin, "about:blank", LOCAL_T3_OAUTH_POPUP_NAME)).toBe(true);
   for (const name of ["_blank", "rakazo-mcp-oauth", ""])
     expect(shouldOpenInAppPopup(appOrigin, "about:blank", name)).toBe(false);
-  expect(shouldOpenInAppPopup(appOrigin, "about:blank#unsafe", "rakazo-sso-oauth")).toBe(false);
+  expect(shouldOpenInAppPopup(appOrigin, "about:blank#unsafe", LOCAL_T3_OAUTH_POPUP_NAME)).toBe(
+    false,
+  );
+  expect(
+    shouldOpenInAppPopup(
+      appOrigin,
+      "https://provider.example.com/authorize",
+      LOCAL_T3_OAUTH_POPUP_NAME,
+    ),
+  ).toBe(false);
 });
 
 it("allows the Slack OAuth popup to open before asynchronous authorization", () => {

@@ -614,8 +614,6 @@ export interface AgentRunRequest {
   contextStrategy?: AgentContextStrategy;
   /** Trusted runtime input; restored context must use bounded selection even in current mode. */
   contextRestored?: boolean;
-  /** Executor-owned evidence for user-facing replies, absent for internal model jobs. */
-  replyEvidence?: true;
   /** Trusted server identities whose results must remain whole; this grants no tool access. */
   verbatimMcpServers?: { ids: string[]; slugs: string[] };
   /** Server-owned Pi transcript loaded for this Run and Space, never client history. */
@@ -726,10 +724,18 @@ export interface AgentRunRequest {
   ) => Promise<AgentSteeringMessage[]>;
 }
 
+type AgentQuestion = {
+  text: string;
+  detail?: string;
+  actions?: Array<{ id: string; label: string }>;
+};
+
+type AgentAsk = AgentQuestion & { additionalQuestions?: AgentQuestion[] };
+
 export interface ScriptedTurn {
   assistant?: string;
   toolCalls?: Array<{ name: string; args: Record<string, unknown> }>;
-  ask?: { text: string; detail?: string; actions?: Array<{ id: string; label: string }> };
+  ask?: AgentAsk;
   takeover?: { reason: string };
   files?: Array<{ path: string; content: string }>;
   memory?: Array<{ scope: "bot" | "user"; path: string; content: string }>;
@@ -811,13 +817,10 @@ export type AgentRuntimeEvent =
       response?: number;
       viaUseTool?: true;
     }
-  | {
+  | (AgentAsk & {
       type: "ask";
-      text: string;
-      detail?: string;
-      actions?: Array<{ id: string; label: string }>;
       executionId?: string;
-    }
+    })
   | { type: "takeover"; reason: string; executionId?: string }
   | ({
       type: "usage";
@@ -911,6 +914,10 @@ export interface BackgroundJobPayloads {
   "messaging.deliver": { runId?: string };
   /** Reconcile durable remote-agent intent; scope is loaded from the database. */
   "cloud_agent.poll": { agentId: string };
+  /** Read one watched T3 thread; scope is loaded from the binding. */
+  "t3.thread.watch": { bindingId: string };
+  /** Wake a bot for one due holding item; scope is loaded from the item. */
+  "holding.wake": { holdingId: string };
 }
 
 export type BackgroundJobName = keyof BackgroundJobPayloads;
@@ -973,7 +980,7 @@ export interface ArtifactPut {
 }
 
 export interface NotificationMessage {
-  kind: "completion" | "failure" | "help" | "takeover";
+  kind: "completion" | "failure" | "help" | "takeover" | "ready" | "stuck" | "proposal";
   title: string;
   body: string;
   botId: string;
@@ -1316,28 +1323,13 @@ export interface CloudAgentCapabilities {
 
 export type CloudAgentImage = { data: string; mimeType: string } | { url: string };
 
-export interface CodingExecutionRequest {
-  machineId: string;
-  projectId: string;
-  title: string;
-  providerId: string;
-  modelId: string;
-  effort?: string;
-  reason: string;
-  criteria: string[];
-  baseBranch: string;
-}
-
 export interface CloudAgentLaunchRequest {
   /** Repeated launches with this key must resolve to the same remote agent. */
   idempotencyKey: string;
-  /** The worker may already have sent this exact launch. */
-  replay?: boolean;
   prompt: string;
   repository?: string;
   images?: CloudAgentImage[];
   openPr?: boolean;
-  execution?: CodingExecutionRequest;
   signal?: AbortSignal;
 }
 
@@ -1358,7 +1350,6 @@ export interface CloudAgentSnapshot {
   branch?: string;
   prUrl?: string;
   latestRunId?: string;
-  executionOutput?: unknown;
 }
 
 export interface CloudAgentReplyRequest {

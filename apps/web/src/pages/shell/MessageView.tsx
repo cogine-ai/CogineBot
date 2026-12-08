@@ -1,7 +1,7 @@
 import { i18n } from "@lingui/core";
 import { t } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { ChatMarkdown, LinkifiedText } from "@rakazo/chat-ui/web";
+import { ChatLinkOpenerProvider, ChatMarkdown, LinkifiedText } from "@rakazo/chat-ui/web";
 import type {
   Bot,
   MessageBlock,
@@ -12,8 +12,11 @@ import type {
 import { canReactToThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
 import type { ComposerMention } from "@rakazo/core";
 import {
+  askUserBatchQuestions,
+  isPeerReceiptBlocks,
   isToolActivityBlock,
   messageBlocksForQuestionCards,
+  modelConnectionPrompt,
   plainTextFromMarkdown,
   replyAttachment,
   TAKEOVER_REMINDER_TEXT,
@@ -32,12 +35,13 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@rakazo/ui-web";
-import { Copy, MoreHorizontal, Reply, Smile } from "lucide-react";
+import { Check, Copy, MoreHorizontal, Reply, Smile } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { memo, useRef, useState } from "react";
 import { ArtifactFileCard } from "../../components/ArtifactFileCard";
-import { AskCard } from "../../components/AskCard";
+import { AskBatchCard, AskCard } from "../../components/AskCard";
 import { CollaborationMarker } from "../../components/ai/CollaborationMarker";
+import { ConversationCard } from "../../components/ai/ConversationCard";
 import { CloudAgentCard } from "../../components/CloudAgentCard";
 import { MessageHoverMetadata } from "../../components/MessageHoverMetadata";
 import { PageBlockCard } from "../../components/pages/PageBlockCard";
@@ -62,6 +66,7 @@ import {
   toolStepCount,
 } from "../../lib/tool-activity-view";
 import { ReplyLine } from "./chat-context";
+import { FirstRunAction, FirstRunModelAction } from "./FirstRunAction";
 import { SentMentionText, useBotIdentityTextColor } from "./mention-display";
 import {
   AppConnectCard,
@@ -294,6 +299,7 @@ export const MessageView = memo(function MessageView({
   artifactTarget,
   canAnswer,
   message,
+  onOpenLink,
   readOnly,
   singleBot,
   hasBotThreadAccent,
@@ -310,6 +316,9 @@ export const MessageView = memo(function MessageView({
   onRefresh,
   onBotChanged,
   onConnectionsChanged,
+  modelConnected,
+  onConnectModel,
+  onReviewMcp,
   onAddRoutine,
   voiceReady,
   speaking,
@@ -323,6 +332,7 @@ export const MessageView = memo(function MessageView({
   artifactTarget: ArtifactTarget;
   canAnswer: boolean;
   message: ThreadMessage;
+  onOpenLink?: (href: string) => boolean;
   readOnly: boolean;
   singleBot?: Pick<Bot, "id" | "color">;
   hasBotThreadAccent?: boolean;
@@ -344,6 +354,9 @@ export const MessageView = memo(function MessageView({
   onRefresh: () => Promise<void>;
   onBotChanged: () => Promise<void>;
   onConnectionsChanged: () => void;
+  modelConnected?: boolean;
+  onConnectModel?: () => void;
+  onReviewMcp: (serverId?: string) => void;
   onAddRoutine: (name: string, prompt: string) => void;
   voiceReady: boolean;
   speaking: boolean;
@@ -367,27 +380,36 @@ export const MessageView = memo(function MessageView({
 
   const singleChat = Boolean(singleBot);
   const coloredUserBubble = singleChat && hasBotThreadAccent;
-  const alignedBot = singleChat && message.role === "bot";
+  const alignedBot = message.role === "bot" && !isPeerReceiptBlocks(message.blocks);
   const cardClass = singleChat ? singleBotCardClass : undefined;
-  const botTextClass = alignedBot
-    ? "max-w-full text-[14.5px] leading-[1.7] text-foreground"
-    : "ms-8 max-w-full rounded-[18px] rounded-ss-[5px] bg-muted px-[15px] py-2.5 text-[14px] leading-[1.7] text-foreground/90";
+  const botTextClass =
+    "min-w-0 max-w-full text-[15px] leading-[1.65] text-foreground has-[.rk-table-card]:w-full";
   const replyBotId = message.replyPreview?.botId ?? replyParent?.botId;
   const speakerId = message.botId ?? singleBot?.id;
   const speakerBot = speakerId ? peerBot(speakerId) : undefined;
   const currentBot = singleBot && speakerId === singleBot.id;
   const avatarColor = speakerBot?.color ?? (currentBot ? singleBot.color : FALLBACK_BOT_COLOR);
   const speakerColor = useBotIdentityTextColor(speakerBot?.color);
+  const notice =
+    message.role === "bot"
+      ? message.blocks.find((block) => block.kind === "text" && block.ownerNotice)
+      : undefined;
+  const noticeKind = notice?.kind === "text" ? notice.ownerNotice : undefined;
+  const noticeLabel = noticeKind
+    ? {
+        decide: t`Needs you`,
+        ready: t`Ready to check`,
+        stuck: t`Stuck`,
+        proposal: t`Proposal`,
+      }[noticeKind]
+    : null;
   const header = speakerName ? (
     <div
       data-testid="message-speaker"
-      className={cn(
-        "mb-1.5 flex min-w-0 items-center gap-2 font-medium text-foreground",
-        alignedBot ? "text-[13px]" : "text-[11px]",
-      )}
+      className="mb-1.5 flex min-w-0 items-center gap-3 text-[13px] font-medium text-foreground"
       dir="auto"
     >
-      <BotAvatar color={avatarColor} identity={speakerId} size={24} />
+      <BotAvatar color={avatarColor} identity={speakerId} size={28} />
       <span
         className={cn(
           "min-w-0 truncate",
@@ -401,16 +423,24 @@ export const MessageView = memo(function MessageView({
       {!isLive ? (
         <time
           dateTime={message.createdAt}
-          className={cn(
-            "shrink-0 font-normal text-muted-foreground",
-            alignedBot ? "text-xs" : "text-[10px]",
-          )}
+          className="shrink-0 text-xs font-normal text-muted-foreground"
         >
           {new Date(message.createdAt).toLocaleTimeString(i18n.locale || "en", {
             hour: "2-digit",
             minute: "2-digit",
           })}
         </time>
+      ) : null}
+      {noticeLabel ? (
+        <span
+          className={cn(
+            "ms-auto shrink-0 text-xs text-muted-foreground",
+            noticeKind === "ready" && "text-success",
+            (noticeKind === "decide" || noticeKind === "stuck") && "text-warning",
+          )}
+        >
+          {noticeLabel}
+        </span>
       ) : null}
     </div>
   ) : null;
@@ -432,10 +462,10 @@ export const MessageView = memo(function MessageView({
   );
   function withContext(content: ReactNode) {
     return (
-      <>
+      <ChatLinkOpenerProvider value={message.role === "bot" ? onOpenLink : undefined}>
         {header}
         {alignedBot ? (
-          <div data-testid="bot-message-column" className="ms-8 flex min-w-0 flex-col gap-2.5">
+          <div data-testid="bot-message-column" className="ms-10 flex min-w-0 flex-col gap-2.5">
             {reply}
             {content}
           </div>
@@ -445,7 +475,7 @@ export const MessageView = memo(function MessageView({
             {content}
           </>
         )}
-      </>
+      </ChatLinkOpenerProvider>
     );
   }
 
@@ -460,7 +490,7 @@ export const MessageView = memo(function MessageView({
       );
     }
     return withContext(
-      <div className="relative w-fit max-w-full [@media(hover:none)]:w-full">
+      <div className="relative w-fit max-w-full has-[.rk-table-card]:w-full [@media(hover:none)]:w-full">
         <div
           data-testid="message-bot-bubble"
           className={cn(botTextClass, "space-y-2.5")}
@@ -517,27 +547,29 @@ export const MessageView = memo(function MessageView({
       message.blocks,
       Boolean("botId" in artifactTarget ? artifactTarget.botId : message.botId),
     );
+    const questions = askUserBatchQuestions(blocks);
+    if (questions) {
+      return (
+        <AskBatchCard
+          questions={questions}
+          canAnswer={canAnswer && !readOnly}
+          onAnswer={(answer) => onAnswer(message, answer)}
+        />
+      );
+    }
     return (
       <div
         className={cn(
           "relative",
-          singleChat && "flex flex-col gap-2.5",
+          "flex flex-col gap-2.5",
           singleChat && message.role === "user" && "items-end",
           alignedBot && "items-start",
         )}
       >
         {renderMessageBlocks(blocks, readOnly, (block, i) => {
-          if (block.kind === "history_sources")
-            return <HistorySourcesCard key={i} block={block} className={cardClass} />;
+          if (block.kind === "history_sources") return <HistorySourcesCard key={i} block={block} />;
           if (block.kind === "page")
-            return (
-              <PageBlockCard
-                key={i}
-                block={block}
-                updated={pageUpdated?.(block)}
-                className={cardClass}
-              />
-            );
+            return <PageBlockCard key={i} block={block} updated={pageUpdated?.(block)} />;
           if (block.kind === "steps" && shouldRenderToolCard(block, showToolActivity)) {
             return (
               <StandaloneToolActivity
@@ -633,7 +665,7 @@ export const MessageView = memo(function MessageView({
             return (
               <div
                 key={i}
-                className="flex w-fit max-w-full justify-start [@media(hover:none)]:w-full"
+                className="flex w-fit max-w-full justify-start has-[.rk-table-card]:w-full [@media(hover:none)]:w-full"
               >
                 <div data-testid="message-bot-bubble" className={botTextClass} dir="auto">
                   <ChatMarkdown onOpenPage={openPage} streaming>
@@ -733,12 +765,26 @@ export const MessageView = memo(function MessageView({
           if (block.kind === "choice") {
             const botId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
             if (!botId) return null;
+            return <ChoiceCard key={i} botId={botId} block={block} onBotChanged={onBotChanged} />;
+          }
+          if (block.kind === "first_run_action") {
+            if (message.role !== "bot") return null;
+            if (block.action === "connect_model")
+              return (
+                <FirstRunModelAction
+                  key={i}
+                  connected={modelConnected}
+                  onConnect={readOnly ? undefined : onConnectModel}
+                />
+              );
+            if (!("botId" in artifactTarget) || !artifactTarget.botId) return null;
             return (
-              <ChoiceCard
+              <FirstRunAction
                 key={i}
-                botId={botId}
-                block={block}
-                onBotChanged={onBotChanged}
+                action={block.action}
+                botId={artifactTarget.botId}
+                messageId={message.id}
+                readOnly={readOnly}
                 className={cardClass}
               />
             );
@@ -747,39 +793,28 @@ export const MessageView = memo(function MessageView({
             const botId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
             if (!botId) return null;
             return (
-              <div key={i} className={cn("flex max-w-full justify-start", !singleChat && "py-1")}>
+              <div key={i} className="flex w-full max-w-full justify-start">
                 <AppConnectCard
                   botId={botId}
                   messageId={message.id}
                   block={block}
                   onConnectionsChanged={onConnectionsChanged}
-                  className={cardClass}
                 />
               </div>
             );
           }
-          if (block.kind === "chart") {
-            return (
-              <div key={i} className="flex max-w-full justify-start">
-                <ChartBlockView
-                  name={block.name}
-                  spec={block.spec}
-                  data={block.data}
-                  className={cardClass}
-                />
-              </div>
-            );
-          }
+          if (block.kind === "chart")
+            return <ChartBlockView key={i} name={block.name} spec={block.spec} data={block.data} />;
           if (block.kind === "mcp_approval") {
             const botId = "botId" in artifactTarget ? artifactTarget.botId : message.botId;
             if (!botId) return null;
             return (
-              <div key={i} className="flex max-w-full justify-start">
+              <div key={i} className="flex w-full max-w-full justify-start">
                 <McpApprovalCard
                   botId={botId}
                   threadId={message.threadId}
                   block={block}
-                  className={cardClass}
+                  onReviewMcp={onReviewMcp}
                 />
               </div>
             );
@@ -788,7 +823,7 @@ export const MessageView = memo(function MessageView({
             return (
               <div
                 key={i}
-                className={`flex max-w-full flex-col ${message.role === "user" ? "items-end" : "items-start"}`}
+                className={`flex w-full max-w-full flex-col ${message.role === "user" ? "items-end" : "items-start"}`}
               >
                 {artifactDescriptions.has(block.artifactId) ? (
                   <span className="max-w-full wrap-anywhere text-xs text-muted-foreground">
@@ -807,16 +842,16 @@ export const MessageView = memo(function MessageView({
             return (
               <div
                 key={i}
-                className={`flex max-w-full ${message.role === "user" ? "justify-end" : "justify-start"}`}
+                className={`flex w-full max-w-full ${message.role === "user" ? "justify-end" : "justify-start"}`}
               >
                 <ArtifactFileCard
                   target={artifactTarget}
                   artifactId={block.artifactId}
+                  filesHref={`/app/artifacts/${encodeURIComponent(block.artifactId)}`}
                   name={block.name}
                   mimeType={block.mimeType}
                   size={block.size}
                   description={artifactDescriptions.get(block.artifactId)}
-                  className={cardClass}
                 />
               </div>
             );
@@ -838,11 +873,11 @@ export const MessageView = memo(function MessageView({
                   data-testid="message-user-bubble"
                   data-quote-message-id={quoteMessageId}
                   className={cn(
-                    "max-w-full whitespace-pre-wrap wrap-anywhere rounded-[18px] px-[15px] py-2.5 text-[14px] leading-[1.7]",
+                    "max-w-full whitespace-pre-wrap wrap-anywhere rounded-[18px] px-4 py-2.5 text-[15px] leading-[1.65]",
                     coloredUserBubble
                       ? "bg-bot text-white [&_a]:text-inherit"
                       : "bg-chat-user text-chat-user-foreground",
-                    userContinues && "rounded-ee-[5px]",
+                    userContinues && "rounded-ee-md",
                   )}
                   dir="auto"
                 >
@@ -862,14 +897,49 @@ export const MessageView = memo(function MessageView({
             );
           }
           if (block.kind === "text") {
+            const modelPrompt =
+              block.text === modelConnectionPrompt &&
+              blocks.some(
+                (candidate) =>
+                  candidate.kind === "first_run_action" && candidate.action === "connect_model",
+              );
+            if (modelPrompt && modelConnected) return null;
+            const firstRun = blocks.find((candidate) => candidate.kind === "first_run_action");
+            if (
+              firstRun?.action === "connect_t3" &&
+              block.text ===
+                "I need T3 Code to work on your code. Connect it here and I’ll pick this up." &&
+              message.role === "bot" &&
+              "botId" in artifactTarget &&
+              artifactTarget.botId
+            )
+              return null;
+            const chiefWelcome =
+              firstRun?.action === "chief_welcome" &&
+              blocks.find((candidate) => candidate.kind === "text") === block;
+            const text = modelPrompt
+              ? t`I need a model to help with your requests. Connect one here to get started.`
+              : chiefWelcome
+                ? t`I’m Chief. I can bring in bots that do real engineering work with you:
+
+- **Product** turns your idea into a spec.
+- **Coding** writes the code through T3 Code on this computer.
+- **Testing** runs it and tells you what breaks.
+
+Tell me what you’re building and I’ll set them up.`
+                : block.text;
             return (
               <div
                 key={i}
-                className="flex w-fit max-w-full justify-start [@media(hover:none)]:w-full"
+                className="flex w-fit max-w-full justify-start has-[.rk-table-card]:w-full [@media(hover:none)]:w-full"
               >
-                <div data-testid="message-bot-bubble" className={botTextClass} dir="auto">
+                <div
+                  data-testid={chiefWelcome ? "chief-welcome-bubble" : "message-bot-bubble"}
+                  className={botTextClass}
+                  dir="auto"
+                >
                   <div data-quote-message-id={quoteMessageId}>
-                    <ChatMarkdown onOpenPage={openPage}>{block.text}</ChatMarkdown>
+                    <ChatMarkdown onOpenPage={openPage}>{text}</ChatMarkdown>
                   </div>
                   {voiceReady ? (
                     <button
@@ -887,27 +957,24 @@ export const MessageView = memo(function MessageView({
           }
           if (block.kind === "card") {
             return (
-              <div key={i} className="flex justify-start">
-                <div
-                  className={cn("flex flex-col gap-2 rounded-[20px] bg-muted px-5 py-4", cardClass)}
-                >
+              <ConversationCard key={i} data-testid="message-summary-card">
+                <ul className="grid gap-2 text-sm">
                   {block.lines.map((line) => (
-                    <div key={line.k} className="flex items-baseline gap-2.5 text-[15px]">
-                      <span className="text-success">✓</span>
-                      <span
-                        className={cn(
-                          "font-semibold",
-                          singleChat ? "text-foreground" : "text-white",
-                        )}
-                      >
+                    <li key={line.k} className="flex min-w-0 items-start gap-2.5">
+                      <Check aria-hidden className="mt-0.5 size-4 shrink-0 text-success" />
+                      <span className="wrap-anywhere font-medium" dir="auto">
                         {line.k}
                       </span>
-                      <span className="text-muted-foreground">→</span>
-                      <span>{line.v}</span>
-                    </div>
+                      <span aria-hidden className="text-muted-foreground">
+                        →
+                      </span>
+                      <span className="min-w-0 wrap-anywhere" dir="auto">
+                        {line.v}
+                      </span>
+                    </li>
                   ))}
-                </div>
-              </div>
+                </ul>
+              </ConversationCard>
             );
           }
           if (block.kind === "ask") {
@@ -916,22 +983,15 @@ export const MessageView = memo(function MessageView({
                 key={i}
                 block={block}
                 canAnswer={canAnswer}
-                className={cardClass}
                 onAnswer={(text, username, login) => onAnswer(message, text, username, login)}
               />
             );
           }
-          if (block.kind === "cloud_agent")
-            return <CloudAgentCard key={i} block={block} className={cardClass} />;
+          if (block.kind === "cloud_agent") return <CloudAgentCard key={i} block={block} />;
           if (block.kind === "skill_draft") {
             return (
-              <div key={i} className="flex justify-start">
-                <SkillDraftCard
-                  block={block}
-                  onRefresh={onRefresh}
-                  onAddRoutine={onAddRoutine}
-                  className={cardClass}
-                />
+              <div key={i} className="flex w-full justify-start">
+                <SkillDraftCard block={block} onRefresh={onRefresh} onAddRoutine={onAddRoutine} />
               </div>
             );
           }

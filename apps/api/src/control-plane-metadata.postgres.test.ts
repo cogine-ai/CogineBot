@@ -14,6 +14,7 @@ import {
   currentDbContext,
   describeRowSecurityPolicies,
   provisionRuntimeRole,
+  ROW_SECURITY_MODELS,
   runAsTenant,
 } from "@rakazo/db";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -243,7 +244,7 @@ postgres("control-plane metadata with complete row policies", () => {
     });
     const status = await applyRowSecurityPolicies(databaseUrl!, runtimeUrl);
     expect(status).toMatchObject({
-      expectedTables: 92,
+      expectedTables: ROW_SECURITY_MODELS.size,
       connectionEnforced: true,
       deploymentEnforced: false,
     });
@@ -286,7 +287,7 @@ postgres("control-plane metadata with complete row policies", () => {
   it("uses a restricted runtime and keeps direct metadata reads hidden", async () => {
     const state = await describeRowSecurityPolicies(runtime.prisma);
     expect(state).toMatchObject({
-      expectedTables: 92,
+      expectedTables: ROW_SECURITY_MODELS.size,
       connectionEnforced: true,
       deploymentEnforced: false,
     });

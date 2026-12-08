@@ -1,0 +1,458 @@
+import { readFile } from "node:fs/promises";
+import type { Locator, TestInfo } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import type { Me, MessageBlock, ThreadSnapshot } from "@rakazo/contracts";
+import {
+  activeBotId,
+  captureScreenshot,
+  completeOnboarding,
+  createNamedBot,
+  rpc,
+  signup,
+} from "./helpers";
+
+const longChoiceQuestion =
+  "为了核对所有订单的总金额和实际支付记录，你希望我先查看哪一张收据并整理里面的商品明细？";
+const choiceOptions = [
+  { id: "first", letter: "A", label: "先查看第一张收据，核对商品数量和每项费用" },
+  { id: "latest", letter: "B", label: "从最新一张收据开始，先确认折扣和退款记录" },
+];
+
+async function cardScreenshot(card: Locator, info: TestInfo, name: string) {
+  const path = info.outputPath(`${name}.png`);
+  await card.evaluate((element) =>
+    element.scrollIntoView({ block: "center", behavior: "instant" }),
+  );
+  await card.screenshot({ path, animations: "disabled", caret: "hide" });
+  await info.attach(name, { path, contentType: "image/png" });
+}
+
+async function seedCards(
+  thread: ThreadSnapshot,
+  group: ThreadSnapshot,
+  actor: Me,
+  botId: string,
+  file: { id: string },
+  image: { id: string },
+) {
+  const databaseUrl = process.env.DATABASE_URL;
+  const databaseName = process.env.VERIFY_ISOLATED_DATABASE;
+  if (!databaseUrl || !databaseName) throw new Error("Requires the isolated E2E database");
+  const connection = new URL(databaseUrl);
+  if (
+    !["127.0.0.1", "localhost", "[::1]"].includes(connection.hostname) ||
+    connection.pathname !== `/${databaseName}`
+  ) {
+    throw new Error("Refusing to seed a non-isolated E2E database");
+  }
+  const [{ createDb, createThreadMessageInTransaction }, { checkPageSource }] = await Promise.all([
+    import("../../../packages/db/src/index"),
+    import("../../../packages/page-kit/src/validate"),
+  ]);
+  const source =
+    'export default function Notes() { return <Page title="Order review"><Text>Verify the order history and receipts.</Text></Page>; }';
+  const compiled = checkPageSource(source);
+  if (!compiled.ok) throw new Error(compiled.errors.join("\n"));
+  const db = createDb(databaseUrl, { poolMax: 1 });
+  const chart: MessageBlock = {
+    kind: "chart",
+    name: "Orders",
+    spec: {
+      title: "Orders by week",
+      height: 180,
+      marks: [
+        { type: "barY", options: { x: "week", y: "orders" } },
+        {
+          type: "barY",
+          data: [{ week: "Week 2", orders: 24 }],
+          options: { x: "week", y: "orders", fill: "var(--bot)" },
+        },
+      ],
+    },
+    data: [{ week: "Week 1", orders: 16 }],
+  };
+  const cloud: MessageBlock = {
+    kind: "cloud_agent",
+    agentId: "cloud-card-emulator",
+    title: "Review the order history",
+    branch: "feature/order-history",
+    status: "failed",
+    url: "https://example.test/agents/order-history",
+  };
+
+  try {
+    await db.prisma.$transaction(async (tx) => {
+      const cardPage = await tx.page.create({
+        data: {
+          userId: actor.userId,
+          spaceId: actor.spaceId,
+          botId,
+          title: "Order review",
+          versions: { create: { version: 1, title: "Order review", source, code: compiled.code } },
+        },
+      });
+      const app = {
+        kind: "app_connect",
+        provider: "github",
+        connectorId: "composio",
+        name: "GitHub",
+        description: "Read issues and open pull requests",
+        logo: null,
+      } as const;
+      const approval = {
+        kind: "ask",
+        text: "Run the approved review",
+        detail: "Command: check-report",
+        approvalEffectId: "order-review-approved",
+        status: "answered",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "deny", label: "Deny" },
+        ],
+      } as const;
+      const draft: MessageBlock = {
+        kind: "skill_draft",
+        skillId: "fixture-skill",
+        name: "Review an order report",
+        goal: "Group the orders by week and verify the receipt totals.",
+        status: "draft",
+        playbook: {
+          whenToUse: "During a review",
+          inputs: ["Order report"],
+          steps: ["Group orders by week"],
+          howToCheck: "Compare receipt totals",
+          whatToReturn: "A short report",
+          approvalBoundaries: "Review only",
+          failureHandling: "Report missing inputs",
+        },
+      };
+      const messages: MessageBlock[][] = [
+        [chart],
+        [cloud],
+        [
+          {
+            ...cloud,
+            agentId: "running-fixture",
+            title: "Prepare the order report",
+            status: "running",
+          },
+        ],
+        [{ ...app, status: "pending" }],
+        [{ ...app, name: "GitHub work", status: "connected" }],
+        [
+          {
+            kind: "mcp_approval",
+            name: "Sample catalog",
+            serverId: "fixture-server",
+            transport: "streamable_http",
+            endpoint: "https://mcp.example.test",
+            needsOAuth: true,
+            status: "pending",
+          },
+        ],
+        [{ ...approval, actions: [...approval.actions], answer: "allow" }],
+        [
+          {
+            ...approval,
+            text: "Run the declined review",
+            actions: [...approval.actions],
+            answer: "deny",
+          },
+        ],
+        [{ kind: "page", pageId: cardPage.id, version: 1, title: cardPage.title }],
+        [
+          {
+            kind: "file",
+            artifactId: file.id,
+            name: "review.md",
+            mimeType: "text/markdown",
+            size: 30,
+          },
+        ],
+        [draft],
+        [
+          {
+            kind: "image",
+            artifactId: image.id,
+            name: "Order review artwork",
+            mimeType: "image/png",
+          },
+        ],
+        [
+          {
+            kind: "text",
+            text: "| Week | Orders |\n| --- | --- |\n| Week 1 | 16 |\n| Week 2 | 24 |",
+          },
+        ],
+        [
+          {
+            kind: "choice",
+            question: longChoiceQuestion,
+            options: choiceOptions,
+          },
+        ],
+        [
+          {
+            kind: "choice",
+            question: longChoiceQuestion,
+            options: choiceOptions,
+            answerId: "first",
+          },
+        ],
+      ];
+      for (const blocks of messages) {
+        await createThreadMessageInTransaction(tx, {
+          threadId: thread.threadId,
+          botId,
+          role: "bot",
+          blocks,
+        });
+      }
+      await createThreadMessageInTransaction(tx, {
+        threadId: thread.threadId,
+        botId,
+        role: "bot",
+        clientNonce: "call:cards:reply",
+        blocks: [{ kind: "text", text: "We reviewed the order report." }],
+      });
+      await createThreadMessageInTransaction(tx, {
+        threadId: thread.threadId,
+        botId,
+        role: "bot",
+        clientNonce: "call:cards:marker",
+        blocks: [
+          {
+            kind: "voice_call",
+            callId: "cards",
+            title: "Review the order report",
+            farewell: "See you later.",
+          },
+        ],
+      });
+      await createThreadMessageInTransaction(tx, {
+        threadId: group.threadId,
+        botId,
+        role: "bot",
+        blocks: [
+          {
+            kind: "card",
+            lines: [
+              { k: "Preview", v: "Ready" },
+              { k: "Receipts", v: "Verified" },
+            ],
+          },
+        ],
+      });
+    });
+  } finally {
+    await db.prisma.$disconnect();
+    await db.pool.end();
+  }
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test(`conversation card shells in ${theme}`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.emulateMedia({ colorScheme: theme });
+    await signup(
+      page,
+      `conversation-cards-${theme}-${Date.now()}@example.test`,
+      "password12",
+      "Card Review",
+    );
+    await completeOnboarding(page);
+    const botId = activeBotId(page);
+    const reviewerId = await createNamedBot(page, "Reviewer");
+    const group = await rpc<{ id: string }>(page, "groups/create", {
+      name: "Order review",
+      botIds: [botId, reviewerId],
+    });
+    const [file, image] = await Promise.all([
+      rpc<{ id: string }>(page, "artifacts/create", {
+        botId,
+        name: "review.md",
+        mimeType: "text/markdown",
+        contentBase64: Buffer.from("# Order review\nCheck receipts.").toString("base64"),
+      }),
+      rpc<{ id: string }>(page, "artifacts/create", {
+        botId,
+        name: "order-review.png",
+        mimeType: "image/png",
+        contentBase64: (
+          await readFile(new URL("../public/icon-192.png", import.meta.url))
+        ).toString("base64"),
+      }),
+    ]);
+    await seedCards(
+      await rpc<ThreadSnapshot>(page, "threads/get", { botId }),
+      await rpc<ThreadSnapshot>(page, "threads/get", { groupId: group.id }),
+      await rpc<Me>(page, "me", {}),
+      botId,
+      file,
+      image,
+    );
+
+    await page.goto(`/app/${botId}`);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const chart = page.getByTestId("message-chart-card");
+    await expect(chart.getByText("Orders by week")).toBeVisible();
+    await expect(chart.getByText("Week 1", { exact: true })).toBeVisible();
+    const messageColumn = page.getByTestId("bot-message-column").filter({ has: chart });
+    await expect(chart).toHaveCSS(
+      "width",
+      await messageColumn.evaluate((element) => getComputedStyle(element).width),
+    );
+    await expect(chart).toHaveCSS("border-top-left-radius", "14px");
+    const cloud = page
+      .getByTestId("cloud-agent-card")
+      .filter({ hasText: "Review the order history" });
+    await expect(cloud).toHaveCSS("width", "440px");
+    await expect(cloud).toHaveCSS("padding-top", "16px");
+    await expect(cloud.getByText("failed", { exact: true })).toHaveCSS(
+      "background-color",
+      "rgba(0, 0, 0, 0)",
+    );
+    await expect(page.getByRole("link", { name: /Review the order history/ })).toHaveAttribute(
+      "href",
+      "https://example.test/agents/order-history",
+    );
+    await cardScreenshot(chart, testInfo, `b-chart-${theme}`);
+    await cardScreenshot(cloud, testInfo, `b-cloud-failed-${theme}`);
+    const cards = [
+      [
+        "cloud",
+        page.getByTestId("cloud-agent-card").filter({ hasText: "Prepare the order report" }),
+      ],
+      [
+        "app",
+        page
+          .getByTestId("message-app-connect-card")
+          .filter({ has: page.getByText("GitHub", { exact: true }) }),
+      ],
+      [
+        "app-connected",
+        page.getByTestId("message-app-connect-card").filter({ hasText: "GitHub work" }),
+      ],
+      [
+        "approval-allowed",
+        page.getByTestId("message-ask-card").filter({ hasText: "Run the approved review" }),
+      ],
+      [
+        "approval-denied",
+        page.getByTestId("message-ask-card").filter({ hasText: "Run the declined review" }),
+      ],
+      ["mcp", page.getByTestId("mcp-approval-card")],
+      ["page", page.getByTestId("page-card")],
+      ["file", page.getByTestId("message-file-card").filter({ hasText: "review.md" })],
+      ["skill", page.getByTestId("skill-draft-card")],
+      ["voice", page.getByTestId("voice-chat-card")],
+      ["image", page.getByTestId("message-image-card")],
+      ["table", page.getByTestId("table-card")],
+    ] as const;
+    for (const [name, card] of cards) {
+      if (name === "image") await expect(card.getByRole("img")).toBeVisible();
+      if (name === "page") await expect(card.locator("iframe")).toBeVisible();
+      if (name === "table") {
+        const lane = page.getByTestId("bot-message-column").filter({ has: card });
+        await expect(card).toHaveCSS(
+          "width",
+          await lane.evaluate((el) => getComputedStyle(el).width),
+        );
+      }
+      await cardScreenshot(card, testInfo, `b-${name}-${theme}`);
+    }
+    const app = page.getByTestId("message-app-connect-card").filter({
+      has: page.getByText("GitHub", { exact: true }),
+    });
+    let finishAuthorization!: () => void;
+    const authorization = new Promise<void>((resolve) => {
+      finishAuthorization = resolve;
+    });
+    await page.route(
+      "**/rpc/connections/begin",
+      async (route) => {
+        await authorization;
+        await route.abort();
+      },
+      { times: 1 },
+    );
+    try {
+      await app.getByRole("button", { name: "Authorize" }).click();
+      await expect(app.getByText("Waiting…", { exact: true })).toBeVisible();
+      await cardScreenshot(app, testInfo, `b-app-waiting-${theme}`);
+    } finally {
+      finishAuthorization();
+    }
+    const fileCard = page.getByTestId("message-file-card").filter({ hasText: "review.md" });
+    await fileCard.getByRole("link", { name: /review.md/ }).click();
+    await expect(page).toHaveURL(`/app/artifacts/${file.id}`);
+    await expect(page.getByRole("heading", { name: "Order review" })).toBeVisible();
+    await page.goBack();
+    const uploadedImage = page.getByTestId("message-image-card");
+    await uploadedImage.scrollIntoViewIfNeeded();
+    await uploadedImage.getByRole("button").click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.getByRole("button", { name: "Close image preview" }).click();
+    await chart.getByRole("button", { name: "Expand" }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.getByRole("button", { name: "Close chart" }).click();
+    await expect(page.getByRole("dialog")).toBeHidden();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const allChoices = page.getByTestId("message-choice-card");
+    const choice = allChoices.filter({ hasText: "Waiting…" });
+    const question = choice.getByText(longChoiceQuestion, { exact: true });
+    await expect(question).toBeVisible();
+    await expect(choice.getByRole("button", { name: choiceOptions[0]!.label })).toBeEnabled();
+    await expect(choice.locator("[data-question-header]")).toHaveText("Waiting…");
+    const questionLayout = await question.evaluate((element) => {
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      return {
+        lines: new Set(Array.from(text.getClientRects(), (rect) => rect.top)).size,
+        hasHorizontalOverflow: element.scrollWidth > element.clientWidth,
+      };
+    });
+    expect(questionLayout.lines).toBeGreaterThan(1);
+    expect(questionLayout.hasHorizontalOverflow).toBe(false);
+    await cardScreenshot(choice, testInfo, `b-choice-narrow-${theme}`);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const answeredChoice = allChoices.filter({ hasText: "Answered" });
+    await expect(answeredChoice.locator("[data-question-header]")).toHaveText("Answered");
+    await expect(
+      answeredChoice.locator("[data-selected]").getByText(choiceOptions[0]!.label, { exact: true }),
+    ).toBeVisible();
+    await cardScreenshot(choice, testInfo, `b-choice-waiting-${theme}`);
+    await cardScreenshot(answeredChoice, testInfo, `b-choice-answered-${theme}`);
+
+    await rpc(page, "threads/send", {
+      botId,
+      text: "pick from these cities with tappable choices",
+    });
+    const ask = page
+      .getByTestId("message-ask-card")
+      .filter({ hasText: "Which city should I use?" });
+    await expect(ask.getByRole("button", { name: "Berlin", exact: true })).toBeEnabled();
+    await cardScreenshot(ask, testInfo, `b-ask-${theme}`);
+    await ask.getByRole("button", { name: "Berlin", exact: true }).click();
+    await expect(ask.getByText("Answered", { exact: true })).toBeVisible();
+    await expect(ask.locator("[data-selected]").getByText("Berlin", { exact: true })).toBeVisible();
+    await cardScreenshot(ask, testInfo, `b-ask-answered-${theme}`);
+
+    await rpc(page, "threads/send", { botId: reviewerId, text: "Create a space named Preview" });
+    await page.goto(`/app/${reviewerId}`);
+    const approval = page.getByTestId("message-ask-card").filter({ hasText: /Create space/ });
+    await expect(approval.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+    await cardScreenshot(approval, testInfo, `b-approval-${theme}`);
+    await approval.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(approval.getByText("Cancelled", { exact: true })).toBeVisible();
+
+    await page.goto(`/app/g/${group.id}`);
+    const summary = page.getByTestId("message-summary-card");
+    await expect(summary.getByText("Receipts", { exact: true })).toBeVisible();
+    await expect(summary).toHaveCSS("width", "440px");
+    await expect(summary).toHaveCSS("border-top-left-radius", "14px");
+    await cardScreenshot(summary, testInfo, `b-summary-${theme}`);
+    await captureScreenshot(page, testInfo, `conversation-group-summary-${theme}`);
+  });
+}

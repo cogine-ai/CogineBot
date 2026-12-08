@@ -614,6 +614,7 @@ describe("native profile fields", () => {
         instructions: raw,
         computerMode: template.templateId === "testing-v1" ? "dedicated" : "team",
         notifyOnFinish: true,
+        role: template.role,
         spawnKey: expect.stringMatching(/^bot-create:/),
       });
       expect(mocks.replace).toHaveBeenCalledWith({

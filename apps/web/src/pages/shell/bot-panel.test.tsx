@@ -22,11 +22,18 @@ vi.mock("../../lib/rpc", () => ({
   },
 }));
 vi.mock("@lingui/react/macro", () => {
-  const t = (parts: TemplateStringsArray, ...values: unknown[]) =>
-    parts.reduce((text, part, index) => `${text}${index > 0 ? values[index - 1] : ""}${part}`, "");
+  const t = (parts: TemplateStringsArray | { message: string }, ...values: unknown[]) =>
+    "message" in parts
+      ? parts.message
+      : parts.reduce(
+          (text, part, index) => `${text}${index > 0 ? values[index - 1] : ""}${part}`,
+          "",
+        );
   return { useLingui: () => ({ t }), Trans: ({ children }: { children: ReactNode }) => children };
 });
 vi.mock("@rakazo/ui-web", () => ({
+  BotAvatar: () => null,
+  cn: (...classes: Array<string | undefined | false>) => classes.filter(Boolean).join(" "),
   Button: ({
     variant: _variant,
     size: _size,
@@ -78,7 +85,6 @@ vi.mock("@rakazo/ui-web", () => ({
 }));
 vi.mock("./avatar-studio-popover", () => ({ AvatarStudioPopover: () => null }));
 vi.mock("./bot-credentials", () => ({ BotCredentialsSection: () => null }));
-vi.mock("../ScratchpadSection", () => ({ ScratchpadSection: () => null }));
 vi.mock("../KnowledgeSection", () => ({ KnowledgeSection: () => null }));
 
 import { rpc } from "../../lib/rpc";
@@ -107,6 +113,7 @@ function bot(description = "Billing"): Bot {
     status: "idle",
     runErrorId: null,
     computerMode: "team",
+    role: "general",
     updatedAt: "2026-09-01T00:00:00.000Z",
     createdAt: "2026-09-01T00:00:00.000Z",
     voiceId: null,
@@ -843,6 +850,11 @@ describe("independent execution rules", () => {
         />,
       ),
     );
+    await act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Blank bot")!
+        .click(),
+    );
     const name = container.querySelector<HTMLInputElement>('[id$="-name"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(name, "Ada");
@@ -862,6 +874,7 @@ describe("independent execution rules", () => {
       instructions: " \nExact private rules\n\n",
       computerMode: "team",
       notifyOnFinish: true,
+      role: "general",
       spawnKey: "bot-create:test-1",
     });
   });
@@ -959,6 +972,11 @@ describe("full instruction draft limits", () => {
         />,
       ),
     );
+    await act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Blank bot")!
+        .click(),
+    );
     const name = container.querySelector<HTMLInputElement>('[id$="-name"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(name, "Ada");
@@ -980,7 +998,7 @@ describe("full instruction draft limits", () => {
     await setInstructions("R".repeat(20_000));
     await act(async () =>
       [...container.querySelectorAll("button")]
-        .find((button) => button.textContent === "Create")!
+        .find((button) => button.textContent === "Retry")!
         .click(),
     );
     expect(create).toHaveBeenCalledExactlyOnceWith(

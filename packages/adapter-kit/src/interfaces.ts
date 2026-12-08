@@ -235,6 +235,11 @@ export interface ConnectorProvider {
     call: ConnectorCall,
     context: AdapterContext,
   ): Promise<{ call: ConnectorCall; tool: ConnectorTool } | undefined>;
+  /**
+   * Full definitions of lazy catalog tools by catalog id, so a run can list them directly
+   * instead of searching and loading them. Unknown, unauthorized and oversized tools are left out.
+   */
+  loadTools?(ids: readonly string[], context: AdapterContext): Promise<ConnectorTool[]>;
   /** Assert bound arguments without changing them. True selects the provider's validator;
    * false leaves the shared schema assertion in effect. Must not perform remote requests. */
   assertCallArgs?(call: ConnectorCall, context: AdapterContext): Promise<boolean>;

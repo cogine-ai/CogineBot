@@ -197,7 +197,8 @@ test("Space credentials preserve Bot identity and reveal only after confirmation
 
   const firstRow = rows.filter({ hasText: firstName });
   const secondRow = rows.filter({ hasText: secondName });
-  await firstRow.getByRole("button", { name: "Show value" }).click();
+  await firstRow.getByRole("button", { name: "Credential actions" }).click();
+  await page.getByRole("menuitem", { name: "Show value" }).click();
   const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
   await expect(confirm.getByLabel("Password")).toBeVisible();
   await captureScreenshot(page, testInfo, "space-credentials-confirm");
@@ -219,7 +220,8 @@ test("Space credentials preserve Bot identity and reveal only after confirmation
   await expect(shown).toHaveCount(0);
   await expect(page.getByText(SENTINEL, { exact: true })).toHaveCount(0);
 
-  await secondRow.getByRole("button", { name: "Replace value" }).click();
+  await secondRow.getByRole("button", { name: "Credential actions" }).click();
+  await page.getByRole("menuitem", { name: "Replace value" }).click();
   await expect(secondRow.getByLabel("Access phrase", { exact: true })).toHaveValue("");
   await expect(secondRow.getByLabel("Access phrase", { exact: true })).toHaveAttribute(
     "type",
@@ -234,12 +236,14 @@ test("Space credentials preserve Bot identity and reveal only after confirmation
   await lastLabel.fill("Access phrase");
   await secondRow.getByRole("button", { name: "Save new value" }).click();
   await expect(secondRow.getByLabel("Access phrase", { exact: true })).toHaveCount(0);
-  await secondRow.getByRole("button", { name: "Show value" }).click();
+  await secondRow.getByRole("button", { name: "Credential actions" }).click();
+  await page.getByRole("menuitem", { name: "Show value" }).click();
   await expect(shown).toContainText("new-synthetic-access-phrase");
   await expect(shown).not.toContainText(SENTINEL);
   await shown.getByRole("button", { name: "Done" }).click();
 
-  await firstRow.getByRole("button", { name: "Remove", exact: true }).click();
+  await firstRow.getByRole("button", { name: "Credential actions" }).click();
+  await page.getByRole("menuitem", { name: "Remove", exact: true }).click();
   await firstRow.getByTestId("credential-remove-confirm-portal").click();
   await expect(firstRow).toHaveCount(0);
   await expect(secondRow).toBeVisible();

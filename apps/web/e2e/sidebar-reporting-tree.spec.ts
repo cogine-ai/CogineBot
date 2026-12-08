@@ -16,6 +16,8 @@ test("spawned bots nest under their parent and collapse", async ({ page }, testI
   const composer = page.locator('textarea[name="chat-message"]');
   await composer.fill("spawn a bot named Scout to research venues");
   await page.keyboard.press("Enter");
+  // Creating a Bot always waits for the owner's approval.
+  await page.getByRole("button", { name: "Allow once", exact: true }).click({ timeout: 30_000 });
 
   const scout = rosterRow(page, /Scout/);
   await expect(scout).toBeVisible({ timeout: 30_000 });
@@ -46,6 +48,8 @@ test("spawned bots nest under their parent and collapse", async ({ page }, testI
   await rosterRow(page, /^Chief/).click();
   await composer.fill("spawn a bot named Ranger to scout venues");
   await page.keyboard.press("Enter");
+  // Creating a Bot always waits for the owner's approval.
+  await page.getByRole("button", { name: "Allow once", exact: true }).click({ timeout: 30_000 });
   const ranger = rosterRow(page, /Ranger/);
   await expect(ranger).toHaveAttribute("data-roster-depth", "1", { timeout: 30_000 });
   const childOrder = () =>

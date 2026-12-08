@@ -97,7 +97,7 @@ test("group conversation keeps member avatars, settings and messages in one tran
     .toEqual(memberIds);
   await expect(workingAvatar).toHaveAttribute("data-avatar-identity", memberIds[0]!);
   await expect(workingAvatar.locator(".avatar-activity")).toHaveAttribute("data-motion", "active");
-  await expect(workingAvatar.locator(".avatar-activity-motion > svg")).toBeVisible();
+  await expect(workingAvatar.locator(".avatar-activity-static")).toBeVisible();
   await expect(groupAvatar.locator('[data-working="false"] .rakazo-gaze-avatar')).toBeVisible();
   await expect(workingAvatar.locator(".rakazo-bot-avatar-ring")).toHaveCount(0);
   await captureScreenshot(page, testInfo, "group-avatar-active");
@@ -214,7 +214,8 @@ test("group conversation keeps member avatars, settings and messages in one tran
   await page.getByRole("button", { name: "Edit first" }).click();
   await page.getByRole("textbox", { name: "Answer" }).fill("Paris");
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByText("Answered: Paris", { exact: true })).toBeVisible({ timeout: 30_000 });
+  const savedAnswer = page.getByTestId("message-ask-card").getByText("Paris", { exact: true });
+  await expect(savedAnswer).toBeVisible({ timeout: 30_000 });
 
   const firstMessage = transcript.locator("[data-message-id]").first();
   await firstMessage.hover();
@@ -222,7 +223,8 @@ test("group conversation keeps member avatars, settings and messages in one tran
   await expect(replyButton).toBeVisible();
   await replyButton.click();
   const excerpt = await firstMessage.getByTestId("message-user-bubble").innerText();
-  await expect(page.getByTestId("reply-chip")).toContainText(`You: ${excerpt.split(/\r?\n/u)[0]}`);
+  await expect(page.getByTestId("reply-chip")).toContainText("Replying to You");
+  await expect(page.getByTestId("reply-chip")).toContainText(excerpt.split(/\r?\n/u)[0]!);
   await expect(
     page.getByTestId("reply-chip").getByRole("button", { name: "Cancel reply" }),
   ).toBeVisible();
@@ -248,12 +250,12 @@ test("group conversation keeps member avatars, settings and messages in one tran
   await sidebar.getByRole("button", { name: /^Review team/ }).click();
   await reviewSnapshotIntercepted;
   await expect(page).toHaveURL(new RegExp(`/app/g/${reviewGroup.id}$`));
-  await expect(page.getByTestId("transcript")).not.toContainText("Answered: Paris");
+  await expect(savedAnswer).toHaveCount(0);
   releaseReviewSnapshot();
   await expect(page.getByRole("combobox", { name: "Message Review team" })).toBeVisible();
   await page.unroute("**/rpc/threads/get");
   await sidebar.getByRole("button", { name: /^Draft team/ }).click();
-  await expect(page.getByText("Answered: Paris", { exact: true })).toBeVisible();
+  await expect(savedAnswer).toBeVisible();
 
   await composer.fill(
     "@Researcher write path notes/group-preview.md and attach it to the thread says # Group artifact",

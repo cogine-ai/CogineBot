@@ -90,6 +90,7 @@ import {
   ArtifactWithContentSchema,
   AvatarStyleSchema,
   BillingStatusSchema,
+  BotHoldingSummarySchema,
   BotMcpServerSchema,
   BotSchema,
   BotSectionNameSchema,
@@ -112,6 +113,8 @@ import {
   ExternalConversationPolicySchema,
   GroupDetailSchema,
   GroupSchema,
+  HoldingActivitySchema,
+  HoldingListItemSchema,
   IntegrationCatalogResultSchema,
   McpServerConfigInput,
   McpServerHealthSchema,
@@ -248,6 +251,7 @@ import {
 import { MessageReactionSchema } from "./reactions.js";
 import { RoutineHistorySchema, RoutineRunCursorSchema, RunsListOutputSchema } from "./runs.js";
 import { SearchQueryOutputSchema } from "./search.js";
+import { BotT3SessionSchema, T3SessionInputSchema, T3SessionPageSchema } from "./t3-session.js";
 
 const botId = z.object({ botId: Id });
 const groupId = z.object({ groupId: Id });
@@ -326,14 +330,16 @@ const imageInputResult = z.object({
   status: z.enum(["supported", "unsupported", "unknown"]),
   botId: Id.optional(),
 });
-const threadSendResult = z.object({
-  taskId: Id,
-  runId: Id,
+const threadSendReceipt = z.object({
   seq: z.number().int(),
   eventSeq: z.number().int().nonnegative().optional(),
   runIds: z.array(Id).optional(),
   deliveredImageHandling: threadSendFields.shape.imageHandling,
 });
+const threadSendResult = z.union([
+  threadSendReceipt.extend({ taskId: Id, runId: Id }),
+  threadSendReceipt.extend({ modelRequired: z.literal(true) }),
+]);
 
 const spaceName = z.string().trim().min(1).max(60);
 
@@ -591,6 +597,8 @@ export const appContract = {
   bots: {
     list: oc.output(z.array(BotSchema)),
     listArchived: oc.output(z.array(BotSchema)),
+    holdingSummary: oc.output(z.array(BotHoldingSummarySchema)),
+    t3Sessions: oc.input(z.object({ botId: Id })).output(z.array(BotT3SessionSchema)),
     get: oc.input(botId).output(BotSchema),
     create: oc.input(CreateBotInput).output(BotSchema),
     duplicate: oc.input(botId).output(BotSchema),
@@ -940,6 +948,19 @@ export const appContract = {
       )
       .output(z.object({ runId: Id })),
   },
+  holdings: {
+    list: oc.input(z.object({ botId: Id })).output(z.array(HoldingListItemSchema)),
+    timeline: oc.input(z.object({ botId: Id, itemId: Id.optional() })).output(
+      z.object({
+        events: z.array(HoldingActivitySchema),
+        sessions: z.array(BotT3SessionSchema),
+        waitingRunId: Id.nullable(),
+      }),
+    ),
+    reassign: oc
+      .input(z.object({ botId: Id, itemId: Id, toBotId: Id }))
+      .output(ScratchpadItemSchema),
+  },
   scratchpad: {
     list: oc
       .input(
@@ -955,6 +976,7 @@ export const appContract = {
       .input(
         z.object({
           itemId: Id,
+          expectedStatus: ScratchpadItemStatusSchema.optional(),
           title: z.string().min(1).max(200).optional(),
           status: ScratchpadItemStatusSchema.optional(),
           notes: z.string().max(4_000).optional(),
@@ -1073,6 +1095,16 @@ export const appContract = {
   mcp: {
     servers: {
       list: oc.output(z.array(McpServerSchema)),
+      localT3: oc.output(z.enum(["ready", "connected", "manage"]).nullable()),
+      localT3Setup: oc.output(
+        z.enum(["ready", "connected", "manage", "missing", "offline"]).nullable(),
+      ),
+      resumeLocalT3: oc
+        .input(z.object({ botId: Id, messageId: Id }))
+        .output(z.enum(["pending", "resumed", "unavailable", "dismissed"])),
+      prepareLocalT3: oc
+        .input(z.object({ shareCodingTools: z.literal(true) }).optional())
+        .output(z.object({ id: Id })),
       check: oc.input(z.object({ id: Id })).output(McpServerHealthSchema),
       create: oc.input(McpServerConfigInput).output(McpServerSchema),
       setTools: oc
@@ -1101,6 +1133,7 @@ export const appContract = {
         .output(McpServerSchema),
       remove: oc.input(z.object({ id: Id })).output(z.object({ ok: z.literal(true) })),
     },
+    t3Session: oc.input(T3SessionInputSchema).output(T3SessionPageSchema),
     assignments: {
       list: oc.input(botId).output(z.array(BotMcpServerSchema)),
       all: oc.output(z.array(BotMcpServerSchema)),

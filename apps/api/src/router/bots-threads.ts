@@ -19,12 +19,14 @@ import {
   requestClaimedComputerStop,
   saveComputerBeforeStop,
   stoppedComputerControl,
+  summarizeBotHoldings,
   toComputerRef,
 } from "@rakazo/adapters";
 import type { Actor, Bot, ProductEvent } from "@rakazo/contracts";
 import {
   BOT_CREATION_NOT_WRITTEN_REASON,
   BOT_INSTRUCTIONS_CONFLICT_REASON,
+  BotRoleSchema,
   DelegatedApprovalAction,
   isBotCreationSpawnKey,
   normalizeCreateBotProfile,
@@ -32,12 +34,15 @@ import {
   resolveThinkingDefault,
   ThinkingLevelSchema,
   usableModelId,
+  WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import {
   ACTIVE_RUN_STATUSES,
   CALL_CLIENT_NONCE_PREFIX,
   COMPUTER_ACTIVE_RUN_STATUSES,
   callClientNonce,
+  isBackgroundRunTrigger,
+  modelConnectionBlocks,
   THREAD_HIDDEN_RUN_TRIGGERS,
 } from "@rakazo/core";
 import type { BotSettingsRow } from "@rakazo/db";
@@ -81,18 +86,19 @@ import {
   commitBotUpdate,
 } from "../bot-update.js";
 import { validateModelBinding } from "../model-bindings.js";
+import { chiefWelcomeBlocks } from "../onboarding.js";
 import { mapSpaceLifecycleError } from "../space-lifecycle-error.js";
 import { assertTeachingSendAllowed } from "../taught-skills.js";
 import { readThinkingCapabilities } from "../thinking-defaults.js";
 import { clearThreadConversation } from "../thread-clear.js";
 import {
-  isBackgroundRun,
-  isPeerRun,
   loadMessagePage,
   projectPeerThreadEvent,
   projectThreadEventPageFallback,
   projectThreadPageFallbacks,
+  projectWorkPoolThreadEvent,
   shouldForwardBackgroundThreadEvent,
+  threadEventRunTrigger,
 } from "../thread-message-pages.js";
 import {
   reactToThreadMessage,
@@ -371,26 +377,33 @@ function duplicateBotName(name: string) {
   return `${name.slice(0, 75)} copy`;
 }
 
-export function createBotAndThreadRoutes({
-  agentSkills,
-  codexCatalog,
-  createRoutineTestRun,
-  deps,
-  groupRepos,
-  groupRunTeardown,
-  imageAdmission,
-  refreshExpiredCredential,
-  repos,
-  routineTestTarget,
-  sendComposerMessage,
-  stopCancelledGroupRuns,
-  procedures: { authed, newWork },
-}: RouterBindings) {
+import { createBotT3SessionsRoute } from "./holdings.js";
+
+export function createBotAndThreadRoutes(bindings: RouterBindings) {
+  const {
+    agentSkills,
+    codexCatalog,
+    createRoutineTestRun,
+    deps,
+    groupRepos,
+    groupRunTeardown,
+    imageAdmission,
+    refreshExpiredCredential,
+    repos,
+    routineTestTarget,
+    sendComposerMessage,
+    stopCancelledGroupRuns,
+    procedures: { authed, newWork },
+  } = bindings;
   return {
     bots: {
       list: authed.bots.list.handler(async ({ context }) => repos.listBots(context.actor)),
       listArchived: authed.bots.listArchived.handler(async ({ context }) =>
         repos.listBots(context.actor, { archived: true }),
+      ),
+      t3Sessions: createBotT3SessionsRoute(bindings),
+      holdingSummary: authed.bots.holdingSummary.handler(async ({ context }) =>
+        summarizeBotHoldings(deps.prisma, context.actor),
       ),
       get: authed.bots.get.handler(async ({ context, input }) => {
         const found = (await repos.listBots(context.actor)).find((bot) => bot.id === input.botId);
@@ -398,11 +411,21 @@ export function createBotAndThreadRoutes({
         return found;
       }),
       create: newWork.bots.create.handler(async ({ context, input }) => {
+        const firstChief = input.spawnKey === "onboarding:first";
+        const needsModel = firstChief && (await modelSetup(deps, context.actor)).needsModel;
         let bot: Bot;
         try {
           bot = await repos.createBot(context.actor, {
             ...input,
             ...normalizeCreateBotProfile(input),
+            ...(firstChief && {
+              initialMessage: {
+                role: "bot" as const,
+                blocks: needsModel
+                  ? [...chiefWelcomeBlocks, ...modelConnectionBlocks]
+                  : chiefWelcomeBlocks,
+              },
+            }),
           });
         } catch (error) {
           if (error instanceof ComputerLimitError && isBotCreationSpawnKey(input.spawnKey))
@@ -412,11 +435,12 @@ export function createBotAndThreadRoutes({
             });
           throw mapSpaceLifecycleError(error);
         }
-        await enqueueBotIntroRun(deps, context.actor, bot, context.acceptLanguage).catch(
-          (error) => {
-            getLogger().error("bot intro run enqueue", error);
-          },
-        );
+        if (!firstChief)
+          await enqueueBotIntroRun(deps, context.actor, bot, context.acceptLanguage).catch(
+            (error) => {
+              getLogger().error("bot intro run enqueue", error);
+            },
+          );
         return bot;
       }),
       duplicate: newWork.bots.duplicate.handler(async ({ context, input }) => {
@@ -436,6 +460,7 @@ export function createBotAndThreadRoutes({
             notifyOnFinish: source.notifyOnFinish,
             color: source.color,
             computerMode: source.computer?.scope === "dedicated" ? "dedicated" : "team",
+            role: BotRoleSchema.catch("general").parse(source.role),
             modelProvider: source.modelProvider,
             modelId: source.modelId,
             modelCredentialId: source.modelCredentialId,
@@ -844,6 +869,7 @@ export function createBotAndThreadRoutes({
               ? { teamChatAmbientEnabled: input.teamChatAmbientEnabled }
               : {}),
             ...(input.teamChatRules !== undefined ? { teamChatRules: input.teamChatRules } : {}),
+            ...(input.role !== undefined ? { role: input.role } : {}),
             ...(input.disabledBuiltinTools !== undefined
               ? { disabledBuiltinTools: input.disabledBuiltinTools }
               : {}),
@@ -1303,8 +1329,7 @@ export function createBotAndThreadRoutes({
       ),
       subscribe: authed.threads.subscribe.handler(async function* ({ context, input }) {
         const target = await resolveThreadTarget(deps.prisma, context.actor, input);
-        const peerRunCache = new Map<string, Promise<boolean>>();
-        const backgroundRunCache = new Map<string, Promise<boolean>>();
+        const runTriggerCache = new Map<string, Promise<string | undefined>>();
         const follow = deps.events.follow(
           target.threadId,
           input.cursor,
@@ -1370,15 +1395,17 @@ export function createBotAndThreadRoutes({
               });
               sourceRunId = source?.runId ?? undefined;
             }
-            if (await isPeerRun(deps.prisma, sourceRunId, peerRunCache)) {
-              const visible = projectPeerThreadEvent(event);
-              if (!visible) continue;
+            const trigger = await threadEventRunTrigger(deps.prisma, sourceRunId, runTriggerCache);
+            const visible =
+              trigger === "bot_message"
+                ? projectPeerThreadEvent(event)
+                : trigger === WORK_POOL_TRIGGER
+                  ? projectWorkPoolThreadEvent(event)
+                  : isBackgroundRunTrigger(trigger) && !shouldForwardBackgroundThreadEvent(event)
+                    ? null
+                    : event;
+            if (visible)
               yield projectThreadEventPageFallback(visible, context.supportsWebsiteLoginCard);
-              continue;
-            } else if (await isBackgroundRun(deps.prisma, sourceRunId, backgroundRunCache)) {
-              if (!shouldForwardBackgroundThreadEvent(event)) continue;
-            }
-            yield projectThreadEventPageFallback(event, context.supportsWebsiteLoginCard);
           }
         } finally {
           // Not awaited: closing can queue behind a read that the abort has not landed on yet.

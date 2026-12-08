@@ -39,7 +39,7 @@ export function BotPackageImport({
   onImported(): void;
   onOpen(botId: string): void;
   onConnections(): void;
-  onCancel(): void;
+  onCancel?(): void;
 }) {
   const { t } = useLingui();
   const backupOmissionLabels: Record<AgentBackupOmissionReason, string> = {
@@ -192,14 +192,16 @@ export function BotPackageImport({
   }
   return (
     <section className="space-y-4" data-testid="bot-package-import">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-base font-medium">
-          <Trans>Import bot</Trans>
-        </h2>
-        <Button variant="ghost" onClick={onCancel}>
-          <Trans>Close</Trans>
-        </Button>
-      </div>
+      {onCancel ? (
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-base font-medium">
+            <Trans>Import bot</Trans>
+          </h2>
+          <Button variant="ghost" onClick={onCancel}>
+            <Trans>Close</Trans>
+          </Button>
+        </div>
+      ) : null}
       {phase !== "completed" ? (
         <>
           {backup ? (

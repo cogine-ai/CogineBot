@@ -7,6 +7,8 @@ describe("built-in bot templates", () => {
       {
         templateId: "research-v1",
         version: 1,
+        color: "#6AA8F0::shape_3",
+        role: "general",
         name: "资料研究",
         title: "查证资料并给出来源",
         description: "围绕问题检索资料、核对关键事实，整理有出处的结论。",
@@ -18,6 +20,8 @@ describe("built-in bot templates", () => {
       {
         templateId: "documents-v1",
         version: 1,
+        color: "#A982F0::shape_6",
+        role: "general",
         name: "文档整理",
         title: "把材料整理成可交付文档",
         description: "整理用户提供的材料，保留原意、出处和待确认项。",
@@ -29,6 +33,8 @@ describe("built-in bot templates", () => {
       {
         templateId: "email-draft-v1",
         version: 1,
+        color: "#F08DB6::shape_10",
+        role: "general",
         name: "邮件草稿",
         title: "整理邮件并准备回复",
         description: "归纳邮件上下文，起草供用户审阅的回复。",
@@ -38,36 +44,51 @@ describe("built-in bot templates", () => {
         requiredApps: [{ anyOf: ["gmail", "outlook-mail"], optional: true }],
       },
       {
+        templateId: "product-v1",
+        version: 1,
+        color: "#F3AE6F::shape_4",
+        role: "product",
+        name: "产品",
+        title: "把想法变成需求并验收结果",
+        description: "帮你把想法说清楚，调研后给出方案，写成需求交给开发，最后按用户体验验收。",
+        instructions: "",
+        examplePrompt: "我觉得搜索不太好用，帮我看看该怎么改。",
+        requiredApps: [],
+      },
+      {
         templateId: "coding-v1",
         version: 1,
+        color: "#A5ADEB::shape_1",
+        role: "coding",
         name: "编程",
         title: "实现并验证代码改动",
         description: "处理代码任务，提供可复现的验证结果。",
-        instructions:
-          "你负责把一件代码工作做到底。用 skill_read 读取「派活与验收」，将实现、自验和换模型独立审查一次交给编码会话，按完成标准读回交付后直接向用户汇报。",
+        instructions: "",
         examplePrompt: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
+        requiredApps: [],
+      },
+      {
+        templateId: "review-v1",
+        version: 1,
+        color: "#A982F0::shape_8",
+        role: "review",
+        name: "审查",
+        title: "审查代码改动",
+        description: "对照需求审查 PR 并给出结论，把可复现的问题交回编程。",
+        instructions: "",
+        examplePrompt: "对照需求审查这个 PR，列出会影响结果的问题。",
         requiredApps: [],
       },
       {
         templateId: "testing-v1",
         version: 1,
+        color: "#8DC9AC::shape_0",
+        role: "testing",
         name: "测试",
         title: "独立验收并反馈问题",
-        description: "从行为基线写用例，跑回归并把问题交回开发。",
-        instructions:
-          "用户明确委托时，用 skill_read 读取「独立验收」，只读验证指定候选并向委托人一次交回问题和证据。",
+        description: "按验收标准逐条检查交来的改动，把结论交回请求方。",
+        instructions: "",
         examplePrompt: "按已确认的行为验收这项改动，给我可复现的测试结果。",
-        requiredApps: [],
-      },
-      {
-        templateId: "coordinator-v1",
-        version: 1,
-        name: "主 Bot",
-        title: "把整件任务交给负责人",
-        description: "接收需求，交给一个合适的 Bot 负责到底。",
-        instructions:
-          "你是用户的任务入口。用 skill_read 读取「任务协调」，把目标和完成标准一次交给一个合适的 Bot。转交成功后结束，由接手的 Bot 直接向用户汇报。",
-        examplePrompt: "把这项改动交给合适的 Bot，让它做好后直接告诉我结果。",
         requiredApps: [],
       },
     ]);
@@ -83,6 +104,14 @@ describe("template creation drafts", () => {
     expect(botTemplateDraft(template).computerMode).toBe("dedicated");
   });
 
+  it("carries the template's role into the draft", () => {
+    expect(botTemplateDraft(getBotTemplate("product-v1", 1)!).role).toBe("product");
+    expect(botTemplateDraft(getBotTemplate("coding-v1", 1)!).role).toBe("coding");
+    expect(botTemplateDraft(getBotTemplate("review-v1", 1)!).role).toBe("review");
+    expect(botTemplateDraft(getBotTemplate("testing-v1", 1)!).role).toBe("testing");
+    expect(botTemplateDraft(null).role).toBe("general");
+  });
+
   it("keeps edits independent from immutable templates and blank defaults", () => {
     const template = getBotTemplate("research-v1", 1)!;
     const draft = botTemplateDraft(template);
@@ -94,6 +123,7 @@ describe("template creation drafts", () => {
         "先明确研究问题和时间范围。优先一手资料，区分事实、推断和未知；关键结论附来源与日期。需要账号或付费资源时沿产品确认流程，不自行发布。",
       notifyOnFinish: true,
       computerMode: "team",
+      role: "general",
     });
     draft.instructions = "  My edited rules.  ";
     expect(botTemplateDraft(template).instructions).toBe(
@@ -106,6 +136,7 @@ describe("template creation drafts", () => {
       instructions: "",
       notifyOnFinish: true,
       computerMode: "team",
+      role: "general",
     });
     expect(() => {
       (template as { name: string }).name = "Changed";

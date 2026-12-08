@@ -24,6 +24,7 @@ import {
   createComputerActiveLimitRecovery,
   createConnectorStack,
   createGroupRunTeardownRecovery,
+  createHoldingTimerPrecheck,
   createJobReconciler,
   createMessagingContextLoader,
   createPostgresReconciliationLeadership,
@@ -31,11 +32,14 @@ import {
   createRunExecutor,
   createRunSandbox,
   createRunSecretWriter,
+  createT3ThreadReader,
   createTicketChangeNotifier,
   createWebProvider,
+  createWorkPool,
   databaseCapacityBackoffMs,
   drainRuns,
   ExpoPushProvider,
+  GitHubWorkPool,
   GraphileJobPublisher,
   InMemoryJobQueue,
   InstalledConnectorProvider,
@@ -44,6 +48,7 @@ import {
   isPipedreamEnabled,
   LocalAgentHomeStore,
   LocalArtifactStore,
+  loadWorkPoolConfig,
   McpConnector,
   McpOAuthBroker,
   messagingEnvFromProcess,
@@ -59,12 +64,15 @@ import {
   RunWorkerHost,
   reconcileCloudAgents,
   reconcileComputerUpdates,
+  reconcileHoldings,
+  reconcileT3ThreadWatches,
   resolveDeploymentModel,
   resolvePiSessionRoot,
   resolveSandboxProvider,
   ScriptedAgentRuntime,
   SpaceMemoryProviderResolver,
   sandboxProviderOptionsFromEnv,
+  startT3PushWatcher,
   withRunWorker,
   withSecretPersistence,
 } from "@rakazo/adapters";
@@ -88,6 +96,10 @@ import { MarkdownMemoryStore } from "@rakazo/memory";
 const logger = createRootLogger(SERVICE_NAMES.worker);
 
 async function main() {
+  const workPoolConfig = await loadWorkPoolConfig(
+    process.env,
+    process.env.WAKEUP_DRIVER !== "memory",
+  );
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error("DATABASE_URL is required");
   const poolMax = parsePositiveInteger(process.env.DB_POOL_MAX, 8);
@@ -230,6 +242,20 @@ async function main() {
   const runs = new RunStarter(realtime, { signal: shutdown.signal });
   const jobs: JobPublisher =
     inMemoryJobs ?? new RunJobPublisher(prisma, new GraphileJobPublisher(pool, prisma), runs);
+  // Shared with the reconciler and work pool so stuck/handoff notices use the same push path.
+  const notifications = new ExpoPushProvider(dataDir, (sessionId) =>
+    pushSessionExpiresAt(prisma, sessionId),
+  );
+  const workPool =
+    workPoolConfig &&
+    createWorkPool({
+      config: workPoolConfig.config,
+      provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+      prisma,
+      jobs,
+      events,
+      notifications,
+    });
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
     jobs,
@@ -238,10 +264,17 @@ async function main() {
   });
   // One provider instance so emulator launches and polls share the same Map.
   const cloudAgent = createCloudAgentConnection();
-  // Shared with the reconciler so a stuck wait uses the same push path as a finish notice.
-  const notifications = new ExpoPushProvider(dataDir, (sessionId) =>
-    pushSessionExpiresAt(prisma, sessionId),
-  );
+  // Watched T3 threads use push when an events session is configured.
+  const t3Push = startT3PushWatcher({
+    prisma,
+    jobs,
+    events,
+    tokenFile: process.env.T3_EVENTS_TOKEN_FILE?.trim() || undefined,
+    catalogOrigin: process.env.T3_EVENTS_ORIGIN?.trim(),
+    defaultEffort: process.env.T3_DEFAULT_THINKING_EFFORT,
+    connector: mcp,
+    allowPrivateEndpoint,
+  });
   const executor = createRunExecutor({
     prisma,
     runtime,
@@ -256,6 +289,7 @@ async function main() {
     home,
     artifacts,
     connector: stack.connector,
+    t3ModelContext: (context) => t3Push.modelContext(mcp.offeredMcpOrigins(context)),
     connectors: stack.connector,
     listConnectedPluginSlugs: async (userId) => {
       const provider = await integrationSettings.resolve("composio");
@@ -285,6 +319,7 @@ async function main() {
     jobs,
     events,
     onTicketChange: ticketChanges,
+    workPool,
     ticketBoardEnabled,
     messaging: messaging ? createMessagingContextLoader(prisma) : undefined,
     web: createWebProvider(),
@@ -315,6 +350,13 @@ async function main() {
         shutdown.abort();
       },
     );
+  const holdingBeforeTimerWake = createHoldingTimerPrecheck({
+    ...(workPool
+      ? {
+          hasScopeUpdate: ({ botId, spaceId }) => workPool.hasStageUpdatesForBot(botId, spaceId),
+        }
+      : {}),
+  });
   const jobHandlers = createBackgroundJobHandlers({
     nativeEvents,
     executor,
@@ -334,6 +376,12 @@ async function main() {
     messaging,
     artifacts,
     cloudAgent,
+    notifications,
+    holdingBeforeTimerWake,
+    t3Watch: {
+      readThread: createT3ThreadReader({ prisma, connector: mcp }),
+      pushHealthy: () => t3Push.healthy(),
+    },
   });
   const reconciler = createJobReconciler({
     prisma,
@@ -342,6 +390,16 @@ async function main() {
     notifications,
     leadership: createPostgresReconciliationLeadership(pool),
     reconcileCloudAgents: () => reconcileCloudAgents({ prisma, jobs, cloudAgent }),
+    reconcileT3Watches: () => reconcileT3ThreadWatches({ prisma, jobs }),
+    reconcileHoldings: async () => {
+      await reconcileHoldings({
+        prisma,
+        jobs,
+        events,
+        notifications,
+        beforeTimerWake: holdingBeforeTimerWake,
+      });
+    },
     reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
     reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
     reconcileGroupRunTeardowns: createGroupRunTeardownRecovery({ prisma, sandbox }).reconcile,
@@ -356,7 +414,9 @@ async function main() {
     shutdown.abort();
     stopPromise = (async () => {
       try {
+        await workPool?.stop();
         await reconciler.stop();
+        await t3Push.stop();
         await jobHost.stop();
         runDrain.end();
         await executor.closeRemoteMcpSessions();
@@ -428,6 +488,7 @@ async function main() {
   }
   if (stopping) return;
   reconciler.start();
+  workPool?.start();
 
   logger.info("worker ready", { degraded: secrets.describe().capabilities.degraded ?? false });
 }

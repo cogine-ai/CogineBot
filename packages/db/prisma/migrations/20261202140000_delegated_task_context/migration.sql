@@ -1,0 +1,5 @@
+ALTER TABLE "t3_thread_bindings"
+  ADD COLUMN "skillNames" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+  ADD COLUMN "toolIds" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
+
+ALTER TABLE "runs" ADD COLUMN "contextUsage" JSONB;

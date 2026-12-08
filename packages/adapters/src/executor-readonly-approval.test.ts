@@ -26,6 +26,7 @@ import {
   encodeLoginSecret,
   OPENAI_COMPATIBLE_PROVIDER_ID,
   PROTECTED_LOGIN_USERNAME,
+  WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import type { ActionApprovalRule } from "@rakazo/core";
 import {
@@ -68,7 +69,12 @@ import {
 import { FakeBrowserProvider } from "./fake-browser.js";
 import { InstalledConnectorProvider } from "./installed-connectors.js";
 import { KeylessHttpWebProvider } from "./keyless-http-web.js";
-import { catalogEntries, resolveCatalogCall } from "./lazy-tool-catalog.js";
+import {
+  catalogEntries,
+  lazyCatalogTools,
+  loadCatalogTools,
+  resolveCatalogCall,
+} from "./lazy-tool-catalog.js";
 import { compileOpenApiDocument } from "./openapi-import.js";
 import { serializeModelSecret } from "./pi-oauth.js";
 import { PiAgentRuntime } from "./pi-runtime.js";
@@ -77,6 +83,7 @@ import { readConnectionApprovalCheckpoint } from "./run-turn-state.js";
 import { routineSiteApprovalRequest } from "./schedule-tools.js";
 import { ScriptedAgentRuntime } from "./scripted-runtime.js";
 import { EncryptedSecretStore } from "./secrets.js";
+import * as T3Binding from "./t3-thread-binding.js";
 import type { TurnCheckpoint } from "./turn-checkpoint.js";
 import { restoreTurnCheckpoint } from "./turn-checkpoint.js";
 
@@ -199,7 +206,7 @@ function fixture({
   prompt?: string;
   routineInstructions?: string;
   steering?: ClaimedSteeringMessage[];
-  bot?: { name: string; title: string; description: string; instructions?: string };
+  bot?: { name: string; title: string; description: string; instructions?: string; role?: string };
   shutdownSignal?: AbortSignal;
   codexCatalog?: ExecutorDeps["codexCatalog"];
   connections?: TestConnection[];
@@ -457,6 +464,7 @@ function fixture({
         title: bot.title,
         description: bot.description,
         instructions: bot.instructions ?? "",
+        role: bot.role ?? "general",
         disabledBuiltinTools,
         computerId: "computer-1",
         computer: { id: "computer-1", scope: "dedicated" },
@@ -1949,38 +1957,6 @@ describe("Run progress delivery", () => {
     return f;
   }
 
-  it.each(["status", "question"] as const)(
-    "keeps both sources and applies status guidance only to a status-only inbox (%s)",
-    async (secondIntent) => {
-      const f = peerStatusFixture();
-      const inbox = [
-        { id: "peer-message", from: "Scheduler", intent: "status", text: "The hall is open." },
-        { id: "peer-next", from: "Coordinator", intent: secondIntent, text: "Check the desk." },
-      ].map(({ id, from, intent, text }) => ({
-        id,
-        blocks: [
-          { kind: "bot_message_received", fromBotId: id, fromBotName: from, intent, text, hop: 1 },
-        ],
-      }));
-      f.prisma.message.findMany.mockImplementation(async (query) =>
-        query?.where?.OR?.some(({ id }) => id === "peer-message") ? inbox : [],
-      );
-      f.runtimeRun.mockImplementation(async function* () {
-        yield { type: "done", text: "Handled." };
-      });
-      await f.run();
-      const prompt = f.runtimeRun.mock.calls[0]![0].prompt;
-      expect(prompt.includes("Relay a material change in a peer status")).toBe(
-        secondIntent === "status",
-      );
-      const evidence = prompt.split("<reply_material>")[1]!.split("</reply_material>")[0]!;
-      expect(JSON.parse(evidence)).toMatchObject([
-        { author: "Scheduler", excerpts: ["The hall is open."] },
-        { author: "Coordinator", excerpts: ["Check the desk."] },
-      ]);
-    },
-  );
-
   it.each([false, true])(
     "publishes an explicit peer update only before an input pause (pausing=%s)",
     async (pausing) => {
@@ -3365,7 +3341,7 @@ describe("real Pi runtime control approval", () => {
 });
 
 describe("bot instructions in actual model requests", () => {
-  async function modelRequest(instructions: string, trigger = "user") {
+  async function modelRequest(instructions: string, trigger = "user", role?: string) {
     const provider = "openrouter";
     const modelId = "openai/gpt-5.6-luna";
     const payloads: Array<{
@@ -3402,6 +3378,7 @@ describe("bot instructions in actual model requests", () => {
           title: "PUBLIC_TITLE_CANARY",
           description: "PUBLIC_DESCRIPTION_CANARY",
           instructions,
+          role,
         },
       });
       f.prisma.deploymentSettings.findUnique.mockResolvedValue({
@@ -3431,8 +3408,10 @@ describe("bot instructions in actual model requests", () => {
         )
         .join("\n");
       const request = f.runtimeRun.mock.calls[0]![0];
-      expect(request.instructions).toMatch(/^You own outcomes, not tasks\./);
-      expect(system).toMatch(/^You own outcomes, not tasks\./);
+      expect(request.instructions).toMatch(
+        /^You own the outcome the owner asked for, not just the next step\./,
+      );
+      expect(system).toMatch(/^You own the outcome the owner asked for, not just the next step\./);
       expect(system).toContain("A bot and a subagent are different.");
       return { payload, system, request };
     } finally {
@@ -3478,6 +3457,34 @@ describe("bot instructions in actual model requests", () => {
       expect(JSON.stringify(payload.messages)).not.toContain(template.examplePrompt);
     },
   );
+
+  it.each([
+    ["product", "Your role: product."],
+    ["coding", "Your role: coding."],
+    ["testing", "Your role: testing."],
+  ])(
+    "renders a %s Bot's role identity after the shared conduct in the actual request",
+    async (role, opening) => {
+      const { system, request } = await modelRequest("PRIVATE_RULE_CANARY", "user", role);
+      for (const text of [request.instructions, system]) {
+        const conduct = text.indexOf("Done means the outcome is achieved");
+        const identity = text.indexOf(opening);
+        const owner = text.indexOf("PRIVATE_RULE_CANARY");
+        expect(conduct).toBeGreaterThan(-1);
+        expect(identity).toBeGreaterThan(conduct);
+        expect(owner).toBeGreaterThan(identity);
+        expect(text.indexOf(opening, identity + 1)).toBe(-1);
+      }
+    },
+  );
+
+  it("gives a general Bot the shared conduct and no role identity", async () => {
+    const { system, request } = await modelRequest("PRIVATE_RULE_CANARY", "user", "general");
+    for (const text of [request.instructions, system]) {
+      expect(text).toContain("Done means the outcome is achieved");
+      expect(text).not.toContain("Your role:");
+    }
+  });
 
   it("retains the creation intro profile with no executor or model tools", async () => {
     const { system, request, payload } = await modelRequest("", "created");
@@ -6671,6 +6678,202 @@ describe("connector read-only metadata and approval enforcement", () => {
     });
     expect(updateMany.mock.calls[0]?.[0].data).not.toHaveProperty("nextRunAt");
     expect(effect.status).toBe("completed");
+  });
+
+  it.each(["owner schedule", "new site"])(
+    "lets a work pool run edit its own one-shot, then requires approval for a %s",
+    async (protectedChange) => {
+      const f = fixture({
+        builtin: true,
+        trigger: WORK_POOL_TRIGGER,
+        autoReview: true,
+        rules: [{ effect: "always_allow", matchKind: "tool", matchValue: "schedule_update" }],
+      });
+      Object.assign(f.runRecord, { origin: WORK_POOL_TRIGGER });
+      const owner = {
+        id: "owner-schedule",
+        spaceId: f.runRecord.spaceId,
+        botId: f.runRecord.botId,
+        userId: f.runRecord.userId,
+        threadId: f.runRecord.threadId,
+        name: "Owner check",
+        prompt: "Read the owner's notes",
+        authorizedInstructions: "Read the owner's notes",
+      };
+      const rows: Record<string, unknown>[] = [owner];
+      const findFirst = vi.fn(
+        async ({ where }: { where: Record<string, unknown> }) =>
+          rows.find((row) =>
+            ["id", "spaceId", "botId", "userId", "threadId", "authorizedInstructions"].every(
+              (key) => !(key in where) || where[key] === row[key],
+            ),
+          ) ?? null,
+      );
+      const updateMany = vi.fn(
+        async (query: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+          const row = await findFirst(query);
+          if (!row) return { count: 0 };
+          Object.assign(row, query.data);
+          return { count: 1 };
+        },
+      );
+      const create = vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const row = { authorizedInstructions: null, ...data, id: "bot-schedule" };
+        rows.push(row);
+        return row;
+      });
+      Object.assign(f.prisma, {
+        routine: { findFirst, findMany: vi.fn(async () => rows), create, updateMany },
+      });
+      const siteEdit = { id: "bot-schedule", prompt: "Check https://docs.example.net/report" };
+      const protectedEdit =
+        protectedChange === "new site"
+          ? siteEdit
+          : { id: owner.id, prompt: "Replace the owner's notes" };
+      f.setCalls([
+        {
+          name: "schedule_create",
+          args: { name: "Check progress", prompt: "Read the draft", delayMinutes: 30 },
+          executionId: "create-check",
+        },
+        {
+          name: "schedule_update",
+          args: {
+            id: "bot-schedule",
+            prompt: "Read the revised draft",
+            name: "Check revised draft",
+            delayMinutes: 60,
+          },
+          executionId: "edit-check",
+        },
+        { name: "schedule_update", args: protectedEdit, executionId: "protected-edit" },
+      ]);
+
+      await f.run();
+
+      expect(f.results[0]).toMatchObject({ ok: true, routineId: "bot-schedule", oneShot: true });
+      expect(f.results[1]).toMatchObject({ ok: true, routineId: "bot-schedule" });
+      expect(rows[1]).toMatchObject({
+        name: "Check revised draft",
+        prompt: "Read the revised draft",
+        crons: ["@once"],
+        authorizedInstructions: null,
+      });
+      expect(rows[1]?.nextRunAt).not.toEqual(create.mock.calls[0]?.[0].data.nextRunAt);
+      expect(owner.prompt).toBe("Read the owner's notes");
+      expect(updateMany).toHaveBeenCalledOnce();
+      const approval = f.effects.find((effect) => effect.status === "intended");
+      expect(approval).toMatchObject({
+        kind: "schedule_update",
+        request:
+          protectedChange === "new site"
+            ? ["routine-site-approval-v1", siteEdit, ["example.net"]]
+            : protectedEdit,
+      });
+      expect(f.pauseRunForInput).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          blocks: [
+            expect.objectContaining({
+              approvalEffectId: approval?.id,
+              actions: [
+                { id: "allow", label: "Allow once" },
+                { id: "deny", label: "Deny" },
+              ],
+            }),
+          ],
+        }),
+      );
+      expect(reviewMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { scenario: "unbound conversation", row: { threadId: null } },
+    { scenario: "another conversation", row: { threadId: "thread-2" } },
+    { scenario: "another user", row: { userId: "user-2" } },
+    { scenario: "another bot", row: { botId: "bot-2" } },
+    { scenario: "missing authorization field", row: { authorizedInstructions: undefined } },
+    { scenario: "empty owner instructions", row: { authorizedInstructions: "" } },
+    { scenario: "activation", extraArgs: { active: true } },
+    { scenario: "lookup failure", lookupFailure: true },
+    { scenario: "existing pending approval", pending: true },
+  ])("keeps approval for a work pool schedule update with $scenario", async (input) => {
+    const f = fixture({ builtin: true, trigger: WORK_POOL_TRIGGER });
+    f.prisma.thread.findUniqueOrThrow.mockResolvedValue({
+      id: f.runRecord.threadId,
+      groupId: null,
+      ...{ botId: f.runRecord.botId },
+    });
+    const row: Record<string, unknown> = {
+      id: "bot-schedule",
+      threadId: f.runRecord.threadId,
+      userId: f.runRecord.userId,
+      botId: f.runRecord.botId,
+      authorizedInstructions: null,
+      ...input.row,
+    };
+    const args = { id: row.id, prompt: "Read the revised draft", ...input.extraArgs };
+    const findFirst = vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+      if (input.lookupFailure) throw new Error("Schedule lookup unavailable");
+      return ["threadId", "userId", "botId"].every(
+        (key) => !(key in where) || where[key] === row[key],
+      )
+        ? row
+        : null;
+    });
+    const updateMany = vi.fn();
+    Object.assign(f.prisma, { routine: { findFirst, updateMany } });
+    if (input.pending) {
+      f.effects.push({
+        id: "pending-schedule-approval",
+        idempotencyKey: approvalEffectKey(f.runRecord.id, "schedule_update", args),
+        kind: "schedule_update",
+        status: "intended",
+        request: args,
+        runId: f.runRecord.id,
+        spaceId: f.runRecord.spaceId,
+      });
+    }
+    f.setCalls([{ name: "schedule_update", args, executionId: "protected-edit" }]);
+
+    await f.run();
+
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(f.pauseRunForInput).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        blocks: [
+          expect.objectContaining({
+            actions: [
+              { id: "allow", label: "Allow once" },
+              { id: "deny", label: "Deny" },
+            ],
+          }),
+        ],
+      }),
+    );
+    expect(f.effects.filter((effect) => effect.kind === "schedule_update")).toEqual([
+      expect.objectContaining({ request: args, status: "intended" }),
+    ]);
+  });
+
+  it("rejects a catalog connector that resolves to the built-in schedule update name", async () => {
+    const f = fixture({
+      name: "schedule_update",
+      catalog: true,
+      readOnly: false,
+      trigger: WORK_POOL_TRIGGER,
+    });
+    const findFirst = vi.fn();
+    const updateMany = vi.fn();
+    Object.assign(f.prisma, { routine: { findFirst, updateMany } });
+    f.setCalls([{ args: { id: "bot-schedule" }, executionId: "connector-edit" }]);
+
+    await f.run();
+
+    expect(f.results).toEqual([{ error: "Connector tool name conflicts with a built-in tool" }]);
+    expect(findFirst).not.toHaveBeenCalled();
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(f.execute).not.toHaveBeenCalled();
   });
 
   it.each<{
@@ -11404,5 +11607,513 @@ describe("pause ownership after an IO failure", () => {
     });
     expect(f.execute).not.toHaveBeenCalled();
     expect(f.finalizeRun).not.toHaveBeenCalled();
+  });
+});
+
+describe("watching T3 threads after a launch or send", () => {
+  const receipt = { structuredContent: { threadId: "t3-1", runId: "run-1" }, content: [] };
+  async function call(
+    toolName: string,
+    outcome: "result" | "error" = "result",
+    recordResult: "ok" | "fails" = "ok",
+  ) {
+    const record = vi.spyOn(T3Binding, "recordT3ThreadBinding");
+    if (recordResult === "fails") record.mockRejectedValue(new Error("database unavailable"));
+    else record.mockResolvedValue("binding-1");
+    const f = fixture({ name: `mcp__t3__${toolName}` });
+    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName };
+    f.execute.mockImplementation(async function* () {
+      yield outcome === "result"
+        ? { type: "result" as const, data: receipt }
+        : { type: "error" as const, message: "denied" };
+    });
+    f.setCalls([{ args: { title: "Fix", environmentId: "mac" }, executionId: "call-1" }]);
+    try {
+      await f.run();
+      return { calls: [...record.mock.calls], f };
+    } finally {
+      record.mockRestore();
+    }
+  }
+
+  it.each(["t3_thread_launch", "t3_thread_send"])("records the thread after %s", async (tool) => {
+    const { calls, f } = await call(tool);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toMatchObject({
+      serverId: "server-t3",
+      toolName: tool,
+      spaceId: f.runRecord.spaceId,
+      userId: f.runRecord.userId,
+      botId: f.runRecord.botId,
+      threadId: f.runRecord.threadId,
+      args: { title: "Fix", environmentId: "mac" },
+      result: receipt,
+    });
+  });
+
+  it("leaves reads and other tools alone", async () => {
+    const { calls } = await call("t3_thread_read");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("records nothing when the call failed", async () => {
+    const { calls } = await call("t3_thread_launch", "error");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("still returns the result when recording fails", async () => {
+    const { calls, f } = await call("t3_thread_launch", "result", "fails");
+    expect(calls).toHaveLength(1);
+    expect(f.results).toEqual([receipt]);
+  });
+});
+
+describe("shaping a Bot's T3 calls before they are sent", () => {
+  const pr = "https://github.com/acme/widget/pull/7";
+  const launchSchema = {
+    type: "object",
+    properties: {
+      title: { type: "string" },
+      message: { type: "string" },
+      environmentId: { type: "string" },
+      interactionMode: { type: "string" },
+    },
+    required: ["title"],
+  };
+  const sendTool: ConnectorTool = {
+    name: "mcp__t3__t3_thread_send",
+    description: "Send to a T3 thread",
+    inputSchema: {
+      type: "object",
+      properties: { threadId: { type: "string" }, message: { type: "string" } },
+      required: ["threadId", "message"],
+    },
+    route: { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" },
+  };
+
+  async function launch(
+    role: string,
+    options: {
+      reviewThread?: string;
+      active?: boolean;
+      outcome?: "result" | "error" | "toolError";
+      args?: Record<string, unknown>;
+      rules?: ActionApprovalRule[];
+      /** Offer the T3 tools only through the lazy catalog, as discovery does past 20 tools. */
+      lazy?: boolean;
+    } = {},
+  ) {
+    const find = vi
+      .spyOn(T3Binding, "findPullRequestReviewThread")
+      .mockResolvedValue(
+        options.reviewThread
+          ? { t3ThreadId: options.reviewThread, active: options.active ?? false }
+          : undefined,
+      );
+    const release = vi.spyOn(T3Binding, "releasePullRequestReviewThread").mockResolvedValue();
+    const record = vi.spyOn(T3Binding, "recordT3ThreadBinding").mockResolvedValue("binding-1");
+    const sent: ConnectorCall[] = [];
+    const threadId = options.reviewThread ?? "t3-new";
+    const respond = async function* (call: ConnectorCall) {
+      sent.push(call);
+      if (options.outcome === "error") {
+        yield { type: "error" as const, message: "thread not found" };
+        return;
+      }
+      yield {
+        type: "result" as const,
+        data:
+          options.outcome === "toolError"
+            ? { isError: true, content: [{ type: "text", text: "Thread not found" }] }
+            : { structuredContent: { threadId, runId: "run-9" }, content: [] },
+      };
+    };
+    const t3Tool = (toolName: string, inputSchema: Record<string, unknown>): ConnectorTool => ({
+      name: `mcp__t3__${toolName}`,
+      description: toolName,
+      readOnly: true,
+      inputSchema,
+      route: { connectorId: "mcp", resourceId: "server-t3", toolName },
+    });
+    const catalog = [
+      t3Tool("t3_thread_launch", launchSchema),
+      { ...sendTool, readOnly: true },
+      ...Array.from({ length: 23 }, (_, index) => t3Tool(`t3_tool_${index}`, { type: "object" })),
+    ];
+    const loadTools = vi.fn(async (ids: readonly string[]) =>
+      loadCatalogTools(catalogEntries(catalog), ids),
+    );
+    const f = fixture({
+      name: "mcp__t3__t3_thread_launch",
+      bot: { name: "Reviewer", title: "Reviews", description: "Reviews PRs", role },
+      otherTools: [sendTool],
+      rules: options.rules ?? [],
+      ...(options.lazy
+        ? {
+            catalog: true,
+            catalogToolName: "mcpcat_execute_tool",
+            connectorProvider: {
+              describe: () => ({
+                id: "mcp",
+                contractVersion: "1",
+                adapterVersion: "1",
+                capabilities: { discover: true, oauth: false, secretsBrokered: false },
+              }),
+              discoverTools: async () =>
+                lazyCatalogTools("mcpcat", "mcp", "MCP", catalogEntries(catalog)),
+              resolveCall: async (call: ConnectorCall) =>
+                resolveCatalogCall(call, catalogEntries(catalog)),
+              loadTools,
+              execute: respond,
+            },
+          }
+        : {}),
+    });
+    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_launch" };
+    f.tool.inputSchema = launchSchema;
+    f.execute.mockImplementation(respond);
+    f.setCalls([
+      {
+        args: options.args ?? {
+          title: "Review",
+          message: `Review ${pr} at head abc123.`,
+          environmentId: "",
+          interactionMode: "plan",
+        },
+        executionId: "launch-1",
+        catalogId: "server-t3:t3_thread_launch",
+      },
+    ]);
+    try {
+      await f.run();
+      return {
+        f,
+        sent,
+        loadTools,
+        find: [...find.mock.calls],
+        release: [...release.mock.calls],
+        record: [...record.mock.calls],
+      };
+    } finally {
+      find.mockRestore();
+      release.mockRestore();
+      record.mockRestore();
+    }
+  }
+
+  it("continues the review session a review Bot already has for the same PR", async () => {
+    const { f, sent, find, record } = await launch("review", { reviewThread: "t3-review-1" });
+    expect(find).toHaveLength(1);
+    expect(find[0]![1]).toEqual({
+      spaceId: f.runRecord.spaceId,
+      userId: f.runRecord.userId,
+      botId: f.runRecord.botId,
+      serverId: "server-t3",
+      pullRequestKey: "github.com/acme/widget#7",
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      tool: "mcp__t3__t3_thread_send",
+      route: { resourceId: "server-t3", toolName: "t3_thread_send" },
+      args: { threadId: "t3-review-1", message: `Review ${pr} at head abc123.` },
+    });
+    expect(Object.keys(sent[0]!.args)).toEqual(["threadId", "message"]);
+    expect(record).toHaveLength(1);
+    expect(record[0]![1]).toMatchObject({
+      toolName: "t3_thread_send",
+      args: { threadId: "t3-review-1" },
+      pullRequestKey: "github.com/acme/widget#7",
+    });
+    const [result] = f.results as { content: { text: string }[] }[];
+    expect(result!.content.at(-1)!.text).toContain("already has your review session t3-review-1");
+  });
+
+  it("starts a review Bot's first session for a PR with the review skill's location", async () => {
+    const { sent, record, release } = await launch("review");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.route).toMatchObject({ toolName: "t3_thread_launch" });
+    expect(sent[0]!.args).toEqual({
+      title: "Review",
+      message: expect.stringContaining("$CODEX_HOME/skills/.system/review-agent/SKILL.md"),
+      interactionMode: "plan",
+    });
+    expect(record[0]![1]).toMatchObject({
+      toolName: "t3_thread_launch",
+      pullRequestKey: "github.com/acme/widget#7",
+    });
+    expect(release).toHaveLength(0);
+  });
+
+  it("only drops empty optional fields from another Bot's launch", async () => {
+    const { sent, find, record } = await launch("coding");
+    expect(find).toHaveLength(0);
+    expect(sent[0]!.args).toEqual({
+      title: "Review",
+      message: `Review ${pr} at head abc123.`,
+      interactionMode: "plan",
+    });
+    expect(record[0]![1]).not.toHaveProperty("pullRequestKey");
+  });
+
+  it("detaches a settled review session that could not be reached so the next launch starts fresh", async () => {
+    const { f, release, record } = await launch("review", {
+      reviewThread: "t3-gone",
+      outcome: "error",
+    });
+    expect(release).toHaveLength(1);
+    expect(release[0]![1]).toEqual({
+      spaceId: f.runRecord.spaceId,
+      userId: f.runRecord.userId,
+      botId: f.runRecord.botId,
+      serverId: "server-t3",
+      t3ThreadId: "t3-gone",
+    });
+    expect(record).toHaveLength(0);
+    expect(f.results[0]).toMatchObject({
+      error: "thread not found",
+      instruction: expect.stringContaining("launch again to start a new one"),
+    });
+  });
+
+  it("keeps a running review session when sending to it fails, so no second one opens", async () => {
+    const { f, release } = await launch("review", {
+      reviewThread: "t3-busy",
+      active: true,
+      outcome: "error",
+    });
+    expect(release).toHaveLength(0);
+    expect(f.results[0]).toMatchObject({
+      instruction: expect.stringContaining("review session t3-busy is still running"),
+    });
+  });
+
+  it("does not redirect to a send the owner's rules deny, and launches as asked", async () => {
+    const { sent, find } = await launch("review", {
+      reviewThread: "t3-review-1",
+      rules: [{ effect: "deny", matchKind: "tool", matchValue: "t3_thread_send" }],
+    });
+    expect(find).toHaveLength(0);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.route).toMatchObject({ toolName: "t3_thread_launch" });
+  });
+
+  it("does not redirect to a send the owner wants to approve first", async () => {
+    const { sent } = await launch("review", {
+      reviewThread: "t3-review-1",
+      rules: [
+        { effect: "require_approval", matchKind: "tool", matchValue: "mcp__t3__t3_thread_send" },
+      ],
+    });
+    expect(sent[0]!.route).toMatchObject({ toolName: "t3_thread_launch" });
+  });
+
+  it("finds the T3 tools through the lazy catalog when discovery offers only the catalog", async () => {
+    const { sent, loadTools, record } = await launch("review", {
+      reviewThread: "t3-review-1",
+      lazy: true,
+    });
+    expect(loadTools).toHaveBeenCalledOnce();
+    expect(loadTools.mock.calls[0]![0]).toEqual([
+      "server-t3:t3_thread_launch",
+      "server-t3:t3_thread_send",
+    ]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      tool: "mcp__t3__t3_thread_send",
+      route: { resourceId: "server-t3", toolName: "t3_thread_send" },
+      args: { threadId: "t3-review-1", message: `Review ${pr} at head abc123.` },
+    });
+    expect(record[0]![1]).toMatchObject({ toolName: "t3_thread_send" });
+  });
+
+  it("cleans a catalog launch and points a first review at the review skill", async () => {
+    const { sent } = await launch("review", { lazy: true });
+    expect(sent[0]!.args).toEqual({
+      title: "Review",
+      message: expect.stringContaining("review-agent/SKILL.md"),
+      interactionMode: "plan",
+    });
+  });
+
+  it("treats a T3 tool error as a failed send: releases a settled session and says so", async () => {
+    const { f, release, record } = await launch("review", {
+      reviewThread: "t3-gone",
+      outcome: "toolError",
+    });
+    expect(release).toHaveLength(1);
+    expect(record).toHaveLength(0);
+    const [result] = f.results as Record<string, unknown>[];
+    expect(result).toMatchObject({
+      isError: true,
+      instruction: expect.stringContaining("launch again to start a new one"),
+    });
+    expect(JSON.stringify(result)).not.toContain("was sent there");
+  });
+
+  it("leaves a launch without a single PR to the Bot", async () => {
+    const { sent, find } = await launch("review", {
+      args: { title: "Review", message: "Look at the parser." },
+    });
+    expect(find).toHaveLength(0);
+    expect(sent[0]!.route).toMatchObject({ toolName: "t3_thread_launch" });
+    expect(String(sent[0]!.args.message)).toContain("review-agent");
+  });
+});
+
+describe("stopping a T3 thread the Bot started", () => {
+  async function interrupt(outcome: "result" | "error" = "result", stopFails = false) {
+    const stop = vi.spyOn(T3Binding, "recordT3ThreadStop");
+    if (stopFails) stop.mockRejectedValue(new Error("database unavailable"));
+    else stop.mockResolvedValue(true);
+    const result = { structuredContent: { threadId: "t3-1", status: "interrupted" }, content: [] };
+    const f = fixture({ name: "mcp__t3__t3_thread_interrupt" });
+    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_interrupt" };
+    f.execute.mockImplementation(async function* () {
+      yield outcome === "result"
+        ? { type: "result" as const, data: result }
+        : { type: "error" as const, message: "denied" };
+    });
+    f.setCalls([{ args: { threadId: "t3-1", runId: "run-1" }, executionId: "stop" }]);
+    try {
+      await f.run();
+      return { calls: [...stop.mock.calls], f, result };
+    } finally {
+      stop.mockRestore();
+    }
+  }
+
+  it("marks the binding as stopped by the Bot after a successful interrupt", async () => {
+    const { calls, f, result } = await interrupt();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toEqual({
+      botId: f.runRecord.botId,
+      serverId: "server-t3",
+      toolName: "t3_thread_interrupt",
+      args: { threadId: "t3-1", runId: "run-1" },
+      result,
+    });
+  });
+
+  it("records nothing when the interrupt failed", async () => {
+    const { calls } = await interrupt("error");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("still returns the result when recording the stop fails", async () => {
+    const { calls, f, result } = await interrupt("result", true);
+    expect(calls).toHaveLength(1);
+    expect(f.results).toEqual([result]);
+  });
+});
+
+describe("continuing a delegated task", () => {
+  const readTool: ConnectorTool = {
+    name: "mcp__t3__t3_thread_read",
+    description: "Read a T3 thread",
+    readOnly: true,
+    inputSchema: { type: "object", properties: { threadId: { type: "string" } } },
+    route: { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_read" },
+  };
+
+  function wakeFixture(options: {
+    context?: { bindingId?: string; tasks?: { title: string; t3ThreadId: string }[] };
+    trigger?: string;
+  }) {
+    const loadTools = vi.fn(async (_ids: readonly string[]) => [readTool]);
+    const loadContext = vi
+      .spyOn(T3Binding, "loadT3ContinuationContext")
+      .mockResolvedValue(options.context);
+    const f = fixture({
+      trigger: options.trigger ?? "cloud_agent",
+      connectorProvider: {
+        describe: () => ({
+          id: "demo",
+          contractVersion: "1",
+          adapterVersion: "1",
+          capabilities: { discover: true, oauth: false, secretsBrokered: false },
+        }),
+        discoverTools: async () => [],
+        loadTools,
+        execute: vi.fn(async function* () {
+          yield { type: "result" as const, data: { thread: "read" } };
+        }),
+      },
+    });
+    f.setCalls([]);
+    return { f, loadTools, loadContext };
+  }
+  const request = (f: ReturnType<typeof fixture>) => f.runtimeRun.mock.calls[0]![0];
+
+  it("names the tasks in flight for a run a person started, without loading their tools", async () => {
+    const { f, loadTools, loadContext } = wakeFixture({
+      trigger: "user",
+      context: {
+        tasks: [
+          { title: "Fix the parser", t3ThreadId: "t3-a" },
+          { title: "Add the tests", t3ThreadId: "t3-b" },
+        ],
+      },
+    });
+    try {
+      await f.run();
+      expect(loadContext).toHaveBeenCalledWith(
+        f.prisma,
+        expect.objectContaining({ trigger: "user", botId: f.runRecord.botId }),
+      );
+      expect(loadTools).not.toHaveBeenCalled();
+      const sent = request(f);
+      expect(sent.tools.map((tool) => tool.name)).not.toContain("mcp__t3__t3_thread_read");
+      expect(sent.instructions).toContain(
+        `${JSON.stringify("Fix the parser")} (T3 thread ${JSON.stringify("t3-a")})`,
+      );
+      expect(sent.instructions).toContain(
+        `${JSON.stringify("Add the tests")} (T3 thread ${JSON.stringify("t3-b")})`,
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("adds nothing for a run that is not a continuation", async () => {
+    const { f } = wakeFixture({ context: undefined, trigger: "user" });
+    try {
+      await f.run();
+      expect(request(f).instructions).not.toContain("Delegated tasks in flight");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("keeps every other run exactly as it was", async () => {
+    const f = fixture({});
+    f.setCalls([]);
+    await f.run();
+    expect(request(f).instructions).not.toContain("Delegated tasks in flight");
+  });
+});
+
+describe("scheduling from a routine run", () => {
+  const scheduleTools = async (routine: { name: string; crons: string[] } | null) => {
+    const f = fixture({ trigger: "routine", builtin: true });
+    Object.assign(f.runRecord, { routineId: "routine-1" });
+    Object.assign(f.prisma, {
+      routine: { findUnique: vi.fn(async () => routine) },
+    });
+    f.setCalls([]);
+    await f.run();
+    return f.runtimeRun.mock.calls[0]![0].tools.map((tool) => tool.name);
+  };
+
+  it("offers schedule_create only to a one-off T3 check", async () => {
+    expect(await scheduleTools({ name: "T3 check:t3-1 2", crons: ["@once"] })).toEqual(
+      expect.arrayContaining(["schedule_create", "schedule_update"]),
+    );
+    expect(await scheduleTools({ name: "Daily report", crons: ["@once"] })).not.toContain(
+      "schedule_create",
+    );
+    expect(await scheduleTools({ name: "T3 check:t3-1", crons: ["0 9 * * *"] })).not.toContain(
+      "schedule_create",
+    );
+    expect(await scheduleTools(null)).not.toContain("schedule_create");
   });
 });

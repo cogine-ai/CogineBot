@@ -19,8 +19,13 @@ vi.mock("../../lib/rpc", () => ({
   },
 }));
 vi.mock("@lingui/react/macro", () => {
-  const t = (parts: TemplateStringsArray, ...values: unknown[]) =>
-    parts.reduce((text, part, index) => `${text}${index > 0 ? values[index - 1] : ""}${part}`, "");
+  const t = (parts: TemplateStringsArray | { message: string }, ...values: unknown[]) =>
+    "message" in parts
+      ? parts.message
+      : parts.reduce(
+          (text, part, index) => `${text}${index > 0 ? values[index - 1] : ""}${part}`,
+          "",
+        );
   return { useLingui: () => ({ t }), Trans: ({ children }: { children: ReactNode }) => children };
 });
 vi.mock("@rakazo/ui-web", () => ({
@@ -59,7 +64,6 @@ vi.mock("@rakazo/ui-web", () => ({
     variant?: string;
   }) => <button type="button" {...props} />,
 }));
-vi.mock("../ScratchpadSection", () => ({ ScratchpadSection: () => null }));
 vi.mock("../KnowledgeSection", () => ({ KnowledgeSection: () => null }));
 vi.mock("./avatar-studio-popover", () => ({
   AvatarStudioPopover: ({
@@ -102,6 +106,7 @@ const bot = {
   preview: "",
   status: "idle",
   computerMode: "dedicated",
+  role: "general",
   updatedAt: "2026-09-01T00:00:00.000Z",
   createdAt: "2026-09-01T00:00:00.000Z",
   voiceId: null,
@@ -174,6 +179,70 @@ async function renderSettings(onSave: (patch: SavePatch) => Promise<void>, curre
   const tools = container.querySelector<HTMLButtonElement>('[data-page="tools"]')!;
   if (!container.querySelector('[id$="-disabled-tools"]')) await act(async () => tools.click());
 }
+
+async function renderMainSettings(
+  onSave: (patch: SavePatch & { role?: string }) => Promise<void>,
+  currentBot: Bot,
+) {
+  await act(async () => {
+    root.render(
+      <BotSettings
+        bot={currentBot}
+        memoryProviderConfigured={false}
+        onSkillsChange={() => undefined}
+        onSave={async (patch) => {
+          await onSave(patch);
+          return undefined;
+        }}
+        onExport={async () => undefined}
+        onClear={() => undefined}
+      />,
+    );
+  });
+  await flush();
+}
+
+describe("BotSettings role", () => {
+  const select = () => container.querySelector<HTMLSelectElement>('select[id$="-role"]')!;
+
+  const roles = ["general", "product", "coding", "review", "testing"] as const;
+
+  it.each(roles)("opens and closes a %s Bot without saving", async (role) => {
+    const onSave = vi.fn(async () => undefined);
+    await renderMainSettings(onSave, { ...bot, role });
+
+    expect(select().value).toBe(role);
+    expect([...select().options].map((option) => option.value)).toEqual(roles);
+    expect([...select().options].map((option) => option.textContent)).toEqual([
+      "General",
+      "Product",
+      "Coding",
+      "Review",
+      "Testing",
+    ]);
+    await act(async () => root.render(null));
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it.each(roles)("saves only the role when changed to %s", async (role) => {
+    const onSave = vi.fn(async () => undefined);
+    await renderMainSettings(onSave, { ...bot, role: role === "general" ? "testing" : "general" });
+
+    await act(async () => {
+      const element = select();
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(
+        element,
+        role,
+      );
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledWith({ role });
+    expect(select().value).toBe(role);
+  });
+});
 
 describe("BotSettings disabled tools", () => {
   it("omits the disabled-tool list from an unrelated save", async () => {

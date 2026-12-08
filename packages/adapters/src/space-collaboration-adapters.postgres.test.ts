@@ -402,7 +402,7 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
       } as unknown as ExecutorDeps);
       try {
         await executor.continueRun(delivery.id, "handoff-worker");
-        expect(runScript.mock.calls[0]?.[0].prompt).toContain("Own the task through completion");
+        expect(runScript.mock.calls[0]?.[0].prompt).toContain("This is a whole-task handoff.");
         expect(runScript.mock.calls[0]?.[0].prompt).not.toContain("ordinary reply");
         expect(await prisma.run.findUniqueOrThrow({ where: { id: ordinary.id } })).toMatchObject({
           status: "queued",

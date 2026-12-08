@@ -1,0 +1,260 @@
+import { useLingui } from "@lingui/react/macro";
+import { ORPCError } from "@orpc/client";
+import { useExternalLinkOpener } from "@rakazo/chat-ui/web";
+import type { T3SessionEntry, T3SessionPage, T3SessionRef } from "@rakazo/contracts";
+import { t3SessionLink } from "@rakazo/contracts";
+import { Button, cn } from "@rakazo/ui-web";
+import { ExternalLink, TriangleAlert, X } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { rpc } from "../lib/rpc";
+import { transcriptIsNearEnd } from "../lib/transcript-scroll";
+import { T3ActivityEntry, T3CommandGroup } from "./T3ActivityEntry";
+import { groupT3Activity } from "./t3-activity";
+
+const statusColor: Record<T3SessionPage["status"], string> = {
+  running: "bg-foreground",
+  blocked: "bg-warning",
+  completed: "bg-success",
+  failed: "bg-destructive",
+};
+
+export function T3SessionPanel({
+  session,
+  spaceId,
+  onClose,
+}: {
+  session: T3SessionRef;
+  spaceId: string;
+  onClose: () => void;
+}) {
+  const { t, i18n } = useLingui();
+  const { open, dialog } = useExternalLinkOpener();
+  const titleId = useId();
+  const [page, setPage] = useState<T3SessionPage>();
+  const [error, setError] = useState<"denied" | "connection">();
+  const [retrying, setRetrying] = useState(false);
+  const retry = useRef<() => void>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const followOutput = useRef(true);
+  const { environmentId, threadId } = session;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let afterPosition = -1;
+    let finalSweep = false;
+    const entries = new Map<number, T3SessionEntry>();
+    setError(undefined);
+    setPage(undefined);
+    setRetrying(false);
+    followOutput.current = true;
+
+    async function read() {
+      try {
+        const next = await rpc.mcp.t3Session(
+          { environmentId, threadId, afterPosition },
+          { signal: controller.signal, context: { spaceId } },
+        );
+        if (controller.signal.aborted) return;
+        setError(undefined);
+        for (const entry of next.entries) entries.set(entry.position, entry);
+        const timeline = [...entries.values()].sort((a, b) => a.position - b.position);
+        const live = next.status === "running" || next.status === "blocked";
+        if (live) finalSweep = false;
+        const skippedActive = timeline.find(
+          (entry) => entry.active && entry.position <= afterPosition,
+        );
+        const rewind = !live && !finalSweep && skippedActive;
+        const reconciling = Boolean(rewind || (finalSweep && next.nextPosition !== null));
+        setPage((previous) => ({
+          ...next,
+          status: reconciling ? (previous?.status ?? "running") : next.status,
+          entries: timeline,
+        }));
+        if (rewind) {
+          // Re-read once before showing the terminal state, even if T3 still marks an item active.
+          finalSweep = true;
+          afterPosition = rewind.position - 1;
+          timer = setTimeout(read, 0);
+        } else if (next.nextPosition !== null) {
+          afterPosition = next.nextPosition;
+          timer = setTimeout(read, 0);
+        } else if (live) {
+          // An earlier command can finish after we have paged past it.
+          if (skippedActive) afterPosition = skippedActive.position - 1;
+          timer = setTimeout(read, 2_500);
+        }
+      } catch (cause) {
+        if (controller.signal.aborted) return;
+        if (
+          cause instanceof ORPCError &&
+          (cause.code === "NOT_FOUND" ||
+            cause.code === "FORBIDDEN" ||
+            cause.code === "UNAUTHORIZED")
+        ) {
+          setPage(undefined);
+          setError("denied");
+          return;
+        }
+        setError("connection");
+      } finally {
+        if (!controller.signal.aborted) setRetrying(false);
+      }
+    }
+
+    retry.current = () => {
+      setRetrying(true);
+      void read();
+    };
+    void read();
+    return () => {
+      retry.current = null;
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [environmentId, threadId, spaceId]);
+
+  useLayoutEffect(() => {
+    if (scroll.current && followOutput.current)
+      scroll.current.scrollTop = scroll.current.scrollHeight;
+  }, [page]);
+
+  const labels = {
+    running: t`In progress`,
+    blocked: t`Blocked`,
+    completed: t`Completed`,
+    failed: t`Failed`,
+  };
+
+  return (
+    <section aria-labelledby={titleId} className="flex min-h-0 flex-1 flex-col bg-background">
+      <header className="shrink-0 border-b border-border">
+        <div className="flex h-14 items-center gap-2.5 px-5">
+          <img src="/t3-code.png" alt="" className="size-5 shrink-0 rounded-md object-contain" />
+          <h2
+            id={titleId}
+            dir="auto"
+            className="min-w-0 flex-1 truncate text-[15px] font-semibold"
+            title={page?.title}
+          >
+            {page?.title || t`T3 session`}
+          </h2>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              title={t`Open in T3`}
+              aria-label={t`Open in T3`}
+              className="text-muted-foreground"
+              onClick={() => open(t3SessionLink(session))}
+            >
+              <ExternalLink size={14} aria-hidden="true" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t`Close panel`}
+              className="text-muted-foreground"
+              onClick={onClose}
+            >
+              <X size={16} aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+        {page ? (
+          <div className="flex h-9 min-w-0 items-center gap-2.5 border-t border-border px-5 text-xs text-muted-foreground">
+            <span
+              role="status"
+              className="inline-flex shrink-0 items-center gap-1.5 font-medium text-foreground"
+            >
+              <span
+                aria-hidden="true"
+                className={cn("size-1.5 rounded-full", statusColor[page.status])}
+              />
+              {labels[page.status]}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span dir="auto" className="min-w-0 truncate" title={page.botName}>
+              {page.botName}
+            </span>
+            <span aria-hidden="true">·</span>
+            <time dateTime={page.startedAt} className="min-w-0 truncate">
+              {new Intl.DateTimeFormat(i18n.locale || "en", {
+                dateStyle: "medium",
+                timeStyle: "short",
+              }).format(new Date(page.startedAt))}
+            </time>
+          </div>
+        ) : null}
+      </header>
+      {error === "connection" && page ? (
+        <div className="flex items-center justify-between gap-2 border-b border-border px-5 py-1">
+          <p role="alert" className="flex items-center gap-2 text-sm text-muted-foreground">
+            <TriangleAlert size={14} aria-hidden className="shrink-0 text-warning" />
+            {t`Could not refresh the T3 session.`}
+          </p>
+          <Button size="sm" variant="ghost" disabled={retrying} onClick={() => retry.current?.()}>
+            {retrying ? t`Loading…` : t`Retry`}
+          </Button>
+        </div>
+      ) : null}
+      {!page ? (
+        <div className="grid flex-1 place-content-center gap-2 px-4 text-center text-sm text-muted-foreground">
+          <p role="status">
+            {error === "denied"
+              ? t`You don’t have access to this T3 session.`
+              : error === "connection"
+                ? t`Could not refresh the T3 session.`
+                : t`Loading…`}
+          </p>
+          {error === "connection" ? (
+            <Button size="sm" variant="ghost" disabled={retrying} onClick={() => retry.current?.()}>
+              {retrying ? t`Loading…` : t`Retry`}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      <div
+        ref={scroll}
+        role="log"
+        aria-labelledby={titleId}
+        onScroll={(event) => {
+          followOutput.current = transcriptIsNearEnd(event.currentTarget);
+        }}
+        className={cn("rk-scroll min-h-0 flex-1 overflow-y-auto p-5", !page && "hidden")}
+      >
+        <ol
+          className={cn(
+            "flex min-h-full flex-col gap-4",
+            (page?.status === "running" || page?.status === "blocked") &&
+              error !== "connection" &&
+              "justify-end",
+          )}
+        >
+          {page
+            ? groupT3Activity(page.entries).map((group) =>
+                group.kind === "commands" ? (
+                  <T3CommandGroup
+                    key={group.entries[0]!.position}
+                    entries={group.entries}
+                    session={session}
+                    spaceId={spaceId}
+                  />
+                ) : (
+                  <T3ActivityEntry
+                    key={group.entry.position}
+                    entry={group.entry}
+                    botName={page.botName}
+                    session={session}
+                    spaceId={spaceId}
+                    showSpeaker={group.showSpeaker}
+                  />
+                ),
+              )
+            : null}
+        </ol>
+      </div>
+      {dialog}
+    </section>
+  );
+}

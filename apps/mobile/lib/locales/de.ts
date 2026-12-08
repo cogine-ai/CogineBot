@@ -1,4 +1,8 @@
 export const DE_MESSAGES: Record<string, string> = {
+  "Needs you": "Deine Entscheidung ist gefragt",
+  "Ready to check": "Bereit zur Prüfung",
+  Stuck: "Blockiert",
+  Proposal: "Vorschlag",
   "Messages cleared. External memory cleanup could not be confirmed.":
     "Nachrichten gelöscht. Die Bereinigung des externen Speichers konnte nicht bestätigt werden.",
   "External memory cleanup could not be confirmed.":
@@ -624,6 +628,7 @@ export const DE_MESSAGES: Record<string, string> = {
   Stop: "Stoppen",
   "This removes every message and stops current work. The bot, computer, memory, and routines are kept.":
     "Das entfernt alle Nachrichten und stoppt die laufende Arbeit. Bot, Computer, Erinnerungen und Routinen bleiben erhalten.",
+  "Other, I’ll answer": "Andere Antwort eingeben",
   "Type your answer": "Gib deine Antwort ein",
   Username: "Benutzername",
   "Waiting for this bot’s response.": "Warten auf die Antwort dieses Bots.",
@@ -1643,10 +1648,23 @@ export const DE_MESSAGES: Record<string, string> = {
   "Several connections match. Choose one for this Space.":
     "Mehrere Verbindungen passen. Wähle eine für diesen Space aus.",
   "Connect a model in this Space.": "Verbinde ein Modell in diesem Space.",
+  "Connect a model": "Modell verbinden",
+  "Model connected": "Modell verbunden",
+  "I need a model to help with your requests. Connect one here to get started.":
+    "Ich brauche ein Modell, um dir bei deinen Anfragen zu helfen. Verbinde hier ein Modell.",
   "Temporarily unavailable": "Vorübergehend nicht verfügbar",
   "This connection uses its default thinking level.":
     "Diese Verbindung verwendet ihre standardmäßige Denktiefe.",
   "Change my default approval models?": "Meine Standardmodelle für Freigaben ändern?",
   "Use default": "Standard verwenden",
   "Loading models…": "Modelle werden geladen…",
+  "Open CogineBot on the computer running T3 Code.":
+    "Öffne CogineBot auf dem Computer, auf dem T3 Code läuft.",
+  "Set up the team": "Team einrichten",
+  "Set up the product, coding and testing bots":
+    "Richte die Bots für Produkt, Entwicklung und Tests ein",
+  "I need T3 Code to work on your code. Connect it here and I’ll pick this up.":
+    "Ich brauche T3 Code, um an deinem Code zu arbeiten. Verbinde es hier, dann mache ich weiter.",
+  "I’m Chief. I can bring in bots that do real engineering work with you:\n\n**Product** turns your idea into a spec.\n\n**Coding** writes the code through T3 Code on this computer.\n\n**Testing** runs it and tells you what breaks.\n\nTell me what you’re building and I’ll set them up.":
+    "Ich bin Chief. Ich kann Bots dazuholen, die mit dir Entwicklungsaufgaben übernehmen:\n\n**Produkt** macht aus deiner Idee eine Spezifikation.\n\n**Entwicklung** schreibt den Code mit T3 Code auf diesem Computer.\n\n**Tests** prüft, ob alles funktioniert, und meldet Fehler.\n\nSag mir, was du vorhast, und ich richte sie ein.",
 };

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 export const DESKTOP_SIDEBAR_WIDTH = 280;
-export const COMPACT_SIDEBAR_WIDTH = 88;
+export const COMPACT_SIDEBAR_WIDTH = 76;
 export const MIN_CHAT_WIDTH = 320;
 export const MIN_PANEL_WIDTH = 320;
 export const DEFAULT_PANEL_WIDTH = 384;
@@ -79,16 +79,27 @@ function readPreferredPanelWidth(): number {
 export function useDesktopWorkspaceLayout({
   sidebarCollapsed,
   panelOpen,
+  panelRequiresWideLayout = false,
 }: {
   sidebarCollapsed: boolean;
   panelOpen: boolean;
+  panelRequiresWideLayout?: boolean;
 }) {
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [preferredPanelWidth, setPreferredPanelWidth] = useState(readPreferredPanelWidth);
+  const isDesktop = viewportWidth >= 768;
+  const visiblePanel =
+    panelOpen &&
+    (!panelRequiresWideLayout ||
+      (isDesktop &&
+        viewportWidth >=
+          (sidebarCollapsed ? COMPACT_SIDEBAR_WIDTH : DESKTOP_SIDEBAR_WIDTH) +
+            MIN_CHAT_WIDTH +
+            MIN_PANEL_WIDTH));
   const layout = calculateDesktopWorkspaceLayout({
     viewportWidth,
     sidebarCollapsed,
-    panelOpen,
+    panelOpen: visiblePanel,
     preferredPanelWidth,
   });
 
@@ -115,5 +126,5 @@ export function useDesktopWorkspaceLayout({
     [layout.panelMaxWidth],
   );
 
-  return { layout, resizePanel, isDesktop: viewportWidth >= 768 };
+  return { layout, resizePanel, isDesktop, panelVisible: visiblePanel };
 }

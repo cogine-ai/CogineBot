@@ -75,9 +75,12 @@ async function expectNoTouchSideGutter(frame: Locator) {
     const maxWidth = getComputedStyle(element).maxWidth;
     const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
     const parsed = Number.parseFloat(maxWidth);
-    // Touch caps are percentages (84% / 88%). Resolve them against the parent
-    // before comparing with the pixel gutter.
-    const max = maxWidth.endsWith("%") ? (parsed / 100) * parentWidth : parsed;
+    const max =
+      maxWidth === "none"
+        ? parentWidth
+        : maxWidth.endsWith("%")
+          ? (parsed / 100) * parentWidth
+          : parsed;
     return {
       parentWidth,
       max,
@@ -118,6 +121,7 @@ test("message hover shows beside-bubble actions; reply links to parent", async (
   const stamp = Date.now();
   await signup(page, `hover-actions-${stamp}@rakazo.test`, "password12", "Hover Actions");
   await completeOnboarding(page);
+  await page.getByTestId("side-panel").getByRole("button", { name: "Close panel" }).click();
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
 
   const transcript = page.getByTestId("transcript");

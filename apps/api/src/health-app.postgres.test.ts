@@ -23,7 +23,7 @@ import type {
 } from "@rakazo/contracts";
 import { PAGE_RUNTIME_PATH } from "@rakazo/core";
 import * as database from "@rakazo/db";
-import { ROW_SECURITY_POLICIES } from "@rakazo/db";
+import { ROW_SECURITY_MODELS, ROW_SECURITY_POLICIES } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.js";
 import { createApp } from "./app.js";
@@ -224,6 +224,7 @@ describePostgres("database readiness app wiring", () => {
 
 describePostgres("protected database app composition", () => {
   const ownerUrl = process.env.DATABASE_URL!;
+  const expectedTables = ROW_SECURITY_MODELS.size;
   const suffix = randomBytes(10).toString("hex");
   const login = `health_main_${suffix}`;
   const listenerLogin = `health_listener_${suffix}`;
@@ -364,7 +365,7 @@ describePostgres("protected database app composition", () => {
     owner = database.createDb(ownerUrl);
     await legacyCatalog();
     await adapters.migrateJobQueue(ownerUrl);
-    expect(ROW_SECURITY_POLICIES).toHaveLength(92);
+    expect(ROW_SECURITY_POLICIES).toHaveLength(expectedTables);
     grantRole = (
       await owner.pool.query<{ role: string }>(
         "SELECT 'coginebot_app_' || oid::text AS role FROM pg_database WHERE datname=current_database()",
@@ -396,7 +397,7 @@ describePostgres("protected database app composition", () => {
     }
     policiesOwned = true;
     expect(await database.applyRowSecurityPolicies(ownerUrl, runtimeUrl)).toMatchObject({
-      expectedTables: 92,
+      expectedTables,
       connectionEnforced: true,
     });
     previousSecretStore = process.env.SECRET_STORE;
@@ -598,7 +599,7 @@ describePostgres("protected database app composition", () => {
     };
     try {
       expect(await database.verifyRuntimeDatabase(jobsDatabase.prisma)).toMatchObject({
-        expectedTables: 92,
+        expectedTables,
         connectionEnforced: true,
       });
       await owner!.prisma.deploymentSettings.upsert({
@@ -1115,7 +1116,7 @@ describePostgres("protected database app composition", () => {
     let handles: Awaited<ReturnType<typeof createApp>> | undefined;
     try {
       expect(await database.verifyRuntimeDatabase(trusted.prisma)).toMatchObject({
-        expectedTables: 92,
+        expectedTables,
         connectionEnforced: true,
       });
       const settings = await owner!.prisma.deploymentSettings.findMany({ orderBy: { id: "asc" } });

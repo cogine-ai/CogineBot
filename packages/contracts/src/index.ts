@@ -45,6 +45,7 @@ export * from "./run-activity.js";
 export * from "./run-quota-wait.js";
 export * from "./runs.js";
 export * from "./search.js";
+export * from "./t3-session.js";
 export * from "./terminal.js";
 export * from "./thinking-defaults.js";
 export * from "./timezone.js";

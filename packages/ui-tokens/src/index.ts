@@ -16,6 +16,7 @@ export const UI_APPEARANCE_STORAGE_KEY = "rakazo.uiAppearance";
 export type ColorTokens = {
   background: string;
   foreground: string;
+  fg2: string;
   card: string;
   cardForeground: string;
   popover: string;
@@ -40,6 +41,7 @@ export type ColorTokens = {
   sidebarBorder: string;
   sidebarAccent: string;
   sidebarAccentForeground: string;
+  sidebarHover: string;
   link: string;
   /** Backing behind a link's site icon. White in both themes so dark logos stay visible. */
   faviconPlate: string;
@@ -62,6 +64,7 @@ export type ColorTokens = {
 export const darkTokens = {
   background: "#0B0C0E",
   foreground: "#ECECEE",
+  fg2: "#A3A6AD",
   card: "#141518",
   cardForeground: "#ECECEE",
   popover: "#141518",
@@ -79,13 +82,14 @@ export const darkTokens = {
   destructive: "#EF4444",
   destructiveForeground: "#FFFFFF",
   border: "#1E2026",
-  input: "#18191E",
+  input: "#26282E",
   ring: "#3B82F6",
   sidebar: "#111215",
   sidebarForeground: "#ECECEE",
-  sidebarBorder: "#1C1D22",
+  sidebarBorder: "#1E2026",
   sidebarAccent: "#1A1B20",
   sidebarAccentForeground: "#ECECEE",
+  sidebarHover: "#16171B",
   link: "#3B82F6",
   faviconPlate: "#FFFFFF",
   success: "#4ECB71",
@@ -105,36 +109,38 @@ export const darkTokens = {
 } as const satisfies ColorTokens;
 
 export const lightTokens = {
-  background: "#FAFAF8",
-  foreground: "#1A1A1A",
+  background: "#FFFFFF",
+  foreground: "#17191E",
+  fg2: "#5C6068",
   card: "#FFFFFF",
-  cardForeground: "#1A1A1A",
+  cardForeground: "#17191E",
   popover: "#FFFFFF",
-  popoverForeground: "#1A1A1A",
-  primary: "#1A1A1A",
+  popoverForeground: "#17191E",
+  primary: "#17191E",
   primaryForeground: "#F1F1EF",
-  secondary: "#F0F0ED",
-  secondaryForeground: "#1A1A1A",
-  chatUser: "#E2E2DC",
-  chatUserForeground: "#1A1A1A",
-  muted: "#F0F0ED",
-  mutedForeground: "#6C6C70",
-  accent: "#EAEAE6",
-  accentForeground: "#1A1A1A",
-  destructive: "#DC2626",
+  secondary: "#F4F5F7",
+  secondaryForeground: "#17191E",
+  chatUser: "#EEF0F3",
+  chatUserForeground: "#17191E",
+  muted: "#F4F5F7",
+  mutedForeground: "#8B9098",
+  accent: "#EEF0F3",
+  accentForeground: "#17191E",
+  destructive: "#D92D20",
   destructiveForeground: "#FFFFFF",
-  border: "#F0F0ED",
-  input: "#EAEAE6",
+  border: "#E6E8EC",
+  input: "#E1E3E8",
   ring: "#6C6C70",
-  sidebar: "#F7F7F4",
-  sidebarForeground: "#1A1A1A",
-  sidebarBorder: "#E8E8E4",
-  sidebarAccent: "#E8E9E5",
-  sidebarAccentForeground: "#1A1A1A",
+  sidebar: "#F7F8FA",
+  sidebarForeground: "#17191E",
+  sidebarBorder: "#E6E8EC",
+  sidebarAccent: "#ECEEF1",
+  sidebarAccentForeground: "#17191E",
+  sidebarHover: "#F0F2F5",
   link: "#2563EB",
   faviconPlate: "#FFFFFF",
-  success: "#228B3B",
-  warning: "#B7791F",
+  success: "#1F8A4C",
+  warning: "#A8620F",
   statusWorking: "#2563EB",
   overlay: "rgba(20, 20, 22, 0.45)",
   scrollbar: "#C8C8C4",
@@ -384,12 +390,91 @@ function renderBlock(selector: string, colorScheme: ResolvedAppearance, palette:
   return `${selector} {\n  color-scheme: ${colorScheme};\n${lines.join("\n")}\n  --radius: ${RADIUS};\n}`;
 }
 
+const firstRunShared = {
+  demoPagesMark: "linear-gradient(135deg, #9fa4ec, #c9b6f0)",
+  demoConnectionCheck: "#ffffff",
+} as const;
+
+const firstRunPalettes = {
+  dark: {
+    stage: "#0e1014",
+    background: "#0b0c0e",
+    field: "#101114",
+    foreground: "#ececee",
+    secondaryForegroundMuted: "#a3a6ad",
+    mutedForeground: "#74777e",
+    placeholder: "#5d6067",
+    border: "#262930",
+    muted: "#1b1d22",
+    track: "#2a2d33",
+    secondary: "#1d1f24",
+    accent: "#25282e",
+    primary: "#f1f1ef",
+    primaryForeground: "#0b0c0e",
+    success: "#4cc38a",
+    warning: "#e9b45a",
+    destructive: "#f87171",
+    ring: "rgba(255, 255, 255, 0.12)",
+    log: "#0f1013",
+    demoProduct: "#f0a462",
+    demoCoding: "#a9adf0",
+    demoTesting: "#8fd0b0",
+    firstRunPanelShadow:
+      "0 0 0 1px rgba(255, 255, 255, 0.02), 0 40px 80px -40px rgba(0, 0, 0, 0.8)",
+    firstRunWindowShadow: "0 28px 56px -32px rgba(0, 0, 0, 0.7)",
+    firstRunPrimaryShadow: "none",
+  },
+  light: {
+    stage: "#e9ecf2",
+    background: "#ffffff",
+    field: "#ffffff",
+    foreground: "#17191e",
+    secondaryForegroundMuted: "#5c6068",
+    mutedForeground: "#8b9098",
+    placeholder: "#a7abb2",
+    border: "#e1e3e8",
+    muted: "#eef0f3",
+    track: "#e1e3e8",
+    secondary: "#eef0f3",
+    accent: "#e6e8ec",
+    primary: "#17191e",
+    primaryForeground: "#ffffff",
+    success: "#1f8a4c",
+    warning: "#a8620f",
+    destructive: "#d92d20",
+    ring: "rgba(23, 25, 30, 0.1)",
+    log: "#f7f8fa",
+    demoProduct: "#c97a35",
+    demoCoding: "#6f74c9",
+    demoTesting: "#3f8a66",
+    firstRunPanelShadow:
+      "0 1px 2px rgba(20, 25, 35, 0.04), 0 32px 64px -32px rgba(20, 25, 35, 0.28)",
+    firstRunWindowShadow:
+      "0 1px 2px rgba(15, 20, 30, 0.04), 0 28px 56px -32px rgba(20, 25, 35, 0.25)",
+    firstRunPrimaryShadow:
+      "0 1px 0 rgba(255, 255, 255, 0.14) inset, 0 6px 16px -8px rgba(0, 0, 0, 0.45)",
+  },
+} as const;
+
+function renderFirstRunTokens(theme: ResolvedAppearance, selector: string) {
+  const palette =
+    theme === "dark" ? { ...firstRunShared, ...firstRunPalettes.dark } : firstRunPalettes.light;
+  const entries = Object.entries(palette).map(([key, value]) => {
+    const name = key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+    const declaration = `  --${name}: ${value};`;
+    return declaration.length <= 100 ? declaration : `  --${name}:\n    ${value};`;
+  });
+  return `${selector} {\n${entries.join("\n")}\n}`;
+}
+
 /** The CSS in `tokens.css`. Generated from the TS palette so both stay in sync. */
 export function renderTokensCss(): string {
   return `${[
     "/* Generated by `pnpm --filter @rakazo/ui-tokens generate`. Edit src/index.ts instead. */",
     renderBlock(':root,\n[data-theme="dark"]', "dark", webDarkTokens),
     renderBlock('[data-theme="light"]', "light", webLightTokens),
+    renderFirstRunTokens("dark", "[data-first-run]"),
+    renderFirstRunTokens("light", '[data-theme="light"] [data-first-run]'),
     `:root {\n  --page-print-background: ${pageKitPalette.shared.paper};\n}`,
     `[data-bot-accent] {
   --bot-switch-thumb-on: ${lightTokens.card.toLowerCase()};

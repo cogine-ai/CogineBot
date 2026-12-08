@@ -12,6 +12,7 @@ import type {
   ThinkingDefaults,
   ThreadSnapshot,
 } from "@rakazo/contracts";
+import { LOCAL_MODEL_ID, LOCAL_MODEL_REPLY, startLocalModelFixture } from "./fixtures/local-model";
 import {
   activeBotId,
   captureScreenshot,
@@ -22,9 +23,6 @@ import {
 } from "./helpers";
 
 test.describe.configure({ mode: "parallel" });
-
-const LOCAL_MODEL_ID = "rakazo-e2e-local";
-const LOCAL_MODEL_REPLY = "OpenAI-compatible endpoint verified end to end.";
 
 async function searchProviderCatalog(target: Page | Locator, query: string) {
   const search = target.getByPlaceholder("Search providers or models");
@@ -732,58 +730,8 @@ test("custom connections persist reasoning support and bot thinking", async ({
 });
 
 test("connects, lists, and uses an OpenAI-compatible endpoint", async ({ page }, testInfo) => {
-  const server = createServer((request, response) => {
-    if (request.method === "GET" && request.url === "/v1/models") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ object: "list", data: [{ id: LOCAL_MODEL_ID }] }));
-      return;
-    }
-    if (request.method === "POST" && request.url === "/v1/chat/completions") {
-      response.writeHead(200, {
-        "cache-control": "no-cache",
-        connection: "keep-alive",
-        "content-type": "text/event-stream",
-      });
-      const created = Math.floor(Date.now() / 1_000);
-      response.write(
-        `data: ${JSON.stringify({
-          id: "chatcmpl-rakazo-e2e",
-          object: "chat.completion.chunk",
-          created,
-          model: LOCAL_MODEL_ID,
-          choices: [
-            {
-              index: 0,
-              delta: { role: "assistant", content: LOCAL_MODEL_REPLY },
-              finish_reason: null,
-            },
-          ],
-        })}\n\n`,
-      );
-      response.write(
-        `data: ${JSON.stringify({
-          id: "chatcmpl-rakazo-e2e",
-          object: "chat.completion.chunk",
-          created,
-          model: LOCAL_MODEL_ID,
-          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-          usage: { prompt_tokens: 4, completion_tokens: 6, total_tokens: 10 },
-        })}\n\n`,
-      );
-      response.end("data: [DONE]\n\n");
-      return;
-    }
-    response.writeHead(404);
-    response.end();
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-
+  const { baseUrl, close } = await startLocalModelFixture();
   try {
-    const address = server.address() as AddressInfo;
-    const baseUrl = `http://127.0.0.1:${address.port}/v1`;
     const stamp = Date.now();
     const userName = `Local model ${stamp}`;
     await signup(page, `local-model-${stamp}@rakazo.test`, "password12", userName);
@@ -844,7 +792,7 @@ test("connects, lists, and uses an OpenAI-compatible endpoint", async ({ page },
       await captureScreenshot(page, testInfo, "openai-compatible-response");
     }
   } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await close();
   }
 });
 

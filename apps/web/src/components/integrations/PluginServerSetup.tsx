@@ -10,11 +10,13 @@ import { createSpaceRpc, isRpcRecoveryScopeCurrent } from "../../lib/rpc";
 export function PluginServerSetup({
   serverId,
   scope,
+  scopeCurrent,
   onOpenMcp,
   disabled = false,
 }: {
   serverId: string;
   scope: RpcRecoveryScope;
+  scopeCurrent?: () => boolean;
   onOpenMcp?: () => void;
   disabled?: boolean;
 }) {
@@ -34,7 +36,7 @@ export function PluginServerSetup({
     setEditingHeaders(false);
     setState(initialPluginServerSetup);
     let active = true;
-    const isCurrent = () => active && isRpcRecoveryScopeCurrent(scope);
+    const isCurrent = () => active && (scopeCurrent?.() ?? isRpcRecoveryScopeCurrent(scope));
     const client = createSpaceRpc(scope.spaceId, isCurrent);
     const setup = createPluginServerSetup({
       serverId,
@@ -57,7 +59,7 @@ export function PluginServerSetup({
       setup.dispose();
       manager.current = null;
     };
-  }, [scope, serverId]);
+  }, [scope, scopeCurrent, serverId]);
   const server = state.server;
   const busy =
     state.phase === "loading" || state.phase === "saving" || state.phase === "authorizing";

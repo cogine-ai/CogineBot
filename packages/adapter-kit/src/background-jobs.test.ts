@@ -7,6 +7,7 @@ import {
   messagingDeliverJob,
   parseBackgroundJob,
   routineRetryJob,
+  t3ThreadWatchJob,
 } from "./background-jobs.js";
 import type { BackgroundJobHandlers } from "./types.js";
 
@@ -27,6 +28,8 @@ function handlers(): BackgroundJobHandlers {
     "history.compact": vi.fn(async () => undefined),
     "messaging.deliver": vi.fn(async () => undefined),
     "cloud_agent.poll": vi.fn(async () => undefined),
+    "t3.thread.watch": vi.fn(async () => undefined),
+    "holding.wake": vi.fn(async () => undefined),
   };
 }
 
@@ -99,6 +102,21 @@ describe("background job contracts", () => {
         leaseId: "",
       }),
     ).toThrow();
+  });
+
+  it("keys a T3 thread watch by its binding so a new look replaces the waiting one", async () => {
+    const target = handlers();
+    const availableAt = new Date("2026-12-02T10:00:00.000Z");
+    const job = t3ThreadWatchJob({ bindingId: "binding-1" }, availableAt);
+    expect(job).toEqual({
+      name: "t3.thread.watch",
+      payload: { bindingId: "binding-1" },
+      replaceKey: "t3.thread.watch:binding-1",
+      availableAt,
+    });
+    await dispatchBackgroundJob(target, job.name, job.payload);
+    expect(target["t3.thread.watch"]).toHaveBeenCalledExactlyOnceWith({ bindingId: "binding-1" });
+    expect(() => parseBackgroundJob("t3.thread.watch", { bindingId: "" })).toThrow();
   });
 
   it("validates and dispatches a control-expiry job", async () => {

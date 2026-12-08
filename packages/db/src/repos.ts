@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import type {
   Actor,
   Bot,
+  BotRole,
   BotSection,
   MessageBlock,
   RemovedBotSection,
@@ -39,6 +41,7 @@ export type CreateBotRecordsInput = {
   color?: string;
   parentBotId?: string | null;
   computerMode?: ComputerMode;
+  role?: BotRole;
   spawnKey?: string;
   memoryScope?: "isolated" | "shared" | null;
   modelProvider?: string | null;
@@ -117,6 +120,7 @@ export async function createBotRecordsInTransaction(
       description: input.description,
       instructions: input.instructions,
       notifyOnFinish: input.notifyOnFinish,
+      role: input.role ?? "general",
       color,
       position: (positions._max.position ?? -1) + 1,
       parentBotId: input.parentBotId ?? null,
@@ -136,6 +140,25 @@ export async function createBotRecordsInTransaction(
       spaceId: actor.spaceId,
       botId: created.id,
       userId: actor.userId,
+    },
+  });
+  const standingNow = new Date();
+  const standingHash = createHash("sha256").update(created.id).digest().readUInt32BE(0);
+  const standingJitterMs = Math.floor((standingHash / 0xffff_ffff) * 15 * 60_000);
+  await tx.scratchpadItem.create({
+    data: {
+      spaceId: actor.spaceId,
+      userId: actor.userId,
+      botId: created.id,
+      threadId: thread.id,
+      title: "Standing duties",
+      kind: "standing",
+      status: "open",
+      notes: "",
+      planRequired: false,
+      quietIfNothingNew: false,
+      cadenceMinutes: 60,
+      nextWakeAt: new Date(standingNow.getTime() + 60 * 60_000 + standingJitterMs),
     },
   });
   if (input.initialMessage) {
@@ -261,6 +284,7 @@ function mapBot(
     thinkingLevel?: string | null;
     teamChatAmbientEnabled?: boolean;
     teamChatRules?: string;
+    role?: string;
     disabledBuiltinTools?: string[];
     webhookSecretId?: string | null;
     spawnKey?: string | null;
@@ -294,6 +318,7 @@ function mapBot(
     status,
     runErrorId,
     computerMode: bot.computer ? parseComputerMode(bot.computer.scope) : "team",
+    role: (bot.role ?? "general") as BotRole,
     createdAt: bot.createdAt.toISOString(),
     updatedAt: bot.updatedAt.toISOString(),
     voiceId: bot.voiceId ?? null,
@@ -721,6 +746,7 @@ export function createRepos(prisma: PrismaClient) {
         color?: string;
         parentBotId?: string | null;
         computerMode?: ComputerMode;
+        role?: BotRole;
         spawnKey?: string;
         modelProvider?: string | null;
         modelId?: string | null;

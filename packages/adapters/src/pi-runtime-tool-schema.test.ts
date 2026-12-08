@@ -330,3 +330,38 @@ describe("update_bot parameters", () => {
     });
   });
 });
+
+describe("untyped connector fields", () => {
+  // An MCP server may declare a field with no type (`{}`), meaning any JSON value.
+  // T3 declares t3_thread_launch modelSelection.options this way and expects an array or
+  // object; telling the model it is a string made every launch that set it fail.
+  const tool = {
+    name: "mcp__t3__t3_thread_launch",
+    description: "Create a thread.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        modelSelection: {
+          type: "object",
+          properties: { model: { type: "string" }, options: {} },
+          required: ["model"],
+        },
+      },
+    },
+  };
+
+  it("does not tell the model an untyped field is a string", () => {
+    const wire = JSON.parse(JSON.stringify(parametersFor(tool as never)));
+    expect(wire.properties.modelSelection.properties.options.type).toBeUndefined();
+  });
+
+  it("accepts an array or object for an untyped field", () => {
+    const wire = JSON.parse(JSON.stringify(parametersFor(tool as never)));
+    const asArray = {
+      modelSelection: { model: "m", options: [{ id: "reasoningEffort", value: "high" }] },
+    };
+    const asObject = { modelSelection: { model: "m", options: { reasoningEffort: "high" } } };
+    expect(parseConnectorToolArgs(wire, asArray)).toEqual(asArray);
+    expect(parseConnectorToolArgs(wire, asObject)).toEqual(asObject);
+  });
+});

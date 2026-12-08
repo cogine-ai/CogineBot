@@ -28,6 +28,8 @@ export interface AppEnv {
   authSecret: string;
   authUrl: string;
   webOrigin: string;
+  /** More browser origins this deployment serves, such as a Bot computer's route to a local web server. */
+  extraWebOrigins: string[];
   privacyPolicyUrl?: string;
   apiUrl: string;
   apiHost: string;
@@ -46,7 +48,6 @@ export interface AppEnv {
   sandboxProvider: string;
   cloudAgentProvider: string;
   cloudAgentSpaceId: string | undefined;
-  codingExecutionConfigFile?: string;
   cursorApiKey: string | undefined;
   agentRuntime: string;
   modelLiveCatalogEnabled: boolean;
@@ -177,6 +178,10 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
     authSecret,
     authUrl: source.BETTER_AUTH_URL ?? source.WEB_ORIGIN ?? "http://127.0.0.1:5173",
     webOrigin: source.WEB_ORIGIN ?? "http://127.0.0.1:5173",
+    extraWebOrigins: (source.EXTRA_WEB_ORIGINS ?? "")
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean),
     privacyPolicyUrl: optional(source.PRIVACY_POLICY_URL),
     apiUrl: source.API_URL ?? "http://127.0.0.1:3100",
     apiHost: source.API_HOST ?? "127.0.0.1",
@@ -196,7 +201,6 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
     screenProxySecret: resolveScreenProxySecret(source),
     sandboxProvider,
     cloudAgentProvider,
-    codingExecutionConfigFile: optional(source.CODING_EXECUTION_CONFIG_FILE),
     cloudAgentSpaceId: optional(source.CLOUD_AGENT_SPACE_ID),
     cursorApiKey: optional(source.CURSOR_API_KEY),
     agentRuntime: source.AGENT_RUNTIME ?? "pi",

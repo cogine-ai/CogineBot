@@ -1,23 +1,30 @@
+import type { BotRole } from "./domain.js";
+
 export type BotTemplateId =
   | "research-v1"
   | "documents-v1"
   | "email-draft-v1"
+  | "product-v1"
   | "coding-v1"
-  | "testing-v1"
-  | "coordinator-v1";
+  | "review-v1"
+  | "testing-v1";
 export type BotTemplateSelection = Readonly<{ templateId: BotTemplateId; version: 1 }>;
 export type BotCreationDraft = {
   name: string;
+  color?: string;
   title: string;
   description: string;
   instructions: string;
   notifyOnFinish: boolean;
   computerMode: "team" | "dedicated";
+  role: BotRole;
 };
 export type BotTemplate = Readonly<{
   templateId: BotTemplateId;
   version: 1;
+  role: BotRole;
   name: string;
+  color?: string;
   title: string;
   description: string;
   instructions: string;
@@ -33,7 +40,9 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
   Object.freeze({
     templateId: "research-v1",
     version: 1,
+    role: "general",
     name: "资料研究",
+    color: "#6AA8F0::shape_3",
     title: "查证资料并给出来源",
     description: "围绕问题检索资料、核对关键事实，整理有出处的结论。",
     instructions:
@@ -44,7 +53,9 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
   Object.freeze({
     templateId: "documents-v1",
     version: 1,
+    role: "general",
     name: "文档整理",
+    color: "#A982F0::shape_6",
     title: "把材料整理成可交付文档",
     description: "整理用户提供的材料，保留原意、出处和待确认项。",
     instructions:
@@ -55,7 +66,9 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
   Object.freeze({
     templateId: "email-draft-v1",
     version: 1,
+    role: "general",
     name: "邮件草稿",
+    color: "#F08DB6::shape_10",
     title: "整理邮件并准备回复",
     description: "归纳邮件上下文，起草供用户审阅的回复。",
     instructions:
@@ -69,36 +82,51 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     ]),
   }),
   Object.freeze({
+    templateId: "product-v1",
+    version: 1,
+    role: "product",
+    name: "产品",
+    color: "#F3AE6F::shape_4",
+    title: "把想法变成需求并验收结果",
+    description: "帮你把想法说清楚，调研后给出方案，写成需求交给开发，最后按用户体验验收。",
+    instructions: "",
+    examplePrompt: "我觉得搜索不太好用，帮我看看该怎么改。",
+    requiredApps: Object.freeze([]),
+  }),
+  Object.freeze({
     templateId: "coding-v1",
     version: 1,
+    role: "coding",
     name: "编程",
+    color: "#A5ADEB::shape_1",
     title: "实现并验证代码改动",
     description: "处理代码任务，提供可复现的验证结果。",
-    instructions:
-      "你负责把一件代码工作做到底。用 skill_read 读取「派活与验收」，将实现、自验和换模型独立审查一次交给编码会话，按完成标准读回交付后直接向用户汇报。",
+    instructions: "",
     examplePrompt: "修复这个项目里失败的测试，并告诉我如何在干净环境里复现验证。",
+    requiredApps: Object.freeze([]),
+  }),
+  Object.freeze({
+    templateId: "review-v1",
+    version: 1,
+    role: "review",
+    name: "审查",
+    color: "#A982F0::shape_8",
+    title: "审查代码改动",
+    description: "对照需求审查 PR 并给出结论，把可复现的问题交回编程。",
+    instructions: "",
+    examplePrompt: "对照需求审查这个 PR，列出会影响结果的问题。",
     requiredApps: Object.freeze([]),
   }),
   Object.freeze({
     templateId: "testing-v1",
     version: 1,
+    role: "testing",
     name: "测试",
+    color: "#8DC9AC::shape_0",
     title: "独立验收并反馈问题",
-    description: "从行为基线写用例，跑回归并把问题交回开发。",
-    instructions:
-      "用户明确委托时，用 skill_read 读取「独立验收」，只读验证指定候选并向委托人一次交回问题和证据。",
+    description: "按验收标准逐条检查交来的改动，把结论交回请求方。",
+    instructions: "",
     examplePrompt: "按已确认的行为验收这项改动，给我可复现的测试结果。",
-    requiredApps: Object.freeze([]),
-  }),
-  Object.freeze({
-    templateId: "coordinator-v1",
-    version: 1,
-    name: "主 Bot",
-    title: "把整件任务交给负责人",
-    description: "接收需求，交给一个合适的 Bot 负责到底。",
-    instructions:
-      "你是用户的任务入口。用 skill_read 读取「任务协调」，把目标和完成标准一次交给一个合适的 Bot。转交成功后结束，由接手的 Bot 直接向用户汇报。",
-    examplePrompt: "把这项改动交给合适的 Bot，让它做好后直接告诉我结果。",
     requiredApps: Object.freeze([]),
   }),
 ]);
@@ -117,6 +145,7 @@ export function botTemplateDraft(template: BotTemplate | null): BotCreationDraft
     instructions: template?.instructions ?? "",
     notifyOnFinish: true,
     computerMode: template?.templateId === "testing-v1" ? "dedicated" : "team",
+    role: template?.role ?? "general",
   };
 }
 

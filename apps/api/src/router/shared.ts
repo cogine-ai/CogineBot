@@ -26,6 +26,7 @@ import type {
   probeCatalogProviderModels,
   probeModelInference,
   RemoteConnectorDependencies,
+  T3ThreadReader,
   TicketChangeNotifier,
 } from "@rakazo/adapters";
 import {
@@ -225,6 +226,7 @@ export interface RouterDeps {
   home: AgentHomeStore;
   secrets: SecretStore;
   oauthLogins: ModelOAuth;
+  localT3Probe?: (endpoint: string) => Promise<boolean>;
   /** Offline test seam for the optional ChatGPT plan protocol. */
   chatgptPlanFetch?: typeof fetch;
   /** Live Codex catalog seam; defaults to the shared per-process cache. */
@@ -253,6 +255,7 @@ export interface RouterDeps {
   composio?: ComposioProvider;
   mcpOAuth?: McpOAuthBroker;
   mcpConnector?: Pick<McpConnector, "check">;
+  readT3Thread?: T3ThreadReader;
   connectors: ConnectorRegistry;
   remoteConnectors?: RemoteConnectorDependencies;
   artifacts: ArtifactStore;
@@ -265,6 +268,7 @@ export interface RouterDeps {
   env: {
     ticketBoardEnabled?: boolean;
     agentRuntime: string;
+    containerized?: boolean;
     modelLiveCatalogEnabled?: boolean;
     teamChatJudgeProvider?: string;
     teamChatJudgeModel?: string;

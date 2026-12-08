@@ -23,8 +23,12 @@ import {
   routineNextRepeat,
   syncRoutineWakeup,
 } from "./routine-timing.js";
+import { waitingT3ChecksWhere } from "./t3-thread-wake.js";
 
 export { isOneShotRoutineCron, ONCE_ROUTINE_CRON };
+
+/** Rolls back a schedule transaction that already replaced checks when the new one is refused. */
+class ScheduleRejected extends Error {}
 
 export const SCHEDULE_TOOL_NAMES = new Set([
   "schedule_create",
@@ -69,8 +73,11 @@ export function routineSiteApprovalDetails(
 export function filterBuiltinToolsForRun<T extends { name: string }>(
   tools: T[],
   runTrigger: string,
+  options: { allowSchedulePrompts?: boolean } = {},
 ): T[] {
-  return runTrigger === "routine" ? tools.filter((tool) => !isRoutinePromptTool(tool.name)) : tools;
+  return runTrigger === "routine" && !options.allowSchedulePrompts
+    ? tools.filter((tool) => !isRoutinePromptTool(tool.name))
+    : tools;
 }
 
 /** Keep cross-bot messaging thread-specific while exposing schedules in DMs and groups. */
@@ -303,6 +310,8 @@ export async function createScheduleFromTool(
     authorizedSites?: string[];
     timezone?: string;
     schedule: Record<string, unknown>;
+    /** The T3 thread of the delegated task this check follows; one waiting check per task. */
+    t3ThreadId?: string;
   },
 ) {
   const name = input.name.trim();
@@ -310,10 +319,18 @@ export async function createScheduleFromTool(
   if (!name) return { error: "name is required." };
   if (!prompt) return { error: "prompt is required." };
   if (name.length > 80) return { error: "name must be 80 characters or fewer." };
+  const t3ThreadId = input.t3ThreadId?.trim() || undefined;
+  if (t3ThreadId && t3ThreadId.length > 512) return { error: "t3ThreadId is too long." };
 
   const timezone = String(input.timezone ?? "UTC");
   const resolved = resolveScheduleTiming(input.schedule, timezone);
   if (!resolved.ok) return { error: resolved.error };
+  if (t3ThreadId && !resolved.oneShot) {
+    return {
+      error:
+        "A check on a T3 task must be one-time. Set the next check from the check run when it fires.",
+    };
+  }
   const intervalBased = isScheduleValueProvided(input.schedule.every);
 
   const scope = {
@@ -328,12 +345,35 @@ export async function createScheduleFromTool(
         if (input.groupScoped && !(await lockActiveRoutineGroup(tx, scope))) {
           return { error: "The original conversation is no longer available." };
         }
+        let replaced: Array<{ id: string; name: string }> = [];
+        if (t3ThreadId) {
+          const task = await tx.t3ThreadBinding.findFirst({
+            where: { ...scope, t3ThreadId },
+            select: { id: true },
+          });
+          if (!task) {
+            return { error: "No T3 task with that thread id was started in this conversation." };
+          }
+          // One waiting check per task: this one replaces any earlier check still waiting.
+          replaced = await tx.routine.findMany({
+            where: waitingT3ChecksWhere({ ...scope, t3ThreadId }),
+            select: { id: true, name: true },
+            take: 50,
+          });
+          if (replaced.length) {
+            await tx.routine.deleteMany({ where: { id: { in: replaced.map((row) => row.id) } } });
+          }
+        }
         const error = await routineAdmissionError(tx, {
           ...scope,
           name,
           directThreadId: input.directThreadId,
         });
-        if (error) return { error };
+        // A rejected check must not take away the checks it would have replaced.
+        if (error) {
+          if (replaced.length) throw new ScheduleRejected(error);
+          return { error };
+        }
         return {
           row: await tx.routine.create({
             data: {
@@ -352,16 +392,24 @@ export async function createScheduleFromTool(
                 ? resolved.nextRunAt
                 : null,
               groupScoped: input.groupScoped,
+              ...(t3ThreadId ? { t3ThreadId } : {}),
             },
           }),
+          replaced,
         };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     ),
-  );
-  if (!result.row) return { error: result.error };
+  ).catch((error: unknown) => {
+    if (error instanceof ScheduleRejected) return { error: error.message };
+    throw error;
+  });
+  if (!("row" in result) || !result.row) return { error: result.error };
   const { row } = result;
   await syncRoutineWakeup(deps.jobs, row);
+  for (const old of result.replaced) {
+    await deps.jobs.cancel(routineJobKey(old.id)).catch(() => undefined);
+  }
 
   try {
     await deps.events.append({
@@ -384,6 +432,8 @@ export async function createScheduleFromTool(
     nextRunAt: row.nextRunAt?.toISOString() ?? null,
     timezone: row.timezone,
     oneShot: resolved.oneShot,
+    ...(row.t3ThreadId ? { t3ThreadId: row.t3ThreadId } : {}),
+    ...(result.replaced.length ? { replaced: result.replaced.map((old) => old.id) } : {}),
   };
 }
 
@@ -411,6 +461,7 @@ function scheduleUpdateScope(input: ScheduleUpdateTarget): Prisma.RoutineWhereIn
 }
 
 const SCHEDULE_TIMING_UPDATE_KEYS = new Set<string>(["id", "timezone", "startAt", ...TIMING_KEYS]);
+const BOT_SCHEDULE_UPDATE_KEYS = new Set([...SCHEDULE_TIMING_UPDATE_KEYS, "name", "prompt"]);
 
 export function isScheduleTimingOnlyUpdate(args: Record<string, unknown>): boolean {
   return (
@@ -441,6 +492,42 @@ export async function ownsRecurringScheduleUpdateTarget(
   }
 }
 
+function botScheduleUpdateScope(
+  target: ScheduleUpdateTarget,
+): Prisma.RoutineWhereInput | undefined {
+  const { spaceId, botId, userId, threadId, routineId } = target;
+  if (
+    ![spaceId, botId, userId, threadId, routineId].every(
+      (id) => typeof id === "string" && id.trim().length > 0,
+    )
+  )
+    return undefined;
+  // The DM fallback also includes schedules whose original thread is unknown.
+  return {
+    ...scheduleUpdateScope({ ...target, directThread: false }),
+    authorizedInstructions: null,
+  };
+}
+
+export async function canSkipBotScheduleProvenanceApproval(
+  prisma: PrismaClient,
+  target: ScheduleUpdateTarget,
+  args: Record<string, unknown>,
+): Promise<boolean> {
+  if (!Object.keys(args).every((key) => BOT_SCHEDULE_UPDATE_KEYS.has(key))) return false;
+  const where = botScheduleUpdateScope(target);
+  if (!where) return false;
+  try {
+    const routine = await prisma.routine.findFirst({
+      where,
+      select: { authorizedInstructions: true },
+    });
+    return routine?.authorizedInstructions === null;
+  } catch {
+    return false;
+  }
+}
+
 export async function updateScheduleFromTool(
   deps: ScheduleToolDeps,
   input: ScheduleUpdateTarget & {
@@ -450,6 +537,7 @@ export async function updateScheduleFromTool(
     timezone?: string;
     active?: boolean;
     requireRecurring?: boolean;
+    requireBotSchedule?: boolean;
     schedule: Record<string, unknown>;
   },
 ) {
@@ -462,9 +550,13 @@ export async function updateScheduleFromTool(
   if (input.timezone !== undefined && !TimeZoneSchema.safeParse(input.timezone).success) {
     return { error: "Unknown timezone." };
   }
-  const scope = scheduleUpdateScope(input);
+  const scope = input.requireBotSchedule
+    ? botScheduleUpdateScope(input)
+    : scheduleUpdateScope(input);
+  if (!scope) return { error: "Schedule not found in this conversation." };
   const current = await deps.prisma.routine.findFirst({ where: scope });
-  if (!current) return { error: "Schedule not found in this conversation." };
+  if (!current || (input.requireBotSchedule && current.authorizedInstructions !== null))
+    return { error: "Schedule not found in this conversation." };
   if (input.requireRecurring && !isRecurringSchedule(current.crons))
     return { error: "The schedule type changed. Call schedule_list and try again." };
 
@@ -683,6 +775,7 @@ export async function listSchedulesFromTool(
       nextRunAt: row.nextRunAt?.toISOString() ?? null,
       timezone: row.timezone,
       oneShot: isOneShotRoutineCrons(row.crons),
+      ...(row.t3ThreadId ? { t3ThreadId: row.t3ThreadId } : {}),
     })),
   };
 }
