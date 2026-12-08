@@ -8259,3 +8259,7 @@ msgstr "प्रमाणीकरण"
 #: src/pages/McpServersOverlay.tsx
 msgid "Header"
 msgstr "हेडर"
+
+msgctxt "computer takeover"
+msgid "Needs you"
+msgstr "Needs you"

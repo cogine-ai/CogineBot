@@ -8499,7 +8499,7 @@ export function ShellPage() {
                 {!recordingSkill && hasControl ? (
                   computer?.takeoverRequested ? (
                     <span className="rounded-full bg-warning/15 px-[11px] py-1 text-[13px] text-warning">
-                      <Trans>Needs you</Trans>
+                      <Trans context="computer takeover">Needs you</Trans>
                     </span>
                   ) : (
                     <span className="rounded-full bg-success/15 px-[11px] py-1 text-[13px] text-success">

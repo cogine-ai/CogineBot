@@ -8259,3 +8259,7 @@ msgstr "Kimlik doğrulama"
 #: src/pages/McpServersOverlay.tsx
 msgid "Header"
 msgstr "Başlık"
+
+msgctxt "computer takeover"
+msgid "Needs you"
+msgstr "Needs you"

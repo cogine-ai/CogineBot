@@ -41,6 +41,18 @@ describe("mobile i18n", () => {
     vi.unstubAllEnvs();
   });
 
+  it("translates pending computer status across language changes", async () => {
+    const { activateUiLocale, t } = await import("./i18n");
+    const state = "computer.needsYou";
+    activateUiLocale("en");
+    expect(t(state)).toBe("Needs you");
+    activateUiLocale("zh-CN");
+    expect(t(state)).toBe("需要你接管");
+    expect(t("Needs you")).toBe("等你决定");
+    activateUiLocale("en");
+    expect(t(state)).toBe("Needs you");
+  });
+
   it("falls back to the English source message when a translation is missing", async () => {
     const { resetI18nForTests, t } = await import("./i18n");
     resetI18nForTests("zh-CN");

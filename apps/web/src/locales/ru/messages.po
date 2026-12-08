@@ -8315,3 +8315,7 @@ msgstr "Аутентификация"
 #: src/pages/McpServersOverlay.tsx
 msgid "Header"
 msgstr "Заголовок"
+
+msgctxt "computer takeover"
+msgid "Needs you"
+msgstr "Требуется ваше участие"

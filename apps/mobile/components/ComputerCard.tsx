@@ -1,5 +1,6 @@
 import { ChatMarkdown } from "@rakazo/chat-ui/native";
 import type { MessageBlock } from "@rakazo/contracts";
+import { TAKEOVER_COMPUTER_PENDING_STATE } from "@rakazo/core";
 import type { ViewProps } from "react-native";
 import { StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useI18n } from "../lib/i18n";
@@ -59,10 +60,13 @@ export function ComputerCard({
         <Text
           style={[
             styles.state,
-            { color: block.state === "Needs you" ? tokens.warning : tokens.success },
+            {
+              color:
+                block.state === TAKEOVER_COMPUTER_PENDING_STATE ? tokens.warning : tokens.success,
+            },
           ]}
         >
-          {block.state}
+          {block.state === TAKEOVER_COMPUTER_PENDING_STATE ? t("computer.needsYou") : block.state}
         </Text>
       </View>
       {block.text ? (

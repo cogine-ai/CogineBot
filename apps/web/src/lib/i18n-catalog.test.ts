@@ -16,6 +16,22 @@ describe("lingui catalogs", () => {
     i18n.activate("en");
   });
 
+  it("translates the pending computer label in the Chinese catalog", () => {
+    const catalog = readFileSync(
+      fileURLToPath(new URL("../locales/zh-CN/messages.po", import.meta.url)),
+      "utf8",
+    );
+    expect(catalog).toContain(
+      'msgctxt "computer takeover"\nmsgid "Needs you"\nmsgstr "需要你接管"',
+    );
+    expect(catalog).toContain('msgid "Needs you"\nmsgstr ""');
+    const english = readFileSync(
+      fileURLToPath(new URL("../locales/en/messages.po", import.meta.url)),
+      "utf8",
+    );
+    expect(english).toContain('msgctxt "computer takeover"\nmsgid "Needs you"\nmsgstr "Needs you"');
+  });
+
   it("falls back to the English source message when a translation is missing", () => {
     i18n.load("de", {});
     i18n.activate("de");
