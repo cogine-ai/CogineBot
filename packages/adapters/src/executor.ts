@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
   AdapterContext,
   AgentContextStrategy,
@@ -3044,9 +3045,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 workerId,
                 runFence: fence,
               };
-              computerLease = await acquireComputerExecutionLease(deps.prisma, claim);
-              if (!computerLease && computerMode === "dedicated") {
-                computerLease = await acquireDedicatedScreenLeaseFence(deps.prisma, claim);
+              // Acquisition uses SKIP LOCKED. Activity writes and effect receipts can
+              // briefly hold the run row during the first tool, even with no other
+              // computer user. Retry acquisition before provisioning or copying files.
+              const retryDelays = [20, 40, 80, 160];
+              for (let index = 0; ; index += 1) {
+                context.signal.throwIfAborted();
+                try {
+                  computerLease = await acquireComputerExecutionLease(deps.prisma, claim);
+                  if (!computerLease && computerMode === "dedicated") {
+                    computerLease = await acquireDedicatedScreenLeaseFence(deps.prisma, claim);
+                  }
+                  break;
+                } catch (error) {
+                  const retryMs = retryDelays[index];
+                  if (!(error instanceof ComputerBusyError) || retryMs === undefined) throw error;
+                  await delay(retryMs, undefined, { signal: context.signal });
+                }
               }
               context.screenLeaseId = screenLeaseIdForRun(computerLease, runId, fence);
             }

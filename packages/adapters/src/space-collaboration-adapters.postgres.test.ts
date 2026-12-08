@@ -175,7 +175,7 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
         startedAt: new Date(),
       },
     });
-    const enqueue = vi.fn(async () => undefined);
+    const enqueue = vi.fn<JobPublisher["enqueue"]>(async () => undefined);
     const notify = vi.fn(async () => undefined);
     const deps = { prisma, jobs: { enqueue }, events: { notify } };
     const toggle = async (allowed: boolean) => {

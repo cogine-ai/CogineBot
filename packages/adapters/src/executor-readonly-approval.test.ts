@@ -8445,6 +8445,62 @@ describe("connector read-only metadata and approval enforcement", () => {
     },
   );
 
+  it("retries a contended computer lease before writing the file once", async () => {
+    const writeFile = vi.fn<SandboxProvider["writeFile"]>().mockResolvedValue(undefined);
+    const f = fixture({
+      builtin: true,
+      sandboxProvider: {
+        describe: () => ({
+          id: "desktop",
+          contractVersion: "1",
+          adapterVersion: "1",
+          capabilities: {
+            graphical: false,
+            pty: false,
+            snapshots: false,
+            takeover: false,
+            persistentHome: false,
+          },
+        }),
+        writeFile,
+      },
+    });
+    const acquire = vi
+      .spyOn(ComputerLifecycleModule, "acquireDedicatedScreenLeaseFence")
+      .mockRejectedValueOnce(new ComputerLifecycleModule.ComputerBusyError())
+      .mockResolvedValue({
+        computerId: "computer-1",
+        botId: f.runRecord.botId,
+        runId: f.runRecord.id,
+        fence: 12,
+      });
+    const release = vi
+      .spyOn(ComputerLifecycleModule, "releaseComputerExecutionLease")
+      .mockResolvedValue();
+    const checkpoint = vi
+      .spyOn(ComputerWorkspaceModule, "checkpointRunComputerWorkspace")
+      .mockResolvedValue(undefined);
+    try {
+      f.setCalls([
+        {
+          name: "write_file",
+          executionId: "file-write",
+          args: { path: "notes/result.txt", content: "fixture" },
+        },
+      ]);
+      await f.run();
+      expect(acquire).toHaveBeenCalledTimes(2);
+      expect(writeFile).toHaveBeenCalledOnce();
+      expect(f.effects).toEqual([
+        expect.objectContaining({ kind: "write_file", status: "completed" }),
+      ]);
+    } finally {
+      acquire.mockRestore();
+      release.mockRestore();
+      checkpoint.mockRestore();
+    }
+  });
+
   it.each(["shell", "write_file"])(
     "forces owner approval for webhook-triggered %s despite an allow rule",
     async (name) => {
