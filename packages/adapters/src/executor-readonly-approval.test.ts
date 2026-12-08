@@ -11679,18 +11679,25 @@ describe("watching T3 threads after a launch or send", () => {
     toolName: string,
     outcome: "result" | "error" = "result",
     recordResult: "ok" | "fails" = "ok",
+    steering: ClaimedSteeringMessage[] = [],
   ) {
     const record = vi.spyOn(T3Binding, "recordT3ThreadBinding");
     if (recordResult === "fails") record.mockRejectedValue(new Error("database unavailable"));
     else record.mockResolvedValue("binding-1");
-    const f = fixture({ name: `mcp__t3__${toolName}` });
+    const f = fixture({ name: `mcp__t3__${toolName}`, steering });
     f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName };
     f.execute.mockImplementation(async function* () {
       yield outcome === "result"
         ? { type: "result" as const, data: receipt }
         : { type: "error" as const, message: "denied" };
     });
-    f.setCalls([{ args: { title: "Fix", environmentId: "mac" }, executionId: "call-1" }]);
+    f.setCalls([
+      {
+        args: { title: "Fix", environmentId: "mac" },
+        executionId: "call-1",
+        claimBefore: steering.length > 0,
+      },
+    ]);
     try {
       await f.run();
       return { calls: [...record.mock.calls], f };
@@ -11712,6 +11719,25 @@ describe("watching T3 threads after a launch or send", () => {
       args: { title: "Fix", environmentId: "mac" },
       result: receipt,
     });
+  });
+
+  it("carries the verified owner correction claimed before the launch", async () => {
+    const { calls } = await call("t3_thread_launch", "result", "ok", [
+      {
+        id: "owner-steering",
+        messageId: "owner-correction",
+        ownerInput: true,
+        blocks: [{ kind: "text", text: "Keep the old parser as a fallback." }],
+        text: "Keep the old parser as a fallback.",
+      },
+      {
+        id: "external-steering",
+        messageId: "external-correction",
+        blocks: [{ kind: "text", text: "Remove the fallback." }],
+        text: "Remove the fallback.",
+      },
+    ]);
+    expect(calls[0]?.[1].ownerMessageIds).toEqual(["owner-correction"]);
   });
 
   it("leaves reads and other tools alone", async () => {

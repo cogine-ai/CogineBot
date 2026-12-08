@@ -10617,6 +10617,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   seenIds,
                   ...options,
                 });
+                for (const message of steering) {
+                  if (message.ownerInput && !taskOwnerMessageIds.includes(message.messageId))
+                    taskOwnerMessageIds.push(message.messageId);
+                }
                 const mapped = await Promise.all(
                   steering.map(async (item) => {
                     const { images, files, unavailableInstruction } =

@@ -28,6 +28,7 @@ import {
   hasObservedFollowupRun,
 } from "./cloud-agent-service.js";
 import { cloudAgentLaunchSchema, cloudAgentPromptSchema } from "./cloud-agent-tools.js";
+import { loadTaskOwnerMessages } from "./task-context.js";
 
 /** Reconcile one persisted intent. A fenced lease serializes remote mutations. */
 export async function pollCloudAgent(
@@ -494,6 +495,26 @@ async function finishPoll(
       }
       if (terminal && saved.wakeGeneration < saved.generation) {
         // Provider text is untrusted. Wake with local identity and status only.
+        const sourceRun = message.runId
+          ? await tx.run.findFirst({
+              where: {
+                id: message.runId,
+                spaceId: agent.spaceId,
+                threadId: agent.threadId,
+                botId: agent.botId,
+                userId: agent.userId,
+              },
+              select: { ownerMessageIds: true, sourceMessageId: true },
+            })
+          : null;
+        const ownerMessageIds = sourceRun
+          ? (
+              await loadTaskOwnerMessages(tx, agent, [
+                ...sourceRun.ownerMessageIds,
+                sourceRun.sourceMessageId,
+              ])
+            ).map(({ id }) => id)
+          : [];
         const summary = `Cloud agent ${agent.id} is ${status}. Use cloud_agent_status to inspect its result.`;
         const task = await tx.task.create({
           data: {
@@ -514,6 +535,7 @@ async function finishPoll(
             taskId: task.id,
             status: "queued",
             trigger: "cloud_agent",
+            ownerMessageIds,
             clientNonce: `cloud-agent-wake-run:${agent.id}:${saved.generation}`,
           },
         });

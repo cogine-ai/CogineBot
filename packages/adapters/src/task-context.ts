@@ -1,5 +1,6 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import type { Prisma } from "@rakazo/db";
+import { t3WakeBindingId } from "./t3-thread-wake.js";
 
 type OwnerMessage = { id: string; text: string };
 type Scope = { userId: string; spaceId: string };
@@ -72,7 +73,12 @@ export function taskOwnerMessageContext(messages: readonly OwnerMessage[]): stri
 }
 
 export function runHasTaskContext(
-  run: { trigger: string; holdingId?: string | null },
+  run: {
+    trigger: string;
+    holdingId?: string | null;
+    clientNonce?: string | null;
+    ownerMessageIds?: readonly string[];
+  },
   bindingId?: string,
 ) {
   return Boolean(
@@ -80,7 +86,8 @@ export function runHasTaskContext(
       run.holdingId ||
       run.trigger === "bot_message" ||
       run.trigger === "holding" ||
-      run.trigger === "cloud_agent",
+      (run.trigger === "cloud_agent" &&
+        (t3WakeBindingId(run.clientNonce) || run.ownerMessageIds?.length)),
   );
 }
 

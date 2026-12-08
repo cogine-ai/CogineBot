@@ -608,8 +608,8 @@ export async function claimSteering(
         : -1;
       const resetCandidate = claimed[resetIndex];
       // Fence the claim before task writes, in the same order as cancellation.
-      const [locked] = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT id FROM public.runs
+      const [locked] = await tx.$queryRaw<Array<{ id: string; ownerMessageIds: string[] }>>`
+        SELECT id, "ownerMessageIds" FROM public.runs
         WHERE id = ${input.runId} AND status = 'running'
           AND "leaseOwner" = ${input.leaseOwner} AND "leaseFence" = ${input.leaseFence}
         FOR UPDATE
@@ -626,11 +626,16 @@ export async function claimSteering(
         },
         data: { runId: input.runId, claimedAt: now },
       });
-      if (
+      const ownerMessages = [
+        ...new Set(
+          claimed.filter(({ ownerInput }) => ownerInput).map(({ messageId }) => messageId),
+        ),
+      ].filter((id) => !locked.ownerMessageIds?.includes(id));
+      const outsideInput =
         run.receivedOutsideMessage === false &&
         (run.trigger === "user" || run.trigger === "follow_up") &&
-        claimed.some((item) => !item.ownerInput)
-      ) {
+        claimed.some((item) => !item.ownerInput);
+      if (ownerMessages.length || outsideInput) {
         await tx.run.updateMany({
           where: {
             id: run.id,
@@ -638,7 +643,10 @@ export async function claimSteering(
             leaseOwner: input.leaseOwner,
             leaseFence: input.leaseFence,
           },
-          data: { receivedOutsideMessage: true },
+          data: {
+            ...(outsideInput && { receivedOutsideMessage: true }),
+            ...(ownerMessages.length && { ownerMessageIds: { push: ownerMessages } }),
+          },
         });
       }
       if (resetCandidate) {

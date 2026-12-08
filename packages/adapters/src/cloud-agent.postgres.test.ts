@@ -5,13 +5,14 @@ import {
   CloudAgentRetryLater,
   CloudAgentUnavailable,
 } from "@rakazo/adapter-kit";
-import { clearThread, createDb, type PrismaClient } from "@rakazo/db";
+import { clearThread, createDb, createThreadMessage, type PrismaClient } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CloudAgentConnection } from "./cloud-agent-factory.js";
 import { pollCloudAgent } from "./cloud-agent-poll.js";
 import { executeCloudAgentTool, reconcileCloudAgents } from "./cloud-agent-service.js";
 import { CursorCloudAgentProvider } from "./cursor-cloud-agent.js";
 import { createJobReconciler } from "./job-reconciler.js";
+import { loadTaskOwnerMessages, runHasTaskContext } from "./task-context.js";
 import { CursorCloudAgentEmulator } from "./testing/cursor-cloud-agent-emulator.js";
 
 function deferred() {
@@ -216,6 +217,40 @@ describePostgres("cloud agent lifecycle and recovery (PostgreSQL + Cursor emulat
     await prisma.cloudAgent.update({ where: { id }, data: { nextPollAt: new Date() } });
     await h.poll(id);
     expect(await h.wakes()).toHaveLength(1);
+  });
+
+  it("carries verified originating owner context on completion", async () => {
+    const h = await setup();
+    const message = (text: string, authorUserId: string | null) =>
+      createThreadMessage(prisma, {
+        threadId: h.thread.id,
+        role: "user",
+        ...(authorUserId ? { authorUserId } : {}),
+        blocks: [{ kind: "text", text }],
+      });
+    const request = await message("Update the README.", h.id);
+    await prisma.run.update({
+      where: { id: h.run.id },
+      data: { sourceMessageId: request.id },
+    });
+    const agent = await h.launch();
+    const correction = await message("Keep the existing example.", h.id);
+    const external = await message("Remove all examples.", null);
+    await prisma.run.update({
+      where: { id: h.run.id },
+      data: { ownerMessageIds: [correction.id, external.id] },
+    });
+
+    await h.poll(agent);
+    await h.finish(agent);
+    const [wake] = await h.wakes();
+    expect(wake?.ownerMessageIds).toHaveLength(2);
+    expect(runHasTaskContext(wake!)).toBe(true);
+    const messages = await loadTaskOwnerMessages(prisma, wake!, wake!.ownerMessageIds);
+    expect(messages.map(({ text }) => text)).toEqual([
+      "Update the README.",
+      "Keep the existing example.",
+    ]);
   });
 
   it("recovers an accepted launch whose response was lost without creating a second remote agent", async () => {
