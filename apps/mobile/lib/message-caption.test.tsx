@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageCaption } from "../components/message-caption";
 import { MessageTextCard } from "../components/thread/MessageTextCard";
 import type { MobileMessage } from "./api";
+import { activateUiLocale } from "./i18n";
 
 const linking = vi.hoisted(() => ({
   canOpenURL: vi.fn(async () => true),
@@ -19,7 +20,7 @@ const linking = vi.hoisted(() => ({
 vi.mock("./use-open-page", () => ({ useOpenPrivatePage: () => linking.openPage }));
 vi.mock("./appearance", () => ({ mobileTokens: () => lightTokens }));
 vi.mock("./native", () => ({ useResolvedAppearance: () => "light" }));
-vi.mock("./i18n", () => ({ useI18n: () => ({ t: (text: string) => text }) }));
+
 vi.mock("./api", () => ({
   blockText: ({ blocks }: MobileMessage) =>
     blocks.flatMap((block) => (block.kind === "text" ? [block.text] : [])).join("\n"),
@@ -76,6 +77,7 @@ describe("message captions", () => {
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.clearAllMocks();
+    activateUiLocale("en");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -121,6 +123,22 @@ describe("message captions", () => {
     });
     expect(container.querySelector("span")?.textContent).toBe("Stuck");
     expect(container.textContent).toContain("An input is missing.");
+  });
+
+  it("keeps a text-only decision notice distinct from computer takeover", () => {
+    const message: MobileMessage = {
+      id: "decision-only",
+      role: "bot",
+      blocks: [{ kind: "text", ownerNotice: "decide", text: "Choose the launch date." }],
+    };
+    act(() => root.render(<MessageTextCard message={message} actionProps={{}} />));
+    expect(container.querySelector("span")?.textContent).toBe("Needs you");
+    act(() => {
+      activateUiLocale("zh-CN");
+    });
+    expect(container.querySelector("span")?.textContent).toBe("等你决定");
+    expect(container.textContent).not.toContain("需要你接管");
+    expect(container.textContent).toContain("Choose the launch date.");
   });
 
   it("keeps user Markdown literal through LinkifiedText and links explicit URLs", async () => {

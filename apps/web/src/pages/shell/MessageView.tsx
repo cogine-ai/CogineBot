@@ -1048,7 +1048,11 @@ Tell me what you’re building and I’ll set them up.`
                         : "rounded-full bg-success/15 px-[11px] py-1 text-[13px] text-success"
                     }
                   >
-                    {block.state === "Needs you" ? <Trans>Needs you</Trans> : block.state}
+                    {block.state === "Needs you" ? (
+                      <Trans context="computer takeover">Needs you</Trans>
+                    ) : (
+                      block.state
+                    )}
                   </span>
                 </div>
                 <div className="my-2.5 text-[14.5px] leading-[1.5] text-foreground/75">

@@ -111,6 +111,32 @@ test("needs-you computer card opens a group member bot computer", async ({ page 
   await captureScreenshot(page, testInfo, "computer-needs-you-card-group-open");
 });
 
+test("text-only decision notice keeps its baseline label in Chinese", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `decision-only-${Date.now()}@rakazo.test`, "password12", "Decision Notice");
+  await completeOnboarding(page);
+  const chiefId = activeBotId(page);
+  const writerId = await createNamedBot(page, "Writer");
+  const group = await rpc<{ id: string }>(page, "groups/create", {
+    name: "Decision team",
+    botIds: [chiefId, writerId],
+  });
+  await mockGroupComputerCard(page, group.id, writerId, true);
+  await page.goto(`/app/g/${group.id}`);
+  await expect(page.getByText("Choose the launch date.", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("computer-card")).toHaveCount(0);
+  const settings = await openUserSettings(page);
+  await settings.getByTestId("ui-locale-select").click();
+  await settings.getByRole("option", { name: "简体中文", exact: true }).click();
+  await page.goto(`/app/g/${group.id}`);
+  await expect(page.getByText("Choose the launch date.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Needs you", { exact: true })).toBeVisible();
+  await expect(page.getByText("需要你接管", { exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("computer-card")).toHaveCount(0);
+  await captureScreenshot(page, testInfo, "text-only-decision-zh-cn");
+});
+
 // The expanded bots sidebar's resize edge sits at x = 308-316px; the computer covers it.
 async function expectSidebarEdgeClickReachesComputer(page: Page) {
   const sidebar = page.getByTestId("bots-sidebar");
@@ -128,7 +154,7 @@ async function expectSidebarEdgeClickReachesComputer(page: Page) {
   await expect(sidebar).not.toHaveAttribute("data-collapsed", "true");
 }
 
-async function mockGroupComputerCard(page: Page, groupId: string, botId: string) {
+async function mockGroupComputerCard(page: Page, groupId: string, botId: string, textOnly = false) {
   await page.route("**/rpc/threads/get", async (route) => {
     const post = route.request().postData() ?? "";
     if (!post.includes(groupId)) {
@@ -165,7 +191,9 @@ async function mockGroupComputerCard(page: Page, groupId: string, botId: string)
               seq: Math.max(snap.cursor, 0) + 1,
               role: "bot",
               botId,
-              blocks: [{ kind: "computer", state: "Needs you", text: "Sign in to continue." }],
+              blocks: textOnly
+                ? [{ kind: "text", ownerNotice: "decide", text: "Choose the launch date." }]
+                : [{ kind: "computer", state: "Needs you", text: "Sign in to continue." }],
               createdAt: new Date().toISOString(),
             },
           ],

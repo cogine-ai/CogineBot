@@ -1,4 +1,5 @@
 export const RU_MESSAGES: Record<string, string> = {
+  "computer.needsYou": "Требуется ваше участие",
   "Needs you": "Требуется ваше участие",
   "Ready to check": "Готово к проверке",
   Stuck: "Заблокировано",

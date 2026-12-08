@@ -1,4 +1,5 @@
 export const DE_MESSAGES: Record<string, string> = {
+  "computer.needsYou": "Deine Entscheidung ist gefragt",
   "Needs you": "Deine Entscheidung ist gefragt",
   "Ready to check": "Bereit zur Prüfung",
   Stuck: "Blockiert",

@@ -43,11 +43,12 @@ describe("mobile i18n", () => {
 
   it("translates pending computer status across language changes", async () => {
     const { activateUiLocale, t } = await import("./i18n");
-    const state = "Needs you";
+    const state = "computer.needsYou";
     activateUiLocale("en");
     expect(t(state)).toBe("Needs you");
     activateUiLocale("zh-CN");
     expect(t(state)).toBe("需要你接管");
+    expect(t("Needs you")).toBe("等你决定");
     activateUiLocale("en");
     expect(t(state)).toBe("Needs you");
   });

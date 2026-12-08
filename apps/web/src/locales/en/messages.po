@@ -8585,3 +8585,7 @@ msgstr "Product"
 #: src/pages/shell/bot-settings.tsx
 msgid "botSettings.role.review"
 msgstr "Review"
+
+msgctxt "computer takeover"
+msgid "Needs you"
+msgstr "Needs you"

@@ -3661,7 +3661,7 @@ msgstr "需要接管"
 #: src/lib/roster-status.ts
 #: src/pages/Shell.tsx
 msgid "Needs you"
-msgstr "需要你接管"
+msgstr ""
 
 #: src/pages/shell/bot-panel.tsx
 msgid "New bot"
@@ -8949,3 +8949,7 @@ msgstr "下次 {time}"
 #: src/pages/Shell.tsx
 msgid "T3"
 msgstr "T3 会话"
+
+msgctxt "computer takeover"
+msgid "Needs you"
+msgstr "需要你接管"

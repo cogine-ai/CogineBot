@@ -6,6 +6,7 @@ import type { UiLocale } from "./ui-locale";
 import { htmlLangForLocale, resolveUiLocale, UI_LOCALE_STORAGE_KEY } from "./ui-locale";
 
 const catalogs: Partial<Record<UiLocale, Record<string, string>>> = {
+  en: { "computer.needsYou": "Needs you" },
   "zh-CN": ZH_MESSAGES,
   ru: RU_MESSAGES,
   de: DE_MESSAGES,
