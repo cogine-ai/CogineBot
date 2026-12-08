@@ -2630,7 +2630,12 @@ describe("real Pi runtime control approval", () => {
       };
       const fetcher = vi
         .fn(async () => sse())
-        .mockImplementationOnce(async () => sse({ name: "request_secret", args }, narration));
+        .mockImplementationOnce(async () =>
+          sse({ name: "find_tool", args: { names: ["request_secret"] } }),
+        )
+        .mockImplementationOnce(async () =>
+          sse({ name: "use_tool", args: { name: "request_secret", arguments: args } }, narration),
+        );
       vi.stubGlobal("fetch", fetcher);
       vi.stubEnv("PI_DEFAULT_PROVIDER", "openrouter");
       vi.stubEnv("OPENROUTER_API_KEY", "synthetic-control-key");
@@ -2663,7 +2668,7 @@ describe("real Pi runtime control approval", () => {
         f.runRecord.startedAt = new Date(Date.now() - 60_000);
         await runWithSlowToolAudit(f, "request_secret", ordered);
         expect(f.pauseRunForInput).toHaveBeenCalledOnce();
-        expect(fetcher).toHaveBeenCalledOnce();
+        expect(fetcher).toHaveBeenCalledTimes(2);
         const effect = f.effects.find((row) => row.kind === "request_secret");
         expect(effect).toMatchObject({ status: "intended" });
         expect(f.pauseRunForInput.mock.calls[0]![0].blocks).toMatchObject([
@@ -2712,13 +2717,21 @@ describe("real Pi runtime control approval", () => {
           ).includes("subagent named")
         ) {
           childCalls += 1;
+          if (mode === "secret") {
+            if (childCalls === 1)
+              return sse({ name: "find_tool", args: { names: ["request_secret"] } });
+            if (childCalls === 2)
+              return sse({ name: "use_tool", args: { name: action.name, arguments: action.args } });
+            return sse();
+          }
           return childCalls === 1 ? sse(action) : sse();
         }
         mainPayloads.push(payload);
         parentCalls += 1;
         if (parentCalls === 1 || (mode === "approval" && parentCalls === 2))
           return sse({ name: "run_subagent", args: delegateArgs });
-        if (mode === "secret" && parentCalls === 2) return sse(action);
+        if (mode === "secret" && parentCalls === 2)
+          return sse({ name: "use_tool", args: { name: action.name, arguments: action.args } });
         if (mode === "approval" && parentCalls === 3)
           return sse({ name: "web_search", args: { query: "Changed model query" } });
         return sse();
@@ -2790,7 +2803,7 @@ describe("real Pi runtime control approval", () => {
         parent.status = "approved";
         await f.run();
         expect(f.pauseRunForInput).toHaveBeenCalledTimes(takeover ? 1 : 2);
-        expect(childCalls).toBe(1);
+        expect(childCalls).toBe(mode === "secret" ? 2 : 1);
         expect(parent).toMatchObject({
           status: "completed",
           result: {
@@ -2824,7 +2837,7 @@ describe("real Pi runtime control approval", () => {
           }
         }
         await f.run();
-        expect(childCalls).toBe(1);
+        expect(childCalls).toBe(mode === "secret" ? 2 : 1);
         expect(f.pauseRunForInput).toHaveBeenCalledTimes(takeover ? 1 : 2);
         if (takeover) {
           expect(f.pauseRunForTakeover).toHaveBeenCalledOnce();
@@ -3409,10 +3422,9 @@ describe("bot instructions in actual model requests", () => {
         .join("\n");
       const request = f.runtimeRun.mock.calls[0]![0];
       expect(request.instructions).toMatch(
-        /^You own the outcome the owner asked for, not just the next step\./,
+        /^You own the outcome the owner asked for, not just your step;/,
       );
-      expect(system).toMatch(/^You own the outcome the owner asked for, not just the next step\./);
-      expect(system).toContain("A bot and a subagent are different.");
+      expect(system).toMatch(/^You own the outcome the owner asked for, not just your step;/);
       return { payload, system, request };
     } finally {
       vi.unstubAllGlobals();
@@ -3459,15 +3471,15 @@ describe("bot instructions in actual model requests", () => {
   );
 
   it.each([
-    ["product", "Your role: product."],
-    ["coding", "Your role: coding."],
-    ["testing", "Your role: testing."],
+    ["product", "Your strength: understanding what the owner needs"],
+    ["coding", "Your strength: getting code changes"],
+    ["testing", "Your strength: checking behavior"],
   ])(
     "renders a %s Bot's role identity after the shared conduct in the actual request",
     async (role, opening) => {
       const { system, request } = await modelRequest("PRIVATE_RULE_CANARY", "user", role);
       for (const text of [request.instructions, system]) {
-        const conduct = text.indexOf("Done means the outcome is achieved");
+        const conduct = text.indexOf("You own the outcome the owner asked for, not just your step");
         const identity = text.indexOf(opening);
         const owner = text.indexOf("PRIVATE_RULE_CANARY");
         expect(conduct).toBeGreaterThan(-1);
@@ -3478,11 +3490,11 @@ describe("bot instructions in actual model requests", () => {
     },
   );
 
-  it("gives a general Bot the shared conduct and no role identity", async () => {
+  it("gives a general Bot the front desk role", async () => {
     const { system, request } = await modelRequest("PRIVATE_RULE_CANARY", "user", "general");
     for (const text of [request.instructions, system]) {
-      expect(text).toContain("Done means the outcome is achieved");
-      expect(text).not.toContain("Your role:");
+      expect(text).toContain("You own the outcome the owner asked for, not just your step");
+      expect(text).toContain("You are where the owner usually starts");
     }
   });
 

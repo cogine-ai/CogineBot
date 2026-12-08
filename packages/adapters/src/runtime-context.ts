@@ -46,6 +46,7 @@ export const MEMORY_RECALL_UNAVAILABLE_NOTICE = "Memory recall was unavailable."
 
 /** Minimum whole-result window, unless the full model budget requires clipping. */
 const RECENT_TOOL_RESULTS_TO_KEEP = 3;
+const RETRIEVAL_HISTORY_MESSAGES = 30;
 
 const accountSalt = randomBytes(32);
 const sharedCacheTracker = new ContextCacheTracker();
@@ -426,6 +427,7 @@ export function createRuntimeContextPolicy(
     if (currentIndex < 0)
       currentIndex = messages.findLastIndex((message) => message.role === "user");
     if (currentIndex < 0) currentIndex = 0;
+    const currentMessage = messages[currentIndex];
     // Steering, follow-ups and finished shells arrive as user messages during the
     // run. Give each its own exchange so it does not push older history out:
     // a moved first message rewrites the provider's whole cached prefix.
@@ -651,6 +653,16 @@ export function createRuntimeContextPolicy(
       fixed,
     );
     messages = retainedTokens <= contextWindow - reserve ? retained : shortenOlderResults(false);
+    const recentSelection = (candidate: Message[]) => {
+      if (retainShortHistory || standaloneHistoryFallback) {
+        return { recentExchanges: candidate.length };
+      }
+      if (strategy === "retrieval" && currentMessage) {
+        const start = Math.max(0, candidate.indexOf(currentMessage) - RETRIEVAL_HISTORY_MESSAGES);
+        return { recentMessages: candidate.length - start };
+      }
+      return { recentExchanges: 8 + laterUserMessages };
+    };
     const select = () =>
       selectContext(messages, {
         budget,
@@ -659,8 +671,7 @@ export function createRuntimeContextPolicy(
         pageToolResults: modelWindow === window.contextWindow ? "omit" : "preserve",
         verbatimMcpServers: request.verbatimMcpServers,
         cacheWarmth: predictedCache,
-        recentExchanges:
-          retainShortHistory || standaloneHistoryFallback ? messages.length : 8 + laterUserMessages,
+        ...recentSelection(messages),
       });
     let selected: ReturnType<typeof select>;
     try {
@@ -707,10 +718,7 @@ export function createRuntimeContextPolicy(
           protectedIndexes: extraProtected,
           verbatimMcpServers: request.verbatimMcpServers,
           cacheWarmth: predictedCache,
-          recentExchanges:
-            retainShortHistory || standaloneHistoryFallback
-              ? messages.length
-              : 8 + laterUserMessages,
+          ...recentSelection(normal.messages),
           truncateToolResults: false,
           canAddOptional: (candidate) =>
             (effectivePiOutputTokens(

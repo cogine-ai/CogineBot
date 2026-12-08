@@ -60,7 +60,10 @@ describe.skipIf(!enabled)("history retrieval through executor", () => {
               arguments: { name: "History helper", prompt: answer, computer_mode: "team" },
             }
           : mode === "workspace write requires approval"
-            ? { name: "write_file", arguments: { path: "history-fixture.txt", content: answer } }
+            ? {
+                name: "write_file",
+                arguments: { path: "history-fixture.txt", content: answer },
+              }
             : undefined;
     const asksAfterRevocation = mode === "choice after revocation";
     const searchPreviewOnly = mode === "search preview";
@@ -75,7 +78,9 @@ describe.skipIf(!enabled)("history retrieval through executor", () => {
     const steps: ModelEmulatorStep[] = [
       {
         expect(request) {
-          expect(JSON.stringify(request.messages)).toContain("scope my_chats");
+          expect(JSON.stringify(request.messages)).toContain(
+            "Cross-chat retrieval is available for the owner's other conversations in this Space.",
+          );
         },
         response: {
           type: "tool",
@@ -112,9 +117,12 @@ describe.skipIf(!enabled)("history retrieval through executor", () => {
             ? {
                 type: "tool",
                 id: "fresh-list",
-                name: "list_files",
+                name: "use_tool",
                 arguments: {
-                  path: result(request).messages[0].text.match(/Inspect only (\S+)/)[1],
+                  name: "list_files",
+                  arguments: {
+                    path: result(request).messages[0].text.match(/Inspect only (\S+)/)[1],
+                  },
                 },
               }
             : {
@@ -540,10 +548,13 @@ describe.skipIf(!enabled)("history retrieval through executor", () => {
             response: {
               type: "tool",
               id: proposalCallId,
-              name: "write_file",
+              name: "use_tool",
               arguments: {
-                path: "notes/proposal.txt",
-                content: "batch=37; approval=pending; mode=proposal",
+                name: "write_file",
+                arguments: {
+                  path: "notes/proposal.txt",
+                  content: "batch=37; approval=pending; mode=proposal",
+                },
               },
             },
           },

@@ -776,7 +776,6 @@ describe("mutating tool effect idempotency keys", () => {
       ]);
       await f.run();
       const before = f.runtimeRun.mock.lastCall?.[0].instructions;
-      expect(before).toContain("Decode one layer of &amp;, &lt;, and &gt;");
       expect(before).toContain("Use &lt;imperial&gt; units &amp;lt;");
       expect(f.results).toEqual([{ ok: true, path, revision: 2 }]);
       expect(f.memoryHistory.map((entry) => entry.content)).toEqual([source, corrected]);

@@ -308,65 +308,13 @@ describe("skill tools", () => {
     expect(skill).toMatchObject({ name, source: "builtin", readOnly: true });
   });
 
-  it("lets a Bot discover and read the code review workflow", async () => {
+  it("omits the retired review skill from the catalog and tool", async () => {
     const name = "Code review workflow";
     const records = await listAgentSkillRecords(prisma as never, owner);
-    expect(formatSkillsCatalogInstruction(records)).toContain(`- ${name}:`);
-    const skill = await skillReadFromTool(prisma as never, owner, { name });
-    expect(skill).toMatchObject({ name, source: "builtin", readOnly: true });
-    for (const step of [
-      "original coding T3 session",
-      "review-agent",
-      "merge base",
-      "existing automated PR comments",
-      "Before dispatch, announce the chosen model and thinking effort with a one-line reason",
-      "full reviewed SHA, CI status, executor choice and findings",
-      "ready for testing, fix before testing, pending CI, or blocked",
-      "Always post the verdict on the PR itself and verify it was published",
-      "If a linked issue exists, post and verify the same verdict there",
-      "A standalone PR only needs the verified PR post",
-      "report which destination failed and withhold a ready handoff",
-    ])
-      expect(skill.content).toContain(step);
-  });
-
-  it.each([
-    [
-      "a normal re-review",
-      [
-        "For a first review, ask",
-        "the same work item and PR after fixes",
-        "immediately preceding review round",
-        "report fixed or still unresolved for each finding",
-        "give a passing review verdict, subject to the handoff gates below",
-        "During a re-review, apply the same scoped instructions and previous-round list to the new head",
-      ],
-    ],
-    ["an unresolved prior blocker", ["Any unresolved prior blocker still blocks"]],
-    [
-      "missing prior findings or session",
-      [
-        "If the previous list cannot be obtained or verified, report blocked",
-        "never assume an empty list or restart a first review",
-        "if it is unavailable, use one new read-only session with the same scoped instructions",
-      ],
-    ],
-    [
-      "an exceptional new blocker",
-      [
-        "in scope, was introduced or directly exposed by the current fixes",
-        "a concrete, verifiable trigger and wrong result",
-        "materially prevents merge",
-        "explain its link to the fixes and why it blocks",
-      ],
-    ],
-    [
-      "unrelated old issues and non-blocking suggestions",
-      ["Keep unrelated pre-existing issues and non-blocking suggestions as follow-ups"],
-    ],
-  ])("ships scoped guidance for %s", async (_scenario, instructions) => {
-    const skill = await skillReadFromTool(prisma as never, owner, { name: "Code review workflow" });
-    for (const instruction of instructions) expect(skill.content).toContain(instruction);
+    expect(formatSkillsCatalogInstruction(records)).not.toContain(name);
+    await expect(skillReadFromTool(prisma as never, owner, { name })).resolves.toEqual({
+      error: "Skill not found.",
+    });
   });
 
   it.each(["", "SKILL.md", "./SKILL.md"])(
@@ -383,18 +331,15 @@ describe("skill tools", () => {
     },
   );
 
-  it("keeps only the PR reachability, the authorization boundary and the attribution in the T3 manual", async () => {
+  it("documents T3 follow-ups, authorization, attribution and wakes", async () => {
     const content = String(
       (await skillReadFromTool(prisma as never, owner, { name: "T3 使用说明" })).content,
     );
-    expect(content).toContain(
-      "pull_request_read、pull_request_list 在这里调用不了，改用 list_thread_pull_requests 和 ci_logs；读不到就照实说读不到。",
-    );
-    expect(content).toContain("runtimeMode 被拒时，请主人到 T3 重新授权，不要绕过。");
-    expect(content).toContain(
-      "每个提交说明最后一行加 Co-Authored-By: CogineBot <noreply@cogine.bot>（与正文之间空一行），PR 描述末尾另起一行写 Dispatched by CogineBot.",
-    );
-    expect(content).not.toMatch(/modelSelection|workspaceStrategy|startFromOrigin|baseRef/);
+    expect(content).toContain("t3_thread_send 发到原会话");
+    expect(content).toContain("runtimeMode 被拒时，请主人到 T3 重新授权。");
+    expect(content).toContain("Co-Authored-By: CogineBot <noreply@cogine.bot>");
+    expect(content).toContain("T3 会话完成或需要输入时，平台会叫醒你。");
+    expect(content).not.toMatch(/pull_request_read|pull_request_list|ci_logs|t3_thread_wait/);
   });
 
   it("ships builtin skills as valid, readable, read-only SKILL.md records", async () => {

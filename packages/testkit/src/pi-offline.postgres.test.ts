@@ -175,8 +175,11 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
         type: "function_call",
         call_id: "call_directory_fixture",
         status: "completed",
-        name: "write_file",
-        arguments: JSON.stringify({ path: filePath, content: "hello" }),
+        name: "use_tool",
+        arguments: JSON.stringify({
+          name: "write_file",
+          arguments: { path: filePath, content: "hello" },
+        }),
       };
       const modelFetch = vi.fn<typeof fetch>(async (input, init) => {
         const request = new Request(input, init);
@@ -193,7 +196,7 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           expect(body).toMatchObject({
             model: modelId,
             stream: true,
-            tools: expect.arrayContaining([expect.objectContaining({ name: "write_file" })]),
+            tools: expect.arrayContaining([expect.objectContaining({ name: "use_tool" })]),
           });
           expect(body).not.toHaveProperty("input");
           expect(JSON.stringify(body.messages)).toContain(prompt);
@@ -216,7 +219,7 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
                 content_block: {
                   type: "tool_use",
                   id: toolCall.call_id,
-                  name: "write_file",
+                  name: "use_tool",
                   input: {},
                 },
               },
@@ -267,7 +270,7 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
         }
         expect(body.include ?? []).not.toContain("message.output_text.logprobs");
         expect(body.tools).toContainEqual(
-          expect.objectContaining({ type: "function", name: "write_file" }),
+          expect.objectContaining({ type: "function", name: "use_tool" }),
         );
         expect(JSON.stringify(body.input)).toContain(prompt);
         if (firstCall) {
@@ -1523,15 +1526,18 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
             expect(helper?.function.description).not.toContain("http://127.0.0.1:11435");
             expect(request.tools).toContainEqual(
               expect.objectContaining({
-                function: expect.objectContaining({ name: "write_file" }),
+                function: expect.objectContaining({ name: "use_tool" }),
               }),
             );
           },
           response: {
             type: "tool",
             id: "product-write",
-            name: "write_file",
-            arguments: { path: "notes/result.txt", content: "hello" },
+            name: "use_tool",
+            arguments: {
+              name: "write_file",
+              arguments: { path: "notes/result.txt", content: "hello" },
+            },
           },
         },
         {
@@ -1546,8 +1552,8 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           response: {
             type: "tool",
             id: "product-shell",
-            name: "shell",
-            arguments: { command: "wc -c notes/result.txt" },
+            name: "use_tool",
+            arguments: { name: "shell", arguments: { command: "wc -c notes/result.txt" } },
           },
         },
         {
@@ -1768,7 +1774,12 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
               timezone: "Pacific/Auckland",
             });
           },
-          response: { type: "tool", id: "read-settings", name: "update_bot", arguments: {} },
+          response: {
+            type: "tool",
+            id: "read-settings",
+            name: "use_tool",
+            arguments: { name: "update_bot", arguments: {} },
+          },
         },
         {
           expect(request) {
@@ -1782,8 +1793,11 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           response: {
             type: "tool",
             id: "approve-settings",
-            name: "update_bot",
-            arguments: { instructions: after, model: replacement.model.id },
+            name: "use_tool",
+            arguments: {
+              name: "update_bot",
+              arguments: { instructions: after, model: replacement.model.id },
+            },
           },
         },
         {
@@ -1806,8 +1820,8 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           response: {
             type: "tool",
             id: "profile-notify",
-            name: "update_bot",
-            arguments: { notifyOnFinish: true },
+            name: "use_tool",
+            arguments: { name: "update_bot", arguments: { notifyOnFinish: true } },
           },
         },
         {

@@ -44,6 +44,7 @@ type DeliveryBinding = {
   botId: string;
   threadId: string;
   workPoolRunId: string | null;
+  requestRunId?: string | null;
 };
 
 /** The wake the binding is delivering, or nothing. */
@@ -127,6 +128,7 @@ export async function createT3WakeRun(
     clientNonce,
     prompt,
     trigger: binding.workPoolRunId ? WORK_POOL_TRIGGER : "cloud_agent",
+    peerRequestRunId: binding.requestRunId,
     ...(binding.workPoolRunId
       ? {
           origin: WORK_POOL_TRIGGER,

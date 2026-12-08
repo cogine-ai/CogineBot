@@ -599,7 +599,8 @@ export const builtinAgentTools: ConnectorTool[] = [
         },
         correction: {
           ...z.toJSONSchema(MemoryCorrection, { io: "input" }),
-          description: "Only for an explicit correction to an existing Bot Markdown fact.",
+          description:
+            "Only for an explicit correction to an existing Bot Markdown fact. Decode one layer of &amp;, &lt;, and &gt; when copying the path or original text from durable memory.",
         },
       },
       required: ["content"],
@@ -897,8 +898,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   },
   {
     name: "holding_add",
-    description:
-      "Put something you have taken on onto your list: work you claimed or were given, a promise you made, work you handed to a teammate or an executor, or a goal or promise someone mentioned that you should follow up. It stays yours until you close it. Give it a next wake so you come back to it.",
+    description: "Add an item to your list.",
     inputSchema: {
       type: "object",
       properties: {
@@ -916,12 +916,11 @@ export const builtinAgentTools: ConnectorTool[] = [
         status: {
           type: "string",
           enum: ["open", "parked"],
-          description: "Defaults to open. Open items require next.",
+          description: "Defaults to open.",
         },
         next: {
           type: "object",
-          description:
-            "When to come back to this item. Provide at or afterMinutes so you wake on schedule. Choose the time by how soon something can change: far apart early on, closer together near the end.",
+          description: "Optional wake time (at or afterMinutes).",
           properties: {
             at: { type: "string", description: "ISO-8601 timestamp when you will look again." },
             afterMinutes: {
@@ -943,7 +942,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "holding_update",
     description:
-      'Change an item: title, notes, status (open or parked) or its next wake. Use id "standing" for your standing duties: the owner\'s goals, the sources and channels you serve, and anything you noticed earlier. Holding wakes are capped at 6 per bot per hour, and standing wakes are at least 30 minutes apart. Change notes with the smallest edit that works: appendNotes adds a line, replaceInNotes swaps one exact substring, and notes replaces all notes.',
+      'Change an item: title, notes, status (open or parked) or its next wake. Use id "standing" for your standing duties: the owner\'s goals, the sources and channels you serve, and anything you noticed earlier. Change notes with the smallest edit that works: appendNotes adds a line, replaceInNotes swaps one exact substring, and notes replaces all notes.',
     inputSchema: {
       type: "object",
       properties: {
@@ -1397,7 +1396,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "message_bot",
     description:
-      'Send a useful update, question, or result to another of the user\'s bots. You must call this tool to actually deliver it — writing the message in your own reply text (e.g. "[to Comms] ...") does not send anything and the recipient never sees it. Delivery is async and does not end your turn. Continue independent work; do not poll or send ack-only messages. Later updates only if they add something new. An explicit result replaces the automatic return.',
+      "Send a request, update, question, or result to another of the user's bots. Delivery is asynchronous. An explicit result replaces the automatic return.",
     inputSchema: {
       type: "object",
       properties: {

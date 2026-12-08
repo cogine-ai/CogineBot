@@ -24,8 +24,11 @@ describe.skipIf(!databaseAvailable)("eval history accounting", () => {
             response: {
               type: "tool" as const,
               id: `${turn}-write`,
-              name: "write_file",
-              arguments: { path: `results/${turn}.txt`, content: turn },
+              name: "use_tool",
+              arguments: {
+                name: "write_file",
+                arguments: { path: `results/${turn}.txt`, content: turn },
+              },
             },
           },
           {

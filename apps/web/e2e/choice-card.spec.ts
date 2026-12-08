@@ -251,7 +251,6 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(lisbon).toBeEnabled();
       await captureScreenshot(page, testInfo, `choice-card-narrow-${colorScheme}`);
 
-      await page.setViewportSize({ width: 1280, height: 720 });
       await seoul.click();
 
       const card = page.getByTestId("message-ask-card");
@@ -294,6 +293,7 @@ for (const colorScheme of ["light", "dark"] as const) {
           .getByTestId("message-bot-bubble")
           .getByText(/done\. i handled: Selected choice choice-2: Seoul/),
       ).toBeVisible();
+      await page.setViewportSize({ width: 1280, height: 720 });
       await captureScreenshot(page, testInfo, `choice-card-single-answered-${colorScheme}`);
     });
 

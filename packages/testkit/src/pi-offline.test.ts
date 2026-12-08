@@ -527,7 +527,12 @@ describe("real Pi against an offline model HTTP endpoint", () => {
       steps: [
         {
           expect() {},
-          response: { type: "tool", id: "read-settings", name: tool.name, arguments: {} },
+          response: {
+            type: "tool",
+            id: "read-settings",
+            name: "use_tool",
+            arguments: { name: tool.name, arguments: {} },
+          },
         },
         {
           expect(request) {

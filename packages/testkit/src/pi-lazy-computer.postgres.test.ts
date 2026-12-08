@@ -83,8 +83,11 @@ describe.skipIf(!databaseAvailable)("lazy computer through the Pi model request"
               response: {
                 type: "tool",
                 id: "late-write",
-                name: "write_file",
-                arguments: { path: "notes/result.txt", content: "hello" },
+                name: "use_tool",
+                arguments: {
+                  name: "write_file",
+                  arguments: { path: "notes/result.txt", content: "hello" },
+                },
               },
             },
           ]
@@ -92,15 +95,23 @@ describe.skipIf(!databaseAvailable)("lazy computer through the Pi model request"
           ? [
               {
                 expect: capture,
-                response: { type: "tool", id: "lazy-list", name: "list_files", arguments: {} },
+                response: {
+                  type: "tool",
+                  id: "lazy-list",
+                  name: "use_tool",
+                  arguments: { name: "list_files", arguments: {} },
+                },
               },
               {
                 expect: capture,
                 response: {
                   type: "tool",
                   id: "lazy-write",
-                  name: "write_file",
-                  arguments: { path: "notes/result.txt", content: "hello" },
+                  name: "use_tool",
+                  arguments: {
+                    name: "write_file",
+                    arguments: { path: "notes/result.txt", content: "hello" },
+                  },
                 },
               },
               {
@@ -108,8 +119,8 @@ describe.skipIf(!databaseAvailable)("lazy computer through the Pi model request"
                 response: {
                   type: "tool",
                   id: "lazy-read",
-                  name: "read_file",
-                  arguments: { path: "notes/result.txt" },
+                  name: "use_tool",
+                  arguments: { name: "read_file", arguments: { path: "notes/result.txt" } },
                 },
               },
               { expect: capture, response: { type: "text", text: "Saved and checked the file." } },

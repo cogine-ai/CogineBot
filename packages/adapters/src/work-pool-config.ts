@@ -4,7 +4,6 @@ import { isAbsolute } from "node:path";
 import { z } from "zod";
 
 const name = z.string().trim().min(1).max(100);
-const botStages = ["product", "development", "review", "testing"] as const;
 const stageNames = {
   product: "待产品",
   development: "待开发",
@@ -32,25 +31,25 @@ const workPoolConfigSchema = z.strictObject({
       done: name.default(stageNames.done),
     })
     .prefault({}),
-  bots: z.strictObject({
-    product: name,
-    development: name,
-    review: name,
-    testing: name,
-  }),
-  intervalSeconds: z.number().int().min(1).max(86_400).default(300),
-  scanIntervalMinutes: z.number().int().min(1).max(60).default(10),
-  unclaimedFallbackMinutes: z.number().int().min(0).max(1440).default(30),
-  maxItemsPerBot: z.number().int().min(1).max(100).default(2),
+  // Accepted for installations upgrading from automatic stage routing.
+  bots: z
+    .strictObject({
+      product: name,
+      development: name,
+      review: name,
+      testing: name,
+    })
+    .optional(),
+  intervalSeconds: z.number().int().min(1).max(86_400).optional(),
+  scanIntervalMinutes: z.number().int().min(1).max(60).optional(),
+  unclaimedFallbackMinutes: z.number().int().min(0).max(1440).optional(),
+  maxItemsPerBot: z.number().int().min(1).max(100).optional(),
   repositories: z
     .record(z.string().regex(/^[a-z\d-]+\/[a-z\d_.-]+$/i), z.string().refine(isAbsolute))
     .default({}),
 });
 
 export type WorkPoolConfig = z.infer<typeof workPoolConfigSchema>;
-export type WorkPoolStage = keyof WorkPoolConfig["stages"];
-export type WorkPoolBotStage = (typeof botStages)[number];
-export { botStages as workPoolBotStages };
 
 export function parseWorkPoolConfig(input: unknown): WorkPoolConfig {
   const parsed = workPoolConfigSchema.safeParse(input);

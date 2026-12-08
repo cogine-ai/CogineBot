@@ -875,6 +875,8 @@ model Run {
   /// Validated history references, without copied titles or message text.
   historySourceReferences Json?
   parentRunId          String?
+  /// Original teammate request served by a child request or its return to this Bot.
+  peerRequestRunId     String?
   collaborationSourceSpaceId String?
   collaborationSourceBotId String?
   collaborationSourceRevision Int?
@@ -965,6 +967,7 @@ model Run {
   @@index([collaborationSourceSpaceId, collaborationStatus])
   @@index([spaceId, origin, status, startedAt])
   @@index([parentRunId])
+  @@index([peerRequestRunId])
   @@index([threadId, status, createdAt])
   @@index([routineId])
   @@index([routineRetryAt, id])
@@ -1256,6 +1259,7 @@ model ScratchpadItem {
   wakeKey           String?
   wakeRunId         String?
   wakeAttempts      Int            @default(0)
+  handoffWakePrompt String?
   missedPlans       Int            @default(0)
   attentionAt       DateTime?
   closedOutcome     String?

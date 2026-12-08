@@ -49,7 +49,9 @@ describe.skipIf(!enabled)("persisted source-verified history followups", () => {
           );
           cursor = position + text.length;
         }
-        expect(serialized).toContain("do not repeat retrieval solely because the user asks again");
+        expect(serialized).toContain(
+          "Use visible history first and retrieve earlier source messages when needed.",
+        );
       };
       const key = "synthetic-history-followup-key";
       const model = await startModelEmulator({

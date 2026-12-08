@@ -11,7 +11,7 @@ import type {
 import type { WorkPoolItem, WorkPoolProvider } from "@rakazo/adapters";
 import {
   createRunExecutor,
-  createWorkPoolForProcess,
+  createWorkPoolTools,
   EncryptedSecretStore,
   FakeSandboxProvider,
   LocalAgentHomeStore,
@@ -210,7 +210,7 @@ itPostgres(
             return;
           }
           // Subsequent direct API turns (user, bot_message, holding): call work_pool_list.
-          await callTool("work_pool_list", { scope: "all" }, `api-list-${apiTurnCount}`);
+          await callTool("work_pool_list", {}, `api-list-${apiTurnCount}`);
           yield { type: "text", text: `API turn ${apiTurnCount} checked board.` };
           yield { type: "done" };
         },
@@ -272,21 +272,12 @@ itPostgres(
         }),
       );
 
-      // 3. Construct a separate worker runtime (poll: true, processName: SERVICE_NAMES.worker)
-      //    using the same shared createWorkPoolForProcess helper.
-      const workerWorkPool = createWorkPoolForProcess({
+      const workerWorkPool = createWorkPoolTools({
         config,
         provider,
-        poll: true,
         prisma,
-        jobs: {
-          enqueue: vi.fn(async () => undefined),
-          cancel: vi.fn(async () => undefined),
-          close: vi.fn(async () => undefined),
-        },
         events: createThreadEvents(prisma),
       });
-      expect(workerWorkPool.poller).toBeDefined();
 
       const workerRuntime: AgentRuntime = {
         describe: () => ({
@@ -336,7 +327,7 @@ itPostgres(
           cancel: vi.fn(async () => undefined),
           close: vi.fn(async () => undefined),
         },
-        workPool: workerWorkPool.tools,
+        workPool: workerWorkPool,
         processName: SERVICE_NAMES.worker,
         dataDir,
         secrets: [],
@@ -382,7 +373,6 @@ itPostgres(
       );
       installLogger(createLogger({ service: SERVICE_NAMES.worker, sinks: [workerLogs] }));
       await runAsTenant(owner, () => workerExecutor.continueRun(run1.id, "worker-proc:1"));
-      await workerWorkPool.stop();
 
       expect(item700.stage).toBe(config.stages.decision);
       expect(item700.owner).toBeNull();
@@ -442,7 +432,7 @@ itPostgres(
       );
       expect(apiOfferedByRun.get(run1.id)).toEqual({
         tools: EXPECTED_WORK_POOL_TOOLS,
-        moveTargets: allConfiguredStages,
+        moveTargets: [],
       });
       expect(item700.stage).toBe(config.stages.development);
       expect(item700.owner).toBeNull();
@@ -483,7 +473,7 @@ itPostgres(
       );
       expect(apiOfferedByRun.get(userRunId)).toEqual({
         tools: EXPECTED_WORK_POOL_TOOLS,
-        moveTargets: allConfiguredStages,
+        moveTargets: [],
       });
       expect(apiLogs.events).toContainEqual(
         expect.objectContaining({
@@ -518,7 +508,7 @@ itPostgres(
       await runAsTenant(owner, () => handles!.executor.continueRun(botMsgRun.id, "api-proc:1"));
       expect(apiOfferedByRun.get(botMsgRun.id)).toEqual({
         tools: EXPECTED_WORK_POOL_TOOLS,
-        moveTargets: allConfiguredStages,
+        moveTargets: [],
       });
       expect(apiLogs.events).toContainEqual(
         expect.objectContaining({
@@ -560,7 +550,7 @@ itPostgres(
       await runAsTenant(owner, () => handles!.executor.continueRun(holdingRun.id, "api-proc:1"));
       expect(apiOfferedByRun.get(holdingRun.id)).toEqual({
         tools: EXPECTED_WORK_POOL_TOOLS,
-        moveTargets: allConfiguredStages,
+        moveTargets: [],
       });
       expect(apiLogs.events).toContainEqual(
         expect.objectContaining({

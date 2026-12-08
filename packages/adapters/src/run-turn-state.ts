@@ -7,7 +7,7 @@ import {
 import type { PrismaClient } from "@rakazo/db";
 import { dropRunTurnCheckpoint, saveRunTurnCheckpoint } from "@rakazo/db";
 import { approvedEffectOccurrence } from "./approval-effect.js";
-import { FIND_TOOL, USE_TOOL } from "./builtin-tool-bridge.js";
+import { FIND_TOOL, LEGACY_DIRECT_BUILTIN_TOOLS, USE_TOOL } from "./builtin-tool-bridge.js";
 import { SEMANTIC_MEMORY_MUTATION_TOOLS } from "./memory-tools.js";
 import { preparePageToolRequest, SAVE_PAGE_TOOL } from "./page-tool-request.js";
 import { namedAgentTools, partitionRuntimeTools } from "./pi-runtime.js";
@@ -92,6 +92,7 @@ export function createRunTurnCheckpointState(input: {
   blob?: string;
   model: { provider: string; id: string };
   tools: readonly ConnectorTool[];
+  deferComputerTools?: boolean;
   instructionsBaseline: string;
   counts?: Map<string, number>;
   recoveredMemoryApprovals?: ReadonlyMap<string, { value: unknown; isError: boolean }>;
@@ -105,7 +106,7 @@ export function createRunTurnCheckpointState(input: {
       : readSharedPageApprovalCheckpoint(input.blob, input.runId);
   const approval = connectionApproval ?? sharedPageApproval;
   const transcript = approval ? approval.transcript : input.blob;
-  const { listed, deferred } = partitionRuntimeTools(input.tools);
+  const { listed, deferred } = partitionRuntimeTools(input.tools, input.deferComputerTools);
   const namedTools = namedAgentTools(listed);
   const runnable = new Map(
     [
@@ -130,7 +131,13 @@ export function createRunTurnCheckpointState(input: {
   const unresolved = new Set(unresolvedTurnCheckpointCalls(saved.messages));
   if (![...unresolved].some((call) => call.id === saved.pendingToolCallId))
     throw new Error("Unsupported turn checkpoint");
-  const available = new Map(namedTools.map(({ name, tool }) => [name, tool]));
+  // A checkpoint from before a built-in became deferred can still name it directly.
+  const available = new Map([
+    ...deferred
+      .filter(({ name }) => LEGACY_DIRECT_BUILTIN_TOOLS.has(name))
+      .map((tool) => [tool.name, tool] as const),
+    ...namedTools.map(({ name, tool }) => [name, tool] as const),
+  ]);
   const isBridge = (tool: ConnectorTool) =>
     tool.name === USE_TOOL && tool.route?.connectorId === "builtin";
   const realTool = (tool: ConnectorTool, args: Record<string, unknown>) =>

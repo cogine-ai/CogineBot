@@ -81,7 +81,6 @@ const localT3CodingTools = [
   "t3_thread_read",
   "t3_thread_launch",
   "t3_thread_send",
-  "t3_thread_wait",
 ];
 
 function localT3Available(actor: Actor, deps: RouterDeps) {

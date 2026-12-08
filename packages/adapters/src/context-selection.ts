@@ -53,6 +53,8 @@ export interface ContextSelectionOptions {
   /** Never drop current request, steering, approvals or authoritative constraints. */
   protectedIndexes?: readonly number[];
   recentExchanges?: number;
+  /** Size of the recent message suffix, when selected by message count instead of exchanges. */
+  recentMessages?: number;
   cacheWarmth?: "likely-warm" | "likely-cold" | "unknown";
   /** Keep tool protocol intact while shortening oversized result bodies. */
   truncateToolResults?: boolean;
@@ -1156,16 +1158,20 @@ export function selectContext<T extends ContextMessage>(
   const keepPrefix =
     options.strategy === "current" ||
     (options.strategy === "cache-aware" && options.cacheWarmth === "likely-warm");
-  const exchangeLimit = keepPrefix
-    ? Number.POSITIVE_INFINITY
-    : Math.max(1, options.recentExchanges ?? 8);
+  const exchangeLimit = Math.max(1, options.recentExchanges ?? 8);
+  const recentStart =
+    options.recentMessages === undefined ? undefined : messages.length - options.recentMessages;
   let exchanges = 0;
   // Retain a contiguous recent suffix. Skip no holes inside a retained tool group.
   for (let index = groups.length - 1; index >= 0; index--) {
     const group = groups[index]!;
     if (group.indexes.some((i) => messages[i]!.role === "user")) exchanges += 1;
-    if (exchanges > exchangeLimit && !selected.has(group)) break;
     if (selected.has(group)) continue;
+    if (
+      !keepPrefix &&
+      (recentStart === undefined ? exchanges > exchangeLimit : group.indexes.at(-1)! < recentStart)
+    )
+      break;
     if (
       used + group.tokens > available ||
       (imageLimit !== undefined && usedImages + group.images > imageLimit)

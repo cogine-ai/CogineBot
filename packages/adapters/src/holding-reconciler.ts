@@ -3,15 +3,7 @@ import { holdingWakeJob, runContinueJob } from "@rakazo/adapter-kit";
 import { HOLDING_TRIGGER } from "@rakazo/contracts";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
-import {
-  buildHandoffWakePrompt,
-  buildHoldingWakePrompt,
-  buildMissingPlanPrompt,
-  decideHoldingWake,
-  holdingWakeNonce,
-  MISSING_PLAN_GRACE_MS,
-} from "./holding-promise.js";
-import type { HoldingHandoffCreated } from "./holding-tools.js";
+import { buildHoldingWakePrompt, decideHoldingWake, holdingWakeNonce } from "./holding-promise.js";
 import {
   DEFAULT_STANDING_CADENCE_MINUTES,
   STANDING_STAGE_NOTES_PREFIX,
@@ -31,7 +23,6 @@ import {
 
 const RECONCILE_BATCH_SIZE = 100;
 const HOLDING_WAKE_SETTLE_MS = 60_000;
-const WORK_POOL_MAX_REDISPATCHES = 2;
 
 export type HoldingReconcilerDeps = {
   prisma: PrismaClient;
@@ -103,115 +94,6 @@ async function sendStuckNotification(
     .catch((error) => getLogger().warn("holding stuck notification failed", error));
 }
 
-async function workPoolHandlesMissingPlan(
-  tx: Prisma.TransactionClient,
-  holding: { id: string; spaceId: string; botId: string },
-): Promise<boolean> {
-  if (typeof tx.workPoolDispatch?.findFirst !== "function") return false;
-  const dispatch = await tx.workPoolDispatch.findFirst({
-    where: { holdingId: holding.id },
-    select: {
-      runId: true,
-      botId: true,
-      spaceId: true,
-      progressed: true,
-      noticed: true,
-      redispatches: true,
-      run: { select: { spaceId: true } },
-    },
-  });
-  if (!dispatch || !dispatch.runId) return false;
-  const sameScope =
-    (dispatch.spaceId ?? dispatch.run?.spaceId) === holding.spaceId &&
-    dispatch.botId === holding.botId;
-  // Once a Bot has progressed on the board (e.g. claimed or commented), work pool tick() stops
-  // redispatching the revision, so holding-reconciler preserves missing-plan recovery for it.
-  return (
-    sameScope &&
-    !dispatch.progressed &&
-    !dispatch.noticed &&
-    dispatch.redispatches < WORK_POOL_MAX_REDISPATCHES
-  );
-}
-
-async function loadLiveWaits(
-  tx: Prisma.TransactionClient,
-  holding: {
-    id: string;
-    spaceId: string;
-    userId: string;
-    botId: string;
-    threadId: string | null;
-  },
-  targetThreadId: string | null,
-  botArchived: boolean,
-) {
-  const [activeT3, holdingRuns, threadActiveRun] = await Promise.all([
-    tx.t3ThreadBinding.findFirst({
-      where: {
-        holdingId: holding.id,
-        OR: [{ watching: true, stoppedAt: null }, { wakeKey: { not: null } }],
-      },
-      select: { id: true },
-    }),
-    tx.run.findMany({
-      where: { holdingId: holding.id },
-      select: {
-        id: true,
-        status: true,
-        trigger: true,
-        collaborationStatus: true,
-        completedAt: true,
-        updatedAt: true,
-      },
-      orderBy: [{ updatedAt: "desc" }],
-      take: 20,
-    }),
-    targetThreadId
-      ? tx.run.findFirst({
-          where: {
-            botId: holding.botId,
-            threadId: targetThreadId,
-            status: { in: ["queued", "leased", "running"] },
-          },
-          select: { id: true },
-        })
-      : Promise.resolve(null),
-  ]);
-
-  let hasActivePeerDelegation = false;
-  let hasWaitingOwnerRun = false;
-  let hasActiveRun = false;
-  let lastAssociatedRunEndedAt: Date | null = null;
-
-  for (const run of holdingRuns) {
-    if (run.status === "queued" || run.status === "leased" || run.status === "running") {
-      hasActiveRun = true;
-    } else if (run.status === "waiting_input" || run.status === "waiting_takeover") {
-      hasWaitingOwnerRun = true;
-    }
-    if (run.trigger === "bot_message" && run.collaborationStatus === "waiting_peer") {
-      hasActivePeerDelegation = true;
-    }
-    if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") {
-      const endedAt = run.completedAt ?? run.updatedAt;
-      if (!lastAssociatedRunEndedAt || endedAt > lastAssociatedRunEndedAt) {
-        lastAssociatedRunEndedAt = endedAt;
-      }
-    }
-  }
-
-  return {
-    botArchived,
-    hasActiveT3: activeT3 !== null,
-    hasActivePeerDelegation,
-    hasWaitingOwnerRun,
-    hasActiveRun,
-    hasActiveThreadRun: threadActiveRun !== null,
-    lastAssociatedRunEndedAt,
-  };
-}
-
 type ProcessOutcome = {
   enqueuedRunId?: string;
   scheduleRetryAt?: Date;
@@ -225,83 +107,6 @@ type ProcessOutcome = {
     body: string;
   };
 };
-
-/**
- * Immediately wakes a teammate bot after a transactional `holding_close(outcome:"handed_off", toBotId)`.
- * Uses outbox nonce `handoff:<newHoldingId>` so retries and missing-plan fallback work uniformly.
- */
-export async function deliverHandoffWake(
-  deps: Pick<HoldingReconcilerDeps, "prisma" | "jobs">,
-  handoff: HoldingHandoffCreated,
-  now: Date = new Date(),
-): Promise<string | null> {
-  const createdRunId = await deps.prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM scratchpad_items WHERE id = ${handoff.newHoldingId} FOR UPDATE`;
-    const holding = await tx.scratchpadItem.findUnique({
-      where: { id: handoff.newHoldingId },
-      include: {
-        bot: { select: { archivedAt: true, thread: { select: { id: true } } } },
-      },
-    });
-    if (holding?.status !== "open" || holding.bot.archivedAt !== null) return null;
-    if (holding.wakeKey !== null) return null;
-
-    const targetThreadId = holding.threadId ?? holding.bot.thread?.id;
-    if (!targetThreadId) return null;
-
-    const target = {
-      spaceId: holding.spaceId,
-      userId: holding.userId,
-      botId: holding.botId,
-      threadId: targetThreadId,
-    };
-    if (!(await lockReachableWakeTarget(tx, target))) return null;
-
-    const wakeKey = "handoff";
-    const nonce = holdingWakeNonce(holding.id, wakeKey, 1);
-    const prompt = buildHandoffWakePrompt({
-      id: holding.id,
-      title: handoff.title,
-      fromBotName: handoff.fromBotName,
-      summary: handoff.summary,
-      sourceHoldingId: handoff.sourceHoldingId,
-    });
-    const runIdCreated = await createOutboxWakeRun(tx, {
-      ...target,
-      clientNonce: nonce,
-      prompt,
-      trigger: HOLDING_TRIGGER,
-      holdingId: holding.id,
-    });
-    const runId =
-      runIdCreated ??
-      (
-        await tx.run.findUniqueOrThrow({
-          where: { spaceId_clientNonce: { spaceId: holding.spaceId, clientNonce: nonce } },
-          select: { id: true },
-        })
-      ).id;
-
-    await tx.scratchpadItem.update({
-      where: { id: holding.id },
-      data: {
-        wakeKey,
-        wakeRunId: runId,
-        wakeAttempts: 1,
-        lastLookAt: now,
-        updatedAt: holding.updatedAt,
-      },
-    });
-    return runIdCreated ?? null;
-  });
-
-  if (createdRunId) {
-    await deps.jobs.enqueue(runContinueJob(createdRunId)).catch(() => {
-      getLogger().warn("Handoff wake run enqueue deferred to reconciliation");
-    });
-  }
-  return createdRunId;
-}
 
 /**
  * Evaluate and advance one holding item under a row lock.
@@ -322,18 +127,18 @@ export async function processHoldingWake(
     });
     if (!holding) return null;
 
-    const targetThreadId = await resolveTargetThreadId(tx, holding);
-    const waits = await loadLiveWaits(tx, holding, targetThreadId, holding.bot.archivedAt !== null);
-    const managedByWorkPool = await workPoolHandlesMissingPlan(tx, holding);
-    const decision = decideHoldingWake(
-      holding,
-      { ...waits, isWorkPoolManaged: managedByWorkPool },
-      now,
-    );
-    if (decision.action === "none" || decision.action === "wait") {
-      return null;
+    if (holding.wakeKey?.startsWith("missing:")) {
+      await tx.scratchpadItem.update({
+        where: { id: holding.id },
+        data: { ...NO_WAKE_DELIVERY, updatedAt: holding.updatedAt },
+      });
+      return {};
     }
 
+    const decision = decideHoldingWake(holding, holding.bot.archivedAt !== null, now);
+    if (decision.action === "none") return null;
+
+    const targetThreadId = await resolveTargetThreadId(tx, holding);
     if (!targetThreadId) return null;
     const target = {
       spaceId: holding.spaceId,
@@ -345,6 +150,36 @@ export async function processHoldingWake(
 
     if (decision.action === "settle_delivery") {
       const wakeKey = holding.wakeKey!;
+      if (wakeKey === "handoff" && holding.handoffWakePrompt) {
+        if (!(await lockReachableWakeTarget(tx, target))) return null;
+        const clientNonce = holdingWakeNonce(holding.id, wakeKey);
+        const createdRunId = await createOutboxWakeRun(tx, {
+          ...target,
+          clientNonce,
+          prompt: holding.handoffWakePrompt,
+          ...wakeRunMetadata,
+          holdingId: holding.id,
+        });
+        const runId =
+          createdRunId ??
+          (
+            await tx.run.findUniqueOrThrow({
+              where: { spaceId_clientNonce: { spaceId: holding.spaceId, clientNonce } },
+              select: { id: true },
+            })
+          ).id;
+        await tx.scratchpadItem.update({
+          where: { id: holding.id },
+          data: {
+            handoffWakePrompt: null,
+            wakeRunId: runId,
+            wakeAttempts: 1,
+            lastLookAt: now,
+            updatedAt: holding.updatedAt,
+          },
+        });
+        return { enqueuedRunId: createdRunId };
+      }
       const carrier = holding.wakeRunId
         ? await tx.run.findUnique({
             where: { id: holding.wakeRunId },
@@ -537,56 +372,6 @@ export async function processHoldingWake(
       return { enqueuedRunId: createdRunId };
     }
 
-    if (decision.action === "remind_missing_plan") {
-      const wakeKey = `missing:${decision.attempt}:${Math.floor(now.getTime() / MISSING_PLAN_GRACE_MS)}`;
-      const nonce = holdingWakeNonce(holding.id, wakeKey, 1);
-      const prompt = buildMissingPlanPrompt({
-        id: holding.id,
-        title: holding.title,
-        attempt: decision.attempt,
-      });
-      const createdRunId = await createOutboxWakeRun(tx, {
-        ...target,
-        clientNonce: nonce,
-        prompt,
-        ...wakeRunMetadata,
-        holdingId: holding.id,
-      });
-      const runId =
-        createdRunId ??
-        (
-          await tx.run.findUniqueOrThrow({
-            where: { spaceId_clientNonce: { spaceId: holding.spaceId, clientNonce: nonce } },
-            select: { id: true },
-          })
-        ).id;
-
-      await tx.scratchpadItem.update({
-        where: { id: holding.id },
-        data: {
-          missedPlans: decision.attempt,
-          wakeKey,
-          wakeRunId: runId,
-          wakeAttempts: 1,
-          updatedAt: holding.updatedAt,
-        },
-      });
-      return { enqueuedRunId: createdRunId };
-    }
-
-    if (decision.action === "notify_stuck") {
-      const noticeText = formatWakeStallNotice(holding.title, "an item on my list");
-      const noticeSeq = await postStallNoticeInTransaction(tx, target, noticeText);
-      await tx.scratchpadItem.update({
-        where: { id: holding.id },
-        data: { attentionAt: now, ...NO_WAKE_DELIVERY },
-      });
-      return {
-        noticeSeq,
-        stuckNotification: { ...target, botName: holding.bot.name, body: noticeText },
-      };
-    }
-
     return null;
   });
 
@@ -617,13 +402,11 @@ export async function processHoldingWake(
  * Periodic holding reconciliation (every 30s):
  * 1. Settle in-flight wake deliveries & retries.
  * 2. Deliver due timers.
- * 3. Enforce missing-plan reminders and stuck escalation.
  */
 export async function reconcileHoldings(
   deps: HoldingReconcilerDeps,
   now: Date = new Date(),
 ): Promise<number> {
-  const graceCutoff = new Date(now.getTime() - MISSING_PLAN_GRACE_MS);
   const [inFlight, dueTimers] = await Promise.all([
     deps.prisma.scratchpadItem.findMany({
       where: { status: "open", bot: { archivedAt: null }, wakeKey: { not: null } },
@@ -660,47 +443,6 @@ export async function reconcileHoldings(
       return "idle" as const;
     });
     if (result === "acted") acted += 1;
-  }
-
-  // Cursor-paginate missing-plan candidates so idle holdings waiting on active runs cannot starve newer items.
-  let missingPlanCursor: string | undefined;
-  let missingPlanActed = 0;
-  const maxMissingPlanPages = 10;
-  for (
-    let page = 0;
-    page < maxMissingPlanPages && missingPlanActed < RECONCILE_BATCH_SIZE;
-    page++
-  ) {
-    const batch = await deps.prisma.scratchpadItem.findMany({
-      where: {
-        status: "open",
-        bot: { archivedAt: null },
-        wakeKey: null,
-        planRequired: true,
-        nextWakeAt: null,
-        attentionAt: null,
-        updatedAt: { lte: graceCutoff },
-      },
-      select: { id: true },
-      orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
-      ...(missingPlanCursor ? { cursor: { id: missingPlanCursor }, skip: 1 } : {}),
-      take: RECONCILE_BATCH_SIZE,
-    });
-    if (batch.length === 0) break;
-    missingPlanCursor = batch[batch.length - 1]!.id;
-    for (const row of batch) {
-      if (seen.has(row.id)) continue;
-      seen.add(row.id);
-      const result = await processHoldingWake(deps, row.id, now).catch((error) => {
-        getLogger().error("holding reconciliation item failed", { holdingId: row.id, error });
-        return "idle" as const;
-      });
-      if (result === "acted") {
-        acted += 1;
-        missingPlanActed += 1;
-      }
-    }
-    if (batch.length < RECONCILE_BATCH_SIZE) break;
   }
 
   await backfillStandingHoldings(deps.prisma, now).catch((error) => {

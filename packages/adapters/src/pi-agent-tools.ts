@@ -103,8 +103,11 @@ export function maxToolCallsPerTurn(env: NodeJS.ProcessEnv = process.env): numbe
 }
 
 /** The same offered definitions and reserved bridge identity are used during recovery. */
-export function partitionRuntimeTools(toolDefs: readonly ConnectorTool[]) {
-  const { listed, deferred } = partitionTools(toolDefs);
+export function partitionRuntimeTools(
+  toolDefs: readonly ConnectorTool[],
+  deferComputerTools?: boolean,
+) {
+  const { listed, deferred } = partitionTools(toolDefs, deferComputerTools);
   return {
     deferred,
     listed: listed.map((tool) =>
@@ -116,7 +119,7 @@ export function partitionRuntimeTools(toolDefs: readonly ConnectorTool[]) {
 }
 
 export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost): AgentTool[] {
-  const { listed, deferred } = partitionRuntimeTools(toolDefs);
+  const { listed, deferred } = partitionRuntimeTools(toolDefs, host.request.deferComputerTools);
   const tools = namedAgentTools(listed).map(({ tool, name }) =>
     toAgentTool(tool, host, name, { deferred }),
   );

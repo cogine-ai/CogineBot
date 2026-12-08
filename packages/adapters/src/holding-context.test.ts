@@ -15,13 +15,12 @@ describe("holding context formatting and urgency truncation", () => {
       nextWakeAt: null,
       wakeNote: "",
       attentionAt: null,
-      planRequired: true,
       updatedAt: now,
       ...overrides,
     };
   }
 
-  it("sorts stuck, missing-next, earliest-due, and parked items in urgency order", () => {
+  it("sorts stuck, scheduled, unscheduled, and parked items in urgency order", () => {
     const parked = item({
       id: "parked-1",
       title: "Parked note",
@@ -41,7 +40,6 @@ describe("holding context formatting and urgency truncation", () => {
     const missing = item({
       id: "missing-1",
       title: "Missing next",
-      planRequired: true,
     });
     const stuck = item({
       id: "stuck-1",
@@ -52,14 +50,14 @@ describe("holding context formatting and urgency truncation", () => {
     const ordered = sortHoldingsByUrgency([parked, later, missing, sooner, stuck]);
     expect(ordered.map((entry) => entry.id)).toEqual([
       "stuck-1",
-      "missing-1",
       "sooner-1",
       "later-1",
+      "missing-1",
       "parked-1",
     ]);
   });
 
-  it("renders current time, waits, missing-next count, and escapes untrusted data", () => {
+  it("renders current time, waits, and open items while escaping untrusted data", () => {
     const text = formatHoldingContext(
       [
         item({
@@ -72,12 +70,10 @@ describe("holding context formatting and urgency truncation", () => {
         item({
           id: "h-2",
           title: "Unplanned item",
-          planRequired: true,
         }),
         item({
           id: "h-legacy",
           title: "Legacy scratchpad",
-          planRequired: false,
         }),
       ],
       { now, timeZone: "Asia/Shanghai" },
@@ -85,11 +81,11 @@ describe("holding context formatting and urgency truncation", () => {
 
     expect(text).toBeDefined();
     expect(text).toContain("Current time: 2026-12-06T12:00:00.000Z (Asia/Shanghai)");
-    expect(text).toContain("Open items with no next wake: 1.");
+    expect(text).toContain("[open] Unplanned item (id: h-2)");
     expect(text).toContain("Watch &lt;script&gt;");
     expect(text).toContain("waits: T3 t3-42");
     expect(text).toContain("next 2026-12-06T12:20:00.000Z (note: check &lt;ci&gt;)");
-    expect(text).toContain("Unplanned item — no next wake set");
+    expect(text).not.toContain("no next wake");
   });
 
   it("truncates to maxBytes while preserving highest-urgency items first", () => {

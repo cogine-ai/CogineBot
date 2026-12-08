@@ -276,6 +276,7 @@ import {
   directPeerRunMustWait,
   loadPeerInbox,
   loadWhileYouWaitedSummary,
+  markBotOutcomeReturned,
   peerInboxPrompt,
   returnBotMessageOutcome,
   separateRestrictedPeerInbox,
@@ -462,7 +463,7 @@ import {
   selectCompactedHistory,
   shouldEnqueueCompaction,
 } from "./history-compaction.js";
-import { deliverHandoffWake } from "./holding-reconciler.js";
+import { processHoldingWake } from "./holding-reconciler.js";
 import type { HoldingNextInput } from "./holding-tools.js";
 import {
   addHoldingFromTool,
@@ -553,12 +554,10 @@ import {
   savePageFromTool,
 } from "./page-tools.js";
 import {
-  blockedDetail,
   formatServedRequestFact,
   linkT3BindingToPeerRequest,
   loadTeammateDirectory,
   recallBotRequest,
-  reportPeerRunBlocked,
   returnDeferredPeerOutcome,
   servedPeerRequest,
 } from "./peer-delegations.js";
@@ -735,7 +734,7 @@ import {
   takeoverCheckpointOf,
   takeoverContinuePlan,
 } from "./takeover-resume.js";
-import { TASK_CATALOG_GUIDANCE, taskCatalogFromTool } from "./task-catalog.js";
+import { taskCatalogFromTool } from "./task-catalog.js";
 import { getActiveTeachingSession, parsePlaybook } from "./teaching-session.js";
 import {
   applyThinkingDefault,
@@ -782,8 +781,7 @@ import {
 import { createWebProvider } from "./web-provider-factory.js";
 import { withAbort } from "./web-ssrf.js";
 import { webFetchFromTool, webSearchFromTool } from "./web-tools.js";
-import type { WorkPoolOwnerNotice, WorkPoolToolCapability } from "./work-pool.js";
-import { workPoolNoticeCoveredByTurnNotification } from "./work-pool.js";
+import type { WorkPoolToolCapability } from "./work-pool.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
 
 export {
@@ -2090,7 +2088,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
       let runAbortController: AbortController | null = null;
       let detachShutdown: (() => void) | undefined;
       let releaseRemoteMcpBinding: (() => void) | undefined;
-      let flushWorkPoolHumanStageFallbacks: (() => Promise<void>) | undefined;
       const heartbeat = setInterval(() => {
         if (leaseCompleted) return;
         void Promise.all([
@@ -3247,33 +3244,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const workPoolAssignment =
           messagingChannelRun || thread.externalConversationId
             ? undefined
-            : await deps.workPool?.describeAssignment(
-                workPoolRun,
-                workPoolBindingId,
-                context.signal,
-              );
+            : await deps.workPool?.describeAssignment(workPoolRun, workPoolBindingId);
         const workPoolRoot = workPoolAssignment?.runId;
         const workPoolMessageReport = Boolean(
           run.workPoolReportStatus &&
             (await deps.workPool?.canReportMessage(workPoolRun).catch(() => false)),
         );
         let reportStatus = run.workPoolReportStatus;
-        const turnOwnerNotifications: Array<{ kind: string; holdingId?: string; text: string }> =
-          [];
-        const pendingWorkPoolOwnerNotices: WorkPoolOwnerNotice[] = [];
-        flushWorkPoolHumanStageFallbacks = async () => {
-          const pending = pendingWorkPoolOwnerNotices.splice(0);
-          for (const notice of pending) {
-            if (workPoolNoticeCoveredByTurnNotification(notice, turnOwnerNotifications)) continue;
-            await deps.workPool?.deliverOwnerFallback(notice);
-          }
-        };
         const builtins = [
           ...selectBuiltinToolsForRun({
             allowSchedulePrompts,
             workPoolEnabled: Boolean(workPoolAssignment),
             workPoolMessageReport,
-            workPoolMoveTargets: workPoolAssignment?.moveTargets,
             ticketBoardEnabled: deps.ticketBoardEnabled,
             historyRetrievalEnabled:
               run.trigger !== WORK_POOL_TRIGGER && contextStrategy !== "current",
@@ -3307,21 +3289,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
           (servedRequest ??= servedPeerRequest(deps.prisma, run, continuation?.bindingId).catch(
             () => undefined,
           ));
-        const servedRequestFact = continuation?.bindingId
-          ? await servedRequestOnce()
-              .then((served) => formatServedRequestFact(deps.prisma, served))
-              .catch(() => undefined)
-          : undefined;
+        const servedRequestFact =
+          continuation?.bindingId || run.peerRequestRunId
+            ? await servedRequestOnce()
+                .then((served) => formatServedRequestFact(deps.prisma, served))
+                .catch(() => undefined)
+            : undefined;
         const continuationInstruction = formatContinuationInstruction({
           tasks: continuation?.tasks,
           servedRequest: servedRequestFact,
         });
-        const reportBlockedToRequester = (blocks: readonly MessageBlock[]) =>
-          reportPeerRunBlocked(deps, run, bot, {
-            pauseKey: String(fence),
-            detail: blockedDetail(blocks),
-            continuationBindingId: continuation?.bindingId,
-          }).catch((error) => getLogger().error("peer blocked report", error));
         const connectorTools = new Map(
           exposedConnectorTools.map((tool) => [tool.name, tool] as const),
         );
@@ -3417,15 +3394,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
           fence,
           workPoolConfigured: Boolean(deps.workPool),
           workPoolTools: offeredWorkPoolTools,
-          workPoolMoveTargets: workPoolAssignment?.moveTargets ?? [],
           workPoolRoot: workPoolRoot ?? null,
           workPoolMessageReport,
         });
         const pageToolOffered = tools.some((tool) => tool.name === SAVE_PAGE_TOOL);
         const t3ModelContext = tools.length ? deps.t3ModelContext?.(context) : undefined;
-        const taskCatalogInstruction = tools.some((tool) => tool.name === "task_catalog")
-          ? TASK_CATALOG_GUIDANCE
-          : undefined;
         const loadedApprovedEffects = await deps.prisma.externalEffect.findMany({
           where: { runId, status: "approved" },
           orderBy: APPROVED_EFFECT_REPLAY_ORDER,
@@ -3923,6 +3896,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             blob: turnCheckpoint,
             model: { provider: runModelProvider ?? "", id: runModelId ?? "" },
             tools,
+            deferComputerTools: true,
             instructionsBaseline: settingsBaseline?.instructions ?? bot.instructions,
             counts: mutatingEffectOccurrences,
             recoveredMemoryApprovals,
@@ -4287,7 +4261,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (paused) {
               resumablePauseApplied = true;
               stopHeartbeatAfterCompletion();
-              await reportBlockedToRequester(input.blocks);
             }
             return paused;
           } catch (error) {
@@ -4305,7 +4278,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (paused) {
               resumablePauseApplied = true;
               stopHeartbeatAfterCompletion();
-              await reportBlockedToRequester([]);
             }
             return paused;
           } catch (error) {
@@ -4382,7 +4354,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           args = withoutMisroutedLoginUsername(name, args);
           if (handedOff) {
             return {
-              error: "This stage was handed off. End the turn without more tool calls.",
+              error: "This group turn has already handed off to another Bot.",
             };
           }
           if (
@@ -7975,6 +7947,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
               });
             },
           };
+          async function holdingBoardLink(holdingId: string) {
+            const itemId =
+              typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : "";
+            if (!itemId) return {};
+            const linked = await deps.workPool
+              ?.linkHolding(workPoolRun, itemId, holdingId, context.signal)
+              .catch(() => false);
+            return linked ? {} : { warning: "Holding saved. The board item could not be linked." };
+          }
           if (name === "holding_add") {
             const created = await addHoldingFromTool(holdingToolDeps, {
               spaceId: run.spaceId,
@@ -7987,14 +7968,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               status: args.status !== undefined ? String(args.status) : undefined,
               next: args.next as HoldingNextInput | undefined,
             });
-            const workPoolItemId =
-              typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : "";
-            if (workPoolItemId && "item" in created && deps.workPool) {
-              await deps.workPool
-                .linkHolding(workPoolRun, workPoolItemId, created.item.id, context.signal)
-                .catch(() => undefined);
-            }
-            return finish(created);
+            return finish(
+              "item" in created
+                ? { ...created, ...(await holdingBoardLink(created.item.id)) }
+                : created,
+            );
           }
           if (name === "holding_update") {
             const updated = await updateHoldingFromTool(holdingToolDeps, {
@@ -8009,21 +7987,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
               replaceInNotes: args.replaceInNotes as { old: string; new: string } | undefined,
               next: args.next as HoldingNextInput | undefined,
             });
-            const workPoolItemId =
-              typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : "";
-            if (workPoolItemId && "item" in updated && deps.workPool) {
-              await deps.workPool
-                .linkHolding(workPoolRun, workPoolItemId, updated.item.id, context.signal)
-                .catch(() => undefined);
-            }
-            return finish(updated);
+            return finish(
+              "item" in updated
+                ? { ...updated, ...(await holdingBoardLink(updated.item.id)) }
+                : updated,
+            );
           }
           if (name === "holding_close") {
             const closed = await closeHoldingFromTool(
               {
                 prisma: deps.prisma,
                 onHandoffCreated: async (handoff) => {
-                  await deliverHandoffWake({ prisma: deps.prisma, jobs: deps.jobs }, handoff);
+                  await processHoldingWake(deps, handoff.newHoldingId);
                 },
               },
               {
@@ -8111,11 +8086,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
               redactedArgs,
               workPoolBindingId,
               context.signal,
-              {
-                onHumanStageMove: (notice) => {
-                  pendingWorkPoolOwnerNotices.push(notice);
-                },
-              },
             );
             if (name === "work_pool_comment" && reportStatus && reportStatus !== "posted") {
               const status =
@@ -9600,13 +9570,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 holdingId: args.holdingId !== undefined ? String(args.holdingId) : undefined,
               },
             );
-            if ("ok" in result && result.ok) {
-              turnOwnerNotifications.push({
-                kind: String(args.kind ?? ""),
-                holdingId: args.holdingId !== undefined ? String(args.holdingId) : undefined,
-                text: rawText,
-              });
-            }
             return finish(result);
           }
           if (name === "message_bot") {
@@ -9619,6 +9582,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 computer: { mode: computerMode, get: () => runComputer.get() },
                 context,
                 secrets: runSecrets,
+                servedRequest: (await servedRequestOnce())?.request,
                 ...(run.trigger === WORK_POOL_TRIGGER && {
                   workPoolSource: { workerId, fence, bindingId: workPoolBindingId },
                 }),
@@ -10170,7 +10134,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 )}\nWhen the user asks to run a taught skill by name, follow that skill's playbook exactly. The full playbook is included in the user task when they invoke it.`
             : undefined;
         const agentSkillsLine = formatSkillsCatalogInstruction(agentSkills, {
-          catalogAvailable: Boolean(taskCatalogInstruction),
+          catalogAvailable: tools.some((tool) => tool.name === "task_catalog"),
         });
         const missingImagesInstruction = missingTurnImagesInstruction(
           turnBlocks,
@@ -10449,9 +10413,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   run.trigger !== WORK_POOL_TRIGGER && contextStrategy !== "current",
                 crossChatHistory: directHistorySource,
                 computerInstruction,
-                pageBrowserAllowed,
-                pageToolOffered,
-                taskCatalogInstruction,
                 workspaceInstruction,
                 agentEnvironmentInstruction,
                 botDirectory:
@@ -10671,6 +10632,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 : {}),
               allowSilentEmpty: allowSilentEmptyRun,
               reportActivity: true,
+              deferComputerTools: true,
               executeTool: scripted ? undefined : applyTool,
               resolveModel: scripted
                 ? undefined
@@ -11226,7 +11188,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
               );
             }
             endRunAfterFinalization();
-            await flushWorkPoolHumanStageFallbacks();
             await settleLocalPeerDelivery();
             if (stopped.continuationRunId) {
               await deps.jobs
@@ -11426,18 +11387,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
           });
           if (!completed) return;
           endRunAfterFinalization();
-          await flushWorkPoolHumanStageFallbacks();
           await settleLocalPeerDelivery();
           if (completed.continuationRunId) {
             await deps.jobs
               .enqueue(runContinueJob(completed.continuationRunId))
               .catch((error) => getLogger().error("steering continuation enqueue", error));
           }
-          if (run.trigger === "bot_message") {
-            // Prefer the final reply. If the turn only posted mid-turn progress, return that
-            // text explicitly as status. Delivery uses a stable auto-outcome key; mark
-            // botOutcomeReturnedAt only after a successful (or intentionally skipped) return
-            // so a crash or failed delivery stays visible to the reconciler.
+          let peerResultSettled = true;
+          if (continuation?.bindingId || (run.origin === "peer_return" && run.peerRequestRunId)) {
+            peerResultSettled = await returnDeferredPeerOutcome(deps, run, bot, {
+              continuationBindingId: continuation?.bindingId,
+              outcome: botMessageOutcomeFromMidTurn(text, midTurnUserTexts),
+            }).catch((error) => {
+              getLogger().error("deferred peer result return", error);
+              return false;
+            });
+          }
+          if (peerResultSettled && run.trigger === "bot_message") {
             await returnBotMessageOutcome(
               deps,
               { ...run, sourceMessageId: run.sourceMessageId },
@@ -11445,12 +11411,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               botMessageOutcome?.text ?? "",
               botMessageOutcome?.intent,
             ).catch((error) => getLogger().error("bot message result return", error));
-          } else if (continuation?.bindingId) {
-            // A wake or check of a T3 task started for a teammate's request reports back to it.
-            await returnDeferredPeerOutcome(deps, run, bot, {
-              continuationBindingId: continuation.bindingId,
-              outcome: botMessageOutcomeFromMidTurn(text, midTurnUserTexts),
-            }).catch((error) => getLogger().error("deferred peer result return", error));
+          } else if (peerResultSettled && run.peerRequestRunId) {
+            await markBotOutcomeReturned(deps.prisma, run.id);
           }
           const notifyBody = completionNotificationPreview(
             completed.historyRevoked ? HISTORY_SOURCE_UNAVAILABLE : text,
@@ -11590,7 +11552,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
             // An unclassified outage or a timeout does not establish a user-fixable cause.
             failureCause: routineError?.kind === "timeout" ? undefined : routineError?.kind,
           });
-          await flushWorkPoolHumanStageFallbacks();
         }
       } catch (setupError) {
         if (deps.shutdownSignal?.aborted || setupError instanceof RunHistoryWriteError) return;
@@ -11710,7 +11671,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
             : new Error(setupFailureMessage);
         }
       } finally {
-        await flushWorkPoolHumanStageFallbacks?.().catch(() => undefined);
         releaseRemoteMcpBinding?.();
         detachShutdown?.();
         clearInterval(heartbeat);

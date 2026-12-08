@@ -50,7 +50,7 @@ import {
   createT3ThreadReader,
   createTicketChangeNotifier,
   createWebProvider,
-  createWorkPoolForProcess,
+  createWorkPoolTools,
   deletePushToken,
   destroyBot,
   EmailEmulator,
@@ -541,21 +541,15 @@ async function buildApp(
   const notifications = new ExpoPushProvider(env.dataDir, (sessionId) =>
     pushSessionExpiresAt(prisma, sessionId),
   );
-  // Every process that executes Bot turns exposes the same board tools when configured;
-  // periodic polling (tick / scanStages) only runs here in single-process memory mode.
-  const workPoolBase = workPoolConfig && {
-    config: workPoolConfig.config,
-    provider:
-      workPoolProviderOverride ?? new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
-    prisma,
-    events,
-    notifications,
-  };
-  const workPoolRuntime =
-    workPoolBase &&
-    (inMemoryJobs
-      ? createWorkPoolForProcess({ ...workPoolBase, poll: true, jobs })
-      : createWorkPoolForProcess({ ...workPoolBase, poll: false }));
+  const workPool =
+    workPoolConfig &&
+    createWorkPoolTools({
+      config: workPoolConfig.config,
+      provider:
+        workPoolProviderOverride ?? new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+      prisma,
+      events,
+    });
   const auth = createAuth(prisma, {
     passwordAuth: env.passwordAuth,
     oidc: env.oidc,
@@ -673,7 +667,7 @@ async function buildApp(
     jobs,
     events,
     onTicketChange: ticketChanges,
-    workPool: workPoolRuntime?.tools,
+    workPool,
     processName: SERVICE_NAMES.api,
     ticketBoardEnabled,
     messaging: messaging ? createMessagingContextLoader(prisma) : undefined,
@@ -1294,7 +1288,6 @@ async function buildApp(
 
   oauthLogins.startCleanup();
   let stopPromise: Promise<void> | undefined;
-  workPoolRuntime?.poller?.start();
   return {
     app,
     prisma,
@@ -1336,7 +1329,6 @@ async function buildApp(
         await messaging?.shutdown?.();
         await teamChatBridge?.stop();
         await email?.drain?.();
-        await workPoolRuntime?.stop();
         await reconciler?.stop();
         await runsStopped;
         await executor.closeRemoteMcpSessions();

@@ -83,6 +83,8 @@ test("a work pool dispatch shows its status, waits for an answer and leaves one 
     const { threadId } = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
     const transcript = page.getByTestId("transcript");
     const status = transcript.getByTestId("run-status");
+    const leaseOwner = "browser-pool-fixture";
+    const leaseFence = 1;
     const queued = await db.prisma.$transaction(async (tx) => {
       const task = await tx.task.create({
         data: { spaceId, userId, botId, threadId, status: "queued", prompt: "Review the fixture" },
@@ -94,7 +96,11 @@ test("a work pool dispatch shows its status, waits for an answer and leaves one 
           botId,
           threadId,
           taskId: task.id,
-          status: "queued",
+          // A claimed dispatch still shows as queued while the fixture advances it.
+          status: "leased",
+          leaseOwner,
+          leaseFence,
+          leaseExpiresAt: new Date(Date.now() + 120_000),
           trigger: "work_pool",
           origin: "work_pool",
           workPoolItemUrl: itemUrl,
@@ -117,8 +123,6 @@ test("a work pool dispatch shows its status, waits for an answer and leaves one 
     await captureScreenshot(page, info, "work-pool-dispatched");
 
     const run = queued.run;
-    const leaseOwner = "browser-pool-fixture";
-    const leaseFence = 1;
     await db.prisma.run.update({
       where: { id: run.id },
       data: {

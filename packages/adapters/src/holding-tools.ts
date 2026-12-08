@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { BotHoldingSummary, BotHoldingWaitKind } from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
+import { buildHandoffWakePrompt } from "./holding-promise.js";
 import type { ScratchpadNotesEdit } from "./scratchpad-tools.js";
 import {
   applyNotesEdit,
@@ -206,20 +208,14 @@ export async function ensureStandingHolding(
     spaceId: string;
     userId: string;
     botId: string;
-    stageNames?: readonly string[];
   },
 ) {
-  const stageNotes =
-    scope.stageNames && scope.stageNames.length > 0
-      ? `${STANDING_STAGE_NOTES_PREFIX}${scope.stageNames.join(", ")}. Check for new or updated items in my lane and keep open work moving.`
-      : "";
   const existing = await deps.prisma.scratchpadItem.findFirst({
     where: { spaceId: scope.spaceId, botId: scope.botId, userId: scope.userId, kind: "standing" },
   });
   const now = deps.now ? deps.now() : new Date();
   if (existing) {
     const needsReopen = existing.status !== "open";
-    const needsStageNotes = Boolean(stageNotes && !existing.notes.trim());
     const isUntouchedLegacyDefault =
       existing.title === "Standing duties" &&
       (existing.notes === "" || existing.notes.startsWith(STANDING_STAGE_NOTES_PREFIX)) &&
@@ -228,7 +224,7 @@ export async function ensureStandingHolding(
       existing.wakeRunId === null &&
       existing.cadenceMinutes === 24 * 60 &&
       existing.quietIfNothingNew === true;
-    if (needsReopen || needsStageNotes || isUntouchedLegacyDefault) {
+    if (needsReopen || isUntouchedLegacyDefault) {
       const nextStanding = standingInitialNextWakeAt(scope.botId, now);
       const tightenedWake =
         !existing.nextWakeAt || existing.nextWakeAt.getTime() > nextStanding.getTime()
@@ -238,7 +234,6 @@ export async function ensureStandingHolding(
         where: { id: existing.id },
         data: {
           ...(needsReopen ? { status: "open" } : {}),
-          ...(needsStageNotes ? { notes: stageNotes } : {}),
           ...(isUntouchedLegacyDefault
             ? {
                 cadenceMinutes: DEFAULT_STANDING_CADENCE_MINUTES,
@@ -260,7 +255,6 @@ export async function ensureStandingHolding(
         kind: "standing",
         title: "Standing duties",
         status: "open",
-        notes: stageNotes,
         nextWakeAt: standingInitialNextWakeAt(scope.botId, now),
         cadenceMinutes: DEFAULT_STANDING_CADENCE_MINUTES,
         quietIfNothingNew: false,
@@ -332,13 +326,6 @@ export async function addHoldingFromTool(
     parsedNext = result.parsed;
   }
 
-  if (status === "open" && !parsedNext?.hasTimer) {
-    return {
-      error:
-        "Open items need a next wake: provide next.at or next.afterMinutes (or set status to parked).",
-    };
-  }
-
   const nextWakeAt = status === "open" ? (parsedNext?.nextWakeAt ?? null) : null;
   const row = await deps.prisma.scratchpadItem.create({
     data: {
@@ -355,7 +342,7 @@ export async function addHoldingFromTool(
       cadenceMinutes: status === "open" ? (parsedNext?.cadenceMinutes ?? null) : null,
       wakeNote: parsedNext?.note ?? "",
       quietIfNothingNew: parsedNext?.quietIfNothingNew ?? false,
-      planRequired: true,
+      planRequired: false,
     },
   });
 
@@ -462,9 +449,7 @@ export async function updateHoldingFromTool(
       const nextStatus = input.status?.trim() ?? existing.status;
       const parking = nextStatus === "parked";
 
-      const data: Record<string, unknown> = {
-        planRequired: !standingItem,
-      };
+      const data: Record<string, unknown> = {};
       if (input.title !== undefined) data.title = input.title.trim();
       if (input.status !== undefined) data.status = nextStatus;
       if (input.notes !== undefined) data.notes = input.notes.trim();
@@ -629,6 +614,7 @@ export async function closeHoldingFromTool(
         wakeKey: null,
         wakeRunId: null,
         wakeAttempts: 0,
+        handoffWakePrompt: null,
       },
     });
     if (transitioned.count === 0) {
@@ -653,8 +639,21 @@ export async function closeHoldingFromTool(
           status: "open",
           notes: input.initiatedByOwner ? updated.notes : combinedNotes,
           forBotId: input.initiatedByOwner ? updated.forBotId : input.botId,
-          planRequired: true,
+          planRequired: false,
           nextWakeAt: null,
+          wakeKey: "handoff",
+        },
+      });
+      await tx.scratchpadItem.update({
+        where: { id: created.id },
+        data: {
+          handoffWakePrompt: buildHandoffWakePrompt({
+            id: created.id,
+            title: updated.title,
+            fromBotName: senderName,
+            summary,
+            sourceHoldingId: updated.id,
+          }),
         },
       });
       handoff = {
@@ -677,7 +676,9 @@ export async function closeHoldingFromTool(
   if ("error" in committed) return committed;
 
   if (committed.handoff) {
-    await deps.onHandoffCreated?.(committed.handoff);
+    await deps.onHandoffCreated?.(committed.handoff).catch((error) => {
+      getLogger().warn("Holding handoff wake deferred to reconciliation", error);
+    });
   }
 
   const now = deps.now ? deps.now() : new Date();

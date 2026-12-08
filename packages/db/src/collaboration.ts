@@ -69,8 +69,6 @@ export interface AuthorizeBotCollaborationInput {
   targetUserId: string;
   toolName: "message_bot" | "message_agent" | "handoff_to_bot" | "spawn_bot";
   allowTerminalSource?: boolean;
-  /** A platform report from a turn paused on the owner. */
-  allowPausedSource?: boolean;
 }
 
 /** Validate current database scope and policy inside the delivery transaction.
@@ -99,9 +97,7 @@ export async function authorizeBotCollaboration(tx: Tx, input: AuthorizeBotColla
         userId: input.sourceUserId,
         status: input.allowTerminalSource
           ? { in: ["completed", "failed", "cancelled"] }
-          : input.allowPausedSource
-            ? { in: ["waiting_input", "waiting_takeover"] }
-            : "running",
+          : "running",
       },
     }),
     tx.bot.findFirst({
@@ -138,7 +134,7 @@ export async function authorizeBotCollaboration(tx: Tx, input: AuthorizeBotColla
       },
     }),
   ]);
-  const platformReturn = input.allowTerminalSource || input.allowPausedSource;
+  const platformReturn = input.allowTerminalSource;
   if (
     !sourceSpace?.allowBotCollaboration ||
     sourceSpace.deletingAt ||
@@ -220,10 +216,12 @@ export async function absorbQueuedPeerDeliveries(
     origin: string;
     sourceMessageId?: string | null;
     workPoolReportStatus?: string | null;
+    peerRequestRunId?: string | null;
   },
 ) {
-  // A work pool report must keep its exact source message and assignment.
-  if (recipient.workPoolReportStatus) return { absorbed: false, notices: [] };
+  // Scoped reports and linked teammate runs keep their own source and outcome.
+  if (recipient.workPoolReportStatus || recipient.peerRequestRunId)
+    return { absorbed: false, notices: [] };
   const queued = await tx.run.findMany({
     where: {
       id: { not: recipient.id },
@@ -235,6 +233,7 @@ export async function absorbQueuedPeerDeliveries(
       trigger: "bot_message",
       origin: { in: ["bot_peer", "peer_return"] },
       workPoolReportStatus: null,
+      peerRequestRunId: null,
       status: "queued",
       collaborationStatus: "waiting_peer",
       startedAt: null,
@@ -461,6 +460,12 @@ async function settleReceipt(
     payload: { messageId: message.id, messageSeq: message.seq, role: message.role, blocks },
   });
   return { threadId: event.threadId, seq: event.seq };
+}
+
+/** Settle a linked return while its delivery transaction holds the collaboration lock. */
+export async function settleCollaborationReturnInTransaction(tx: Tx, runId: string) {
+  const run = await tx.run.findUnique({ where: { id: runId } });
+  return run?.origin === "bot_peer" ? settleRows(tx, [run], "completed") : [];
 }
 
 /** Return settlement is durable, so disabling never turns into a delayed return on reopen. */

@@ -1,15 +1,14 @@
 import { ORPCError } from "@orpc/server";
 import {
   closeHoldingFromTool,
-  deliverHandoffWake,
   isT3TerminalStatus,
   loadHoldingWaitKinds,
   mapScratchpadItem,
+  processHoldingWake,
 } from "@rakazo/adapters";
 import type { BotT3Session, HoldingActivity } from "@rakazo/contracts";
 import { T3SessionRefSchema } from "@rakazo/contracts";
 import { IsolationError } from "@rakazo/db";
-import { getLogger } from "@rakazo/logging";
 import type { RouterBindings } from "./context.js";
 
 const sessionFields = {
@@ -229,9 +228,7 @@ export function createHoldingRoutes({
         {
           prisma,
           onHandoffCreated: async (handoff) => {
-            await deliverHandoffWake(deps, handoff).catch((error) => {
-              getLogger().error("Owner handoff wake failed", error);
-            });
+            await processHoldingWake(deps, handoff.newHoldingId);
           },
         },
         {

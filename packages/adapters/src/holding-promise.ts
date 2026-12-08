@@ -1,72 +1,23 @@
 import { localPartsInTimeZone } from "./active-hours.js";
 
-export const MISSING_PLAN_GRACE_MS = 2 * 60_000;
 export const PLATFORM_DELAY_RECOVERY_MS = 10 * 60_000;
-export const MAX_MISSED_PLANS = 2;
 
-export type HoldingDecisionItem = {
-  id: string;
-  title: string;
-  status: string;
-  kind: string;
-  planRequired: boolean;
-  nextWakeAt: Date | null;
-  wakeNote: string;
-  wakeKey: string | null;
-  wakeRunId: string | null;
-  wakeAttempts: number;
-  missedPlans: number;
-  attentionAt: Date | null;
-  updatedAt: Date;
-};
-
-export type HoldingLiveWaits = {
-  botArchived: boolean;
-  /** True when a linked T3 binding is watching OR still delivering a wake retry. */
-  hasActiveT3: boolean;
-  hasActivePeerDelegation: boolean;
-  hasWaitingOwnerRun: boolean;
-  hasActiveRun: boolean;
-  /** True when the bot already has an active run on the holding's target thread. */
-  hasActiveThreadRun: boolean;
-  /** True when this holding is owned by a work pool dispatch; the work pool handles missing-plan redispatch. */
-  isWorkPoolManaged?: boolean;
-  lastAssociatedRunEndedAt: Date | null;
-};
-
-export type HoldingWakeDecision =
+type HoldingWakeDecision =
   | { action: "none" }
-  | { action: "wait" }
   | { action: "settle_delivery" }
-  | { action: "deliver_timer"; scheduledFor: Date; platformDelayed: boolean }
-  | { action: "remind_missing_plan"; attempt: number }
-  | { action: "notify_stuck" };
+  | { action: "deliver_timer"; scheduledFor: Date; platformDelayed: boolean };
 
-export function hasAnyLiveWait(item: HoldingDecisionItem, waits: HoldingLiveWaits): boolean {
-  return Boolean(
-    item.nextWakeAt ||
-      item.wakeKey ||
-      waits.hasActiveT3 ||
-      waits.hasActivePeerDelegation ||
-      waits.hasWaitingOwnerRun ||
-      waits.hasActiveRun,
-  );
-}
-
-/**
- * Pure decision function for one holding item. Never performs I/O or calls a model.
- * Order matches the reconciliation contract:
- * 1. Settle any in-flight delivery (never overwrite an active wakeKey).
- * 2. Pause once stalled/stuck (attentionAt != null) until owner or bot updates the item.
- * 3. Deliver a due timer (marking platform-delayed runs separately so they never count as missedPlans).
- * 4. Catch open planRequired items that have zero live waits past the 2-minute grace window.
- */
 export function decideHoldingWake(
-  item: HoldingDecisionItem,
-  waits: HoldingLiveWaits,
+  item: {
+    status: string;
+    wakeKey: string | null;
+    attentionAt: Date | null;
+    nextWakeAt: Date | null;
+  },
+  botArchived: boolean,
   now: Date,
 ): HoldingWakeDecision {
-  if (item.status !== "open" || waits.botArchived) {
+  if (item.status !== "open" || botArchived) {
     return { action: "none" };
   }
 
@@ -74,8 +25,6 @@ export function decideHoldingWake(
     return { action: "settle_delivery" };
   }
 
-  // Once stalled or stuck, wait for owner or bot recovery (holding_update clears attentionAt)
-  // rather than looping on exhausted retries or reposting stall notices.
   if (item.attentionAt !== null) {
     return { action: "none" };
   }
@@ -89,27 +38,7 @@ export function decideHoldingWake(
     };
   }
 
-  if (!item.planRequired || waits.isWorkPoolManaged) {
-    return { action: "none" };
-  }
-
-  if (hasAnyLiveWait(item, waits) || waits.hasActiveThreadRun) {
-    return { action: "none" };
-  }
-
-  const lastActivityMs = Math.max(
-    item.updatedAt.getTime(),
-    waits.lastAssociatedRunEndedAt ? waits.lastAssociatedRunEndedAt.getTime() : 0,
-  );
-  if (now.getTime() - lastActivityMs < MISSING_PLAN_GRACE_MS) {
-    return { action: "wait" };
-  }
-
-  if (item.missedPlans < MAX_MISSED_PLANS) {
-    return { action: "remind_missing_plan", attempt: item.missedPlans + 1 };
-  }
-
-  return { action: "notify_stuck" };
+  return { action: "none" };
 }
 
 function escapeLine(value: string, maxLen = 200): string {
@@ -147,28 +76,6 @@ export function buildHoldingWakePrompt(input: {
     );
   }
   return lines.join("\n");
-}
-
-export function buildBoardFactWakePrompt(input: {
-  now: Date;
-  timeZone?: string | null;
-  headline: string;
-  facts: readonly string[];
-}): string {
-  return [
-    `Current time: ${localPartsInTimeZone(input.now, input.timeZone).label}`,
-    `Desk update — ${escapeLine(input.headline, 160)}`,
-    ...input.facts.map((fact) => `- ${escapeLine(fact, 400)}`),
-  ].join("\n");
-}
-
-export function buildMissingPlanPrompt(input: {
-  id: string;
-  title: string;
-  attempt: number;
-}): string {
-  const base = `You hold "${escapeLine(input.title, 160)}" (id ${input.id}) with no next wake set after your last run.`;
-  return input.attempt >= 2 ? `${base} This is the second time.` : base;
 }
 
 export function buildHandoffWakePrompt(input: {

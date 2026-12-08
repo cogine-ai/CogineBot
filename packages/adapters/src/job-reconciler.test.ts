@@ -986,7 +986,7 @@ describe("createJobReconciler", () => {
     let terminalScan = 0;
     const runFindMany = vi.fn(async (args: { where?: Record<string, unknown> } = {}) => {
       if (args.where?.messagingMirroredAt === null) return [];
-      if (args.where?.trigger === "bot_message") {
+      if (args.where?.botOutcomeReturnedAt === null) {
         terminalScan += 1;
         return terminalScan === 2 ? [] : [terminalRun];
       }
@@ -1017,12 +1017,8 @@ describe("createJobReconciler", () => {
       expect.objectContaining({
         orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
         where: {
-          trigger: "bot_message",
           botOutcomeReturnedAt: null,
-          OR: [
-            { status: { in: ["completed", "failed"] } },
-            { status: "cancelled", error: { in: [...stuckWorkStatusMessages()] } },
-          ],
+          OR: expect.arrayContaining([expect.objectContaining({ trigger: "bot_message" })]),
         },
       }),
     );
@@ -1056,7 +1052,7 @@ describe("createJobReconciler", () => {
     };
     const runFindMany = vi.fn(async (args: { where?: Record<string, unknown> } = {}) => {
       if (args.where?.messagingMirroredAt === null) return [];
-      if (args.where?.trigger === "bot_message") return [terminalRun];
+      if (args.where?.botOutcomeReturnedAt === null) return [terminalRun];
       return [];
     });
     const prisma = {
@@ -1114,7 +1110,7 @@ describe("createJobReconciler", () => {
       const prisma = {
         run: {
           findMany: vi.fn(async (args: { where?: Record<string, unknown> } = {}) =>
-            args.where?.trigger === "bot_message" ? [terminalRun] : [],
+            args.where?.botOutcomeReturnedAt === null ? [terminalRun] : [],
           ),
           updateMany: vi.fn(async () => ({ count: 1 })),
         },
@@ -1158,7 +1154,7 @@ describe("createJobReconciler", () => {
     };
     const runFindMany = vi.fn(async (args: { where?: Record<string, unknown> } = {}) => {
       if (args.where?.messagingMirroredAt === null) return [];
-      if (args.where?.trigger === "bot_message") return [terminalRun];
+      if (args.where?.botOutcomeReturnedAt === null) return [terminalRun];
       return [];
     });
     const prisma = {
@@ -1209,7 +1205,7 @@ describe("createJobReconciler", () => {
     };
     const runFindMany = vi.fn(async (args: { where?: Record<string, unknown> } = {}) => {
       if (args.where?.messagingMirroredAt === null) return [];
-      if (args.where?.trigger === "bot_message") return [terminalRun];
+      if (args.where?.botOutcomeReturnedAt === null) return [terminalRun];
       return [];
     });
     const prisma = {
@@ -1256,7 +1252,7 @@ describe("createJobReconciler", () => {
     };
     const runFindMany = vi.fn(async (args: { where?: Record<string, unknown> } = {}) => {
       if (args.where?.messagingMirroredAt === null) return [];
-      if (args.where?.trigger === "bot_message") return [terminalRun];
+      if (args.where?.botOutcomeReturnedAt === null) return [terminalRun];
       return [];
     });
     const prisma = {
