@@ -33,6 +33,32 @@ function isAtLatest({ scrollHeight, scrollTop, clientHeight }: HTMLDivElement): 
   return scrollHeight - scrollTop - clientHeight <= 2;
 }
 
+/** The first visible message and its distance from the top of the transcript. */
+type ReadingAnchor = { id: string; offset: number };
+
+function messageNodes(element: HTMLDivElement) {
+  return [...element.querySelectorAll<HTMLElement>("[data-peer-message-id]")];
+}
+
+function captureReadingAnchor(element: HTMLDivElement): ReadingAnchor | null {
+  const top = element.getBoundingClientRect().top;
+  const first = messageNodes(element).find((node) => node.getBoundingClientRect().bottom >= top);
+  return first
+    ? { id: first.dataset.peerMessageId!, offset: first.getBoundingClientRect().top - top }
+    : null;
+}
+
+/** Returns false when the anchored message is no longer rendered. */
+function restoreReadingAnchor(element: HTMLDivElement, anchor: ReadingAnchor): boolean {
+  const node = messageNodes(element).find(
+    (candidate) => candidate.dataset.peerMessageId === anchor.id,
+  );
+  if (!node) return false;
+  const top = element.getBoundingClientRect().top;
+  element.scrollTop += node.getBoundingClientRect().top - top - anchor.offset;
+  return true;
+}
+
 /** Read-only peer exchange inside the same chat shell, without replacing its draft or scroll state. */
 export function PeerMessagesPanel(props: PeerMessagesProps) {
   const spaceId = props.spaceId === undefined ? selectedSpaceId() : props.spaceId;
@@ -79,7 +105,10 @@ function PeerMessagesContent({
   const transcriptContent = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const [atLatest, setAtLatest] = useState(true);
-  const anchor = useRef<{ id: string; top: number } | null>(null);
+  // Where a reader who scrolled up was last looking. Layout changes restore it and a scroll the
+  // layout caused itself, such as a clamp in a narrower layout, never overwrites it.
+  const reading = useRef<ReadingAnchor | null>(null);
+  const layoutScrollTop = useRef<number | null>(null);
   const conversation = useMemo(
     () => peerConversations(messages, botId).find((entry) => entry.peerBotId === peerBotId),
     [messages, botId, peerBotId],
@@ -91,20 +120,7 @@ function PeerMessagesContent({
   const peerAccent = botThreadAccentStyle(peerBotId, peerBotColor);
   const separatorIds = useMemo(() => timeSeparatorIds(peerMessages ?? []), [peerMessages]);
 
-  function rememberReadingPosition() {
-    const element = transcript.current;
-    if (!element || following.current) return;
-    const top = element.getBoundingClientRect().top;
-    const first = [...element.querySelectorAll<HTMLElement>("[data-peer-message-id]")].find(
-      (node) => node.getBoundingClientRect().bottom >= top,
-    );
-    anchor.current = first
-      ? { id: first.dataset.peerMessageId!, top: first.getBoundingClientRect().top }
-      : null;
-  }
-
   function appendMessages(incoming: readonly ThreadMessage[]) {
-    rememberReadingPosition();
     setMessages((current) => mergePeerHistory(current, incoming));
   }
 
@@ -129,7 +145,6 @@ function PeerMessagesContent({
             ),
           onPage: (page) => {
             setHasHistoryPage(true);
-            rememberReadingPosition();
             // Prefer receipts already observed on the live thread over overlapping history.
             setMessages((current) => mergePeerHistory(page, current));
           },
@@ -188,7 +203,6 @@ function PeerMessagesContent({
           // Event cursors and stored message sequences are independent. Remove
           // this thread's rows and invalidate reads captured before the clear.
           historyRequest.current?.abort();
-          rememberReadingPosition();
           setMessages((current) =>
             current.filter((message) => message.threadId !== event.threadId),
           );
@@ -219,14 +233,9 @@ function PeerMessagesContent({
     const element = transcript.current;
     if (!element) return;
     if (following.current) element.scrollTop = element.scrollHeight;
-    else if (anchor.current) {
-      const saved = anchor.current;
-      const node = [...element.querySelectorAll<HTMLElement>("[data-peer-message-id]")].find(
-        (candidate) => candidate.dataset.peerMessageId === saved.id,
-      );
-      if (node) element.scrollTop += node.getBoundingClientRect().top - saved.top;
+    else if (reading.current && !restoreReadingAnchor(element, reading.current)) {
+      reading.current = captureReadingAnchor(element);
     }
-    anchor.current = null;
   }, [peerMessages]);
 
   useLayoutEffect(() => {
@@ -236,6 +245,10 @@ function PeerMessagesContent({
 
     const observer = new ResizeObserver(() => {
       if (following.current) viewport.scrollTop = viewport.scrollHeight;
+      else if (reading.current && !restoreReadingAnchor(viewport, reading.current)) {
+        reading.current = captureReadingAnchor(viewport);
+      }
+      layoutScrollTop.current = viewport.scrollTop;
       setAtLatest(isAtLatest(viewport));
     });
     observer.observe(viewport);
@@ -249,6 +262,7 @@ function PeerMessagesContent({
 
   function jumpToLatest() {
     following.current = true;
+    reading.current = null;
     const element = transcript.current;
     if (element) element.scrollTop = element.scrollHeight;
     setAtLatest(true);
@@ -349,9 +363,14 @@ function PeerMessagesContent({
             if (event.deltaY < 0 && event.currentTarget.scrollTop > 0) following.current = false;
           }}
           onScroll={(event) => {
-            const atBottom = isAtLatest(event.currentTarget);
-            following.current = atBottom;
+            const element = event.currentTarget;
+            const atBottom = isAtLatest(element);
             setAtLatest(atBottom);
+            const fromLayout = layoutScrollTop.current === element.scrollTop;
+            layoutScrollTop.current = null;
+            if (fromLayout) return;
+            following.current = atBottom;
+            reading.current = atBottom ? null : captureReadingAnchor(element);
           }}
           className={`rk-scroll min-h-0 flex-1 overflow-y-auto px-5 py-6 [overflow-anchor:none] @[480px]/peer:px-6 ${initialLoading ? "invisible" : ""}`}
         >

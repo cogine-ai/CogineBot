@@ -504,7 +504,12 @@ test("group peer sources combine stored group sends and live direct replies with
   expect(browserErrors).toEqual([]);
 });
 
-async function seedPanelHistory(threadId: string, botId: string, peerId: string) {
+async function seedPanelHistory(
+  threadId: string,
+  botId: string,
+  peerId: string,
+  longExchanges = 0,
+) {
   const databaseUrl = process.env.DATABASE_URL;
   const databaseName = process.env.VERIFY_ISOLATED_DATABASE;
   if (!databaseUrl || !databaseName) throw new Error("Requires the isolated E2E database");
@@ -546,6 +551,22 @@ async function seedPanelHistory(threadId: string, botId: string, peerId: string)
       );
       for (let index = 0; index < 104; index += 1) {
         await add({ kind: "text", text: `Stored conversation note ${index + 1}.` });
+      }
+      const detail = (label: string) =>
+        [
+          `${label} Compare the order history with the customer receipt and check the date, delivery method, and final total.`,
+          "Open the order again from the receipt. The review should preserve the original date filter and the customer’s selected store.",
+          "If the receipt lists a partial shipment, verify both shipment dates and make sure the order history connects back to the same receipt.",
+        ].join("\n\n");
+      for (let index = 0; index < longExchanges; index += 1) {
+        await add(sent(detail(`Review request ${index + 1}.`)));
+        await add({
+          kind: "bot_message_received",
+          fromBotId: peerId,
+          fromBotName: "Vera",
+          intent: "result",
+          text: detail(`Review result ${index + 1}.`),
+        });
       }
       await add(
         sent("Please recheck the order history and confirm which findings are still open."),
@@ -724,3 +745,81 @@ for (const theme of ["light", "dark"] as const) {
     expect(browserErrors).toEqual([]);
   });
 }
+
+test("the peer panel keeps the reading position through the full-page layout", async ({
+  page,
+}, testInfo) => {
+  const browserErrors: string[] = [];
+  page.on("pageerror", (error) => browserErrors.push(error.message));
+  await page.setViewportSize({ width: 1320, height: 740 });
+  await signup(page, `panel-reading-${Date.now()}@example.test`, "password12", "Panel Reading");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  await rpc(page, "bots/update", { botId, name: "Noah", title: "Review" });
+  const vera = await rpc<{ id: string }>(page, "bots/create", {
+    name: "Vera",
+    title: "Quality",
+    description: "Checks order history.",
+  });
+  const { threadId } = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
+  await seedPanelHistory(threadId, botId, vera.id, 8);
+  await page.reload();
+
+  const sidebarWidth = (await page.getByTestId("bots-sidebar").boundingBox())!.width;
+  await page.setViewportSize({ width: sidebarWidth + 768, height: 740 });
+  const panel = page.getByTestId("side-panel");
+  const view = panel.getByTestId("peer-conversation-view");
+  const peerTranscript = view.getByTestId("peer-conversation-transcript");
+  const jump = view.getByRole("button", { name: "Jump to latest" });
+  const back = view.getByRole("button", { name: "Back", exact: true });
+  await page
+    .locator("main")
+    .getByRole("button", { name: /^Messaged Vera/ })
+    .last()
+    .click();
+  await expect(
+    peerTranscript.getByText("Thanks. Post the link once the build is green."),
+  ).toBeInViewport();
+  expect((await panel.boundingBox())!.width).toBe(384);
+
+  const distanceFromLatest = () =>
+    peerTranscript.evaluate(
+      (element) => element.scrollHeight - element.scrollTop - element.clientHeight,
+    );
+  const readingRow = () =>
+    peerTranscript.evaluate((element) => {
+      const top = element.getBoundingClientRect().top;
+      const row = [...element.querySelectorAll<HTMLElement>("[data-peer-message-id]")].find(
+        (node) => node.getBoundingClientRect().bottom >= top,
+      )!;
+      return { id: row.dataset.peerMessageId!, offset: row.getBoundingClientRect().top - top };
+    });
+  const narrowAndWiden = async () => {
+    await page.setViewportSize({ width: sidebarWidth + 767, height: 740 });
+    await expect(back).toBeVisible();
+    await page.setViewportSize({ width: sidebarWidth + 768, height: 740 });
+    await expect(back).toHaveCount(0);
+  };
+
+  await peerTranscript.hover();
+  await page.mouse.wheel(0, -500);
+  await expect(jump).toBeVisible();
+  const reading = await readingRow();
+  expect(await distanceFromLatest()).toBeGreaterThan(400);
+  await narrowAndWiden();
+  await expect(jump).toBeVisible();
+  await expect
+    .poll(async () => {
+      const row = await readingRow();
+      return row.id === reading.id && Math.abs(row.offset - reading.offset) <= 2;
+    })
+    .toBe(true);
+  await captureScreenshot(page, testInfo, "peer-panel-reading-position-kept");
+
+  await jump.click();
+  await expect(jump).toHaveCount(0);
+  await narrowAndWiden();
+  await expect.poll(distanceFromLatest).toBeLessThanOrEqual(2);
+  await expect(jump).toHaveCount(0);
+  expect(browserErrors).toEqual([]);
+});
