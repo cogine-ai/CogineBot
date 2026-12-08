@@ -61,10 +61,6 @@ import { errorCode, errorText } from "../../lib/user-error";
 import { AvatarStudioPopover } from "./avatar-studio-popover";
 import { BotCredentialsSection } from "./bot-credentials";
 
-const ScratchpadSection = lazy(() =>
-  import("../ScratchpadSection").then((module) => ({ default: module.ScratchpadSection })),
-);
-
 const KnowledgeSection = lazy(() =>
   import("../KnowledgeSection").then((module) => ({ default: module.KnowledgeSection })),
 );
@@ -87,7 +83,7 @@ type Field =
   | "readAloud"
   | "voice"
   | "tools";
-type Page = "work" | "knowledge" | "credentials" | "tools" | "export" | "receive";
+type Page = "knowledge" | "credentials" | "tools" | "export" | "receive";
 type Issue = { message: string; action?: () => void; label?: string };
 type Save = {
   run: () => Promise<void>;
@@ -262,7 +258,6 @@ type Props = {
   onReloadInstructions?: () => Promise<string>;
   onClear: () => void;
   onClose?: () => void;
-  onHoldingsMutate?: () => void;
   packageTools?: ReactNode;
   packageSkills?: ReactNode;
   transferTools?: ReactNode;
@@ -289,7 +284,6 @@ function SettingsContent({
   onReloadInstructions,
   onClear,
   onClose,
-  onHoldingsMutate,
   packageTools,
   packageSkills,
   transferTools,
@@ -339,7 +333,6 @@ function SettingsContent({
 
   const [page, setPage] = useState<Page | null>(null);
   const labels: Record<Page, string> = {
-    work: t`Open work`,
     knowledge: t`Memory and skills`,
     credentials: t`Credentials`,
     tools: t`Disabled tools`,
@@ -351,7 +344,6 @@ function SettingsContent({
   const mainScroll = useRef(0);
   const previousPage = useRef<Page | null>(null);
   const drillTrigger = useRef<HTMLButtonElement>(null);
-  const [workCount, setWorkCount] = useState(0);
   useLayoutEffect(() => {
     if (!scroll.current || previousPage.current === page) return;
     previousPage.current = page;
@@ -359,20 +351,6 @@ function SettingsContent({
     if (page) heading.current?.focus({ preventScroll: true });
     else drillTrigger.current?.focus({ preventScroll: true });
   }, [page]);
-  useEffect(() => {
-    if (page !== null || !rpc.scratchpad) return;
-    const controller = new AbortController();
-    void rpc.scratchpad
-      .list({ botId: bot.id }, { signal: controller.signal })
-      .then((items) => {
-        if (!controller.signal.aborted) {
-          setWorkCount(items.filter((item) => item.kind !== "standing").length);
-        }
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [bot.id, page]);
-
   function drill(next: Page, count = 0) {
     return (
       <Button
@@ -389,9 +367,7 @@ function SettingsContent({
         {labels[next]}
         <span className="flex shrink-0 items-center gap-1.5">
           {count ? (
-            <span className="text-sm font-semibold tabular-nums text-bot-ink transition-colors duration-200">
-              {count}
-            </span>
+            <span className="text-sm font-semibold tabular-nums text-bot-ink">{count}</span>
           ) : null}
           <ChevronRight aria-hidden className="size-4 text-muted-foreground rtl:rotate-180" />
         </span>
@@ -1170,7 +1146,6 @@ function SettingsContent({
             ) : null}
           </div>
           <div className={sectionClass}>
-            {drill("work", workCount)}
             {drill("knowledge")}
             {drill("credentials")}
             {drill("tools", tools.value.length)}
@@ -1194,17 +1169,6 @@ function SettingsContent({
             key={page}
             className="motion-safe:animate-in motion-safe:slide-in-from-right-4 motion-safe:duration-200"
           >
-            {page === "work" ? (
-              <ErrorBoundary fallback={<SectionLoadFailed />}>
-                <Suspense fallback={null}>
-                  <ScratchpadSection
-                    botId={bot.id}
-                    onCountChange={setWorkCount}
-                    onMutate={onHoldingsMutate}
-                  />
-                </Suspense>
-              </ErrorBoundary>
-            ) : null}
             {page === "knowledge" ? (
               <ErrorBoundary fallback={<SectionLoadFailed />}>
                 <Suspense fallback={null}>

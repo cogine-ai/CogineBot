@@ -3,6 +3,8 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type {
   Bot,
   DelegatedApproval,
+  HoldingActivity,
+  HoldingListItem,
   MessageReaction,
   ThreadMessage,
   WebsiteLoginAnswer,
@@ -44,6 +46,7 @@ import { messageHasVisibleBlocks } from "../../lib/tool-activity-view";
 import { transcriptIsNearEnd, transcriptMovedDown } from "../../lib/transcript-scroll";
 import { TimeSeparator } from "./chat-context";
 import { MessageHoverActions, MessageView, MessagingDeliveryLabel } from "./MessageView";
+import { HoldingActivityLine } from "./on-hand";
 import { continuesSingleBotGroup } from "./single-bot-message-layout";
 
 export const Transcript = memo(function Transcript({
@@ -63,6 +66,9 @@ export const Transcript = memo(function Transcript({
   showToolActivity,
   olderCursor,
   loadingOlder,
+  holdingItems,
+  holdingActivity,
+  onOpenHolding,
   answerableAskMessageId,
   answerableApprovalMessageIds,
   workingStatus,
@@ -110,6 +116,9 @@ export const Transcript = memo(function Transcript({
   showToolActivity: boolean;
   olderCursor: number | null;
   loadingOlder: boolean;
+  holdingItems?: HoldingListItem[];
+  holdingActivity?: HoldingActivity[];
+  onOpenHolding?: (id: string) => void;
   answerableAskMessageId: string | null;
   answerableApprovalMessageIds: ReadonlySet<string>;
   workingStatus?: { bot: GroupAvatarMember; label: string };
@@ -150,6 +159,7 @@ export const Transcript = memo(function Transcript({
   const following = useRef(true);
   const autoScrolling = useRef(false);
   const lastScrollTop = useRef<number | null>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
   const autoScrollTimer = useRef<number | undefined>(undefined);
   const jumpButtonRef = useRef<HTMLButtonElement>(null);
   const messageById = useMemo(
@@ -181,6 +191,31 @@ export const Transcript = memo(function Transcript({
       .flatMap((item) => (item.kind === "message" ? [item.message] : item.messages))
       .filter((message) => messageHasVisibleBlocks(message.blocks, showToolActivity)),
   );
+  const displayItems = useMemo(() => {
+    if (!holdingItems?.length || !holdingActivity?.length || !onOpenHolding) return items;
+    const titles = new Map(holdingItems.map((item) => [item.id, item.title]));
+    const eventRows = holdingActivity.slice(-24).flatMap((event) => {
+      const title = titles.get(event.itemId);
+      return title ? [{ kind: "holding" as const, event, title }] : [];
+    });
+    const eventTime = (item: (typeof items)[number] | (typeof eventRows)[number]) =>
+      item.kind === "holding"
+        ? item.event.at
+        : item.kind === "message"
+          ? item.message.createdAt
+          : (item.messages[0]?.createdAt ?? "");
+    // The transcript is sequenced by the server. Insert activity without sorting messages.
+    let index = 0;
+    return [
+      ...items.flatMap((item) => {
+        const start = index;
+        while (index < eventRows.length && eventRows[index]!.event.at <= eventTime(item))
+          index += 1;
+        return [...eventRows.slice(start, index), item];
+      }),
+      ...eventRows.slice(index),
+    ];
+  }, [holdingItems, holdingActivity, items, onOpenHolding]);
   const singleChat = Boolean(singleBot);
   const threadAccent = useMemo(
     () => (singleBot ? botThreadAccentStyle(singleBot.id, singleBot.color) : undefined),
@@ -368,6 +403,7 @@ export const Transcript = memo(function Transcript({
     }
   }, [
     messages,
+    holdingActivity,
     workingStatus?.label,
     snapToEnd,
     paused,
@@ -375,6 +411,18 @@ export const Transcript = memo(function Transcript({
     onSentMessageScrolled,
     endJumpScroll,
   ]);
+
+  useLayoutEffect(() => {
+    const viewport = scrollRef.current;
+    const column = columnRef.current;
+    if (paused || !viewport || !column || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (following.current && !jumpScrolling.current && !autoScrolling.current) snapToEnd();
+    });
+    observer.observe(viewport);
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, [paused, scrollRef, snapToEnd]);
 
   useLayoutEffect(() => {
     const button = jumpButtonRef.current;
@@ -459,6 +507,7 @@ export const Transcript = memo(function Transcript({
         className="conversation-gutter rk-scroll @container/chat min-h-0 flex-1 overflow-y-auto pt-7 pb-2"
       >
         <div
+          ref={columnRef}
           data-testid="conversation-column"
           data-single-bot-thread={singleBot ? "" : undefined}
           data-bot-accent={singleBot ? "" : undefined}
@@ -478,9 +527,20 @@ export const Transcript = memo(function Transcript({
               {loadingOlder ? t`Loading…` : t`Load earlier messages`}
             </button>
           ) : null}
-          {items.map((item, index) => {
+          {displayItems.map((item, index) => {
             const hasPreviousRow = index > 0 || olderCursor != null;
             const separatedSpace = hasPreviousRow ? "mt-6" : undefined;
+            if (item.kind === "holding") {
+              return (
+                <div key={item.event.id} className="ms-10 mt-2.5">
+                  <HoldingActivityLine
+                    event={item.event}
+                    title={item.title}
+                    onOpen={() => onOpenHolding?.(item.event.itemId)}
+                  />
+                </div>
+              );
+            }
             if (item.kind === "voiceChat") {
               return (
                 <div key={item.key} className={separatedSpace}>
@@ -498,14 +558,16 @@ export const Transcript = memo(function Transcript({
               );
             }
             const { message } = item;
-            const previous = items[index - 1];
-            const next = items[index + 1];
-            const continues = continuesSingleBotGroup(
-              previous?.kind === "message" ? previous.message : undefined,
-              message,
-              singleBot?.id,
-              separatorIds,
-            );
+            const previous = displayItems[index - 1];
+            const next = displayItems[index + 1];
+            const continues =
+              !message.blocks.some((block) => block.kind === "text" && block.ownerNotice) &&
+              continuesSingleBotGroup(
+                previous?.kind === "message" ? previous.message : undefined,
+                message,
+                singleBot?.id,
+                separatorIds,
+              );
             const userContinues =
               singleBot && message.role === "user" && next?.kind === "message"
                 ? continuesSingleBotGroup(message, next.message, singleBot.id, separatorIds)

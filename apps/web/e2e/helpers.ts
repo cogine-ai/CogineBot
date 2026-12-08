@@ -139,7 +139,7 @@ export async function createBotFromPicker(
   }
   await form.getByRole("button", { name: "Create", exact: true }).click();
   await page.waitForURL(/\/app\/[^/]+$/);
-  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+  await expect(page.getByTestId("side-panel")).not.toHaveAttribute("data-panel", "create");
 }
 
 /** Open the user Settings overlay, optionally switching to a sidebar section. */

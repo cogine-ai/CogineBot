@@ -27,7 +27,7 @@ test("reload restores the open, closed and settings rail states", async ({ page 
   await signup(page, `rail-state-${Date.now()}@rakazo.test`, "password12", "Panel Layout");
   await completeOnboarding(page);
   const panel = page.getByTestId("side-panel");
-  await expect(panel).toHaveAttribute("data-panel", "closed");
+  await expect(panel).toHaveAttribute("data-panel", "on-hand");
   await page.getByTitle("Agent computer").click();
   await expect(panel).toHaveAttribute("data-panel", "computer");
   await waitForStoredPanel(page, "computer");
@@ -91,7 +91,7 @@ test("reload restores the selected routine and scopes preferences to the chat", 
     description: "Test layout separation",
   });
   await page.goto(`/app/${other.id}`);
-  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
   await page.goto(`/app/${botId}`);
   await expect(name).toHaveValue("Weekly summary");
   // A cold deep link wins even when bootstrap delivers the bot and routines together.

@@ -1,0 +1,251 @@
+import { ORPCError } from "@orpc/server";
+import {
+  closeHoldingFromTool,
+  deliverHandoffWake,
+  isT3TerminalStatus,
+  loadHoldingWaitKinds,
+  mapScratchpadItem,
+} from "@rakazo/adapters";
+import type { BotT3Session, HoldingActivity } from "@rakazo/contracts";
+import { T3SessionRefSchema } from "@rakazo/contracts";
+import { IsolationError } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
+import type { RouterBindings } from "./context.js";
+
+const sessionFields = {
+  id: true,
+  title: true,
+  status: true,
+  t3ThreadId: true,
+  environmentId: true,
+  createdAt: true,
+  updatedAt: true,
+  stoppedAt: true,
+  pendingKey: true,
+} as const;
+
+function sessionDto(
+  row: {
+    id: string;
+    title: string;
+    status: string;
+    t3ThreadId: string;
+    environmentId: string | null;
+    createdAt: Date;
+    updatedAt: Date;
+    stoppedAt: Date | null;
+    pendingKey: string | null;
+  },
+  now: number,
+): BotT3Session {
+  const terminal = isT3TerminalStatus(row.status) || row.stoppedAt !== null;
+  const ref = T3SessionRefSchema.safeParse({
+    threadId: row.t3ThreadId,
+    environmentId: row.environmentId,
+  });
+  return {
+    id: row.id,
+    title: row.title,
+    status: terminal
+      ? row.status === "completed"
+        ? "completed"
+        : "failed"
+      : row.pendingKey || row.status === "blocked" || row.status === "waiting"
+        ? "blocked"
+        : "running",
+    startedAt: row.createdAt.toISOString(),
+    durationMs: Math.max(
+      0,
+      (terminal ? (row.stoppedAt ?? row.updatedAt).getTime() : now) - row.createdAt.getTime(),
+    ),
+    session: ref.success ? ref.data : null,
+  };
+}
+
+export function createBotT3SessionsRoute({ deps, repos, procedures: { authed } }: RouterBindings) {
+  return authed.bots.t3Sessions.handler(async ({ input, context: { actor } }) => {
+    await repos.getBot(actor, input.botId);
+    const rows = await deps.prisma.t3ThreadBinding.findMany({
+      where: { spaceId: actor.spaceId, userId: actor.userId, botId: input.botId },
+      select: sessionFields,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 50,
+    });
+    const now = Date.now();
+    return rows.map((row) => sessionDto(row, now));
+  });
+}
+
+export function createHoldingRoutes({
+  deps,
+  repos,
+  procedures: { authed, newWork },
+}: RouterBindings) {
+  const { prisma } = deps;
+  return {
+    list: authed.holdings.list.handler(async ({ input, context: { actor } }) => {
+      await repos.getBot(actor, input.botId);
+      const scope = { spaceId: actor.spaceId, userId: actor.userId, botId: input.botId };
+      const rows = await prisma.scratchpadItem.findMany({
+        where: scope,
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      });
+      const holdingIds = rows.filter((row) => row.status === "open").map((row) => row.id);
+      const waits = await loadHoldingWaitKinds(prisma, actor, holdingIds);
+      return rows.map((row) => ({
+        ...mapScratchpadItem(row),
+        waitKinds: [...(waits.get(row.id) ?? [])],
+      }));
+    }),
+    timeline: authed.holdings.timeline.handler(async ({ input, context: { actor } }) => {
+      const bot = await repos.getBot(actor, input.botId);
+      const scope = { spaceId: actor.spaceId, userId: actor.userId, botId: input.botId };
+      const rows = await prisma.scratchpadItem.findMany({
+        where: {
+          ...scope,
+          ...(input.itemId
+            ? { id: input.itemId }
+            : { OR: [{ threadId: bot.thread?.id ?? null }, { threadId: null }] }),
+        },
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        take: input.itemId ? 1 : 30,
+        select: {
+          id: true,
+          kind: true,
+          status: true,
+          createdAt: true,
+          updatedAt: true,
+          closedOutcome: true,
+          lastLookAt: true,
+        },
+      });
+      if (input.itemId && !rows.length) throw new IsolationError();
+      const holdingId = { in: rows.map((row) => row.id) };
+      const [runs, bindings] = rows.length
+        ? await Promise.all([
+            prisma.run.findMany({
+              where: { spaceId: scope.spaceId, userId: scope.userId, holdingId },
+              select: {
+                id: true,
+                holdingId: true,
+                trigger: true,
+                status: true,
+                createdAt: true,
+                startedAt: true,
+                completedAt: true,
+                clientNonce: true,
+              },
+              orderBy: { createdAt: "desc" },
+              take: 60,
+            }),
+            prisma.t3ThreadBinding.findMany({
+              where: { ...scope, holdingId },
+              select: { ...sessionFields, holdingId: true },
+              orderBy: { createdAt: "desc" },
+              take: 60,
+            }),
+          ])
+        : [[], []];
+      const events: HoldingActivity[] = [];
+      for (const row of rows) {
+        if (row.kind !== "standing")
+          events.push({
+            id: `added-${row.id}`,
+            itemId: row.id,
+            kind: "added",
+            at: row.createdAt.toISOString(),
+          });
+        if (row.status !== "open")
+          events.push({
+            id: `state-${row.id}`,
+            itemId: row.id,
+            kind: row.status === "done" ? "closed" : "paused",
+            at: row.updatedAt.toISOString(),
+            ...(row.closedOutcome ? { label: row.closedOutcome } : {}),
+          });
+        if (row.lastLookAt && row.kind === "standing")
+          events.push({
+            id: `looked-${row.id}`,
+            itemId: row.id,
+            kind: "looked",
+            at: row.lastLookAt.toISOString(),
+          });
+      }
+      const now = Date.now();
+      const sessions = bindings.map((row) => sessionDto(row, now));
+      for (const row of bindings) {
+        if (!row.holdingId) continue;
+        events.push({
+          id: `started-${row.id}`,
+          itemId: row.holdingId,
+          kind: "t3_started",
+          at: row.createdAt.toISOString(),
+          label: row.title,
+        });
+        if (isT3TerminalStatus(row.status) || row.stoppedAt)
+          events.push({
+            id: `ended-${row.id}`,
+            itemId: row.holdingId,
+            kind: "t3_ended",
+            at: (row.stoppedAt ?? row.updatedAt).toISOString(),
+            label: row.title,
+            status: row.status,
+          });
+      }
+      for (const run of runs) {
+        if (!run.holdingId) continue;
+        if (run.startedAt && run.clientNonce?.startsWith(`holding:${run.holdingId}:timer:`)) {
+          events.push({
+            id: `wake-${run.id}`,
+            itemId: run.holdingId,
+            kind: "wake",
+            at: run.startedAt.toISOString(),
+          });
+        }
+        events.push({
+          id: run.id,
+          itemId: run.holdingId,
+          kind: "run",
+          at: (run.completedAt ?? run.startedAt ?? run.createdAt).toISOString(),
+          status: run.status,
+          label: run.trigger,
+          ...(run.startedAt && run.completedAt
+            ? {
+                durationMs: Math.max(0, run.completedAt.getTime() - run.startedAt.getTime()),
+              }
+            : {}),
+        });
+      }
+      const waitingRun = input.itemId && runs.find((run) => run.status === "waiting_input");
+      return {
+        events: events.sort((a, b) => a.at.localeCompare(b.at)),
+        sessions,
+        waitingRunId: waitingRun ? waitingRun.id : null,
+      };
+    }),
+    reassign: newWork.holdings.reassign.handler(async ({ input, context: { actor } }) => {
+      await Promise.all([repos.getBot(actor, input.botId), repos.getBot(actor, input.toBotId)]);
+      const result = await closeHoldingFromTool(
+        {
+          prisma,
+          onHandoffCreated: async (handoff) => {
+            await deliverHandoffWake(deps, handoff).catch((error) => {
+              getLogger().error("Owner handoff wake failed", error);
+            });
+          },
+        },
+        {
+          ...actor,
+          botId: input.botId,
+          id: input.itemId,
+          toBotId: input.toBotId,
+          outcome: "handed_off",
+          summary: "Reassigned by Owner to",
+          initiatedByOwner: true,
+        },
+      );
+      if (!("item" in result)) throw new ORPCError("BAD_REQUEST", { message: result.error });
+      return result.item;
+    }),
+  };
+}

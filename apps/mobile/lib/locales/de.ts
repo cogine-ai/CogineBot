@@ -1,4 +1,8 @@
 export const DE_MESSAGES: Record<string, string> = {
+  "Needs you": "Deine Entscheidung ist gefragt",
+  "Ready to check": "Bereit zur Prüfung",
+  Stuck: "Blockiert",
+  Proposal: "Vorschlag",
   "Messages cleared. External memory cleanup could not be confirmed.":
     "Nachrichten gelöscht. Die Bereinigung des externen Speichers konnte nicht bestätigt werden.",
   "External memory cleanup could not be confirmed.":

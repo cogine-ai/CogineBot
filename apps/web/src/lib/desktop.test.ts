@@ -69,9 +69,15 @@ describe("window chrome", () => {
     );
     expect(header).toContain('className="app-no-drag grid h-8 w-8');
     expect(header).toContain('className="app-no-drag flex min-w-0 items-center gap-3"');
-    expect(header.match(/className="app-no-drag h-8 [^"]*aria-expanded:bg-accent/g)).toHaveLength(
-      2,
-    );
+    const buttons = [...header.matchAll(/<Button\b[\s\S]*?<\/Button>/g)].map(([button]) => button);
+    for (const panel of ["on-hand", "pages", "computer"]) {
+      const toggle = buttons.find((button) =>
+        button.includes(`aria-expanded={panel === "${panel}"`),
+      );
+      expect(toggle, `The ${panel} toggle stays outside the drag region`).toMatch(
+        /className="[^"]*\bapp-no-drag\b/,
+      );
+    }
   });
 
   it("keeps window chrome in the persistent sidebar while chat views change", () => {

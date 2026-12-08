@@ -385,8 +385,12 @@ async function mockChat(page: Page) {
       return json(route, state.computer);
     }
     if (path === "computer/screenUrl") return json(route, { url: null });
+    if (path === "holdings/timeline")
+      return json(route, { events: [], sessions: [], waitingRunId: null });
     const empty = [
       "groups/listArchived",
+      "holdings/list",
+      "bots/t3Sessions",
       "agentSkills/catalog",
       "agentSkills/list",
       "routines/list",
@@ -1968,7 +1972,12 @@ for (const scenario of [
     blocked = false;
     const beforeRetry = (await stream.cursors()).length;
     if (!scenario.race) await stream(false);
-    await page.getByTestId("connection-status").getByRole("button", { name: "Retry" }).click();
+    const retryReading = async () => {
+      await page.getByTestId("connection-status").getByRole("button", { name: "Retry" }).click();
+      // The disappearing banner can leave the pointer over a message and show its hover controls.
+      await page.mouse.move(0, 0);
+    };
+    await retryReading();
     if (scenario.race) {
       await expect.poll(async () => (await stream.cursors()).length).toBeGreaterThan(beforeRetry);
       expect((await stream.cursors()).at(-1)).toBe(149);
@@ -2011,7 +2020,7 @@ for (const scenario of [
           "Chat access interrupted",
         );
         await stream(false);
-        await page.getByTestId("connection-status").getByRole("button", { name: "Retry" }).click();
+        await retryReading();
         await expect(page.getByTestId("connection-status")).toHaveCount(0);
         await expect
           .poll(() =>
@@ -3224,7 +3233,7 @@ for (const refreshFails of [false, true]) {
       await expect(page).toHaveURL(/\/app\/chief$/);
       releaseCreate.resolve();
       await expect(page).toHaveURL(/\/app\/created-bot$/, { timeout: 3000 });
-      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
       releaseList.resolve();
       await listDelivered.promise;
       await page.clock.runFor(34);
@@ -3258,7 +3267,7 @@ for (const refreshFails of [false, true]) {
       await readOutcome;
       await page.clock.runFor(34);
       expect(refreshAttempts).toBe(1);
-      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
       await expect(page.locator('[data-roster-bot-id="created-bot"]')).toBeVisible({
         timeout: 3000,
       });
@@ -3270,7 +3279,7 @@ for (const refreshFails of [false, true]) {
       await pollOutcome;
       await page.clock.runFor(34);
       expect(refreshAttempts).toBe(2);
-      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+      await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
       await expect(page.locator('[data-roster-bot-id="created-bot"]')).toBeVisible({
         timeout: 3000,
       });

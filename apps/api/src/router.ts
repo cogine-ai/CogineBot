@@ -1,9 +1,14 @@
 import { createHash } from "node:crypto";
 import { implement, ORPCError } from "@orpc/server";
 import type { UsageOperationKind } from "@rakazo/adapter-kit";
-import { MEMORY_REVISION_CONFLICT_ERROR, messagingDeliverJob } from "@rakazo/adapter-kit";
+import {
+  holdingWakeJob,
+  MEMORY_REVISION_CONFLICT_ERROR,
+  messagingDeliverJob,
+} from "@rakazo/adapter-kit";
 import {
   createVoiceProvider,
+  DEFAULT_STANDING_CADENCE_MINUTES,
   deletePushToken,
   isScratchpadStatus,
   listScratchpadItems,
@@ -120,6 +125,7 @@ import { createComputerRoutes } from "./router/computer.js";
 import { createConnectionRoutes, createMcpRoutes } from "./router/connectors.js";
 import type { RouterRequestContext } from "./router/context.js";
 import { createRouterBindings } from "./router/context.js";
+import { createHoldingRoutes } from "./router/holdings.js";
 import { createModelRoutes } from "./router/models.js";
 import type { RouterDeps } from "./router/shared.js";
 import {
@@ -693,6 +699,7 @@ export function createRouter(deps: RouterDeps) {
       ),
     },
     routines: createRoutineRoutes(bindings),
+    holdings: createHoldingRoutes(bindings),
     scratchpad: {
       list: authed.scratchpad.list.handler(async ({ context, input }) => {
         await repos.getBot(context.actor, input.botId);
@@ -739,12 +746,27 @@ export function createRouter(deps: RouterDeps) {
           });
         }
         const closing = input.status === "done" || input.status === "parked";
-        const row = await deps.prisma.scratchpadItem.update({
-          where: { id: existing.id },
+        const openingStanding = existing.kind === "standing" && input.status === "open";
+        const resumingStanding = openingStanding && existing.status === "parked";
+        const expectedStatus =
+          input.expectedStatus ?? (openingStanding ? existing.status : undefined);
+        const nextWakeAt = resumingStanding
+          ? new Date(
+              Date.now() +
+                Math.max(1, existing.cadenceMinutes ?? DEFAULT_STANDING_CADENCE_MINUTES) * 60_000,
+            )
+          : null;
+        const [row] = await deps.prisma.scratchpadItem.updateManyAndReturn({
+          where: {
+            id: existing.id,
+            ...(expectedStatus ? { status: expectedStatus } : {}),
+            ...(resumingStanding ? { cadenceMinutes: existing.cadenceMinutes } : {}),
+          },
           data: {
             ...(input.title !== undefined ? { title: input.title.trim() } : {}),
             ...(input.status !== undefined ? { status: input.status } : {}),
             ...(input.notes !== undefined ? { notes: input.notes.trim() } : {}),
+            ...(nextWakeAt ? { nextWakeAt } : {}),
             ...(closing
               ? {
                   nextWakeAt: null,
@@ -757,6 +779,13 @@ export function createRouter(deps: RouterDeps) {
               : {}),
           },
         });
+        if (!row)
+          throw new ORPCError("CONFLICT", { message: "The item changed. Reload and try again." });
+        if (nextWakeAt) {
+          await deps.jobs.enqueue(holdingWakeJob({ holdingId: row.id }, nextWakeAt)).catch(() => {
+            getLogger().warn("Standing wake enqueue deferred to reconciliation");
+          });
+        }
         return mapScratchpadItem(row);
       }),
       remove: authed.scratchpad.remove.handler(async ({ context, input }) => {

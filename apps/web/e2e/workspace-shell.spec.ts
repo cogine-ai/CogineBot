@@ -173,6 +173,8 @@ for (const theme of ["light", "dark"] as const) {
       column.getByText("The order history button is ready.", { exact: true }),
     ).toBeVisible();
     await expect(sidebar).toHaveCSS("width", "280px");
+    await expect(panel).toHaveAttribute("data-panel", "on-hand");
+    await panel.getByRole("button", { name: "Close panel", exact: true }).click();
     await expect(column).toHaveCSS("width", "760px");
     await expect(composer).toHaveCSS("width", "760px");
     await expect(composer).toHaveCSS("border-top-left-radius", "24px");

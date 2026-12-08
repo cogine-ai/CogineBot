@@ -519,7 +519,11 @@ import {
 } from "./model-vision.js";
 import { nativeCheckpointRecovery } from "./native-connectors/effect.js";
 import { verifyRoutineRetryNativeSource } from "./native-connectors/events/store.js";
-import { NOTIFY_OWNER_PUSH_NONCE_PREFIX, notifyOwnerFromTool } from "./notify-owner.js";
+import {
+  NOTIFY_OWNER_PUSH_NONCE_PREFIX,
+  notifyOwnerFromTool,
+  ownerNoticeBlock,
+} from "./notify-owner.js";
 import type { OwnSettingsRequest } from "./own-bot-settings.js";
 import {
   hasOwnSettingsWrite,
@@ -9569,7 +9573,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     deps,
                     run,
                     "bot",
-                    [{ kind: "text", text: `[${kind}] ${text}` }],
+                    [ownerNoticeBlock(kind, text)],
                     true,
                     nonce,
                     { allowBackgroundText: true },

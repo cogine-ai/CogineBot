@@ -148,6 +148,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("text"),
     text: z.string(),
+    ownerNotice: z.enum(["decide", "ready", "stuck", "proposal"]).optional(),
     /** Only the authenticated send transaction adds the resolved Page title. */
     pageContext: PageTextContextSchema.optional(),
     /** Transport-only text companion for clients without Page cards. */

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { NotificationMessage } from "@rakazo/adapter-kit";
+import type { MessageBlock } from "@rakazo/contracts";
 
 export const NOTIFY_OWNER_KINDS = ["decide", "ready", "stuck", "proposal"] as const;
 export type NotifyOwnerKind = (typeof NOTIFY_OWNER_KINDS)[number];
@@ -10,6 +11,10 @@ export const NOTIFY_OWNER_PUSH_NONCE_PREFIX = "notify-owner-pushed:";
 
 export function isNotifyOwnerKind(value: string): value is NotifyOwnerKind {
   return (NOTIFY_OWNER_KINDS as readonly string[]).includes(value);
+}
+
+export function ownerNoticeBlock(kind: NotifyOwnerKind, text: string): MessageBlock {
+  return { kind: "text", text, ownerNotice: kind };
 }
 
 export function mapNotifyOwnerKind(kind: NotifyOwnerKind): NotificationMessage["kind"] {

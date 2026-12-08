@@ -65,9 +65,21 @@ const T3SessionEntrySchema = z.object({
 });
 export type T3SessionEntry = z.infer<typeof T3SessionEntrySchema>;
 
+export const T3SessionStatusSchema = z.enum(["running", "blocked", "completed", "failed"]);
+
+export const BotT3SessionSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  status: T3SessionStatusSchema,
+  startedAt: z.iso.datetime(),
+  durationMs: z.number().int().nonnegative(),
+  session: T3SessionRefSchema.nullable(),
+});
+export type BotT3Session = z.infer<typeof BotT3SessionSchema>;
+
 export const T3SessionPageSchema = z.object({
   title: z.string(),
-  status: z.enum(["running", "blocked", "completed", "failed"]),
+  status: T3SessionStatusSchema,
   botName: z.string(),
   startedAt: z.iso.datetime(),
   nextPosition: z.number().int().nonnegative().nullable(),

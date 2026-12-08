@@ -28,6 +28,7 @@ import {
   NOTIFY_OWNER_PUSH_NONCE_PREFIX,
   NOTIFY_OWNER_TEXT_MAX,
   notifyOwnerFromTool,
+  ownerNoticeBlock,
 } from "./notify-owner.js";
 import { readHoldingBudgetConfig } from "./standing-precheck.js";
 import { t3WakeBindingId, t3WakeNonce } from "./t3-thread-wake.js";
@@ -412,7 +413,7 @@ export function createWorkPool(deps: {
                 select: { id: true },
               });
               if (existing) return undefined;
-              const blocks = [{ kind: "text" as const, text: `[${kind}] ${text}` }];
+              const blocks = [ownerNoticeBlock(kind, text)];
               const message = await createThreadMessageInTransaction(tx, {
                 threadId: notice.threadId,
                 botId: notice.botId,
@@ -529,14 +530,11 @@ export function createWorkPool(deps: {
                 bot?.thread ? { userId: bot.userId, threadId: bot.thread.id } : undefined,
               );
       if (sourceBot) {
-        const text = `${target}: ${movedItem.title}${trimmedSummary ? ` — ${trimmedSummary}` : ""}`
-          .trim()
-          .slice(0, NOTIFY_OWNER_TEXT_MAX);
         return {
           ...(holdingClosed ? { holdingClosed: true } : {}),
           ownerNotice: {
             kind: destination === "acceptance" ? "ready" : "decide",
-            text,
+            text: movedItem.url,
             spaceId: config.spaceId,
             userId: sourceBot.userId,
             botId: entry.botId,

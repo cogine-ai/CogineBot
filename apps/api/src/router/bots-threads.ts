@@ -377,27 +377,31 @@ function duplicateBotName(name: string) {
   return `${name.slice(0, 75)} copy`;
 }
 
-export function createBotAndThreadRoutes({
-  agentSkills,
-  codexCatalog,
-  createRoutineTestRun,
-  deps,
-  groupRepos,
-  groupRunTeardown,
-  imageAdmission,
-  refreshExpiredCredential,
-  repos,
-  routineTestTarget,
-  sendComposerMessage,
-  stopCancelledGroupRuns,
-  procedures: { authed, newWork },
-}: RouterBindings) {
+import { createBotT3SessionsRoute } from "./holdings.js";
+
+export function createBotAndThreadRoutes(bindings: RouterBindings) {
+  const {
+    agentSkills,
+    codexCatalog,
+    createRoutineTestRun,
+    deps,
+    groupRepos,
+    groupRunTeardown,
+    imageAdmission,
+    refreshExpiredCredential,
+    repos,
+    routineTestTarget,
+    sendComposerMessage,
+    stopCancelledGroupRuns,
+    procedures: { authed, newWork },
+  } = bindings;
   return {
     bots: {
       list: authed.bots.list.handler(async ({ context }) => repos.listBots(context.actor)),
       listArchived: authed.bots.listArchived.handler(async ({ context }) =>
         repos.listBots(context.actor, { archived: true }),
       ),
+      t3Sessions: createBotT3SessionsRoute(bindings),
       holdingSummary: authed.bots.holdingSummary.handler(async ({ context }) =>
         summarizeBotHoldings(deps.prisma, context.actor),
       ),

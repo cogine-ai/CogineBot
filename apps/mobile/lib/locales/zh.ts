@@ -1,4 +1,8 @@
 export const ZH_MESSAGES: Record<string, string> = {
+  "Needs you": "等你决定",
+  "Ready to check": "可验收",
+  Stuck: "卡住",
+  Proposal: "提议",
   "Messages cleared. External memory cleanup could not be confirmed.":
     "消息已清除，但无法确认外部记忆已清理。",
   "External memory cleanup could not be confirmed.": "无法确认外部记忆已清理。",

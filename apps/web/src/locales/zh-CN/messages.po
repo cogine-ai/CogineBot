@@ -4023,7 +4023,7 @@ msgstr "其他来源保持连接，已发出的操作仍可能完成。"
 #: src/components/pages/PageShareControl.tsx
 #: src/pages/Board.tsx
 msgid "Owner"
-msgstr ""
+msgstr "负责人"
 
 #: src/components/pages/PageCard.tsx
 #: src/pages/RoutineNativeEvents.tsx
@@ -8728,3 +8728,196 @@ msgstr "产品"
 #: src/pages/shell/bot-settings.tsx
 msgid "botSettings.role.review"
 msgstr "审查"
+
+#. placeholder {0}: open.length
+#: src/pages/shell/on-hand.tsx
+msgid "{0} open"
+msgstr "{0} 件进行中"
+
+#: src/pages/Shell.tsx
+msgid "{count} on hand"
+msgstr "手上 {count} 件"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Added"
+msgstr "已记下"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Back to On hand"
+msgstr "返回手上的事"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Change owner…"
+msgstr "改负责人…"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Change status"
+msgstr "更改状态"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Closed"
+msgstr "已关闭"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Could not load On hand"
+msgstr "无法加载手上的事"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Could not update item"
+msgstr "无法更新事项"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Delete this item?"
+msgstr "删除这件事？"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Dropped"
+msgstr "已放弃"
+
+#: src/pages/shell/on-hand.tsx
+msgid "For"
+msgstr "为谁做"
+
+#. placeholder {0}: beneficiary(row)
+#: src/pages/shell/on-hand.tsx
+msgid "For {0}"
+msgstr "为 {0}"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Handed off"
+msgstr "已交接"
+
+#: src/pages/Shell.tsx
+#: src/pages/shell/on-hand.tsx
+msgid "Main chat"
+msgstr "主对话"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Mark done"
+msgstr "标为完成"
+
+#. placeholder {0}: summary.ownerAttentionTitle
+#: src/pages/Shell.tsx
+msgid "Needs you: {0}"
+msgstr "等你决定：{0}"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Next"
+msgstr "下次"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Next {next}"
+msgstr "下次 {next}"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Next {nextTime}"
+msgstr "下次 {nextTime}"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Nothing on hand"
+msgstr "手上没有待处理的事"
+
+#: src/pages/Shell.tsx
+#: src/pages/shell/on-hand.tsx
+msgid "On hand"
+msgstr "手上的事"
+
+#: src/pages/shell/on-hand.tsx
+msgid "On standby"
+msgstr "待命"
+
+#. placeholder {0}: formatHoldingNextTime(summary.standingNextWakeAt)
+#: src/pages/Shell.tsx
+msgid "On standby · {0}"
+msgstr "待命 · {0}"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Pause"
+msgstr "暂停"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Proposal"
+msgstr "提议"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Ready to check"
+msgstr "可验收"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Result"
+msgstr "结果"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Run"
+msgstr "运行"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Run in progress"
+msgstr "正在运行"
+
+#. placeholder {0}: formatHoldingNextTime(item.createdAt) ?? ""
+#: src/pages/shell/on-hand.tsx
+msgid "Since {0}"
+msgstr "始于 {0}"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Standby check"
+msgstr "待命巡看"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Standing"
+msgstr "待命与定时"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Started T3 session"
+msgstr "已启动 T3 会话"
+
+#: src/pages/shell/MessageView.tsx
+#: src/pages/shell/on-hand.tsx
+msgid "Stuck"
+msgstr "卡住"
+
+#: src/pages/shell/on-hand.tsx
+msgid "T3 session completed"
+msgstr "T3 会话已完成"
+
+#: src/pages/shell/on-hand.tsx
+msgid "T3 session ended"
+msgstr "T3 会话已结束"
+
+#: src/pages/Shell.tsx
+#: src/pages/shell/on-hand.tsx
+msgid "Teammate"
+msgstr "队友"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Waiting on"
+msgstr "在等什么"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Worked for {duration}"
+msgstr "耗时 {duration}"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Your answer"
+msgstr "你的答复"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Woke as planned"
+msgstr "按计划唤醒"
+
+#: src/pages/shell/on-hand.tsx
+msgid "Waiting on {liveWait}"
+msgstr "等待 {liveWait}"
+
+#: src/pages/Shell.tsx
+msgid "Stuck: {title}"
+msgstr "卡住：{title}"
+
+#: src/pages/Shell.tsx
+msgid "next {time}"
+msgstr "下次 {time}"
+
+#: src/pages/Shell.tsx
+msgid "T3"
+msgstr "T3 会话"

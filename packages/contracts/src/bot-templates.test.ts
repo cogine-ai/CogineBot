@@ -70,6 +70,7 @@ describe("built-in bot templates", () => {
       {
         templateId: "review-v1",
         version: 1,
+        color: "#A982F0::shape_8",
         role: "review",
         name: "审查",
         title: "审查代码改动",

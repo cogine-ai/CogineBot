@@ -113,6 +113,8 @@ import {
   ExternalConversationPolicySchema,
   GroupDetailSchema,
   GroupSchema,
+  HoldingActivitySchema,
+  HoldingListItemSchema,
   IntegrationCatalogResultSchema,
   McpServerConfigInput,
   McpServerHealthSchema,
@@ -249,7 +251,7 @@ import {
 import { MessageReactionSchema } from "./reactions.js";
 import { RoutineHistorySchema, RoutineRunCursorSchema, RunsListOutputSchema } from "./runs.js";
 import { SearchQueryOutputSchema } from "./search.js";
-import { T3SessionInputSchema, T3SessionPageSchema } from "./t3-session.js";
+import { BotT3SessionSchema, T3SessionInputSchema, T3SessionPageSchema } from "./t3-session.js";
 
 const botId = z.object({ botId: Id });
 const groupId = z.object({ groupId: Id });
@@ -596,6 +598,7 @@ export const appContract = {
     list: oc.output(z.array(BotSchema)),
     listArchived: oc.output(z.array(BotSchema)),
     holdingSummary: oc.output(z.array(BotHoldingSummarySchema)),
+    t3Sessions: oc.input(z.object({ botId: Id })).output(z.array(BotT3SessionSchema)),
     get: oc.input(botId).output(BotSchema),
     create: oc.input(CreateBotInput).output(BotSchema),
     duplicate: oc.input(botId).output(BotSchema),
@@ -945,6 +948,19 @@ export const appContract = {
       )
       .output(z.object({ runId: Id })),
   },
+  holdings: {
+    list: oc.input(z.object({ botId: Id })).output(z.array(HoldingListItemSchema)),
+    timeline: oc.input(z.object({ botId: Id, itemId: Id.optional() })).output(
+      z.object({
+        events: z.array(HoldingActivitySchema),
+        sessions: z.array(BotT3SessionSchema),
+        waitingRunId: Id.nullable(),
+      }),
+    ),
+    reassign: oc
+      .input(z.object({ botId: Id, itemId: Id, toBotId: Id }))
+      .output(ScratchpadItemSchema),
+  },
   scratchpad: {
     list: oc
       .input(
@@ -960,6 +976,7 @@ export const appContract = {
       .input(
         z.object({
           itemId: Id,
+          expectedStatus: ScratchpadItemStatusSchema.optional(),
           title: z.string().min(1).max(200).optional(),
           status: ScratchpadItemStatusSchema.optional(),
           notes: z.string().max(4_000).optional(),

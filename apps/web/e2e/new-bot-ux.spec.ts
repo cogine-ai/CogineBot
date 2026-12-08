@@ -42,9 +42,9 @@ test("create opens the existing form and sidebar keeps a compact avatar rail", a
   await form.getByRole("button", { name: "Create", exact: true }).click();
   await page.waitForURL(/\/app\/[^/]+$/);
   await expect(page.getByPlaceholder("Message New Bot")).toBeVisible();
-  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
   await expect(page.getByText("What do you want me on first?", { exact: true })).toHaveCount(0);
-  await captureScreenshot(page, testInfo, "create-chat-sidepanel-closed");
+  await captureScreenshot(page, testInfo, "create-chat-on-hand");
 
   await page.getByTestId("minimize-bots-sidebar").click();
   await expect(page.getByTestId("bots-sidebar")).toHaveAttribute("data-collapsed", "true");
@@ -170,6 +170,6 @@ test("second bot from plus opens create form before persist", async ({ page }, t
   await create;
   await page.waitForURL(/\/app\/[^/]+$/);
   await expect(page.getByPlaceholder("Message Researcher")).toBeVisible();
-  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "closed");
+  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-panel", "on-hand");
   await captureScreenshot(page, testInfo, "second-bot-created");
 });
