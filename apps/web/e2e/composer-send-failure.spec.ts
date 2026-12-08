@@ -11,6 +11,8 @@ import {
   signup,
 } from "./helpers";
 
+test.describe.configure({ mode: "parallel" });
+
 async function openComposer(page: Page, prefix: string) {
   await signup(page, `${prefix}-${Date.now()}@rakazo.test`, "password12", "Draft Keeper");
   await completeOnboarding(page);

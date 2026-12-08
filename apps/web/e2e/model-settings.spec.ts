@@ -22,6 +22,8 @@ import {
   signup,
 } from "./helpers";
 
+test.describe.configure({ mode: "parallel" });
+
 async function searchProviderCatalog(target: Page | Locator, query: string) {
   const search = target.getByPlaceholder("Search providers or models");
   const back = target.getByRole("button", { name: "Back to models", exact: true });
@@ -2290,7 +2292,7 @@ for (const notListed of [true, false]) {
   }, testInfo) => {
     await signup(
       page,
-      `saved-directory-${Date.now()}@example.test`,
+      `saved-directory-${notListed ? "missing" : "listed"}-${Date.now()}@example.test`,
       "password12",
       "Directory fixture",
     );
@@ -2433,7 +2435,7 @@ for (const inferenceStatus of ["timeout", "accepted"] as const) {
   }, testInfo) => {
     await signup(
       page,
-      `connect-model-check-${Date.now()}@example.test`,
+      `connect-model-check-${inferenceStatus}-${Date.now()}@example.test`,
       "password12",
       "Model fixture",
     );
@@ -2824,7 +2826,12 @@ for (const { provider, providerName, prefix, screenshot } of [
   test(`selects and tests the ${providerName} directory model before the first API key save`, async ({
     page,
   }, testInfo) => {
-    await signup(page, `first-model-${Date.now()}@example.test`, "password12", "Model fixture");
+    await signup(
+      page,
+      `first-model-${provider}-${Date.now()}@example.test`,
+      "password12",
+      "Model fixture",
+    );
     await completeOnboarding(page);
     const catalog = await rpc<ModelCatalogEntry[]>(page, "models/list", {});
     const base = catalog.find((entry) => entry.provider === provider && entry.catalogProbe)!;

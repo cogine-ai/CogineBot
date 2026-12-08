@@ -18,7 +18,8 @@ interface WorkflowJob {
 }
 
 const workflow = parse(workflowText) as {
-  concurrency: { group: string; queue: string; "cancel-in-progress": boolean };
+  on?: { pull_request?: { paths?: string[] } };
+  concurrency: { group: string; queue: string; "cancel-in-progress": boolean | string };
   jobs: {
     validate: WorkflowJob;
     build: WorkflowJob;
@@ -237,7 +238,20 @@ describe("server image publish workflow", () => {
     expect(workflow.concurrency.queue).toBe(
       `\${{ github.event_name == 'pull_request' && 'single' || 'max' }}`,
     );
-    expect(workflow.concurrency["cancel-in-progress"]).toBe(false);
+    expect(workflow.concurrency["cancel-in-progress"]).toBe(
+      `\${{ github.event_name == 'pull_request' }}`,
+    );
+    expect(workflow.on?.pull_request?.paths).toEqual(
+      expect.arrayContaining([
+        "apps/api/**",
+        "apps/web/**",
+        "apps/worker/**",
+        "apps/desktop/package.json",
+        "apps/mobile/package.json",
+        "apps/www/package.json",
+      ]),
+    );
+    expect(workflow.on?.pull_request?.paths).not.toContain("apps/**");
     const metadata = workflow.jobs.publish.steps?.find((step) => step.with?.tags !== undefined);
     expect(metadata?.with?.flavor).toBe("latest=false");
     expect(metadata?.with?.tags).toContain(

@@ -24,6 +24,7 @@ import { UI_LOCALE_STORAGE_KEY } from "../src/lib/ui-locale";
 import { captureScreenshot, openNewBot } from "./helpers";
 
 // Exercise the real app with synthetic HTTP contracts; no API, database or model is contacted.
+test.describe.configure({ mode: "parallel" });
 const stamp = "2026-10-17T00:00:00.000Z";
 const unexpectedRequests = new WeakMap<Page, string[]>();
 test.afterEach(async ({ page }) => {

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Page, Request } from "@playwright/test";
 import { errors, expect, test } from "@playwright/test";
 import type {
@@ -22,6 +23,8 @@ import {
   rpc,
   signup,
 } from "./helpers";
+
+test.describe.configure({ mode: "parallel" });
 
 test("the Space owner can enable and revoke website access", async ({ page }, testInfo) => {
   await signup(page, `website-access-${Date.now()}@example.test`, "password12", "Website Access");
@@ -368,7 +371,12 @@ async function inSpace<T>(
 }
 
 async function fixture(page: Page) {
-  await signup(page, `space-settings-${Date.now()}@coginebot.test`, "password12", "Space Owner");
+  await signup(
+    page,
+    `space-settings-${Date.now()}-${randomUUID().slice(0, 8)}@coginebot.test`,
+    "password12",
+    "Space Owner",
+  );
   await completeOnboarding(page);
   await openNewSpace(page);
   const create = page.getByRole("dialog", { name: "New space" });
