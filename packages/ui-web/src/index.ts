@@ -1,4 +1,3 @@
-export { AccountAvatar } from "./account-avatar.js";
 export { AttachmentPreview } from "./attachment-preview.js";
 export {
   BotAvatar,
