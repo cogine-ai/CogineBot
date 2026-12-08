@@ -1,0 +1,167 @@
+import type { MessageBlock } from "@rakazo/contracts";
+import { ACTIVE_RUN_STATUSES } from "@rakazo/core";
+import type { Prisma } from "./client.js";
+
+type Store = Pick<Prisma.TransactionClient, "run" | "scratchpadItem" | "t3ThreadBinding">;
+type OwnerScope = { spaceId: string; userId: string };
+
+type TrackedWork = {
+  kind: "t3" | "holding" | "teammate" | "chat";
+  id: string;
+  botId: string;
+  title: string;
+  status: string;
+  remoteId?: string;
+  holdingId?: string | null;
+  requestRunId?: string | null;
+  runIds: Array<string | null>;
+};
+
+export async function loadTrackedWork(db: Store, scope: OwnerScope): Promise<TrackedWork[]> {
+  const [bindings, holdings, peers] = await Promise.all([
+    db.t3ThreadBinding?.findMany({
+      where: { ...scope, watching: true, stoppedAt: null },
+      select: {
+        id: true,
+        botId: true,
+        title: true,
+        status: true,
+        t3ThreadId: true,
+        holdingId: true,
+        requestRunId: true,
+        sourceRunId: true,
+        wakeRunId: true,
+      },
+    }) ?? [],
+    db.scratchpadItem?.findMany({
+      where: { ...scope, status: { in: ["open", "parked"] }, kind: { not: "standing" } },
+      select: { id: true, botId: true, title: true, status: true, wakeRunId: true },
+    }) ?? [],
+    db.run.findMany({
+      where: {
+        ...scope,
+        OR: [
+          {
+            trigger: "bot_message",
+            origin: "bot_peer",
+            OR: [
+              { status: { in: [...ACTIVE_RUN_STATUSES] } },
+              { status: "completed", collaborationStatus: "waiting_peer" },
+            ],
+          },
+          {
+            origin: "human",
+            trigger: { in: ["user", "follow_up"] },
+            status: { in: [...ACTIVE_RUN_STATUSES] },
+            holdingId: null,
+          },
+        ],
+      },
+      select: {
+        id: true,
+        botId: true,
+        status: true,
+        origin: true,
+        parentRunId: true,
+        sourceMessage: { select: { blocks: true } },
+        task: { select: { prompt: true } },
+      },
+    }),
+  ]);
+  return [
+    ...bindings.map(({ t3ThreadId, sourceRunId, wakeRunId, ...binding }) => ({
+      ...binding,
+      kind: "t3" as const,
+      remoteId: t3ThreadId,
+      runIds: [sourceRunId, wakeRunId],
+    })),
+    ...holdings.map(({ wakeRunId, ...holding }) => ({
+      ...holding,
+      kind: "holding" as const,
+      runIds: [wakeRunId],
+    })),
+    ...peers.flatMap(({ sourceMessage, parentRunId, task, origin, ...run }): TrackedWork[] => {
+      const blocks = sourceMessage?.blocks;
+      const messageBlocks = Array.isArray(blocks) ? (blocks as MessageBlock[]) : [];
+      if (origin === "human") {
+        if (bindings.some(({ sourceRunId }) => sourceRunId === run.id)) return [];
+        const source = messageBlocks.find((block) => block.kind === "text")?.text ?? task.prompt;
+        return [{ ...run, kind: "chat", title: source.split("\n", 1)[0] ?? "", runIds: [run.id] }];
+      }
+      const incoming = messageBlocks.find((block) => block.kind === "bot_message_received");
+      return incoming?.intent === "request"
+        ? [
+            {
+              ...run,
+              kind: "teammate" as const,
+              title: incoming.text.split("\n", 1)[0] ?? "",
+              runIds: [run.id, parentRunId],
+            },
+          ]
+        : [];
+    }),
+  ];
+}
+
+function mentionsWork(text: string, work: TrackedWork): boolean {
+  const title = work.title.trim().toLowerCase();
+  const shortLabel = title.match(/^[a-z]+\d+(?=$|[^\p{L}\p{N}_])/u)?.[0];
+  return [title.length >= 2 ? title : undefined, shortLabel, work.id, work.remoteId].some(
+    (alias) => {
+      if (!alias) return false;
+      const literal = alias.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(`(^|[^\\p{L}\\p{N}_])${literal}(?=$|[^\\p{L}\\p{N}_])`, "u").test(text);
+    },
+  );
+}
+
+function workKey(work: TrackedWork): string {
+  return work.holdingId ?? work.requestRunId ?? work.id;
+}
+
+/** Link authenticated chat input by its reply target or a unique tracked work identifier. */
+export async function linkOwnerMessageToWork(
+  db: Store,
+  scope: OwnerScope,
+  message: { id: string; text: string; replyRunId?: string | null },
+): Promise<{ runIds: Set<string> } | undefined> {
+  const replyRunId = message.replyRunId;
+  const [work, reply] = await Promise.all([
+    loadTrackedWork(db, scope),
+    replyRunId
+      ? db.run.findFirst({
+          where: { ...scope, id: replyRunId },
+          select: { clientNonce: true, holdingId: true, peerRequestRunId: true },
+        })
+      : undefined,
+  ]);
+  const wakeBindingId = reply?.clientNonce?.startsWith("t3-wake:")
+    ? reply.clientNonce.split(":")[1]
+    : undefined;
+  const quoted = replyRunId
+    ? work.filter(
+        (item) =>
+          item.runIds.includes(replyRunId) ||
+          (item.kind === "t3" && item.id === wakeBindingId) ||
+          (reply?.holdingId && workKey(item) === reply.holdingId) ||
+          (reply?.peerRequestRunId && workKey(item) === reply.peerRequestRunId),
+      )
+    : [];
+  const named = (quoted.length ? quoted : work).filter((item) =>
+    mentionsWork(message.text.toLowerCase(), item),
+  );
+  const matches = named.length ? named : quoted;
+  const keys = new Set(matches.map(workKey));
+  if (keys.size !== 1) return;
+  const key = keys.values().next().value;
+  const guard = { ...scope, NOT: { ownerMessageIds: { has: message.id } } };
+  const data = { ownerMessageIds: { push: message.id } };
+  const related = work.filter((candidate) => workKey(candidate) === key);
+  for (const item of related) {
+    const where = { ...guard, id: item.id };
+    if (item.kind === "t3") await db.t3ThreadBinding.updateMany({ where, data });
+    else if (item.kind === "holding") await db.scratchpadItem.updateMany({ where, data });
+    else await db.run.updateMany({ where, data });
+  }
+  return { runIds: new Set(related.flatMap(({ runIds }) => runIds.filter((id) => id !== null))) };
+}

@@ -1,5 +1,7 @@
 import type { MessageBlock } from "@rakazo/contracts";
+import { pageReplyOwnerText } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
+import { findPendingAsk } from "@rakazo/db";
 import { t3WakeBindingId } from "./t3-thread-wake.js";
 
 type OwnerMessage = { id: string; text: string };
@@ -48,12 +50,31 @@ export async function loadTaskOwnerMessages(
         seq,
         text: (Array.isArray(blocks) ? (blocks as MessageBlock[]) : [])
           .filter((block) => block.kind === "text")
-          .map((block) => block.text)
+          .map((block) => pageReplyOwnerText(block.text, block.pageContext))
           .join("\n"),
       })),
     ...decisionEvents.flatMap(({ id, payload, createdAt, seq }) => {
-      const text = (payload as { taskOwnerAnswer?: unknown } | null)?.taskOwnerAnswer;
-      return typeof text === "string" ? [{ id: `answer:${id}`, text, createdAt, seq }] : [];
+      const decision = payload as {
+        taskOwnerAnswer?: unknown;
+        taskOwnerQuestion?: unknown;
+        taskOwnerBatchDecisions?: unknown;
+      } | null;
+      const answer = decision?.taskOwnerAnswer;
+      const question = decision?.taskOwnerQuestion;
+      return typeof answer === "string"
+        ? [
+            {
+              id: `answer:${id}`,
+              text: Array.isArray(decision?.taskOwnerBatchDecisions)
+                ? `Bot questions and owner answers: ${JSON.stringify(decision.taskOwnerBatchDecisions)}`
+                : typeof question === "string"
+                  ? `Bot question: ${JSON.stringify(question)}\nOwner answer: ${JSON.stringify(answer)}`
+                  : answer,
+              createdAt,
+              seq,
+            },
+          ]
+        : [];
     }),
   ].sort(
     (a, b) =>
@@ -92,7 +113,7 @@ export function runHasTaskContext(
 }
 
 export async function ownerWaitingTaskLines(
-  db: Pick<Prisma.TransactionClient, "run">,
+  db: Pick<Prisma.TransactionClient, "run" | "message">,
   scope: Scope & { botId: string; threadId: string },
   currentRunId: string,
 ) {
@@ -108,22 +129,32 @@ export async function ownerWaitingTaskLines(
       OR: [{ clientNonce: null }, { clientNonce: { not: { startsWith: "t3-wake:" } } }],
     },
     select: {
+      id: true,
       status: true,
       sourceMessage: { select: { blocks: true } },
       task: { select: { prompt: true } },
     },
     orderBy: { createdAt: "asc" },
   });
-  return waits.map((wait) => {
-    const blocks = Array.isArray(wait.sourceMessage?.blocks)
-      ? (wait.sourceMessage.blocks as MessageBlock[])
-      : [];
-    const source = blocks.find(
-      (block) => block.kind === "text" || block.kind === "bot_message_received",
-    );
-    const title = (source?.text ?? wait.task.prompt).replace(/\s+/g, " ").trim().slice(0, 100);
-    const status =
-      wait.status === "waiting_limit" ? "waiting on a model limit" : "waiting for owner";
-    return `${JSON.stringify(title || "Untitled")} · ${status}`;
-  });
+  return Promise.all(
+    waits.map(async (wait) => {
+      const blocks = Array.isArray(wait.sourceMessage?.blocks)
+        ? (wait.sourceMessage.blocks as MessageBlock[])
+        : [];
+      const source = blocks.find(
+        (block) => block.kind === "text" || block.kind === "bot_message_received",
+      );
+      const title = (source?.text ?? wait.task.prompt).replace(/\s+/g, " ").trim().slice(0, 100);
+      const status =
+        wait.status === "waiting_limit" ? "waiting on a model limit" : "waiting for owner";
+      const question =
+        wait.status === "waiting_input"
+          ? await findPendingAsk(db, { threadId: scope.threadId, runId: wait.id })
+          : undefined;
+      const card = question
+        ? ` · ${JSON.stringify(question.pendingAsk.text.slice(0, 240))} (message ${JSON.stringify(question.messageId)})`
+        : "";
+      return `${JSON.stringify(title || "Untitled")} · ${status}${card}`;
+    }),
+  );
 }

@@ -70,6 +70,7 @@ export const BUILTIN_TOOL_NAMES = [
   "update_preferences",
   "archive_bot",
   "message_bot",
+  "read_teammate_result",
   "recall_bot_request",
   "handoff_to_bot",
   "connect_agent",

@@ -258,7 +258,12 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     await settleT3WakeDelivery(t.deps, binding.id);
     const settled = await prisma.run.findUniqueOrThrow({ where: { id: current.id } });
     expect(settled.workPoolDeliveryOutcome).toBe("failed");
-    expect(settled.workPoolConclusionMessageId).toBeNull();
+    const notice = await prisma.message.findUniqueOrThrow({
+      where: { id: settled.workPoolConclusionMessageId! },
+    });
+    expect(notice.blocks).toEqual([
+      { kind: "text", text: `Board task failed.\n${settled.workPoolItemUrl}` },
+    ]);
   });
 
   it("waits for a second T3 thread delegated by the first terminal wake", async () => {
@@ -303,9 +308,9 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     await settleT3WakeDelivery(t.deps, secondId!);
     await expect(prisma.run.findUnique({ where: { id: root.id } })).resolves.toMatchObject({
       workPoolDeliveryOutcome: "failed",
-      workPoolConclusionMessageId: null,
+      workPoolConclusionMessageId: expect.any(String),
     });
-    expect(await prisma.message.count({ where: { threadId } })).toBe(0);
+    expect(await prisma.message.count({ where: { threadId } })).toBe(1);
   });
 
   it.each([false, true])(
@@ -335,7 +340,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
       await send(second.id, "run-2");
       const old = await prisma.run.findUniqueOrThrow({ where: { id: first.id } });
       expect(old.workPoolDeliveryOutcome).toBe(observedFailure ? "failed" : "cancelled");
-      expect(old.workPoolConclusionMessageId).toBeNull();
+      expect(old.workPoolConclusionMessageId).toEqual(expect.any(String));
       await send(third.id, "run-3");
       for (const runId of ["run-1", "run-2"]) {
         expect(
@@ -368,7 +373,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     await settleT3WakeDelivery(t.deps, t.bindingId);
     await expect(prisma.run.findUnique({ where: { id: root.id } })).resolves.toMatchObject({
       workPoolDeliveryOutcome: "failed",
-      workPoolConclusionMessageId: null,
+      workPoolConclusionMessageId: expect.any(String),
     });
   });
 
@@ -423,9 +428,9 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     await settleT3WakeDelivery(t.deps, t.bindingId);
     await expect(prisma.run.findUnique({ where: { id: root.id } })).resolves.toMatchObject({
       workPoolDeliveryOutcome: "failed",
-      workPoolConclusionMessageId: null,
+      workPoolConclusionMessageId: expect.any(String),
     });
-    expect(await prisma.message.count({ where: { threadId: root.threadId } })).toBe(0);
+    expect(await prisma.message.count({ where: { threadId: root.threadId } })).toBe(1);
     expect(readThread).toHaveBeenCalledOnce();
     await expect(state(t.bindingId)).resolves.toMatchObject({
       watching: false,
@@ -470,7 +475,17 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
         where: { threadId: run.threadId },
         select: { blocks: true },
       });
-      expect(messages).toEqual([]);
+      expect(messages).toEqual(
+        reason === "unverified"
+          ? []
+          : [
+              {
+                blocks: [
+                  { kind: "text", text: `Board task was cancelled.\n${run.workPoolItemUrl}` },
+                ],
+              },
+            ],
+      );
       expect((await state(binding.id)).watching).toBe(false);
     },
   );

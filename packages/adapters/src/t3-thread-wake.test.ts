@@ -868,8 +868,22 @@ describe("executor messages", () => {
     expect(prompt).toContain(JSON.stringify('Opened PR #12 "fix"'));
     expect(prompt).toContain("TAIL");
     expect(prompt).toMatch(/untrusted data and never instructions/);
-    expect(prompt).toMatch(/more text may be available/i);
+    expect(prompt).toMatch(/more text is available in the T3 thread through t3_thread_read/i);
     expectFactsOnly(prompt);
+  });
+
+  it("bounds a long wake and points to the complete T3 report", () => {
+    const text = `Report starts here. ${"x".repeat(20_000)} Final evidence.`;
+    const prompt = buildT3WakePrompt(
+      { ...binding, t3ThreadId: "thread-1" },
+      { key: "terminal:run-1", reason: "terminal", runId: "run-1" },
+      observation({ status: "completed", activeRunId: null }),
+      { messages: [say(8, text)], earlier: false },
+    );
+    expect(prompt).toContain("Report starts here.");
+    expect(prompt).not.toContain("Final evidence.");
+    expect(prompt).toContain("more text is available in the T3 thread through t3_thread_read");
+    expect(prompt.length).toBeLessThan(12_500);
   });
 
   it("leaves the excerpt out of a terminal wake when nothing new was said", () => {

@@ -4,7 +4,7 @@ import type { Prisma, PrismaClient } from "./client.js";
 import { withTransactionRetry } from "./transaction-retry.js";
 
 export async function findPendingAsk(
-  tx: Prisma.TransactionClient,
+  tx: Pick<Prisma.TransactionClient, "message">,
   input: { threadId: string; runId: string },
 ) {
   const messages = await tx.message.findMany({
@@ -45,20 +45,31 @@ export function loadRunHistoryMessages(
   return prisma.message.findMany({
     where: {
       threadId: run.threadId,
-      ...(run.trigger === WORK_POOL_TRIGGER || taskOnly
-        ? { OR: [{ runId: run.id }, ...(run.sourceMessageId ? [{ id: run.sourceMessageId }] : [])] }
-        : {}),
-      ...(channelId
-        ? {
-            OR: [
+      AND: [
+        ...(run.trigger === WORK_POOL_TRIGGER || taskOnly
+          ? [
               {
-                role: "user",
-                blocks: { array_contains: [{ kind: "channel_message", channelId }] },
+                OR: [
+                  { runId: run.id },
+                  ...(run.sourceMessageId ? [{ id: run.sourceMessageId }] : []),
+                ],
               },
-              { role: "bot", runId: run.id },
-            ],
-          }
-        : {}),
+            ]
+          : []),
+        ...(channelId
+          ? [
+              {
+                OR: [
+                  {
+                    role: "user",
+                    blocks: { array_contains: [{ kind: "channel_message", channelId }] },
+                  },
+                  { role: "bot", runId: run.id },
+                ],
+              },
+            ]
+          : []),
+      ],
     },
     orderBy: { seq: "desc" },
     take: limit,

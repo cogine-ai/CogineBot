@@ -106,7 +106,7 @@ function fixture(
       }),
       update: vi.fn(),
     },
-    event: { create: vi.fn().mockResolvedValue({ seq: 0, createdAt: new Date() }) },
+    event: { create: vi.fn().mockResolvedValue({ id: "event-a", seq: 0, createdAt: new Date() }) },
   };
   const external = {
     message: { findUnique: vi.fn().mockResolvedValue(null) },
@@ -307,7 +307,11 @@ describe("authenticated fallback Page context", () => {
     expect(await sendThreadMessage(f.deps, actor, f.target, input)).toEqual(first);
     expect(f.tx.message.create).toHaveBeenCalledOnce();
     expect(f.tx.task.updateMany).toHaveBeenCalledOnce();
-    expect(f.tx.run.updateMany).toHaveBeenCalledOnce();
+    expect(f.tx.run.updateMany).toHaveBeenCalledTimes(2);
+    expect(f.tx.run.updateMany).toHaveBeenCalledWith({
+      where: { id: "run-a", spaceId: actor.spaceId },
+      data: { ownerMessageIds: { push: "answer:event-a" } },
+    });
     expect(f.tx.page.findFirst).toHaveBeenCalledOnce();
     expect(f.deps.jobs.enqueue).toHaveBeenCalledOnce();
   });

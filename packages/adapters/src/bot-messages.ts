@@ -12,6 +12,7 @@ import {
   buildBotMessageWakePrompt,
   nextBotMessageHop,
   resolveBotAddress,
+  TEAMMATE_RESULT_PREVIEW_CHARS,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
@@ -78,15 +79,60 @@ export async function loadPeerInbox(db: Pick<PrismaClient, "message">, run: Peer
 type PeerInput = Awaited<ReturnType<typeof loadPeerInbox>>[number];
 
 export function peerInboxPrompt(inbox: readonly PeerInput[]): string {
-  const messages = inbox.map(({ context }) => ({
+  const messages = inbox.map(({ id, context }) => ({
     from: { id: context.fromBotId, name: context.fromBotName },
     text: context.text,
+    messageId: id,
     intent: context.intent,
     handoff: context.handoff,
   }));
   return messages.length === 1
     ? buildBotMessageWakePrompt(messages[0]!)
     : buildBotMessageBatchWakePrompt(messages);
+}
+
+export async function readTeammateResult(
+  db: Pick<PrismaClient, "message">,
+  scope: { threadId: string; spaceId: string; userId: string; botId: string },
+  input: {
+    messageId: unknown;
+    offset: unknown;
+    taskRunId?: string;
+    sourceMessageId?: string | null;
+  },
+) {
+  const offset = input.offset ?? 0;
+  if (
+    typeof input.messageId !== "string" ||
+    typeof offset !== "number" ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0
+  )
+    return { error: "Invalid teammate report reference or offset." };
+  const row = await db.message.findFirst({
+    where: {
+      id: input.messageId,
+      threadId: scope.threadId,
+      role: "user",
+      authorUserId: null,
+      thread: { spaceId: scope.spaceId, userId: scope.userId, botId: scope.botId },
+      ...(input.taskRunId && input.messageId !== input.sourceMessageId
+        ? { runId: input.taskRunId }
+        : {}),
+    },
+    select: { blocks: true },
+  });
+  const context = botMessageContext(
+    Array.isArray(row?.blocks) ? (row.blocks as MessageBlock[]) : [],
+  );
+  if (!context || (context.intent !== "status" && context.intent !== "result"))
+    return { error: "Teammate report was not found in this context." };
+  const end = offset + TEAMMATE_RESULT_PREVIEW_CHARS;
+  return {
+    untrusted: true,
+    text: context.text.slice(offset, end),
+    nextOffset: end < context.text.length ? end : null,
+  };
 }
 
 export function absorbedPeerInboxPrompt(inbox: readonly PeerInput[]): string {
@@ -365,7 +411,6 @@ export async function messageBot(
       note: `Already sent to ${target.name} in this turn; it was not sent again.`,
     }) as const;
 
-  const wakePrompt = buildBotMessageWakePrompt({ from: sender, text: message, intent, handoff });
   const outboundBlock: MessageBlock = {
     kind: "bot_message_sent",
     toBotId: target.id,
@@ -527,7 +572,17 @@ export async function messageBot(
           outboundMessageId: outbound.id,
         });
         const task = await tx.task.create({
-          data: { ...scope, prompt: wakePrompt, status: "queued" },
+          data: {
+            ...scope,
+            prompt: buildBotMessageWakePrompt({
+              from: sender,
+              text: message,
+              intent,
+              handoff,
+              messageId: inbound.id,
+            }),
+            status: "queued",
+          },
         });
         const parent = await tx.run.findUnique({
           where: { id: run.id, spaceId: run.spaceId, userId: run.userId },

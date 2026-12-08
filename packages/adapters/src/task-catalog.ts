@@ -1,6 +1,7 @@
 import type { ConnectorTool } from "@rakazo/adapter-kit";
 import type { SkillSource } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
+import { loadTrackedWork } from "@rakazo/db";
 import {
   type CatalogDelegation,
   describeOutstandingDelegations,
@@ -24,6 +25,7 @@ type TaskCatalogInput = {
   skillsQuery?: unknown;
   skillsOffset?: unknown;
   skillsLimit?: unknown;
+  workAssignees?: boolean;
 };
 
 type CatalogSkill = {
@@ -62,7 +64,7 @@ async function readDelegations(
 
 export async function taskCatalogFromTool(deps: TaskCatalogToolDeps, input: TaskCatalogInput) {
   const { query, offset, limit } = skillsCatalogOptions(input);
-  const [tasks, schedules, taughtSkills, skills, delegated] = await Promise.all([
+  const [tasks, schedules, taughtSkills, skills, delegated, work] = await Promise.all([
     listScratchpadItems(deps, {
       spaceId: input.spaceId,
       botId: input.botId,
@@ -88,6 +90,9 @@ export async function taskCatalogFromTool(deps: TaskCatalogToolDeps, input: Task
       userId: input.userId,
     }),
     readDelegations(deps, input),
+    input.workAssignees
+      ? loadTrackedWork(deps.prisma, { spaceId: input.spaceId, userId: input.userId })
+      : undefined,
   ]);
 
   const seenTools = new Set<string>();
@@ -130,6 +135,15 @@ export async function taskCatalogFromTool(deps: TaskCatalogToolDeps, input: Task
       source: "scratchpad",
     })),
     ...delegated,
+    ...(work && {
+      workAssignees: work.map(({ kind, id, remoteId, title, status, botId }) => ({
+        kind,
+        id: remoteId ?? id,
+        title: title.slice(0, 100),
+        status,
+        botId,
+      })),
+    }),
     routines: schedules.routines,
     taughtSkills: taughtSkills.map((skill) => ({
       id: skill.id,

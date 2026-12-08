@@ -856,11 +856,14 @@ export const builtinAgentTools: ConnectorTool[] = [
   },
   {
     name: "task_catalog",
-    description:
-      "Read-only inventory and source of truth for this bot's real open tasks, work it handed out that has not come back (delegations), saved routines, taught skills, reusable skills, and currently exposed tools. Call it before claiming a task or skill exists. Use the returned ids and exact names; do not infer capabilities from memory or conversation text.",
+    description: "Read open work, delegations, saved routines, skills, and available tools.",
     inputSchema: {
       type: "object",
       properties: {
+        workAssignees: {
+          type: "boolean",
+          description: "Include tracked work and its assigned Bot IDs for the owner in this Space.",
+        },
         skillsQuery: {
           type: "string",
           description: "Optional case-insensitive skill name or description substring.",
@@ -1429,6 +1432,23 @@ export const builtinAgentTools: ConnectorTool[] = [
         },
       },
       required: ["message"],
+    },
+  },
+  {
+    name: "read_teammate_result",
+    description: "Read a page of a teammate report from a received message.",
+    readOnly: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        messageId: { type: "string", description: "Received message ID." },
+        offset: {
+          type: "integer",
+          minimum: 0,
+          description: "Offset from nextOffset. Defaults to zero.",
+        },
+      },
+      required: ["messageId"],
     },
   },
   {

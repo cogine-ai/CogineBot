@@ -86,6 +86,7 @@ export type T3BindingInput = {
   workPoolWakeBindingId?: string;
   ownerMessageIds?: string[];
   requestRunId?: string;
+  sourceRunId?: string;
   toolName: string;
   args: Record<string, unknown>;
   result: unknown;
@@ -186,6 +187,7 @@ export async function recordT3ThreadBinding(
         ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
         ...(input.holdingId ? { holdingId: input.holdingId } : {}),
         ...(input.requestRunId ? { requestRunId: input.requestRunId } : {}),
+        ...(input.sourceRunId ? { sourceRunId: input.sourceRunId } : {}),
         ...(input.ownerMessageIds?.length ? { ownerMessageIds: input.ownerMessageIds } : {}),
         ...state,
       },
@@ -328,6 +330,7 @@ export type T3ContinuationContext = {
    */
   bindingId?: string;
   t3ThreadId?: string;
+  holdingId?: string | null;
   ownerMessageIds?: string[];
   /** The tasks in flight, named for a run that serves a person. A wake or check has its own task. */
   tasks?: ContinuationTask[];
@@ -373,8 +376,13 @@ export async function loadT3ContinuationContext(
 ): Promise<T3ContinuationContext | undefined> {
   try {
     const scope = { botId: run.botId, spaceId: run.spaceId, userId: run.userId };
-    const select = { id: true, t3ThreadId: true, ownerMessageIds: true } as const;
-    let binding: { id: string; t3ThreadId: string; ownerMessageIds: string[] } | null = null;
+    const select = { id: true, t3ThreadId: true, holdingId: true, ownerMessageIds: true } as const;
+    let binding: {
+      id: string;
+      t3ThreadId: string;
+      holdingId: string | null;
+      ownerMessageIds: string[];
+    } | null = null;
     const wakeBindingId =
       run.trigger === "cloud_agent" || run.trigger === WORK_POOL_TRIGGER
         ? t3WakeBindingId(run.clientNonce)
@@ -407,6 +415,7 @@ export async function loadT3ContinuationContext(
     return {
       bindingId: binding.id,
       t3ThreadId: binding.t3ThreadId,
+      holdingId: binding.holdingId,
       ownerMessageIds: binding.ownerMessageIds,
     };
   } catch {

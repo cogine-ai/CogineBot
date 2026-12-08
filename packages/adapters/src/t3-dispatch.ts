@@ -81,7 +81,11 @@ export function t3LaunchDescription(tool: ConnectorTool): ConnectorTool {
     return tool;
   return {
     ...tool,
-    description:
-      "Start a T3 Code thread. Project launches use a separate worktree by default. workspaceStrategy can select a base or an existing workspace. The platform tracks completion and requests for input.",
+    description: [
+      tool.description,
+      "Project launches use a separate worktree by default. workspaceStrategy can select a base or an existing workspace. The platform tracks completion and requests for input.",
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
   };
 }

@@ -1,6 +1,11 @@
 import type { ConnectorTool } from "@rakazo/adapter-kit";
 import { describe, expect, it } from "vitest";
-import { t3LaunchArgs, t3ServerOf, withoutEmptyOptionalArgs } from "./t3-dispatch.js";
+import {
+  t3LaunchArgs,
+  t3LaunchDescription,
+  t3ServerOf,
+  withoutEmptyOptionalArgs,
+} from "./t3-dispatch.js";
 
 const launchSchema = {
   type: "object",
@@ -84,4 +89,18 @@ it("uses a worktree for new projects and preserves an explicit workspace", () =>
     workspaceStrategy: { type: "root" },
   });
   expect(t3LaunchArgs({ scratch: true }, schema)).toEqual({ scratch: true });
+});
+
+it("appends the worktree behavior to the server's launch documentation", () => {
+  const tool: ConnectorTool = {
+    name: "mcp__t3__t3_thread_launch",
+    description: "Create a top-level thread and return its ID.",
+    inputSchema: {
+      properties: { workspaceStrategy: { properties: { type: { enum: ["worktree"] } } } },
+    },
+    route: { connectorId: "mcp", resourceId: "t3", toolName: "t3_thread_launch" },
+  };
+  const description = t3LaunchDescription(tool).description;
+  expect(description.startsWith(`${tool.description}\n\n`)).toBe(true);
+  expect(description).toContain("separate worktree by default");
 });

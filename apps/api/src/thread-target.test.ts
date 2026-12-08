@@ -1561,7 +1561,7 @@ describe("sendThreadMessage", () => {
       seq: 2,
       runIds: ["run-waiting-1"],
     });
-    expect(tx.run.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.run.updateMany).toHaveBeenCalledTimes(2);
     expect(tx.message.update).not.toHaveBeenCalledWith({
       where: { id: "ask-older" },
       data: expect.anything(),
@@ -1791,7 +1791,7 @@ describe("sendThreadMessage", () => {
       seq: 2,
       runIds: ["run-waiting-1"],
     });
-    expect(tx.run.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.run.updateMany).toHaveBeenCalledTimes(3);
     expect(tx.run.updateMany).toHaveBeenCalledWith({
       where: expect.objectContaining({ id: "run-waiting-2", status: "waiting_input" }),
       data: expect.objectContaining({ status: "cancelled" }),
@@ -2845,7 +2845,8 @@ describe("sendThreadMessage", () => {
       where: { id: waitingAsk.id },
       data: { blocks: [expect.objectContaining({ status: "answered", answer: "Paris" })] },
     });
-    expect(tx.run.updateMany).toHaveBeenCalledExactlyOnceWith({
+    expect(tx.run.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.run.updateMany).toHaveBeenCalledWith({
       where: {
         id: "run-routine",
         spaceId: "workspace-1",
@@ -2987,7 +2988,8 @@ describe("sendThreadMessage", () => {
       where: { id: waitingAsk.id },
       data: { blocks: [expect.objectContaining({ status: "answered", answer: "Paris" })] },
     });
-    expect(tx.run.updateMany).toHaveBeenCalledExactlyOnceWith({
+    expect(tx.run.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.run.updateMany).toHaveBeenCalledWith({
       where: {
         id: "run-webhook",
         spaceId: "workspace-1",

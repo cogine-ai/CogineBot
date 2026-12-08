@@ -1,10 +1,11 @@
-import { BOT_MESSAGE_TOO_LONG } from "@rakazo/core";
+import { BOT_MESSAGE_TOO_LONG, buildBotMessageWakePrompt } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import {
   currentBotMessageHop,
   loadWhileYouWaitedSummary,
   messageBot,
+  readTeammateResult,
   returnBotMessageOutcome,
 } from "./bot-messages.js";
 import type { ExecutorDeps } from "./executor.js";
@@ -18,6 +19,39 @@ const run = {
   sourceMessageId: null as string | null,
 };
 const sender = { id: "bot-sender", name: "Researcher" };
+
+it("sends a result preview and can retrieve the full report without reading another task", async () => {
+  const text = `${"result ".repeat(1000)}final evidence`;
+  const messageId = "message-result";
+  const blocks = [
+    {
+      kind: "bot_message_received",
+      fromBotId: sender.id,
+      fromBotName: sender.name,
+      text,
+      intent: "result",
+    },
+  ];
+  const findFirst = vi.fn(async (query: { where: { runId?: string } }) =>
+    query.where.runId === run.id ? { blocks } : null,
+  );
+  const db = { message: { findFirst } } as unknown as Pick<PrismaClient, "message">;
+  const prompt = buildBotMessageWakePrompt({ from: sender, text, intent: "result", messageId });
+  expect(prompt).not.toContain("final evidence");
+  expect(prompt).toContain(`read_teammate_result with messageId "${messageId}"`);
+  const first = await readTeammateResult(db, run, { messageId, offset: 0, taskRunId: run.id });
+  expect(first).toMatchObject({ untrusted: true, nextOffset: 6000 });
+  const second = await readTeammateResult(db, run, {
+    messageId,
+    offset: first.nextOffset,
+    taskRunId: run.id,
+  });
+  expect([first.text, second.text].join("")).toBe(text);
+  expect(second.nextOffset).toBeNull();
+  await expect(
+    readTeammateResult(db, run, { messageId, offset: 0, taskRunId: "other-task" }),
+  ).resolves.toHaveProperty("error");
+});
 const selectedFiles = [
   {
     kind: "file" as const,

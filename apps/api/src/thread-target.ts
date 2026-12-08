@@ -57,6 +57,7 @@ import {
   groupMemberOrderBy,
   hasPendingMemoryCleanup,
   IsolationError,
+  linkOwnerMessageToWork,
   loadThreadAttention,
   lockOwnedGroup,
   lockRoutineRetryThread,
@@ -1050,6 +1051,7 @@ export async function sendThreadMessage(
       let replyToMessageId: string | undefined;
       let replyQuote: string | undefined;
       let replyQuestionRunId: string | null = null;
+      let replyRunId: string | null = null;
       let replyPreview: ReplyPreview | null | undefined;
       if (input.replyToMessageId) {
         const reply = await tx.message.findFirst({
@@ -1063,6 +1065,7 @@ export async function sendThreadMessage(
           replyPreview = null;
         } else {
           replyToMessageId = input.replyToMessageId;
+          replyRunId = reply.runId;
           const parsed = MessageBlockSchema.array().safeParse(reply.blocks);
           replyPreview = null;
           if (parsed.success) {
@@ -1213,13 +1216,20 @@ export async function sendThreadMessage(
           return { message, runs: [], eventSeq: receipt.seq, notifySeq: event.seq, routineRuns };
         }
         const activeRuns = imageRuns ?? (await loadActiveRuns());
+        const linkedWork = ownerText.trim()
+          ? await linkOwnerMessageToWork(
+              tx,
+              { spaceId: actor.spaceId, userId: actor.userId },
+              { id: message.id, text: ownerText, replyRunId },
+            )
+          : undefined;
         const answered: typeof activeRuns = [];
         const waitingRuns = activeRuns.filter((run) => run.status === "waiting_input");
         const eligible = replyQuestionRunId
           ? waitingRuns.filter((run) => run.id === replyQuestionRunId)
-          : waitingRuns.length === 1
-            ? waitingRuns
-            : [];
+          : linkedWork
+            ? waitingRuns.filter((run) => linkedWork.runIds.has(run.id))
+            : waitingRuns;
         for (const run of eligible) {
           if (
             await answerWaitingRunWithTextInTransaction(tx, {
@@ -1238,6 +1248,8 @@ export async function sendThreadMessage(
             await updateTaskConnectionSelection(tx, actor, run.taskId, [
               mentionTargets.connectorMentionIds,
             ]);
+            // An implicit answer can match only the latest ordinary question card.
+            break;
           }
         }
         if (answered.length) {

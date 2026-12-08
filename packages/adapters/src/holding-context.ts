@@ -107,14 +107,14 @@ export function formatHoldingContext(
 
 export async function loadAgentHoldingContext(
   deps: { prisma: PrismaClient },
-  input: { spaceId: string; botId: string; timeZone?: string; now?: Date },
+  input: { spaceId: string; botId: string; holdingId?: string; timeZone?: string; now?: Date },
   maxBytes = MAX_HOLDING_CONTEXT_BYTES,
 ): Promise<string | undefined> {
   const rows = await deps.prisma.scratchpadItem.findMany({
     where: {
       spaceId: input.spaceId,
       botId: input.botId,
-      status: "open",
+      ...(input.holdingId ? { id: input.holdingId } : { status: "open" }),
     },
     orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
   });

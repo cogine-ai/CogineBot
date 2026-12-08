@@ -12,11 +12,18 @@ import {
   appendEvent,
   createDb,
   createThreadMessage,
+  loadRunHistoryMessages,
+  loadTrackedWork,
   pauseRunForInput,
 } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { resolveThreadTarget, sendThreadMessage } from "../../../apps/api/src/thread-target.js";
 import { reconcileStuckWork } from "../../adapters/src/stuck-work.js";
+import {
+  applyT3Observation,
+  loadT3ContinuationContext,
+} from "../../adapters/src/t3-thread-binding.js";
+import { loadTaskOwnerMessages } from "../../adapters/src/task-context.js";
 
 const enabled = process.env.VERIFY_DATABASE === "1" && Boolean(process.env.DATABASE_URL);
 
@@ -32,6 +39,7 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
   });
   afterAll(async () => {
     if (!db) return;
+    await db.prisma.t3ThreadBinding.deleteMany({ where: { userId: { in: users } } });
     await db.prisma.organization.deleteMany({ where: { id: { in: organizations } } });
     await db.prisma.user.deleteMany({ where: { id: { in: users } } });
     await db.prisma.$disconnect();
@@ -294,6 +302,165 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
     expect(await db.prisma.message.findUniqueOrThrow({ where: { id: f.card.id } })).toMatchObject({
       blocks: [{ kind: "ask", text: "Which city?", status: "answered", answer: "Paris" }],
     });
+  });
+
+  it("links a named owner correction to the following T3 wake without a new dispatch", async () => {
+    const f = await fixture();
+    const { organizationId } = await db.prisma.space.findUniqueOrThrow({
+      where: { id: f.spaceId },
+    });
+    await db.prisma.member.create({
+      data: {
+        id: randomUUID(),
+        organizationId,
+        userId: f.userId,
+        role: "owner",
+        createdAt: new Date(),
+      },
+    });
+    await db.prisma.spaceMember.create({
+      data: {
+        id: randomUUID(),
+        spaceId: f.spaceId,
+        organizationId,
+        userId: f.userId,
+        role: "owner",
+        createdAt: new Date(),
+      },
+    });
+    const scope = { spaceId: f.spaceId, userId: f.userId, botId: f.botId, threadId: f.threadId };
+    await db.prisma.run.update({ where: { id: f.run.id }, data: { status: "completed" } });
+    const binding = (title: string, t3ThreadId: string) =>
+      db.prisma.t3ThreadBinding.create({
+        data: {
+          ...scope,
+          title,
+          t3ThreadId,
+          serverId: "fixture-t3",
+          sourceRunId: f.run.id,
+          runId: "t3-run",
+          messagePosition: -1,
+        },
+      });
+    const target = await binding("Q2 Export format", "thread-q2");
+    const other = await binding("Q20 Image import", "thread-q20");
+    const waitingTask = await db.prisma.task.create({
+      data: { ...scope, prompt: "Choose a timezone", status: "queued" },
+    });
+    const waitingRun = await db.prisma.run.create({
+      data: { ...scope, taskId: waitingTask.id, status: "waiting_input", trigger: "user" },
+    });
+    await createThreadMessage(db.prisma, {
+      threadId: f.threadId,
+      botId: f.botId,
+      runId: waitingRun.id,
+      role: "bot",
+      blocks: [{ kind: "ask", text: "Which timezone?", status: "pending" }],
+    });
+    const correction = "Hold Q2 until I confirm.";
+    const message = await f.send(correction);
+    expect(message.runId).not.toBe(waitingRun.id);
+    expect((await db.prisma.run.findUniqueOrThrow({ where: { id: waitingRun.id } })).status).toBe(
+      "waiting_input",
+    );
+    await db.prisma.run.update({ where: { id: message.runId! }, data: { status: "completed" } });
+    await createThreadMessage(db.prisma, {
+      threadId: f.threadId,
+      botId: f.botId,
+      runId: message.runId,
+      role: "bot",
+      blocks: [{ kind: "text", text: "Understood." }],
+    });
+    expect(await loadTrackedWork(db.prisma, f.actor)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: target.id, botId: f.botId, title: target.title }),
+      ]),
+    );
+    expect(
+      (await db.prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: other.id } }))
+        .ownerMessageIds,
+    ).toEqual([]);
+    const wake = await applyT3Observation(
+      {
+        prisma: db.prisma,
+        jobs: { enqueue: f.enqueue } as never,
+        events: { notify: f.notify } as never,
+      },
+      target.id,
+      {
+        source: "push",
+        title: target.title,
+        status: "completed",
+        latestRunId: "t3-run",
+        activeRunId: null,
+        pending: null,
+        latestMessage: { text: "Complete", role: "assistant" },
+      },
+    );
+    expect(wake?.woke).toBe(true);
+    const run = await db.prisma.run.findUniqueOrThrow({
+      where: {
+        id: (await db.prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: target.id } }))
+          .wakeRunId!,
+      },
+    });
+    const continuation = await loadT3ContinuationContext(db.prisma, run);
+    expect(
+      await loadTaskOwnerMessages(db.prisma, scope, continuation?.ownerMessageIds ?? []),
+    ).toEqual([expect.objectContaining({ text: correction })]);
+  });
+
+  it("answers only the latest pending question and carries its question with the answer", async () => {
+    const f = await fixture();
+    const identity = { spaceId: f.spaceId, userId: f.userId, botId: f.botId, threadId: f.threadId };
+    const task = await db.prisma.task.create({
+      data: { ...identity, prompt: "Choose availability", status: "queued" },
+    });
+    const other = await db.prisma.run.create({
+      data: { ...identity, taskId: task.id, status: "waiting_input", trigger: "holding" },
+    });
+    const question = "Keep the export enabled?";
+    const nextCard = await createThreadMessage(db.prisma, {
+      threadId: f.threadId,
+      botId: f.botId,
+      runId: other.id,
+      role: "bot",
+      blocks: [{ kind: "ask", text: question, status: "pending" }],
+    });
+    expect((await f.send("Yes")).runIds).toEqual([other.id]);
+    expect((await db.prisma.run.findUniqueOrThrow({ where: { id: f.run.id } })).status).toBe(
+      "waiting_input",
+    );
+    const resumed = await db.prisma.run.findUniqueOrThrow({ where: { id: other.id } });
+    expect(
+      (await loadTaskOwnerMessages(db.prisma, identity, resumed.ownerMessageIds)).map(
+        ({ text }) => text,
+      ),
+    ).toContain(`Bot question: ${JSON.stringify(question)}\nOwner answer: "Yes"`);
+    expect(
+      (await db.prisma.message.findUniqueOrThrow({ where: { id: nextCard.id } })).blocks,
+    ).toMatchObject([{ status: "answered", answer: "Yes" }]);
+    expect((await f.send("Paris", undefined, undefined, f.card.id)).runIds).toEqual([f.run.id]);
+  });
+
+  it("intersects the channel and task history filters", async () => {
+    const f = await fixture(undefined, true);
+    const insert = (role: "bot" | "user", runId: string | undefined, blocks: MessageBlock[]) =>
+      createThreadMessage(db.prisma, { threadId: f.threadId, role, runId, blocks });
+    // The channel selector recognizes the trusted marker stamped by inbound messaging.
+    const channel = (channelId: string) =>
+      [{ kind: "channel_message", channelId }] as MessageBlock[];
+    const source = await insert("user", undefined, channel("channel-a"));
+    await insert("user", undefined, channel("channel-a"));
+    await insert("user", f.run.id, channel("channel-b"));
+    const result = await loadRunHistoryMessages(
+      db.prisma,
+      { ...f.run, sourceMessageId: source.id },
+      30,
+      "channel-a",
+      true,
+    );
+    expect(result.map(({ id }) => id)).toEqual([source.id, f.card.id]);
   });
 
   it("answers the latest ordinary question on the same Run", async () => {

@@ -147,8 +147,15 @@ export async function writeWorkPoolConclusionInTransaction(
     outcome === "completed"
       ? botAuthoredWorkPoolSummary(delivery?.finalText ?? run.workPoolFinalText, link || null)
       : undefined;
-  if (!botSummary) return;
-  const blocks: MessageBlock[] = [{ kind: "text", text: botSummary }];
+  const statusNotice =
+    outcome === "failed"
+      ? "Board task failed."
+      : outcome === "cancelled"
+        ? "Board task was cancelled."
+        : undefined;
+  if (!botSummary && !statusNotice) return;
+  const text = botSummary ?? [statusNotice, link].filter(Boolean).join("\n");
+  const blocks: MessageBlock[] = [{ kind: "text", text }];
   const message = await createThreadMessageInTransaction(tx, {
     threadId: input.threadId,
     botId: input.botId,

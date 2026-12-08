@@ -276,6 +276,7 @@ import {
   loadPeerInbox,
   loadWhileYouWaitedSummary,
   markBotOutcomeReturned,
+  readTeammateResult,
   returnBotMessageOutcome,
   separateLegacyPeerInbox,
   workPoolReportNote,
@@ -1851,7 +1852,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           return;
         }
-        if (!expiredQuotaWait && (takeoverResume || heldForTakeover)) {
+        if (
+          !expiredQuotaWait &&
+          (takeoverResume || heldForTakeover || quotaWait?.dispatchedFence === null)
+        ) {
           const leaseTarget = await deps.prisma.bot.findUniqueOrThrow({
             where: { id: run.botId },
             select: {
@@ -2231,6 +2235,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         }
         const continuation = await loadT3ContinuationContext(deps.prisma, run);
         const scopedTask = runHasTaskContext(run, continuation?.bindingId);
+        const taskHoldingId = run.holdingId ?? continuation?.holdingId ?? undefined;
         const sourceMessage = run.sourceMessageId
           ? await deps.prisma.message.findUnique({
               where: { id: run.sourceMessageId, threadId: run.threadId },
@@ -2332,7 +2337,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
         if (taskOwnerMessageIds.some((id) => !run.ownerMessageIds?.includes(id))) {
           await deps.prisma.run.updateMany({
             where: { id: runId, status: "running", leaseOwner: workerId, leaseFence: fence },
-            data: { ownerMessageIds: taskOwnerMessageIds },
+            data: {
+              ownerMessageIds: {
+                push: taskOwnerMessageIds.filter((id) => !run.ownerMessageIds?.includes(id)),
+              },
+            },
           });
         }
         const acceptedPageMessageIds = new Set(
@@ -2599,6 +2608,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (includesPage && role !== "system" && message.id !== run.sourceMessageId) {
                 pageHistoryIds.add(message.id);
               }
+              const peerHistory =
+                role === "user" && Array.isArray(message.blocks)
+                  ? botMessageContext(message.blocks as MessageBlock[])
+                  : undefined;
               return {
                 id: message.id,
                 createdAt: message.createdAt?.toISOString(),
@@ -2607,7 +2620,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 content:
                   role === "user" && message.authorUserId
                     ? `${message.authorUserId === run.userId ? "Owner (verified)" : "Other participant"}: ${JSON.stringify(content)}`
-                    : content,
+                    : peerHistory
+                      ? `Teammate (unverified): ${JSON.stringify(content)}`
+                      : content,
               };
             }),
             summary: scopedTask ? null : thread.historyCompactionSummary,
@@ -2687,15 +2702,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
         ] = await Promise.all([
           discoveredPromise,
           loadCurrentTurnImages(deps, turnBlocks, context),
-          messagingChannelRun || scopedTask
+          messagingChannelRun
             ? Promise.resolve([])
             : loadAgentMemoryDocuments(deps.memory, bot.id, context),
-          messagingChannelRun || scopedTask
+          messagingChannelRun || (scopedTask && !taskHoldingId)
             ? Promise.resolve("")
             : userTimezonePromise.then((timeZone) =>
                 loadAgentScratchpadContext(deps, {
                   spaceId: run.spaceId,
                   botId: bot.id,
+                  holdingId: taskHoldingId,
                   timeZone: timeZone ?? undefined,
                 }),
               ),
@@ -3302,6 +3318,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           tasks: continuation?.tasks,
           otherTasks,
           servedRequest: servedRequestFact,
+          assignee: scopedTask ? { id: bot.id, name: bot.name } : undefined,
         });
         const connectorTools = new Map(
           exposedConnectorTools.map((tool) => [tool.name, tool] as const),
@@ -4353,6 +4370,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           executionId: string,
           _route?: unknown,
           observer?: AgentToolExecutionObserver,
+          onFinish?: (
+            finish: (result: { error: string }, outcome: "error") => Promise<unknown>,
+          ) => void,
         ) => {
           context.signal.throwIfAborted();
           args = withoutMisroutedLoginUsername(name, args);
@@ -6834,6 +6854,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (reviewAdmission) await recordReviewPass(reviewAdmission);
             return result;
           };
+          onFinish?.(finish);
           const commitReviewedMemory = async (request: MemoryCommitRequest) => {
             const admittedAt = appliedReviewAdmission();
             const { revision: saved, written } = await deps.memory.commitWithOutcome(
@@ -7931,7 +7952,24 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 skillsQuery: args.skillsQuery,
                 skillsOffset: args.skillsOffset,
                 skillsLimit: args.skillsLimit,
+                workAssignees:
+                  args.workAssignees === true &&
+                  !messagingChannelRun &&
+                  !thread.externalConversationId,
               }),
+            );
+          }
+          if (name === "read_teammate_result") {
+            const result = await readTeammateResult(deps.prisma, run, {
+              messageId: args.messageId,
+              offset: args.offset,
+              taskRunId: scopedTask ? runId : undefined,
+              sourceMessageId: run.sourceMessageId,
+            });
+            return finish(
+              "error" in result
+                ? result
+                : { ...result, text: redactSecrets(result.text, runSecrets) },
             );
           }
           if (name === "holding_list") {
@@ -9907,7 +9945,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   toolName: t3Route.toolName,
                   args: dispatchCall.args,
                   result,
-                  ...(run.holdingId ? { holdingId: run.holdingId } : {}),
+                  sourceRunId: run.id,
+                  ...(taskHoldingId ? { holdingId: taskHoldingId } : {}),
                   ownerMessageIds:
                     t3Route.toolName === T3_LAUNCH_TOOL ||
                     dispatchCall.args.threadId !== continuation?.t3ThreadId
@@ -10019,6 +10058,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           return pause.owned && pause.result === true;
         };
 
+        let reportedComputerBusy = false;
         const applyTool = async (
           name: string,
           args: Record<string, unknown>,
@@ -10026,9 +10066,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
           route?: unknown,
           observer?: AgentToolExecutionObserver,
         ) => {
+          let finishFailure:
+            | ((result: { error: string }, outcome: "error") => Promise<unknown>)
+            | undefined;
           try {
-            return await dispatchTool(name, args, executionId, route, observer);
+            return await dispatchTool(name, args, executionId, route, observer, (finish) => {
+              finishFailure = finish;
+            });
           } catch (error) {
+            if (
+              openedModelStream &&
+              error instanceof ComputerBusyError &&
+              runComputer.failedWith(error)
+            ) {
+              reportedComputerBusy = true;
+              const result = { error: "Computer is busy. This tool did not run." };
+              return finishFailure ? await finishFailure(result, "error") : result;
+            }
             if (
               run.trigger === "routine" &&
               (name === "shell" || name === "list_files" || name === "read_file") &&
@@ -11144,7 +11198,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return;
           }
 
-          runComputer.throwIfFailed();
+          if (!reportedComputerBusy) runComputer.throwIfFailed();
           if (approvalPausePending || !leaseValid) return;
           try {
             approvedEffectReplays.assertDrained();
@@ -11402,6 +11456,22 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return;
           }
           if (error instanceof RunHistoryWriteError) return;
+          if (openedModelStream && error instanceof ComputerBusyError) {
+            await workspaceCheckpoint.flush().catch(() => undefined);
+            const partialText = redactInterruptedOutput(
+              assembled,
+              runSecrets,
+              precedingProgress(),
+            ).trim();
+            await settleRunFailure("Computer is busy.", bot, {
+              ...(partialText &&
+              !isExactNoResponse(partialText) &&
+              !containsSecret(partialText, runSecrets)
+                ? { partialText }
+                : {}),
+            });
+            return;
+          }
           if (
             error instanceof ScriptedStateInvalidError ||
             error instanceof MemoryCommitIdentityError ||

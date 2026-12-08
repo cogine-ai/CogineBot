@@ -238,6 +238,8 @@ async function commitAnswerRunInput(
       checkpoint: true,
       quotaWait: true,
       trigger: true,
+      holdingId: true,
+      peerRequestRunId: true,
     },
   });
   if (!run) return null;
@@ -430,6 +432,15 @@ async function commitAnswerRunInput(
   });
   if (queued.count !== 1) return null;
 
+  const batchDecisions =
+    batchAnswer && batch
+      ? batchAnswer.map((answer, index) => ({
+          question: batch[index]!.text,
+          answer: answer.selected
+            ? answer.selected.map((action) => resumeChoiceLabel(action, run.checkpoint))
+            : answer.text,
+        }))
+      : null;
   const recordedAnswer = secretAsk
     ? ""
     : cardAnswer?.kind === "multiple"
@@ -579,14 +590,8 @@ async function commitAnswerRunInput(
       throw new Error("Protected input request changed; retry");
   } else {
     let prompt = input.taskPrompt ?? input.answer;
-    if (batchAnswer && batch) {
-      const answers = batchAnswer.map((answer, index) => ({
-        question: batch[index]!.text,
-        answer: answer.selected
-          ? answer.selected.map((action) => resumeChoiceLabel(action, run.checkpoint))
-          : answer.text,
-      }));
-      prompt = `Answers: ${JSON.stringify(answers)}`;
+    if (batchDecisions) {
+      prompt = `Answers: ${JSON.stringify(batchDecisions)}`;
     } else if (cardAnswer?.kind === "text") {
       prompt = cardAnswer.text;
     } else if (cardAnswer?.kind === "multiple") {
@@ -639,18 +644,14 @@ async function commitAnswerRunInput(
       select: { id: true },
     }));
   const taskOwnerAnswer =
-    !secretAsk &&
-    !approvalAsk &&
-    !input.answerSourceMessageId &&
-    !recordsCallUtterance &&
-    input.answeredByUserId === run.userId
+    !secretAsk && !approvalAsk && !recordsCallUtterance && input.answeredByUserId === run.userId
       ? cardAnswer?.kind === "multiple"
         ? cardAnswer.selected
             .map(({ id }) => pendingAsk.actions?.find((action) => action.id === id)?.label ?? id)
             .join(", ")
         : cardAnswer?.kind === "text"
           ? cardAnswer.text
-          : (selectedChoice?.label ?? input.answer)
+          : (selectedChoice?.label ?? input.choiceAnswer ?? input.answer)
       : undefined;
   const updated = await appendEventInTransaction(tx, {
     spaceId: input.spaceId,
@@ -664,17 +665,41 @@ async function commitAnswerRunInput(
       role: "bot",
       blocks,
       ...(workPoolOwnerAnswer && { workPoolOwnerAnswer: true }),
-      ...(taskOwnerAnswer && { taskOwnerAnswer, taskOwnerAnswerUserId: input.answeredByUserId }),
+      ...(taskOwnerAnswer && {
+        taskOwnerAnswer,
+        taskOwnerQuestion: pendingAsk.text,
+        taskOwnerAnswerUserId: input.answeredByUserId,
+        ...(batchDecisions && { taskOwnerBatchDecisions: batchDecisions }),
+      }),
       ...(input.answerSourceMessageId
         ? { answerSourceMessageId: input.answerSourceMessageId }
         : {}),
     },
   });
   if (taskOwnerAnswer) {
+    const ownerReference = `answer:${updated.id}`;
     await tx.run.updateMany({
       where: { id: input.runId, spaceId: input.spaceId },
-      data: { ownerMessageIds: { push: `answer:${updated.id}` } },
+      data: { ownerMessageIds: { push: ownerReference } },
     });
+    const scope = { spaceId: input.spaceId, userId: run.userId, botId: run.botId };
+    const data = { ownerMessageIds: { push: ownerReference } };
+    if (run.holdingId) {
+      await tx.scratchpadItem.updateMany({ where: { ...scope, id: run.holdingId }, data });
+    }
+    if (
+      run.trigger === "cloud_agent" ||
+      run.trigger === "bot_message" ||
+      run.trigger === WORK_POOL_TRIGGER
+    ) {
+      await tx.t3ThreadBinding.updateMany({
+        where: {
+          ...scope,
+          OR: [{ wakeRunId: input.runId }, { requestRunId: run.peerRequestRunId ?? input.runId }],
+        },
+        data,
+      });
+    }
   }
   const stateEvent =
     run.trigger === WORK_POOL_TRIGGER
