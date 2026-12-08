@@ -447,7 +447,6 @@ function ShellSkeleton() {
           ))}
         </div>
         <div className="mx-2.5 flex h-[60px] shrink-0 items-center gap-2 border-t border-border px-1.5">
-          <Skeleton className="size-8 rounded-full" />
           <Skeleton className="h-3 w-20 rounded-md" />
         </div>
       </aside>

@@ -86,7 +86,6 @@ import {
 } from "@rakazo/core";
 import type { GroupAvatarMember } from "@rakazo/ui-web";
 import {
-  AccountAvatar,
   BotAvatar,
   Button,
   buttonVariants,
@@ -129,6 +128,7 @@ import {
   SquareKanban,
   Trash2,
   TriangleAlert,
+  UserRound,
   Users,
   X,
 } from "lucide-react";
@@ -6516,13 +6516,14 @@ export function ShellPage() {
               title={userName}
               className={cn(
                 "flex min-w-0 items-center gap-2 rounded-lg hover:bg-sidebar-hover",
-                compactSidebar ? "size-10 justify-center" : "text-start",
+                compactSidebar ? "size-10 justify-center" : "h-9 flex-1 px-2 text-start",
               )}
             >
-              <AccountAvatar size={32} />
-              {!compactSidebar ? (
+              {compactSidebar ? (
+                <UserRound size={20} aria-hidden="true" />
+              ) : (
                 <span className="truncate text-sm font-medium">{userName}</span>
-              ) : null}
+              )}
             </PopoverTrigger>
             {menuOpen ? (
               <PopoverContent
