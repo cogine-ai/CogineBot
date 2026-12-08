@@ -46,6 +46,10 @@ msgstr "OpenAPI önizlenemedi."
 msgid "Could not update the selection."
 msgstr "Seçim güncellenemedi."
 
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Couldn’t load earlier messages."
+msgstr "Önceki mesajlar yüklenemedi."
+
 #: src/lib/openapi-diagnostic.ts
 msgid "External references are not supported."
 msgstr "Harici başvurular desteklenmiyor."
@@ -58,9 +62,17 @@ msgstr "OpenAPI içe aktar"
 msgid "Installation pending."
 msgstr "Yükleme bekliyor."
 
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Loading messages…"
+msgstr "Mesajlar yükleniyor…"
+
 #: src/components/integrations/OpenApiImportReview.tsx
 msgid "Not imported"
 msgstr "İçe aktarılmadı"
+
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Open chat with {peerBotName}"
+msgstr "{peerBotName} ile sohbeti aç"
 
 #: src/pages/PluginsOverlay.tsx
 msgid "Preview"
@@ -86,6 +98,14 @@ msgstr "Hazır"
 #: src/components/computer/ComputerStorage.tsx
 msgid "Files stay in place."
 msgstr "Dosyalar yerinde kalır."
+
+#: src/pages/shell/MessageView.tsx
+msgid "Replied {time} · waiting for the next reply"
+msgstr "Yanıt saati: {time} · sonraki yanıt bekleniyor"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Replied {time}"
+msgstr "Yanıt saati: {time}"
 
 #: src/components/computer/ComputerStorage.tsx
 msgid "Selection expired. Diagnose storage again."
@@ -142,6 +162,14 @@ msgstr "Bu parametre güvenle gönderilemiyor."
 #: src/lib/openapi-diagnostic.ts
 msgid "Use one JSON or YAML OpenAPI document."
 msgstr "Tek bir JSON veya YAML OpenAPI belgesi kullanın."
+
+#: src/pages/shell/MessageView.tsx
+msgid "Waiting for reply"
+msgstr "Yanıt bekleniyor"
+
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Waiting for {peerBotName}…"
+msgstr "{peerBotName} bekleniyor…"
 
 #. placeholder {0}: group.entries.length
 #: src/pages/ModelSettingsOverlay.tsx

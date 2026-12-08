@@ -1,5 +1,6 @@
-import { BotAvatar, GroupAvatar, type GroupAvatarMember } from "@rakazo/ui-web";
+import { BotAvatar, cn, GroupAvatar, type GroupAvatarMember } from "@rakazo/ui-web";
 import { ChevronRight } from "lucide-react";
+import type { MouseEventHandler } from "react";
 import { LoadingState } from "./primitives";
 
 /** Lightweight peer event shown without exposing the exchanged message body. */
@@ -10,6 +11,7 @@ export function CollaborationMarker({
   label,
   peerName,
   status,
+  selected = false,
   onClick,
 }: {
   ariaLabel: string;
@@ -18,24 +20,36 @@ export function CollaborationMarker({
   label: string;
   peerName: string;
   status?: string;
-  onClick: () => void;
+  selected?: boolean;
+  onClick: MouseEventHandler<HTMLButtonElement>;
 }) {
   return (
     <div className="flex justify-start ps-8">
       <button
         type="button"
         data-testid="peer-receipt-chip"
-        aria-label={ariaLabel}
+        aria-label={status ? `${ariaLabel}. ${status}` : ariaLabel}
+        aria-expanded={selected}
         onClick={onClick}
-        className="inline-flex min-h-8 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg px-0 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        className={cn(
+          "grid min-h-8 w-fit max-w-full content-center gap-0.5 rounded-lg px-2.5 py-1.5 text-start text-xs text-muted-foreground transition-colors hover:bg-muted",
+          selected && "bg-muted",
+        )}
       >
-        <span className="shrink-0">{label}</span>
-        <BotAvatar color={color} identity={identity} size={16} />
-        <span dir="auto" className="truncate">
-          {peerName}
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="shrink-0">{label}</span>
+          <BotAvatar color={color} identity={identity} size={16} />
+          <span dir="auto" className="truncate font-medium text-foreground">
+            {peerName}
+          </span>
+          <ChevronRight
+            size={12}
+            strokeWidth={1.5}
+            className="shrink-0 rtl:rotate-180"
+            aria-hidden="true"
+          />
         </span>
-        <ChevronRight size={12} strokeWidth={1.5} className="shrink-0" aria-hidden="true" />
-        {status ? <span className="basis-full text-start">{status}</span> : null}
+        {status ? <span>{status}</span> : null}
       </button>
     </div>
   );

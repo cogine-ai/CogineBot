@@ -46,6 +46,10 @@ msgstr "Не удалось просмотреть OpenAPI."
 msgid "Could not update the selection."
 msgstr "Не удалось обновить выбор."
 
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Couldn’t load earlier messages."
+msgstr "Не удалось загрузить более ранние сообщения."
+
 #: src/lib/openapi-diagnostic.ts
 msgid "External references are not supported."
 msgstr "Внешние ссылки не поддерживаются."
@@ -58,9 +62,17 @@ msgstr "Импорт OpenAPI"
 msgid "Installation pending."
 msgstr "Установка ожидается."
 
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Loading messages…"
+msgstr "Загрузка сообщений…"
+
 #: src/components/integrations/OpenApiImportReview.tsx
 msgid "Not imported"
 msgstr "Не импортировано"
+
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Open chat with {peerBotName}"
+msgstr "Открыть чат с {peerBotName}"
 
 #: src/pages/PluginsOverlay.tsx
 msgid "Preview"
@@ -86,6 +98,14 @@ msgstr "Готово"
 #: src/components/computer/ComputerStorage.tsx
 msgid "Files stay in place."
 msgstr "Файлы останутся на месте."
+
+#: src/pages/shell/MessageView.tsx
+msgid "Replied {time} · waiting for the next reply"
+msgstr "Ответ в {time} · ожидание следующего ответа"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Replied {time}"
+msgstr "Ответ в {time}"
 
 #: src/components/computer/ComputerStorage.tsx
 msgid "Selection expired. Diagnose storage again."
@@ -142,6 +162,14 @@ msgstr "Этот параметр нельзя безопасно отправи
 #: src/lib/openapi-diagnostic.ts
 msgid "Use one JSON or YAML OpenAPI document."
 msgstr "Используйте один документ OpenAPI в формате JSON или YAML."
+
+#: src/pages/shell/MessageView.tsx
+msgid "Waiting for reply"
+msgstr "Ожидание ответа"
+
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Waiting for {peerBotName}…"
+msgstr "Ожидание ответа от {peerBotName}…"
 
 #. placeholder {0}: group.entries.length
 #: src/pages/ModelSettingsOverlay.tsx

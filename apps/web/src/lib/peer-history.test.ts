@@ -124,6 +124,15 @@ describe("peer history loading", () => {
       loadPeerHistory({ signal: new AbortController().signal, loadPage }),
     ).rejects.toThrow("offline");
   });
+
+  it("rejects a malformed page before publishing it to the viewer", async () => {
+    const loadPage = vi.fn().mockResolvedValue({ olderCursor: null });
+    const onPage = vi.fn();
+    await expect(
+      loadPeerHistory({ signal: new AbortController().signal, loadPage, onPage }),
+    ).rejects.toThrow("Invalid peer history page");
+    expect(onPage).not.toHaveBeenCalled();
+  });
 });
 
 describe("peer history and live overlap", () => {

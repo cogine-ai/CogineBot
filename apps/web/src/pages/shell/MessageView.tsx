@@ -59,6 +59,8 @@ import { copyableMessageText } from "../../lib/message-text";
 import { messageProviderLabel } from "../../lib/messaging";
 import type { PageBlock } from "../../lib/page-cards";
 import { useOpenPage } from "../../lib/pages";
+import type { PeerReceiptTarget, peerReplyStatus } from "../../lib/peer-messages";
+import { peerReceiptId } from "../../lib/peer-messages";
 import {
   isToolOnlyNarration,
   renderableMessageBlocks,
@@ -307,6 +309,8 @@ export const MessageView = memo(function MessageView({
   onAnswer,
   onOpenBot,
   onOpenPeerMessages,
+  selectedPeerReceiptId,
+  peerStatuses,
   speakerName,
   memberName,
   peerBot,
@@ -344,7 +348,9 @@ export const MessageView = memo(function MessageView({
     login?: WebsiteLoginAnswer,
   ) => Promise<void>;
   onOpenBot: (botId: string) => void;
-  onOpenPeerMessages: (peer: { botId?: string; peerBotId: string; peerBotName: string }) => void;
+  onOpenPeerMessages: (peer: PeerReceiptTarget, trigger: HTMLButtonElement) => void;
+  selectedPeerReceiptId?: string;
+  peerStatuses?: ReadonlyMap<string, ReturnType<typeof peerReplyStatus>>;
   speakerName?: string;
   memberName?: (botId: string | undefined) => string | undefined;
   peerBot: (botId: string) => { name?: string; color: string; status?: string } | undefined;
@@ -614,17 +620,42 @@ export const MessageView = memo(function MessageView({
             const peer = sent ? block.toBotName : block.fromBotName;
             const peerBotId = sent ? block.toBotId : block.fromBotId;
             const label = sent ? t`Messaged ${peer}` : t`Message from ${peer}`;
+            const receiptId = peerReceiptId(message, i);
+            const reply = peerStatuses?.get(peerBotId);
+            let status: string | undefined;
+            if (
+              (sent && block.deliveryStatus === "policy_disabled") ||
+              reply?.delivery === "policy_disabled"
+            ) {
+              status = t`Automatic collaboration stopped`;
+            } else if (reply?.repliedAt) {
+              const time = new Intl.DateTimeFormat(i18n.locale || "en", {
+                hour: "numeric",
+                minute: "2-digit",
+              }).format(new Date(reply.repliedAt));
+              status = reply.waiting
+                ? t`Replied ${time} · waiting for the next reply`
+                : t`Replied ${time}`;
+            } else if (reply?.waiting) {
+              status = t`Waiting for reply`;
+            } else if (reply?.delivery === "completed") {
+              status = t`Done`;
+            }
             return (
               <CollaborationMarker
                 key={i}
-                ariaLabel={deliveryStatus ? `${label}. ${deliveryStatus}` : label}
-                status={deliveryStatus}
+                ariaLabel={label}
+                status={status}
+                selected={selectedPeerReceiptId === receiptId}
                 color={peerBot(peerBotId)?.color ?? FALLBACK_BOT_COLOR}
                 identity={peerBotId}
                 label={sent ? t`Messaged` : t`Message from`}
                 peerName={peer}
-                onClick={() =>
-                  onOpenPeerMessages({ botId: message.botId, peerBotId, peerBotName: peer })
+                onClick={(event) =>
+                  onOpenPeerMessages(
+                    { receiptId, botId: message.botId, peerBotId, peerBotName: peer },
+                    event.currentTarget,
+                  )
                 }
               />
             );

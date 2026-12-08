@@ -46,6 +46,10 @@ msgstr "无法预览 OpenAPI。"
 msgid "Could not update the selection."
 msgstr "无法更新所选文件。"
 
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Couldn’t load earlier messages."
+msgstr "无法加载更早的消息。"
+
 #: src/lib/openapi-diagnostic.ts
 msgid "External references are not supported."
 msgstr "不支持外部引用。"
@@ -58,9 +62,17 @@ msgstr "导入 OpenAPI"
 msgid "Installation pending."
 msgstr "正在等待安装。"
 
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Loading messages…"
+msgstr "正在加载消息…"
+
 #: src/components/integrations/OpenApiImportReview.tsx
 msgid "Not imported"
 msgstr "未导入"
+
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Open chat with {peerBotName}"
+msgstr "打开与 {peerBotName} 的对话"
 
 #: src/pages/PluginsOverlay.tsx
 msgid "Preview"
@@ -86,6 +98,14 @@ msgstr "可导入"
 #: src/components/computer/ComputerStorage.tsx
 msgid "Files stay in place."
 msgstr "文件会保留在原处。"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Replied {time} · waiting for the next reply"
+msgstr "{time} 已回复 · 等待下一条回复"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Replied {time}"
+msgstr "{time} 已回复"
 
 #: src/components/computer/ComputerStorage.tsx
 msgid "Selection expired. Diagnose storage again."
@@ -142,6 +162,14 @@ msgstr "无法安全发送此参数。"
 #: src/lib/openapi-diagnostic.ts
 msgid "Use one JSON or YAML OpenAPI document."
 msgstr "请使用单个 JSON 或 YAML OpenAPI 文档。"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Waiting for reply"
+msgstr "等待回复"
+
+#: src/pages/PeerMessagesPanel.tsx
+msgid "Waiting for {peerBotName}…"
+msgstr "正在等待 {peerBotName}…"
 
 #. placeholder {0}: group.entries.length
 #: src/pages/ModelSettingsOverlay.tsx
