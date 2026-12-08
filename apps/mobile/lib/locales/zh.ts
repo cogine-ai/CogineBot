@@ -1,5 +1,5 @@
 export const ZH_MESSAGES: Record<string, string> = {
-  "Needs you": "等你决定",
+  "Needs you": "需要你接管",
   "Ready to check": "可验收",
   Stuck: "卡住",
   Proposal: "提议",

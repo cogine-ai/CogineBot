@@ -3661,7 +3661,7 @@ msgstr "需要接管"
 #: src/lib/roster-status.ts
 #: src/pages/Shell.tsx
 msgid "Needs you"
-msgstr ""
+msgstr "需要你接管"
 
 #: src/pages/shell/bot-panel.tsx
 msgid "New bot"

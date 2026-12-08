@@ -5,6 +5,7 @@ import {
   captureScreenshot,
   completeOnboarding,
   createNamedBot,
+  openUserSettings,
   realSandboxTimeout,
   rpc,
   signup,
@@ -92,9 +93,19 @@ test("needs-you computer card opens a group member bot computer", async ({ page 
   await expect(open).toHaveText("Open");
   await captureScreenshot(page, testInfo, "computer-needs-you-card-group");
 
+  const settings = await openUserSettings(page);
+  await settings.getByTestId("ui-locale-select").click();
+  await settings.getByRole("option", { name: "简体中文", exact: true }).click();
+  // Reload the same history with the saved language preference.
+  await page.goto(`/app/g/${group.id}`);
+  await expect(card.getByText("需要你接管", { exact: true })).toBeVisible();
+  await captureScreenshot(page, testInfo, "computer-needs-you-card-group-zh-cn");
+
   await open.click();
   await expect(page).toHaveURL(new RegExp(`/app/g/${group.id}`));
-  await expect(page.getByRole("button", { name: "Close computer" })).toBeVisible();
+  await expect(
+    page.getByTestId("computer-chrome").getByText("需要你接管", { exact: true }),
+  ).toBeVisible();
   await expect(page.getByTestId("computer-viewport")).toBeVisible();
   await expectSidebarEdgeClickReachesComputer(page);
   await captureScreenshot(page, testInfo, "computer-needs-you-card-group-open");

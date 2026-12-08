@@ -62,7 +62,7 @@ export function ComputerCard({
             { color: block.state === "Needs you" ? tokens.warning : tokens.success },
           ]}
         >
-          {block.state}
+          {block.state === "Needs you" ? t("Needs you") : block.state}
         </Text>
       </View>
       {block.text ? (
