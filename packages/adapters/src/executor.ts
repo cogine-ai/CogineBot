@@ -782,7 +782,7 @@ import {
 import { createWebProvider } from "./web-provider-factory.js";
 import { withAbort } from "./web-ssrf.js";
 import { webFetchFromTool, webSearchFromTool } from "./web-tools.js";
-import type { WorkPool, WorkPoolOwnerNotice } from "./work-pool.js";
+import type { WorkPoolOwnerNotice, WorkPoolToolCapability } from "./work-pool.js";
 import { workPoolNoticeCoveredByTurnNotification } from "./work-pool.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
 
@@ -973,7 +973,9 @@ export interface ExecutorDeps {
   jobs: JobPublisher;
   /** Publishes board-change signals and wakes ticket owners; absent disables both. */
   onTicketChange?: TicketChangeNotifier;
-  workPool?: WorkPool;
+  workPool?: WorkPoolToolCapability;
+  /** Current service/process name (e.g. rakazo-api, rakazo-worker) for execution diagnostics. */
+  processName?: string;
   ticketBoardEnabled?: boolean;
   /** Messaging surface; absent means zero identity queries and no chat prompts. */
   messaging?: { hasIdentity(botId: string): Promise<boolean> };
@@ -3409,6 +3411,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
         getLogger().info("run.work_pool_tools", {
           "run.id": runId,
           "bot.id": bot.id,
+          process: deps.processName ?? workerId,
+          workerId,
           trigger: run.trigger,
           fence,
           workPoolConfigured: Boolean(deps.workPool),
