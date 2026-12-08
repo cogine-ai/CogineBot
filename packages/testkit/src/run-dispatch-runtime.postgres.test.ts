@@ -1022,6 +1022,7 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
         const sent = await rpc<{ runId: string }>(handles, seeded.cookie, "threads/send", {
           botId: seeded.botId,
           text: choice,
+          replyToMessageId: card.message.id,
           clientNonce: answerNonce,
         });
         expect(sent.runId).toBe(targetRunId);

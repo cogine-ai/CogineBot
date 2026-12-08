@@ -5,6 +5,7 @@ import {
   BOT_SECRET_HTTP_REQUEST_KIND,
   callClientNonce,
   formatBotSecretHttpApprovalDetail,
+  ONCE_ROUTINE_CRON,
   runSecretKind,
 } from "@rakazo/core";
 import {
@@ -24,7 +25,7 @@ import {
   loadT3ContinuationContext,
 } from "../../adapters/src/t3-thread-binding.js";
 import { taskCatalogFromTool } from "../../adapters/src/task-catalog.js";
-import { loadTaskOwnerMessages } from "../../adapters/src/task-context.js";
+import { loadTaskOwnerMessages, taskOwnerMessageContext } from "../../adapters/src/task-context.js";
 
 const enabled = process.env.VERIFY_DATABASE === "1" && Boolean(process.env.DATABASE_URL);
 
@@ -363,16 +364,15 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
     });
   });
 
-  it("links a named owner correction to the following T3 wake without a new dispatch", async () => {
-    const f = await fixture();
+  async function grantOwnerMembership(fixtureScope: { spaceId: string; userId: string }) {
     const { organizationId } = await db.prisma.space.findUniqueOrThrow({
-      where: { id: f.spaceId },
+      where: { id: fixtureScope.spaceId },
     });
     await db.prisma.member.create({
       data: {
         id: randomUUID(),
         organizationId,
-        userId: f.userId,
+        userId: fixtureScope.userId,
         role: "owner",
         createdAt: new Date(),
       },
@@ -380,13 +380,18 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
     await db.prisma.spaceMember.create({
       data: {
         id: randomUUID(),
-        spaceId: f.spaceId,
+        spaceId: fixtureScope.spaceId,
         organizationId,
-        userId: f.userId,
+        userId: fixtureScope.userId,
         role: "owner",
         createdAt: new Date(),
       },
     });
+  }
+
+  it("links a named owner correction to the following T3 wake without a new dispatch", async () => {
+    const f = await fixture();
+    await grantOwnerMembership(f);
     const scope = { spaceId: f.spaceId, userId: f.userId, botId: f.botId, threadId: f.threadId };
     await db.prisma.run.update({ where: { id: f.run.id }, data: { status: "completed" } });
     const binding = (title: string, t3ThreadId: string) =>
@@ -469,6 +474,171 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
     ).toEqual([expect.objectContaining({ text: correction })]);
   });
 
+  it("includes an owner correction in the input for a scheduled check on a completed T3 thread", async () => {
+    const f = await fixture();
+    const scope = { spaceId: f.spaceId, userId: f.userId, botId: f.botId, threadId: f.threadId };
+    await db.prisma.run.update({ where: { id: f.run.id }, data: { status: "completed" } });
+    const target = await db.prisma.t3ThreadBinding.create({
+      data: {
+        ...scope,
+        title: "Q2 Export format",
+        t3ThreadId: "export-format",
+        serverId: "fixture-t3",
+        status: "completed",
+        terminalRunId: "finished-executor",
+        watching: false,
+      },
+    });
+    const check = await db.prisma.routine.create({
+      data: {
+        ...scope,
+        name: "Read verification",
+        prompt: "Read verification",
+        t3ThreadId: target.t3ThreadId,
+        active: true,
+        nextRunAt: new Date(Date.now() + 60000),
+        crons: [ONCE_ROUTINE_CRON],
+      },
+    });
+    const correction = "Q2先暂停发布。";
+    const sent = await f.send(correction);
+    const owner = await db.prisma.message.findUniqueOrThrow({
+      where: { threadId_seq: { threadId: f.threadId, seq: sent.seq } },
+    });
+    await db.prisma.run.update({ where: { id: sent.runId! }, data: { status: "completed" } });
+    await createThreadMessage(db.prisma, {
+      threadId: f.threadId,
+      botId: f.botId,
+      runId: sent.runId,
+      role: "bot",
+      blocks: [{ kind: "text", text: "Understood." }],
+    });
+    const checkRun = await db.prisma.run.create({
+      data: {
+        ...scope,
+        taskId: f.task.id,
+        routineId: check.id,
+        trigger: "routine",
+        status: "queued",
+      },
+    });
+    const continuation = await loadT3ContinuationContext(db.prisma, checkRun);
+    expect(continuation?.bindingId).toBe(target.id);
+    const ownerMessages = await loadTaskOwnerMessages(
+      db.prisma,
+      scope,
+      continuation?.ownerMessageIds ?? [],
+    );
+    expect(taskOwnerMessageContext(ownerMessages)).toContain(
+      JSON.stringify({ id: owner.id, text: correction }),
+    );
+
+    const duplicate = await db.prisma.t3ThreadBinding.create({
+      data: {
+        ...scope,
+        title: "Q2 Report import",
+        t3ThreadId: "another-task",
+        serverId: "fixture-t3",
+      },
+    });
+    const ambiguous = await f.send("Q2需要更多样本。");
+    const ambiguousMessage = await db.prisma.message.findUniqueOrThrow({
+      where: { threadId_seq: { threadId: f.threadId, seq: ambiguous.seq } },
+    });
+    const attached = await db.prisma.t3ThreadBinding.findMany({
+      where: {
+        id: { in: [target.id, duplicate.id] },
+        ownerMessageIds: { has: ambiguousMessage.id },
+      },
+    });
+    expect(attached).toEqual([]);
+  });
+
+  it("keeps a named correction out of a sibling T3 thread and unrelated running chat", async () => {
+    const f = await fixture();
+    await grantOwnerMembership(f);
+    const scope = { spaceId: f.spaceId, userId: f.userId, botId: f.botId, threadId: f.threadId };
+    await db.prisma.run.update({
+      where: { id: f.run.id },
+      data: { status: "running", origin: "human" },
+    });
+    const request = await db.prisma.run.create({
+      data: {
+        ...scope,
+        taskId: f.task.id,
+        trigger: "bot_message",
+        status: "completed",
+        origin: "bot_peer",
+      },
+    });
+    const [target, sibling] = await Promise.all(
+      ["Q2 Export", "Q3 Preview"].map((title) =>
+        db.prisma.t3ThreadBinding.create({
+          data: {
+            ...scope,
+            title,
+            t3ThreadId: title,
+            serverId: "fixture-t3",
+            requestRunId: request.id,
+          },
+        }),
+      ),
+    );
+    const correction = "Q2 should use the compact layout.";
+    const sent = await f.send(correction);
+    expect(sent.runId).toBeDefined();
+    expect(sent.runId).not.toBe(f.run.id);
+    const owner = await db.prisma.message.findUniqueOrThrow({
+      where: { threadId_seq: { threadId: f.threadId, seq: sent.seq } },
+    });
+    expect(owner.runId).toBe(sent.runId);
+    expect(
+      await db.prisma.steeringMessage.findFirst({ where: { messageId: owner.id } }),
+    ).toBeNull();
+    await expect(
+      db.prisma.run.findUniqueOrThrow({ where: { id: f.run.id } }),
+    ).resolves.toMatchObject({
+      ownerMessageIds: [],
+    });
+    for (const binding of [target!, sibling!]) {
+      const wake = await applyT3Observation(
+        {
+          prisma: db.prisma,
+          jobs: { enqueue: f.enqueue } as never,
+          events: { notify: f.notify } as never,
+        },
+        binding.id,
+        {
+          source: "push",
+          title: binding.title,
+          status: "completed",
+          latestRunId: binding.id,
+          activeRunId: null,
+          pending: null,
+          latestMessage: { text: "Complete", role: "assistant" },
+        },
+      );
+      expect(wake?.woke).toBe(true);
+      const saved = await db.prisma.t3ThreadBinding.findUniqueOrThrow({
+        where: { id: binding.id },
+      });
+      const run = await db.prisma.run.findUniqueOrThrow({ where: { id: saved.wakeRunId! } });
+      const context = await loadT3ContinuationContext(db.prisma, run);
+      const ownerMessages = await loadTaskOwnerMessages(
+        db.prisma,
+        scope,
+        context?.ownerMessageIds ?? [],
+      );
+      if (binding.id === target!.id) {
+        expect(ownerMessages).toContainEqual(
+          expect.objectContaining({ id: owner.id, text: correction }),
+        );
+      } else {
+        expect(ownerMessages).toEqual([]);
+      }
+    }
+  });
+
   it.each([false, true])(
     "keeps obsolete T3 wake replies out of a new board task (board: %s)",
     async (board) => {
@@ -545,7 +715,7 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
     },
   );
 
-  it("answers only the latest pending question and carries its question with the answer", async () => {
+  it("leaves both questions pending until the owner names one", async () => {
     const f = await fixture();
     const identity = { spaceId: f.spaceId, userId: f.userId, botId: f.botId, threadId: f.threadId };
     const task = await db.prisma.task.create({
@@ -562,7 +732,10 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
       role: "bot",
       blocks: [{ kind: "ask", text: question, status: "pending" }],
     });
-    expect((await f.send("Yes")).runIds).toEqual([other.id]);
+    const unrelated = await f.send("Prepare a report.");
+    expect(unrelated.runIds).not.toContain(other.id);
+    expect(unrelated.runIds).not.toContain(f.run.id);
+    expect((await f.send("Yes", undefined, undefined, nextCard.id)).runIds).toEqual([other.id]);
     expect((await db.prisma.run.findUniqueOrThrow({ where: { id: f.run.id } })).status).toBe(
       "waiting_input",
     );
@@ -671,9 +844,9 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
     expect(result.map(({ id }) => id)).toEqual([source.id, f.card.id]);
   });
 
-  it("answers the latest ordinary question on the same Run", async () => {
+  it("answers an ordinary question by replying to its card", async () => {
     const f = await fixture();
-    const sent = await f.send("Paris");
+    const sent = await f.send("Paris", undefined, undefined, f.card.id);
     expect(sent.runId).toBe(f.run.id);
     expect(await db.prisma.run.findUniqueOrThrow({ where: { id: f.run.id } })).toMatchObject({
       status: "queued",
@@ -813,15 +986,14 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
     expect(sent.runIds).toHaveLength(2);
     expect(sent.runIds).not.toContain(f.run.id);
     expect(await db.prisma.run.findUniqueOrThrow({ where: { id: f.run.id } })).toMatchObject({
-      status: "cancelled",
+      status: "waiting_input",
     });
     expect(await db.prisma.message.findUniqueOrThrow({ where: { id: f.card.id } })).toMatchObject({
       blocks: [
         {
           kind: "ask",
           text: "Which city?",
-          status: "answered",
-          answer: "Everyone, prepare the report.",
+          status: "pending",
         },
       ],
     });
@@ -950,7 +1122,7 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
           request: {},
         },
       });
-      expect((await f.send("continue")).runId).toBe(f.run.id);
+      expect((await f.send("continue", undefined, undefined, f.card.id)).runId).toBe(f.run.id);
       expect(await db.prisma.message.findUniqueOrThrow({ where: { id: f.card.id } })).toMatchObject(
         { blocks: [{ ...ordinary, status: "answered", answer: "continue" }, protectedAsk] },
       );

@@ -163,6 +163,7 @@ export async function recordT3ThreadBinding(
     stoppedAt: null,
     terminalRunId: null,
     pendingKey: null,
+    pendingRequestId: null,
     // The Bot acted on the thread, so whatever it was last woken for has reached it.
     ...NO_DELIVERY,
     // The executor's messages before this call are not news: a launch starts the thread, and a send
@@ -640,6 +641,8 @@ export async function applyT3Observation(
         ...(decision.patch.title ? { title: decision.patch.title.slice(0, 200) } : {}),
         terminalRunId: decision.patch.terminalRunId,
         pendingKey: decision.patch.pendingKey,
+        pendingRequestId: decision.patch.pendingRequestId,
+        pendingSequence: decision.patch.pendingSequence,
         watching,
         nextCheckAt,
         errorCount: 0,

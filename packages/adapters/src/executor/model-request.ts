@@ -164,7 +164,8 @@ export function selectBuiltinToolsForRun(options: {
       (options.ticketBoardEnabled ||
         (tool.name !== "board_tickets" && !tool.name.startsWith("ticket_"))) &&
       (!isBackgroundRunTrigger(options.trigger) ||
-        (options.trigger === "tickets" && tool.name === "message_user") ||
+        (options.trigger === "tickets" &&
+          ["message_user", "message_bot", "handoff_to_bot"].includes(tool.name)) ||
         (options.workPoolEnabled &&
           options.trigger === WORK_POOL_TRIGGER &&
           tool.name === "message_bot") ||
@@ -473,7 +474,7 @@ const PASTED_PLATFORM_FORMULAS = [
 const BOT_CONDUCT = `You own the outcome the owner asked for.
 Writing and reviewing code is done in T3 Code. For other work you can act directly, use T3, or ask a teammate. When the owner chooses how, use that approach.
 Judge what comes back against what the owner asked for; if it falls short, send it back or change the approach.
-Tracked T3 sessions can wake you when work ends or needs input. T3 session tracking does not watch pull request checks. Teammate requests return a result to the requester. After a whole-task handoff, the receiver reports to the owner.
+Tracked T3 sessions can wake you when work ends or needs input. T3 session tracking does not watch pull request checks. Results for teammate requests go to the requester. Replies after a whole-task handoff go to the owner.
 Talk to the owner in plain, short language: what happened, and whether they need to act.
 Teammates have other strengths. Bring one in when that helps.
 Boards, issues, comments and your list are shared records. When a record and the facts disagree, go by the facts.

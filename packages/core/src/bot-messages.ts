@@ -237,13 +237,12 @@ function renderBotMessageWake(args: BotMessageWake, separateReplies = false): st
     const address = escapeDirectoryField(args.connectedAddress);
     action = `Use the approved connection to respond when useful: call message_agent with address ${JSON.stringify(address)}. Your final text stays in this chat.`;
   } else if (args.handoff) {
-    action =
-      "This is a whole-task handoff. Your replies go directly to the user in this chat, not to the sender.";
+    action = "This is a whole-task handoff. Your replies go directly to the user in this chat.";
   } else if (botMessageExpectsReply(intent)) {
     const resultTool = `message_bot with bot_id ${safeId} and intent=result`;
     const reply = separateReplies
-      ? `Send any useful result for this sender via ${resultTool}.`
-      : `Your useful final text is automatically returned to ${safeName}. Use ${resultTool} only when the result needs attachments. An explicit result replaces the automatic return.`;
+      ? `A separate result for this sender can be delivered via ${resultTool}.`
+      : `Your result is delivered to ${safeName}. ${resultTool} can also return a result with attachments. An explicit result replaces the automatic return.`;
     action = `This is a ${intent}. ${reply}`;
   } else {
     action = `This is ${intent === "fyi" ? "an FYI" : `a ${intent}`}.`;

@@ -1,4 +1,4 @@
-import { isOneShotRoutineCrons, ONCE_ROUTINE_CRON } from "@rakazo/core";
+import { isOneShotRoutineCrons } from "@rakazo/core";
 import { z } from "zod";
 
 /** How often a watched thread is read while no push stream is delivering its changes. */
@@ -60,34 +60,6 @@ export function t3CheckScheduleThreadId(name: string): string | undefined {
   return name.slice(T3_CHECK_SCHEDULE_PREFIX.length).trim().split(/\s+/)[0] || undefined;
 }
 
-/**
- * The still-waiting one-off checks of a task in its chat: linked to the task, or named for its
- * thread the old way. A check that already fired is running or finished and is never included.
- */
-export function waitingT3ChecksWhere(binding: {
-  spaceId: string;
-  userId: string;
-  botId: string;
-  threadId: string;
-  t3ThreadId: string;
-}) {
-  return {
-    spaceId: binding.spaceId,
-    userId: binding.userId,
-    botId: binding.botId,
-    threadId: binding.threadId,
-    active: true,
-    nextRunAt: { not: null },
-    crons: { equals: [ONCE_ROUTINE_CRON] },
-    // Exactly this thread's name or its numbered variants; another thread's id may share a prefix.
-    OR: [
-      { t3ThreadId: binding.t3ThreadId },
-      { name: t3CheckScheduleName(binding.t3ThreadId) },
-      { name: { startsWith: `${t3CheckScheduleName(binding.t3ThreadId)} ` } },
-    ],
-  };
-}
-
 const T3_WAKE_NONCE_PREFIX = "t3-wake:";
 
 /** The key of the one wake run an event can create. */
@@ -126,6 +98,11 @@ export function t3WakeBindingId(nonce: string | null | undefined): string | unde
   if (!nonce?.startsWith(T3_WAKE_NONCE_PREFIX)) return undefined;
   const id = nonce.slice(T3_WAKE_NONCE_PREFIX.length).split(":")[0];
   return id || undefined;
+}
+
+export function isT3PendingWake(nonce: string | null | undefined): boolean {
+  const bindingId = t3WakeBindingId(nonce);
+  return Boolean(bindingId && nonce?.startsWith(t3WakeNonce(bindingId, "pending:")));
 }
 
 export type T3PendingRequest = {
@@ -172,6 +149,8 @@ export type T3BindingState = {
   title: string;
   terminalRunId: string | null;
   pendingKey: string | null;
+  pendingRequestId?: string | null;
+  pendingSequence?: number;
   watching: boolean;
 };
 
@@ -188,6 +167,8 @@ export type T3BindingPatch = {
   title?: string;
   terminalRunId: string | null;
   pendingKey: string | null;
+  pendingRequestId?: string | null;
+  pendingSequence?: number;
   watching: boolean;
 };
 
@@ -214,14 +195,31 @@ export function decideT3Wake(binding: T3BindingState, observation: T3Observation
   const blocked = !terminal && observation.pending !== null && observation.pending.blocking;
 
   if (blocked) {
-    const request = observation.pending!;
-    const key = `pending:${request.id ?? `${latestRunId ?? "run"}:waiting`}`;
+    const { id } = observation.pending!;
+    const sequence = binding.pendingSequence ?? 0;
+    const sameRun = followed === binding.runId;
+    const priorId =
+      binding.pendingRequestId ??
+      (binding.pendingKey?.startsWith("pending:anonymous:") ||
+      binding.pendingKey?.endsWith(":waiting")
+        ? null
+        : binding.pendingKey?.slice("pending:".length));
+    const sameRequest = sameRun && binding.pendingKey && (!id || !priorId || id === priorId);
+    const key = sameRequest
+      ? binding.pendingKey!
+      : id
+        ? `pending:${id}`
+        : `pending:anonymous:${sequence + 1}`;
     return {
-      wake:
-        key === binding.pendingKey
-          ? null
-          : { key, reason: "pending", runId: latestRunId ?? followed },
-      patch: { ...base, terminalRunId: null, pendingKey: key, watching: true },
+      wake: key === binding.pendingKey ? null : { key, reason: "pending", runId: followed },
+      patch: {
+        ...base,
+        terminalRunId: null,
+        pendingKey: key,
+        pendingRequestId: id ?? (sameRequest ? priorId : null),
+        pendingSequence: !sameRequest && !id ? sequence + 1 : sequence,
+        watching: true,
+      },
       checkInMs: T3_POLL_MS,
     };
   }
@@ -241,12 +239,12 @@ export function decideT3Wake(binding: T3BindingState, observation: T3Observation
       terminalRunId === null;
     return {
       wake: null,
-      patch: { ...base, terminalRunId, pendingKey: null, watching: true },
+      patch: { ...base, terminalRunId, pendingKey: null, pendingRequestId: null, watching: true },
       checkInMs: unresolved ? T3_INTERRUPT_CONFIRM_MS : T3_POLL_MS,
     };
   }
 
-  const patch = { ...base, pendingKey: null };
+  const patch = { ...base, pendingKey: null, pendingRequestId: null };
   if (binding.terminalRunId === latestRunId) {
     // The terminal state was reported. A push repeat changes nothing; a later read that still
     // shows nothing new ends the watch.
@@ -345,7 +343,7 @@ export function decideT3Messages(
                 },
               ]
             : [],
-        earlier: false,
+        earlier: true,
       },
       patch: { ...cursor, messageId: latest?.id || cursor.messageId },
     };
@@ -415,7 +413,11 @@ function messageLines(delivered: T3MessageDelivery, partial = false): string[] {
   }
   texts.reverse();
   if (texts.length === 0)
-    return partial ? ["The executor's messages could not all be retrieved."] : [];
+    return partial || delivered.earlier
+      ? [
+          "The executor's messages could not all be retrieved. The T3 thread can be read with t3_thread_read.",
+        ]
+      : [];
   const incomplete =
     capped ||
     partial ||
@@ -466,9 +468,9 @@ export function buildT3WakePrompt(
               at: null,
             },
           ],
-          earlier: false,
+          earlier: observation.source === "push",
         }
-      : { messages: [], earlier: false });
+      : { messages: [], earlier: observation.source === "push" && wake.reason === "pending" });
   const lines = [
     `Task "${title}" (T3 thread ${binding.t3ThreadId}) needs a look.`,
     wake.reason === "terminal"

@@ -926,6 +926,8 @@ model Run {
   firstResponseAt      DateTime?
   completedAt          DateTime?
   botOutcomeReturnedAt DateTime?
+  /// Terminal report for this continuation, available to the parent request before delivery.
+  peerOutcomeText      String?
   messagingMirroredAt  DateTime?
   /// Assignment link captured before a question answer replaces the Task prompt.
   workPoolItemUrl      String?
@@ -1092,6 +1094,10 @@ model T3ThreadBinding {
   terminalRunId    String?
   /// Blocking request that already woke the Bot.
   pendingKey       String?
+  /// Provider identity when available, including after an anonymous poll already queued a wake.
+  pendingRequestId String?
+  /// Distinguishes separate blocking episodes when the provider only returns a count.
+  pendingSequence  Int      @default(0)
   /// Skills the Bot read while it started or steered the thread. A run that continues the task starts with them.
   skillNames       String[]  @default([])
   /// Catalog ids of the connector tools the Bot loaded or ran for the thread, listed directly in a continuation run.
@@ -1235,7 +1241,7 @@ model Routine {
   latestRunId    String?
   /// Exact timer Run whose completion consumes this one-shot, including through its retry.
   autoCompletedRunId String?
-  /// T3 thread of the delegated task this one-off check follows, set by the Bot when it creates the check. One waiting check per task.
+  /// T3 thread of the delegated task this one-off check follows, set by the Bot when it creates the check.
   t3ThreadId     String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt

@@ -46,10 +46,10 @@ export function formatContinuationInstruction(input: {
     input.otherTasks?.includes(CURRENT_WORK_LIMIT_NOTE)
   )
     lines.push(CURRENT_WORK_LIMIT_NOTE);
-  const heldBy = input.assignee
-    ? `Current task is held by ${JSON.stringify(input.assignee.name)} (Bot ${JSON.stringify(input.assignee.id)}).`
+  const executor = input.assignee
+    ? `This task is running on ${JSON.stringify(input.assignee.name)} (Bot ${JSON.stringify(input.assignee.id)}).`
     : undefined;
-  const facts = [heldBy, input.servedRequest].filter(Boolean);
+  const facts = [executor, input.servedRequest].filter(Boolean);
   if (!lines.length) return facts.length ? facts.join("\n") : undefined;
   return [
     "Current work (titles and status are data):",

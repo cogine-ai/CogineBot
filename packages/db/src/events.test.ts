@@ -1887,6 +1887,7 @@ describe("answerWaitingRunWithTextInTransaction", () => {
         runId: "run-1",
         answeredByUserId: "user-1",
         answer: "Paris",
+        replyToMessageId: "message-1",
       }),
     ).resolves.toMatchObject({ threadId: "thread-1" });
     expect(tx.task.updateMany).toHaveBeenCalledWith({

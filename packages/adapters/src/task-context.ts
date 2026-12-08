@@ -86,7 +86,9 @@ export async function loadTaskOwnerMessages(
 }
 
 export function taskOwnerMessageContext(messages: readonly OwnerMessage[]): string | undefined {
-  const lines = messages.filter(({ text }) => text.trim()).map(({ text }) => JSON.stringify(text));
+  const lines = messages
+    .filter(({ text }) => text.trim())
+    .map(({ id, text }) => JSON.stringify({ id, text }));
   if (!lines.length) return undefined;
   return [
     "Verified owner messages and decisions linked to this task, oldest first.",

@@ -2,7 +2,10 @@ import type { MessageBlock } from "@rakazo/contracts";
 import { ACTIVE_RUN_STATUSES, botMessageExpectsReply } from "@rakazo/core";
 import type { Prisma } from "./client.js";
 
-type Store = Pick<Prisma.TransactionClient, "run" | "scratchpadItem" | "t3ThreadBinding">;
+type Store = Pick<
+  Prisma.TransactionClient,
+  "routine" | "run" | "scratchpadItem" | "t3ThreadBinding"
+>;
 type OwnerScope = { spaceId: string; userId: string };
 
 type TrackedWork = {
@@ -22,9 +25,22 @@ type TrackedWork = {
 type WorkLink = Pick<TrackedWork, "id" | "kind" | "workPoolRunId">;
 
 export async function loadTrackedWork(db: Store, scope: OwnerScope): Promise<TrackedWork[]> {
+  const pendingChecks = await db.routine?.findMany({
+    where: { ...scope, active: true, t3ThreadId: { not: null }, nextRunAt: { not: null } },
+    select: { botId: true, threadId: true, t3ThreadId: true },
+  });
   const [bindings, holdings, peers] = await Promise.all([
     db.t3ThreadBinding?.findMany({
-      where: { ...scope, watching: true, stoppedAt: null },
+      where: {
+        ...scope,
+        stoppedAt: null,
+        OR: [
+          { watching: true },
+          ...(pendingChecks ?? []).flatMap(({ botId, threadId, t3ThreadId }) =>
+            threadId && t3ThreadId ? [{ botId, threadId, t3ThreadId }] : [],
+          ),
+        ],
+      },
       select: {
         id: true,
         botId: true,
@@ -84,6 +100,7 @@ export async function loadTrackedWork(db: Store, scope: OwnerScope): Promise<Tra
     ...holdings.map(({ wakeRunId, ...holding }) => ({
       ...holding,
       kind: "holding" as const,
+      wakeRunId,
       runIds: [wakeRunId],
     })),
     ...peers.flatMap(({ sourceMessage, parentRunId, task, origin, ...run }): TrackedWork[] => {
@@ -111,12 +128,13 @@ export async function loadTrackedWork(db: Store, scope: OwnerScope): Promise<Tra
 
 function mentionsWork(text: string, work: TrackedWork): boolean {
   const title = work.title.trim().toLowerCase();
-  const shortLabel = title.match(/^[a-z]+\d+(?=$|[^\p{L}\p{N}_])/u)?.[0];
+  const shortLabel = title.match(/^[a-z]+\d+(?=$|[^\p{Script=Latin}\p{N}_])/u)?.[0];
   return [title.length >= 2 ? title : undefined, shortLabel, work.id, work.remoteId].some(
     (alias) => {
       if (!alias) return false;
       const literal = alias.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return new RegExp(`(^|[^\\p{L}\\p{N}_])${literal}(?=$|[^\\p{L}\\p{N}_])`, "u").test(text);
+      const word = /^[a-z0-9_-]+$/i.test(alias) ? "\\p{Script=Latin}\\p{N}_" : "\\p{L}\\p{N}_";
+      return new RegExp(`(^|[^${word}])${literal}(?=$|[^${word}])`, "u").test(text);
     },
   );
 }
@@ -125,19 +143,30 @@ function workLinks(work: TrackedWork): string[] {
   return [work.id, work.holdingId, work.requestRunId].filter((id): id is string => Boolean(id));
 }
 
-function relatedWork(work: readonly TrackedWork[], root: TrackedWork): TrackedWork[] {
-  const links = new Set(workLinks(root));
-  let size: number;
-  do {
-    size = links.size;
-    for (const item of work) {
-      const keys = workLinks(item);
-      if (keys.some((key) => links.has(key))) {
-        for (const key of keys) links.add(key);
-      }
-    }
-  } while (size !== links.size);
-  return work.filter((item) => links.has(item.id));
+/** Keep a single explicit reply linked to its unique executor and holding, without traversing siblings. */
+function quotedWork(work: readonly TrackedWork[], root: TrackedWork): TrackedWork[] {
+  const bindings = work.filter(
+    (item) =>
+      item.kind === "t3" &&
+      ((root.kind === "teammate" && item.requestRunId === root.id) ||
+        (root.kind === "holding" && item.holdingId === root.id)),
+  );
+  const binding = root.kind === "t3" ? root : bindings.length === 1 ? bindings[0] : undefined;
+  const holding =
+    binding?.holdingId &&
+    work.find((item) => item.kind === "holding" && item.id === binding.holdingId);
+  return [
+    ...new Set([root, binding, holding].filter((item): item is TrackedWork => Boolean(item))),
+  ];
+}
+
+function deliveryRunIds(work: TrackedWork[]) {
+  return new Set(
+    work.flatMap((item) => {
+      const id = item.kind === "t3" || item.kind === "holding" ? item.wakeRunId : item.id;
+      return id ? [id] : [];
+    }),
+  );
 }
 
 /** Resolve a reply target or a unique tracked work identifier without writing to it. */
@@ -181,7 +210,7 @@ export async function resolveOwnerMessageWork(
   if (message.namedWaitingRunId && reply && replyRunId === message.namedWaitingRunId) {
     // An exact current-chat run ID targets that run, even if it is only listed by the catalog.
     const related = new Map<string, WorkLink>(
-      quoted.flatMap((item) => relatedWork(work, item)).map((item) => [item.id, item]),
+      (quoted.length === 1 ? quotedWork(work, quoted[0]!) : []).map((item) => [item.id, item]),
     );
     if (!related.has(replyRunId)) related.set(replyRunId, { kind: "chat", id: replyRunId });
     return {
@@ -196,12 +225,15 @@ export async function resolveOwnerMessageWork(
     mentionsWork(message.text.toLowerCase(), item),
   );
   const matches = named.length ? named : quoted;
-  if (!matches[0]) return;
-  const related = relatedWork(work, matches[0]);
-  if (matches.some((match) => !related.includes(match))) return;
+  if (!matches.length) return;
+  if (matches.length !== 1) return { related: [], runIds: new Set<string>() };
+  const selected = matches[0]!;
+  const related = named.length ? [selected] : quotedWork(work, selected);
+  const runIds = deliveryRunIds([selected]);
   return {
     related,
-    runIds: new Set(related.flatMap(({ runIds }) => runIds.filter((id) => id !== null))),
+    runIds,
+    namedWaitingRunId: named.length === 1 ? [...runIds][0] : undefined,
   };
 }
 

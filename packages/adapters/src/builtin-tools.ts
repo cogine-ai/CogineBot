@@ -154,7 +154,7 @@ function scheduleCreateBranch(active: readonly (keyof typeof scheduleTimingSpecs
     t3ThreadId: {
       type: "string",
       description:
-        "For a check on a T3 task you delegated: that task's T3 threadId. One-time only. The check run continues that task, the platform keeps one waiting check per task (this one replaces an earlier one).",
+        "The T3 thread this one-time check continues. More than one check can be scheduled for a thread.",
     },
     startAt:
       activeNames.has("cron") || activeNames.has("every") ? startAtSpec : blankScheduleTiming,
@@ -406,7 +406,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "message_user",
     description:
-      "Send a short interim update in this chat without ending your turn. Use purpose human_action for the first update when the user will need to authorize access or participate. List the known actions together while you can still work. Ordinary updates wait one minute. Progress is limited, so use it for meaningful developments or a brief answer to a new message from the user. Keep it within 500 characters. Write your complete result in your normal final reply.",
+      "Send up to 500 characters to the user in this chat during a turn. Updates are rate-limited. In an owner turn, the first human_action update can be sent immediately.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1417,14 +1417,14 @@ export const builtinAgentTools: ConnectorTool[] = [
         },
         message: {
           type: "string",
-          description: "What to send. Send code, logs or other long content as files instead.",
+          description: "The text to deliver.",
         },
         files: {
           type: "array",
           items: { type: "string" },
           maxItems: ATTACHMENT_MAX_COUNT,
           description:
-            "Paths of files or folders on your computer to send with it. A bot on your computer reads them in place; one with its own computer gets copies, so zip a folder for it. Never paste file contents into message.",
+            "Paths of files or folders to send with the message. Bots on the same computer read them in place. Bots on other computers receive file copies; folders can be sent as archives.",
         },
         intent: {
           type: "string",
@@ -1434,7 +1434,7 @@ export const builtinAgentTools: ConnectorTool[] = [
         handoff: {
           type: "boolean",
           description:
-            "With request intent, transfer ownership of the whole task to the teammate. They report directly to the user in their own chat without returning their final answer to you.",
+            "With request intent, transfer the whole task to the teammate. Their replies go to the user in their own chat.",
         },
       },
       required: ["message"],
@@ -1499,7 +1499,7 @@ export const builtinAgentTools: ConnectorTool[] = [
           items: { type: "string" },
           maxItems: ATTACHMENT_MAX_COUNT,
           description:
-            "Paths of files or folders on your computer to send with it. A bot on your computer reads them in place; one with its own computer gets copies, so zip a folder for it. Never paste file contents into message.",
+            "Paths of files or folders to send with the message. Bots on the same computer read them in place. Bots on other computers receive file copies; folders can be sent as archives.",
         },
       },
       required: ["message"],

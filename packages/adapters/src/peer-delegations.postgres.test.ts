@@ -315,48 +315,59 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     }
   });
 
-  it("returns once when two T3 result carriers finish together", async () => {
-    const f = await fixture();
-    const delivery = await f.start((await f.request()).id);
-    const bindings = await Promise.all([
-      f.binding(f.tester, { requestRunId: delivery.id }),
-      f.binding(f.tester, { requestRunId: delivery.id }),
-    ]);
-    await f.finish(delivery.id);
-    await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "Started the work.");
-    expect(await f.coderInbox()).toHaveLength(0);
+  it.each([false, true])(
+    "returns both independent T3 verdicts (concurrent: %s)",
+    async (concurrent) => {
+      const f = await fixture();
+      const delivery = await f.start((await f.request()).id);
+      const bindings = await Promise.all([
+        f.binding(f.tester, { requestRunId: delivery.id }),
+        f.binding(f.tester, { requestRunId: delivery.id }),
+      ]);
+      await f.finish(delivery.id);
+      await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "Started the work.");
+      expect(await f.coderInbox()).toHaveLength(0);
 
-    const wakes = await Promise.all(
-      bindings.map(async (binding, index) => {
-        const wake = await f.startRun(f.tester, { trigger: "cloud_agent" });
-        await prisma.run.update({
-          where: { id: wake.id },
-          data: { peerRequestRunId: delivery.id },
-        });
-        await prisma.t3ThreadBinding.update({
-          where: { id: binding.id },
-          data: {
-            status: "completed",
-            terminalRunId: `executor-${index}`,
-            wakeKey: `terminal:executor-${index}`,
-            wakeRunId: wake.id,
-            wakeAttempts: 1,
-          },
-        });
-        return f.finish(wake.id);
-      }),
-    );
-    await Promise.all(
-      wakes.map((wake, index) =>
-        returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
-          continuationBindingId: bindings[index]!.id,
-          outcome: { text: "Verification finished.", intent: "result" },
+      const wakes = await Promise.all(
+        bindings.map(async (binding, index) => {
+          const wake = await f.startRun(f.tester, { trigger: "cloud_agent" });
+          await prisma.run.update({
+            where: { id: wake.id },
+            data: { peerRequestRunId: delivery.id },
+          });
+          await prisma.t3ThreadBinding.update({
+            where: { id: binding.id },
+            data: {
+              status: "completed",
+              terminalRunId: `executor-${index}`,
+              wakeKey: `terminal:executor-${index}`,
+              wakeRunId: wake.id,
+              wakeAttempts: 1,
+            },
+          });
+          return f.finish(wake.id);
         }),
-      ),
-    );
-    expect(await f.coderInbox()).toHaveLength(1);
-    expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
-  });
+      );
+      const verdicts = ["The schema check failed. Do not publish.", "The interface check passed."];
+      const report = (index: number) =>
+        returnDeferredPeerOutcome(f.deps, wakes[index]!, f.tester.bot, {
+          continuationBindingId: bindings[index]!.id,
+          outcome: { text: verdicts[index]!, intent: "result" },
+        });
+      if (concurrent) {
+        await Promise.all([report(0), report(1)]);
+      } else {
+        await report(0);
+        expect(await f.coderInbox()).toHaveLength(0);
+        await report(1);
+      }
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.received).toMatchObject({ intent: "result" });
+      for (const verdict of verdicts) expect(inbox[0]?.received?.text).toContain(verdict);
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+    },
+  );
 
   it("returns a teammate's verdict when its own T3 work ends, not when it dispatches", async () => {
     const f = await fixture();
@@ -507,7 +518,11 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     });
     expect(await f.coderInbox()).toEqual([]);
 
-    const blocked = await f.startRun(f.tester, { trigger: "cloud_agent" });
+    const blocked = await f.startRun(f.tester, {
+      trigger: "cloud_agent",
+      peerRequestRunId: delivery.id,
+      clientNonce: t3WakeAttemptNonce(t3.id, "pending:req-1", 1),
+    });
     await prisma.t3ThreadBinding.update({
       where: { id: t3.id },
       data: { pendingKey: "pending:req-1", wakeKey: "pending:req-1", wakeRunId: blocked.id },
@@ -610,7 +625,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       expect.objectContaining({
         received: expect.objectContaining({
           intent: "result",
-          text: "Confirmed that the fixture passed.",
+          text: "T3 finished checking the changes.\n\nConfirmed that the fixture passed.",
         }),
       }),
     ]);

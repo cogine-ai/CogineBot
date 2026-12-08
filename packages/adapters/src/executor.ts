@@ -720,7 +720,7 @@ import {
   T3_BINDING_TOOLS,
   T3_STOP_TOOL,
 } from "./t3-thread-binding.js";
-import { t3WakeBindingId } from "./t3-thread-wake.js";
+import { isT3PendingWake, t3WakeBindingId } from "./t3-thread-wake.js";
 import { recordT3CheckFailure } from "./t3-wake-delivery.js";
 import {
   continueRunClaimFence,
@@ -2224,6 +2224,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
       let dispatchHandedOff = false;
       let quotaAdmissionConsumed = false;
       let openedModelStream = false;
+      let reportedComputerBusy = false;
       let unstartedComputerToolId: string | undefined;
       let unstartedComputerEffectId: string | undefined;
       try {
@@ -3691,7 +3692,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
         let scriptCompleted = false;
         let narrationStatusShowing = false;
         const pendingConnectionNarration = new Map<string, string>();
-        let pendingPeerStatusMessage = "";
         let progressWrites = Promise.resolve();
         const serializeProgress = <T>(write: () => Promise<T>): Promise<T> => {
           const pending = progressWrites.then(write);
@@ -3815,23 +3815,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             (allowSilentPeerStatus && !options?.beforeHumanInput)
           )
             return;
-          let narration = takeMidTurnNarration();
-          if (allowSilentPeerStatus && pendingPeerStatusMessage) {
-            const update = clampUserProgressMessage(
-              redactReplyAfterProgress(
-                pendingPeerStatusMessage,
-                [],
-                precedingProgress(),
-                runSecrets,
-              ).text,
-            );
-            pendingPeerStatusMessage = "";
-            if (isExactNoResponse(narration)) narration = "";
-            if (update && !narration.includes(update)) {
-              narration = narration ? `${narration}\n\n${update}` : update;
-            }
-          }
-          await publishTakenNarration(narration, options);
+          await publishTakenNarration(takeMidTurnNarration(), options);
         };
         const flushConnectionNarration = async (executionId: string) => {
           const text = pendingConnectionNarration.get(executionId);
@@ -9510,12 +9494,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (name === "message_user") {
             const rawMessage = String(args.message ?? "").trim();
             if (!rawMessage) return finish({ error: "message is required" });
-            if (allowSilentPeerStatus) {
-              if (!isExactNoResponse(rawMessage)) {
-                pendingPeerStatusMessage = redactSecrets(rawMessage, runSecrets);
-              }
-              return finish({ ok: true, sent: false });
-            }
             return serializeProgress(async () => {
               const nonce = `${USER_PROGRESS_CLIENT_NONCE_PREFIX}${runId}:tool:${createHash("sha256").update(executionId).digest("hex")}`;
               const replay = progressNonces.has(nonce);
@@ -9534,7 +9512,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 ? {
                     ok: true,
                     truncated: true,
-                    note: "The user saw only the first 500 characters of this progress update. Put your complete answer in your normal final reply.",
+                    note: "The update was limited to 500 characters.",
                   }
                 : { ok: true };
               if (replay) return finish(result);
@@ -9547,8 +9525,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   ok: true,
                   sent: false,
                   note: midTurnProgressBudgetUsed(progressSinceBudgetStart())
-                    ? "The progress budget is used. Continue working and deliver the result in your normal final reply."
-                    : "This update was too early to send. Continue working and deliver the result in your normal final reply.",
+                    ? "The progress budget is used."
+                    : "This update was too early to send.",
                 });
               }
               let published = false;
@@ -9944,37 +9922,46 @@ export function createRunExecutor(deps: ExecutorDeps) {
               t3Route.resourceId &&
               T3_BINDING_TOOLS.has(t3Route.toolName)
             ) {
-              // Watching is best effort; a failure here must not undo the finished call.
-              await recordT3ThreadBinding(
-                { prisma: deps.prisma, jobs: deps.jobs, events: deps.events },
-                {
-                  spaceId: run.spaceId,
-                  userId: run.userId,
-                  botId: bot.id,
-                  threadId: thread.id,
-                  serverId: t3Route.resourceId,
-                  workPoolRunId: workPoolRoot,
-                  ...(workPoolBindingId && { workPoolWakeBindingId: workPoolBindingId }),
-                  toolName: t3Route.toolName,
-                  args: dispatchCall.args,
-                  result,
-                  sourceRunId: run.id,
-                  ...(taskHoldingId ? { holdingId: taskHoldingId } : {}),
-                  ownerMessageIds:
-                    t3Route.toolName === T3_LAUNCH_TOOL ||
-                    t3Route.resourceId !== continuation?.serverId ||
-                    dispatchCall.args.threadId !== continuation?.t3ThreadId
-                      ? taskOwnerMessageIds
-                      : taskOwnerMessageIds.filter(
-                          (id) => !continuation?.ownerMessageIds?.includes(id),
-                        ),
-                  requestRunId: (await servedRequestOnce())?.request.id,
-                },
-              ).catch((error) =>
-                getLogger().warn("T3 thread watch was not recorded", {
-                  reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
-                }),
+              // Retry registration from the receipt. The remote operation already completed.
+              const serverId = t3Route.resourceId;
+              const requestRunId = (await servedRequestOnce())?.request.id;
+              const registered = await withTransactionRetry(() =>
+                recordT3ThreadBinding(
+                  { prisma: deps.prisma, jobs: deps.jobs, events: deps.events },
+                  {
+                    spaceId: run.spaceId,
+                    userId: run.userId,
+                    botId: bot.id,
+                    threadId: thread.id,
+                    serverId,
+                    workPoolRunId: workPoolRoot,
+                    ...(workPoolBindingId && { workPoolWakeBindingId: workPoolBindingId }),
+                    toolName: t3Route.toolName,
+                    args: dispatchCall.args,
+                    result,
+                    sourceRunId: run.id,
+                    ...(taskHoldingId ? { holdingId: taskHoldingId } : {}),
+                    ownerMessageIds:
+                      t3Route.toolName === T3_LAUNCH_TOOL ||
+                      t3Route.resourceId !== continuation?.serverId ||
+                      dispatchCall.args.threadId !== continuation?.t3ThreadId
+                        ? taskOwnerMessageIds
+                        : taskOwnerMessageIds.filter(
+                            (id) => !continuation?.ownerMessageIds?.includes(id),
+                          ),
+                    requestRunId,
+                  },
+                ),
+              ).then(
+                (id) => Boolean(id),
+                () => false,
               );
+              if (!registered) {
+                return {
+                  receipt: result,
+                  note: "T3 accepted the call, but the platform could not register a wake for this thread.",
+                };
+              }
             }
             if (
               connectorOutcome === "result" &&
@@ -10093,6 +10080,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               runComputer.failedWith(error)
             ) {
               runComputer.retryBusyStart(error);
+              reportedComputerBusy = true;
               const result = { error: "Computer is busy. This tool did not run." };
               return finishFailure ? await finishFailure(result, "error") : result;
             }
@@ -10846,8 +10834,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   // Take the prior narration out of the reply before the new window starts.
                   if (historyEvidence === undefined) {
                     const narration = takeMidTurnNarration();
-                    if (allowSilentPeerStatus) pendingPeerStatusMessage = "";
-                    else await showNarrationStatus(narration);
+                    if (!allowSilentPeerStatus) await showNarrationStatus(narration);
                   }
                   progressStartedAt = startedAt;
                   progressBudgetStart = midTurnUserTexts.length;
@@ -11368,6 +11355,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
             run.trigger === "bot_message"
               ? botMessageOutcomeFromMidTurn(text, midTurnUserTexts)
               : null;
+          const deferredOutcome =
+            continuation?.bindingId || (run.origin === "peer_return" && run.peerRequestRunId)
+              ? botMessageOutcomeFromMidTurn(text, midTurnUserTexts)
+              : null;
           const reportNote = workPoolReportNote(reportStatus);
           if (reportNote) blocks.push({ kind: "text", text: reportNote });
           const completed = await deps.events.finalizeRun({
@@ -11382,6 +11373,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
             outcome: "completed",
             ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
             blocks,
+            ...(run.peerRequestRunId &&
+              (continuation?.bindingId || run.origin === "peer_return") &&
+              !isT3PendingWake(run.clientNonce) && {
+                peerOutcomeText: deferredOutcome?.intent === "result" ? deferredOutcome.text : "",
+              }),
             ...(run.trigger === WORK_POOL_TRIGGER &&
               !historyRevoked &&
               historyEvidence === undefined && {
@@ -11408,7 +11404,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (continuation?.bindingId || (run.origin === "peer_return" && run.peerRequestRunId)) {
             peerResultSettled = await returnDeferredPeerOutcome(deps, run, bot, {
               continuationBindingId: continuation?.bindingId,
-              outcome: botMessageOutcomeFromMidTurn(text, midTurnUserTexts),
+              outcome: deferredOutcome,
             }).catch((error) => {
               getLogger().error("deferred peer result return", error);
               return false;
@@ -11536,7 +11532,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           }
           if (
-            error instanceof ModelOutputRecoveryError &&
+            (error instanceof ModelOutputRecoveryError || reportedComputerBusy) &&
             historyEvidence === undefined &&
             !handedOff &&
             run.trigger !== WORK_POOL_TRIGGER &&

@@ -183,16 +183,37 @@ describe("T3 wake decisions", () => {
       expect(decision.wake).toBeNull();
     });
 
-    it("falls back to the run when a read cannot name the request", () => {
-      const decision = decideT3Wake(
-        binding,
-        observation({
-          source: "read",
-          status: "waiting",
-          pending: { id: null, kind: null, blocking: true, userOnly: false },
-        }),
-      );
-      expect(decision.wake?.key).toBe("pending:run-1:waiting");
+    it("deduplicates push and count-only reads in either order", () => {
+      const anonymous = observation({
+        source: "read",
+        status: "waiting",
+        pending: { id: null, kind: null, blocking: true, userOnly: false },
+      });
+      const identified = observation({ status: "waiting", pending });
+      for (const [first, second] of [
+        [anonymous, identified],
+        [identified, anonymous],
+      ] as const) {
+        const initial = decideT3Wake(binding, first);
+        expect(initial.wake).not.toBeNull();
+        const repeated = decideT3Wake({ ...binding, ...initial.patch }, second);
+        expect(repeated.wake).toBeNull();
+        expect(repeated.patch.pendingKey).toBe(initial.patch.pendingKey);
+        expect(repeated.patch.pendingRequestId).toBe(pending.id);
+      }
+    });
+
+    it("wakes again when a later count-only request blocks the same run", () => {
+      const blocked = observation({
+        source: "read",
+        status: "waiting",
+        pending: { ...pending, id: null },
+      });
+      const first = decideT3Wake(binding, blocked);
+      const resumed = decideT3Wake({ ...binding, ...first.patch }, observation());
+      const second = decideT3Wake({ ...binding, ...first.patch, ...resumed.patch }, blocked);
+      expect(first.wake?.key).toBe("pending:anonymous:1");
+      expect(second.wake?.key).toBe("pending:anonymous:2");
     });
   });
 
@@ -799,6 +820,25 @@ describe("executor messages", () => {
     const settled = decideT3Messages(plan.patch, finished, idle);
     expect(settled.deliver).toBeUndefined();
     expect(settled.patch).toEqual(plan.patch);
+  });
+
+  it("labels a push's latest message as a preview and points to the T3 thread", () => {
+    const pending = observation({
+      status: "waiting",
+      pending: { id: "request-1", kind: "user_input", blocking: true, userOnly: false },
+      latestMessage: { role: "assistant", text: "Preview of a report" },
+    });
+    const wake = { key: "pending:request-1", reason: "pending", runId: "run-1" } as const;
+    expect(
+      buildT3WakePrompt({ title: binding.title, t3ThreadId: "thread-1" }, wake, pending),
+    ).toContain("more text is available in the T3 thread through t3_thread_read");
+    expect(
+      buildT3WakePrompt({ title: binding.title, t3ThreadId: "thread-1" }, wake, {
+        ...pending,
+        latestMessage: null,
+        messagesIncomplete: true,
+      }),
+    ).toContain("The T3 thread can be read with t3_thread_read.");
   });
 
   it("does not repeat a message an earlier wake delivered when the run then ends", () => {

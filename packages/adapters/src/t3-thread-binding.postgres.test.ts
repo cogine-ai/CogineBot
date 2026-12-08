@@ -717,7 +717,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       ).toMatchObject({ bindingId });
     });
 
-    it("keeps one waiting check per task, replacing the earlier ones", async () => {
+    it("keeps independently scheduled checks for the same T3 task", async () => {
       const t = await setup();
       await t.bind("t3-a");
       await t.bind("t3-b");
@@ -742,24 +742,22 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         schedule: { delayMinutes: 600 },
       });
 
-      // The same name again is a replacement, not a clash.
-      const next = await linked(t, "t3-a", "Parser fix: look again", { delayMinutes: 30 });
-      const nextId = idOf(next);
-      expect(next).toMatchObject({ replaced: expect.arrayContaining([first]) });
-
+      const nextId = idOf(
+        await linked(t, "t3-a", "Parser fix: review output", { delayMinutes: 30 }),
+      );
       const ids = (
         await prisma.routine.findMany({ where: { spaceId: t.id }, select: { id: true } })
       ).map((row) => row.id);
-      expect(ids).not.toContain(first);
-      expect(ids).not.toContain("routineId" in legacy ? legacy.routineId : "none");
       expect(ids).toEqual(
         expect.arrayContaining([
+          first,
           nextId,
           otherTask,
+          "routineId" in legacy ? legacy.routineId : "none",
           "routineId" in unrelated ? unrelated.routineId : "none",
         ]),
       );
-      expect(t.cancelled).toEqual(expect.arrayContaining([`routine:${first}`]));
+      expect(t.cancelled).not.toContain(`routine:${first}`);
     });
 
     it("refuses a link to a repeating schedule or to a task this chat does not have", async () => {
@@ -774,7 +772,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(await prisma.routine.count({ where: { spaceId: t.id } })).toBe(0);
     });
 
-    it("keeps the waiting check when its replacement is refused", async () => {
+    it("keeps the waiting check when another check is refused", async () => {
       const t = await setup();
       await t.bind("t3-a");
       const waiting = idOf(await linked(t, "t3-a", "Parser fix: look again"));

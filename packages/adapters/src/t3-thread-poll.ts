@@ -193,6 +193,9 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
   });
 }
 
+const T3_WAKE_READ_CHAR_LIMIT = 256_000;
+const T3_WAKE_READ_ITEM_LIMIT = 1024;
+
 /** Read the executor messages and any continuation of a long text item before sending the wake. */
 async function readWakeMessages(
   read: T3ThreadReader,
@@ -202,6 +205,7 @@ async function readWakeMessages(
   let cursor = binding.messagePosition ?? -1;
   const items: NonNullable<z.infer<typeof T3ThreadReadResult>["items"]> = [];
   const signal = AbortSignal.timeout(30_000);
+  let characters = 0;
   while (!signal.aborted) {
     const page = await read(binding, { afterPosition: cursor, signal });
     if (!page.ok) return undefined;
@@ -212,6 +216,9 @@ async function readWakeMessages(
     for (const item of parsed.data.items) {
       if (item.type !== "assistant_message" && item.type !== "user_message") continue;
       if (item.position === undefined) return undefined;
+      characters += item.text?.length ?? 0;
+      if (characters > T3_WAKE_READ_CHAR_LIMIT || items.length >= T3_WAKE_READ_ITEM_LIMIT)
+        return undefined;
       if (item.type === "assistant_message" && item.itemId && item.textTruncated) {
         let offset = item.nextTextOffset;
         while (offset && !signal.aborted) {
@@ -225,6 +232,8 @@ async function readWakeMessages(
             ? next.data.items?.find(({ itemId }) => itemId === item.itemId)
             : undefined;
           if (!part?.text) break;
+          characters += part.text.length;
+          if (characters > T3_WAKE_READ_CHAR_LIMIT) return undefined;
           item.text = (item.text ?? "") + part.text;
           item.textTruncated = part.textTruncated;
           offset =

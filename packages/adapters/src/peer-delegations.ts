@@ -18,6 +18,7 @@ import { loadPeerSourceContexts, messageBot, peerRequestWorkInFlight } from "./b
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
 import { settlePeerDelivery } from "./collaboration-policy.js";
 import { CURRENT_WORK_LIMIT_NOTE, CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
+import { isT3PendingWake } from "./t3-thread-wake.js";
 
 /**
  * A teammate request whose recipient handed the work to its own executor. Its run is finished,
@@ -77,6 +78,7 @@ type PeerRunRef = {
   userId: string;
   trigger: string;
   origin?: string;
+  clientNonce?: string | null;
   sourceMessageId?: string | null;
   receivedOutsideMessage?: boolean | null;
   peerRequestRunId?: string | null;
@@ -205,7 +207,23 @@ export async function returnDeferredPeerOutcome(
 ): Promise<boolean> {
   const served = await servedPeerRequest(deps.prisma, run, input.continuationBindingId);
   if (!served?.deferred) return true;
+  if (isT3PendingWake(run.clientNonce)) return true;
   const { request, requesterId, requestReceiptId } = served;
+  // Older runs and failed wake retries also arrive through reconciliation.
+  await deps.prisma.run.updateMany({
+    where: {
+      id: run.id,
+      spaceId: request.spaceId,
+      botId: request.botId,
+      status: { in: ["completed", "failed", "cancelled"] },
+      peerOutcomeText: null,
+      OR: [{ peerRequestRunId: request.id }, { peerRequestRunId: null }],
+    },
+    data: {
+      peerRequestRunId: request.id,
+      peerOutcomeText: input.outcome?.intent === "result" ? input.outcome.text : "",
+    },
+  });
   if (request.status !== "completed" || !request.botOutcomeReturnedAt) return false;
   if (
     await peerRequestWorkInFlight(deps.prisma, request.id, {
@@ -232,10 +250,22 @@ export async function returnDeferredPeerOutcome(
     await settlePeerDelivery(deps, request.id, "completed");
     return true;
   }
-  const unreadable = await deps.prisma.t3ThreadBinding.findFirst({
-    where: { requestRunId: request.id, status: "unverified" },
-    select: { id: true },
-  });
+  const [unreadable, reports] = await Promise.all([
+    deps.prisma.t3ThreadBinding.findFirst({
+      where: { requestRunId: request.id, status: "unverified" },
+      select: { id: true },
+    }),
+    deps.prisma.run.findMany({
+      where: {
+        peerRequestRunId: request.id,
+        peerOutcomeText: { not: "" },
+        spaceId: request.spaceId,
+        botId: request.botId,
+      },
+      select: { peerOutcomeText: true },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    }),
+  ]);
   const outcome = await messageBot(
     deps,
     request,
@@ -247,7 +277,7 @@ export async function returnDeferredPeerOutcome(
           unreadable
             ? "The T3 watch stopped after repeated read failures. The outcome is unknown."
             : "",
-          input.outcome?.intent === "result" ? input.outcome.text : "",
+          ...reports.map(({ peerOutcomeText }) => peerOutcomeText),
         ]
           .filter(Boolean)
           .join("\n\n") ||

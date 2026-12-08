@@ -458,7 +458,7 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
       });
     });
 
-    it("settles a silent peer run without publishing a reply during reconciliation", async () => {
+    it("returns a recognizable result for a silent peer request during reconciliation", async () => {
       const f = await fixture();
       await f.send();
       const delivery = await prisma.run.findFirstOrThrow({ where: { botId: f.target.bot.id } });
@@ -474,7 +474,17 @@ describePostgres("Space collaboration dispatch boundaries (PostgreSQL)", () => {
       const reconciler = createJobReconciler({ prisma, jobs, events: createThreadEvents(prisma) });
       await reconciler.reconcileOnce();
       await reconciler.reconcileOnce();
-      expect(await prisma.run.count({ where: { parentRunId: delivery.id } })).toBe(0);
+      const returned = await prisma.run.findMany({
+        where: { parentRunId: delivery.id },
+        include: { sourceMessage: { select: { blocks: true } } },
+      });
+      expect(returned).toHaveLength(1);
+      expect(returned[0]?.sourceMessage?.blocks).toEqual([
+        expect.objectContaining({
+          intent: "result",
+          text: expect.stringContaining("without a final report"),
+        }),
+      ]);
       expect(await prisma.run.findUniqueOrThrow({ where: { id: delivery.id } })).toMatchObject({
         collaborationStatus: "completed",
         botOutcomeReturnedAt: expect.any(Date),

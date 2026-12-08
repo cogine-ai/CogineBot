@@ -180,14 +180,10 @@ chat; its name is free. The field is stored on the routine
 - only a one-time schedule can carry it, and only for a T3 task the Bot started
   in that chat;
 - a check run continues that task and may set the next check; no other routine run can create schedules;
-- one waiting check per task: a new linked check deletes the task's earlier
-  checks that are still waiting (linked, or named the old way), and the result
-  lists them in `replaced`. A check that already fired is left alone;
-- when a thread ends, the platform cancels the task's still-waiting checks,
-  linked or named for that thread, and no other.
+- a thread can have multiple checks. Each stays scheduled when the thread ends.
 
 Checks created before the field existed are still recognized by the name
-`T3 check:<T3 thread id> <n>`. The Bot is also taught to cancel checks itself.
+`T3 check:<T3 thread id> <n>`.
 
 ## Limits
 

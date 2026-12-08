@@ -712,8 +712,8 @@ export async function messageBot(
     delivered: message,
     ...(committed.workPoolReportStatus && { workPoolReportStatus: committed.workPoolReportStatus }),
     note: handoff
-      ? `${target.name} now owns the task and will report directly to the user.`
-      : `Sent to ${target.name}. Delivery is asynchronous. Continue independent work and send another update only if it adds something new.`,
+      ? `${target.name} received the task. Their replies go directly to the user.`
+      : `Sent to ${target.name}. Delivery is asynchronous.`,
   };
 }
 
@@ -787,7 +787,6 @@ export async function returnBotMessageOutcome(
     await markBotOutcomeReturned(deps.prisma, run.id);
     return true;
   }
-  if (!message && !current?.peerRequestRunId) return finish();
   for (const source of sources) {
     const alreadyReturned = sent.some((message) =>
       (Array.isArray(message.blocks) ? (message.blocks as MessageBlock[]) : []).some(
@@ -865,15 +864,12 @@ export async function peerRequestWorkInFlight(
       OR: [
         { origin: "bot_peer", collaborationStatus: "waiting_peer" },
         { origin: "peer_return", status: { in: [...ACTIVE_RUN_STATUSES] } },
-        ...(!options.currentRunId
-          ? [
-              {
-                status: "completed",
-                botOutcomeReturnedAt: null,
-                OR: [{ origin: "peer_return" }, { trigger: { in: ["cloud_agent", "work_pool"] } }],
-              },
-            ]
-          : []),
+        {
+          status: "completed",
+          botOutcomeReturnedAt: null,
+          ...(options.currentRunId && { peerOutcomeText: null }),
+          OR: [{ origin: "peer_return" }, { trigger: { in: ["cloud_agent", "work_pool"] } }],
+        },
       ],
     },
     select: { id: true },

@@ -64,7 +64,6 @@ import {
   lockSpaceModelSelection,
   Prisma,
   resolveOwnerMessageWork,
-  retireWaitingQuestionInTransaction,
   revokePendingRoutineRetries,
   touchGroupUpdatedAt,
   updateTaskConnectionSelection,
@@ -880,7 +879,10 @@ async function imageRecipientAdmission(
     )
       answered.push(run);
   }
-  const active = selectHeldRun(runs, directChat);
+  const active = selectHeldRun(
+    linkedWork ? runs.filter((run) => linkedWork.runIds.has(run.id)) : runs,
+    directChat,
+  );
   const receivesPrivateInput =
     active &&
     (steersUserMessage(active) ||
@@ -1033,7 +1035,7 @@ export async function threadImageInputStatus(
           select: imageAdmissionRunSelect,
         });
   const reply =
-    target.kind === "bot" && input.replyToMessageId
+    target.kind !== "draftGroup" && input.replyToMessageId
       ? await deps.prisma.message.findFirst({
           where: { id: input.replyToMessageId, threadId: target.threadId },
           select: { id: true, runId: true, blocks: true },
@@ -1326,7 +1328,6 @@ export async function sendThreadMessage(
               answer: waitingAnswer,
               ...answerContext,
               answerSourceMessageId: message.id,
-              beforeMessageSeq: message.seq,
               replyToMessageId: replyQuestionRunId ? replyToMessageId : undefined,
               targetsWaitingRun: linkedWork?.namedWaitingRunId === run.id,
             })
@@ -1335,7 +1336,6 @@ export async function sendThreadMessage(
             await updateTaskConnectionSelection(tx, actor, run.taskId, [
               mentionTargets.connectorMentionIds,
             ]);
-            // An implicit answer can match only the latest ordinary question card.
             break;
           }
         }
@@ -1374,7 +1374,10 @@ export async function sendThreadMessage(
           });
           return { message, runs: answered, eventSeq: event.seq, routineRuns };
         }
-        const active = selectHeldRun(activeRuns, true);
+        const active = selectHeldRun(
+          linkedWork ? activeRuns.filter((run) => linkedWork.runIds.has(run.id)) : activeRuns,
+          true,
+        );
         if (active) {
           await tx.steeringMessage.create({
             data: {
@@ -1519,7 +1522,13 @@ export async function sendThreadMessage(
             botId,
             imageRuns.filter((run) => run.botId === botId),
             deps.imageAdmission,
-            { lockConnection: true },
+            {
+              lockConnection: true,
+              replyQuestion:
+                replyQuestionRunId && replyToMessageId
+                  ? { runId: replyQuestionRunId, messageId: replyToMessageId }
+                  : undefined,
+            },
           );
           assertImageInputStatus(admission.status, botId);
           if (admission.modelPin) modelPins.set(botId, admission.modelPin);
@@ -1552,7 +1561,7 @@ export async function sendThreadMessage(
             answer: waitingAnswer,
             ...answerContext,
             answerSourceMessageId: message.id,
-            beforeMessageSeq: message.seq,
+            replyToMessageId: replyQuestionRunId === run.id ? replyToMessageId : undefined,
           });
           if (answered) {
             await updateTaskConnectionSelection(tx, actor, run.taskId, [
@@ -1561,14 +1570,6 @@ export async function sendThreadMessage(
             const queuedForBot = answeredByBotId.get(run.botId) ?? [];
             queuedForBot.push({ ...run, status: "queued" });
             answeredByBotId.set(run.botId, queuedForBot);
-          } else {
-            await retireWaitingQuestionInTransaction(tx, {
-              spaceId: actor.spaceId,
-              threadId: target.threadId,
-              botId: run.botId,
-              runId: run.id,
-              answer: ownerText,
-            });
           }
           continue;
         }

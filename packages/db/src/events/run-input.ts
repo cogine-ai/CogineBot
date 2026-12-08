@@ -27,7 +27,6 @@ import {
   isApprovalAskBlock,
   isCallClientNonce,
   isSecretAskBlock,
-  messageReaction,
   readBotSecretHttpEffect,
   releasedTakeoverComputerBlocks,
   resolveAskChoice,
@@ -693,28 +692,27 @@ async function commitAnswerRunInput(
     if (run.holdingId) {
       await tx.scratchpadItem.updateMany({ where: { ...scope, id: run.holdingId }, data });
     }
-    const sourceBindings = await tx.t3ThreadBinding?.findMany({
-      where: { ...scope, sourceRunId: input.runId },
-      select: { id: true },
-      take: 2,
-    });
-    if (
-      sourceBindings?.length === 1 ||
-      run.trigger === "cloud_agent" ||
-      run.trigger === "bot_message" ||
-      run.trigger === WORK_POOL_TRIGGER
-    ) {
-      await tx.t3ThreadBinding.updateMany({
-        where: {
-          ...scope,
-          OR: [
-            { wakeRunId: input.runId },
-            { requestRunId: run.peerRequestRunId ?? input.runId },
-            ...(sourceBindings?.length === 1 ? [{ id: sourceBindings[0]!.id }] : []),
-          ],
-        },
-        data,
+    if (tx.t3ThreadBinding) {
+      const wake = await tx.t3ThreadBinding.findFirst({
+        where: { ...scope, wakeRunId: input.runId },
+        select: { id: true },
       });
+      const bindings = wake
+        ? [wake]
+        : await tx.t3ThreadBinding.findMany({
+            where: {
+              ...scope,
+              OR: [{ sourceRunId: input.runId }, { requestRunId: input.runId }],
+            },
+            select: { id: true },
+            take: 2,
+          });
+      if (bindings.length === 1) {
+        await tx.t3ThreadBinding.updateMany({
+          where: { ...scope, id: bindings[0]!.id },
+          data,
+        });
+      }
     }
   }
   const stateEvent =
@@ -858,98 +856,7 @@ export async function answerDelegatedApproval(
   return "accepted";
 }
 
-/** The caller holds the thread row lock acquired while accepting the new user message. */
-export async function retireWaitingQuestionInTransaction(
-  tx: Prisma.TransactionClient,
-  input: { spaceId: string; threadId: string; botId: string; runId: string; answer: string },
-): Promise<boolean> {
-  const answer = input.answer.trim();
-  if (!answer) return false;
-  const where = {
-    id: input.runId,
-    spaceId: input.spaceId,
-    threadId: input.threadId,
-    botId: input.botId,
-    status: "waiting_input",
-  };
-  const run = await tx.run.findFirst({
-    where,
-    select: { taskId: true, userId: true, trigger: true },
-  });
-  if (!run) return false;
-  const messages = await tx.message.findMany({
-    where: { threadId: input.threadId, runId: input.runId, role: "bot" },
-    select: { id: true, seq: true, blocks: true },
-  });
-  const questions = [];
-  for (const message of messages) {
-    const parsed = MessageBlockSchema.array().safeParse(message.blocks);
-    if (!parsed.success) return false;
-    const pending = parsed.data.filter(
-      (block) => block.kind === "ask" && block.status !== "answered",
-    );
-    // Never implicitly dismiss credentials or authorize an external effect, even on a mixed card.
-    if (
-      pending.some(
-        (block) => block.kind === "ask" && (block.input === "secret" || block.approvalEffectId),
-      )
-    )
-      return false;
-    if (pending.length) {
-      questions.push({
-        id: message.id,
-        seq: message.seq,
-        blocks: askUserBatchQuestions(parsed.data)
-          ? parsed.data
-          : parsed.data.map((block) =>
-              pending.includes(block) ? { ...block, status: "answered" as const, answer } : block,
-            ),
-      });
-    }
-  }
-  if (!questions.length) return false;
-  const now = new Date();
-  const retired = await tx.run.updateMany({
-    where,
-    data: {
-      status: "cancelled",
-      ...(run.trigger === WORK_POOL_TRIGGER && { error: "question_retired" }),
-      completedAt: now,
-      checkpoint: null,
-      leaseOwner: null,
-      leaseExpiresAt: null,
-    },
-  });
-  if (retired.count !== 1) return false;
-  await clearEndedRunState(tx, [{ id: input.runId, userId: run.userId, spaceId: input.spaceId }]);
-  await tx.attempt.updateMany({
-    where: { runId: input.runId, status: "waiting_input" },
-    data: { status: "cancelled", finishedAt: now },
-  });
-  await tx.task.updateMany({
-    where: { id: run.taskId, runs: { none: { status: { in: [...ACTIVE_RUN_STATUSES] } } } },
-    data: { status: "cancelled" },
-  });
-  for (const question of questions) {
-    await tx.message.update({ where: { id: question.id }, data: { blocks: question.blocks } });
-    await appendEventInTransaction(tx, {
-      ...input,
-      type: "thread.message.updated",
-      allowCancelledRun: true,
-      payload: {
-        messageId: question.id,
-        messageSeq: question.seq,
-        role: "bot",
-        blocks: question.blocks,
-      },
-    });
-  }
-  if (run.trigger === WORK_POOL_TRIGGER) await writeWorkPoolConclusionInTransaction(tx, input);
-  await appendEventInTransaction(tx, { ...input, type: "run.cancelled", payload: {} });
-  return true;
-}
-
-/** Read-only eligibility for a targeted or immediately preceding ordinary question. */
+/** Read-only eligibility for an explicitly targeted ordinary question. */
 export async function eligibleWaitingTextAnswer(
   tx: Prisma.TransactionClient,
   input: {
@@ -961,7 +868,6 @@ export async function eligibleWaitingTextAnswer(
     taskPrompt?: string;
     choiceAnswer?: string;
     answerSourceMessageId?: string;
-    beforeMessageSeq?: number;
     targetsWaitingRun?: boolean;
     replyToMessageId?: string;
   },
@@ -977,22 +883,7 @@ export async function eligibleWaitingTextAnswer(
     return null;
   if (input.replyToMessageId)
     return input.replyToMessageId === found.messageId ? found.messageId : null;
-  if (input.targetsWaitingRun) return found.messageId;
-  let beforeSeq = input.beforeMessageSeq;
-  while (true) {
-    const latest = await tx.message.findFirst({
-      where: {
-        threadId: input.threadId,
-        ...(beforeSeq === undefined ? {} : { seq: { lt: beforeSeq } }),
-      },
-      orderBy: { seq: "desc" },
-      select: { id: true, seq: true, role: true, blocks: true, replyToMessageId: true },
-    });
-    if (!latest) return null;
-    if (!messageReaction({ ...latest, blocks: latest.blocks as MessageBlock[] }))
-      return latest.id === found.messageId ? found.messageId : null;
-    beforeSeq = latest.seq;
-  }
+  return input.targetsWaitingRun ? found.messageId : null;
 }
 
 /** Commit only ordinary answers that pass the read-only composer eligibility check. */

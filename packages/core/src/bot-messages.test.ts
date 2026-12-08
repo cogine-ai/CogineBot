@@ -52,7 +52,7 @@ describe("bot message replies", () => {
     });
     expect(prompt).toContain("This is a whole-task handoff.");
     expect(prompt).toContain(
-      "Your replies go directly to the user in this chat, not to the sender.",
+      "Your replies go directly to the user in this chat.",
     );
     expect(prompt).not.toContain("automatically returned");
   });

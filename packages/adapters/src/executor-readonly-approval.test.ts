@@ -1986,7 +1986,10 @@ describe("Run progress delivery", () => {
         for (const call of calls) {
           f.results.push(await request.executeTool!(call.name, call.args, call.executionId));
         }
-        if (fails) throw new Error("Fixture stream interrupted");
+        if (fails) {
+          yield { type: "text", text: "The fixture was validated." };
+          throw new Error("Fixture stream interrupted");
+        }
         yield { type: "text", text: "Done" };
         yield { type: "done" };
       });
@@ -2001,7 +2004,11 @@ describe("Run progress delivery", () => {
       expect(f.finalizeRun).toHaveBeenCalledWith(
         expect.objectContaining({
           ...(fails
-            ? { outcome: "failed", error: "Fixture stream interrupted" }
+            ? {
+                outcome: "failed",
+                error: "Fixture stream interrupted",
+                partialText: "The fixture was validated.",
+              }
             : {
                 outcome: "completed",
                 blocks: expect.arrayContaining([{ kind: "text", text: "Done" }]),
@@ -2121,40 +2128,25 @@ describe("Run progress delivery", () => {
     return f;
   }
 
-  it.each([false, true])(
-    "publishes an explicit peer update only before an input pause (pausing=%s)",
-    async (pausing) => {
-      const published = publication();
-      const update = "The larger room is available at 10:00.";
-      try {
-        const f = peerStatusFixture();
-        f.runtimeRun.mockImplementation(async function* (request) {
-          const result = await request.executeTool!("message_user", { message: update }, "update");
-          expect(result).toMatchObject({ sent: false });
-          expect(published).not.toHaveBeenCalled();
-          if (pausing) {
-            yield {
-              type: "ask",
-              text: "Which room?",
-              actions: [{ id: "larger", label: "Larger room" }],
-            };
-          } else {
-            yield { type: "done", text: "NO_RESPONSE" };
-          }
-        });
-        await f.run();
-        expect(published.mock.calls.map((call) => call[3])).toEqual(
-          pausing ? [[{ kind: "text", text: update }]] : [],
-        );
-        if (pausing) {
-          expect(f.pauseRunForInput).toHaveBeenCalledOnce();
-          expect(published).toHaveBeenCalledBefore(f.pauseRunForInput);
-        }
-      } finally {
-        published.mockRestore();
-      }
-    },
-  );
+  it("publishes an explicit update from a teammate status turn", async () => {
+    const published = publication();
+    const update = "The larger room is available at 10:00.";
+    try {
+      const f = peerStatusFixture();
+      f.runRecord.startedAt = new Date(Date.now() - 120_000);
+      f.runtimeRun.mockImplementation(async function* (request) {
+        const result = await request.executeTool!("message_user", { message: update }, "update");
+        expect(result).toMatchObject({ ok: true });
+        yield { type: "done", text: "NO_RESPONSE" };
+      });
+      await f.run();
+      expect(published.mock.calls.map((call) => call[3])).toEqual([
+        [{ kind: "text", text: update }],
+      ]);
+    } finally {
+      published.mockRestore();
+    }
+  });
 
   it("keeps narration from before owner steering out of the new peer reply", async () => {
     const published = publication();
@@ -11842,12 +11834,18 @@ describe("watching T3 threads after a launch or send", () => {
   async function call(
     toolName: string,
     outcome: "result" | "error" = "result",
-    recordResult: "ok" | "fails" = "ok",
+    recordResult: "ok" | "retry" | "fails" = "ok",
     steering: ClaimedSteeringMessage[] = [],
   ) {
     const record = vi.spyOn(T3Binding, "recordT3ThreadBinding");
     if (recordResult === "fails") record.mockRejectedValue(new Error("database unavailable"));
-    else record.mockResolvedValue("binding-1");
+    else {
+      record.mockResolvedValue("binding-1");
+      if (recordResult === "retry")
+        record.mockRejectedValueOnce(
+          Object.assign(new Error("Database conflict"), { code: "P2034" }),
+        );
+    }
     const f = fixture({ name: `mcp__t3__${toolName}`, steering });
     f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName };
     f.execute.mockImplementation(async function* () {
@@ -11914,10 +11912,20 @@ describe("watching T3 threads after a launch or send", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("still returns the result when recording fails", async () => {
+  it("retries a conflicting registration without replaying the T3 launch", async () => {
+    const { calls, f } = await call("t3_thread_launch", "result", "retry");
+    expect(calls).toHaveLength(2);
+    expect(f.execute).toHaveBeenCalledOnce();
+    expect(f.results).toEqual([receipt]);
+  });
+
+  it("returns the receipt and reports that a wake could not be registered", async () => {
     const { calls, f } = await call("t3_thread_launch", "result", "fails");
     expect(calls).toHaveLength(1);
-    expect(f.results).toEqual([receipt]);
+    expect(f.execute).toHaveBeenCalledOnce();
+    expect(f.results).toEqual([
+      { receipt, note: expect.stringContaining("could not register a wake") },
+    ]);
   });
 });
 
