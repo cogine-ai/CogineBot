@@ -110,6 +110,7 @@ import {
   Box,
   Check,
   ChevronDown,
+  ChevronsUpDown,
   Copy,
   Gauge,
   Layers,
@@ -5597,7 +5598,11 @@ export function ShellPage() {
                   >
                     {currentSpaceName}
                   </span>
-                  <ChevronDown size={14} className="shrink-0 text-muted-foreground" />
+                  <ChevronsUpDown
+                    size={14}
+                    aria-hidden="true"
+                    className="shrink-0 text-muted-foreground"
+                  />
                 </>
               ) : null}
             </PopoverTrigger>
@@ -6507,7 +6512,7 @@ export function ShellPage() {
           ) : null}
         </div>
         <div
-          className={`mx-2.5 flex shrink-0 border-t border-border px-1.5 ${compactSidebar ? "flex-col-reverse items-center gap-1 py-2" : "h-[60px] items-center justify-between"}`}
+          className={`mx-2.5 flex shrink-0 border-t border-border px-1.5 ${compactSidebar ? "flex-col items-center gap-1 py-2" : "h-[60px] items-center justify-between"}`}
         >
           <Popover open={menuOpen} onOpenChange={setMenuOpen}>
             <PopoverTrigger
