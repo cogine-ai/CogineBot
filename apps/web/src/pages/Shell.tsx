@@ -111,7 +111,7 @@ import {
   Check,
   ChevronDown,
   ChevronsUpDown,
-  Copy,
+  Folder,
   Gauge,
   Layers,
   LayoutGrid,
@@ -6656,10 +6656,9 @@ export function ShellPage() {
               setMobileSidebarOpen(false);
               navigate("/app/artifacts");
             }}
-            className={`flex h-10 shrink-0 items-center justify-center rounded-lg text-[12px] text-muted-foreground hover:bg-sidebar-accent hover:text-foreground ${compactSidebar ? "w-10" : "gap-2 px-3"}`}
+            className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
           >
-            <Copy size={16} strokeWidth={1.6} />
-            {!compactSidebar ? <Trans>Files</Trans> : null}
+            <Folder size={16} strokeWidth={1.6} aria-hidden="true" />
           </button>
         </div>
       </aside>

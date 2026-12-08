@@ -31,6 +31,12 @@ for (const theme of ["light", "dark"] as const) {
     const spaceTrigger = page.getByTestId("space-menu-trigger");
     await expect(spaceTrigger.locator("svg.lucide-chevrons-up-down")).toBeVisible();
     await expect(spaceTrigger.locator("svg.lucide-chevron-down")).toHaveCount(0);
+    const files = page.getByTestId("sidebar-files-trigger");
+    await expect(files).toHaveAccessibleName("Files");
+    await expect(files).toHaveAttribute("title", "Files");
+    await expect(files).toHaveText("");
+    await expect(files.locator("svg.lucide-folder")).toBeVisible();
+    expect(await files.boundingBox()).toMatchObject({ width: 32, height: 32 });
     await captureScreenshot(page, testInfo, `${theme}-expanded`);
     await trigger.click();
     await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
@@ -40,7 +46,9 @@ for (const theme of ["light", "dark"] as const) {
     await expect(trigger).toHaveAttribute("title", "Ana Lima");
     await expect(trigger).toHaveText("");
     await expect(trigger.locator("svg.lucide-user-round")).toBeVisible();
-    const files = page.getByTestId("sidebar-files-trigger");
+    await expect(files).toHaveAccessibleName("Files");
+    await expect(files.locator("svg.lucide-folder")).toBeVisible();
+    expect(await files.boundingBox()).toMatchObject({ width: 32, height: 32 });
     expect((await trigger.boundingBox())!.y).toBeLessThan((await files.boundingBox())!.y);
     await captureScreenshot(page, testInfo, `${theme}-collapsed`);
     await trigger.click();
