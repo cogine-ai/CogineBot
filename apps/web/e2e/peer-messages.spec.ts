@@ -657,6 +657,10 @@ for (const theme of ["light", "dark"] as const) {
     await expect(jump).toHaveCount(0);
     await expect(latest).toBeInViewport();
 
+    const distanceFromLatest = () =>
+      peerTranscript.evaluate(
+        (element) => element.scrollHeight - element.scrollTop - element.clientHeight,
+      );
     const handle = panel.getByRole("separator", { name: "Resize panel" });
     const dragBy = async (delta: number) => {
       const box = (await handle.boundingBox())!;
@@ -667,8 +671,15 @@ for (const theme of ["light", "dark"] as const) {
     };
     await dragBy(400);
     expect((await panel.boundingBox())!.width).toBe(384);
+    await expect.poll(distanceFromLatest).toBeLessThanOrEqual(2);
+    await captureScreenshot(page, testInfo, `peer-panel-${theme}-resized-at-latest`);
+    await peerTranscript.hover();
+    await page.mouse.wheel(0, -850);
+    await expect(jump).toBeVisible();
     await dragBy(-140);
     expect((await panel.boundingBox())!.width).toBe(524);
+    await expect(older).toBeInViewport();
+    await expect(jump).toBeVisible();
     await expect(composer).toBeEditable();
     await receipt.click();
     await expect(view).toHaveCount(0);
@@ -690,6 +701,10 @@ for (const theme of ["light", "dark"] as const) {
     expect((await panel.boundingBox())!.width).toBe(767);
     await expect(latest).toBeInViewport();
     await captureScreenshot(page, testInfo, `peer-panel-${theme}-full-page`);
+    await page.setViewportSize({ width: sidebarWidth + 768, height: 740 });
+    await expect(handle).toBeVisible();
+    await expect.poll(distanceFromLatest).toBeLessThanOrEqual(2);
+    await page.setViewportSize({ width: sidebarWidth + 767, height: 740 });
     await back.click();
     await expect(view).toHaveCount(0);
     await expect(composer).toHaveValue("Keep this draft while I read Vera’s reply.");

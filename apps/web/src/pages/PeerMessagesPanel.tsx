@@ -29,6 +29,10 @@ type PeerMessagesProps = {
   onClose: () => void;
 };
 
+function isAtLatest({ scrollHeight, scrollTop, clientHeight }: HTMLDivElement): boolean {
+  return scrollHeight - scrollTop - clientHeight <= 2;
+}
+
 /** Read-only peer exchange inside the same chat shell, without replacing its draft or scroll state. */
 export function PeerMessagesPanel(props: PeerMessagesProps) {
   const spaceId = props.spaceId === undefined ? selectedSpaceId() : props.spaceId;
@@ -72,6 +76,7 @@ function PeerMessagesContent({
   const [reloadKey, setReloadKey] = useState(0);
   const historyRequest = useRef<AbortController | null>(null);
   const transcript = useRef<HTMLDivElement>(null);
+  const transcriptContent = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const [atLatest, setAtLatest] = useState(true);
   const anchor = useRef<{ id: string; top: number } | null>(null);
@@ -225,6 +230,20 @@ function PeerMessagesContent({
   }, [peerMessages]);
 
   useLayoutEffect(() => {
+    const viewport = transcript.current;
+    const content = transcriptContent.current;
+    if (!viewport || !content || typeof ResizeObserver === "undefined") return;
+
+    const observer = new ResizeObserver(() => {
+      if (following.current) viewport.scrollTop = viewport.scrollHeight;
+      setAtLatest(isAtLatest(viewport));
+    });
+    observer.observe(viewport);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
+
+  useLayoutEffect(() => {
     if (fullPage) backButton.current?.focus();
   }, [fullPage]);
 
@@ -330,14 +349,16 @@ function PeerMessagesContent({
             if (event.deltaY < 0 && event.currentTarget.scrollTop > 0) following.current = false;
           }}
           onScroll={(event) => {
-            const element = event.currentTarget;
-            const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
+            const atBottom = isAtLatest(event.currentTarget);
             following.current = atBottom;
             setAtLatest(atBottom);
           }}
           className={`rk-scroll min-h-0 flex-1 overflow-y-auto px-5 py-6 [overflow-anchor:none] @[480px]/peer:px-6 ${initialLoading ? "invisible" : ""}`}
         >
-          <div className="mx-auto flex min-h-full w-full max-w-[764px] flex-col gap-5">
+          <div
+            ref={transcriptContent}
+            className="mx-auto flex min-h-full w-full max-w-[764px] flex-col gap-5"
+          >
             {peerMessages?.map((peerMessage) => {
               const sent = peerMessage.direction === "sent";
               const time = (
