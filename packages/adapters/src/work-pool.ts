@@ -4,20 +4,12 @@ import type { MessageBlock } from "@rakazo/contracts";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { isMessagingChannelRun } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
-import {
-  appendEventInTransaction,
-  createThreadMessageInTransaction,
-  Prisma,
-  runAsSystem,
-  runAsSystemInTransaction,
-  workPoolItemLink,
-} from "@rakazo/db";
+import { Prisma, runAsSystem, runAsSystemInTransaction } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { t3WakeBindingId, t3WakeNonce } from "./t3-thread-wake.js";
 import type { WorkPoolConfig } from "./work-pool-config.js";
 import type { WorkPoolItem, WorkPoolProvider, WorkPoolWriteGuard } from "./work-pool-provider.js";
 import {
-  matchesWorkPoolPlacement,
   WORK_POOL_COMMENT_SUFFIX,
   WorkPoolCommentTargetInvalid,
   WorkPoolPlacementChanged,
@@ -53,12 +45,9 @@ export type WorkPoolToolsDeps = {
   events: Pick<ThreadEvents, "notify">;
 };
 
-export function createWorkPoolTools({ config, provider, prisma, events }: WorkPoolToolsDeps) {
+export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsDeps) {
   const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
   const logger = getLogger();
-  const stages = async (item: WorkPoolItem, signal: AbortSignal) =>
-    (await provider.stages(signal)).filter((stage) => stage !== item.stage);
-
   const checkoutFor = (item: WorkPoolItem) =>
     item.repository ? (config.repositories[item.repository.toLowerCase()] ?? null) : null;
 
@@ -449,44 +438,6 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
     return error instanceof Error && error.name === "TimeoutError" ? "timeout" : "unavailable";
   }
 
-  async function publishClaim(
-    tx: Prisma.TransactionClient,
-    run: WorkPoolRun,
-    item: WorkPoolItem,
-    update: unknown,
-  ) {
-    const text = typeof update === "string" ? update.trim().slice(0, 500) : "";
-    if (!text) return;
-    const clientNonce = `work-pool-claim:${item.id}:${item.stageVersion}:${run.id}`;
-    if (
-      await tx.message.findUnique({
-        where: { threadId_clientNonce: { threadId: run.threadId, clientNonce } },
-      })
-    )
-      return;
-    const link = workPoolItemLink(item.url);
-    const blocks = [
-      { kind: "text" as const, text: link && !text.includes(link) ? `${text} ${link}` : text },
-    ];
-    const message = await createThreadMessageInTransaction(tx, {
-      threadId: run.threadId,
-      botId: run.botId,
-      role: "bot",
-      blocks,
-      runId: run.id,
-      clientNonce,
-      markUnread: false,
-    });
-    return appendEventInTransaction(tx, {
-      spaceId: run.spaceId,
-      threadId: run.threadId,
-      botId: run.botId,
-      runId: run.id,
-      type: "thread.message.created",
-      payload: { messageId: message.id, messageSeq: message.seq, role: "bot", blocks },
-    });
-  }
-
   async function tool(
     run: WorkPoolRun,
     name: WorkPoolTool,
@@ -532,8 +483,7 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
         if (!itemId) return { error: "Provide itemId from work_pool_list" };
         const item = await provider.read(itemId, signal);
         if (!item) return { error: "This work pool item is unavailable" };
-        if (name === "work_pool_read")
-          return { ...facts(item), moveTargets: await stages(item, signal) };
+        if (name === "work_pool_read") return facts(item);
 
         const author = report?.author ?? actor!.botName;
         const guard = (
@@ -556,17 +506,6 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
             }
           },
         });
-        if (name === "work_pool_claim") {
-          if (item.owner !== author) {
-            const receipt = await provider.setOwner(itemId, author, guard(item), signal);
-            const latest = await provider.read(itemId, signal);
-            if (!latest || latest.owner !== author || !matchesWorkPoolPlacement(receipt, latest))
-              throw new WorkPoolPlacementChanged();
-          }
-          const notice = await publishClaim(tx, run, item, args.update);
-          return { owner: author, notice };
-        }
-
         const body = typeof args.body === "string" ? args.body.trim() : "";
         if (
           !body ||
@@ -576,7 +515,7 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
         ) {
           return { error: "Provide a work pool comment of 1 to 4000 characters" };
         }
-        const pullRequest = name === "work_pool_comment" ? args.pullRequest : undefined;
+        const pullRequest = args.pullRequest;
         if (
           pullRequest !== undefined &&
           typeof pullRequest !== "string" &&
@@ -584,8 +523,6 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
         ) {
           return { error: "Provide a GitHub pull request URL or number" };
         }
-        const target =
-          name === "work_pool_move" && typeof args.stage === "string" ? args.stage : undefined;
         const legacyKey = digest([
           item.id,
           item.stageVersion,
@@ -593,25 +530,7 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
           body,
           ...(pullRequest === undefined ? [] : ["pull_request"]),
         ]);
-        const stableKey = digest([
-          item.id,
-          run.botId,
-          entry?.runId ?? run.id,
-          name,
-          target ?? null,
-          body,
-        ]);
-        if (name === "work_pool_move") {
-          if (
-            target === item.stage &&
-            item.owner === null &&
-            (await provider.hasComment(itemId, stableKey, signal))
-          )
-            return { stage: item.stage, owner: null };
-          const targets = await stages(item, signal);
-          if (!target || !targets.includes(target))
-            return { error: "Choose an available work pool stage", stages: targets };
-        }
+        const stableKey = digest([item.id, run.botId, entry?.runId ?? run.id, name, null, body]);
         const key = (await provider.hasComment(itemId, legacyKey, signal, pullRequest))
           ? legacyKey
           : stableKey;
@@ -627,44 +546,15 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
         if (!(await provider.hasComment(itemId, key, signal, pullRequest))) {
           return { error: "Could not verify the comment on GitHub", status: "needs_verification" };
         }
-        if (!target) {
-          if (!report && entry?.itemId === itemId && entry.runId) {
-            await tx.run.updateMany({
-              where: { id: entry.runId, workPoolResult: null },
-              data: { workPoolResult: "commented" },
-            });
-          }
-          return { commented: true, ...(posted && { url: posted.url }) };
+        if (!report && entry?.itemId === itemId && entry.runId) {
+          await tx.run.updateMany({
+            where: { id: entry.runId, workPoolResult: null },
+            data: { workPoolResult: "commented" },
+          });
         }
-        const cleared =
-          item.owner === null
-            ? item
-            : await provider.setOwner(itemId, null, guard(item, key), signal);
-        if (
-          cleared.owner !== null ||
-          cleared.stage !== item.stage ||
-          cleared.stageVersion !== item.stageVersion
-        )
-          throw new WorkPoolPlacementChanged();
-        const receipt = await provider.setStage(itemId, target, guard(cleared, key), signal);
-        const latest = await provider.read(itemId, signal);
-        if (
-          !latest ||
-          latest.stage !== target ||
-          latest.owner !== null ||
-          !matchesWorkPoolPlacement(receipt, latest)
-        )
-          throw new WorkPoolPlacementChanged();
-        if (entry?.itemId === itemId && entry.runId) {
-          const result = Object.entries(config.stages).find(([, stage]) => stage === target)?.[0];
-          await tx.run.updateMany({ where: { id: entry.runId }, data: { workPoolResult: result } });
-        }
-        return { stage: latest.stage, owner: latest.owner };
+        return { commented: true, ...(posted && { url: posted.url }) };
       });
-      if (!result) return { error: "The work pool is busy. Try again shortly", status: "busy" };
-      const { notice, ...response } = result;
-      if (notice) await events.notify(notice.threadId, notice.seq).catch(() => undefined);
-      return response;
+      return result ?? { error: "The work pool is busy. Try again shortly", status: "busy" };
     } catch (error) {
       if (error instanceof WorkPoolCommentTargetInvalid) return { error: error.message };
       logger.warn("Work pool tool failed", {

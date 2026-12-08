@@ -877,6 +877,8 @@ model Run {
   parentRunId          String?
   /// Original teammate request served by a child request or its return to this Bot.
   peerRequestRunId     String?
+  /// Owner messages carried with this delegated task. Authorship is verified when read.
+  ownerMessageIds      String[]         @default([])
   collaborationSourceSpaceId String?
   collaborationSourceBotId String?
   collaborationSourceRevision Int?
@@ -1107,6 +1109,8 @@ model T3ThreadBinding {
   messagesDueAt    DateTime?
   /// Teammate request (the recipient's bot_message run) this thread works on. Its result returns to the requester when the work ends.
   requestRunId     String?
+  /// Owner messages that led to starting or continuing this executor thread.
+  ownerMessageIds  String[]  @default([])
   /// Pull request a review Bot's thread reviews (`<host>/<owner>/<repo>#<number>`). A later launch for the same pull request continues this thread.
   pullRequestKey   String?
   workPoolRunId    String?
@@ -1260,6 +1264,7 @@ model ScratchpadItem {
   wakeRunId         String?
   wakeAttempts      Int            @default(0)
   handoffWakePrompt String?
+  ownerMessageIds   String[]       @default([])
   missedPlans       Int            @default(0)
   attentionAt       DateTime?
   closedOutcome     String?

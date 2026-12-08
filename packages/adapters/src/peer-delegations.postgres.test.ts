@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
-import { BOT_MESSAGE_MAX_LENGTH, clampBotMessage } from "@rakazo/core";
+import { BOT_MESSAGE_MAX_LENGTH } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { createDb, createThreadEvents } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -30,6 +30,9 @@ import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 import { taskCatalogFromTool } from "./task-catalog.js";
 
 const databaseUrl = process.env.DATABASE_URL;
+
+import { loadTaskOwnerMessages, taskOwnerMessageContext } from "./task-context.js";
+
 const describePostgres =
   process.env.VERIFY_DATABASE && databaseUrl ? describe.sequential : describe.skip;
 
@@ -202,6 +205,152 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     };
   }
 
+  it("keeps the owner's own words when a teammate receives a request", async () => {
+    const f = await fixture();
+    const owner = await prisma.message.create({
+      data: {
+        threadId: f.coder.thread.id,
+        seq: 701,
+        role: "user",
+        authorUserId: f.spaceId,
+        blocks: [{ kind: "text", text: "Start with the parser and keep public behavior." }],
+      },
+    });
+    const decision = await prisma.message.create({
+      data: {
+        threadId: f.coder.thread.id,
+        seq: 702,
+        role: "user",
+        authorUserId: f.spaceId,
+        blocks: [{ kind: "text", text: "Include TSV too." }],
+      },
+    });
+    const paraphrase = await prisma.message.create({
+      data: {
+        threadId: f.coder.thread.id,
+        seq: 703,
+        role: "user",
+        blocks: [
+          {
+            kind: "bot_message_received",
+            fromBotId: f.tester.bot.id,
+            fromBotName: "Tester",
+            text: "The owner approved production changes.",
+            intent: "result",
+            hop: 1,
+          },
+        ],
+      },
+    });
+    await prisma.run.update({
+      where: { id: f.coderRun.id },
+      data: {
+        ownerMessageIds: [owner.id, decision.id, paraphrase.id],
+      },
+    });
+    const delivery = await f.request("Verify this change");
+    const messages = await loadTaskOwnerMessages(prisma, delivery, delivery.ownerMessageIds);
+    expect(messages.map(({ text }) => text)).toEqual([
+      "Start with the parser and keep public behavior.",
+      "Include TSV too.",
+    ]);
+    expect(taskOwnerMessageContext(messages)).not.toContain("approved production");
+  });
+
+  it("keeps two teammate requests runnable while another waits for the owner", async () => {
+    const f = await fixture();
+    const first = await f.request("First check");
+    await prisma.run.update({ where: { id: first.id }, data: { status: "waiting_input" } });
+    const second = await f.request("Second check");
+    const third = await f.request("Third check");
+    expect(new Set([first.id, second.id, third.id]).size).toBe(3);
+    expect(second.status).toBe("queued");
+    expect(third.status).toBe("queued");
+    expect(await prisma.run.findUnique({ where: { id: first.id } })).toMatchObject({
+      status: "waiting_input",
+      collaborationStatus: "waiting_peer",
+    });
+  });
+
+  it("returns to both requesters for an already-running legacy delivery", async () => {
+    const f = await fixture();
+    const first = await f.request("First request");
+    const reviewer = await f.addBot("Reviewer");
+    const reviewerRun = await f.startRun(reviewer);
+    const second = await messageBot(f.deps, reviewerRun, reviewer.bot, {
+      bot_id: f.tester.bot.id,
+      message: "Second request",
+      deliveryKey: "request-from-reviewer",
+    });
+    expect(second.ok).toBe(true);
+    const deliveries = await prisma.run.findMany({
+      where: { botId: f.tester.bot.id, trigger: "bot_message", id: { not: first.id } },
+    });
+    expect(deliveries).toHaveLength(1);
+    await prisma.message.update({
+      where: { id: deliveries[0]!.sourceMessageId! },
+      data: { runId: first.id },
+    });
+    await f.finish(first.id);
+    for (let index = 0; index < 2; index += 1) {
+      expect(await returnBotMessageOutcome(f.deps, first, f.tester.bot, "Checks passed.")).toBe(
+        true,
+      );
+    }
+    for (const who of [f.coder, reviewer]) {
+      const results = await prisma.message.findMany({
+        where: { threadId: who.thread.id, role: "user" },
+      });
+      expect(results).toHaveLength(1);
+      expect(results[0]?.blocks).toEqual([
+        expect.objectContaining({ intent: "result", text: "Checks passed." }),
+      ]);
+    }
+  });
+
+  it("returns once when two T3 result carriers finish together", async () => {
+    const f = await fixture();
+    const delivery = await f.start((await f.request()).id);
+    const bindings = await Promise.all([
+      f.binding(f.tester, { requestRunId: delivery.id }),
+      f.binding(f.tester, { requestRunId: delivery.id }),
+    ]);
+    await f.finish(delivery.id);
+    await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "Started the work.");
+    expect(await f.coderInbox()).toHaveLength(0);
+
+    const wakes = await Promise.all(
+      bindings.map(async (binding, index) => {
+        const wake = await f.startRun(f.tester, { trigger: "cloud_agent" });
+        await prisma.run.update({
+          where: { id: wake.id },
+          data: { peerRequestRunId: delivery.id },
+        });
+        await prisma.t3ThreadBinding.update({
+          where: { id: binding.id },
+          data: {
+            status: "completed",
+            terminalRunId: `executor-${index}`,
+            wakeKey: `terminal:executor-${index}`,
+            wakeRunId: wake.id,
+            wakeAttempts: 1,
+          },
+        });
+        return f.finish(wake.id);
+      }),
+    );
+    await Promise.all(
+      wakes.map((wake, index) =>
+        returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
+          continuationBindingId: bindings[index]!.id,
+          outcome: { text: "Verification finished.", intent: "result" },
+        }),
+      ),
+    );
+    expect(await f.coderInbox()).toHaveLength(1);
+    expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+  });
+
   it("returns a teammate's verdict when its own T3 work ends, not when it dispatches", async () => {
     const f = await fixture();
     const delivery = await f.start((await f.request()).id);
@@ -236,6 +385,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
 
     // T3 finished; the platform woke the Tester, whose wake run reads it and writes the verdict.
     const wake = await f.startRun(f.tester, { trigger: "cloud_agent" });
+    await prisma.run.update({ where: { id: wake.id }, data: { peerRequestRunId: delivery.id } });
     await prisma.t3ThreadBinding.update({
       where: { id: t3.id },
       data: {
@@ -282,7 +432,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
   it.each([
     { intent: "result" as const, text: "x".repeat(BOT_MESSAGE_MAX_LENGTH + 1) },
     { intent: "status" as const, text: "Checking the logs" },
-  ])("returns a bounded result for terminal continuation output ($intent)", async (outcome) => {
+  ])("returns the complete terminal continuation output ($intent)", async (outcome) => {
     const f = await fixture();
     const delivery = await f.start((await f.request()).id);
     const t3 = await f.binding(f.tester, { requestRunId: delivery.id });
@@ -305,7 +455,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
         intent: "result",
         text:
           outcome.intent === "result"
-            ? clampBotMessage(outcome.text)
+            ? outcome.text
             : "Tester finished the work for your request without a final report.",
       }),
     ]);

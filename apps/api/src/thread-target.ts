@@ -102,16 +102,6 @@ const THREAD_MESSAGE_PAGE_SIZE = 100;
 const RUNS_NEEDING_CONTINUE = new Set(["queued", "waiting_takeover"]);
 
 const STEERABLE_RUN_STATUSES = new Set(["queued", "leased", "running", "waiting_takeover"]);
-/**
- * A routine's, webhook's, or creation intro's turn is its own prompt, not the conversation.
- * A user message that lands while one is busy (not `waiting_input`) is stored as pending
- * steering (no run): that run never claims it, and the continuation started when it finishes
- * answers with the full thread. Starting a second run beside the intro overlaps it on a
- * dedicated computer, where there is no per-bot execution lease, and both can reply.
- * Composer text first answers an eligible latest ordinary question, including a routine or
- * webhook question. Other ordinary questions may retire; protected cards stay pending.
- * Remaining messages use the existing conversational steering or new-work route.
- */
 export function steersUserMessage(run: { status: string; trigger?: string | null }) {
   return STEERABLE_RUN_STATUSES.has(run.status) && isConversationalRun(run.trigger);
 }
@@ -1059,11 +1049,12 @@ export async function sendThreadMessage(
       let answeredPageContext = pageContext;
       let replyToMessageId: string | undefined;
       let replyQuote: string | undefined;
+      let replyQuestionRunId: string | null = null;
       let replyPreview: ReplyPreview | null | undefined;
       if (input.replyToMessageId) {
         const reply = await tx.message.findFirst({
           where: { id: input.replyToMessageId, threadId: target.threadId },
-          select: { id: true, blocks: true, role: true, botId: true },
+          select: { id: true, blocks: true, role: true, botId: true, runId: true },
         });
         // A missing target must not lose the send or retain an unverified id.
         // The empty server-owned quote preserves the unavailable state after reload.
@@ -1075,6 +1066,9 @@ export async function sendThreadMessage(
           const parsed = MessageBlockSchema.array().safeParse(reply.blocks);
           replyPreview = null;
           if (parsed.success) {
+            if (parsed.data.some((block) => block.kind === "ask" && block.status === "pending")) {
+              replyQuestionRunId = reply.runId;
+            }
             replyPreview = messageReplyPreview(
               parsed.data,
               reply.role as ReplyPreview["role"],
@@ -1220,7 +1214,13 @@ export async function sendThreadMessage(
         }
         const activeRuns = imageRuns ?? (await loadActiveRuns());
         const answered: typeof activeRuns = [];
-        for (const run of activeRuns.filter((run) => run.status === "waiting_input")) {
+        const waitingRuns = activeRuns.filter((run) => run.status === "waiting_input");
+        const eligible = replyQuestionRunId
+          ? waitingRuns.filter((run) => run.id === replyQuestionRunId)
+          : waitingRuns.length === 1
+            ? waitingRuns
+            : [];
+        for (const run of eligible) {
           if (
             await answerWaitingRunWithTextInTransaction(tx, {
               spaceId: actor.spaceId,
@@ -1231,20 +1231,13 @@ export async function sendThreadMessage(
               ...answerContext,
               answerSourceMessageId: message.id,
               beforeMessageSeq: message.seq,
+              replyToMessageId: replyQuestionRunId ? replyToMessageId : undefined,
             })
           ) {
             answered.push({ ...run, status: "queued" });
             await updateTaskConnectionSelection(tx, actor, run.taskId, [
               mentionTargets.connectorMentionIds,
             ]);
-          } else {
-            await retireWaitingQuestionInTransaction(tx, {
-              spaceId: actor.spaceId,
-              threadId: target.threadId,
-              botId: target.botId,
-              runId: run.id,
-              answer: ownerText,
-            });
           }
         }
         if (answered.length) {
@@ -1282,7 +1275,11 @@ export async function sendThreadMessage(
           });
           return { message, runs: answered, eventSeq: event.seq, routineRuns };
         }
-        const holdingRuns = activeRuns.filter(holdsThreadMessage);
+        const holdingRuns = activeRuns.filter(
+          (run) =>
+            (isConversationalRun(run.trigger) || run.trigger === "created") &&
+            holdsThreadMessage(run),
+        );
         const active = holdingRuns.find(steersUserMessage) ?? holdingRuns[0];
         if (active) {
           await tx.steeringMessage.create({

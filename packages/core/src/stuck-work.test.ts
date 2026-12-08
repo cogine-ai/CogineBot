@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   isAgedStuckWork,
   isStuckWorkStatus,
-  STUCK_WORK_EXPIRE_AFTER_MS,
   STUCK_WORK_NOTIFY_AFTER_MS,
   stuckWorkAction,
   stuckWorkDueAfterMs,
@@ -26,7 +25,7 @@ describe("stuck work age", () => {
   );
 
   it.each(["queued", "waiting_input"] as const)(
-    "keeps the four-hour reminder and day-long expiry for %s",
+    "reminds once and keeps the wait open for %s",
     (status) => {
       const action = (ageMs: number, alreadyNotified: boolean) =>
         stuckWorkAction({ status, ageMs, alreadyNotified });
@@ -35,9 +34,8 @@ describe("stuck work age", () => {
       expect(action(STUCK_WORK_NOTIFY_AFTER_MS - 1, false)).toBe("none");
       expect(action(STUCK_WORK_NOTIFY_AFTER_MS, false)).toBe("notify");
       expect(action(STUCK_WORK_NOTIFY_AFTER_MS, true)).toBe("none");
-      expect(action(STUCK_WORK_EXPIRE_AFTER_MS - 1, true)).toBe("none");
-      expect(action(STUCK_WORK_EXPIRE_AFTER_MS, true)).toBe("expire");
-      expect(action(STUCK_WORK_EXPIRE_AFTER_MS, false)).toBe("expire");
+      expect(action(48 * 60 * 60 * 1000, true)).toBe("none");
+      expect(action(48 * 60 * 60 * 1000, false)).toBe("notify");
     },
   );
 

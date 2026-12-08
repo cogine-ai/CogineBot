@@ -114,7 +114,7 @@ export async function loadAgentHoldingContext(
     where: {
       spaceId: input.spaceId,
       botId: input.botId,
-      status: { in: ["open", "parked"] },
+      status: "open",
     },
     orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
   });

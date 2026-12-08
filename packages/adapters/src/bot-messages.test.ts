@@ -3,7 +3,6 @@ import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import {
   currentBotMessageHop,
-  directPeerRunMustWait,
   loadWhileYouWaitedSummary,
   messageBot,
   returnBotMessageOutcome,
@@ -841,120 +840,7 @@ describe("automatic outcome return", () => {
   });
 });
 
-describe("directPeerRunMustWait", () => {
-  const createdAt = new Date("2026-12-06T12:00:00.000Z");
-
-  function mockTx(
-    rows: Array<{
-      id: string;
-      status: string;
-      threadId: string;
-      startedAt?: Date | null;
-      createdAt?: Date;
-    }>,
-  ) {
-    const findMany = vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
-      const notId = (where.id as { not?: string })?.not;
-      const inStatuses = ((where.status as { in?: string[] })?.in ?? []) as string[];
-      return rows
-        .filter((row) => row.id !== notId && inStatuses.includes(row.status))
-        .map((row) => ({ threadId: row.threadId }));
-    });
-    const findFirst = vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
-      const or = (where.OR ?? []) as Array<Record<string, unknown>>;
-      const matched = rows.find((row) => {
-        if (row.id === (where.id as { not?: string })?.not) return false;
-        return or.some((branch) => {
-          const status = branch.status;
-          if (typeof status === "string") {
-            if (row.status !== status) return false;
-            const notIn = (branch.threadId as { notIn?: string[] } | undefined)?.notIn;
-            if (notIn?.includes(row.threadId)) return false;
-            const qOr = (branch.OR ?? []) as Array<Record<string, unknown>>;
-            return qOr.some((q) => {
-              if ("startedAt" in q) return row.startedAt != null;
-              const lt = (q.createdAt as { lt?: Date })?.lt;
-              if (lt) return (row.createdAt ?? createdAt) < lt;
-              return false;
-            });
-          }
-          if (status && typeof status === "object" && "in" in status) {
-            const list = (status as { in: string[] }).in;
-            if (!list.includes(row.status)) return false;
-            return true;
-          }
-          return false;
-        });
-      });
-      return matched ? { id: matched.id } : null;
-    });
-    return { run: { findMany, findFirst } };
-  }
-
-  it("unblocks peer messages on a different thread when the bot is waiting_input or waiting_takeover", async () => {
-    for (const status of ["waiting_input", "waiting_takeover"]) {
-      const tx = mockTx([{ id: "paused", status, threadId: "thread-x" }]);
-      await expect(
-        directPeerRunMustWait(tx as never, {
-          id: "peer-1",
-          botId: "bot-a",
-          threadId: "thread-y",
-          createdAt,
-        }),
-      ).resolves.toBe(false);
-    }
-  });
-
-  it("does not head-of-line block thread Y behind an earlier queued run in paused thread X", async () => {
-    const earlier = new Date("2026-12-06T11:59:00.000Z");
-    const tx = mockTx([
-      { id: "paused", status: "waiting_input", threadId: "thread-x" },
-      { id: "q1", status: "queued", threadId: "thread-x", createdAt: earlier },
-    ]);
-    await expect(
-      directPeerRunMustWait(tx as never, {
-        id: "q1",
-        botId: "bot-a",
-        threadId: "thread-x",
-        createdAt: earlier,
-      }),
-    ).resolves.toBe(true);
-    await expect(
-      directPeerRunMustWait(tx as never, {
-        id: "q2",
-        botId: "bot-a",
-        threadId: "thread-y",
-        createdAt,
-      }),
-    ).resolves.toBe(false);
-  });
-
-  it("still queues peer messages on the same thread as a waiting_input run", async () => {
-    const tx = mockTx([{ id: "paused", status: "waiting_input", threadId: "thread-x" }]);
-    await expect(
-      directPeerRunMustWait(tx as never, {
-        id: "peer-1",
-        botId: "bot-a",
-        threadId: "thread-x",
-        createdAt,
-      }),
-    ).resolves.toBe(true);
-  });
-
-  it("still blocks across threads when the bot is waiting_limit or running", async () => {
-    for (const status of ["waiting_limit", "running", "leased"]) {
-      const tx = mockTx([{ id: "active", status, threadId: "thread-x" }]);
-      await expect(
-        directPeerRunMustWait(tx as never, {
-          id: "peer-1",
-          botId: "bot-a",
-          threadId: "thread-y",
-          createdAt,
-        }),
-      ).resolves.toBe(true);
-    }
-  });
-
+describe("while-you-waited summaries", () => {
   it("escapes scratchpad titles and frames them as data in while-you-waited summaries", async () => {
     const prisma = {
       scratchpadItem: {

@@ -193,13 +193,13 @@ describe("thread message pages", () => {
     expect(findUnique).toHaveBeenCalledTimes(1);
   });
 
-  it("forwards only explicit user contact from a background run", () => {
+  it("forwards explicit replies and requests for input from a ticket wake", () => {
     expect(
       shouldForwardBackgroundThreadEvent({
         type: "thread.message.created",
         payload: { blocks: [{ kind: "text", text: "Working" }] },
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       shouldForwardBackgroundThreadEvent({
         type: "thread.message.created",
@@ -287,7 +287,7 @@ describe("thread message pages", () => {
     ]);
   });
 
-  it("hides ticket-run output from the transcript but keeps user-input cards", async () => {
+  it("shows ticket replies and input cards without execution steps", async () => {
     const rows = [
       {
         id: "message-computer",
@@ -322,6 +322,7 @@ describe("thread message pages", () => {
 
     expect(page.messages.map((message) => message.id)).toEqual([
       "message-user",
+      "message-final",
       "message-approval",
       "message-computer",
     ]);

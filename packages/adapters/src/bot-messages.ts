@@ -10,7 +10,6 @@ import {
   botMessageHopExhausted,
   buildBotMessageBatchWakePrompt,
   buildBotMessageWakePrompt,
-  clampBotMessage,
   nextBotMessageHop,
   resolveBotAddress,
 } from "@rakazo/core";
@@ -35,53 +34,6 @@ import type { WorkPoolRun, WorkPoolToolCapability } from "./work-pool.js";
 
 // Direct messages within one owner's Space can finish after two repair rounds.
 const DIRECT_BOT_MESSAGE_MAX_HOPS = 8;
-const PAUSED_HUMAN_WAIT_STATUSES = ["waiting_input", "waiting_takeover"] as const;
-const ALWAYS_BLOCKING_ACTIVE_STATUSES = ACTIVE_RUN_STATUSES.filter(
-  (status) => status !== "queued" && status !== "waiting_input" && status !== "waiting_takeover",
-);
-
-export async function directPeerRunMustWait(
-  tx: Prisma.TransactionClient,
-  run: { id: string; botId: string; threadId?: string; createdAt: Date },
-): Promise<boolean> {
-  const pausedHumanWaitRuns = await tx.run.findMany({
-    where: {
-      botId: run.botId,
-      id: { not: run.id },
-      status: { in: [...PAUSED_HUMAN_WAIT_STATUSES] },
-    },
-    select: { threadId: true },
-  });
-  const pausedThreadIds = [...new Set(pausedHumanWaitRuns.map((row) => row.threadId))];
-  if (pausedThreadIds.length > 0 && (!run.threadId || pausedThreadIds.includes(run.threadId))) {
-    return true;
-  }
-
-  const other = await tx.run.findFirst({
-    where: {
-      botId: run.botId,
-      id: { not: run.id },
-      OR: [
-        // Running, leased, and rate-limit waits still serialize across threads.
-        { status: { in: [...ALWAYS_BLOCKING_ACTIVE_STATUSES] } },
-        // Preserve FIFO ordering across queued runs, but ignore runs queued behind a paused
-        // human wait in another thread so cross-thread peer runs are not head-of-line blocked.
-        {
-          status: "queued",
-          ...(pausedThreadIds.length > 0 ? { threadId: { notIn: pausedThreadIds } } : {}),
-          OR: [
-            { startedAt: { not: null } },
-            { createdAt: { lt: run.createdAt } },
-            { createdAt: run.createdAt, id: { lt: run.id } },
-          ],
-        },
-      ],
-    },
-    select: { id: true },
-  });
-  return other !== null;
-}
-
 function escapePromptData(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
@@ -153,7 +105,7 @@ export function absorbedPeerInboxPrompt(inbox: readonly PeerInput[]): string {
 }
 
 /** Keep automatic replies available when a recipient cannot address separate senders. */
-export async function separateRestrictedPeerInbox(
+export async function separateLegacyPeerInbox(
   tx: Prisma.TransactionClient,
   run: PeerRun & {
     botId: string;
@@ -170,7 +122,6 @@ export async function separateRestrictedPeerInbox(
       leaseFence: run.leaseFence,
       startedAt: null,
       sourceMessageId: run.sourceMessageId,
-      bot: { disabledBuiltinTools: { has: "message_bot" } },
     },
     select: { collaborationRevision: true, collaborationSourceRevision: true },
   });
@@ -179,25 +130,16 @@ export async function separateRestrictedPeerInbox(
   const inbox = await loadPeerInbox(tx, run);
   const primary = inbox.find((input) => input.id === run.sourceMessageId);
   if (!primary) return;
-  const otherSenders = new Map<string, PeerInput[]>();
-  for (const input of inbox) {
-    const senderId = input.context.fromBotId;
-    if (senderId === primary.context.fromBotId) continue;
-    const group = otherSenders.get(senderId);
-    if (group) group.push(input);
-    else otherSenders.set(senderId, [input]);
-  }
-  if (otherSenders.size === 0) return;
+  const others = inbox.filter((input) => input.id !== primary.id);
+  if (!others.length) return;
   const scope = {
     spaceId: run.spaceId,
     threadId: run.threadId,
     botId: run.botId,
     userId: run.userId,
   };
-  for (const [senderId, inputs] of otherSenders) {
-    const anchor =
-      inputs.find(({ context }) => botMessageExpectsReply(context.intent, context.handoff)) ??
-      inputs[0]!;
+  for (const anchor of others) {
+    const senderId = anchor.context.fromBotId;
     const outbound = anchor.context.returnToMessageId
       ? await tx.message.findFirst({
           where: {
@@ -212,7 +154,7 @@ export async function separateRestrictedPeerInbox(
     let splitRunId: string | null = null;
     if (outbound?.runId) {
       const task = await tx.task.create({
-        data: { ...scope, status: "queued", prompt: peerInboxPrompt(inputs) },
+        data: { ...scope, status: "queued", prompt: peerInboxPrompt([anchor]) },
       });
       const origin =
         anchor.replyToMessageId ||
@@ -242,16 +184,14 @@ export async function separateRestrictedPeerInbox(
     }
     // If the sender cleared the dispatch meanwhile, there is no receipt to answer.
     await tx.message.updateMany({
-      where: { runId: run.id, id: { in: inputs.map(({ id }) => id) } },
+      where: { runId: run.id, id: anchor.id },
       data: { runId: splitRunId },
     });
   }
   await tx.task.update({
     where: { id: run.taskId },
     data: {
-      prompt: peerInboxPrompt(
-        inbox.filter(({ context }) => context.fromBotId === primary.context.fromBotId),
-      ),
+      prompt: peerInboxPrompt([primary]),
     },
   });
 }
@@ -325,6 +265,7 @@ export async function messageBot(
   },
   options?: {
     allowTerminalSource?: boolean;
+    returnToMessageId?: string;
     servedRequest?: Parameters<typeof loadPeerSourceContexts>[1];
     workPoolSource?: { workerId: WorkPoolRun["workerId"]; fence: number; bindingId?: string };
   },
@@ -333,7 +274,7 @@ export async function messageBot(
     return { ok: false as const, error: "source bot does not match the run" };
   const message = String(input.message ?? "").trim();
   if (!message) return { ok: false as const, error: "message is required" };
-  if (message.length > BOT_MESSAGE_MAX_LENGTH) {
+  if (!options?.allowTerminalSource && message.length > BOT_MESSAGE_MAX_LENGTH) {
     return {
       ok: false as const,
       error: BOT_MESSAGE_TOO_LONG,
@@ -365,7 +306,9 @@ export async function messageBot(
     return { ok: false as const, error: `${target.name} has no chat to deliver to` };
   const request = requestContexts.find(
     (context) =>
-      context.fromBotId === target.id && botMessageExpectsReply(context.intent, context.handoff),
+      context.fromBotId === target.id &&
+      (!options?.returnToMessageId || context.returnToMessageId === options.returnToMessageId) &&
+      botMessageExpectsReply(context.intent, context.handoff),
   );
   const sourceContext =
     request ?? sourceContexts.find((context) => context.fromBotId === target.id);
@@ -568,44 +511,6 @@ export async function messageBot(
             ? "pending"
             : "unavailable"
           : undefined;
-        const pending =
-          handoff || expectsWorkPoolReport || peerRequestRunId
-            ? null
-            : await tx.run.findFirst({
-                where: {
-                  spaceId: run.spaceId,
-                  threadId: targetThreadId,
-                  botId: target.id,
-                  userId: run.userId,
-                  origin: { in: ["bot_peer", "peer_return"] },
-                  trigger: "bot_message",
-                  workPoolReportStatus: null,
-                  peerRequestRunId: null,
-                  status: "queued",
-                  leaseFence: 0,
-                  collaborationStatus: "waiting_peer",
-                  collaborationRevision: policy.targetRevision,
-                  sourceMessage: {
-                    is: {
-                      NOT: {
-                        blocks: {
-                          array_contains: [{ kind: "bot_message_received", handoff: true }],
-                        },
-                      },
-                    },
-                  },
-                  bot: {
-                    runs: {
-                      some: {
-                        status: { in: [...ACTIVE_RUN_STATUSES] },
-                        OR: [{ status: { not: "queued" } }, { startedAt: { not: null } }],
-                      },
-                    },
-                  },
-                },
-                orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-                select: { id: true, taskId: true, sourceMessageId: true, origin: true },
-              });
         const scope = {
           spaceId: run.spaceId,
           botId: target.id,
@@ -621,44 +526,29 @@ export async function messageBot(
           targetRevision: policy.targetRevision,
           outboundMessageId: outbound.id,
         });
-        let nextRun: { id: string };
-        if (pending) {
-          nextRun = pending;
-          // A newly delegated request takes precedence over a queued result so
-          // approval remains attached to the request which starts the work.
-          if (pending.origin === "peer_return" && botMessageExpectsReply(intent)) {
-            await tx.run.update({
-              where: { id: pending.id },
-              data: { ...peerFields, sourceMessageId: inbound.id },
-            });
-          }
-        } else {
-          const task = await tx.task.create({
-            data: { ...scope, prompt: wakePrompt, status: "queued" },
-          });
-          nextRun = await tx.run.create({
-            data: {
-              ...scope,
-              ...peerFields,
-              taskId: task.id,
-              status: "queued",
-              trigger: "bot_message",
-              sourceMessageId: inbound.id,
-              peerRequestRunId,
-              workPoolMessageRootId,
-              workPoolReportStatus,
-            },
-            select: { id: true },
-          });
-        }
+        const task = await tx.task.create({
+          data: { ...scope, prompt: wakePrompt, status: "queued" },
+        });
+        const parent = await tx.run.findUnique({
+          where: { id: run.id, spaceId: run.spaceId, userId: run.userId },
+          select: { ownerMessageIds: true },
+        });
+        const nextRun = await tx.run.create({
+          data: {
+            ...scope,
+            ...peerFields,
+            taskId: task.id,
+            status: "queued",
+            trigger: "bot_message",
+            sourceMessageId: inbound.id,
+            ownerMessageIds: parent?.ownerMessageIds ?? [],
+            peerRequestRunId,
+            workPoolMessageRootId,
+            workPoolReportStatus,
+          },
+          select: { id: true },
+        });
         await tx.message.update({ where: { id: inbound.id }, data: { runId: nextRun.id } });
-        if (pending) {
-          const inbox = await loadPeerInbox(tx, { ...pending, threadId: targetThreadId });
-          await tx.task.update({
-            where: { id: pending.taskId },
-            data: { prompt: peerInboxPrompt(inbox) },
-          });
-        }
         const inboundEvent = await appendEventInTransaction(tx, {
           spaceId: run.spaceId,
           threadId: targetThreadId,
@@ -693,7 +583,7 @@ export async function messageBot(
         return {
           ok: true as const,
           runId: nextRun.id,
-          enqueue: !pending,
+          enqueue: true,
           targetEventSeq: inboundEvent.seq,
           senderEventSeq: outboundEvent.seq,
           workPoolReportStatus,
@@ -803,7 +693,7 @@ export async function returnBotMessageOutcome(
     return true;
   };
   const report = workPoolReportNote(current?.workPoolReportStatus);
-  const message = clampBotMessage([report, text].filter(Boolean).join("\n\n"));
+  const message = [report, text].filter(Boolean).join("\n\n").trim();
   if (current?.origin === "external_agent") return finish();
   const sourceRun = {
     ...run,
@@ -812,55 +702,51 @@ export async function returnBotMessageOutcome(
     peerRequestRunId: current?.peerRequestRunId,
   };
   const inbox = await loadPeerSourceContexts(deps.prisma, sourceRun);
-  // A whole-task report belongs to the recipient's conversation.
-  if (inbox.some((context) => context.handoff)) return finish();
-  // A single final answer may contain work from several requesters.
-  if (new Set(inbox.map((context) => context.fromBotId)).size > 1) return finish();
-  const source = inbox.find((context) => botMessageExpectsReply(context.intent, context.handoff));
-  if (!source) return finish();
+  const sources = inbox.filter((context) =>
+    botMessageExpectsReply(context.intent, context.handoff),
+  );
+  if (!sources.length) return finish();
   const sent = await deps.prisma.message.findMany({
     where: { threadId: run.threadId, runId: run.id },
     select: { blocks: true },
   });
-  // Only an explicit result counts as a terminal outcome. Interim message_bot
-  // status updates must not suppress the automatic final return.
-  const alreadyReturned = sent.some((message) =>
-    (Array.isArray(message.blocks) ? (message.blocks as MessageBlock[]) : []).some(
-      (block) =>
-        block.kind === "bot_message_sent" &&
-        block.toBotId === source.fromBotId &&
-        block.intent === "result",
-    ),
-  );
-  if (alreadyReturned && !report) {
-    return finish();
-  }
   if (current?.status === "completed" && (await peerRequestWorkInFlight(deps.prisma, run.id))) {
-    // The request stays open until its linked work returns.
     await markBotOutcomeReturned(deps.prisma, run.id);
     return true;
   }
   if (!message && !current?.peerRequestRunId) return finish();
-  const outcome = await messageBot(
-    deps,
-    sourceRun,
-    sender,
-    {
-      bot_id: source.fromBotId,
-      message: message || `${sender.name} finished your request without a final report.`,
-      intent: alreadyReturned && report ? "status" : intent,
-      // One key per run so status vs result (executor vs reconciler) cannot double-deliver.
-      deliveryKey: `auto-outcome:${run.id}`,
-    },
-    { allowTerminalSource: true },
-  );
-  if (outcome.ok) {
-    return finish();
-  } else if (outcome.error === "policy_disabled") {
-    await settlePeerDelivery(deps, run.id, "policy_disabled");
-    return true;
+  for (const source of sources) {
+    const alreadyReturned = sent.some((message) =>
+      (Array.isArray(message.blocks) ? (message.blocks as MessageBlock[]) : []).some(
+        (block) =>
+          block.kind === "bot_message_sent" &&
+          block.toBotId === source.fromBotId &&
+          block.intent === "result",
+      ),
+    );
+    if (alreadyReturned && !report) continue;
+    const outcome = await messageBot(
+      deps,
+      sourceRun,
+      sender,
+      {
+        bot_id: source.fromBotId,
+        message: message || `${sender.name} finished your request without a final report.`,
+        intent: alreadyReturned && report ? "status" : intent,
+        deliveryKey:
+          sources.length === 1
+            ? `auto-outcome:${run.id}`
+            : `auto-outcome:${run.id}:${source.returnToMessageId ?? source.fromBotId}`,
+      },
+      { allowTerminalSource: true, returnToMessageId: source.returnToMessageId },
+    );
+    if (!outcome.ok) {
+      if (outcome.error !== "policy_disabled") return false;
+      await settlePeerDelivery(deps, run.id, "policy_disabled");
+      return true;
+    }
   }
-  return outcome.ok;
+  return finish();
 }
 
 export function workPoolReportNote(status: string | null | undefined) {
@@ -921,10 +807,28 @@ export async function peerRequestWorkInFlight(
     where: { requestRunId, stoppedAt: null },
     select: { status: true, terminalRunId: true, watching: true, wakeKey: true, wakeRunId: true },
   });
-  return bindings.some((binding) => {
-    const ended =
-      !binding.watching || (binding.terminalRunId !== null && isT3TerminalStatus(binding.status));
-    const wakePending = binding.wakeKey !== null && binding.wakeRunId !== options.currentRunId;
-    return !ended || wakePending;
+  if (
+    bindings.some(
+      (binding) =>
+        binding.watching &&
+        binding.status !== "unverified" &&
+        (binding.terminalRunId === null || !isT3TerminalStatus(binding.status)),
+    )
+  )
+    return true;
+  const pending = bindings.filter(
+    (binding) => binding.wakeKey !== null && binding.wakeRunId !== options.currentRunId,
+  );
+  if (pending.some((binding) => !binding.wakeRunId)) return true;
+  if (!pending.length) return false;
+  const carriers = await prisma.run.findMany({
+    where: { id: { in: pending.flatMap(({ wakeRunId }) => (wakeRunId ? [wakeRunId] : [])) } },
+    select: { id: true, status: true },
   });
+  // A completed carrier may itself be returning the peer result. It cannot owe
+  // another turn, and the delivery key fences simultaneous returns.
+  return pending.some(
+    ({ wakeRunId }) =>
+      !carriers.some((carrier) => carrier.id === wakeRunId && carrier.status === "completed"),
+  );
 }

@@ -314,7 +314,7 @@ describePostgres(
       },
     );
 
-    it("backfillStandingHoldings upgrades untouched legacy 24h defaults to 60m without touching custom standing rows", async () => {
+    it("backfill and ensure preserve existing standing schedules", async () => {
       const t = await setup();
       const customBot = await prisma.bot.create({
         data: { spaceId: t.spaceId, userId: t.userId, name: "CustomBot", color: "purple" },
@@ -357,16 +357,14 @@ describePostgres(
         },
       });
 
-      await backfillStandingHoldings(prisma, now, 100);
+      await backfillStandingHoldings(prisma, 100);
 
       const upgraded = await prisma.scratchpadItem.findUniqueOrThrow({
         where: { id: legacyDefault.id },
       });
-      expect(upgraded.cadenceMinutes).toBe(60);
-      expect(upgraded.quietIfNothingNew).toBe(false);
-      expect(upgraded.nextWakeAt).not.toBeNull();
-      expect(upgraded.nextWakeAt!.getTime()).toBeGreaterThanOrEqual(now.getTime() + 60 * 60_000);
-      expect(upgraded.nextWakeAt!.getTime()).toBeLessThanOrEqual(now.getTime() + 75 * 60_000);
+      expect(upgraded.cadenceMinutes).toBe(24 * 60);
+      expect(upgraded.quietIfNothingNew).toBe(true);
+      expect(upgraded.nextWakeAt?.getTime()).toBe(farWake.getTime());
 
       const preserved = await prisma.scratchpadItem.findUniqueOrThrow({
         where: { id: customStanding.id },
@@ -375,7 +373,7 @@ describePostgres(
       expect(preserved.quietIfNothingNew).toBe(true);
       expect(preserved.nextWakeAt?.getTime()).toBe(farWake.getTime());
 
-      // ensureStandingHolding also upgrades untouched legacy 24h defaults when enriching stage notes.
+      // Ensuring a standing holding does not change an existing schedule.
       const scannedBot = await prisma.bot.create({
         data: { spaceId: t.spaceId, userId: t.userId, name: "ScannedBot", color: "green" },
       });
@@ -399,10 +397,10 @@ describePostgres(
         { spaceId: t.spaceId, userId: t.userId, botId: scannedBot.id },
       );
       expect(ensured.id).toBe(scannedLegacy.id);
-      expect(ensured.cadenceMinutes).toBe(60);
-      expect(ensured.quietIfNothingNew).toBe(false);
+      expect(ensured.cadenceMinutes).toBe(24 * 60);
+      expect(ensured.quietIfNothingNew).toBe(true);
       expect(ensured.notes).toBe("");
-      expect(ensured.nextWakeAt!.getTime()).toBeLessThanOrEqual(now.getTime() + 75 * 60_000);
+      expect(ensured.nextWakeAt?.getTime()).toBe(farWake.getTime());
     });
   },
 );

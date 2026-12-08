@@ -154,7 +154,7 @@ function scheduleCreateBranch(active: readonly (keyof typeof scheduleTimingSpecs
     t3ThreadId: {
       type: "string",
       description:
-        "For a check on a T3 task you delegated: that task's T3 threadId. One-time only. The check run continues that task, the platform keeps one waiting check per task (this one replaces an earlier one) and cancels it when the task ends.",
+        "For a check on a T3 task you delegated: that task's T3 threadId. One-time only. The check run continues that task, the platform keeps one waiting check per task (this one replaces an earlier one).",
     },
     startAt:
       activeNames.has("cron") || activeNames.has("every") ? startAtSpec : blankScheduleTiming,
@@ -970,8 +970,9 @@ export const builtinAgentTools: ConnectorTool[] = [
         },
         next: {
           type: "object",
-          description: "Update when to come back to this item (at or afterMinutes).",
+          description: "Set or clear the next wake.",
           properties: {
+            clear: { type: "boolean", description: "Clear the scheduled wake." },
             at: { type: "string", description: "ISO-8601 timestamp when you will look again." },
             afterMinutes: {
               type: "number",
@@ -1293,7 +1294,7 @@ export const builtinAgentTools: ConnectorTool[] = [
           type: "string",
           enum: ["team", "dedicated"],
           description:
-            "Optional. team shares one screen with other Team bots; dedicated (Private) gets its own. Defaults to team.",
+            "Optional. team shares a computer with other Team bots, with a separate screen for each bot; dedicated (Private) gets its own computer. Defaults to team.",
         },
       },
       required: ["name"],

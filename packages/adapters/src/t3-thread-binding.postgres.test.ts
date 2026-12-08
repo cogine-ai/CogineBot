@@ -2,17 +2,13 @@ import { randomUUID } from "node:crypto";
 import type { BackgroundJob, JobPublisher } from "@rakazo/adapter-kit";
 import { createDb, type PrismaClient } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { MAX_CONTEXT_TASKS } from "./continuation-context.js";
 import { createScheduleFromTool } from "./schedule-tools.js";
 import {
   applyT3Observation,
   applyT3PushObservation,
-  cancelT3CheckSchedules,
-  findPullRequestReviewThread,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
-  releasePullRequestReviewThread,
   runIsT3Check,
 } from "./t3-thread-binding.js";
 import {
@@ -332,95 +328,6 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
     });
   });
 
-  describe("one review session per pull request", () => {
-    const pullRequestKey = "github.com/acme/widget#7";
-
-    it("finds the session a launch for the PR started, and keeps it through a send", async () => {
-      const t = await setup();
-      const scope = { spaceId: t.id, userId: t.id, botId: t.bot.id, serverId: t.serverId };
-      expect(await findPullRequestReviewThread(prisma, { ...scope, pullRequestKey })).toBe(
-        undefined,
-      );
-      const bindingId = await recordT3ThreadBinding(t.deps, {
-        ...scope,
-        threadId: t.thread.id,
-        toolName: "t3_thread_launch",
-        args: { title: "Review", message: "Review https://github.com/acme/widget/pull/7" },
-        result: { structuredContent: { threadId: "t3-review", runId: "run-1" } },
-        pullRequestKey,
-      });
-      expect(await findPullRequestReviewThread(prisma, { ...scope, pullRequestKey })).toEqual({
-        t3ThreadId: "t3-review",
-        active: true,
-      });
-
-      // The review finished; the recheck continues the same session.
-      await applyT3Observation(
-        t.deps,
-        bindingId!,
-        observation({ status: "completed", activeRunId: null }),
-      );
-      await t.deliverWakes(bindingId!);
-      await applyT3Observation(
-        t.deps,
-        bindingId!,
-        observation({ source: "read", status: "completed", activeRunId: null }),
-      );
-      expect(await findPullRequestReviewThread(prisma, { ...scope, pullRequestKey })).toEqual({
-        t3ThreadId: "t3-review",
-        active: false,
-      });
-      const again = await recordT3ThreadBinding(t.deps, {
-        ...scope,
-        threadId: t.thread.id,
-        toolName: "t3_thread_send",
-        args: { threadId: "t3-review", message: "Recheck the new head" },
-        result: { structuredContent: { threadId: "t3-review", runId: "run-2" } },
-        pullRequestKey,
-      });
-      expect(again).toBe(bindingId);
-      expect(await t.state(bindingId!)).toMatchObject({
-        pullRequestKey,
-        runId: "run-2",
-        watching: true,
-      });
-      expect(await prisma.t3ThreadBinding.count({ where: { spaceId: t.id } })).toBe(1);
-    });
-
-    it("does not hand the session to another Bot, server or PR, and lets go of it on release", async () => {
-      const t = await setup();
-      const scope = { spaceId: t.id, userId: t.id, botId: t.bot.id, serverId: t.serverId };
-      await recordT3ThreadBinding(t.deps, {
-        ...scope,
-        threadId: t.thread.id,
-        toolName: "t3_thread_launch",
-        args: { title: "Review" },
-        result: { structuredContent: { threadId: "t3-review", runId: "run-1" } },
-        pullRequestKey,
-      });
-      const other = await prisma.bot.create({
-        data: { spaceId: t.id, userId: t.id, name: "Other reviewer", color: "test-color" },
-      });
-      expect(
-        await findPullRequestReviewThread(prisma, { ...scope, botId: other.id, pullRequestKey }),
-      ).toBeUndefined();
-      expect(
-        await findPullRequestReviewThread(prisma, { ...scope, serverId: "other", pullRequestKey }),
-      ).toBeUndefined();
-      expect(
-        await findPullRequestReviewThread(prisma, {
-          ...scope,
-          pullRequestKey: "github.com/acme/widget#8",
-        }),
-      ).toBeUndefined();
-
-      await releasePullRequestReviewThread(prisma, { ...scope, t3ThreadId: "t3-review" });
-      expect(await findPullRequestReviewThread(prisma, { ...scope, pullRequestKey })).toBe(
-        undefined,
-      );
-    });
-  });
-
   describe("waking the Bot", () => {
     it("wakes once when the run completes, however often it is observed", async () => {
       const t = await setup();
@@ -654,7 +561,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(runs[1]?.task.prompt).not.toContain("t3-a");
     });
 
-    it("finishing one task cancels only that task's timers", async () => {
+    it("finishing one task preserves existing timers", async () => {
       const t = await setup();
       const first = (await t.bind("t3-a"))!;
       await t.bind("t3-ab");
@@ -686,8 +593,8 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       const remaining = (await prisma.routine.findMany({ where: { spaceId: t.id } })).map(
         (row) => row.id,
       );
-      expect(remaining).not.toContain(own);
-      expect(remaining).not.toContain(sameId);
+      expect(remaining).toContain(own);
+      expect(remaining).toContain(sameId);
       expect(remaining).toEqual(expect.arrayContaining([longerId, sibling]));
     });
   });
@@ -711,7 +618,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       return created.routineId;
     }
 
-    it("cancels waiting one-off checks for the thread when it ends", async () => {
+    it("keeps waiting one-off checks after the thread ends", async () => {
       const t = await setup();
       const bindingId = (await t.bind("t3-a"))!;
       const mine = await check(t, t3CheckScheduleName("t3-a", "1"));
@@ -734,12 +641,10 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         select: { id: true },
       });
       const ids = left.map((row) => row.id);
-      expect(ids).not.toContain(mine);
-      expect(ids).not.toContain(mineToo);
+      expect(ids).toContain(mine);
+      expect(ids).toContain(mineToo);
       expect(ids).toEqual(expect.arrayContaining([otherThread, unrelated, repeating]));
-      expect(t.cancelled).toEqual(
-        expect.arrayContaining([`routine:${mine}`, `routine:${mineToo}`]),
-      );
+      expect(t.cancelled).toEqual([]);
     });
 
     it("leaves checks alone for a wake that is not the end of the work", async () => {
@@ -767,15 +672,6 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(await runIsT3Check(prisma, { trigger: "routine", routineId: "missing" })).toBe(false);
       expect(await runIsT3Check(prisma, { trigger: "routine" })).toBe(false);
       expect(await runIsT3Check({} as never, { trigger: "routine", routineId })).toBe(false);
-    });
-
-    it("can be cancelled directly", async () => {
-      const t = await setup();
-      await t.bind("t3-a");
-      await check(t, t3CheckScheduleName("t3-a", "1"));
-      const binding = await prisma.t3ThreadBinding.findFirstOrThrow({ where: { spaceId: t.id } });
-      expect(await cancelT3CheckSchedules(t.deps, binding)).toBe(1);
-      expect(await cancelT3CheckSchedules(t.deps, binding)).toBe(0);
     });
   });
   describe("check timers linked to their task", () => {
@@ -899,7 +795,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(t.cancelled).not.toContain(`routine:${waiting}`);
     });
 
-    it("cancels the task's check when the task ends, whatever its name", async () => {
+    it("keeps the linked check after the task ends", async () => {
       const t = await setup();
       const bindingId = (await t.bind("t3-a"))!;
       await t.bind("t3-b");
@@ -910,7 +806,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         bindingId,
         observation({ status: "completed", activeRunId: null }),
       );
-      expect(await prisma.routine.findUnique({ where: { id: mine } })).toBeNull();
+      expect(await prisma.routine.findUnique({ where: { id: mine } })).not.toBeNull();
       expect(await prisma.routine.findUnique({ where: { id: other } })).not.toBeNull();
     });
   });
@@ -949,10 +845,10 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       const a = (await launch(t, "t3-a"))!;
       const b = (await launch(t, "t3-b"))!;
       const wakeA = await firstWake(t, a);
-      expect(await loadT3ContinuationContext(prisma, wakeA)).toEqual({ bindingId: a });
+      expect(await loadT3ContinuationContext(prisma, wakeA)).toMatchObject({ bindingId: a });
       await applyT3Observation(t.deps, b, observation({ status: "completed", activeRunId: null }));
       const wakeB = (await t.wakes()).find((run) => run.clientNonce?.includes(b))!;
-      expect(await loadT3ContinuationContext(prisma, wakeB)).toEqual({ bindingId: b });
+      expect(await loadT3ContinuationContext(prisma, wakeB)).toMatchObject({ bindingId: b });
     });
 
     it("gives a one-off check the thread its name points at", async () => {
@@ -985,7 +881,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           prisma,
           runOf(t, { trigger: "routine", routineId: created.routineId }),
         ),
-      ).toEqual({ bindingId: bindingA });
+      ).toMatchObject({ bindingId: bindingA });
       // Only a T3 check continues a task.
       expect(
         await loadT3ContinuationContext(
@@ -1001,8 +897,8 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         ),
       ).toEqual({
         tasks: [
-          { title: "Fix the parser", t3ThreadId: "t3-a" },
-          { title: "Fix the parser", t3ThreadId: "t3-ab" },
+          { title: "Fix the parser", t3ThreadId: "t3-a", status: "running" },
+          { title: "Fix the parser", t3ThreadId: "t3-ab", status: "running" },
         ],
       });
     });
@@ -1068,10 +964,10 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
     it("names the one task in flight for a run in the conversation", async () => {
       const t = await setup();
       await launch(t, "t3-a", "Fix the parser");
-      for (const trigger of ["user", "follow_up", "cloud_agent"]) {
+      for (const trigger of ["user", "follow_up"]) {
         expect(await loadT3ContinuationContext(prisma, run(t, { trigger }))).toEqual({
           // A person's run continues no task in particular.
-          tasks: [{ title: "Fix the parser", t3ThreadId: "t3-a" }],
+          tasks: [{ title: "Fix the parser", t3ThreadId: "t3-a", status: "running" }],
         });
       }
     });
@@ -1083,21 +979,23 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       const context = await loadT3ContinuationContext(prisma, run(t));
       expect(context).toEqual({
         tasks: [
-          { title: "Fix the parser", t3ThreadId: "t3-a" },
-          { title: "Add the tests", t3ThreadId: "t3-b" },
+          { title: "Fix the parser", t3ThreadId: "t3-a", status: "running" },
+          { title: "Add the tests", t3ThreadId: "t3-b", status: "running" },
         ],
       });
       expect(context).not.toHaveProperty("bindingId");
     });
 
-    it("keeps the newest tasks when many are in flight", async () => {
+    it("includes every task when many are in flight", async () => {
       const t = await setup();
       for (let index = 0; index < 7; index += 1) {
         await launch(t, `t3-${index}`, `Task ${index}`);
       }
       const context = (await loadT3ContinuationContext(prisma, run(t)))!;
-      expect(context.tasks).toHaveLength(MAX_CONTEXT_TASKS);
+      expect(context.tasks).toHaveLength(7);
       expect(context.tasks!.map((task) => task.t3ThreadId)).toEqual([
+        "t3-0",
+        "t3-1",
         "t3-2",
         "t3-3",
         "t3-4",
@@ -1122,7 +1020,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         data: { stoppedAt: new Date() },
       });
       expect(await loadT3ContinuationContext(prisma, run(t))).toEqual({
-        tasks: [{ title: "Live", t3ThreadId: "t3-live" }],
+        tasks: [{ title: "Live", t3ThreadId: "t3-live", status: "running" }],
       });
       expect(
         await loadT3ContinuationContext(prisma, run(t, { botId: other.bot.id })),

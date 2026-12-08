@@ -225,7 +225,8 @@ async function withoutPeerRunMessages<
       return blocks.length ? [{ ...row, blocks }] : [];
     }
     if (backgroundRunIds.has(row.runId)) {
-      return original.some(isBackgroundInputBlock) ? [row] : [];
+      const blocks = original.filter(visibleTicketBlock);
+      return blocks.length ? [{ ...row, blocks }] : [];
     }
     if (!peerRunIds.has(row.runId)) return [row];
     const blocks = peerVisibleMessageBlocks(original);
@@ -308,12 +309,11 @@ export function projectPeerThreadEvent<T extends { type: string; payload: { bloc
   return { ...event, payload: { ...event.payload, blocks: [...visible] } };
 }
 
-/**
- * A background run's chatter stays off the transcript: no starts, progress, steps,
- * or final text. An open thread still receives the state it needs to answer without
- * a reload — waiting input, computer takeover, and terminal run events — plus the
- * existing user-input cards.
- */
+function visibleTicketBlock(block: MessageBlock): boolean {
+  return block.kind === "text" || block.kind === "file" || isBackgroundInputBlock(block);
+}
+
+/** Ticket wakes can send replies and input cards. Their execution activity stays hidden. */
 export function shouldForwardBackgroundThreadEvent(event: {
   type: string;
   payload: { blocks?: unknown };
@@ -331,7 +331,7 @@ export function shouldForwardBackgroundThreadEvent(event: {
     return false;
   }
   const blocks = event.payload.blocks;
-  return Array.isArray(blocks) && blocks.some(isBackgroundInputBlock);
+  return Array.isArray(blocks) && blocks.some(visibleTicketBlock);
 }
 
 function toThreadMessage(row: {

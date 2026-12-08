@@ -638,6 +638,20 @@ async function commitAnswerRunInput(
       },
       select: { id: true },
     }));
+  const taskOwnerAnswer =
+    !secretAsk &&
+    !approvalAsk &&
+    !input.answerSourceMessageId &&
+    !recordsCallUtterance &&
+    input.answeredByUserId === run.userId
+      ? cardAnswer?.kind === "multiple"
+        ? cardAnswer.selected
+            .map(({ id }) => pendingAsk.actions?.find((action) => action.id === id)?.label ?? id)
+            .join(", ")
+        : cardAnswer?.kind === "text"
+          ? cardAnswer.text
+          : (selectedChoice?.label ?? input.answer)
+      : undefined;
   const updated = await appendEventInTransaction(tx, {
     spaceId: input.spaceId,
     threadId: input.threadId,
@@ -650,11 +664,18 @@ async function commitAnswerRunInput(
       role: "bot",
       blocks,
       ...(workPoolOwnerAnswer && { workPoolOwnerAnswer: true }),
+      ...(taskOwnerAnswer && { taskOwnerAnswer, taskOwnerAnswerUserId: input.answeredByUserId }),
       ...(input.answerSourceMessageId
         ? { answerSourceMessageId: input.answerSourceMessageId }
         : {}),
     },
   });
+  if (taskOwnerAnswer) {
+    await tx.run.updateMany({
+      where: { id: input.runId, spaceId: input.spaceId },
+      data: { ownerMessageIds: { push: `answer:${updated.id}` } },
+    });
+  }
   const stateEvent =
     run.trigger === WORK_POOL_TRIGGER
       ? await appendEventInTransaction(tx, {
@@ -900,12 +921,15 @@ export async function eligibleWaitingTextAnswer(
     choiceAnswer?: string;
     answerSourceMessageId?: string;
     beforeMessageSeq?: number;
+    replyToMessageId?: string;
   },
 ): Promise<string | null> {
   if (!input.answer.trim()) return null;
   const found = await findPendingAsk(tx, input);
   if (!found || isApprovalAskBlock(found.pendingAsk) || isSecretAskBlock(found.pendingAsk))
     return null;
+  if (input.replyToMessageId)
+    return input.replyToMessageId === found.messageId ? found.messageId : null;
   let beforeSeq = input.beforeMessageSeq;
   while (true) {
     const latest = await tx.message.findFirst({

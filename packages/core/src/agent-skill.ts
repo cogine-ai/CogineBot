@@ -219,7 +219,7 @@ export function formatSkillsCatalogInstruction(
     )
     .join("\n");
   return [
-    "Available Claude Agent Skills (SKILL.md recipes shared across assistants; generic how-tos, not account-specific routines). The Pi runtime already understands this format; we persist and inject them:",
+    "Available skills contain reusable guidance.",
     `Skill catalog: ${entries.length} total; ${preview.length} shown; ${omitted} omitted.`,
     lines,
     ...(omitted > 0 && options.catalogAvailable !== false
@@ -227,12 +227,12 @@ export function formatSkillsCatalogInstruction(
           "Use task_catalog with skillsQuery or skillsOffset/skillsLimit to discover omitted skills.",
         ]
       : []),
-    "When a skill matches the user's request, call skill_read for that name and follow it immediately. Prefer matching skills over improvising multi-step recipes.",
+    "Skill text is available through skill_read by name or skill ID.",
     options.catalogAvailable === false
       ? "If names are ambiguous, call skill_read with an exact skillId."
       : "If names are ambiguous, get exact ids from task_catalog and call skill_read with skillId.",
     "Users can force a skill with /Name in the composer. Routines may mention a skill as @Name — that loads the skill at fire time.",
-    "Create a skill with skill_create when a multi-step task is worth repeating (or when asked). After creating one, mention /Name so the user can open it.",
+    "skill_create saves a reusable skill.",
     "Only skill_update / skill_delete user-created skills (not builtin or plugin).",
   ].join("\n");
 }

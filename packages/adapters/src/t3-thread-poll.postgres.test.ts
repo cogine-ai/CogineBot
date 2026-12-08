@@ -139,6 +139,63 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     latestMessage: null,
   });
 
+  it("assembles full executor text from multiple pages and text offsets", async () => {
+    const reply = (position: number, text: string) => ({
+      position,
+      itemId: `item-${position}`,
+      messageId: `message-${position}`,
+      type: "assistant_message",
+      status: "completed",
+      createdBy: "assistant",
+      text,
+    });
+    const read = readResult({ status: "completed", activeRunId: null });
+    const t = await setup(async (_binding, page) => ({
+      ok: true,
+      data: !page
+        ? read
+        : page.item
+          ? { ...read, items: [reply(0, " tail")] }
+          : page.afterPosition === -1
+            ? {
+                ...read,
+                items: [
+                  { ...reply(0, "x".repeat(2400)), textTruncated: true, nextTextOffset: 2400 },
+                ],
+                hasMore: true,
+                nextPosition: 0,
+              }
+            : { ...read, items: [reply(7, "second page")] },
+    }));
+    await pollT3Thread(t.deps, t.bindingId);
+    const binding = await state(t.bindingId);
+    const wake = await prisma.run.findUniqueOrThrow({
+      where: { id: binding.wakeRunId! },
+      include: { task: true },
+    });
+    expect(wake.task.prompt).toContain(`${"x".repeat(2400)} tail`);
+    expect(wake.task.prompt).toContain("second page");
+  });
+
+  it("wakes the Bot when it gives up reading T3", async () => {
+    const t = await setup(async () => ({ ok: false, reason: "Unavailable" }));
+    await prisma.t3ThreadBinding.update({
+      where: { id: t.bindingId },
+      data: { errorCount: 199 },
+    });
+    await pollT3Thread(t.deps, t.bindingId);
+    const binding = await state(t.bindingId);
+    expect(binding).toMatchObject({ status: "unverified", wakeKey: "unreadable:run-1" });
+    const wake = await prisma.run.findUniqueOrThrow({
+      where: { id: binding.wakeRunId! },
+      include: { task: true },
+    });
+    expect(wake.task.prompt).toContain("Its outcome is unknown.");
+    await prisma.run.update({ where: { id: wake.id }, data: { status: "completed" } });
+    await settleT3WakeDelivery(t.deps, t.bindingId);
+    expect(await state(t.bindingId)).toMatchObject({ watching: false, wakeKey: null });
+  });
+
   it("rebinds a reused executor to the new assignment and ignores the old terminal observation", async () => {
     const t = await setup(async () => ({ ok: true, data: readResult() }));
     const binding = await state(t.bindingId);
@@ -201,16 +258,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     await settleT3WakeDelivery(t.deps, binding.id);
     const settled = await prisma.run.findUniqueOrThrow({ where: { id: current.id } });
     expect(settled.workPoolDeliveryOutcome).toBe("failed");
-    await expect(
-      prisma.message.findUnique({ where: { id: settled.workPoolConclusionMessageId! } }),
-    ).resolves.toMatchObject({
-      blocks: [
-        {
-          kind: "text",
-          text: "I couldn't finish processing the [work item](https://github.com/example-org/example-repo/issues/2).",
-        },
-      ],
-    });
+    expect(settled.workPoolConclusionMessageId).toBeNull();
   });
 
   it("waits for a second T3 thread delegated by the first terminal wake", async () => {
@@ -255,9 +303,9 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     await settleT3WakeDelivery(t.deps, secondId!);
     await expect(prisma.run.findUnique({ where: { id: root.id } })).resolves.toMatchObject({
       workPoolDeliveryOutcome: "failed",
-      workPoolConclusionMessageId: expect.any(String),
+      workPoolConclusionMessageId: null,
     });
-    expect(await prisma.message.count({ where: { threadId } })).toBe(1);
+    expect(await prisma.message.count({ where: { threadId } })).toBe(0);
   });
 
   it.each([false, true])(
@@ -287,16 +335,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
       await send(second.id, "run-2");
       const old = await prisma.run.findUniqueOrThrow({ where: { id: first.id } });
       expect(old.workPoolDeliveryOutcome).toBe(observedFailure ? "failed" : "cancelled");
-      await expect(
-        prisma.message.findUniqueOrThrow({ where: { id: old.workPoolConclusionMessageId! } }),
-      ).resolves.toMatchObject({
-        blocks: [
-          {
-            kind: "text",
-            text: `${observedFailure ? "I couldn't finish processing" : "I stopped processing"} the [work item](https://github.com/example-org/example-repo/issues/21).`,
-          },
-        ],
-      });
+      expect(old.workPoolConclusionMessageId).toBeNull();
       await send(third.id, "run-3");
       for (const runId of ["run-1", "run-2"]) {
         expect(
@@ -329,7 +368,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     await settleT3WakeDelivery(t.deps, t.bindingId);
     await expect(prisma.run.findUnique({ where: { id: root.id } })).resolves.toMatchObject({
       workPoolDeliveryOutcome: "failed",
-      workPoolConclusionMessageId: expect.any(String),
+      workPoolConclusionMessageId: null,
     });
   });
 
@@ -384,9 +423,9 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     await settleT3WakeDelivery(t.deps, t.bindingId);
     await expect(prisma.run.findUnique({ where: { id: root.id } })).resolves.toMatchObject({
       workPoolDeliveryOutcome: "failed",
-      workPoolConclusionMessageId: expect.any(String),
+      workPoolConclusionMessageId: null,
     });
-    expect(await prisma.message.count({ where: { threadId: root.threadId } })).toBe(1);
+    expect(await prisma.message.count({ where: { threadId: root.threadId } })).toBe(0);
     expect(readThread).toHaveBeenCalledOnce();
     await expect(state(t.bindingId)).resolves.toMatchObject({
       watching: false,
@@ -416,16 +455,22 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
               })
           : () => pollT3Thread(t.deps, binding.id);
       await Promise.all([stop(), stop()]);
-      const item = "[work item](https://github.com/example-org/example-repo/issues/3)";
-      const expected =
-        reason === "interrupted"
-          ? `I stopped processing the ${item}.`
-          : `I couldn't verify the executor result for the ${item}.`;
+      if (reason === "unverified") {
+        const unverified = await state(binding.id);
+        await prisma.run.update({
+          where: { id: unverified.wakeRunId! },
+          data: { status: "completed" },
+        });
+        await settleT3WakeDelivery(t.deps, binding.id);
+      }
+      expect(await prisma.run.findUnique({ where: { id: run.id } })).toMatchObject({
+        workPoolDeliveryOutcome: reason === "unverified" ? "unverified" : "cancelled",
+      });
       const messages = await prisma.message.findMany({
         where: { threadId: run.threadId },
         select: { blocks: true },
       });
-      expect(messages).toEqual([{ blocks: [{ kind: "text", text: expected }] }]);
+      expect(messages).toEqual([]);
       expect((await state(binding.id)).watching).toBe(false);
     },
   );
@@ -503,8 +548,8 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
       data: { errorCount: 199, nextCheckAt: new Date(Date.now() - 1000) },
     });
     await pollT3Thread(t.deps, t.bindingId);
-    expect(await state(t.bindingId)).toMatchObject({ watching: false, nextCheckAt: null });
-    expect(await wakes(t.id)).toHaveLength(0);
+    expect(await state(t.bindingId)).toMatchObject({ watching: true, status: "unverified" });
+    expect(await wakes(t.id)).toHaveLength(1);
   });
 
   it("treats an unrecognized payload as a failed read", async () => {

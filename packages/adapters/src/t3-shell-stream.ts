@@ -9,7 +9,13 @@ import type { McpConnector } from "./mcp-connector.js";
 import { assertSafeRemoteUrl, createSafeLookup } from "./remote-mcp.js";
 import { createT3ModelContextReader } from "./t3-model-catalog.js";
 import { applyT3PushObservation } from "./t3-thread-binding.js";
-import { readT3ThreadObservation, type T3Observation } from "./t3-thread-wake.js";
+import { requestT3WatchRead } from "./t3-thread-poll.js";
+import {
+  isT3TerminalStatus,
+  readT3ThreadObservation,
+  T3_INTERRUPT_CONFIRM_MS,
+  type T3Observation,
+} from "./t3-thread-wake.js";
 
 const REQUEST_ID = "1";
 const CONFIG_REQUEST_ID = "2";
@@ -494,6 +500,11 @@ export function startT3PushWatcher(
     ...modelCatalogStreamOptions(deps),
     listTargets: () => listT3ShellTargets(deps.prisma),
     onThread: async (target, threadId, observation) => {
+      if (isT3TerminalStatus(observation.status)) {
+        const delay = observation.status === "interrupted" ? T3_INTERRUPT_CONFIRM_MS : 0;
+        await requestT3WatchRead(deps, target.serverIds, threadId, new Date(Date.now() + delay));
+        return;
+      }
       await applyT3PushObservation(deps, target.serverIds, threadId, observation, {
         pushHealthy: stream.healthy(),
       });

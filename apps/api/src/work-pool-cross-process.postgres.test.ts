@@ -28,13 +28,7 @@ import { createApp } from "./app.js";
 
 const itPostgres = process.env.VERIFY_DATABASE === "1" && process.env.DATABASE_URL ? it : it.skip;
 
-const EXPECTED_WORK_POOL_TOOLS = [
-  "work_pool_list",
-  "work_pool_read",
-  "work_pool_claim",
-  "work_pool_comment",
-  "work_pool_move",
-];
+const EXPECTED_WORK_POOL_TOOLS = ["work_pool_list", "work_pool_read", "work_pool_comment"];
 
 itPostgres(
   "shares board tools across worker and API without starting polling in the API process",
@@ -173,11 +167,7 @@ itPostgres(
           const wpTools = request.tools
             .map((tool) => tool.name)
             .filter((name) => name.startsWith("work_pool_"));
-          const moveTool = request.tools.find((tool) => tool.name === "work_pool_move");
-          const moveTargets =
-            (moveTool?.inputSchema as { properties?: { stage?: { enum?: string[] } } } | undefined)
-              ?.properties?.stage?.enum ?? [];
-          apiOfferedByRun.set(request.runId, { tools: wpTools, moveTargets });
+          apiOfferedByRun.set(request.runId, { tools: wpTools, moveTargets: [] });
           const callTool = async (
             name: string,
             args: Record<string, unknown>,
@@ -195,17 +185,12 @@ itPostgres(
           };
 
           if (apiTurnCount === 1) {
-            // Resumed ask_user run inside the API process: move #700 from decision to development.
             await callTool(
-              "work_pool_move",
-              {
-                itemId: "700",
-                stage: config.stages.development,
-                body: "Owner confirmed option A; moving to development.",
-              },
-              "api-resume-move",
+              "work_pool_comment",
+              { itemId: "700", body: "Owner confirmed option A." },
+              "api-resume-comment",
             );
-            yield { type: "text", text: "Moved #700 to development." };
+            yield { type: "text", text: "Recorded the decision." };
             yield { type: "done" };
             return;
           }
@@ -300,15 +285,13 @@ itPostgres(
                 id: string,
               ) => Promise<unknown>
             )(name, args, executionId);
-          await callTool("work_pool_claim", { itemId: "700" }, "w1-claim");
           await callTool(
-            "work_pool_move",
+            "work_pool_comment",
             {
               itemId: "700",
-              stage: config.stages.decision,
-              body: "Need owner decision before development.",
+              body: "Waiting for the owner to choose an option.",
             },
-            "w1-move-decision",
+            "worker-comment",
           );
           yield {
             type: "ask",
@@ -374,7 +357,7 @@ itPostgres(
       installLogger(createLogger({ service: SERVICE_NAMES.worker, sinks: [workerLogs] }));
       await runAsTenant(owner, () => workerExecutor.continueRun(run1.id, "worker-proc:1"));
 
-      expect(item700.stage).toBe(config.stages.decision);
+      expect(item700.stage).toBe(config.stages.product);
       expect(item700.owner).toBeNull();
       expect(
         await runAsTenant(owner, () =>
@@ -434,12 +417,13 @@ itPostgres(
         tools: EXPECTED_WORK_POOL_TOOLS,
         moveTargets: [],
       });
-      expect(item700.stage).toBe(config.stages.development);
+      expect(item700.stage).toBe(config.stages.product);
       expect(item700.owner).toBeNull();
       expect(
-        apiToolResults.find((entry) => entry.runId === run1.id && entry.name === "work_pool_move")
-          ?.result,
-      ).toEqual({ stage: config.stages.development, owner: null });
+        apiToolResults.find(
+          (entry) => entry.runId === run1.id && entry.name === "work_pool_comment",
+        )?.result,
+      ).toMatchObject({ commented: true });
       expect(apiLogs.events).toContainEqual(
         expect.objectContaining({
           message: "run.work_pool_tools",

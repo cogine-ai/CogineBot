@@ -9,7 +9,6 @@ import {
   formatHoldingCommitment,
   MAX_WAKE_MINUTES,
   parseHoldingNext,
-  standingInitialNextWakeAt,
   updateHoldingFromTool,
 } from "./holding-tools.js";
 
@@ -65,18 +64,6 @@ describe("holding tools parsing and policy", () => {
     expect(formatHoldingCommitment({ status: "parked" }, now)).toBe(
       "parked (no next wake scheduled)",
     );
-  });
-
-  it("spreads standing initial nextWakeAt deterministically across 60-75 minutes", () => {
-    const a = standingInitialNextWakeAt("bot-a", now);
-    const b = standingInitialNextWakeAt("bot-b", now);
-    const min = now.getTime() + 60 * 60_000;
-    const max = now.getTime() + 75 * 60_000;
-    expect(a.getTime()).toBeGreaterThanOrEqual(min);
-    expect(a.getTime()).toBeLessThanOrEqual(max);
-    expect(b.getTime()).toBeGreaterThanOrEqual(min);
-    expect(b.getTime()).toBeLessThanOrEqual(max);
-    expect(a.getTime()).not.toBe(b.getTime());
   });
 
   it("enforces approval and webhook unattended boundaries for holding tools", () => {

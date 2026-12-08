@@ -31,14 +31,23 @@ export async function findPendingAsk(
 /** Group turns use channel inputs and their own outputs, never private thread history. */
 export function loadRunHistoryMessages(
   prisma: PrismaClient,
-  run: { id: string; threadId: string; botId: string; trigger?: string },
+  run: {
+    id: string;
+    threadId: string;
+    botId: string;
+    trigger?: string;
+    sourceMessageId?: string | null;
+  },
   limit: number,
   channelId?: string,
+  taskOnly = false,
 ) {
   return prisma.message.findMany({
     where: {
       threadId: run.threadId,
-      ...(run.trigger === WORK_POOL_TRIGGER && { runId: run.id }),
+      ...(run.trigger === WORK_POOL_TRIGGER || taskOnly
+        ? { OR: [{ runId: run.id }, ...(run.sourceMessageId ? [{ id: run.sourceMessageId }] : [])] }
+        : {}),
       ...(channelId
         ? {
             OR: [
@@ -59,6 +68,7 @@ export function loadRunHistoryMessages(
       seq: true,
       role: true,
       botId: true,
+      authorUserId: true,
       runId: true,
       blocks: true,
       createdAt: true,

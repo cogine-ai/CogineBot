@@ -54,31 +54,6 @@ export function workPoolItemLink(value: string): string | null {
 export type WorkPoolDeliveryOutcome = "completed" | "failed" | "cancelled" | "unverified";
 const DELIVERY_OUTCOMES = ["no_work", "completed", "unverified", "cancelled", "failed"] as const;
 
-function recordedResult(result: string | null, item: string): string {
-  switch (result) {
-    case "product":
-      return `I sent the ${item} for product review.`;
-    case "development":
-      return `I handed the ${item} off to development.`;
-    case "changes_requested":
-      return `I returned the ${item} to development for changes.`;
-    case "review":
-      return `I sent the ${item} for review.`;
-    case "testing":
-      return `I sent the ${item} for testing.`;
-    case "decision":
-      return `I marked the ${item} as waiting for your decision.`;
-    case "acceptance":
-      return `I marked the ${item} as ready for your acceptance.`;
-    case "done":
-      return `I marked the ${item} as done.`;
-    case "commented":
-      return `I posted an update on the ${item}.`;
-    default:
-      return `I ended the run without recording a result on the ${item}.`;
-  }
-}
-
 const MAX_WORK_POOL_CONCLUSION_CHARS = 1_000;
 
 function botAuthoredWorkPoolSummary(
@@ -121,7 +96,6 @@ export async function writeWorkPoolConclusionInTransaction(
     select: {
       workPoolItemUrl: true,
       workPoolFinalText: true,
-      workPoolResult: true,
       workPoolDeliveryOutcome: true,
       status: true,
       error: true,
@@ -162,7 +136,6 @@ export async function writeWorkPoolConclusionInTransaction(
     });
     if (outstanding) return;
   }
-  const item = link ? `[work item](${link})` : "work item";
   const outcome =
     run.status === "completed"
       ? run.error
@@ -174,17 +147,8 @@ export async function writeWorkPoolConclusionInTransaction(
     outcome === "completed"
       ? botAuthoredWorkPoolSummary(delivery?.finalText ?? run.workPoolFinalText, link || null)
       : undefined;
-  const text =
-    outcome === "failed"
-      ? `I couldn't finish processing the ${item}.`
-      : outcome === "cancelled"
-        ? `I stopped processing the ${item}.`
-        : outcome === "unverified"
-          ? `I couldn't verify the executor result for the ${item}.`
-          : outcome === "no_work" && !run.workPoolResult
-            ? `No action was needed on the ${item}.`
-            : (botSummary ?? recordedResult(run.workPoolResult, item));
-  const blocks: MessageBlock[] = [{ kind: "text", text }];
+  if (!botSummary) return;
+  const blocks: MessageBlock[] = [{ kind: "text", text: botSummary }];
   const message = await createThreadMessageInTransaction(tx, {
     threadId: input.threadId,
     botId: input.botId,

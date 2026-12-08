@@ -23,6 +23,7 @@ const TERMINAL: RunStatus[] = ["completed", "failed", "cancelled"];
  * during it waits, and the continuation after the intro finishes answers it.
  */
 const NON_CONVERSATIONAL_RUN_TRIGGERS = new Set([
+  "cloud_agent",
   "routine",
   "webhook",
   "created",
