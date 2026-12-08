@@ -674,6 +674,18 @@ for (const theme of ["light", "dark"] as const) {
     const jump = view.getByRole("button", { name: "Jump to latest" });
     await expect(jump).toBeVisible();
     await captureScreenshot(page, testInfo, `peer-panel-${theme}-jump-to-latest`);
+    // Message text scrolls underneath, so the button must stay opaque in every state.
+    const backgroundAlpha = () =>
+      jump.evaluate((element) => {
+        const color = getComputedStyle(element).backgroundColor;
+        const slash = color.match(/\/\s*([\d.]+)(%?)\)/);
+        if (slash) return Number(slash[1]) / (slash[2] ? 100 : 1);
+        const comma = color.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)/);
+        return comma ? Number(comma[1]) : 1;
+      });
+    expect(await backgroundAlpha()).toBe(1);
+    await jump.hover();
+    await expect.poll(backgroundAlpha).toBe(1);
     await jump.click();
     await expect(jump).toHaveCount(0);
     await expect(latest).toBeInViewport();

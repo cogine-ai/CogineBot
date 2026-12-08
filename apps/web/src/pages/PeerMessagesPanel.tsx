@@ -471,7 +471,7 @@ function PeerMessagesContent({
           <Button
             variant="outline"
             size="sm"
-            className="absolute bottom-4 start-1/2 -translate-x-1/2 rounded-full shadow-pop rtl:translate-x-1/2"
+            className="absolute bottom-4 start-1/2 -translate-x-1/2 rounded-full bg-card shadow-pop hover:bg-accent rtl:translate-x-1/2 dark:bg-card dark:hover:bg-accent"
             onClick={jumpToLatest}
           >
             <ArrowDown size={14} aria-hidden="true" />
