@@ -23,6 +23,7 @@ import {
   applyT3Observation,
   loadT3ContinuationContext,
 } from "../../adapters/src/t3-thread-binding.js";
+import { taskCatalogFromTool } from "../../adapters/src/task-catalog.js";
 import { loadTaskOwnerMessages } from "../../adapters/src/task-context.js";
 
 const enabled = process.env.VERIFY_DATABASE === "1" && Boolean(process.env.DATABASE_URL);
@@ -301,6 +302,64 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
     expect(lateReply.runIds).toEqual([f.run.id]);
     expect(await db.prisma.message.findUniqueOrThrow({ where: { id: f.card.id } })).toMatchObject({
       blocks: [{ kind: "ask", text: "Which city?", status: "answered", answer: "Paris" }],
+    });
+  });
+
+  it("answers the holding-bound routine question named by its catalog run ID", async () => {
+    const f = await fixture();
+    const scope = { spaceId: f.spaceId, userId: f.userId, botId: f.botId, threadId: f.threadId };
+    const holding = await db.prisma.scratchpadItem.create({
+      data: { ...scope, title: "Trip planning" },
+    });
+    await db.prisma.run.update({
+      where: { id: f.run.id },
+      data: { trigger: "routine", holdingId: holding.id },
+    });
+    const otherTask = await db.prisma.task.create({
+      data: { ...scope, prompt: "Check the date", status: "running" },
+    });
+    const otherRun = await db.prisma.run.create({
+      data: { ...scope, taskId: otherTask.id, trigger: "user", status: "waiting_input" },
+    });
+    const otherCard = await createThreadMessage(db.prisma, {
+      threadId: f.threadId,
+      botId: f.botId,
+      runId: otherRun.id,
+      role: "bot",
+      blocks: [{ kind: "ask", status: "pending", text: "Which date?" }],
+    });
+    const catalog = await taskCatalogFromTool(
+      { prisma: db.prisma },
+      {
+        ...scope,
+        tools: [],
+        workThreadId: f.threadId,
+        workAssignees: true,
+      },
+    );
+    const listed = catalog.workAssignees?.find((item) => item.id === f.run.id);
+    expect(listed).toMatchObject({ id: f.run.id, question: { messageId: f.card.id } });
+
+    const answer = `For ${listed!.id}: Seoul.`;
+    const sent = await f.send(answer);
+    expect(sent.runIds).toEqual([f.run.id]);
+    const ownerMessage = await db.prisma.message.findUniqueOrThrow({
+      where: { threadId_seq: { threadId: f.threadId, seq: sent.seq } },
+    });
+    await expect(
+      db.prisma.message.findUniqueOrThrow({ where: { id: f.card.id } }),
+    ).resolves.toMatchObject({
+      blocks: [{ kind: "ask", status: "answered", text: "Which city?", answer }],
+    });
+    await expect(
+      db.prisma.message.findUniqueOrThrow({ where: { id: otherCard.id } }),
+    ).resolves.toMatchObject({
+      blocks: [{ kind: "ask", status: "pending", text: "Which date?" }],
+    });
+    await expect(
+      db.prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holding.id } }),
+    ).resolves.toMatchObject({
+      ownerMessageIds: [ownerMessage.id, expect.stringMatching(/^answer:/)],
     });
   });
 

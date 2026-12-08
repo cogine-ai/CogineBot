@@ -949,7 +949,7 @@ export async function retireWaitingQuestionInTransaction(
   return true;
 }
 
-/** Read-only eligibility for an ordinary question immediately preceding composer text. */
+/** Read-only eligibility for a targeted or immediately preceding ordinary question. */
 export async function eligibleWaitingTextAnswer(
   tx: Prisma.TransactionClient,
   input: {
@@ -962,6 +962,7 @@ export async function eligibleWaitingTextAnswer(
     choiceAnswer?: string;
     answerSourceMessageId?: string;
     beforeMessageSeq?: number;
+    targetsWaitingRun?: boolean;
     replyToMessageId?: string;
   },
 ): Promise<string | null> {
@@ -971,6 +972,7 @@ export async function eligibleWaitingTextAnswer(
     return null;
   if (input.replyToMessageId)
     return input.replyToMessageId === found.messageId ? found.messageId : null;
+  if (input.targetsWaitingRun) return found.messageId;
   let beforeSeq = input.beforeMessageSeq;
   while (true) {
     const latest = await tx.message.findFirst({

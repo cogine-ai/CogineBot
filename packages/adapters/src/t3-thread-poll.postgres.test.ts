@@ -5,6 +5,7 @@ import { createDb, finalizeRun, type PrismaClient } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   applyT3Observation,
+  loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
 } from "./t3-thread-binding.js";
@@ -214,7 +215,11 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     const current = await dispatch(t.bindingId, 2, "running");
     await prisma.t3ThreadBinding.update({
       where: { id: t.bindingId },
-      data: { workPoolRunId: previous.id },
+      data: {
+        workPoolRunId: previous.id,
+        sourceRunId: previous.id,
+        ownerMessageIds: ["old-owner-input"],
+      },
     });
     await applyT3Observation(t.deps, binding.id, terminal("run-1", "completed"));
     const { wakeRunId: obsoleteWakeId } = await state(binding.id);
@@ -227,6 +232,8 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
       threadId,
       serverId,
       workPoolRunId: current.id,
+      sourceRunId: current.id,
+      ownerMessageIds: ["current-owner-input"],
       toolName: "t3_thread_send",
       args: { threadId: "t3-a" },
       result: { structuredContent: { threadId: "t3-a", runId: "run-2" } },
@@ -239,7 +246,18 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
         workPoolWakeBindingId: binding.id,
       }),
     ).toBeUndefined();
-    expect(await state(binding.id)).toMatchObject({ workPoolRunId: current.id, wakeRunId: null });
+    expect(await state(binding.id)).toMatchObject({
+      workPoolRunId: current.id,
+      sourceRunId: current.id,
+      ownerMessageIds: ["current-owner-input"],
+      wakeRunId: null,
+    });
+    const obsoleteWake = await prisma.run.findUniqueOrThrow({ where: { id: obsoleteWakeId! } });
+    await expect(loadT3ContinuationContext(prisma, obsoleteWake)).resolves.toBeUndefined();
+    await recordT3ThreadBinding(t.deps, { ...send, ownerMessageIds: ["follow-up-input"] });
+    expect(await state(binding.id)).toMatchObject({
+      ownerMessageIds: ["current-owner-input", "follow-up-input"],
+    });
     expect(
       await applyT3Observation(t.deps, binding.id, terminal("run-1", "completed")),
     ).toBeUndefined();

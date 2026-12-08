@@ -175,7 +175,10 @@ export async function recordT3ThreadBinding(
     errorCount: 0,
     nextCheckAt,
   };
-  const upsert = (store: Pick<Prisma.TransactionClient, "t3ThreadBinding">) =>
+  const upsert = (
+    store: Pick<Prisma.TransactionClient, "t3ThreadBinding">,
+    newAssignment = false,
+  ) =>
     store.t3ThreadBinding.upsert({
       where: { botId_serverId_t3ThreadId: key },
       create: {
@@ -195,11 +198,20 @@ export async function recordT3ThreadBinding(
       update: {
         ...(title ? { title } : {}),
         ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
-        ...(input.holdingId ? { holdingId: input.holdingId } : {}),
-        ...(input.requestRunId ? { requestRunId: input.requestRunId } : {}),
-        ...(input.ownerMessageIds?.length
-          ? { ownerMessageIds: { push: input.ownerMessageIds } }
-          : {}),
+        ...(newAssignment
+          ? {
+              holdingId: input.holdingId ?? null,
+              requestRunId: input.requestRunId ?? null,
+              sourceRunId: input.sourceRunId ?? null,
+              ownerMessageIds: input.ownerMessageIds ?? [],
+            }
+          : {
+              ...(input.holdingId ? { holdingId: input.holdingId } : {}),
+              ...(input.requestRunId ? { requestRunId: input.requestRunId } : {}),
+              ...(input.ownerMessageIds?.length
+                ? { ownerMessageIds: { push: input.ownerMessageIds } }
+                : {}),
+            }),
         ...state,
       },
       select: { id: true },
@@ -259,7 +271,10 @@ export async function recordT3ThreadBinding(
             select: { id: true },
           });
           if (!dispatch) return;
-          const binding = await upsert(tx);
+          const binding = await upsert(
+            tx,
+            Boolean(previous && previous.workPoolRunId !== dispatch.id),
+          );
           const notice =
             previous?.workPoolRunId &&
             previous.workPoolRunId !== dispatch.id &&
@@ -317,6 +332,7 @@ type ContinuationRun = {
   trigger: string;
   routineId?: string | null;
   clientNonce?: string | null;
+  workPoolSourceRunId?: string | null;
   botId: string;
   spaceId: string;
   userId: string;
@@ -404,7 +420,11 @@ export async function loadT3ContinuationContext(
         : undefined;
     if (wakeBindingId) {
       binding = await prisma.t3ThreadBinding.findFirst({
-        where: { id: wakeBindingId, ...scope },
+        where: {
+          id: wakeBindingId,
+          ...scope,
+          ...(run.workPoolSourceRunId && { workPoolRunId: run.workPoolSourceRunId }),
+        },
         select,
       });
     } else {

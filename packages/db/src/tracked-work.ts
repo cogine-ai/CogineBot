@@ -138,9 +138,12 @@ function relatedWork(work: readonly TrackedWork[], root: TrackedWork): TrackedWo
 export async function resolveOwnerMessageWork(
   db: Store,
   scope: OwnerScope,
-  message: { text: string; replyRunId?: string | null },
-) {
-  const replyRunId = message.replyRunId;
+  message: { text: string; replyRunId?: string | null; namedWaitingRunId?: string },
+): Promise<
+  | { related: Pick<TrackedWork, "id" | "kind">[]; runIds: Set<string>; namedWaitingRunId?: string }
+  | undefined
+> {
+  const replyRunId = message.replyRunId ?? message.namedWaitingRunId;
   const [work, reply] = await Promise.all([
     loadTrackedWork(db, scope),
     replyRunId
@@ -162,6 +165,20 @@ export async function resolveOwnerMessageWork(
           (reply?.peerRequestRunId && workLinks(item).includes(reply.peerRequestRunId)),
       )
     : [];
+  if (message.namedWaitingRunId && reply && replyRunId === message.namedWaitingRunId) {
+    // An exact current-chat run ID targets that run, even if it is only listed by the catalog.
+    const related = new Map(
+      quoted
+        .flatMap((item) => relatedWork(work, item))
+        .map((item) => [item.id, { id: item.id, kind: item.kind }]),
+    );
+    if (!related.has(replyRunId)) related.set(replyRunId, { kind: "chat", id: replyRunId });
+    return {
+      related: [...related.values()],
+      runIds: new Set([replyRunId]),
+      namedWaitingRunId: replyRunId,
+    };
+  }
   const named = (quoted.length ? quoted : work).filter((item) =>
     mentionsWork(message.text.toLowerCase(), item),
   );

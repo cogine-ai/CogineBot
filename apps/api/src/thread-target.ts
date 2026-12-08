@@ -113,6 +113,18 @@ function holdsThreadMessage(run: { status: string; trigger?: string | null }): b
   return STEERABLE_RUN_STATUSES.has(run.status) && !messageBypassesTakeoverWait(run);
 }
 
+function selectHeldRun<Run extends { status: string; trigger?: string | null }>(
+  runs: Run[],
+  directChat: boolean,
+): Run | undefined {
+  const held = runs.filter(
+    (run) =>
+      holdsThreadMessage(run) &&
+      (!directChat || isConversationalRun(run.trigger) || run.trigger === "created"),
+  );
+  return held.find(steersUserMessage) ?? held[0];
+}
+
 type MentionTargetInput = string | { kind: "bot" | "group" | "routine" | "connector"; id: string };
 
 function splitMentionTargets(mentions: MentionTargetInput[] | undefined) {
@@ -824,6 +836,18 @@ function waitingReplyRuns<Run extends { id: string; status: string }>(
   );
 }
 
+function namedWaitingRun(runs: ImageAdmissionRun[], text: string): string | undefined {
+  const tokens = new Set(text.toLowerCase().split(/[^\p{L}\p{N}_-]+/u));
+  const matches = runs.filter(
+    (run) =>
+      (run.status === "waiting_input" ||
+        run.status === "waiting_takeover" ||
+        run.status === "waiting_limit") &&
+      tokens.has(run.id.toLowerCase()),
+  );
+  return matches.length === 1 ? matches[0]?.id : undefined;
+}
+
 /** Use exactly the waiting answers, steering recipient, or next turn selected by send. */
 async function imageRecipientAdmission(
   tx: Prisma.TransactionClient,
@@ -832,13 +856,17 @@ async function imageRecipientAdmission(
   text: string | undefined,
   botId: string,
   runs: ImageAdmissionRun[],
-  configuration?: ImageAdmissionConfiguration,
-  lockConnection = false,
-  replyQuestion?: { runId: string; messageId: string },
-  linkedRunIds?: ReadonlySet<string>,
+  configuration: ImageAdmissionConfiguration | undefined,
+  options: {
+    directChat?: boolean;
+    lockConnection?: boolean;
+    replyQuestion?: { runId: string; messageId: string };
+    linkedWork?: Awaited<ReturnType<typeof resolveOwnerMessageWork>>;
+  },
 ) {
+  const { directChat = false, lockConnection, replyQuestion, linkedWork } = options;
   const answered: ImageAdmissionRun[] = [];
-  for (const run of waitingReplyRuns(runs, replyQuestion?.runId, linkedRunIds)) {
+  for (const run of waitingReplyRuns(runs, replyQuestion?.runId, linkedWork?.runIds)) {
     if (
       await eligibleWaitingTextAnswer(tx, {
         spaceId: actor.spaceId,
@@ -847,12 +875,12 @@ async function imageRecipientAdmission(
         answeredByUserId: actor.userId,
         answer: text ?? "",
         replyToMessageId: replyQuestion?.messageId,
+        targetsWaitingRun: linkedWork?.namedWaitingRunId === run.id,
       })
     )
       answered.push(run);
   }
-  const held = runs.filter(holdsThreadMessage);
-  const active = held.find(steersUserMessage) ?? held[0];
+  const active = selectHeldRun(runs, directChat);
   const receivesPrivateInput =
     active &&
     (steersUserMessage(active) ||
@@ -1019,7 +1047,11 @@ export async function threadImageInputStatus(
       ? await resolveOwnerMessageWork(
           deps.prisma,
           { spaceId: actor.spaceId, userId: actor.userId },
-          { text: input.text, replyRunId: reply?.runId },
+          {
+            text: input.text,
+            replyRunId: reply?.runId,
+            namedWaitingRunId: reply ? undefined : namedWaitingRun(runs, input.text),
+          },
         )
       : undefined;
   let unknownBotId: string | undefined;
@@ -1035,9 +1067,7 @@ export async function threadImageInputStatus(
             botId,
             runs.filter((run) => run.botId === botId),
             deps.imageAdmission,
-            false,
-            replyQuestion,
-            linkedWork?.runIds,
+            { directChat: target.kind === "bot", replyQuestion, linkedWork },
           );
     if (result.status === "unsupported") return { status: result.status, botId };
     if (result.status === "unknown") unknownBotId ??= botId;
@@ -1199,11 +1229,15 @@ export async function sendThreadMessage(
           await lockImageRecipients(tx, actor, target.threadId, [target.botId]);
         const imageRuns = needsImageAdmission ? await loadActiveRuns() : undefined;
         const workScope = { spaceId: actor.spaceId, userId: actor.userId };
-        const selectWork = () =>
+        const selectWork = (runs: ImageAdmissionRun[]) =>
           ownerText.trim()
-            ? resolveOwnerMessageWork(tx, workScope, { text: ownerText, replyRunId })
+            ? resolveOwnerMessageWork(tx, workScope, {
+                text: ownerText,
+                replyRunId,
+                namedWaitingRunId: replyToMessageId ? undefined : namedWaitingRun(runs, ownerText),
+              })
             : undefined;
-        const imageWork = imageRuns ? await selectWork() : undefined;
+        const imageWork = imageRuns ? await selectWork(imageRuns) : undefined;
         const admission = imageRuns
           ? await imageRecipientAdmission(
               tx,
@@ -1213,11 +1247,15 @@ export async function sendThreadMessage(
               target.botId,
               imageRuns,
               deps.imageAdmission,
-              true,
-              replyQuestionRunId && replyToMessageId
-                ? { runId: replyQuestionRunId, messageId: replyToMessageId }
-                : undefined,
-              imageWork?.runIds,
+              {
+                directChat: true,
+                lockConnection: true,
+                replyQuestion:
+                  replyQuestionRunId && replyToMessageId
+                    ? { runId: replyQuestionRunId, messageId: replyToMessageId }
+                    : undefined,
+                linkedWork: imageWork,
+              },
             )
           : undefined;
         if (admission) assertImageInputStatus(admission.status, target.botId);
@@ -1274,7 +1312,7 @@ export async function sendThreadMessage(
           return { message, runs: [], eventSeq: receipt.seq, notifySeq: event.seq, routineRuns };
         }
         const activeRuns = imageRuns ?? (await loadActiveRuns());
-        const linkedWork = imageRuns ? imageWork : await selectWork();
+        const linkedWork = imageRuns ? imageWork : await selectWork(activeRuns);
         if (linkedWork) await linkOwnerMessageToWork(tx, workScope, message.id, linkedWork);
         const answered: typeof activeRuns = [];
         const eligible = waitingReplyRuns(activeRuns, replyQuestionRunId, linkedWork?.runIds);
@@ -1290,6 +1328,7 @@ export async function sendThreadMessage(
               answerSourceMessageId: message.id,
               beforeMessageSeq: message.seq,
               replyToMessageId: replyQuestionRunId ? replyToMessageId : undefined,
+              targetsWaitingRun: linkedWork?.namedWaitingRunId === run.id,
             })
           ) {
             answered.push({ ...run, status: "queued" });
@@ -1335,12 +1374,7 @@ export async function sendThreadMessage(
           });
           return { message, runs: answered, eventSeq: event.seq, routineRuns };
         }
-        const holdingRuns = activeRuns.filter(
-          (run) =>
-            (isConversationalRun(run.trigger) || run.trigger === "created") &&
-            holdsThreadMessage(run),
-        );
-        const active = holdingRuns.find(steersUserMessage) ?? holdingRuns[0];
+        const active = selectHeldRun(activeRuns, true);
         if (active) {
           await tx.steeringMessage.create({
             data: {
@@ -1485,7 +1519,7 @@ export async function sendThreadMessage(
             botId,
             imageRuns.filter((run) => run.botId === botId),
             deps.imageAdmission,
-            true,
+            { lockConnection: true },
           );
           assertImageInputStatus(admission.status, botId);
           if (admission.modelPin) modelPins.set(botId, admission.modelPin);

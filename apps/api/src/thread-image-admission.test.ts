@@ -965,7 +965,7 @@ describe("current image send admission", () => {
       message: "Image input is not configured for this model.",
     });
   });
-  it("checks a held conversational Run's saved quota target", async () => {
+  it("checks the conversational quota target ahead of a held routine", async () => {
     const { tx, send } = fixture();
     tx.bot.findFirst.mockResolvedValue({
       id: "bot-1",
@@ -974,8 +974,16 @@ describe("current image send admission", () => {
     });
     tx.run.findMany.mockResolvedValue([
       {
+        id: "routine",
+        taskId: "task-routine",
+        botId: "bot-1",
+        status: "waiting_limit",
+        trigger: "routine",
+      },
+      {
         id: "paused",
         taskId: "task-paused",
+        botId: "bot-1",
         status: "waiting_limit",
         trigger: "user",
         quotaWait: {
@@ -994,6 +1002,14 @@ describe("current image send admission", () => {
         },
       },
     ] as never);
+    await expect(
+      threadImageInputStatus(
+        { prisma: tx as unknown as PrismaClient },
+        { userId: "user-1", spaceId: "space-1" } as Actor,
+        { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget,
+        { text: "Read this picture" },
+      ),
+    ).resolves.toEqual({ status: "unsupported", botId: "bot-1" });
     await expect(send()).rejects.toMatchObject({
       code: "CONFLICT",
       data: { imageInputStatus: "unsupported" },
