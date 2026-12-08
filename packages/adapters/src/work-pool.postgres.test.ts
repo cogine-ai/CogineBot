@@ -1403,6 +1403,38 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       expect((await runFor("116"))?.pendingWrite).toBeNull();
       moveDuringPullRequestLookup = false;
 
+      // A delayed stage receipt closes the separate blocked-write holding on confirmation.
+      const delayedMove = makeItem("117", stages.testing);
+      items.push(delayedMove);
+      const movingRun = await createLeasedRun(botsByName.Testing!, "user");
+      expect(await work.tool(movingRun, "work_pool_claim", { itemId: "117" })).toEqual({
+        owner: "Testing",
+      });
+      const sourceStage = delayedMove.stage;
+      failReadAfterStageWriteOnce = true;
+      expect(
+        await work.tool(movingRun, "work_pool_move", {
+          itemId: "117",
+          stage: stages.acceptance,
+          body: "Delayed acceptance handoff",
+        }),
+      ).toMatchObject({ status: "needs_verification" });
+      const committedStage = delayedMove.stage;
+      delayedMove.stage = sourceStage;
+      currentClock = new Date(currentClock.getTime() + 61 * 60_000);
+      await startWorkPool().tick();
+      const reminder = await prisma.scratchpadItem.findFirstOrThrow({
+        where: { botId: movingRun.botId, title: "Work pool write needs verification: Card 117" },
+      });
+      expect(reminder).toMatchObject({ status: "open", attentionAt: currentClock });
+
+      delayedMove.stage = committedStage;
+      await startWorkPool().tick();
+      expect((await runFor("117"))?.pendingWrite).toBeNull();
+      expect(
+        await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: reminder.id } }),
+      ).toMatchObject({ status: "done", attentionAt: null });
+
       // Public GitHub Projects are rejected.
       publicProject = true;
       await expect(work.tick()).rejects.toThrow("requires a private GitHub Project");

@@ -656,6 +656,10 @@ export function createWorkPool(deps: {
       where: { poolId_itemId: { poolId, itemId: entry.itemId } },
       data: { pendingWrite: Prisma.DbNull, retiredWriteRunIds: [...retired] },
     });
+    const outcome = `done: work pool item moved to ${item.stage}`;
+    if (write?.blockedAlertedAt) {
+      await closeHoldingInTransaction(tx, writeReminderId(entry, write), entry.botId, outcome);
+    }
     if (
       write?.step === "stage" &&
       write.target === item.stage &&
@@ -672,12 +676,8 @@ export function createWorkPool(deps: {
       });
       return completed.ownerNotice;
     }
-    const outcome = `done: work pool item moved to ${item.stage}`;
     if (entry.holdingId) {
       await closeHoldingInTransaction(tx, entry.holdingId, entry.botId, outcome);
-    }
-    if (write?.blockedAlertedAt) {
-      await closeHoldingInTransaction(tx, writeReminderId(entry, write), entry.botId, outcome);
     }
   }
 
