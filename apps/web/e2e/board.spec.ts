@@ -67,7 +67,9 @@ for (const [locale, labels] of Object.entries(copy)) {
 
     await page.getByRole("button", { name: labels.newTicket, exact: true }).click();
     const dialog = page.getByRole("dialog", { name: labels.newTicket });
-    await expect(dialog.getByLabel(labels.priority, { exact: true })).toBeVisible();
+    await expect(
+      dialog.getByRole("combobox", { name: labels.priority, exact: true }),
+    ).toBeVisible();
     await captureScreenshot(page, testInfo, "board-ticket-form");
     await dialog.getByLabel(labels.title).fill(title);
     await dialog.getByLabel(labels.description).fill(description);
@@ -87,8 +89,10 @@ for (const [locale, labels] of Object.entries(copy)) {
     await expect(detail.getByLabel(labels.title)).toHaveValue(title);
     await expect(detail.getByTestId("ticket-description")).toHaveValue(description);
     await expect(detail.getByTestId("ticket-comments")).toBeVisible();
-    await expect(detail.getByLabel(labels.status, { exact: true })).toBeVisible();
-    await expect(detail.getByLabel(labels.priority, { exact: true })).toBeVisible();
+    await expect(detail.getByRole("combobox", { name: labels.status, exact: true })).toBeVisible();
+    await expect(
+      detail.getByRole("combobox", { name: labels.priority, exact: true }),
+    ).toBeVisible();
     await expect(detail.getByRole("textbox", { name: labels.comment, exact: true })).toBeVisible();
     await expect(detail.getByRole("button", { name: labels.comment, exact: true })).toBeVisible();
     await captureScreenshot(page, testInfo, "board-ticket-detail");
