@@ -41,7 +41,8 @@ board as a shared record. Create a single-select stage field and a text owner
 field. Bots can list, read, claim, comment on, and move cards across stages.
 Use a Bot request or message to start work on a card.
 
-Set `WORK_POOL_CONFIG_FILE` on the processes that execute Bot turns. For example:
+In Graphile mode, configure the work pool on both the API and worker. With the
+memory queue, configure it on the API. Set `WORK_POOL_CONFIG_FILE` to a JSON file:
 
 ```json
 {
@@ -61,8 +62,8 @@ machine. Existing configuration may keep its `stages` labels. The previous
 `bots`, `intervalSeconds`, `scanIntervalMinutes`, `unclaimedFallbackMinutes`,
 and `maxItemsPerBot` settings are accepted for upgrade compatibility.
 
-Set either `WORK_POOL_GITHUB_TOKEN` or `WORK_POOL_GITHUB_TOKEN_FILE` on the same
-service. A token file must be a regular file with mode `0600`, outside Bot
+Set either `WORK_POOL_GITHUB_TOKEN` or `WORK_POOL_GITHUB_TOKEN_FILE` on each of
+those services. A token file must be a regular file with mode `0600`, outside Bot
 workspaces. Use organization Projects read/write permissions and issue read/write
 access to the repositories on the board. Restart the execution processes after
 changing the configuration or token.

@@ -4,6 +4,7 @@ import {
   ACTIVE_RUN_STATUSES,
   type BotAddress,
   botMessageExpectsReply,
+  clampBotMessage,
   escapePromptData,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
@@ -78,6 +79,8 @@ type PeerRunRef = {
   sourceMessageId?: string | null;
   receivedOutsideMessage?: boolean | null;
   peerRequestRunId?: string | null;
+  status?: string;
+  botOutcomeReturnedAt?: Date | null;
 };
 
 const peerRunSelect = {
@@ -91,6 +94,8 @@ const peerRunSelect = {
   sourceMessageId: true,
   receivedOutsideMessage: true,
   peerRequestRunId: true,
+  status: true,
+  botOutcomeReturnedAt: true,
 } as const;
 
 /** The one teammate a request run owes an answer, when it owes exactly one. */
@@ -143,7 +148,9 @@ export async function servedPeerRequest(
       spaceId: run.spaceId,
       userId: run.userId,
       botId: run.botId,
-      ...DEFERRED_PEER_REQUEST,
+      trigger: "bot_message",
+      status: { in: [...ACTIVE_RUN_STATUSES, "completed"] },
+      collaborationStatus: "waiting_peer",
     },
     select: peerRunSelect,
   });
@@ -192,12 +199,19 @@ export async function returnDeferredPeerOutcome(
   input: {
     continuationBindingId?: string;
     outcome: { text: string; intent: "result" | "status" } | null;
+    retryWhileInFlight?: boolean;
   },
 ): Promise<boolean> {
   const served = await servedPeerRequest(deps.prisma, run, input.continuationBindingId);
   if (!served?.deferred) return true;
   const { request, requesterId, requestReceiptId } = served;
-  if (await peerRequestWorkInFlight(deps.prisma, request.id, { currentRunId: run.id })) return true;
+  if (request.status !== "completed" || !request.botOutcomeReturnedAt) return false;
+  if (
+    await peerRequestWorkInFlight(deps.prisma, request.id, {
+      currentRunId: input.retryWhileInFlight ? undefined : run.id,
+    })
+  )
+    return !input.retryWhileInFlight;
   const explicit =
     requestReceiptId &&
     (await deps.prisma.message.findFirst({
@@ -223,9 +237,10 @@ export async function returnDeferredPeerOutcome(
     sender,
     {
       bot_id: requesterId,
-      message:
-        input.outcome?.text ||
-        `${sender.name} finished the work for your request without a final report.`,
+      message: clampBotMessage(
+        (input.outcome?.intent === "result" && input.outcome.text) ||
+          `${sender.name} finished the work for your request without a final report.`,
+      ),
       intent: "result",
       deliveryKey: `auto-outcome:${request.id}`,
     },

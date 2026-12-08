@@ -7947,6 +7947,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
               });
             },
           };
+          async function holdingBoardLink(holdingId: string) {
+            const itemId =
+              typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : "";
+            if (!itemId) return {};
+            const linked = await deps.workPool
+              ?.linkHolding(workPoolRun, itemId, holdingId, context.signal)
+              .catch(() => false);
+            return linked ? {} : { warning: "Holding saved. The board item could not be linked." };
+          }
           if (name === "holding_add") {
             const created = await addHoldingFromTool(holdingToolDeps, {
               spaceId: run.spaceId,
@@ -7959,14 +7968,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               status: args.status !== undefined ? String(args.status) : undefined,
               next: args.next as HoldingNextInput | undefined,
             });
-            const workPoolItemId =
-              typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : "";
-            if (workPoolItemId && "item" in created && deps.workPool) {
-              await deps.workPool
-                .linkHolding(workPoolRun, workPoolItemId, created.item.id, context.signal)
-                .catch(() => undefined);
-            }
-            return finish(created);
+            return finish(
+              "item" in created
+                ? { ...created, ...(await holdingBoardLink(created.item.id)) }
+                : created,
+            );
           }
           if (name === "holding_update") {
             const updated = await updateHoldingFromTool(holdingToolDeps, {
@@ -7981,14 +7987,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               replaceInNotes: args.replaceInNotes as { old: string; new: string } | undefined,
               next: args.next as HoldingNextInput | undefined,
             });
-            const workPoolItemId =
-              typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : "";
-            if (workPoolItemId && "item" in updated && deps.workPool) {
-              await deps.workPool
-                .linkHolding(workPoolRun, workPoolItemId, updated.item.id, context.signal)
-                .catch(() => undefined);
-            }
-            return finish(updated);
+            return finish(
+              "item" in updated
+                ? { ...updated, ...(await holdingBoardLink(updated.item.id)) }
+                : updated,
+            );
           }
           if (name === "holding_close") {
             const closed = await closeHoldingFromTool(

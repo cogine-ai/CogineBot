@@ -896,30 +896,35 @@ export async function peerRequestWorkInFlight(
   requestRunId: string,
   options: { currentRunId?: string } = {},
 ): Promise<boolean> {
+  const linkedRun = await prisma.run.findFirst({
+    where: {
+      peerRequestRunId: requestRunId,
+      ...(options.currentRunId && { id: { not: options.currentRunId } }),
+      OR: [
+        { origin: "bot_peer", collaborationStatus: "waiting_peer" },
+        { origin: "peer_return", status: { in: [...ACTIVE_RUN_STATUSES] } },
+        ...(!options.currentRunId
+          ? [
+              {
+                status: "completed",
+                botOutcomeReturnedAt: null,
+                OR: [{ origin: "peer_return" }, { trigger: { in: ["cloud_agent", "work_pool"] } }],
+              },
+            ]
+          : []),
+      ],
+    },
+    select: { id: true },
+  });
+  if (linkedRun) return true;
   const bindings = await prisma.t3ThreadBinding.findMany({
     where: { requestRunId, stoppedAt: null },
     select: { status: true, terminalRunId: true, watching: true, wakeKey: true, wakeRunId: true },
   });
-  if (
-    bindings.some((binding) => {
-      const ended =
-        !binding.watching || (binding.terminalRunId !== null && isT3TerminalStatus(binding.status));
-      const wakePending = binding.wakeKey !== null && binding.wakeRunId !== options.currentRunId;
-      return !ended || wakePending;
-    })
-  )
-    return true;
-  return Boolean(
-    await prisma.run.findFirst({
-      where: {
-        peerRequestRunId: requestRunId,
-        ...(options.currentRunId && { id: { not: options.currentRunId } }),
-        OR: [
-          { origin: "bot_peer", collaborationStatus: "waiting_peer" },
-          { origin: "peer_return", status: { in: [...ACTIVE_RUN_STATUSES] } },
-        ],
-      },
-      select: { id: true },
-    }),
-  );
+  return bindings.some((binding) => {
+    const ended =
+      !binding.watching || (binding.terminalRunId !== null && isT3TerminalStatus(binding.status));
+    const wakePending = binding.wakeKey !== null && binding.wakeRunId !== options.currentRunId;
+    return !ended || wakePending;
+  });
 }

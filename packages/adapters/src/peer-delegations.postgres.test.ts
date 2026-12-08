@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
+import { BOT_MESSAGE_MAX_LENGTH, clampBotMessage } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { createDb, createThreadEvents } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import type { ExecutorDeps } from "./executor.js";
 import { createRunExecutor } from "./executor.js";
 import { FakeSandboxProvider } from "./fake-sandbox.js";
 import { LocalAgentHomeStore } from "./home.js";
+import { createJobReconciler } from "./job-reconciler.js";
 import {
   describeOutstandingDelegations,
   linkT3BindingToPeerRequest,
@@ -23,7 +25,8 @@ import {
 } from "./peer-delegations.js";
 import { ScriptedAgentRuntime } from "./scripted-runtime.js";
 import { EncryptedSecretStore } from "./secrets.js";
-import { t3WakeNonce } from "./t3-thread-wake.js";
+import { T3_WAKE_MAX_ATTEMPTS, t3WakeAttemptNonce, t3WakeNonce } from "./t3-thread-wake.js";
+import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 import { taskCatalogFromTool } from "./task-catalog.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -119,7 +122,11 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     const coderRun = await startRun(coder);
     const deps = {
       prisma,
-      jobs: { enqueue: vi.fn(async () => undefined), cancel: vi.fn(async () => undefined) },
+      jobs: {
+        enqueue: vi.fn(async () => undefined),
+        cancel: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined),
+      },
       events: { notify: vi.fn(async () => undefined) },
     };
     const request = async (message = "Verify PR 12 at head abc123") => {
@@ -244,6 +251,15 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       text: "Verdict: 3 checks passed, 1 failed (login redirect).",
       intent: "result" as const,
     };
+    await prisma.run.update({ where: { id: delivery.id }, data: { botOutcomeReturnedAt: null } });
+    await expect(
+      returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
+        continuationBindingId: t3.id,
+        outcome: verdict,
+      }),
+    ).resolves.toBe(false);
+    expect(await f.coderInbox()).toEqual([]);
+    await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "Dispatched the checks to T3.");
     await returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
       continuationBindingId: t3.id,
       outcome: verdict,
@@ -261,6 +277,38 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     expect(await prisma.run.findUniqueOrThrow({ where: { id: delivery.id } })).toMatchObject({
       collaborationStatus: "completed",
     });
+  });
+
+  it.each([
+    { intent: "result" as const, text: "x".repeat(BOT_MESSAGE_MAX_LENGTH + 1) },
+    { intent: "status" as const, text: "Checking the logs" },
+  ])("returns a bounded result for terminal continuation output ($intent)", async (outcome) => {
+    const f = await fixture();
+    const delivery = await f.start((await f.request()).id);
+    const t3 = await f.binding(f.tester, { requestRunId: delivery.id });
+    await f.finish(delivery.id);
+    await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "Dispatched.");
+    const wake = await f.startRun(f.tester, { trigger: "cloud_agent" });
+    await prisma.t3ThreadBinding.update({
+      where: { id: t3.id },
+      data: { status: "completed", terminalRunId: "finished", wakeRunId: wake.id },
+    });
+    await f.finish(wake.id);
+    await expect(
+      returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
+        continuationBindingId: t3.id,
+        outcome,
+      }),
+    ).resolves.toBe(true);
+    expect((await f.coderInbox()).map(({ received }) => received)).toEqual([
+      expect.objectContaining({
+        intent: "result",
+        text:
+          outcome.intent === "result"
+            ? clampBotMessage(outcome.text)
+            : "Tester finished the work for your request without a final report.",
+      }),
+    ]);
   });
 
   it("keeps intermediate and silent executor wakes in the recipient chat", async () => {
@@ -290,6 +338,42 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     });
     expect(await f.coderInbox()).toEqual([]);
     expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+  });
+
+  it("returns a terminal T3 delivery failure after the last retry settles", async () => {
+    const f = await fixture();
+    const delivery = await f.start((await f.request()).id);
+    const t3 = await f.binding(f.tester, { requestRunId: delivery.id });
+    await f.finish(delivery.id);
+    await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "Dispatched.");
+    const wakeKey = "terminal:executor-done";
+    const wake = await f.startRun(f.tester, {
+      trigger: "cloud_agent",
+      peerRequestRunId: delivery.id,
+      clientNonce: t3WakeAttemptNonce(t3.id, wakeKey, T3_WAKE_MAX_ATTEMPTS),
+      status: "failed",
+      completedAt: new Date(),
+    });
+    await prisma.t3ThreadBinding.update({
+      where: { id: t3.id },
+      data: {
+        status: "completed",
+        terminalRunId: "executor-done",
+        wakeKey,
+        wakeRunId: wake.id,
+        wakeAttempts: T3_WAKE_MAX_ATTEMPTS,
+      },
+    });
+    const deps = { ...f.deps, events: createThreadEvents(prisma) };
+    const reconciler = createJobReconciler(deps);
+    await reconciler.reconcileOnce();
+    expect(await f.coderInbox()).toEqual([]);
+    await expect(settleT3WakeDelivery(deps, t3.id)).resolves.toBe("settled");
+    await reconciler.reconcileOnce();
+    await reconciler.reconcileOnce();
+    expect((await f.coderInbox()).map(({ received }) => received)).toEqual([
+      expect.objectContaining({ intent: "result", text: expect.stringContaining("after retries") }),
+    ]);
   });
 
   it("waits for a nested teammate's result before returning one outcome to the requester", async () => {
@@ -350,6 +434,43 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       }),
     ]);
     expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+  });
+
+  it("reconciles cancellation of a nested teammate request into a single return", async () => {
+    const f = await fixture();
+    const helper = await f.addBot("Helper");
+    const delivery = await f.start((await f.request()).id);
+    const sent = await messageBot(
+      f.deps,
+      delivery,
+      f.tester.bot,
+      { bot_id: helper.bot.id, message: "Check the fixture" },
+      { servedRequest: delivery },
+    );
+    expect(sent.ok).toBe(true);
+    const child = await prisma.run.findFirstOrThrow({
+      where: { botId: helper.bot.id, peerRequestRunId: delivery.id },
+    });
+    await f.finish(delivery.id);
+    await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "Asked my teammate.");
+    await prisma.run.update({
+      where: { id: child.id },
+      data: { status: "cancelled", completedAt: new Date() },
+    });
+    const reconciler = createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) });
+    await reconciler.reconcileOnce();
+    await reconciler.reconcileOnce();
+    const wakes = await prisma.run.findMany({
+      where: { botId: f.tester.bot.id, origin: "peer_return", peerRequestRunId: delivery.id },
+      include: { sourceMessage: true },
+    });
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]?.sourceMessage?.blocks).toEqual([
+      expect.objectContaining({
+        kind: "bot_message_received",
+        text: "The delegated request was cancelled.",
+      }),
+    ]);
   });
 
   it("lists T3 tasks and teammate requests as bounded data", async () => {

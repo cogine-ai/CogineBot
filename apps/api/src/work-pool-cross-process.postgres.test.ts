@@ -210,7 +210,7 @@ itPostgres(
             return;
           }
           // Subsequent direct API turns (user, bot_message, holding): call work_pool_list.
-          await callTool("work_pool_list", { scope: "all" }, `api-list-${apiTurnCount}`);
+          await callTool("work_pool_list", {}, `api-list-${apiTurnCount}`);
           yield { type: "text", text: `API turn ${apiTurnCount} checked board.` };
           yield { type: "done" };
         },

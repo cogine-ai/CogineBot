@@ -78,6 +78,7 @@ describePostgres("Shared GitHub Projects board", () => {
     let publicProject = false;
     let failReadAfterStageWriteOnce = false;
     let failNextItemRead = false;
+    let changeStageOnOwnerClear = false;
     const events = { notify: vi.fn(async () => {}) };
     // 10:00 Asia/Shanghai on 2026-12-07 (Monday)
     const currentClock = new Date("2026-12-07T02:00:00.000Z");
@@ -130,6 +131,9 @@ describePostgres("Shared GitHub Projects board", () => {
         case "WorkPoolClearOwner": {
           const entry = items.find(({ id }) => id === input.itemId)!;
           entry.owner = null;
+          if (changeStageOnOwnerClear) {
+            entry.stage = { ...entry.stage, name: stages.decision, updatedAt: "human-edit" };
+          }
           return Response.json({
             data: { clearProjectV2ItemFieldValue: { projectV2Item: entry } },
           });
@@ -314,11 +318,42 @@ describePostgres("Shared GitHub Projects board", () => {
       });
       expect(items[0]!.content.comments.nodes).toHaveLength(2);
       expect(
+        await work.tool(coding, "work_pool_comment", { itemId: "101", body: "Checked it." }),
+      ).toMatchObject({ commented: true });
+      expect(
+        await work.tool(coding, "work_pool_move", { ...move, body: "Different update" }),
+      ).toHaveProperty("error");
+      expect(items[0]!.content.comments.nodes).toHaveLength(2);
+      const holding = await prisma.scratchpadItem.create({
+        data: { spaceId, userId, botId: coding.botId, title: "Existing board link" },
+      });
+      failNextItemRead = true;
+      expect(await work.linkHolding(coding, "101", holding.id)).toBe(true);
+      failNextItemRead = false;
+      expect(
+        await prisma.workPoolDispatch.findUnique({
+          where: { poolId_itemId: { poolId, itemId: "101" } },
+        }),
+      ).toMatchObject({ holdingId: holding.id });
+      expect(
         await work.tool(general, "work_pool_comment", {
           itemId: "102",
           body: "Can also comment after completion",
         }),
       ).toMatchObject({ commented: true });
+      expect(await work.tool(general, "work_pool_claim", { itemId: "102" })).toMatchObject({
+        owner: "General",
+      });
+      changeStageOnOwnerClear = true;
+      expect(
+        await work.tool(general, "work_pool_move", {
+          itemId: "102",
+          stage: stages.testing,
+          body: "Check the follow-up",
+        }),
+      ).toMatchObject({ status: "needs_verification" });
+      changeStageOnOwnerClear = false;
+      expect(items[1]!.stage.name).toBe(stages.decision);
       failReadAfterStageWriteOnce = true;
       const lostReceipt = { itemId: "103", stage: stages.done, body: "Completed" };
       expect(await work.tool(general, "work_pool_move", lostReceipt)).toMatchObject({

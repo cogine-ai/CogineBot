@@ -21,6 +21,7 @@ import { MESSAGING_CLAIM_TTL_MS, MESSAGING_PENDING_STATUSES } from "./messaging-
 import { returnDeferredPeerOutcome } from "./peer-delegations.js";
 import { findRunRecoveryBlockers } from "./run-recovery.js";
 import { reconcileStuckWork } from "./stuck-work.js";
+import { T3_WAKE_MAX_ATTEMPTS } from "./t3-thread-wake.js";
 import { isUserProgressClientNonce } from "./user-progress.js";
 
 const DEFAULT_INTERVAL_MS = 30_000;
@@ -345,12 +346,24 @@ export function createJobReconciler(
                 OR: [
                   { status: { in: ["completed", "failed"] } },
                   { status: "cancelled", error: { in: [...stuckWorkStatusMessages()] } },
+                  {
+                    origin: "bot_peer",
+                    status: "cancelled",
+                    collaborationStatus: "waiting_peer",
+                    peerRequestRunId: { not: null },
+                  },
                 ],
               },
               {
                 trigger: { in: ["cloud_agent", "work_pool"] },
-                status: "completed",
                 peerRequestRunId: { not: null },
+                OR: [
+                  { status: "completed" },
+                  {
+                    status: "failed",
+                    clientNonce: { contains: ":terminal:", endsWith: `#${T3_WAKE_MAX_ATTEMPTS}` },
+                  },
+                ],
               },
             ],
           },
@@ -373,21 +386,29 @@ export function createJobReconciler(
         });
         await Promise.all(
           outcomes.map(async (run) => {
-            const stuckCancel = run.status === "cancelled";
+            const cancelled = run.status === "cancelled";
+            const exhaustedT3Wake =
+              run.status === "failed" &&
+              run.trigger !== "bot_message" &&
+              Boolean(run.peerRequestRunId);
             const transcript =
-              run.status === "failed" || stuckCancel
+              run.status === "failed" || cancelled
                 ? { text: "", progressOnly: false }
                 : await botRunOutcomeText(deps.prisma, run.id);
-            const text = stuckCancel
-              ? (run.error ?? "")
-              : run.status === "failed"
-                ? `Could not complete the delegated request: ${run.error === "platform_model_forbidden" ? normalizeRunError(run.error).summary : (run.error ?? "unknown error")}`
-                : transcript.text;
+            const text = exhaustedT3Wake
+              ? "T3 finished, but its result could not be delivered after retries."
+              : cancelled
+                ? run.error === "cancelled_by_owner" || !run.error
+                  ? "The delegated request was cancelled."
+                  : run.error
+                : run.status === "failed"
+                  ? `Could not complete the delegated request: ${run.error === "platform_model_forbidden" ? normalizeRunError(run.error).summary : (run.error ?? "unknown error")}`
+                  : transcript.text;
             // Same stable delivery key as the executor path (auto-outcome:<runId>), so a
             // concurrent or earlier return is replayed instead of double-posted. Progress-only
             // transcripts (all mid-turn user-progress messages) return as status.
             const intent =
-              run.status === "failed" || stuckCancel || transcript.progressOnly
+              run.status === "failed" || cancelled || transcript.progressOnly
                 ? "status"
                 : ("result" as const);
             const returned = await (async () => {
@@ -399,7 +420,10 @@ export function createJobReconciler(
               ) {
                 if (
                   !(await returnDeferredPeerOutcome(deliveryDeps, run, bot, {
-                    outcome: text ? { text, intent } : null,
+                    outcome: text
+                      ? { text, intent: transcript.progressOnly ? "status" : "result" }
+                      : null,
+                    retryWhileInFlight: exhaustedT3Wake,
                   }))
                 )
                   return false;
@@ -431,6 +455,7 @@ export function createJobReconciler(
                   {
                     trigger: "bot_message",
                     status: "cancelled",
+                    peerRequestRunId: null,
                     OR: [{ error: null }, { error: { notIn: [...stuckWorkStatusMessages()] } }],
                   },
                 ],

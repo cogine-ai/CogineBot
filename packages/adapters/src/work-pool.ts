@@ -205,8 +205,9 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
     >,
     run: WorkPoolRun,
     bindingId?: string,
+    actor?: NonNullable<Awaited<ReturnType<typeof authorizedBoardRun>>>,
   ) {
-    const role = await authorizedBoardRun(store, run);
+    const role = actor ?? (await authorizedBoardRun(store, run));
     if (!role) return undefined;
     const { current } = role;
     if (run.trigger === WORK_POOL_TRIGGER && t3WakeBindingId(current.clientNonce) !== bindingId) {
@@ -524,8 +525,9 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
         const entry =
           report?.entry ??
           (!requested || bindingId || run.trigger === WORK_POOL_TRIGGER
-            ? await assignment(tx, run, bindingId)
+            ? await assignment(tx, run, bindingId, actor)
             : undefined);
+        if (bindingId && !entry) return { error: "This T3 wake no longer has a board assignment" };
         const itemId = requested || entry?.itemId;
         if (!itemId) return { error: "Provide itemId from work_pool_list" };
         const item = await provider.read(itemId, signal);
@@ -547,7 +549,8 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
             if (
               !current ||
               ("current" in current &&
-                (await isSupersededT3Wake(tx, run, current.current, bindingId)))
+                bindingId &&
+                (await assignment(tx, run, bindingId, current))?.itemId !== entry?.itemId)
             ) {
               throw new WorkPoolPlacementChanged();
             }
@@ -583,20 +586,35 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
         }
         const target =
           name === "work_pool_move" && typeof args.stage === "string" ? args.stage : undefined;
-        if (name === "work_pool_move") {
-          if (target === item.stage && item.owner === null)
-            return { stage: item.stage, owner: null };
-          const targets = await stages(item, signal);
-          if (!target || !targets.includes(target))
-            return { error: "Choose an available work pool stage", stages: targets };
-        }
-        const key = digest([
+        const legacyKey = digest([
           item.id,
           item.stageVersion,
           run.botId,
           body,
           ...(pullRequest === undefined ? [] : ["pull_request"]),
         ]);
+        const stableKey = digest([
+          item.id,
+          run.botId,
+          entry?.runId ?? run.id,
+          name,
+          target ?? null,
+          body,
+        ]);
+        if (name === "work_pool_move") {
+          if (
+            target === item.stage &&
+            item.owner === null &&
+            (await provider.hasComment(itemId, stableKey, signal))
+          )
+            return { stage: item.stage, owner: null };
+          const targets = await stages(item, signal);
+          if (!target || !targets.includes(target))
+            return { error: "Choose an available work pool stage", stages: targets };
+        }
+        const key = (await provider.hasComment(itemId, legacyKey, signal, pullRequest))
+          ? legacyKey
+          : stableKey;
         let posted: { url: string } | undefined;
         if (pullRequest !== undefined || !(await provider.hasComment(itemId, key, signal))) {
           posted = await provider.comment(
@@ -622,7 +640,12 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
           item.owner === null
             ? item
             : await provider.setOwner(itemId, null, guard(item, key), signal);
-        if (cleared.owner !== null) throw new WorkPoolPlacementChanged();
+        if (
+          cleared.owner !== null ||
+          cleared.stage !== item.stage ||
+          cleared.stageVersion !== item.stageVersion
+        )
+          throw new WorkPoolPlacementChanged();
         const receipt = await provider.setStage(itemId, target, guard(cleared, key), signal);
         const latest = await provider.read(itemId, signal);
         if (
@@ -674,6 +697,19 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
             select: { id: true },
           });
           if (!holding) return false;
+          const scopedLink = await tx.workPoolDispatch.updateMany({
+            where: {
+              poolId,
+              itemId: itemId.trim(),
+              botId: run.botId,
+              OR: [
+                { spaceId: run.spaceId, userId: run.userId },
+                { run: { spaceId: run.spaceId, userId: run.userId } },
+              ],
+            },
+            data: { holdingId },
+          });
+          if (scopedLink.count) return true;
           const item = await provider.read(itemId.trim(), signal);
           if (!item) return false;
           const key = { poolId, itemId: item.id };
@@ -742,8 +778,14 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
       return runAsSystem("read work pool access", async () => {
         const actor = await authorizedBoardRun(prisma, run);
         if (!actor) return undefined;
-        const entry = await assignment(prisma, run, bindingId);
+        const entry = await assignment(prisma, run, bindingId, actor);
         return { runId: entry?.runId ?? undefined };
+      }).catch((error: unknown) => {
+        logger.warn("Could not load work pool access", {
+          "run.id": run.id,
+          outcome: diagnostic(error),
+        });
+        return undefined;
       });
     },
   };
