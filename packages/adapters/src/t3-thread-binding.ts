@@ -329,6 +329,7 @@ export async function runIsT3Check(
 }
 
 type ContinuationRun = {
+  id?: string;
   trigger: string;
   routineId?: string | null;
   clientNonce?: string | null;
@@ -419,11 +420,17 @@ export async function loadT3ContinuationContext(
         ? t3WakeBindingId(run.clientNonce)
         : undefined;
     if (wakeBindingId) {
+      const delivery = run.workPoolSourceRunId
+        ? { workPoolRunId: run.workPoolSourceRunId }
+        : run.id
+          ? { wakeRunId: run.id }
+          : undefined;
+      if (!delivery) return undefined;
       binding = await prisma.t3ThreadBinding.findFirst({
         where: {
           id: wakeBindingId,
           ...scope,
-          ...(run.workPoolSourceRunId && { workPoolRunId: run.workPoolSourceRunId }),
+          ...delivery,
         },
         select,
       });

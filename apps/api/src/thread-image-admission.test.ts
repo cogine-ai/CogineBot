@@ -7,6 +7,7 @@ import {
   resolveRuntimeModel,
 } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
+import { askUserActions } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { startModelEmulator } from "../../../packages/testkit/src/model-emulator.js";
@@ -1302,6 +1303,57 @@ describe("connection-bound image capability", () => {
     expect(tx.run.create).toHaveBeenCalledOnce();
     expect(tx.run.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ id: "layout-run" }) }),
+    );
+  });
+
+  it("uses the default image model when composer text targets a grouped question", async () => {
+    const { tx, send } = fixture();
+    tx.bot.findFirst.mockResolvedValue({
+      id: "bot-1",
+      modelProvider: "openrouter",
+      modelId: "openai/gpt-4o",
+    });
+    const waiting = {
+      id: "waiting-batch",
+      botId: "bot-1",
+      taskId: "batch-task",
+      status: "waiting_input",
+      trigger: "user",
+      modelPinned: true,
+      modelProvider: "openrouter",
+      modelId: "deepseek/deepseek-v4-pro",
+    };
+    tx.run.findMany.mockResolvedValue([waiting] as never);
+    tx.run.findFirst.mockResolvedValue(waiting);
+    tx.message.findMany.mockResolvedValue([
+      {
+        id: "batch-card",
+        blocks: [
+          {
+            kind: "ask",
+            text: "Which city?",
+            actions: askUserActions(["Seoul", "Berlin"], false, 0),
+          },
+          {
+            kind: "ask",
+            text: "Which days?",
+            actions: askUserActions(["Monday", "Friday"], true, 1),
+          },
+        ],
+      },
+    ]);
+    const text = "For waiting-batch: use this screenshot.";
+    await expect(
+      threadImageInputStatus(
+        { prisma: tx as unknown as PrismaClient },
+        { userId: "user-1", spaceId: "space-1" } as Actor,
+        { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget,
+        { text },
+      ),
+    ).resolves.toEqual({ status: "supported" });
+    await expect(send(undefined, "confirm", { text })).resolves.toMatchObject({ runId: "run-1" });
+    expect(tx.message.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: "batch-card" }) }),
     );
   });
 

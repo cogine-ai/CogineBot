@@ -295,6 +295,36 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     ]);
   });
 
+  it("blocks an ordinary T3 wake from reading the board assignment that superseded it", async () => {
+    const t = await setup(async () => ({ ok: true, data: readResult() }));
+    const binding = await state(t.bindingId);
+    await applyT3Observation(t.deps, binding.id, terminal("run-1", "completed"));
+    const current = await state(binding.id);
+    const wake = await prisma.run.findUniqueOrThrow({ where: { id: current.wakeRunId! } });
+    expect(wake.workPoolSourceRunId).toBeNull();
+    await expect(loadT3ContinuationContext(prisma, wake)).resolves.toMatchObject({
+      bindingId: binding.id,
+    });
+
+    const next = await dispatch(binding.id, 12, "running");
+    const { spaceId, userId, botId, threadId, serverId } = binding;
+    expect(
+      await recordT3ThreadBinding(t.deps, {
+        spaceId,
+        userId,
+        botId,
+        threadId,
+        serverId,
+        workPoolRunId: next.id,
+        ownerMessageIds: ["successor-owner-input"],
+        toolName: "t3_thread_send",
+        args: { threadId: "t3-a" },
+        result: { structuredContent: { threadId: "t3-a", runId: "run-2" } },
+      }),
+    ).toBe(binding.id);
+    await expect(loadT3ContinuationContext(prisma, wake)).resolves.toBeUndefined();
+  });
+
   it("waits for a second T3 thread delegated by the first terminal wake", async () => {
     const t = await setup(async () => ({ ok: true, data: readResult() }));
     const binding = await state(t.bindingId);

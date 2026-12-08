@@ -469,6 +469,82 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
     ).toEqual([expect.objectContaining({ text: correction })]);
   });
 
+  it.each([false, true])(
+    "keeps obsolete T3 wake replies out of a new board task (board: %s)",
+    async (board) => {
+      const f = await fixture();
+      const scope = { spaceId: f.spaceId, userId: f.userId, botId: f.botId, threadId: f.threadId };
+      const root = await db.prisma.run.create({
+        data: {
+          ...scope,
+          taskId: f.task.id,
+          status: "completed",
+          trigger: "work_pool",
+          origin: "work_pool",
+        },
+      });
+      const holding = await db.prisma.scratchpadItem.create({
+        data: { ...scope, title: "Current assignment" },
+      });
+      const binding = await db.prisma.t3ThreadBinding.create({
+        data: {
+          ...scope,
+          serverId: "fixture-t3",
+          t3ThreadId: "reused-thread",
+          workPoolRunId: root.id,
+          holdingId: holding.id,
+          watching: true,
+        },
+      });
+      const wakeCard = async (current: boolean) => {
+        const run = await db.prisma.run.create({
+          data: {
+            ...scope,
+            taskId: f.task.id,
+            trigger: current || board ? "work_pool" : "cloud_agent",
+            status: "completed",
+            clientNonce: `t3-wake:${binding.id}:terminal:${current ? "current" : "old"}`,
+            workPoolSourceRunId: current ? root.id : board ? f.run.id : null,
+          },
+        });
+        return createThreadMessage(db.prisma, {
+          threadId: f.threadId,
+          role: "bot",
+          botId: f.botId,
+          runId: run.id,
+          blocks: [{ kind: "text", text: current ? "Current report" : "Old report" }],
+        });
+      };
+      const old = await wakeCard(false);
+      await f.send("Change the date for the old report.", undefined, undefined, old.id);
+      await expect(
+        db.prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: binding.id } }),
+      ).resolves.toMatchObject({
+        ownerMessageIds: [],
+      });
+      const current = await wakeCard(true);
+      const sent = await f.send(
+        "Change the date for the current report.",
+        undefined,
+        undefined,
+        current.id,
+      );
+      const owner = await db.prisma.message.findUniqueOrThrow({
+        where: { threadId_seq: { threadId: f.threadId, seq: sent.seq } },
+      });
+      await expect(
+        db.prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: binding.id } }),
+      ).resolves.toMatchObject({
+        ownerMessageIds: [owner.id],
+      });
+      await expect(
+        db.prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holding.id } }),
+      ).resolves.toMatchObject({
+        ownerMessageIds: [owner.id],
+      });
+    },
+  );
+
   it("answers only the latest pending question and carries its question with the answer", async () => {
     const f = await fixture();
     const identity = { spaceId: f.spaceId, userId: f.userId, botId: f.botId, threadId: f.threadId };

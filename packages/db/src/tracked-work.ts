@@ -14,8 +14,12 @@ type TrackedWork = {
   remoteId?: string;
   holdingId?: string | null;
   requestRunId?: string | null;
+  workPoolRunId?: string | null;
+  wakeRunId?: string | null;
   runIds: Array<string | null>;
 };
+
+type WorkLink = Pick<TrackedWork, "id" | "kind" | "workPoolRunId">;
 
 export async function loadTrackedWork(db: Store, scope: OwnerScope): Promise<TrackedWork[]> {
   const [bindings, holdings, peers] = await Promise.all([
@@ -31,6 +35,7 @@ export async function loadTrackedWork(db: Store, scope: OwnerScope): Promise<Tra
         requestRunId: true,
         sourceRunId: true,
         wakeRunId: true,
+        workPoolRunId: true,
       },
     }) ?? [],
     db.scratchpadItem?.findMany({
@@ -72,6 +77,7 @@ export async function loadTrackedWork(db: Store, scope: OwnerScope): Promise<Tra
     ...bindings.map(({ t3ThreadId, sourceRunId, wakeRunId, ...binding }) => ({
       ...binding,
       kind: "t3" as const,
+      wakeRunId,
       remoteId: t3ThreadId,
       runIds: [sourceRunId, wakeRunId],
     })),
@@ -139,38 +145,43 @@ export async function resolveOwnerMessageWork(
   db: Store,
   scope: OwnerScope,
   message: { text: string; replyRunId?: string | null; namedWaitingRunId?: string },
-): Promise<
-  | { related: Pick<TrackedWork, "id" | "kind">[]; runIds: Set<string>; namedWaitingRunId?: string }
-  | undefined
-> {
+): Promise<{ related: WorkLink[]; runIds: Set<string>; namedWaitingRunId?: string } | undefined> {
   const replyRunId = message.replyRunId ?? message.namedWaitingRunId;
   const [work, reply] = await Promise.all([
     loadTrackedWork(db, scope),
     replyRunId
       ? db.run.findFirst({
           where: { ...scope, id: replyRunId },
-          select: { clientNonce: true, holdingId: true, peerRequestRunId: true },
+          select: {
+            clientNonce: true,
+            holdingId: true,
+            peerRequestRunId: true,
+            workPoolSourceRunId: true,
+          },
         })
       : undefined,
   ]);
   const wakeBindingId = reply?.clientNonce?.startsWith("t3-wake:")
     ? reply.clientNonce.split(":")[1]
     : undefined;
-  const quoted = replyRunId
-    ? work.filter(
-        (item) =>
-          item.runIds.includes(replyRunId) ||
-          (item.kind === "t3" && item.id === wakeBindingId) ||
-          (reply?.holdingId && workLinks(item).includes(reply.holdingId)) ||
-          (reply?.peerRequestRunId && workLinks(item).includes(reply.peerRequestRunId)),
-      )
-    : [];
+  const quoted = work.filter((item) => {
+    if (!replyRunId) return false;
+    if (wakeBindingId) {
+      if (item.kind !== "t3" || item.id !== wakeBindingId) return false;
+      return reply?.workPoolSourceRunId
+        ? item.workPoolRunId === reply.workPoolSourceRunId
+        : item.workPoolRunId === null || item.wakeRunId === replyRunId;
+    }
+    return (
+      item.runIds.includes(replyRunId) ||
+      (reply?.holdingId && workLinks(item).includes(reply.holdingId)) ||
+      (reply?.peerRequestRunId && workLinks(item).includes(reply.peerRequestRunId))
+    );
+  });
   if (message.namedWaitingRunId && reply && replyRunId === message.namedWaitingRunId) {
     // An exact current-chat run ID targets that run, even if it is only listed by the catalog.
-    const related = new Map(
-      quoted
-        .flatMap((item) => relatedWork(work, item))
-        .map((item) => [item.id, { id: item.id, kind: item.kind }]),
+    const related = new Map<string, WorkLink>(
+      quoted.flatMap((item) => relatedWork(work, item)).map((item) => [item.id, item]),
     );
     if (!related.has(replyRunId)) related.set(replyRunId, { kind: "chat", id: replyRunId });
     return {
@@ -179,6 +190,8 @@ export async function resolveOwnerMessageWork(
       namedWaitingRunId: replyRunId,
     };
   }
+  // A reply to an old executor wake must not fall through to its successor or another question.
+  if (wakeBindingId && !quoted.length) return { related: [], runIds: new Set<string>() };
   const named = (quoted.length ? quoted : work).filter((item) =>
     mentionsWork(message.text.toLowerCase(), item),
   );
@@ -203,7 +216,11 @@ export async function linkOwnerMessageToWork(
   const data = { ownerMessageIds: { push: messageId } };
   for (const item of work.related) {
     const where = { ...guard, id: item.id };
-    if (item.kind === "t3") await db.t3ThreadBinding.updateMany({ where, data });
+    if (item.kind === "t3")
+      await db.t3ThreadBinding.updateMany({
+        where: { ...where, workPoolRunId: item.workPoolRunId },
+        data,
+      });
     else if (item.kind === "holding") await db.scratchpadItem.updateMany({ where, data });
     else await db.run.updateMany({ where, data });
   }

@@ -968,7 +968,12 @@ export async function eligibleWaitingTextAnswer(
 ): Promise<string | null> {
   if (!input.answer.trim()) return null;
   const found = await findPendingAsk(tx, input);
-  if (!found || isApprovalAskBlock(found.pendingAsk) || isSecretAskBlock(found.pendingAsk))
+  if (
+    !found ||
+    found.grouped ||
+    isApprovalAskBlock(found.pendingAsk) ||
+    isSecretAskBlock(found.pendingAsk)
+  )
     return null;
   if (input.replyToMessageId)
     return input.replyToMessageId === found.messageId ? found.messageId : null;

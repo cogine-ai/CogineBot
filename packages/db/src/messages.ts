@@ -1,5 +1,6 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import { MessageBlock as MessageBlockSchema, WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import { askUserBatchQuestions } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "./client.js";
 import { withTransactionRetry } from "./transaction-retry.js";
 
@@ -23,7 +24,12 @@ export async function findPendingAsk(
     const pendingAsk = parsed.data.find(
       (block) => block.kind === "ask" && block.status !== "answered",
     );
-    if (pendingAsk?.kind === "ask") return { messageId: message.id, pendingAsk };
+    if (pendingAsk?.kind === "ask")
+      return {
+        messageId: message.id,
+        pendingAsk,
+        grouped: Boolean(askUserBatchQuestions(parsed.data)),
+      };
   }
   return null;
 }
