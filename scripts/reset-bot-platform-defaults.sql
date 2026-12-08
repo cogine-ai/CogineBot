@@ -16,7 +16,7 @@ WITH retired_tools(names) AS (
 UPDATE public.mcp_servers AS server
 SET "allowedTools" = server."allowedTools" - retired_tools.names,
     revision = server.revision + 1,
-    "updatedAt" = CURRENT_TIMESTAMP
+    "updatedAt" = now() AT TIME ZONE 'UTC'
 FROM retired_tools
 WHERE jsonb_typeof(server."allowedTools") = 'array'
   AND server."allowedTools" ?| retired_tools.names
@@ -39,7 +39,7 @@ WHERE jsonb_typeof(server."allowedTools") = 'array'
   );
 
 UPDATE public.bots
-SET instructions = '', "updatedAt" = CURRENT_TIMESTAMP
+SET instructions = '', "updatedAt" = now() AT TIME ZONE 'UTC'
 WHERE instructions <> '';
 
 COMMIT;
