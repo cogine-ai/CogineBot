@@ -13,6 +13,7 @@ import {
   Prisma,
   runAsSystem,
   runAsSystemInTransaction,
+  workPoolDecisionCanBeAnswered,
   workPoolItemLink,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -2916,7 +2917,7 @@ export function createWorkPool(deps: {
           return { error: "Work pool decision unavailable." };
         const existing = await tx.workPoolDecision.findUnique({
           where: { spaceId_userId_poolId_itemId_point: scope },
-          select: { value: true, status: true, generation: true },
+          select: { value: true, status: true, generation: true, askRunId: true },
         });
         if (
           input.change &&
@@ -2927,8 +2928,14 @@ export function createWorkPool(deps: {
           return { error: "Only the owner can request a decision change from their chat." };
         if (!input.change && existing?.value)
           return { status: "shared" as const, decision: existing.value };
-        if (!input.ask || existing?.status === "pending" || (existing && !input.change))
-          return { status: existing?.status ?? "unverified" };
+        const orphaned =
+          existing?.status === "pending" &&
+          !(await workPoolDecisionCanBeAnswered(tx, { ...scope, ...existing }));
+        if (
+          !input.ask ||
+          (existing && !orphaned && (!input.change || existing.status === "pending"))
+        )
+          return { status: orphaned ? "unverified" : (existing?.status ?? "unverified") };
         return { prompt: { ...prompt, replaceGeneration: existing?.generation } };
       }).catch(() => ({ error: "Could not verify the work pool decision." }));
     },

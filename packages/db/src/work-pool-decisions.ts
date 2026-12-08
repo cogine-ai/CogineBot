@@ -1,4 +1,5 @@
 import type { Prisma } from "./client.js";
+import { findPendingAsk } from "./messages.js";
 import { runAsSystemInTransaction } from "./row-security.js";
 
 export type WorkPoolDecisionPrompt = {
@@ -12,6 +13,23 @@ export type WorkPoolDecisionPrompt = {
 
 export const WORK_POOL_SHARE_CHOICE = "Share with work pool: ";
 export const WORK_POOL_REVOKE_CHOICE = "Revoke the shared decision";
+
+export async function workPoolDecisionCanBeAnswered(
+  tx: Prisma.TransactionClient,
+  decision: { askRunId: string; spaceId: string; userId: string; status: string },
+) {
+  if (decision.status !== "pending") return false;
+  const run = await tx.run.findFirst({
+    where: {
+      id: decision.askRunId,
+      spaceId: decision.spaceId,
+      userId: decision.userId,
+      status: "waiting_input",
+    },
+    select: { id: true, threadId: true },
+  });
+  return Boolean(run && (await findPendingAsk(tx, { runId: run.id, threadId: run.threadId })));
+}
 
 export function lockWorkPoolAssignment(
   tx: Prisma.TransactionClient,
@@ -55,8 +73,14 @@ export async function reserveWorkPoolDecision(
       const scope = { poolId, itemId, point, userId, spaceId: input.spaceId };
       const data = { askRunId: input.runId, status: "pending", value: null };
       if (replaceGeneration !== undefined) {
+        const previous = await tx.workPoolDecision.findFirst({
+          where: { ...scope, generation: replaceGeneration },
+          select: { askRunId: true, status: true },
+        });
+        if (!previous || (await workPoolDecisionCanBeAnswered(tx, { ...scope, ...previous })))
+          return null;
         const [decision] = await tx.workPoolDecision.updateManyAndReturn({
-          where: { ...scope, generation: replaceGeneration, status: { not: "pending" } },
+          where: { ...scope, generation: replaceGeneration, ...previous },
           data: { askRunId: data.askRunId, status: data.status, generation: { increment: 1 } },
           select: { id: true, generation: true },
         });

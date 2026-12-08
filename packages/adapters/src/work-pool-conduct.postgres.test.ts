@@ -851,4 +851,60 @@ describe.skipIf(!database)("card-scoped work pool conduct", () => {
       },
     );
   });
+  it("recovers a decision point after its unanswered card is cleared", async (context) => {
+    await withFixture(
+      async ({
+        prisma,
+        worker,
+        freshExecutor,
+        tester,
+        queue,
+        place,
+        config,
+        card,
+        events,
+        spaceId,
+      }) => {
+        if (!("decision" in worker())) context.skip("The baseline predates card decisions.");
+        await place({ stage: config.stages.decision, stageVersion: "decision-orphan" });
+        const ask = async () => {
+          const run = await queue(tester, "holding");
+          await freshExecutor(async function* (turn) {
+            await turn.executeTool!(
+              "work_pool_decision",
+              {
+                itemId: card().id,
+                point: "rollout-mode",
+                question: "How should PR 29 roll out?",
+                options: ["Batch", "Gradual"],
+              },
+              "rollout-question",
+            );
+            yield { type: "done", text: "NO_RESPONSE" };
+          }).continueRun(run.id, "decision-worker");
+          return run.id;
+        };
+        const first = await ask();
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: first } })).toHaveProperty(
+          "status",
+          "waiting_input",
+        );
+        await events.clearThread({ spaceId, threadId: tester.threadId, botId: tester.botId });
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: first } })).toHaveProperty(
+          "status",
+          "cancelled",
+        );
+        const replacement = await ask();
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: replacement } })).toHaveProperty(
+          "status",
+          "waiting_input",
+        );
+        expect(
+          await prisma.message.count({
+            where: { threadId: tester.threadId, role: "bot", runId: replacement },
+          }),
+        ).toBe(1);
+      },
+    );
+  });
 });
