@@ -75,7 +75,9 @@ describe.skipIf(!enabled)("history retrieval through executor", () => {
     const steps: ModelEmulatorStep[] = [
       {
         expect(request) {
-          expect(JSON.stringify(request.messages)).toContain("scope my_chats");
+          expect(JSON.stringify(request.messages)).toContain(
+            "Cross-chat retrieval is available for the owner's other conversations in this Space.",
+          );
         },
         response: {
           type: "tool",
