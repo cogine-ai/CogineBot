@@ -110,7 +110,8 @@ import {
   Box,
   Check,
   ChevronDown,
-  Copy,
+  ChevronsUpDown,
+  Folder,
   Gauge,
   Layers,
   LayoutGrid,
@@ -5597,7 +5598,11 @@ export function ShellPage() {
                   >
                     {currentSpaceName}
                   </span>
-                  <ChevronDown size={14} className="shrink-0 text-muted-foreground" />
+                  <ChevronsUpDown
+                    size={14}
+                    aria-hidden="true"
+                    className="shrink-0 text-muted-foreground"
+                  />
                 </>
               ) : null}
             </PopoverTrigger>
@@ -6507,7 +6512,7 @@ export function ShellPage() {
           ) : null}
         </div>
         <div
-          className={`mx-2.5 flex shrink-0 border-t border-border px-1.5 ${compactSidebar ? "flex-col-reverse items-center gap-1 py-2" : "h-[60px] items-center justify-between"}`}
+          className={`mx-2.5 flex shrink-0 border-t border-border px-1.5 ${compactSidebar ? "flex-col items-center gap-1 py-2" : "h-[60px] items-center justify-between"}`}
         >
           <Popover open={menuOpen} onOpenChange={setMenuOpen}>
             <PopoverTrigger
@@ -6651,10 +6656,9 @@ export function ShellPage() {
               setMobileSidebarOpen(false);
               navigate("/app/artifacts");
             }}
-            className={`flex h-10 shrink-0 items-center justify-center rounded-lg text-[12px] text-muted-foreground hover:bg-sidebar-accent hover:text-foreground ${compactSidebar ? "w-10" : "gap-2 px-3"}`}
+            className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
           >
-            <Copy size={16} strokeWidth={1.6} />
-            {!compactSidebar ? <Trans>Files</Trans> : null}
+            <Folder size={16} strokeWidth={1.6} aria-hidden="true" />
           </button>
         </div>
       </aside>

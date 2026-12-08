@@ -153,7 +153,7 @@ test("desktop shell uses persistent Bot and group lists and keeps existing entry
     await expect(sidebar).toHaveAttribute("data-sidebar-compact", "true");
     await expect(botRow.locator("[data-roster-bot-name]")).not.toBeVisible();
     await expectSquareAvatar(botRow);
-    expect((await files.boundingBox())!.y).toBeLessThan((await footerAvatar.boundingBox())!.y);
+    expect((await footerAvatar.boundingBox())!.y).toBeLessThan((await files.boundingBox())!.y);
     await expect(sidebar.locator("[data-sidebar-pinned-separator]")).toHaveCount(1);
     await captureScreenshot(page, testInfo, "desktop-shell-compact");
     await page.reload();
