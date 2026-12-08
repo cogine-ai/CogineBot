@@ -41,6 +41,9 @@ import {
 import type { WorkPoolBotStage, WorkPoolConfig } from "./work-pool-config.js";
 import { workPoolBotStages } from "./work-pool-config.js";
 import type { WorkPoolItem, WorkPoolProvider } from "./work-pool-provider.js";
+
+export type { WorkPoolItem, WorkPoolProvider } from "./work-pool-provider.js";
+
 import {
   matchesWorkPoolPlacement,
   WORK_POOL_COMMENT_SUFFIX,
@@ -178,17 +181,22 @@ function parseStageEnteredAt(stageVersion: string): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-export function createWorkPool(deps: {
+export type WorkPoolToolsDeps = {
   config: WorkPoolConfig;
   provider: WorkPoolProvider;
   prisma: PrismaClient;
-  jobs: JobPublisher;
   events: Pick<ThreadEvents, "notify">;
   notifications?: Pick<NotificationProvider, "send">;
   activeHours?: Partial<ActiveHoursConfig>;
   now?: () => Date;
-}) {
-  const { config, provider, prisma, jobs } = deps;
+};
+
+export type WorkPoolDeps = WorkPoolToolsDeps & {
+  jobs: JobPublisher;
+};
+
+function createWorkPoolInternal(deps: WorkPoolToolsDeps) {
+  const { config, provider, prisma } = deps;
   const currentNow = () => (deps.now ? deps.now() : new Date());
   const activeHours = deps.activeHours
     ? normalizeActiveHoursConfig(deps.activeHours)
@@ -684,7 +692,7 @@ export function createWorkPool(deps: {
     });
   }
 
-  async function tick(stopping?: AbortSignal): Promise<number> {
+  async function tick(jobs: JobPublisher, stopping?: AbortSignal): Promise<number> {
     const notices: { threadId: string; seq: number }[] = [];
     const ownerNotices: WorkPoolOwnerNotice[] = [];
     const now = currentNow();
@@ -1402,7 +1410,7 @@ export function createWorkPool(deps: {
    * checks only each role Bot's responsible stage(s) for unclaimed items or owned-item updates,
    * and wakes the Bot with objective desk-view facts when something needs attention.
    */
-  async function scanStages(stopping?: AbortSignal): Promise<number> {
+  async function scanStages(jobs: JobPublisher, stopping?: AbortSignal): Promise<number> {
     const now = currentNow();
     const wakes = await locked(POLL_MS, stopping, async (tx, signal) => {
       const botByName = await loadEligibleBots(tx);
@@ -2605,9 +2613,7 @@ export function createWorkPool(deps: {
   let task: Promise<void> | undefined;
   let scanTask: Promise<void> | undefined;
   const stopping = new AbortController();
-  return {
-    tick,
-    scanStages,
+  const tools = {
     tool,
     async hasStageUpdatesForBot(botId: string, spaceId: string): Promise<boolean> {
       if (spaceId !== config.spaceId) return false;
@@ -2774,46 +2780,102 @@ export function createWorkPool(deps: {
         return undefined;
       }
     },
-    start() {
-      task ??= (async () => {
-        while (!stopping.signal.aborted) {
-          const started = Date.now();
-          try {
-            await tick(stopping.signal);
-          } catch (error) {
-            if (!stopping.signal.aborted)
-              logger.warn("Work pool heartbeat failed", { outcome: diagnostic(error) });
-          }
-          await sleep(
-            Math.max(1, config.intervalSeconds * 1000 - (Date.now() - started)),
-            undefined,
-            {
-              signal: stopping.signal,
-            },
-          ).catch(() => undefined);
-        }
-      })();
-      scanTask ??= (async () => {
-        const intervalMs = config.scanIntervalMinutes * 60_000;
-        while (!stopping.signal.aborted) {
-          const started = Date.now();
-          try {
-            await scanStages(stopping.signal);
-          } catch (error) {
-            if (!stopping.signal.aborted)
-              logger.warn("Work pool stage scan failed", { outcome: diagnostic(error) });
-          }
-          await sleep(Math.max(1, intervalMs - (Date.now() - started)), undefined, {
-            signal: stopping.signal,
-          }).catch(() => undefined);
-        }
-      })();
-    },
     async stop() {
       stopping.abort();
-      await Promise.all([task, scanTask]);
     },
   };
+  function withPoller(jobs: JobPublisher) {
+    const runTick = (signal?: AbortSignal) => tick(jobs, signal);
+    const runScanStages = (signal?: AbortSignal) => scanStages(jobs, signal);
+    return {
+      ...tools,
+      tick: runTick,
+      scanStages: runScanStages,
+      start() {
+        task ??= (async () => {
+          while (!stopping.signal.aborted) {
+            const started = Date.now();
+            try {
+              await runTick(stopping.signal);
+            } catch (error) {
+              if (!stopping.signal.aborted)
+                logger.warn("Work pool heartbeat failed", { outcome: diagnostic(error) });
+            }
+            await sleep(
+              Math.max(1, config.intervalSeconds * 1000 - (Date.now() - started)),
+              undefined,
+              {
+                signal: stopping.signal,
+              },
+            ).catch(() => undefined);
+          }
+        })();
+        scanTask ??= (async () => {
+          const intervalMs = config.scanIntervalMinutes * 60_000;
+          while (!stopping.signal.aborted) {
+            const started = Date.now();
+            try {
+              await runScanStages(stopping.signal);
+            } catch (error) {
+              if (!stopping.signal.aborted)
+                logger.warn("Work pool stage scan failed", { outcome: diagnostic(error) });
+            }
+            await sleep(Math.max(1, intervalMs - (Date.now() - started)), undefined, {
+              signal: stopping.signal,
+            }).catch(() => undefined);
+          }
+        })();
+      },
+      async stop() {
+        stopping.abort();
+        await Promise.all([task, scanTask]);
+      },
+    };
+  }
+  return { tools, withPoller };
 }
 
+/**
+ * Process-neutral board tool capability shared by any process that executes Bot turns
+ * (worker, API, or future executors). Exposes tool discovery and call-time checks without
+ * background polling loops.
+ */
+export function createWorkPoolTools(deps: WorkPoolToolsDeps) {
+  return createWorkPoolInternal(deps).tools;
+}
+
+/** Full work pool runtime with both board tools and background stage scanning / tick loops. */
+export function createWorkPool(deps: WorkPoolDeps) {
+  const { jobs, ...toolDeps } = deps;
+  return createWorkPoolInternal(toolDeps).withPoller(jobs);
+}
+
+export type WorkPoolToolCapability = ReturnType<typeof createWorkPoolTools>;
 export type WorkPool = ReturnType<typeof createWorkPool>;
+
+export type WorkPoolProcessRuntime = {
+  /** Tool capability passed to ExecutorDeps — always present whenever work pool is configured. */
+  tools: WorkPoolToolCapability;
+  /** Background board poller (tick + scanStages) — only present in the single polling process. */
+  poller?: WorkPool;
+  stop(): Promise<void>;
+};
+
+export type WorkPoolForProcessDeps =
+  | (WorkPoolDeps & { poll: true })
+  | (WorkPoolToolsDeps & { poll: false; jobs?: undefined });
+
+/**
+ * Unified work pool wiring for execution processes: always constructs the shared tool capability
+ * whenever work pool config is present, while enabling the background poller only when `poll` is true.
+ */
+export function createWorkPoolForProcess(deps: WorkPoolForProcessDeps): WorkPoolProcessRuntime {
+  if (deps.poll) {
+    const { poll: _poll, ...poolDeps } = deps;
+    const pool = createWorkPool(poolDeps);
+    return { tools: pool, poller: pool, stop: () => pool.stop() };
+  }
+  const { poll: _poll, ...toolDeps } = deps;
+  const tools = createWorkPoolTools(toolDeps);
+  return { tools, stop: () => tools.stop() };
+}

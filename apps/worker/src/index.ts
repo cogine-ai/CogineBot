@@ -35,7 +35,7 @@ import {
   createT3ThreadReader,
   createTicketChangeNotifier,
   createWebProvider,
-  createWorkPool,
+  createWorkPoolForProcess,
   databaseCapacityBackoffMs,
   drainRuns,
   ExpoPushProvider,
@@ -96,10 +96,7 @@ import { MarkdownMemoryStore } from "@rakazo/memory";
 const logger = createRootLogger(SERVICE_NAMES.worker);
 
 async function main() {
-  const workPoolConfig = await loadWorkPoolConfig(
-    process.env,
-    process.env.WAKEUP_DRIVER !== "memory",
-  );
+  const workPoolConfig = await loadWorkPoolConfig(process.env);
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error("DATABASE_URL is required");
   const poolMax = parsePositiveInteger(process.env.DB_POOL_MAX, 8);
@@ -246,16 +243,18 @@ async function main() {
   const notifications = new ExpoPushProvider(dataDir, (sessionId) =>
     pushSessionExpiresAt(prisma, sessionId),
   );
-  const workPool =
-    workPoolConfig &&
-    createWorkPool({
-      config: workPoolConfig.config,
-      provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
-      prisma,
-      jobs,
-      events,
-      notifications,
-    });
+  const workPoolBase = workPoolConfig && {
+    config: workPoolConfig.config,
+    provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+    prisma,
+    events,
+    notifications,
+  };
+  const workPoolRuntime =
+    workPoolBase &&
+    (process.env.WAKEUP_DRIVER !== "memory"
+      ? createWorkPoolForProcess({ ...workPoolBase, poll: true, jobs })
+      : createWorkPoolForProcess({ ...workPoolBase, poll: false }));
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
     jobs,
@@ -319,7 +318,8 @@ async function main() {
     jobs,
     events,
     onTicketChange: ticketChanges,
-    workPool,
+    workPool: workPoolRuntime?.tools,
+    processName: SERVICE_NAMES.worker,
     ticketBoardEnabled,
     messaging: messaging ? createMessagingContextLoader(prisma) : undefined,
     web: createWebProvider(),
@@ -351,9 +351,10 @@ async function main() {
       },
     );
   const holdingBeforeTimerWake = createHoldingTimerPrecheck({
-    ...(workPool
+    ...(workPoolRuntime
       ? {
-          hasScopeUpdate: ({ botId, spaceId }) => workPool.hasStageUpdatesForBot(botId, spaceId),
+          hasScopeUpdate: ({ botId, spaceId }) =>
+            workPoolRuntime.tools.hasStageUpdatesForBot(botId, spaceId),
         }
       : {}),
   });
@@ -414,7 +415,7 @@ async function main() {
     shutdown.abort();
     stopPromise = (async () => {
       try {
-        await workPool?.stop();
+        await workPoolRuntime?.stop();
         await reconciler.stop();
         await t3Push.stop();
         await jobHost.stop();
@@ -488,7 +489,7 @@ async function main() {
   }
   if (stopping) return;
   reconciler.start();
-  workPool?.start();
+  workPoolRuntime?.poller?.start();
 
   logger.info("worker ready", { degraded: secrets.describe().capabilities.degraded ?? false });
 }
