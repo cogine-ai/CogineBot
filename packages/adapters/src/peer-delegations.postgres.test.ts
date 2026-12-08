@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
-import { BOT_MESSAGE_MAX_LENGTH } from "@rakazo/core";
+import { BOT_MESSAGE_MAX_LENGTH, teammateResultPreview } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { createDb, createThreadEvents } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -19,6 +19,7 @@ import {
   linkT3BindingToPeerRequest,
   loadOutstandingDelegations,
   loadTeammateDirectory,
+  ownerTeammateTaskLines,
   recallBotRequest,
   returnDeferredPeerOutcome,
   servedPeerRequest,
@@ -429,6 +430,30 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     });
   });
 
+  it("keeps the unknown-outcome warning visible in a long teammate report preview", async () => {
+    const f = await fixture();
+    const delivery = await f.start((await f.request()).id);
+    const t3 = await f.binding(f.tester, { requestRunId: delivery.id });
+    await f.finish(delivery.id);
+    await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "Dispatched.");
+    const wake = await f.startRun(f.tester, { trigger: "cloud_agent" });
+    await prisma.t3ThreadBinding.update({
+      where: { id: t3.id },
+      data: { status: "unverified", watching: false, wakeRunId: wake.id },
+    });
+    await f.finish(wake.id);
+    const report = "Passed checks. ".repeat(1_000).trim();
+    await expect(
+      returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
+        continuationBindingId: t3.id,
+        outcome: { text: report, intent: "result" },
+      }),
+    ).resolves.toBe(true);
+    const [entry] = await f.coderInbox();
+    expect(entry?.received?.text).toContain(report);
+    expect(teammateResultPreview(entry!.received!.text)).toContain("The outcome is unknown.");
+  });
+
   it.each([
     { intent: "result" as const, text: "x".repeat(BOT_MESSAGE_MAX_LENGTH + 1) },
     { intent: "status" as const, text: "Checking the logs" },
@@ -646,6 +671,37 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       }),
     );
     expect(describeOutstandingDelegations([])).toEqual([]);
+  });
+
+  it("lists an older request despite a full page of newer messages that need no reply", async () => {
+    const f = await fixture();
+    await f.request("Older request");
+    const { id, block } = await f.receipt();
+    if (block?.kind !== "bot_message_sent") throw new Error("Missing request receipt");
+    // A missing intent is a request in legacy receipts.
+    const { intent: _intent, ...legacy } = block;
+    const older = await prisma.message.update({
+      where: { id },
+      data: { blocks: [legacy] },
+    });
+    await prisma.message.createMany({
+      data: Array.from({ length: 45 }, (_, i) => ({
+        threadId: f.coder.thread.id,
+        botId: f.coder.bot.id,
+        role: "bot",
+        seq: 100 + i,
+        createdAt: new Date(older.createdAt.getTime() + 1_000 + i),
+        blocks: [i % 2 ? { ...block, intent: "fyi" } : { ...block, handoff: true }],
+      })),
+    });
+
+    const scope = { spaceId: f.spaceId, userId: f.spaceId, botId: f.coder.bot.id };
+    await expect(loadOutstandingDelegations(prisma, scope)).resolves.toEqual([
+      expect.objectContaining({ requestId: id, text: "Older request" }),
+    ]);
+    await expect(ownerTeammateTaskLines(prisma, scope)).resolves.toEqual([
+      expect.stringContaining("Older request"),
+    ]);
   });
 
   it("recalls a request before it starts and refuses one being worked on", async () => {

@@ -1937,7 +1937,7 @@ describe("Run progress delivery", () => {
       >);
   }
 
-  it("preserves T3 sends, progress, and the final reply when a later computer lease is busy", async () => {
+  it.each([false, true])("keeps earlier tool effects with stream failure=%s", async (fails) => {
     const name = "mcp__t3__t3_thread_send";
     const writeFile = vi.fn<SandboxProvider["writeFile"]>();
     const f = fixture({
@@ -1986,10 +1986,12 @@ describe("Run progress delivery", () => {
         for (const call of calls) {
           f.results.push(await request.executeTool!(call.name, call.args, call.executionId));
         }
+        if (fails) throw new Error("Fixture stream interrupted");
         yield { type: "text", text: "Done" };
         yield { type: "done" };
       });
-      await f.run();
+      f.runRecord.status = "queued";
+      await f.executor.continueRun(f.runRecord.id, "worker-1");
       expect(f.runtimeRun).toHaveBeenCalledOnce();
       expect(f.execute).toHaveBeenCalledOnce();
       expect(record).toHaveBeenCalledOnce();
@@ -1998,8 +2000,12 @@ describe("Run progress delivery", () => {
       expect(f.results.at(-1)).toEqual({ error: "Computer is busy. This tool did not run." });
       expect(f.finalizeRun).toHaveBeenCalledWith(
         expect.objectContaining({
-          outcome: "completed",
-          blocks: expect.arrayContaining([{ kind: "text", text: "Done" }]),
+          ...(fails
+            ? { outcome: "failed", error: "Fixture stream interrupted" }
+            : {
+                outcome: "completed",
+                blocks: expect.arrayContaining([{ kind: "text", text: "Done" }]),
+              }),
         }),
       );
     } finally {

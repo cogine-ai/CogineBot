@@ -88,6 +88,8 @@ describe("a run's computer", () => {
     const current = lazyRunComputer(start);
     await expect(current.get()).rejects.toBe(busy);
     current.retryBusyStart(busy);
+    expect(current.failedWith(busy)).toBe(true);
+    expect(() => current.throwIfFailed()).not.toThrow();
     await expect(current.get()).resolves.toBe(computer);
     expect(start).toHaveBeenCalledTimes(2);
     expect(() => current.throwIfFailed()).not.toThrow();

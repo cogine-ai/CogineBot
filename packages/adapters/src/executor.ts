@@ -10070,7 +10070,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
           return pause.owned && pause.result === true;
         };
 
-        let reportedComputerBusy: ComputerBusyError | undefined;
         const applyTool = async (
           name: string,
           args: Record<string, unknown>,
@@ -10091,7 +10090,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
               error instanceof ComputerBusyError &&
               runComputer.failedWith(error)
             ) {
-              reportedComputerBusy = error;
               runComputer.retryBusyStart(error);
               const result = { error: "Computer is busy. This tool did not run." };
               return finishFailure ? await finishFailure(result, "error") : result;
@@ -11217,8 +11215,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return;
           }
 
-          if (!reportedComputerBusy || !runComputer.failedWith(reportedComputerBusy))
-            runComputer.throwIfFailed();
+          runComputer.throwIfFailed();
           if (approvalPausePending || !leaseValid) return;
           try {
             approvedEffectReplays.assertDrained();

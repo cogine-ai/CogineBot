@@ -6,11 +6,12 @@ import {
   botMessageExpectsReply,
   escapePromptData,
 } from "@rakazo/core";
-import type { Prisma, PrismaClient } from "@rakazo/db";
+import type { PrismaClient } from "@rakazo/db";
 import {
   appendEventInTransaction,
   cancelRunsInTransaction,
   loadDirectPeerInputs,
+  Prisma,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { loadPeerSourceContexts, messageBot, peerRequestWorkInFlight } from "./bot-messages.js";
@@ -243,10 +244,10 @@ export async function returnDeferredPeerOutcome(
       bot_id: requesterId,
       message:
         [
-          input.outcome?.intent === "result" ? input.outcome.text : "",
           unreadable
             ? "The T3 watch stopped after repeated read failures. The outcome is unknown."
             : "",
+          input.outcome?.intent === "result" ? input.outcome.text : "",
         ]
           .filter(Boolean)
           .join("\n\n") ||
@@ -308,7 +309,7 @@ function waitingRequestReceipt(blocks: unknown): TeammateReceipt["block"] | unde
 
 /** Requests this Bot sent to teammates that have not come back, newest first. */
 async function waitingTeammateRequests(
-  prisma: Pick<PrismaClient, "message" | "thread">,
+  prisma: Pick<PrismaClient, "$queryRaw" | "thread">,
   bot: { spaceId: string; userId: string; botId: string },
   complete = false,
 ): Promise<TeammateReceipt[]> {
@@ -317,22 +318,22 @@ async function waitingTeammateRequests(
     select: { id: true },
   });
   if (!thread) return [];
-  const rows = await prisma.message.findMany({
-    where: {
-      threadId: thread.id,
-      botId: bot.botId,
-      role: "bot",
-      ...(!complete && { createdAt: { gte: new Date(Date.now() - OUTSTANDING_WINDOW_MS) } }),
-      blocks: { array_contains: [{ kind: "bot_message_sent", deliveryStatus: "waiting_peer" }] },
-    },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    take: complete ? CURRENT_WORK_LIST_LIMIT + 1 : MAX_OUTSTANDING_DELEGATIONS * 2,
-    select: { id: true, createdAt: true, blocks: true },
-  });
-  return rows.flatMap((row) => {
-    const block = waitingRequestReceipt(row.blocks);
-    return block ? [{ id: row.id, createdAt: row.createdAt, block }] : [];
-  });
+  // Match botMessageExpectsReply before the row limit, including legacy receipts without intent.
+  return prisma.$queryRaw<TeammateReceipt[]>`
+    SELECT m.id, m."createdAt", receipt.block
+    FROM messages m
+    CROSS JOIN LATERAL (
+      SELECT block
+      FROM jsonb_path_query(m.blocks, '$[*] ? (@.kind == "bot_message_sent" && @.deliveryStatus == "waiting_peer")') AS candidate(block)
+      WHERE COALESCE(block->>'intent', 'request') IN ('request', 'question')
+        AND block->'handoff' IS DISTINCT FROM 'true'::jsonb
+      LIMIT 1
+    ) receipt
+    WHERE m."threadId" = ${thread.id} AND m."botId" = ${bot.botId} AND m.role = 'bot'
+      ${complete ? Prisma.empty : Prisma.sql`AND m."createdAt" >= ${new Date(Date.now() - OUTSTANDING_WINDOW_MS)}`}
+    ORDER BY m."createdAt" DESC, m.id DESC
+    LIMIT ${complete ? CURRENT_WORK_LIST_LIMIT + 1 : MAX_OUTSTANDING_DELEGATIONS}
+  `;
 }
 
 /** The recipient's run that carries a request, found from the delivery that answers the receipt. */
@@ -395,7 +396,7 @@ function teammateStatus(
 
 /** In-flight teammate requests, one line per request in the owner conversation. */
 export async function ownerTeammateTaskLines(
-  prisma: Pick<PrismaClient, "message" | "run" | "thread">,
+  prisma: Pick<PrismaClient, "$queryRaw" | "message" | "run" | "thread">,
   scope: { spaceId: string; userId: string; botId: string },
 ): Promise<string[]> {
   const receipts = await waitingTeammateRequests(prisma, scope, true);
@@ -414,7 +415,10 @@ export async function ownerTeammateTaskLines(
  * teammates whose result has not returned. One list, newest first.
  */
 export async function loadOutstandingDelegations(
-  prisma: Pick<PrismaClient, "message" | "run" | "thread" | "t3ThreadBinding" | "bot">,
+  prisma: Pick<
+    PrismaClient,
+    "$queryRaw" | "message" | "run" | "thread" | "t3ThreadBinding" | "bot"
+  >,
   bot: { spaceId: string; userId: string; botId: string },
 ): Promise<OutstandingDelegation[]> {
   const [bindings, receipts] = await Promise.all([
@@ -427,7 +431,7 @@ export async function loadOutstandingDelegations(
     waitingTeammateRequests(prisma, bot),
   ]);
   const teammates = await Promise.all(
-    receipts.slice(0, MAX_OUTSTANDING_DELEGATIONS).map(async (receipt) => {
+    receipts.map(async (receipt) => {
       const { run } = await requestRun(prisma, receipt, bot);
       return {
         kind: "teammate" as const,

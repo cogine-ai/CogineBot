@@ -500,6 +500,66 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     },
   );
 
+  it.each(["The checks could not be verified.", "NO_RESPONSE"])(
+    "retains an unreadable sibling's authored report until the last binding settles (%s)",
+    async (report) => {
+      const t = await setup(async () => ({ ok: false, reason: "Fixture read failed" }));
+      const root = await dispatch(t.bindingId, 17);
+      const binding = await prisma.t3ThreadBinding.update({
+        where: { id: t.bindingId },
+        data: { workPoolRunId: root.id, errorCount: 199 },
+      });
+      const { spaceId, userId, botId, threadId, serverId } = binding;
+      const sibling = (await recordT3ThreadBinding(t.deps, {
+        spaceId,
+        userId,
+        botId,
+        threadId,
+        serverId,
+        workPoolRunId: root.id,
+        toolName: "t3_thread_launch",
+        args: {},
+        result: { structuredContent: { threadId: "t3-sibling", runId: "sibling-run" } },
+      }))!;
+      await pollT3Thread(t.deps, binding.id);
+      const { wakeRunId } = await state(binding.id);
+      await prisma.run.update({
+        where: { id: wakeRunId! },
+        data: { status: "completed", workPoolFinalText: report },
+      });
+      await settleT3WakeDelivery(t.deps, binding.id);
+      expect(await prisma.message.count({ where: { threadId } })).toBe(0);
+
+      await applyT3Observation(t.deps, sibling, terminal("sibling-run", "completed"));
+      const { wakeRunId: siblingWake } = await state(sibling);
+      await prisma.run.update({
+        where: { id: siblingWake! },
+        data: { status: "completed", workPoolFinalText: "NO_RESPONSE" },
+      });
+      await settleT3WakeDelivery(t.deps, sibling);
+      await settleT3WakeDelivery(t.deps, sibling);
+      await expect(prisma.run.findUnique({ where: { id: root.id } })).resolves.toMatchObject({
+        workPoolDeliveryOutcome: "unverified",
+      });
+      expect(
+        await prisma.message.findMany({ where: { threadId }, select: { blocks: true } }),
+      ).toEqual(
+        report === "NO_RESPONSE"
+          ? []
+          : [
+              {
+                blocks: [
+                  {
+                    kind: "text",
+                    text: `${report}\n${root.workPoolItemUrl}`,
+                  },
+                ],
+              },
+            ],
+      );
+    },
+  );
+
   it("wakes the Bot when a read shows the run finished, and settles on the next read", async () => {
     const reads = [
       readResult({ status: "completed", activeRunId: null }),

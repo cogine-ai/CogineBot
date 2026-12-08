@@ -937,6 +937,8 @@ model Run {
   workPoolSourceRunId  String?
   /// Strongest settled terminal outcome across this dispatch's T3 deliveries.
   workPoolDeliveryOutcome String?
+  /// Redacted report text for the stored delivery outcome.
+  workPoolDeliveryText String?
   workPoolConclusionMessageId String?
   workPoolDispatch     WorkPoolDispatch?
   workPoolBindings     T3ThreadBinding[]

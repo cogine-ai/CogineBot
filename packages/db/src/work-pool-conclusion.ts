@@ -97,6 +97,7 @@ export async function writeWorkPoolConclusionInTransaction(
       workPoolItemUrl: true,
       workPoolFinalText: true,
       workPoolDeliveryOutcome: true,
+      workPoolDeliveryText: true,
       status: true,
       error: true,
       userId: true,
@@ -113,10 +114,16 @@ export async function writeWorkPoolConclusionInTransaction(
   const deliveryOutcome = DELIVERY_OUTCOMES.findLast(
     (candidate) => candidate === delivered || candidate === run.workPoolDeliveryOutcome,
   );
-  if (deliveryOutcome && deliveryOutcome !== run.workPoolDeliveryOutcome) {
+  const incomingReport =
+    delivered === deliveryOutcome && (delivered === "completed" || delivered === "unverified")
+      ? botAuthoredWorkPoolSummary(delivery?.finalText, null)
+      : undefined;
+  const outcomeChanged = (deliveryOutcome ?? null) !== run.workPoolDeliveryOutcome;
+  const deliveryText = incomingReport ?? (outcomeChanged ? null : run.workPoolDeliveryText);
+  if (deliveryOutcome && (outcomeChanged || deliveryText !== run.workPoolDeliveryText)) {
     await tx.run.update({
       where: { id: input.runId },
-      data: { workPoolDeliveryOutcome: deliveryOutcome },
+      data: { workPoolDeliveryOutcome: deliveryOutcome, workPoolDeliveryText: deliveryText },
     });
   }
   if (run.status !== "completed" && run.status !== "failed" && run.status !== "cancelled") return;
@@ -145,9 +152,12 @@ export async function writeWorkPoolConclusionInTransaction(
       : run.status;
   const botSummary =
     outcome === "completed"
-      ? botAuthoredWorkPoolSummary(delivery?.finalText ?? run.workPoolFinalText, link || null)
+      ? botAuthoredWorkPoolSummary(
+          deliveryText ?? delivery?.finalText ?? run.workPoolFinalText,
+          link || null,
+        )
       : outcome === "unverified"
-        ? botAuthoredWorkPoolSummary(delivery?.finalText, link || null)
+        ? botAuthoredWorkPoolSummary(deliveryText, link || null)
         : undefined;
   const statusNotice =
     outcome === "failed"
