@@ -1546,7 +1546,7 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
             }
             if (turnIndex === 2) {
               // Turn 2: ask_user resume — still gets all 5 tools; calling work_pool_list works,
-              // and trying to move #450 (now in decision) fails at call time with a readable error.
+              // and Product (which placed #450 into decision) can move #450 out to development.
               yield {
                 type: "tool",
                 name: "work_pool_list",
@@ -1556,7 +1556,7 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
               yield {
                 type: "tool",
                 name: "work_pool_move",
-                args: { itemId: "450", stage: config.stages.development, body: "Try moving 450" },
+                args: { itemId: "450", stage: config.stages.development, body: "Owner confirmed" },
                 executionId: "t2-move-450",
               };
               yield { type: "done", text: "Resumed after owner answer" };
@@ -1658,6 +1658,8 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
         tools: expectedToolNames,
         moveTargets: allConfiguredStages,
       });
+      expect(boardItems.get("450")?.stage).toBe(config.stages.development);
+      expect(boardItems.get("450")?.owner).toBeNull();
 
       // 3. Turn 3: User follow-up (trigger: "user").
       const msg3 = await prisma.message.create({
@@ -1756,7 +1758,8 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       expect(outageCheck).toEqual({ moveTargets: allConfiguredStages });
       simulateBoardOutage = false;
 
-      // Direct call-time check: readable stage mismatch error when Product tries moving #450 (in decision).
+      // Direct call-time check: readable stage mismatch error when Product tries moving #450
+      // after it has already moved on to development.
       await prisma.run.update({
         where: { id: run3.id },
         data: {
@@ -1778,10 +1781,10 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
           fence: 9,
         },
         "work_pool_move",
-        { itemId: "450", stage: config.stages.development, body: "Move out of decision" },
+        { itemId: "450", stage: config.stages.review, body: "Move out of development" },
       );
       expect(stageErr).toMatchObject({
-        error: expect.stringContaining(config.stages.decision),
+        error: expect.stringContaining(config.stages.development),
       });
     } finally {
       await prisma.workPoolDispatch.deleteMany({ where: { poolId } });
@@ -1793,19 +1796,20 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
     }
   }, 60_000);
 
-  it("keeps work pool tools and succeeds on work_pool_move after ask_user resume on a holding run, and across follow_up and user turns", async () => {
+  it("moves to decision, asks the owner, and lets only the placing Bot move the item out of decision or acceptance after resume, while keeping tools across follow_up and user turns", async () => {
     const { prisma, pool } = createDb(process.env.DATABASE_URL!);
     const spaceId = randomUUID();
     const organizationId = randomUUID();
     const userId = randomUUID();
+    const dataDir = await mkdtemp(join(tmpdir(), "work-pool-resume-move-"));
     const config = parseWorkPoolConfig({
       organization: `fixture-resume-${spaceId.slice(0, 8)}`,
       projectNumber: 12,
       spaceId,
       bots: { product: "Product", development: "Coding", review: "Review", testing: "Testing" },
+      repositories: { "example-org/example-repo": dataDir },
     });
     const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
-    const dataDir = await mkdtemp(join(tmpdir(), "work-pool-resume-move-"));
     const now = new Date();
     const allConfiguredStages = Object.values(config.stages);
     const expectedToolNames = [
@@ -1905,6 +1909,19 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
       });
       const productThread = await prisma.thread.create({
         data: { spaceId, userId, botId: productBot.id },
+      });
+      const codingBot = await prisma.bot.create({
+        data: {
+          spaceId,
+          userId,
+          name: "Coding",
+          color: "green",
+          role: "coding",
+          computerId: computer.id,
+        },
+      });
+      const codingThread = await prisma.thread.create({
+        data: { spaceId, userId, botId: codingBot.id },
       });
       const holding = await prisma.scratchpadItem.create({
         data: {
@@ -2008,8 +2025,17 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
             };
 
             if (turnIndex === 1) {
-              // Turn 1 (holding): claim #500 and ask the owner before moving it.
+              // Turn 1 (holding): claim #500, move it to decision first, then ask the owner.
               await callTool("work_pool_claim", { itemId: "500" }, "h1-claim");
+              await callTool(
+                "work_pool_move",
+                {
+                  itemId: "500",
+                  stage: config.stages.decision,
+                  body: "Need owner decision on Option A vs B.",
+                },
+                "h1-move-decision",
+              );
               yield {
                 type: "ask",
                 text: "Proceed with Option A?",
@@ -2022,7 +2048,9 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
               return;
             }
             if (turnIndex === 2) {
-              // Turn 2 (holding resume after ask_user): move #500 to development and succeed.
+              // Turn 2 (holding resume after ask_user): list my_stage (still sees #500 in decision),
+              // then move #500 out of decision to development directly (owner is null) and succeed.
+              await callTool("work_pool_list", {}, "h2-list");
               await callTool(
                 "work_pool_move",
                 {
@@ -2076,8 +2104,8 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
         },
       });
       await executor.continueRun(run1.id, "worker-resume");
-      expect(item500.owner).toBe("Product");
-      expect(item500.stage).toBe(config.stages.product);
+      expect(item500.stage).toBe(config.stages.decision);
+      expect(item500.owner).toBeNull();
       expect(
         await prisma.run.findUnique({
           where: { id: run1.id },
@@ -2085,8 +2113,56 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
         }),
       ).toEqual({ status: "waiting_input", leaseFence: 1 });
 
+      // While #500 sits in decision, a different Bot (Coding) cannot move it out.
+      const codingTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: codingBot.id,
+          threadId: codingThread.id,
+          status: "queued",
+          prompt: "Check board",
+        },
+      });
+      const codingRunRow = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: codingBot.id,
+          threadId: codingThread.id,
+          taskId: codingTask.id,
+          status: "running",
+          trigger: "user",
+          origin: "human",
+          leaseOwner: "worker-coding",
+          leaseFence: 1,
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+      const codingRun = {
+        id: codingRunRow.id,
+        spaceId,
+        botId: codingBot.id,
+        userId,
+        threadId: codingThread.id,
+        trigger: "user",
+        workerId: "worker-coding",
+        fence: 1,
+      };
+      expect(
+        await work.tool(codingRun, "work_pool_move", {
+          itemId: "500",
+          stage: config.stages.development,
+          body: "Should be rejected for non-placing Bot",
+        }),
+      ).toMatchObject({
+        error: expect.stringContaining(config.stages.decision),
+      });
+      expect(item500.stage).toBe(config.stages.decision);
+
       // 2. Turn 2: Owner answers the ask card through answerRunInput, resuming run1 with fence 2;
-      //    work_pool_move succeeds and moves #500 to development.
+      //    Product (which placed #500 into decision) still sees #500 in work_pool_list() and
+      //    moves #500 directly from decision to development.
       const askMessage = await prisma.message.findFirstOrThrow({
         where: { threadId: productThread.id, runId: run1.id, role: "bot" },
         orderBy: { seq: "desc" },
@@ -2107,6 +2183,11 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
         tools: expectedToolNames,
         moveTargets: allConfiguredStages,
       });
+      expect(
+        toolCalls.find((call) => call.step === 2 && call.name === "work_pool_list")?.result,
+      ).toMatchObject({
+        items: [expect.objectContaining({ itemId: "500", stage: config.stages.decision })],
+      });
       expect(item500.stage).toBe(config.stages.development);
       expect(item500.owner).toBeNull();
       expect(
@@ -2121,6 +2202,73 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
           select: { status: true, leaseFence: true },
         }),
       ).toEqual({ status: "completed", leaseFence: 2 });
+
+      // Acceptance stage parity: Coding claims #500 in development and moves it to acceptance;
+      // only Coding (not Product) can move it out of acceptance to done.
+      expect(await work.tool(codingRun, "work_pool_claim", { itemId: "500" })).toEqual({
+        owner: "Coding",
+      });
+      expect(
+        await work.tool(codingRun, "work_pool_move", {
+          itemId: "500",
+          stage: config.stages.acceptance,
+          body: "Ready for acceptance",
+        }),
+      ).toEqual({ stage: config.stages.acceptance, owner: null });
+      const productCheckTask = await prisma.task.create({
+        data: {
+          spaceId,
+          userId,
+          botId: productBot.id,
+          threadId: productThread.id,
+          status: "queued",
+          prompt: "Check acceptance guardrail",
+        },
+      });
+      const productCheckRow = await prisma.run.create({
+        data: {
+          spaceId,
+          userId,
+          botId: productBot.id,
+          threadId: productThread.id,
+          taskId: productCheckTask.id,
+          status: "running",
+          trigger: "user",
+          origin: "human",
+          leaseOwner: "worker-check",
+          leaseFence: 1,
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+      expect(
+        await work.tool(
+          {
+            id: productCheckRow.id,
+            spaceId,
+            botId: productBot.id,
+            userId,
+            threadId: productThread.id,
+            trigger: "user",
+            workerId: "worker-check",
+            fence: 1,
+          },
+          "work_pool_move",
+          { itemId: "500", stage: config.stages.done, body: "Product did not place in acceptance" },
+        ),
+      ).toMatchObject({
+        error: expect.stringContaining(config.stages.acceptance),
+      });
+      expect(
+        await work.tool(codingRun, "work_pool_move", {
+          itemId: "500",
+          stage: config.stages.done,
+          body: "Owner accepted; closing item.",
+        }),
+      ).toEqual({ stage: config.stages.done, owner: null });
+      await prisma.run.updateMany({
+        where: { id: { in: [codingRunRow.id, productCheckRow.id] } },
+        data: { status: "completed", completedAt: new Date() },
+      });
 
       // 3. Turn 3: follow_up created via sendUserMessage keeps all board tools and succeeds.
       const followUp = await events.sendUserMessage({
@@ -2143,7 +2291,7 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
         toolCalls.find((call) => call.step === 3 && call.name === "work_pool_list")?.result,
       ).toMatchObject({
         stages: [config.stages.product],
-        items: [expect.objectContaining({ itemId: "500", stage: config.stages.development })],
+        items: [expect.objectContaining({ itemId: "500", stage: config.stages.done })],
       });
 
       // 4. Turn 4: user message created via sendUserMessage keeps all board tools and succeeds.
@@ -2167,7 +2315,7 @@ describePostgres("GitHub Projects work pool (humanized scan, 30m fallback, and s
         toolCalls.find((call) => call.step === 4 && call.name === "work_pool_list")?.result,
       ).toMatchObject({
         stages: [config.stages.product],
-        items: [expect.objectContaining({ itemId: "500", stage: config.stages.development })],
+        items: [expect.objectContaining({ itemId: "500", stage: config.stages.done })],
       });
     } finally {
       await prisma.workPoolDispatch.deleteMany({ where: { poolId } });

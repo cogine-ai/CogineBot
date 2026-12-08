@@ -499,6 +499,24 @@ export function createWorkPool(deps: {
     }
 
     if (destination === "acceptance" || destination === "decision") {
+      await tx.workPoolDispatch.update({
+        where: { poolId_itemId: { poolId, itemId: entry.itemId } },
+        data: {
+          stage: movedItem.stage,
+          stageVersion: movedItem.stageVersion,
+          revision: revision(movedItem),
+          reopenId: movedItem.reopenId,
+          claimed: false,
+          progressed: true,
+          noticed: false,
+          redispatches: 0,
+          pendingWrite: Prisma.DbNull,
+          manualReviewRevision: null,
+          spaceId: config.spaceId,
+          userId: entry.userId ?? input.sourceUserId ?? null,
+          holdingId: null,
+        },
+      });
       const sourceBot =
         input.sourceThreadId && input.sourceUserId
           ? { userId: input.sourceUserId, threadId: input.sourceThreadId }
@@ -791,6 +809,7 @@ export function createWorkPool(deps: {
         const holding = entry?.holdingId ? holdingById.get(entry.holdingId) : undefined;
         const hasActiveRunOrT3 = Boolean(
           entry?.run &&
+            !isHumanStage(item.stage) &&
             matchesScope(entry) &&
             sameStage(entry, item) &&
             (activeReports.has(entry.runId) ||
@@ -800,6 +819,7 @@ export function createWorkPool(deps: {
         );
         const hasLiveHoldingWait = Boolean(
           entry &&
+            !isHumanStage(item.stage) &&
             matchesScope(entry) &&
             sameStage(entry, item) &&
             holding &&
@@ -986,7 +1006,11 @@ export function createWorkPool(deps: {
             }
 
             let ownerClearVerified =
-              retryPending.step === "stage" || Boolean(confirmedOwnerClear(entry));
+              retryPending.step === "stage" ||
+              Boolean(confirmedOwnerClear(entry)) ||
+              (isHumanStage(entry.stage) &&
+                retryPending.step === "comment" &&
+                retryPending.ready?.owner === null);
             if (
               item.owner === null &&
               !ownerClearVerified &&
@@ -1855,9 +1879,32 @@ export function createWorkPool(deps: {
     });
   }
 
+  function isHumanStage(stage: string): boolean {
+    return stage === config.stages.decision || stage === config.stages.acceptance;
+  }
+
+  function isOwnedHumanStagePlacement(
+    entry: WorkPoolDispatch | null | undefined,
+    item: WorkPoolItem | null,
+    actor: { botId: string; botName: string; userId: string },
+  ): boolean {
+    return Boolean(
+      entry &&
+        item &&
+        isHumanStage(item.stage) &&
+        sameStage(entry, item) &&
+        entry.botId === actor.botId &&
+        entry.botName === actor.botName &&
+        (entry.spaceId ?? config.spaceId) === config.spaceId &&
+        (entry.userId ?? actor.userId) === actor.userId,
+    );
+  }
+
   function assignedStage(entry: WorkPoolDispatch, item: WorkPoolItem | null): item is WorkPoolItem {
-    const stage = item && route(item);
-    return Boolean(item && stage && config.bots[stage] === entry.botName && sameStage(entry, item));
+    if (!item || !sameStage(entry, item)) return false;
+    const stage = route(item);
+    if (stage && config.bots[stage] === entry.botName) return true;
+    return isHumanStage(item.stage);
   }
 
   async function messageAssignment(
@@ -2102,6 +2149,13 @@ export function createWorkPool(deps: {
           }
           const scope = args.scope === "all" ? "all" : "my_stage";
           const allItems = await provider.list(signal);
+          const dispatches = allItems.length
+            ? await tx.workPoolDispatch.findMany({
+                where: { poolId, itemId: { in: allItems.map(({ id }) => id) } },
+              })
+            : [];
+          const dispatchByItem = new Map(dispatches.map((row) => [row.itemId, row]));
+          const actor = { botId: run.botId, botName: role.botName, userId: run.userId };
           const visible =
             scope === "all"
               ? allItems
@@ -2109,15 +2163,10 @@ export function createWorkPool(deps: {
                   const routed = route(candidate);
                   return (
                     (routed !== undefined && config.bots[routed] === role.botName) ||
-                    candidate.owner === role.botName
+                    candidate.owner === role.botName ||
+                    isOwnedHumanStagePlacement(dispatchByItem.get(candidate.id), candidate, actor)
                   );
                 });
-          const dispatches = visible.length
-            ? await tx.workPoolDispatch.findMany({
-                where: { poolId, itemId: { in: visible.map(({ id }) => id) } },
-              })
-            : [];
-          const dispatchByItem = new Map(dispatches.map((row) => [row.itemId, row]));
           return {
             stages: botStagesFor(role.botName),
             items: visible.map((candidate) => {
@@ -2180,6 +2229,11 @@ export function createWorkPool(deps: {
                   (existing.spaceId ?? config.spaceId) === config.spaceId &&
                   (existing.userId ?? run.userId) === run.userId,
               );
+              const placedHumanStage = isOwnedHumanStagePlacement(existing, item, {
+                botId: run.botId,
+                botName: role.botName,
+                userId: run.userId,
+              });
               if (
                 name === "work_pool_read" &&
                 item &&
@@ -2188,25 +2242,30 @@ export function createWorkPool(deps: {
               ) {
                 return { ...facts(item), moveTargets: [], status: "needs_verification" };
               }
-              if (!item || !allowedForRole) {
+              if (!item || (!allowedForRole && !placedHumanStage)) {
                 return { error: stageMismatchError(item, role.botName) };
               }
               if (name === "work_pool_read") {
                 return { ...facts(item), moveTargets: await moveTargets(item.stage, signal) };
               }
-              if (existing?.pendingWrite) {
-                return NEEDS_VERIFICATION;
+              if (placedHumanStage && existing) {
+                entry = existing;
+                usedExplicitUnbound = true;
+              } else {
+                if (existing?.pendingWrite) {
+                  return NEEDS_VERIFICATION;
+                }
+                const ensured = await ensureDispatchForItem(
+                  tx,
+                  { botId: run.botId, botName: role.botName, userId: run.userId },
+                  item,
+                );
+                if (!ensured) {
+                  return NEEDS_VERIFICATION;
+                }
+                entry = ensured;
+                usedExplicitUnbound = true;
               }
-              const ensured = await ensureDispatchForItem(
-                tx,
-                { botId: run.botId, botName: role.botName, userId: run.userId },
-                item,
-              );
-              if (!ensured) {
-                return NEEDS_VERIFICATION;
-              }
-              entry = ensured;
-              usedExplicitUnbound = true;
             }
           }
         }
@@ -2305,7 +2364,7 @@ export function createWorkPool(deps: {
           }
           return { owner: entry.botName, ...(claimNotice ? { notice: claimNotice } : {}) };
         }
-        if (!item.owner && !message && resumed?.step !== "clear_owner")
+        if (!item.owner && !message && resumed?.step !== "clear_owner" && !isHumanStage(item.stage))
           return { error: "Claim this work pool item first" };
         const body = typeof args.body === "string" ? args.body.trim() : "";
         if (
@@ -2437,8 +2496,8 @@ export function createWorkPool(deps: {
             return undefined;
           };
           const cleared =
-            resumed?.step === "clear_owner"
-              ? item
+            resumed?.step === "clear_owner" || commented.owner === null
+              ? commented
               : await effects.step(
                   { step: "clear_owner", key, target, runId: run.id },
                   commented,
