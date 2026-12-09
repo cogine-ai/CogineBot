@@ -632,6 +632,137 @@ describePostgres("Shared GitHub Projects board", () => {
       });
       expect(commentAttempts).toHaveLength(requests + 1);
 
+      const heldRun = await createLeasedRun(botsByName.Coding!, "user");
+      await prisma.run.update({ where: { id: heldRun.id }, data: { holdingId: holding.id } });
+      await prisma.workPoolDispatch.update({
+        where: { poolId_itemId: workPoolKey },
+        data: { runId: coding.id },
+      });
+      items[0]!.content.body = "Linked PR: https://github.com/fixture/repo/pull/103";
+      for (const firstIsExplicit of [false, true]) {
+        const body = `Held comment ${firstIsExplicit}`;
+        const args = { body, pullRequest: 103 };
+        const explicit = { ...args, itemId: "101" };
+        requests = commentAttempts.length;
+        hideReceipt = true;
+        afterComment = () => {
+          throw new TypeError("Fixture lost response after writing");
+        };
+        expect(
+          await work.tool(heldRun, "work_pool_comment", firstIsExplicit ? explicit : args),
+        ).toMatchObject({ status: "needs_verification" });
+        afterComment = undefined;
+        hideReceipt = false;
+        const receipts = receiptTargets.length;
+        expect(
+          await createTools().tool(heldRun, "work_pool_comment", firstIsExplicit ? args : explicit),
+        ).toMatchObject({ commented: true });
+        expect(commentAttempts).toHaveLength(requests + 1);
+        expect(receiptTargets.slice(receipts)).toEqual([linkedPullRequest.id]);
+      }
+      items[0]!.content.body = "Linked PR: https://github.com/fixture/repo/pull/105";
+      requests = commentAttempts.length;
+      expect(
+        await work.tool(heldRun, "work_pool_comment", {
+          itemId: "101",
+          body: "Held comment false",
+          pullRequest: 105,
+        }),
+      ).toMatchObject({ commented: true });
+      expect(commentAttempts.slice(requests).map(({ subject }) => subject)).toEqual([
+        otherPullRequest.id,
+      ]);
+
+      const transaction = prisma.$transaction.bind(prisma);
+      const preSend = new AbortController();
+      const abortAfterReservation = vi
+        .spyOn(prisma, "$transaction")
+        .mockImplementationOnce(async (fn, options) => {
+          const result = await transaction(fn, options);
+          preSend.abort();
+          return result;
+        });
+      const cancelledArgs = { itemId: "103", body: "Cancelled after reservation" };
+      requests = commentAttempts.length;
+      try {
+        expect(
+          await work.tool(general, "work_pool_comment", cancelledArgs, undefined, preSend.signal),
+        ).toMatchObject({ status: "not_sent" });
+      } finally {
+        abortAfterReservation.mockRestore();
+      }
+      expect(commentAttempts).toHaveLength(requests);
+      expect(await createTools().tool(general, "work_pool_comment", cancelledArgs)).toMatchObject({
+        commented: true,
+      });
+      expect(commentAttempts).toHaveLength(requests + 1);
+
+      const grantedAbort = new AbortController();
+      const abortAfterClaim = vi
+        .spyOn(prisma, "$transaction")
+        .mockImplementationOnce(transaction)
+        .mockImplementationOnce(async (fn, options) => {
+          const result = await transaction(fn, options);
+          grantedAbort.abort();
+          return result;
+        });
+      const grantedArgs = { itemId: "103", body: "Cancelled after gaining permission to send" };
+      requests = commentAttempts.length;
+      try {
+        expect(
+          await work.tool(
+            general,
+            "work_pool_comment",
+            grantedArgs,
+            undefined,
+            grantedAbort.signal,
+          ),
+        ).toMatchObject({ status: "not_sent" });
+      } finally {
+        abortAfterClaim.mockRestore();
+      }
+      expect(commentAttempts).toHaveLength(requests);
+      expect(await createTools().tool(general, "work_pool_comment", grantedArgs)).toMatchObject({
+        commented: true,
+      });
+      expect(commentAttempts).toHaveLength(requests + 1);
+
+      let writeCommitted = false;
+      afterComment = () => {
+        writeCommitted = true;
+        return Response.json({
+          data: { addComment: { commentEdge: { node: { id: "fixture-accepted" } } } },
+        });
+      };
+      const rollbackResult = vi.spyOn(prisma, "$transaction").mockImplementation((fn, options) =>
+        transaction(async (tx) => {
+          const result = await fn(tx);
+          if (writeCommitted)
+            throw new Error("Fixture rolls back saved result after GitHub commits");
+          return result;
+        }, options),
+      );
+      const rollbackArgs = {
+        itemId: "103",
+        body: "GitHub committed before the result rolled back",
+      };
+      requests = commentAttempts.length;
+      try {
+        expect(await work.tool(general, "work_pool_comment", rollbackArgs)).toMatchObject({
+          status: "needs_verification",
+        });
+      } finally {
+        rollbackResult.mockRestore();
+        afterComment = undefined;
+      }
+      expect(commentAttempts).toHaveLength(requests + 1);
+      const beforeRollbackReplay = receiptTargets.length;
+      expect(await createTools().tool(general, "work_pool_comment", rollbackArgs)).toMatchObject({
+        commented: true,
+      });
+      expect(receiptTargets.slice(beforeRollbackReplay)).toEqual(["content-103"]);
+      expect(commentAttempts).toHaveLength(requests + 1);
+
       expect(await comment("Independent comment after errors")).toMatchObject({ commented: true });
       expect(
         await prisma.workPoolDispatch.findFirst({ where: { poolId, itemId: "103" } }),

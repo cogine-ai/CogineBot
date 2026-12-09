@@ -1,4 +1,4 @@
-CREATE TYPE "public"."WorkPoolCommentWriteState" AS ENUM ('pending', 'confirmed', 'rejected');
+CREATE TYPE "public"."WorkPoolCommentWriteState" AS ENUM ('reserved', 'pending', 'confirmed');
 
 CREATE TABLE "public"."work_pool_comment_writes" (
     "id" TEXT NOT NULL,
@@ -6,7 +6,7 @@ CREATE TABLE "public"."work_pool_comment_writes" (
     "subjectId" TEXT NOT NULL,
     "repository" TEXT,
     "marker" TEXT NOT NULL,
-    "state" "public"."WorkPoolCommentWriteState" NOT NULL DEFAULT 'pending',
+    "state" "public"."WorkPoolCommentWriteState" NOT NULL DEFAULT 'reserved',
 
     CONSTRAINT "work_pool_comment_writes_pkey" PRIMARY KEY ("id"),
     CONSTRAINT "work_pool_comment_writes_runId_fkey" FOREIGN KEY ("runId")

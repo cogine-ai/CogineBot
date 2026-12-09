@@ -1185,9 +1185,9 @@ model WorkPoolDispatch {
 }
 
 enum WorkPoolCommentWriteState {
+  reserved
   pending
   confirmed
-  rejected
 
   @@schema("public")
 }
@@ -1199,7 +1199,7 @@ model WorkPoolCommentWrite {
   subjectId String
   repository String?
   marker    String
-  state     WorkPoolCommentWriteState @default(pending)
+  state     WorkPoolCommentWriteState @default(reserved)
 
   @@index([runId])
   @@map("work_pool_comment_writes")

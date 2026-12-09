@@ -122,6 +122,7 @@ export interface WorkPoolProvider {
     guard: WorkPoolWriteGuard,
     signal: AbortSignal,
   ): Promise<WorkPoolPlacement>;
+  /** For standalone writes, throw WorkPoolCommentUnverified if delivery might have occurred. */
   comment(
     itemId: string,
     comment: WorkPoolCommentInput,

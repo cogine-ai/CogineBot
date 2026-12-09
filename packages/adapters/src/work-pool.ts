@@ -529,14 +529,16 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
             })),
           };
         }
-        const entry =
+        const assigned =
           report?.entry ??
-          (!requested || bindingId || run.trigger === WORK_POOL_TRIGGER
+          (standaloneComment || !requested || bindingId || run.trigger === WORK_POOL_TRIGGER
             ? await assignment(tx, run, bindingId, actor)
             : undefined);
-        if (bindingId && !entry) return { error: "This T3 wake no longer has a board assignment" };
-        const itemId = requested || entry?.itemId;
+        if (bindingId && !assigned)
+          return { error: "This T3 wake no longer has a board assignment" };
+        const itemId = requested || assigned?.itemId;
         if (!itemId) return { error: "Provide itemId from work_pool_list" };
+        const entry = standaloneComment && assigned?.itemId !== itemId ? undefined : assigned;
         const check = async (store: Prisma.TransactionClient) => {
           if (report) {
             const current = await messageAssignment(store, run);
@@ -546,13 +548,14 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
           }
           const current = await authorizedBoardRun(store, run);
           if (!current) throw new WorkPoolPlacementChanged();
-          if (bindingId) {
+          if (bindingId || (standaloneComment && entry)) {
             const currentEntry = await assignment(store, run, bindingId, current);
             if (
-              currentEntry?.itemId !== entry?.itemId ||
+              currentEntry?.itemId !== assigned?.itemId ||
               (standaloneComment &&
-                (currentEntry?.runId !== entry?.runId ||
-                  (await isSupersededT3Wake(store, run, current.current, bindingId))))
+                (currentEntry?.runId !== assigned?.runId ||
+                  (bindingId &&
+                    (await isSupersededT3Wake(store, run, current.current, bindingId)))))
             )
               throw new WorkPoolPlacementChanged();
           }
@@ -600,14 +603,11 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
               });
             return { commented: true, ...(url && { url }) };
           };
-          const saved = await tx.workPoolCommentWrite.findUnique({ where });
-          if (saved && target?.repository && target.repository !== saved.repository)
-            return {
-              error: "Choose a linked pull request in the work pool item's repository",
-              status: "not_sent",
-            };
-          if (saved?.state === "confirmed") return { commented: true };
-          if (saved?.state === "pending") {
+          const reconcile = async (
+            store: Prisma.TransactionClient,
+            signal: AbortSignal,
+            saved: { subjectId: string; marker: string },
+          ) => {
             reservedComment = true;
             const receipt = await provider
               .verifyComment(saved.subjectId, saved.marker, signal)
@@ -615,8 +615,16 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
                 throw new WorkPoolCommentUnverified(undefined, { cause: error });
               });
             if (!receipt) throw new WorkPoolCommentUnverified();
-            return await settle(tx, receipt.url);
-          }
+            return await settle(store, receipt.url);
+          };
+          const saved = await tx.workPoolCommentWrite.findUnique({ where });
+          if (saved && target?.repository && target.repository !== saved.repository)
+            return {
+              error: "Choose a linked pull request in the work pool item's repository",
+              status: "not_sent",
+            };
+          if (saved?.state === "confirmed") return { commented: true };
+          if (saved?.state === "pending") return await reconcile(tx, signal, saved);
 
           const item = await provider.read(itemId, signal);
           if (!item) return { error: "This work pool item is unavailable", status: "not_sent" };
@@ -641,37 +649,77 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
             ((await provider.hasComment(itemId, legacyKey, signal, pullRequest))
               ? legacyKey
               : stableKey);
-          if (saved) {
-            await tx.workPoolCommentWrite.update({ where, data: { state: "pending" } });
-          } else {
+          if (!saved)
             await tx.workPoolCommentWrite.create({
               data: { id, runId, subjectId, repository, marker },
             });
-          }
 
-          // Return the only send permit to this invocation once the reservation commits.
-          // An interrupted send or a rollback of the result cannot erase the reservation.
           return {
-            sendComment: async () =>
-              locked(budget, stopping, async (store, sendSignal) => {
-                let posted: { url: string } | undefined;
-                try {
-                  await check(store);
-                  posted = await provider.comment(
-                    itemId,
-                    { author, body, key: marker, pullRequest, recover: true, subjectId },
-                    { expected: item, check: () => check(store) },
-                    sendSignal,
-                  );
-                } catch (error) {
-                  if (error instanceof WorkPoolCommentUnverified) throw error;
-                  // The provider wraps all uncertain mutation outcomes. Rejection or preflight
-                  // failure allows a later attempt on the pinned node after this state commits.
-                  await store.workPoolCommentWrite.update({ where, data: { state: "rejected" } });
+            sendComment: async () => {
+              const busy = { error: "The work pool is busy. Try again shortly", status: "busy" };
+              // A reservation is safe for another invocation to take over. Only a committed
+              // promotion to pending grants one invocation permission to send.
+              const claimed = await locked(budget, stopping, async (store, signal) => {
+                await check(store);
+                signal.throwIfAborted();
+                const result = await store.workPoolCommentWrite.updateMany({
+                  where: { id, state: "reserved" },
+                  data: { state: "pending" },
+                });
+                return result.count === 1;
+              }).catch((error: unknown) => {
+                if (stopping?.aborted || error instanceof WorkPoolPlacementChanged)
                   return { rejected: error };
-                }
-                return await settle(store, posted?.url);
-              }),
+                throw error;
+              });
+              if (typeof claimed === "object") return claimed;
+              if (claimed === undefined) return busy;
+              if (!claimed)
+                return await locked(budget, stopping, async (store, signal) => {
+                  await check(store);
+                  const current = await store.workPoolCommentWrite.findUnique({ where });
+                  if (!current || current.state === "reserved") return busy;
+                  if (current.state === "confirmed") return { commented: true };
+                  return await reconcile(store, signal, current);
+                });
+
+              const release = () =>
+                runAsSystem("release an unsent work pool comment", () =>
+                  prisma.workPoolCommentWrite.updateMany({
+                    where: { id, state: "pending" },
+                    data: { state: "reserved" },
+                  }),
+                );
+              let safeToRelease = true;
+              let outcome: Awaited<ReturnType<typeof settle>> | undefined;
+              try {
+                outcome = await locked(budget, stopping, async (store, sendSignal) => {
+                  await check(store);
+                  safeToRelease = false;
+                  const posted = await provider
+                    .comment(
+                      itemId,
+                      { author, body, key: marker, pullRequest, recover: true, subjectId },
+                      { expected: item, check: () => check(store) },
+                      sendSignal,
+                    )
+                    .catch((error: unknown) => {
+                      // The provider wraps any uncertain mutation outcome separately from rejections
+                      // and preflight failures. A rollback after success also leaves pending intact.
+                      safeToRelease = !(error instanceof WorkPoolCommentUnverified);
+                      throw error;
+                    });
+                  return await settle(store, posted?.url);
+                });
+              } catch (error) {
+                if (!safeToRelease) throw error;
+                await release();
+                return { rejected: error };
+              }
+              if (outcome) return outcome;
+              await release();
+              return busy;
+            },
           };
         }
 
