@@ -169,7 +169,7 @@ describePostgres("computer execution ownership and recovery (PostgreSQL)", () =>
     const queued = await createRun(bot);
     const before = await prisma.run.update({
       where: { id: queued.id },
-      data: { createdAt: new Date(0), updatedAt: new Date(0) },
+      data: { createdAt: new Date(0), updatedAt: new Date(0), leaseFence: 1 },
     });
     const sentinelBot = await createBot();
     const sentinel = await createRun(sentinelBot);
@@ -201,12 +201,12 @@ describePostgres("computer execution ownership and recovery (PostgreSQL)", () =>
               spaceId: scope.spaceId,
               botId: bot.id,
               status: "queued",
-              leaseFence: 0,
+              leaseFence: 1,
             },
             data: {
               status: "running",
               leaseOwner: "next-worker",
-              leaseFence: 1,
+              leaseFence: 2,
               leaseExpiresAt: future(),
             },
           });
@@ -216,7 +216,7 @@ describePostgres("computer execution ownership and recovery (PostgreSQL)", () =>
             botId: bot.id,
             runId,
             workerId: "next-worker",
-            runFence: 1,
+            runFence: 2,
           });
           expect(next.fence).toBeGreaterThan(held.fence);
           expect(await renewComputerExecutionLease(prisma, next)).toBe(true);
@@ -591,7 +591,6 @@ describePostgres("computer execution ownership and recovery (PostgreSQL)", () =>
       const queued = await createRun(bot);
       const sentinelBot = await createBot();
       const sentinel = await createRun(sentinelBot);
-      const queuedBefore = await prisma.run.findUniqueOrThrow({ where: { id: queued.id } });
       const realtime = new InMemoryRealtimeFanout();
       const host = new RunWorkerHost(prisma, realtime, new RunStarter(realtime), {
         intervalMs: 60_000,
@@ -602,19 +601,21 @@ describePostgres("computer execution ownership and recovery (PostgreSQL)", () =>
         await host.start({
           "run.continue": async ({ runId }) => {
             entered.push(runId);
-            if (runId === sentinel.id) {
+            if (runId === sentinel.id || runId === queued.id) {
               await prisma.run.update({
-                where: { id: sentinel.id },
+                where: { id: runId },
                 data: { status: "completed" },
               });
             }
           },
         } as BackgroundJobHandlers);
-        await wait(() => expect(entered).toContain(sentinel.id));
+        await wait(() => {
+          expect(entered).toContain(sentinel.id);
+          expect(entered).toContain(queued.id);
+        });
         expect(entered).not.toContain(waiting.id);
-        expect(entered).not.toContain(queued.id);
-        expect(await prisma.run.findUniqueOrThrow({ where: { id: queued.id } })).toEqual(
-          queuedBefore,
+        expect((await prisma.run.findUniqueOrThrow({ where: { id: queued.id } })).status).toBe(
+          "completed",
         );
         expect((await prisma.run.findUniqueOrThrow({ where: { id: waiting.id } })).status).toBe(
           "waiting_takeover",
@@ -633,7 +634,9 @@ describePostgres("computer execution ownership and recovery (PostgreSQL)", () =>
         await host.stop();
         await realtime.close();
       }
-      expect(entered).toEqual([sentinel.id]);
+      expect(
+        entered.filter((runId) => [queued.id, sentinel.id, waiting.id].includes(runId)),
+      ).toEqual(expect.arrayContaining([queued.id, sentinel.id]));
     },
   );
 });

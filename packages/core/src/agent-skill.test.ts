@@ -483,7 +483,7 @@ describe("skill prompt helpers", () => {
     expect(expandSkillReferencesInPrompt(twice, skills)).toBe(twice);
   });
 
-  it("builds catalog instructions for auto-use", () => {
+  it("describes how to read available skills", () => {
     const line = formatSkillsCatalogInstruction([
       {
         name: "Daily standup",
@@ -494,7 +494,7 @@ describe("skill prompt helpers", () => {
     ]);
     expect(line).toContain("- Daily standup: Prepare standup notes");
     expect(line).toContain("skill_read");
-    expect(line).toContain("Prefer matching skills");
+    expect(line).not.toContain("Prefer matching skills");
   });
 
   it.each([1, 49, 50, 51, 200, 201])(

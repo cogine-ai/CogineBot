@@ -41,9 +41,10 @@ import {
   CALL_CLIENT_NONCE_PREFIX,
   COMPUTER_ACTIVE_RUN_STATUSES,
   callClientNonce,
+  isBackgroundInputBlock,
   isBackgroundRunTrigger,
+  isConversationalRun,
   modelConnectionBlocks,
-  THREAD_HIDDEN_RUN_TRIGGERS,
 } from "@rakazo/core";
 import type { BotSettingsRow } from "@rakazo/db";
 import {
@@ -95,11 +96,11 @@ import { streamThreadFrames } from "../thread-frame-stream.js";
 import {
   loadGroupPeerReplies,
   loadMessagePage,
+  projectBackgroundThreadEvent,
   projectPeerThreadEvent,
   projectThreadEventPageFallback,
   projectThreadPageFallbacks,
   projectWorkPoolThreadEvent,
-  shouldForwardBackgroundThreadEvent,
   threadEventRunTrigger,
 } from "../thread-message-pages.js";
 import type { ThreadTarget } from "../thread-target.js";
@@ -466,23 +467,36 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
           ) {
             // Approval repaints can outlive their Run.
             const source = await deps.prisma.message.findFirst({
-              where: { id: event.payload.messageId, threadId: event.threadId },
+              where: {
+                id: event.payload.messageId,
+                threadId: receiptChangesOnly ? event.threadId : anchor.threadId,
+              },
               select: { runId: true },
             });
             sourceRunId = source?.runId ?? undefined;
           }
           const trigger = await threadEventRunTrigger(deps.prisma, sourceRunId, runTriggerCache);
+          const background = isBackgroundRunTrigger(trigger);
           const visible =
             trigger === "bot_message"
               ? projectPeerThreadEvent(event)
               : trigger === WORK_POOL_TRIGGER
                 ? projectWorkPoolThreadEvent(event)
-                : isBackgroundRunTrigger(trigger) && !shouldForwardBackgroundThreadEvent(event)
-                  ? null
+                : background
+                  ? projectBackgroundThreadEvent(event)
                   : event;
           if (!visible) return null;
           if (!receiptChangesOnly)
             return projectThreadEventPageFallback(visible, context.supportsWebsiteLoginCard);
+          // Ticket text is visible in the conversation but does not qualify as receipt evidence.
+          if (
+            background &&
+            trigger !== WORK_POOL_TRIGGER &&
+            (event.type !== "thread.message.created" ||
+              !Array.isArray(visible.payload.blocks) ||
+              !visible.payload.blocks.some(isBackgroundInputBlock))
+          )
+            return null;
           const replyToMessageId = visible.payload.replyToMessageId;
           return {
             ...visible,
@@ -1585,6 +1599,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             blocks: [{ kind: "text", text: input.text }],
             prompt: input.text,
             trigger: "follow_up",
+            allowParallelRun: true,
             clientNonce: input.clientNonce,
           });
           if (sent.taskId && sent.runId) {
@@ -1627,16 +1642,34 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
               threadId: target.threadId,
               botId,
               status: { in: [...ACTIVE_RUN_STATUSES] },
-              NOT: { status: "waiting_limit", trigger: { in: [...THREAD_HIDDEN_RUN_TRIGGERS] } },
             },
             select: { id: true, status: true, trigger: true },
           });
           const active =
             activeRuns.find(steersUserMessage) ??
-            activeRuns.find((candidate) => candidate.status !== "waiting_limit") ??
-            activeRuns[0];
-          let run: { id: string } | null = null;
-          if (!active) {
+            activeRuns.find(
+              (run) => run.status === "waiting_limit" && isConversationalRun(run.trigger),
+            );
+          const shouldWake =
+            !active || active.status === "queued" || active.status === "waiting_takeover";
+          let runId: string;
+          if (active) {
+            await tx.steeringMessage.create({
+              data: {
+                messageId: message.id,
+                botId,
+                userId: context.actor.userId,
+                runId: active.status === "waiting_limit" ? null : active.id,
+              },
+            });
+            if (shouldWake) {
+              await tx.run.updateMany({
+                where: { id: active.id, status: active.status },
+                data: { wakeAt: new Date() },
+              });
+            }
+            runId = active.id;
+          } else {
             const task = await tx.task.create({
               data: {
                 spaceId: context.actor.spaceId,
@@ -1647,7 +1680,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
                 status: "queued",
               },
             });
-            run = await tx.run.create({
+            const run = await tx.run.create({
               data: {
                 spaceId: context.actor.spaceId,
                 botId,
@@ -1660,35 +1693,26 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
               },
               select: { id: true },
             });
-            await tx.message.update({ where: { id: message.id }, data: { runId: run.id } });
-          } else {
-            await tx.steeringMessage.create({
-              data: {
-                messageId: message.id,
-                botId,
-                userId: context.actor.userId,
-                runId: active.status === "waiting_limit" ? null : active.id,
-              },
-            });
-            await tx.message.update({ where: { id: message.id }, data: { runId: active.id } });
+            runId = run.id;
           }
+          await tx.message.update({ where: { id: message.id }, data: { runId } });
           const event = await appendEventInTransaction(tx, {
             spaceId: context.actor.spaceId,
             threadId: target.threadId,
             botId,
             type: "thread.message.created",
-            runId: run?.id ?? active?.id,
+            runId,
             payload: { messageId: message.id, messageSeq: message.seq, role: "user", blocks },
           });
           await touchGroupUpdatedAt(tx, target.groupId);
-          return { runId: run?.id, eventSeq: event.seq };
+          return { runIdToWake: shouldWake ? runId : null, eventSeq: event.seq };
         });
         if (committed) {
           await deps.events.notify(target.threadId, committed.eventSeq).catch((error) => {
             getLogger().error("group follow-up realtime notification", error);
           });
-          if (committed.runId) {
-            await deps.jobs.enqueue(runContinueJob(committed.runId)).catch((error) => {
+          if (committed.runIdToWake) {
+            await deps.jobs.enqueue(runContinueJob(committed.runIdToWake)).catch((error) => {
               getLogger().error("group follow-up enqueue", error);
             });
           }

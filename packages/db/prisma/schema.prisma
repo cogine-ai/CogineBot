@@ -877,6 +877,8 @@ model Run {
   parentRunId          String?
   /// Original teammate request served by a child request or its return to this Bot.
   peerRequestRunId     String?
+  /// Owner messages carried with this delegated task. Authorship is verified when read.
+  ownerMessageIds      String[]         @default([])
   collaborationSourceSpaceId String?
   collaborationSourceBotId String?
   collaborationSourceRevision Int?
@@ -924,6 +926,8 @@ model Run {
   firstResponseAt      DateTime?
   completedAt          DateTime?
   botOutcomeReturnedAt DateTime?
+  /// Terminal report for this continuation, available to the parent request before delivery.
+  peerOutcomeText      String?
   messagingMirroredAt  DateTime?
   /// Assignment link captured before a question answer replaces the Task prompt.
   workPoolItemUrl      String?
@@ -935,8 +939,11 @@ model Run {
   workPoolSourceRunId  String?
   /// Strongest settled terminal outcome across this dispatch's T3 deliveries.
   workPoolDeliveryOutcome String?
+  /// Redacted report text for the stored delivery outcome.
+  workPoolDeliveryText String?
   workPoolConclusionMessageId String?
   workPoolDispatch     WorkPoolDispatch?
+  workPoolCommentWrites WorkPoolCommentWrite[]
   workPoolBindings     T3ThreadBinding[]
   /// Scope for ordinary card answers carried across work pool attempts.
   workPoolScope        String?
@@ -1045,6 +1052,7 @@ model CloudAgent {
   launchReviewEffectId String?
   launchDispatched    Boolean  @default(false)
   followup            Json?
+  ownerMessageIds     String[] @default([])
   followupReviewEffectId String?
   followupReviewGeneration Int?
   followupDispatching Boolean  @default(false)
@@ -1087,6 +1095,10 @@ model T3ThreadBinding {
   terminalRunId    String?
   /// Blocking request that already woke the Bot.
   pendingKey       String?
+  /// Provider identity when available, including after an anonymous poll already queued a wake.
+  pendingRequestId String?
+  /// Distinguishes separate blocking episodes when the provider only returns a count.
+  pendingSequence  Int      @default(0)
   /// Skills the Bot read while it started or steered the thread. A run that continues the task starts with them.
   skillNames       String[]  @default([])
   /// Catalog ids of the connector tools the Bot loaded or ran for the thread, listed directly in a continuation run.
@@ -1107,6 +1119,10 @@ model T3ThreadBinding {
   messagesDueAt    DateTime?
   /// Teammate request (the recipient's bot_message run) this thread works on. Its result returns to the requester when the work ends.
   requestRunId     String?
+  /// Bot run that originally launched or started watching this T3 thread.
+  sourceRunId      String?
+  /// Owner messages that led to starting or continuing this executor thread.
+  ownerMessageIds  String[]  @default([])
   /// Pull request a review Bot's thread reviews (`<host>/<owner>/<repo>#<number>`). A later launch for the same pull request continues this thread.
   pullRequestKey   String?
   workPoolRunId    String?
@@ -1183,6 +1199,28 @@ model WorkPoolDispatch {
   @@schema("public")
 }
 
+enum WorkPoolCommentWriteState {
+  reserved
+  pending
+  confirmed
+
+  @@schema("public")
+}
+
+model WorkPoolCommentWrite {
+  id        String @id
+  runId     String
+  run       Run @relation(fields: [runId], references: [id], onDelete: Cascade)
+  subjectId String
+  repository String?
+  marker    String
+  state     WorkPoolCommentWriteState @default(reserved)
+
+  @@index([runId])
+  @@map("work_pool_comment_writes")
+  @@schema("public")
+}
+
 model Routine {
   nativeEventTriggers NativeRoutineTrigger[]
   id             String    @id @default(cuid())
@@ -1226,7 +1264,7 @@ model Routine {
   latestRunId    String?
   /// Exact timer Run whose completion consumes this one-shot, including through its retry.
   autoCompletedRunId String?
-  /// T3 thread of the delegated task this one-off check follows, set by the Bot when it creates the check. One waiting check per task.
+  /// T3 thread of the delegated task this one-off check follows, set by the Bot when it creates the check.
   t3ThreadId     String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
@@ -1260,6 +1298,7 @@ model ScratchpadItem {
   wakeRunId         String?
   wakeAttempts      Int            @default(0)
   handoffWakePrompt String?
+  ownerMessageIds   String[]       @default([])
   missedPlans       Int            @default(0)
   attentionAt       DateTime?
   closedOutcome     String?

@@ -4,22 +4,17 @@ import type { MessageBlock } from "@rakazo/contracts";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { isMessagingChannelRun } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
-import {
-  appendEventInTransaction,
-  createThreadMessageInTransaction,
-  Prisma,
-  runAsSystem,
-  runAsSystemInTransaction,
-  workPoolItemLink,
-} from "@rakazo/db";
+import { Prisma, runAsSystem, runAsSystemInTransaction } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { t3WakeBindingId, t3WakeNonce } from "./t3-thread-wake.js";
 import type { WorkPoolConfig } from "./work-pool-config.js";
-import type { WorkPoolItem, WorkPoolProvider, WorkPoolWriteGuard } from "./work-pool-provider.js";
+import type { WorkPoolItem, WorkPoolProvider } from "./work-pool-provider.js";
 import {
-  matchesWorkPoolPlacement,
+  pullRequestTarget,
   WORK_POOL_COMMENT_SUFFIX,
   WorkPoolCommentTargetInvalid,
+  WorkPoolCommentUnverified,
+  WorkPoolCooldown,
   WorkPoolPlacementChanged,
   WorkPoolRequestError,
 } from "./work-pool-provider.js";
@@ -28,6 +23,7 @@ import type { WorkPoolTool } from "./work-pool-tools.js";
 export type { WorkPoolItem, WorkPoolProvider } from "./work-pool-provider.js";
 
 const TOOL_MS = 12 * 60_000;
+const COMMENT_TOOL_MS = 45_000;
 const LOCK_WAIT_MS = 15_000;
 const LOCK_RETRY_MS = 250;
 
@@ -53,12 +49,9 @@ export type WorkPoolToolsDeps = {
   events: Pick<ThreadEvents, "notify">;
 };
 
-export function createWorkPoolTools({ config, provider, prisma, events }: WorkPoolToolsDeps) {
+export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsDeps) {
   const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
   const logger = getLogger();
-  const stages = async (item: WorkPoolItem, signal: AbortSignal) =>
-    (await provider.stages(signal)).filter((stage) => stage !== item.stage);
-
   const checkoutFor = (item: WorkPoolItem) =>
     item.repository ? (config.repositories[item.repository.toLowerCase()] ?? null) : null;
 
@@ -449,44 +442,6 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
     return error instanceof Error && error.name === "TimeoutError" ? "timeout" : "unavailable";
   }
 
-  async function publishClaim(
-    tx: Prisma.TransactionClient,
-    run: WorkPoolRun,
-    item: WorkPoolItem,
-    update: unknown,
-  ) {
-    const text = typeof update === "string" ? update.trim().slice(0, 500) : "";
-    if (!text) return;
-    const clientNonce = `work-pool-claim:${item.id}:${item.stageVersion}:${run.id}`;
-    if (
-      await tx.message.findUnique({
-        where: { threadId_clientNonce: { threadId: run.threadId, clientNonce } },
-      })
-    )
-      return;
-    const link = workPoolItemLink(item.url);
-    const blocks = [
-      { kind: "text" as const, text: link && !text.includes(link) ? `${text} ${link}` : text },
-    ];
-    const message = await createThreadMessageInTransaction(tx, {
-      threadId: run.threadId,
-      botId: run.botId,
-      role: "bot",
-      blocks,
-      runId: run.id,
-      clientNonce,
-      markUnread: false,
-    });
-    return appendEventInTransaction(tx, {
-      spaceId: run.spaceId,
-      threadId: run.threadId,
-      botId: run.botId,
-      runId: run.id,
-      type: "thread.message.created",
-      payload: { messageId: message.id, messageSeq: message.seq, role: "bot", blocks },
-    });
-  }
-
   async function tool(
     run: WorkPoolRun,
     name: WorkPoolTool,
@@ -494,8 +449,11 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
     bindingId?: string,
     stopping?: AbortSignal,
   ) {
+    const standaloneComment = name === "work_pool_comment";
+    const budget = standaloneComment ? COMMENT_TOOL_MS : TOOL_MS;
+    let reservedComment = false;
     try {
-      const result = await locked(TOOL_MS, stopping, async (tx, signal) => {
+      const result = await locked(budget, stopping, async (tx, signal) => {
         const report = await messageAssignment(tx, run);
         const actor = report ? undefined : await authorizedBoardRun(tx, run);
         if (!actor && !report) return { error: "This run has no work pool access" };
@@ -522,156 +480,268 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
             })),
           };
         }
-        const entry =
+        const assigned =
           report?.entry ??
-          (!requested || bindingId || run.trigger === WORK_POOL_TRIGGER
+          (standaloneComment || !requested || bindingId || run.trigger === WORK_POOL_TRIGGER
             ? await assignment(tx, run, bindingId, actor)
             : undefined);
-        if (bindingId && !entry) return { error: "This T3 wake no longer has a board assignment" };
-        const itemId = requested || entry?.itemId;
+        if (bindingId && !assigned)
+          return { error: "This T3 wake no longer has a board assignment" };
+        const itemId = requested || assigned?.itemId;
         if (!itemId) return { error: "Provide itemId from work_pool_list" };
-        const item = await provider.read(itemId, signal);
-        if (!item) return { error: "This work pool item is unavailable" };
-        if (name === "work_pool_read")
-          return { ...facts(item), moveTargets: await stages(item, signal) };
-
-        const author = report?.author ?? actor!.botName;
-        const guard = (
-          expected: WorkPoolWriteGuard["expected"],
-          commentKey?: string,
-        ): WorkPoolWriteGuard => ({
-          expected,
-          commentKey,
-          check: async () => {
-            const current = report
-              ? await messageAssignment(tx, run)
-              : await authorizedBoardRun(tx, run);
-            if (
-              !current ||
-              ("current" in current &&
-                bindingId &&
-                (await assignment(tx, run, bindingId, current))?.itemId !== entry?.itemId)
-            ) {
+        if (name === "work_pool_read") {
+          const item = await provider.read(itemId, signal);
+          return item ? facts(item) : { error: "This work pool item is unavailable" };
+        }
+        const entry = assigned?.itemId === itemId ? assigned : undefined;
+        const check = async (store: Prisma.TransactionClient) => {
+          if (report) {
+            const current = await messageAssignment(store, run);
+            if (current?.entry.itemId !== entry?.itemId || current?.entry.runId !== entry?.runId)
               throw new WorkPoolPlacementChanged();
-            }
-          },
-        });
-        if (name === "work_pool_claim") {
-          if (item.owner !== author) {
-            const receipt = await provider.setOwner(itemId, author, guard(item), signal);
-            const latest = await provider.read(itemId, signal);
-            if (!latest || latest.owner !== author || !matchesWorkPoolPlacement(receipt, latest))
+            return;
+          }
+          const current = await authorizedBoardRun(store, run);
+          if (!current) throw new WorkPoolPlacementChanged();
+          if (bindingId || entry) {
+            const currentEntry = await assignment(store, run, bindingId, current);
+            if (
+              currentEntry?.itemId !== assigned?.itemId ||
+              currentEntry?.runId !== assigned?.runId ||
+              (bindingId && (await isSupersededT3Wake(store, run, current.current, bindingId)))
+            )
               throw new WorkPoolPlacementChanged();
           }
-          const notice = await publishClaim(tx, run, item, args.update);
-          return { owner: author, notice };
-        }
-
+        };
         const body = typeof args.body === "string" ? args.body.trim() : "";
         if (
           !body ||
           body.length > 4000 ||
           body.includes("<!-- work-pool-comment:") ||
           body.includes("<!-- /work-pool-comment")
-        ) {
+        )
           return { error: "Provide a work pool comment of 1 to 4000 characters" };
-        }
-        const pullRequest = name === "work_pool_comment" ? args.pullRequest : undefined;
-        if (
-          pullRequest !== undefined &&
-          typeof pullRequest !== "string" &&
-          typeof pullRequest !== "number"
-        ) {
-          return { error: "Provide a GitHub pull request URL or number" };
-        }
-        const target =
-          name === "work_pool_move" && typeof args.stage === "string" ? args.stage : undefined;
+        const author = report?.author ?? actor!.botName;
+        const value = args.pullRequest;
+        const pullRequest =
+          typeof value === "string" || typeof value === "number" ? value : undefined;
+        const target = pullRequest === undefined ? null : pullRequestTarget(pullRequest);
+        if (value !== undefined && !target)
+          return { error: "Provide a GitHub pull request URL or number", status: "not_sent" };
+
+        const runId = entry?.runId ?? run.id;
+        // A replay within the same assignment/Bot is the same operation, including PR URL
+        // and number aliases. Other bodies, cards, PR numbers or assignments are independent.
+        const id = digest([
+          poolId,
+          run.spaceId,
+          runId,
+          run.botId,
+          itemId,
+          target?.number ?? null,
+          body,
+        ]);
+        const where = { id };
+        const settle = async (store: Prisma.TransactionClient, url?: string) => {
+          await store.workPoolCommentWrite.update({ where, data: { state: "confirmed" } });
+          if (!report && entry?.itemId === itemId && entry.runId)
+            await store.run.updateMany({
+              where: { id: entry.runId, workPoolResult: null },
+              data: { workPoolResult: "commented" },
+            });
+          return { commented: true, ...(url && { url }) };
+        };
+        const reconcile = async (
+          store: Prisma.TransactionClient,
+          signal: AbortSignal,
+          saved: { subjectId: string; marker: string },
+        ) => {
+          reservedComment = true;
+          const receipt = await provider
+            .verifyComment(saved.subjectId, saved.marker, signal)
+            .catch((error: unknown) => {
+              throw new WorkPoolCommentUnverified(undefined, { cause: error });
+            });
+          if (!receipt) throw new WorkPoolCommentUnverified();
+          return await settle(store, receipt.url);
+        };
+        const saved = await tx.workPoolCommentWrite.findUnique({ where });
+        if (saved && target?.repository && target.repository !== saved.repository)
+          return {
+            error: "Choose a linked pull request in the work pool item's repository",
+            status: "not_sent",
+          };
+        if (saved?.state === "confirmed") return { commented: true };
+        if (saved?.state === "pending") return await reconcile(tx, signal, saved);
+
+        const item = await provider.read(itemId, signal);
+        if (!item) return { error: "This work pool item is unavailable", status: "not_sent" };
+        const { id: subjectId, repository } = await provider.commentSubject(
+          itemId,
+          pullRequest,
+          signal,
+        );
+        if (saved && saved.subjectId !== subjectId) throw new WorkPoolPlacementChanged();
         const legacyKey = digest([
-          item.id,
+          itemId,
           item.stageVersion,
           run.botId,
           body,
           ...(pullRequest === undefined ? [] : ["pull_request"]),
         ]);
-        const stableKey = digest([
-          item.id,
-          run.botId,
-          entry?.runId ?? run.id,
-          name,
-          target ?? null,
-          body,
-        ]);
-        if (name === "work_pool_move") {
-          if (
-            target === item.stage &&
-            item.owner === null &&
-            (await provider.hasComment(itemId, stableKey, signal))
-          )
-            return { stage: item.stage, owner: null };
-          const targets = await stages(item, signal);
-          if (!target || !targets.includes(target))
-            return { error: "Choose an available work pool stage", stages: targets };
-        }
-        const key = (await provider.hasComment(itemId, legacyKey, signal, pullRequest))
-          ? legacyKey
-          : stableKey;
-        let posted: { url: string } | undefined;
-        if (pullRequest !== undefined || !(await provider.hasComment(itemId, key, signal))) {
-          posted = await provider.comment(
-            itemId,
-            { author, body, key, pullRequest },
-            guard(item),
-            signal,
-          );
-        }
-        if (!(await provider.hasComment(itemId, key, signal, pullRequest))) {
-          return { error: "Could not verify the comment on GitHub", status: "needs_verification" };
-        }
-        if (!target) {
-          if (!report && entry?.itemId === itemId && entry.runId) {
-            await tx.run.updateMany({
-              where: { id: entry.runId, workPoolResult: null },
-              data: { workPoolResult: "commented" },
+        // Keep the previously shipped marker for operations whose successful write predates
+        // the journal. The journal itself distinguishes different PR targets.
+        const stableKey = digest([itemId, run.botId, runId, name, null, body]);
+        const marker =
+          saved?.marker ??
+          ((await provider.hasComment(itemId, legacyKey, signal, pullRequest))
+            ? legacyKey
+            : stableKey);
+        if (!saved)
+          await tx.workPoolCommentWrite.create({
+            data: { id, runId, subjectId, repository, marker },
+          });
+
+        return {
+          sendComment: async () => {
+            const busy = { error: "The work pool is busy. Try again shortly", status: "busy" };
+            // A reservation is safe for another invocation to take over. Only a committed
+            // promotion to pending grants one invocation permission to send.
+            const claimed = await locked(budget, stopping, async (store, signal) => {
+              await check(store);
+              signal.throwIfAborted();
+              const result = await store.workPoolCommentWrite.updateMany({
+                where: { id, state: "reserved" },
+                data: { state: "pending" },
+              });
+              return result.count === 1;
+            }).catch((error: unknown) => {
+              if (stopping?.aborted || error instanceof WorkPoolPlacementChanged)
+                return { rejected: error };
+              throw error;
             });
-          }
-          return { commented: true, ...(posted && { url: posted.url }) };
-        }
-        const cleared =
-          item.owner === null
-            ? item
-            : await provider.setOwner(itemId, null, guard(item, key), signal);
-        if (
-          cleared.owner !== null ||
-          cleared.stage !== item.stage ||
-          cleared.stageVersion !== item.stageVersion
-        )
-          throw new WorkPoolPlacementChanged();
-        const receipt = await provider.setStage(itemId, target, guard(cleared, key), signal);
-        const latest = await provider.read(itemId, signal);
-        if (
-          !latest ||
-          latest.stage !== target ||
-          latest.owner !== null ||
-          !matchesWorkPoolPlacement(receipt, latest)
-        )
-          throw new WorkPoolPlacementChanged();
-        if (entry?.itemId === itemId && entry.runId) {
-          const result = Object.entries(config.stages).find(([, stage]) => stage === target)?.[0];
-          await tx.run.updateMany({ where: { id: entry.runId }, data: { workPoolResult: result } });
-        }
-        return { stage: latest.stage, owner: latest.owner };
+            if (typeof claimed === "object") return claimed;
+            if (claimed === undefined) return busy;
+            if (!claimed)
+              return await locked(budget, stopping, async (store, signal) => {
+                await check(store);
+                const current = await store.workPoolCommentWrite.findUnique({ where });
+                if (!current || current.state === "reserved") return busy;
+                if (current.state === "confirmed") return { commented: true };
+                return await reconcile(store, signal, current);
+              });
+
+            const release = () =>
+              runAsSystem("release an unsent work pool comment", () =>
+                prisma.workPoolCommentWrite.updateMany({
+                  where: { id, state: "pending" },
+                  data: { state: "reserved" },
+                }),
+              );
+            let safeToRelease = true;
+            let outcome: Awaited<ReturnType<typeof settle>> | undefined;
+            try {
+              outcome = await locked(budget, stopping, async (store, sendSignal) => {
+                await check(store);
+                safeToRelease = false;
+                const posted = await provider
+                  .comment(
+                    itemId,
+                    { author, body, key: marker, pullRequest, recover: true, subjectId },
+                    { expected: item, check: () => check(store) },
+                    sendSignal,
+                  )
+                  .catch((error: unknown) => {
+                    // The provider wraps any uncertain mutation outcome separately from rejections
+                    // and preflight failures. A rollback after success also leaves pending intact.
+                    safeToRelease = !(error instanceof WorkPoolCommentUnverified);
+                    throw error;
+                  });
+                return await settle(store, posted?.url);
+              });
+            } catch (error) {
+              if (!safeToRelease) throw error;
+              await release();
+              return { rejected: error };
+            }
+            if (outcome) return outcome;
+            await release();
+            return busy;
+          },
+        };
       });
       if (!result) return { error: "The work pool is busy. Try again shortly", status: "busy" };
-      const { notice, ...response } = result;
-      if (notice) await events.notify(notice.threadId, notice.seq).catch(() => undefined);
-      return response;
+      if ("sendComment" in result && result.sendComment) {
+        reservedComment = true;
+        const outcome = await result.sendComment();
+        if (!outcome) throw new WorkPoolCommentUnverified();
+        if ("rejected" in outcome) {
+          reservedComment = false;
+          throw outcome.rejected;
+        }
+        return outcome;
+      }
+      return result;
     } catch (error) {
-      if (error instanceof WorkPoolCommentTargetInvalid) return { error: error.message };
+      if (error instanceof WorkPoolCommentTargetInvalid)
+        return { error: error.message, ...(standaloneComment && { status: "not_sent" }) };
       logger.warn("Work pool tool failed", {
         "run.id": run.id,
         tool: name,
-        outcome: diagnostic(error),
+        outcome: diagnostic(error instanceof WorkPoolCommentUnverified ? error.cause : error),
       });
+      const cooldown =
+        error instanceof WorkPoolCooldown
+          ? error
+          : error instanceof WorkPoolCommentUnverified && error.cause instanceof WorkPoolCooldown
+            ? error.cause
+            : undefined;
+      if (cooldown) {
+        return {
+          error: reservedComment
+            ? "GitHub rate limited verification. Check the original comment target after the rate limit resets."
+            : "GitHub is rate limiting work pool requests. Try after the rate limit resets.",
+          status: reservedComment ? "needs_verification" : "rate_limited",
+          retryAfterSeconds: Math.max(0, Math.ceil((cooldown.retryAt - Date.now()) / 1000)),
+        };
+      }
+      if (standaloneComment) {
+        const rejection = error instanceof WorkPoolRequestError ? error.rejection : undefined;
+        const notSent = (message: string) => ({ error: message, status: "not_sent" });
+        switch (rejection) {
+          case "permission":
+            return notSent(
+              "GitHub denied permission to comment. Check the work pool connection's access to the target.",
+            );
+          case "unavailable":
+            return notSent(
+              "The GitHub comment target is unavailable. Check its link and the work pool connection's access.",
+            );
+          case "conflict":
+            return notSent(
+              "GitHub rejected the comment due to a conflict. Read the work pool item and check the target.",
+            );
+          case "invalid":
+            return notSent("GitHub rejected the comment. Check the comment and target.");
+          case "rate_limited":
+            return notSent(
+              "GitHub rate limited the comment. The retry budget ended. Try after the rate limit resets.",
+            );
+        }
+        if (error instanceof WorkPoolPlacementChanged)
+          return notSent(
+            "The work pool item or run changed before posting. Read the item and check the current assignment.",
+          );
+        if (!reservedComment && !(error instanceof WorkPoolCommentUnverified))
+          return notSent(
+            "Could not check the GitHub comment target. Read the work pool item before submitting a comment.",
+          );
+        return {
+          error:
+            "Could not verify whether GitHub posted the comment. Check the original target before deciding what to do next.",
+          status: "needs_verification",
+        };
+      }
       return {
         error: "Could not confirm the work pool operation. Read the board for its current state.",
         status: "needs_verification",

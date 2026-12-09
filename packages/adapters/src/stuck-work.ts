@@ -1,5 +1,4 @@
 import type { JobPublisher, NotificationMessage, NotificationProvider } from "@rakazo/adapter-kit";
-import { runContinueJob } from "@rakazo/adapter-kit";
 import type { StuckWorkStatus } from "@rakazo/core";
 import {
   isStuckWorkStatus,
@@ -9,15 +8,9 @@ import {
   stuckWorkAgeMs,
   stuckWorkDueAfterMs,
   stuckWorkReminder,
-  stuckWorkStoppedNotification,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
-import {
-  appendEventInTransaction,
-  expireStuckRun,
-  userHasTakeoverScreen,
-  withTransactionRetry,
-} from "@rakazo/db";
+import { appendEventInTransaction, userHasTakeoverScreen, withTransactionRetry } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { ExpoPushProvider } from "./expo-push.js";
 import { persistMessageInTransaction } from "./run-messages.js";
@@ -47,7 +40,7 @@ export const STUCK_NOTICE_CLAIM_TTL_MS = 2 * 60 * 1000;
 /**
  * Reconcile idle runs on the job scheduler. A takeover wait gets one chat
  * reminder and stays open until the user acts. Other waits follow their own
- * notification and expiry thresholds. A thread.meta stamp identifies the
+ * reminder thresholds. A thread.meta stamp identifies the
  * episode by updatedAt. Chat delivery commits the stamp with the message.
  * Push-only reminders commit delivery after the provider accepts the push.
  */
@@ -122,7 +115,6 @@ export async function reconcileStuckWork(deps: {
     });
     try {
       if (action === "notify") await remindStuckRun(deps, run);
-      else if (action === "expire") await expireOne(deps, run);
     } catch (error) {
       getLogger().error("stuck work", error);
     }
@@ -345,47 +337,6 @@ async function markStuckNoticeDelivered(
 
 async function clearStuckNotice(tx: Prisma.TransactionClient, eventId: string) {
   await tx.event.deleteMany({ where: { id: eventId } });
-}
-
-async function expireOne(
-  deps: {
-    prisma: PrismaClient;
-    jobs: JobPublisher;
-    events?: ThreadEvents;
-    notifications?: NotificationProvider;
-    now: Date;
-  },
-  run: StuckCandidate,
-) {
-  const expired = await withTransactionRetry(() =>
-    deps.prisma.$transaction((tx) =>
-      expireStuckRun(tx, {
-        runId: run.id,
-        threadId: run.threadId,
-        status: run.status,
-        updatedAt: run.updatedAt,
-        now: deps.now,
-      }),
-    ),
-  );
-  if (!expired) return;
-  await deps.events?.notify(run.threadId, expired.seq).catch((error) => {
-    getLogger().error("stuck work realtime notification", error);
-  });
-  if (expired.continuationRunId) {
-    await deps.jobs.enqueue(runContinueJob(expired.continuationRunId)).catch((error) => {
-      getLogger().error("stuck work continuation", error);
-    });
-  }
-  if (!deps.notifications || !noticesEnabled(run)) return;
-  const stopped = stuckWorkStoppedNotification(run.status, run.bot.name);
-  await sendStuckNotice(deps.notifications, run, {
-    kind: stopped.kind,
-    title: stopped.title,
-    body: stopped.body,
-    botId: run.botId,
-    threadId: run.threadId,
-  });
 }
 
 type StuckNoticeDelivery = "delivered" | "undeliverable" | "failed";

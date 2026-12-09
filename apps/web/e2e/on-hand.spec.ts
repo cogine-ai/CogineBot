@@ -233,14 +233,8 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
       db.prisma.scratchpadItem.findUniqueOrThrow({ where: { id: standing.id } });
     await expect.poll(standingState).toMatchObject({ status: "parked", nextWakeAt: null });
     await changeStatus();
-    const resumedAfter = Date.now();
     await page.getByRole("menuitem", { name: "In progress" }).click();
-    await expect
-      .poll(standingState)
-      .toMatchObject({ status: "open", nextWakeAt: expect.any(Date) });
-    const resumedWakeAt = (await standingState()).nextWakeAt!.getTime() - cadenceMinutes * 60_000;
-    expect(resumedWakeAt).toBeGreaterThanOrEqual(resumedAfter);
-    expect(resumedWakeAt).toBeLessThanOrEqual(Date.now());
+    await expect.poll(standingState).toMatchObject({ status: "open", nextWakeAt: null });
     await panel.getByRole("button", { name: "Back to On hand" }).click();
     await panel.getByRole("button", { name: /Review checkout tests/ }).click();
 
@@ -265,7 +259,10 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
     await expect(target).toBeVisible();
     await captureScreenshot(page, testInfo, "on-hand-handoff-light");
     await target.click();
-    await expect(panel.getByText("Handed off", { exact: true })).toBeVisible();
+    const itemHeader = panel
+      .getByRole("heading", { name: transferable.title, exact: true })
+      .locator("..");
+    await expect(itemHeader.getByText("Handed off", { exact: true })).toBeVisible();
     await expect(
       panel.getByText("Owner", { exact: true }).locator("..").getByText("Noah"),
     ).toBeVisible();

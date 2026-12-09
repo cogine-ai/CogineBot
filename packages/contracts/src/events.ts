@@ -109,6 +109,8 @@ const AskMessageBlock = z.object({
   kind: z.literal("ask"),
   text: z.string(),
   approvalEffectId: Id.optional(),
+  /** Why the runtime requested approval, independent of the available actions. */
+  approvalReason: z.enum(["cross_chat_history", "new_website"]).optional(),
   botSettings: BotSettingsCardSchema.optional(),
   /** The pending card presents an exact list of connector actions. */
   approvalScope: z.literal("connector_batch").optional(),
@@ -338,6 +340,9 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     text: z.string(),
     intent: BotMessageIntent.optional(),
     handoff: z.boolean().optional(),
+    requestReceiptId: Id.optional(),
+    /** The sender's list item a request was sent for; its result wakes the sender about it. */
+    holdingId: Id.optional(),
   }),
   z.object({
     /** Delivered into the receiving bot's own chat as the prompt that woke it. */

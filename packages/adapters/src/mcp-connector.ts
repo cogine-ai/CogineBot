@@ -71,6 +71,7 @@ import {
 import { McpSession } from "./mcp-transport.js";
 import { actorMayUsePrivateEndpoint } from "./private-endpoint.js";
 import type { RemoteTransportDependencies } from "./remote-mcp.js";
+import { t3LaunchDescription } from "./t3-dispatch.js";
 import { T3_CAPABILITIES_TOOL, t3McpOrigin } from "./t3-model-catalog.js";
 import { withAbort } from "./web-ssrf.js";
 
@@ -550,7 +551,8 @@ export class McpConnector implements ConnectorProvider {
             catalogGroup: server.slug,
           },
         }),
-      );
+      )
+      .map(t3LaunchDescription);
     return { tools, health, checkedAt };
   }
 

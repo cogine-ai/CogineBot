@@ -714,6 +714,7 @@ export const appContract = {
         z.union([
           threadTarget.safeExtend({
             ...imageInputFields,
+            replyToMessageId: threadSendFields.shape.replyToMessageId,
             pageContext: PageReplyContextSchema.optional(),
           }),
           z.object({ draftGroupBotIds: CreateGroupInput.shape.botIds, ...imageInputFields }),

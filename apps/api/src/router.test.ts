@@ -1349,7 +1349,7 @@ describe("thread stream authorization", () => {
     },
   );
 
-  function threadStream() {
+  function threadStream(trigger = "bot_message") {
     vi.useFakeTimers();
     const queued: ProductEvent[] = [];
     let waiting: ((result: IteratorResult<ProductEvent>) => void) | undefined;
@@ -1390,7 +1390,7 @@ describe("thread stream authorization", () => {
         }),
       },
       run: {
-        findUnique: vi.fn().mockResolvedValue({ trigger: "bot_message" }),
+        findUnique: vi.fn().mockResolvedValue({ trigger }),
       },
     } as unknown as PrismaClient;
     const deps = {
@@ -1460,6 +1460,39 @@ describe("thread stream authorization", () => {
       await next;
       await stream.return?.(undefined);
     }
+  });
+
+  it("keeps ticket replies visible in ordinary streams without forwarding execution details", async () => {
+    const { client, emit } = threadStream("tickets");
+    const stream = await client.threads.subscribe({ botId: "bot-1", cursor: -1 });
+    const text = { kind: "text", text: "Ticket result" };
+    emit(1, "result", { runId: "run-ticket", payload: { blocks: [text, { kind: "steps" }] } });
+    await expect(stream.next()).resolves.toMatchObject({
+      value: { seq: 1, payload: { blocks: [text] } },
+    });
+    await stream.return?.(undefined);
+  });
+
+  it("keeps ticket text from admitting new events to the receipt-only stream", async () => {
+    const { client, emit } = threadStream("tickets");
+    const stream = await client.threads.subscribe({
+      botId: "bot-1",
+      cursor: -1,
+      peerReceiptChangesOnly: true,
+    });
+    const receipt = { kind: "bot_message_received", text: "Reply" };
+    emit(1, "ticket result", {
+      runId: "run-ticket",
+      payload: { replyToMessageId: "other-send", blocks: [receipt, { kind: "text" }] },
+    });
+    emit(2, "ticket input", {
+      runId: "run-ticket",
+      payload: { replyToMessageId: "group-send", blocks: [receipt, { kind: "ask" }] },
+    });
+    await expect(stream.next()).resolves.toMatchObject({
+      value: { seq: 2, payload: { replyToMessageId: "group-send" } },
+    });
+    await stream.return?.(undefined);
   });
 
   it("preserves the older Web receipt subscription and filters its direct conversation", async () => {

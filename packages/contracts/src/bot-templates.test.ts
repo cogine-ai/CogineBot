@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { BOT_TEMPLATES, botTemplateDraft, getBotTemplate, isBotCreationSpawnKey } from "./index.js";
+import {
+  BOT_TEMPLATES,
+  botTemplateDraft,
+  getBotTemplate,
+  getBotTemplates,
+  isBotCreationSpawnKey,
+} from "./index.js";
 
 describe("built-in bot templates", () => {
   it("offers the exact editable Chinese v1 scenarios", () => {
@@ -50,7 +56,7 @@ describe("built-in bot templates", () => {
         role: "product",
         name: "产品",
         title: "把想法变成需求并验收结果",
-        description: "帮你把想法说清楚，调研后给出方案，写成需求交给开发，最后按用户体验验收。",
+        description: "帮你把想法说清楚，调研并提出方案，核对结果是否符合需求。",
         instructions: "",
         examplePrompt: "我觉得搜索不太好用，帮我看看该怎么改。",
         requiredApps: [],
@@ -74,7 +80,7 @@ describe("built-in bot templates", () => {
         role: "review",
         name: "审查",
         title: "审查代码改动",
-        description: "对照需求审查 PR 并给出结论，把可复现的问题交回编程。",
+        description: "对照需求审查 PR，说明结论和可复现的问题。",
         instructions: "",
         examplePrompt: "对照需求审查这个 PR，列出会影响结果的问题。",
         requiredApps: [],
@@ -86,7 +92,7 @@ describe("built-in bot templates", () => {
         role: "testing",
         name: "测试",
         title: "独立验收并反馈问题",
-        description: "按验收标准逐条检查交来的改动，把结论交回请求方。",
+        description: "按验收标准检查改动，提供可复现的结果。",
         instructions: "",
         examplePrompt: "按已确认的行为验收这项改动，给我可复现的测试结果。",
         requiredApps: [],
@@ -159,5 +165,34 @@ describe("template creation drafts", () => {
       "prefix-bot-create:a",
     ])
       expect(isBotCreationSpawnKey(value)).toBe(false);
+  });
+});
+
+describe("localized built-in templates", () => {
+  it.each(["en", "de", "es", "fr", "hi", "ko", "pt-BR", "ru", "tr", "unknown"])(
+    "offers every built-in without Chinese text for %s",
+    (locale) => {
+      const entries = getBotTemplates(locale);
+      expect(entries.map((template) => template.templateId)).toEqual(
+        BOT_TEMPLATES.map((template) => template.templateId),
+      );
+      for (const template of entries) {
+        expect([
+          template.name,
+          template.title,
+          template.description,
+          template.examplePrompt,
+        ]).not.toContain("");
+        expect(JSON.stringify(template)).not.toMatch(/\p{Script=Han}/u);
+        expect(botTemplateDraft(template).instructions).toBe(template.instructions);
+      }
+    },
+  );
+
+  it("preserves Simplified Chinese and falls back to English for an unsupported locale", () => {
+    expect(getBotTemplates("zh-CN")).toEqual(BOT_TEMPLATES);
+    expect(getBotTemplates("unknown")).toEqual(getBotTemplates("en"));
+    expect(getBotTemplates("en")[0]?.name).toBe("Research");
+    expect(getBotTemplates("de")[0]?.name).toBe("Recherche");
   });
 });

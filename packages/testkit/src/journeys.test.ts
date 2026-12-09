@@ -2134,7 +2134,7 @@ describeJourneys("required product journeys", () => {
     expect(file.content).not.toContain("nonce-dup");
   });
 
-  it("15b: a free-text chat message answers a waiting ask", async () => {
+  it("15b: a free-text reply answers a waiting ask", async () => {
     const cookie = await signup(app, `ask-freetext-j-${stamp}@rakazo.test`, "Ask Free");
     const bot = await rpc<Bot>(app, cookie, "bots/create", {
       name: "Chief",
@@ -2154,15 +2154,14 @@ describeJourneys("required product journeys", () => {
       bot.id,
       (snap) => snap.run?.id === asked.runId && snap.run.status === "waiting_input",
     );
-    expect(
-      waiting.messages.some((message) =>
-        message.blocks.some((block) => block.kind === "ask" && block.status !== "answered"),
-      ),
-    ).toBe(true);
-
+    const question = waiting.messages.find((message) =>
+      message.blocks.some((block) => block.kind === "ask" && block.status === "pending"),
+    );
+    expect(question).toBeDefined();
     await rpc(app, cookie, "threads/send", {
       botId: bot.id,
       text: "Paris",
+      replyToMessageId: question!.id,
       clientNonce: `ask-freetext-${stamp}`,
     });
     const answered = await waitFor(app, cookie, bot.id, (snap) =>

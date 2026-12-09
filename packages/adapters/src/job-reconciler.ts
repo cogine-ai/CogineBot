@@ -302,6 +302,8 @@ export function createJobReconciler(
             updatedAt: true,
             wakeAt: true,
             quotaWait: true,
+            startedAt: true,
+            leaseFence: true,
             botId: true,
             bot: { select: { computerId: true } },
           },
@@ -361,7 +363,20 @@ export function createJobReconciler(
                   { status: "completed" },
                   {
                     status: "failed",
-                    clientNonce: { contains: ":terminal:", endsWith: `#${T3_WAKE_MAX_ATTEMPTS}` },
+                    OR: [
+                      {
+                        clientNonce: {
+                          contains: ":terminal:",
+                          endsWith: `#${T3_WAKE_MAX_ATTEMPTS}`,
+                        },
+                      },
+                      {
+                        clientNonce: {
+                          contains: ":unreadable:",
+                          endsWith: `#${T3_WAKE_MAX_ATTEMPTS}`,
+                        },
+                      },
+                    ],
                   },
                 ],
               },
@@ -379,6 +394,7 @@ export function createJobReconciler(
             origin: true,
             trigger: true,
             peerRequestRunId: true,
+            clientNonce: true,
             status: true,
             error: true,
             bot: { select: { name: true } },
@@ -396,7 +412,9 @@ export function createJobReconciler(
                 ? { text: "", progressOnly: false }
                 : await botRunOutcomeText(deps.prisma, run.id);
             const text = exhaustedT3Wake
-              ? "T3 finished, but its result could not be delivered after retries."
+              ? run.clientNonce?.includes(":unreadable:")
+                ? "The T3 watch stopped after repeated read failures. The outcome is unknown."
+                : "T3 finished, but its result could not be delivered after retries."
               : cancelled
                 ? run.error === "cancelled_by_owner" || !run.error
                   ? "The delegated request was cancelled."

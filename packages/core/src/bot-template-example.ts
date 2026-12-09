@@ -11,6 +11,7 @@ export type BotTemplateExampleHandoff = Readonly<{
 
 /** Session-only examples never send a message or replace an occupied composer. */
 export function createBotTemplateExamples(options: {
+  getLocale?: () => string;
   isCurrent(scopeKey: string, botId: string): boolean;
 }): {
   remember(input: Omit<BotTemplateExampleHandoff, "text">): void;
@@ -36,7 +37,11 @@ export function createBotTemplateExamples(options: {
       entries.delete(entryKey);
       return null;
     }
-    return entry.handoff;
+    const { selection } = entry.handoff;
+    const localized = options.getLocale
+      ? getBotTemplate(selection.templateId, selection.version, options.getLocale())
+      : undefined;
+    return localized ? { ...entry.handoff, text: localized.examplePrompt } : entry.handoff;
   };
   return {
     remember(input) {

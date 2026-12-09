@@ -191,7 +191,7 @@ describe("notify_owner", () => {
     expect(durableDup).toEqual({ ok: true, notified: false, deduplicated: true, kind: "ready" });
   });
 
-  it("blocks notify_owner on unattended webhooks and external messaging channels, and suppresses finish notifications for holding runs", () => {
+  it("blocks notify_owner on unattended webhooks and external messaging channels, and permits holding completion notifications", () => {
     expect(toolRequiresApproval("notify_owner", false)).toBe(false);
     expect(toolResultTaintsRun("notify_owner")).toBe(false);
     expect(unattendedTriggerToolRequiresApproval("webhook", "notify_owner", false)).toBe(true);
@@ -205,7 +205,7 @@ describe("notify_owner", () => {
     }).map((tool) => tool.name);
     expect(messagingTools).not.toContain("notify_owner");
 
-    expect(runSendsFinishNotification("holding")).toBe(false);
+    expect(runSendsFinishNotification("holding")).toBe(true);
     expect(runSendsFinishNotification("user")).toBe(true);
   });
 

@@ -395,6 +395,9 @@ export async function sendUserMessage(
           : [];
       const holdingRuns = activeRuns.filter(
         (run) =>
+          (input.trigger !== "follow_up" ||
+            isConversationalRun(run.trigger) ||
+            run.trigger === "created") &&
           !messageBypassesQuotaWait(run) &&
           !messageBypassesTakeoverWait(run, input.trigger !== "webhook"),
       );
@@ -522,7 +525,9 @@ export async function claimSteering(
 ): Promise<ClaimedSteeringMessage[]> {
   const claim = () =>
     prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      await tx.$queryRaw`SELECT id FROM threads WHERE id = ${input.threadId} FOR UPDATE`;
+      const [thread] = await tx.$queryRaw<Array<{ groupId: string | null }>>`
+        SELECT "groupId" FROM threads WHERE id = ${input.threadId} FOR UPDATE
+      `;
       const run = await tx.run.findFirst({
         where: {
           id: input.runId,
@@ -555,7 +560,7 @@ export async function claimSteering(
         : channelId
           ? { runId: null }
           : { runId: null, originTrigger: null };
-      const steering = await tx.steeringMessage.findMany({
+      let steering = await tx.steeringMessage.findMany({
         where: {
           botId: input.botId,
           id: input.seenIds.length ? { notIn: input.seenIds } : undefined,
@@ -575,10 +580,42 @@ export async function claimSteering(
           },
         },
         include: {
-          message: { select: { blocks: true, role: true, authorUserId: true, clientNonce: true } },
+          message: {
+            select: {
+              blocks: true,
+              role: true,
+              authorUserId: true,
+              clientNonce: true,
+              runId: true,
+            },
+          },
         },
         orderBy: [{ message: { seq: "asc" } }, { id: "asc" }],
       });
+      const linkedRunIds = thread?.groupId
+        ? steering.flatMap(({ runId, message }) =>
+            runId === null && message.runId && message.runId !== input.runId ? [message.runId] : [],
+          )
+        : [];
+      if (linkedRunIds.length) {
+        // A group quota wait retains its held input until it resumes or ends.
+        const quotaRuns = await tx.run.findMany({
+          where: {
+            id: { in: linkedRunIds },
+            threadId: input.threadId,
+            botId: input.botId,
+            status: { in: [...ACTIVE_RUN_STATUSES] },
+            quotaWait: { not: Prisma.AnyNull },
+          },
+          select: { id: true, trigger: true },
+        });
+        const reserved = new Set(
+          quotaRuns.filter(({ trigger }) => isConversationalRun(trigger)).map(({ id }) => id),
+        );
+        steering = steering.filter(
+          ({ runId, message }) => runId !== null || !message.runId || !reserved.has(message.runId),
+        );
+      }
       if (steering.length === 0) return [];
       const claimed: ClaimedSteeringMessage[] = steering.map((item) => {
         const blocks = item.message.blocks as MessageBlock[];
@@ -608,8 +645,8 @@ export async function claimSteering(
         : -1;
       const resetCandidate = claimed[resetIndex];
       // Fence the claim before task writes, in the same order as cancellation.
-      const [locked] = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT id FROM public.runs
+      const [locked] = await tx.$queryRaw<Array<{ id: string; ownerMessageIds: string[] }>>`
+        SELECT id, "ownerMessageIds" FROM public.runs
         WHERE id = ${input.runId} AND status = 'running'
           AND "leaseOwner" = ${input.leaseOwner} AND "leaseFence" = ${input.leaseFence}
         FOR UPDATE
@@ -626,11 +663,16 @@ export async function claimSteering(
         },
         data: { runId: input.runId, claimedAt: now },
       });
-      if (
+      const ownerMessages = [
+        ...new Set(
+          claimed.filter(({ ownerInput }) => ownerInput).map(({ messageId }) => messageId),
+        ),
+      ].filter((id) => !locked.ownerMessageIds?.includes(id));
+      const outsideInput =
         run.receivedOutsideMessage === false &&
         (run.trigger === "user" || run.trigger === "follow_up") &&
-        claimed.some((item) => !item.ownerInput)
-      ) {
+        claimed.some((item) => !item.ownerInput);
+      if (ownerMessages.length || outsideInput) {
         await tx.run.updateMany({
           where: {
             id: run.id,
@@ -638,7 +680,10 @@ export async function claimSteering(
             leaseOwner: input.leaseOwner,
             leaseFence: input.leaseFence,
           },
-          data: { receivedOutsideMessage: true },
+          data: {
+            ...(outsideInput && { receivedOutsideMessage: true }),
+            ...(ownerMessages.length && { ownerMessageIds: { push: ownerMessages } }),
+          },
         });
       }
       if (resetCandidate) {
@@ -665,6 +710,7 @@ export async function createPendingSteeringRun(
       threadId: input.threadId,
       botId: input.botId,
       status: { in: [...ACTIVE_RUN_STATUSES] },
+      trigger: { not: "cloud_agent" },
       NOT: { status: "waiting_limit", trigger: { in: [...THREAD_HIDDEN_RUN_TRIGGERS] } },
     },
     select: { id: true },

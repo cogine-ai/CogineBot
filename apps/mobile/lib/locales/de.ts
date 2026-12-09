@@ -1357,6 +1357,10 @@ export const DE_MESSAGES: Record<string, string> = {
     "Anweisungen dürfen höchstens {count} Zeichen lang sein",
   "Save other settings": "Andere Einstellungen speichern",
   "Bot collaboration": "Bot-Zusammenarbeit",
+  "This run read history from other chats, so this action still needs confirmation.":
+    "Dieser Lauf hat den Verlauf anderer Chats gelesen. Daher ist für diese Aktion weiterhin eine Bestätigung erforderlich.",
+  "This website needs approval before it can be accessed.":
+    "Der Zugriff auf diese Website muss zuerst genehmigt werden.",
   "Allow access to all websites": "Zugriff auf alle Websites erlauben",
   "Websites can trick Bots into sending information to other sites.":
     "Websites können Bots dazu verleiten, Informationen an andere Websites zu senden.",

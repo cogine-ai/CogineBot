@@ -7,6 +7,7 @@ import {
   resolveRuntimeModel,
 } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
+import { askUserActions } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { startModelEmulator } from "../../../packages/testkit/src/model-emulator.js";
@@ -74,6 +75,8 @@ function fixture(group = false) {
       findMany: vi.fn().mockResolvedValue([]),
       findUnique: vi.fn().mockResolvedValue({ status: "queued", startedAt: null }),
       create: vi.fn().mockResolvedValue({ id: "run-1", taskId: "task-1", status: "queued" }),
+      updateMany: vi.fn(),
+      updateManyAndReturn: vi.fn().mockResolvedValue([]),
     },
     task: { create: vi.fn().mockResolvedValue({ id: "task-1" }) },
     steeringMessage: { create: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
@@ -963,7 +966,7 @@ describe("current image send admission", () => {
       message: "Image input is not configured for this model.",
     });
   });
-  it("checks a held conversational Run's saved quota target", async () => {
+  it("checks the conversational quota target ahead of a held routine", async () => {
     const { tx, send } = fixture();
     tx.bot.findFirst.mockResolvedValue({
       id: "bot-1",
@@ -972,8 +975,16 @@ describe("current image send admission", () => {
     });
     tx.run.findMany.mockResolvedValue([
       {
+        id: "routine",
+        taskId: "task-routine",
+        botId: "bot-1",
+        status: "waiting_limit",
+        trigger: "routine",
+      },
+      {
         id: "paused",
         taskId: "task-paused",
+        botId: "bot-1",
         status: "waiting_limit",
         trigger: "user",
         quotaWait: {
@@ -992,6 +1003,14 @@ describe("current image send admission", () => {
         },
       },
     ] as never);
+    await expect(
+      threadImageInputStatus(
+        { prisma: tx as unknown as PrismaClient },
+        { userId: "user-1", spaceId: "space-1" } as Actor,
+        { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget,
+        { text: "Read this picture" },
+      ),
+    ).resolves.toEqual({ status: "unsupported", botId: "bot-1" });
     await expect(send()).rejects.toMatchObject({
       code: "CONFLICT",
       data: { imageInputStatus: "unsupported" },
@@ -1225,7 +1244,100 @@ describe("connection-bound image capability", () => {
     expect(load.mock.calls.map(([ciphertext]) => ciphertext)).toEqual(["vision-key", "text-key"]);
   });
 
-  it("checks all eligible waiting recipients rather than only the first", async () => {
+  it("uses the default image model when composer text targets a grouped question", async () => {
+    const { tx, send } = fixture();
+    tx.bot.findFirst.mockResolvedValue({
+      id: "bot-1",
+      modelProvider: "openrouter",
+      modelId: "openai/gpt-4o",
+    });
+    const waiting = {
+      id: "waiting-batch",
+      botId: "bot-1",
+      taskId: "batch-task",
+      status: "waiting_input",
+      trigger: "user",
+      modelPinned: true,
+      modelProvider: "openrouter",
+      modelId: "deepseek/deepseek-v4-pro",
+    };
+    tx.run.findMany.mockResolvedValue([waiting] as never);
+    tx.run.findFirst.mockResolvedValue(waiting);
+    tx.message.findMany.mockResolvedValue([
+      {
+        id: "batch-card",
+        blocks: [
+          {
+            kind: "ask",
+            text: "Which city?",
+            actions: askUserActions(["Seoul", "Berlin"], false, 0),
+          },
+          {
+            kind: "ask",
+            text: "Which days?",
+            actions: askUserActions(["Monday", "Friday"], true, 1),
+          },
+        ],
+      },
+    ]);
+    const text = "For waiting-batch: use this screenshot.";
+    await expect(
+      threadImageInputStatus(
+        { prisma: tx as unknown as PrismaClient },
+        { userId: "user-1", spaceId: "space-1" } as Actor,
+        { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget,
+        { text },
+      ),
+    ).resolves.toEqual({ status: "supported" });
+    await expect(send(undefined, "confirm", { text })).resolves.toMatchObject({ runId: "run-1" });
+    expect(tx.message.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: "batch-card" }) }),
+    );
+  });
+
+  it("previews the model of the selected pending question", async () => {
+    const { tx } = fixture();
+    const block = { kind: "ask", text: "Question", status: "pending" };
+    tx.run.findMany.mockResolvedValue(
+      [
+        ["older", "openai/gpt-4o"],
+        ["newer", "deepseek/deepseek-v4-pro"],
+      ].map(([id, modelId]) => ({
+        id,
+        taskId: `task-${id}`,
+        botId: "bot-1",
+        status: "waiting_input",
+        trigger: "user",
+        modelProvider: "openrouter",
+        modelId,
+        thinkingLevel: null,
+        modelPinned: true,
+      })) as never,
+    );
+    tx.message.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) => ({
+      id: where.id,
+      runId: where.id === "older-card" ? "older" : "newer",
+      blocks: [block],
+    }));
+    tx.message.findMany.mockResolvedValue([
+      { id: "older-card", blocks: [block] },
+      { id: "newer-card", blocks: [block] },
+    ]);
+    const preview = (replyToMessageId: string) =>
+      threadImageInputStatus(
+        { prisma: tx as unknown as PrismaClient },
+        { userId: "user-1", spaceId: "space-1" } as Actor,
+        { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget,
+        { text: "Use this image", replyToMessageId },
+      );
+    await expect(preview("older-card")).resolves.toEqual({ status: "supported" });
+    await expect(preview("newer-card")).resolves.toEqual({
+      status: "unsupported",
+      botId: "bot-1",
+    });
+  });
+
+  it("checks an explicitly addressed waiting recipient even when another question precedes it", async () => {
     const { tx, send } = fixture();
     tx.bot.findFirst.mockResolvedValue({
       modelProvider: "openrouter",
@@ -1236,7 +1348,12 @@ describe("connection-bound image capability", () => {
     tx.message.findMany.mockResolvedValue([
       { id: "ask-1", blocks: [{ kind: "ask", text: "Question", status: "pending" }] },
     ]);
-    tx.message.findFirst.mockResolvedValue({ id: "ask-1", role: "bot", blocks: [] } as never);
+    tx.message.findFirst.mockResolvedValue({
+      id: "ask-1",
+      role: "bot",
+      runId: "second",
+      blocks: [{ kind: "ask", text: "Question", status: "pending" }],
+    } as never);
     tx.run.findMany.mockResolvedValue([
       {
         id: "first",
@@ -1259,7 +1376,7 @@ describe("connection-bound image capability", () => {
         modelPinned: true,
       },
     ] as never);
-    await expect(send()).rejects.toMatchObject({
+    await expect(send(undefined, "confirm", { replyToMessageId: "ask-1" })).rejects.toMatchObject({
       code: "CONFLICT",
       data: { imageInputStatus: "unsupported" },
     });

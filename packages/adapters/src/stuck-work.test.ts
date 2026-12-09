@@ -2,8 +2,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { JobPublisher, NotificationProvider } from "@rakazo/adapter-kit";
-import { STUCK_WORK_NOTICE, stuckWorkStatusMessage } from "@rakazo/core";
-import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+import { STUCK_WORK_NOTICE } from "@rakazo/core";
+import type { PrismaClient } from "@rakazo/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deletePushToken, ExpoPushProvider, savePushToken } from "./expo-push.js";
 import { createJobReconciler } from "./job-reconciler.js";
@@ -414,57 +414,19 @@ describe("reconcileStuckWork", () => {
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it("cancels a day-old queue with a status line and a stopped notice", async () => {
-    const run = candidate("queued", 25);
+  it("leaves a day-old request open", async () => {
+    const run = candidate("waiting_input", 25);
     const client = expireClient(run);
     const { jobs, enqueue } = publisher();
-    const { provider, send } = notifications();
-    const notify = vi.fn(async () => undefined);
-
-    const cursor = await reconcileStuckWork({
+    await reconcileStuckWork({
       prisma: client as unknown as PrismaClient,
       jobs,
-      events: { notify } as unknown as ThreadEvents,
-      notifications: provider,
       now,
       batchSize: 100,
     });
-
-    expect(cursor).toBeUndefined();
-    expect(client.externalEffect.deleteMany).toHaveBeenCalledWith({
-      where: {
-        OR: [
-          {
-            idempotencyKey: JSON.stringify(["runtime_checkpoint", run.id]),
-            runId: run.id,
-            spaceId: run.spaceId,
-            kind: "runtime_checkpoint",
-            status: "runtime_checkpoint",
-          },
-        ],
-      },
-    });
-    expect(client.message.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        role: "system",
-        blocks: [{ kind: "meta", text: stuckWorkStatusMessage("queued") }],
-      }),
-    });
-    expect(notify).toHaveBeenCalledWith("thread-1", 8);
-    expect(enqueue).toHaveBeenCalledWith({
-      name: "run.continue",
-      payload: { runId: "run-next" },
-      replaceKey: "run:run-next",
-    });
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: "failure",
-        title: "Ada stopped",
-        body: stuckWorkStatusMessage("queued"),
-      }),
-      expect.anything(),
-    );
+    expect(client.externalEffect.deleteMany).not.toHaveBeenCalled();
+    expect(client.message.create).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
   });
 
   it("does not write a status line when the cancel loses the race", async () => {

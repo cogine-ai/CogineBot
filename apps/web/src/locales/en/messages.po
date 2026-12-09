@@ -1373,6 +1373,7 @@ msgstr "Client ID"
 msgid "Client secret"
 msgstr "Client secret"
 
+#: src/pages/Board.tsx
 #: src/components/ErrorBoundary.tsx
 #: src/pages/KnowledgeSection.tsx
 #: src/pages/MessagingSettingsOverlay.tsx
@@ -2042,6 +2043,7 @@ msgstr "Could not play a test clip"
 msgid "Could not reach the model server."
 msgstr "Could not reach the model server."
 
+#: src/lib/ticket-error.ts
 #: src/lib/computer-sandbox.ts
 #: src/lib/user-error.ts
 #: src/pages/AccountSettingsOverlay.tsx
@@ -5098,6 +5100,7 @@ msgstr "Slack not enabled"
 msgid "Software update"
 msgstr "Software update"
 
+#: src/lib/ticket-error.ts
 #: src/App.tsx
 #: src/lib/user-error.ts
 msgid "Something went wrong. Try again."
@@ -7725,6 +7728,14 @@ msgstr "This identity file has no supported fields."
 msgid "This Skill needs additional files."
 msgstr "This Skill needs additional files."
 
+#: src/components/AskCard.tsx
+msgid "This run read history from other chats, so this action still needs confirmation."
+msgstr "This run read history from other chats, so this action still needs confirmation."
+
+#: src/components/AskCard.tsx
+msgid "This website needs approval before it can be accessed."
+msgstr "This website needs approval before it can be accessed."
+
 #: src/components/BotPackageImport.tsx
 msgid "This runtime file is not used."
 msgstr "This runtime file is not used."
@@ -8593,3 +8604,57 @@ msgstr "Review"
 msgctxt "computer takeover"
 msgid "Needs you"
 msgstr "Needs you"
+
+#: src/lib/ticket-error.ts
+msgid "Board unavailable."
+msgstr "Board unavailable."
+
+#: src/lib/ticket-error.ts
+msgid "Invalid comment."
+msgstr "Invalid comment."
+
+#: src/lib/ticket-error.ts
+msgid "Invalid ticket."
+msgstr "Invalid ticket."
+
+#: src/lib/ticket-error.ts
+msgid "Resource not found"
+msgstr "Resource not found"
+
+#: src/lib/ticket-error.ts
+msgid "Ticket not found."
+msgstr "Ticket not found."
+
+#: src/lib/ticket-error.ts
+msgid "Unknown bot."
+msgstr "Unknown bot."
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copied"
+msgstr "Copied"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copy code"
+msgstr "Copy code"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copy diagram source"
+msgstr "Copy diagram source"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copy failed"
+msgstr "Copy failed"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Show diagram"
+msgstr "Show diagram"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Show source"
+msgstr "Show source"

@@ -6,10 +6,8 @@ import {
   takeoverResumeFromRelease,
 } from "./takeover-resume.js";
 
-const HANDED_BACK_NOTE =
-  "The user handed the computer back. Continue from where you left off. Do not request takeover again.";
-const UNFINISHED_NOTE =
-  "The takeover ended without the user completing it. Continue without assuming that step was done. Do not request takeover again unless you still cannot proceed.";
+const HANDED_BACK_NOTE = "The user handed the computer back.";
+const UNFINISHED_NOTE = "The takeover ended without the user completing it.";
 
 describe("takeoverResumeFromRelease", () => {
   it("tells the bot the computer was handed back after I'm done or a plain release", () => {

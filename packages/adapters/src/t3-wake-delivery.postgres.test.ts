@@ -783,7 +783,11 @@ describePostgres("delivering a T3 wake to the Bot (PostgreSQL)", () => {
         },
       }));
       await pollT3Thread({ ...t.deps, readThread }, bindingId);
-      expect(readThread).toHaveBeenCalledTimes(1);
+      expect(readThread).toHaveBeenCalledTimes(2);
+      expect(readThread).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ afterPosition: expect.any(Number) }),
+      );
       const runs = await t.wakes();
       expect(runs).toHaveLength(2);
       expect(runs[1]!.task.prompt).toContain("blocked");

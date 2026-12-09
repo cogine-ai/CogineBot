@@ -5,7 +5,6 @@ import {
   completionNotificationBody,
   completionNotificationPreview,
   isExactNoResponse,
-  LONG_WORK_PROGRESS_GUIDANCE,
   mayOpenModelStream,
   NO_RESPONSE,
   ROUTINE_SILENT_REPLY_GUIDANCE,
@@ -16,7 +15,6 @@ import {
   runSendsFinishNotification,
   stripNoResponseReply,
   subagentMarksUnread,
-  TICKET_SILENT_REPLY_GUIDANCE,
   userAcknowledgedOnly,
 } from "./executor.js";
 import { finalBlocksAfterMidTurnProgress } from "./user-progress.js";
@@ -172,22 +170,20 @@ describe("completionMarksUnread", () => {
 });
 
 describe("background ticket runs", () => {
-  it("stay silent, drop mid-turn narration, and never mark unread or notify", () => {
+  it("deliver substantive replies and may stay silent", () => {
     expect(runAllowsSilentEmpty("tickets")).toBe(true);
-    expect(runPromotesMidTurnNarration("tickets")).toBe(false);
+
     const segments = completionMessageSegments([{ kind: "text", text: "Closed the ticket." }], {
       allowSilentEmpty: runAllowsSilentEmpty("tickets"),
-      suppressOutput: true,
     });
-    expect(segments).toEqual([]);
+    expect(segments).toEqual([{ kind: "text", text: "Closed the ticket." }]);
     expect(completionMarksUnread("tickets", "")).toBe(false);
-    expect(completionMarksUnread("tickets", "Closed the ticket.")).toBe(false);
+    expect(completionMarksUnread("tickets", "Closed the ticket.")).toBe(true);
     expect(subagentMarksUnread("tickets", "completed")).toBe(false);
     expect(subagentMarksUnread("tickets", "failed")).toBe(false);
-    expect(runSendsFinishNotification("tickets")).toBe(false);
+    expect(runSendsFinishNotification("tickets")).toBe(true);
     expect(runSendsFinishNotification("user")).toBe(true);
-    expect(runReplyGuidance("tickets")).toBe(TICKET_SILENT_REPLY_GUIDANCE);
-    expect(runReplyGuidance("tickets")).toContain("ticket_comment");
+    expect(runReplyGuidance("tickets")).toBeUndefined();
   });
 
   it("drops a tool-only ticket final so the transcript gets no bubble", () => {
@@ -455,11 +451,10 @@ describe("runReplyGuidance", () => {
     expect(mayOpenModelStream(null, "worker-1", 3, false)).toBe(false);
   });
 
-  it("keeps progress guidance for user-triggered runs", () => {
+  it("leaves progress updates to the Bot", () => {
     expect(runPromotesMidTurnNarration("user")).toBe(true);
-    expect(runReplyGuidance("user")).toBe(LONG_WORK_PROGRESS_GUIDANCE);
-    expect(runReplyGuidance("user")).toContain("message_user");
-    expect(runReplyGuidance("messaging")).toBe(LONG_WORK_PROGRESS_GUIDANCE);
+    expect(runReplyGuidance("user")).toBeUndefined();
+    expect(runReplyGuidance("messaging")).toBeUndefined();
   });
 });
 

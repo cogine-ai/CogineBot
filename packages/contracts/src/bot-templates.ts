@@ -1,3 +1,4 @@
+import { BOT_TEMPLATE_TRANSLATIONS } from "./bot-template-translations.js";
 import type { BotRole } from "./domain.js";
 
 export type BotTemplateId =
@@ -88,7 +89,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     name: "产品",
     color: "#F3AE6F::shape_4",
     title: "把想法变成需求并验收结果",
-    description: "帮你把想法说清楚，调研后给出方案，写成需求交给开发，最后按用户体验验收。",
+    description: "帮你把想法说清楚，调研并提出方案，核对结果是否符合需求。",
     instructions: "",
     examplePrompt: "我觉得搜索不太好用，帮我看看该怎么改。",
     requiredApps: Object.freeze([]),
@@ -112,7 +113,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     name: "审查",
     color: "#A982F0::shape_8",
     title: "审查代码改动",
-    description: "对照需求审查 PR 并给出结论，把可复现的问题交回编程。",
+    description: "对照需求审查 PR，说明结论和可复现的问题。",
     instructions: "",
     examplePrompt: "对照需求审查这个 PR，列出会影响结果的问题。",
     requiredApps: Object.freeze([]),
@@ -124,17 +125,36 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
     name: "测试",
     color: "#8DC9AC::shape_0",
     title: "独立验收并反馈问题",
-    description: "按验收标准逐条检查交来的改动，把结论交回请求方。",
+    description: "按验收标准检查改动，提供可复现的结果。",
     instructions: "",
     examplePrompt: "按已确认的行为验收这项改动，给我可复现的测试结果。",
     requiredApps: Object.freeze([]),
   }),
 ]);
 
-export function getBotTemplate(templateId: string, version: number): BotTemplate | undefined {
-  return BOT_TEMPLATES.find(
+function localizeBotTemplate(template: BotTemplate, locale: string): BotTemplate {
+  if (locale === BOT_TEMPLATE_CONTENT_LOCALE) return template;
+  const translations =
+    (Object.hasOwn(BOT_TEMPLATE_TRANSLATIONS, locale) && BOT_TEMPLATE_TRANSLATIONS[locale]) ||
+    BOT_TEMPLATE_TRANSLATIONS.en;
+  const [name, title, description, examplePrompt, instructions = ""] =
+    translations[template.templateId];
+  return { ...template, name, title, description, examplePrompt, instructions };
+}
+
+export function getBotTemplates(locale: string): readonly BotTemplate[] {
+  return BOT_TEMPLATES.map((template) => localizeBotTemplate(template, locale));
+}
+
+export function getBotTemplate(
+  templateId: string,
+  version: number,
+  locale = BOT_TEMPLATE_CONTENT_LOCALE,
+): BotTemplate | undefined {
+  const template = BOT_TEMPLATES.find(
     (template) => template.templateId === templateId && template.version === version,
   );
+  return template && localizeBotTemplate(template, locale);
 }
 
 export function botTemplateDraft(template: BotTemplate | null): BotCreationDraft {
