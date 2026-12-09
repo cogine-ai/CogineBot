@@ -388,6 +388,17 @@ export function AskCard({
             : block.credential.origin}
         </div>
       ) : null}
+      {block.approvalReason ? (
+        <p className="mt-2 text-sm text-muted-foreground">
+          {block.approvalReason === "cross_chat_history" ? (
+            <Trans>
+              This run read history from other chats, so this action still needs confirmation.
+            </Trans>
+          ) : (
+            <Trans>This website needs approval before it can be accessed.</Trans>
+          )}
+        </p>
+      ) : null}
       {block.detail && !secretInput && !block.botSettings ? (
         <pre className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-[1.7] text-muted-foreground">
           {block.detail}
