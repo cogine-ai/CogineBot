@@ -669,6 +669,7 @@ export async function messageBot(
             messageId: inbound.id,
             messageSeq: inbound.seq,
             role: "user",
+            ...(inbound.replyToMessageId ? { replyToMessageId: inbound.replyToMessageId } : {}),
             blocks: [inboundBlock, ...files],
           },
         });

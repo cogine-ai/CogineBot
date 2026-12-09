@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import type {
   DelegatedApproval,
@@ -449,6 +450,8 @@ test("group peer sources combine stored group sends and live direct replies with
     beta,
   );
   await expect(peerTranscript.locator(`[data-peer-message-id="${nextReply!.key}"]`)).toHaveCount(1);
+  const nextChip = groupReceipt(page, nextSend!.id);
+  await expect(nextChip).toHaveAccessibleName(/^Messaged Researcher\. Replied /);
   await expect(peerTranscript.locator(`[data-peer-message-id="${nextReply!.key}"]`)).toContainText(
     nextReply!.text,
   );
@@ -462,6 +465,8 @@ test("group peer sources combine stored group sends and live direct replies with
 
   await rpc(page, "threads/clear", { botId: chiefId });
   const cleared = await rpc<ThreadSnapshot>(page, "threads/get", { botId: chiefId });
+  await expect(chip).not.toHaveAccessibleName(/Replied/);
+  await expect(nextChip).not.toHaveAccessibleName(/Replied/);
   await expect(peerTranscript.locator(`[data-peer-message-id="${firstReply!.key}"]`)).toHaveCount(
     0,
   );
@@ -532,6 +537,7 @@ async function seedGroupReplyHistory({
   peerId,
   newerMessages,
   hasReply,
+  hasOlderReply = false,
 }: {
   groupThreadId: string;
   directThreadId: string;
@@ -539,31 +545,57 @@ async function seedGroupReplyHistory({
   peerId: string;
   newerMessages: number;
   hasReply: boolean;
+  hasOlderReply?: boolean;
 }) {
   const { db, createThreadMessageInTransaction } = await openPeerFixtureDatabase();
   try {
     return await db.prisma.$transaction(async (tx) => {
-      const add = (threadId: string, block: MessageBlock) =>
-        createThreadMessageInTransaction(tx, { threadId, botId, role: "bot", blocks: [block] });
-      await add(groupThreadId, {
-        kind: "bot_message_sent",
-        toBotId: peerId,
-        toBotName: "Researcher",
-        text: "Please check the order total.",
-        deliveryStatus: "completed",
-      });
-      const reply = hasReply
-        ? await add(directThreadId, {
-            kind: "bot_message_received",
-            fromBotId: peerId,
-            fromBotName: "Researcher",
-            text: storedGroupReply,
-          })
-        : undefined;
-      for (let index = 0; index < newerMessages; index += 1) {
-        await add(directThreadId, { kind: "text", text: `Unrelated note ${index + 1}.` });
+      const send = (text: string) =>
+        createThreadMessageInTransaction(tx, {
+          threadId: groupThreadId,
+          botId,
+          role: "bot",
+          blocks: [
+            {
+              kind: "bot_message_sent",
+              toBotId: peerId,
+              toBotName: "Researcher",
+              text,
+              deliveryStatus: "completed",
+            },
+          ],
+        });
+      const receive = (replyToMessageId: string | undefined, text: string) =>
+        createThreadMessageInTransaction(tx, {
+          threadId: directThreadId,
+          role: "user",
+          replyToMessageId,
+          blocks: [
+            { kind: "bot_message_received", fromBotId: peerId, fromBotName: "Researcher", text },
+          ],
+        });
+      if (hasOlderReply) {
+        const olderSend = await send("Please check the previous order.");
+        await receive(olderSend.id, "I checked the previous order.");
+        await receive(undefined, "Legacy reply without a request reference.");
       }
-      return reply?.createdAt.toISOString();
+      const currentSend = await send("Please check the order total.");
+      const reply = hasReply ? await receive(currentSend.id, storedGroupReply) : undefined;
+      const { nextMessageSeq } = await tx.thread.update({
+        where: { id: directThreadId },
+        data: { nextMessageSeq: { increment: newerMessages } },
+        select: { nextMessageSeq: true },
+      });
+      await tx.message.createMany({
+        data: Array.from({ length: newerMessages }, (_, index) => ({
+          threadId: directThreadId,
+          botId,
+          role: "bot",
+          seq: nextMessageSeq - newerMessages + index,
+          blocks: [{ kind: "text", text: `Unrelated note ${index + 1}.` }],
+        })),
+      });
+      return { sendId: currentSend.id, repliedAt: reply?.createdAt.toISOString() };
     });
   } finally {
     await db.prisma.$disconnect();
@@ -571,40 +603,57 @@ async function seedGroupReplyHistory({
   }
 }
 
-for (const { label, newerMessages, hasReply } of [
+async function setupGroupReplyHistory(page: Page, label: string) {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await signup(
+    page,
+    `group-history-${label}-${Date.now()}@rakazo.test`,
+    "password12",
+    "Group History",
+  );
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const directUrl = page.url();
+  const peer = await rpc<{ id: string }>(page, "bots/create", { name: "Researcher" });
+  const group = await rpc<{ id: string }>(page, "groups/create", {
+    name: "Order review",
+    botIds: [botId, peer.id],
+  });
+  const { threadId: directThreadId } = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
+  const { threadId: groupThreadId } = await rpc<ThreadSnapshot>(page, "threads/get", {
+    groupId: group.id,
+  });
+  return { botId, peerId: peer.id, directUrl, directThreadId, groupThreadId, groupId: group.id };
+}
+
+function groupReceipt(page: Page, messageId: string) {
+  return page
+    .getByTestId("transcript")
+    .locator(`[data-message-id="${messageId}"]`)
+    .getByTestId("peer-receipt-chip");
+}
+
+for (const { label, newerMessages, hasReply, hasOlderReply } of [
   { label: "first-page reply", newerMessages: 99, hasReply: true },
   { label: "second-page reply", newerMessages: 100, hasReply: true },
   { label: "no reply", newerMessages: 101, hasReply: false },
+  {
+    label: "second-page reply to a previous request",
+    newerMessages: 100,
+    hasReply: false,
+    hasOlderReply: true,
+  },
 ]) {
   test(`group peer receipt after reopening with ${label}`, async ({ page }, testInfo) => {
     const browserErrors: string[] = [];
     page.on("pageerror", (error) => browserErrors.push(error.message));
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await signup(
-      page,
-      `group-history-${newerMessages}-${Date.now()}@rakazo.test`,
-      "password12",
-      "Group History",
-    );
-    await completeOnboarding(page);
-    const botId = activeBotId(page);
-    const directUrl = page.url();
-    const peer = await rpc<{ id: string }>(page, "bots/create", { name: "Researcher" });
-    const group = await rpc<{ id: string }>(page, "groups/create", {
-      name: "Order review",
-      botIds: [botId, peer.id],
-    });
-    const { threadId: directThreadId } = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
-    const { threadId: groupThreadId } = await rpc<ThreadSnapshot>(page, "threads/get", {
-      groupId: group.id,
-    });
-    const repliedAt = await seedGroupReplyHistory({
-      groupThreadId,
-      directThreadId,
-      botId,
-      peerId: peer.id,
+    const fixture = await setupGroupReplyHistory(page, String(newerMessages));
+    const { botId, peerId, directUrl, groupId } = fixture;
+    const { sendId, repliedAt } = await seedGroupReplyHistory({
+      ...fixture,
       newerMessages,
       hasReply,
+      hasOlderReply,
     });
     const firstPage = await rpc<ThreadMessagePage>(page, "threads/messages", {
       botId,
@@ -613,7 +662,7 @@ for (const { label, newerMessages, hasReply } of [
     const containsReply = (history: ThreadMessagePage) =>
       history.messages.some((message) =>
         message.blocks.some(
-          (block) => block.kind === "bot_message_received" && block.fromBotId === peer.id,
+          (block) => block.kind === "bot_message_received" && block.fromBotId === peerId,
         ),
       );
     expect(containsReply(firstPage)).toBe(hasReply && newerMessages === 99);
@@ -624,20 +673,29 @@ for (const { label, newerMessages, hasReply } of [
         before: firstPage.olderCursor,
         includePeerReceipts: true,
       });
-      expect(containsReply(secondPage)).toBe(hasReply);
+      expect(containsReply(secondPage)).toBe(hasReply || Boolean(hasOlderReply));
     }
-    const groupUrl = `/app/g/${group.id}`;
-    const chip = page.getByTestId("transcript").getByTestId("peer-receipt-chip");
+    const groupUrl = `/app/g/${groupId}`;
+    const chip = groupReceipt(page, sendId);
     const view = page.getByTestId("peer-conversation-view");
     await page.goto(groupUrl);
     await expect(chip).toBeVisible();
     await page.goto(directUrl);
+    const lookup = page.waitForResponse(
+      (response) => response.url().endsWith("/rpc/threads/groupPeerReplies") && response.ok(),
+    );
     await page
       .getByTestId("bots-sidebar")
       .getByRole("link", { name: "Order review", exact: true })
       .click();
     await expect(page).toHaveURL(groupUrl);
+    await lookup;
     await expect(view).toHaveCount(0);
+    if (hasOlderReply) {
+      await expect(
+        page.getByTestId("transcript").getByTestId("peer-receipt-chip").first(),
+      ).toHaveAccessibleName(/^Messaged Researcher\. Replied /);
+    }
     const time =
       repliedAt &&
       (await page.evaluate(
@@ -649,7 +707,8 @@ for (const { label, newerMessages, hasReply } of [
       ));
     const status = time ? `Replied ${time}` : "Done";
     await expect(chip).toHaveAccessibleName(`Messaged Researcher. ${status}`);
-    await captureScreenshot(page, testInfo, `group-reopen-${newerMessages}-entry`);
+    const evidenceName = hasOlderReply ? "previous-reply" : newerMessages;
+    await captureScreenshot(page, testInfo, `group-reopen-${evidenceName}-entry`);
 
     await chip.click();
     const transcript = view.getByTestId("peer-conversation-transcript");
@@ -658,10 +717,117 @@ for (const { label, newerMessages, hasReply } of [
       hasReply ? 1 : 0,
     );
     await expect(chip).toHaveAccessibleName(`Messaged Researcher. ${status}`);
-    await captureScreenshot(page, testInfo, `group-reopen-${newerMessages}-panel`);
+    await captureScreenshot(page, testInfo, `group-reopen-${evidenceName}-panel`);
     expect(browserErrors).toEqual([]);
   });
 }
+
+test("a group receipt finds a linked reply behind 10,000 direct messages without reading direct pages", async ({
+  page,
+}, testInfo) => {
+  const fixture = await setupGroupReplyHistory(page, "long");
+  const { sendId } = await seedGroupReplyHistory({
+    ...fixture,
+    newerMessages: 10_000,
+    hasReply: true,
+  });
+  const lookupRequests: unknown[] = [];
+  const directPageRequests: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/rpc/threads/groupPeerReplies"))
+      lookupRequests.push(request.postDataJSON());
+    if (
+      request.url().endsWith("/rpc/threads/messages") &&
+      request.postDataJSON()?.json?.botId === fixture.botId
+    )
+      directPageRequests.push(request);
+  });
+  await page.goto(`/app/g/${fixture.groupId}`);
+  await expect(groupReceipt(page, sendId)).toHaveAccessibleName(/^Messaged Researcher\. Replied /);
+  expect(lookupRequests).toEqual([
+    { json: { groupId: fixture.groupId, botId: fixture.botId, messageIds: [sendId] } },
+  ]);
+  expect(directPageRequests).toHaveLength(0);
+  await captureScreenshot(page, testInfo, "group-reopen-long-history-entry");
+  // The source must actually belong to the specified group and author.
+  expect(
+    await rpc(page, "threads/groupPeerReplies", {
+      groupId: fixture.groupId,
+      botId: fixture.peerId,
+      messageIds: [sendId],
+    }),
+  ).toEqual([]);
+  const otherGroup = await rpc<{ id: string }>(page, "groups/create", {
+    name: "Other group",
+    botIds: [fixture.botId, fixture.peerId],
+  });
+  expect(
+    await rpc(page, "threads/groupPeerReplies", {
+      groupId: otherGroup.id,
+      botId: fixture.botId,
+      messageIds: [sendId],
+    }),
+  ).toEqual([]);
+});
+
+test("clearing a direct chat in another tab invalidates a pending group receipt lookup", async ({
+  page,
+  context,
+}, testInfo) => {
+  const fixture = await setupGroupReplyHistory(page, "clear");
+  const { sendId } = await seedGroupReplyHistory({
+    ...fixture,
+    newerMessages: 100,
+    hasReply: true,
+  });
+  const direct = await context.newPage();
+  await direct.goto(fixture.directUrl);
+
+  const captured = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    "**/rpc/threads/groupPeerReplies",
+    async (route) => {
+      const stale = await route.fetch();
+      const { json } = await stale.json();
+      expect(json).toEqual([expect.objectContaining({ messageId: sendId })]);
+      captured.resolve();
+      await release.promise;
+      await route.fulfill({ response: stale });
+    },
+    { times: 1 },
+  );
+  const aborted = page.waitForEvent("requestfailed", (request) =>
+    request.url().endsWith("/rpc/threads/groupPeerReplies"),
+  );
+  await page.goto(`/app/g/${fixture.groupId}`);
+  const chip = groupReceipt(page, sendId);
+  await expect(chip).toHaveAccessibleName("Messaged Researcher. Done");
+  await captured.promise;
+  try {
+    await direct
+      .getByTestId("bots-sidebar")
+      .locator(`[data-roster-bot-id="${fixture.botId}"]`)
+      .click({ button: "right" });
+    await direct.getByRole("menuitem", { name: "Clear conversation", exact: true }).click();
+    await direct
+      .getByRole("alertdialog")
+      .getByRole("button", { name: "Clear", exact: true })
+      .click();
+    await aborted;
+  } finally {
+    release.resolve();
+  }
+  await expect(chip).toHaveAccessibleName("Messaged Researcher. Done");
+  const replies = await rpc(page, "threads/groupPeerReplies", {
+    groupId: fixture.groupId,
+    botId: fixture.botId,
+    messageIds: [sendId],
+  });
+  expect(replies).toEqual([]);
+  await captureScreenshot(page, testInfo, "group-reply-after-direct-clear");
+  await direct.close();
+});
 
 async function seedPanelHistory(
   threadId: string,

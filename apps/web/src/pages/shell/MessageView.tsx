@@ -61,7 +61,7 @@ import { messageProviderLabel } from "../../lib/messaging";
 import type { PageBlock } from "../../lib/page-cards";
 import { useOpenPage } from "../../lib/pages";
 import type { PeerReceiptTarget, peerReplyStatus } from "../../lib/peer-messages";
-import { peerReceiptId } from "../../lib/peer-messages";
+import { peerReceiptId, peerSentDeliveryStatus } from "../../lib/peer-messages";
 import {
   isToolOnlyNarration,
   renderableMessageBlocks,
@@ -312,6 +312,8 @@ export const MessageView = memo(function MessageView({
   onOpenPeerMessages,
   selectedPeerReceiptId,
   peerStatuses,
+  groupReplyTimes,
+  inGroup,
   speakerName,
   memberName,
   peerBot,
@@ -352,6 +354,8 @@ export const MessageView = memo(function MessageView({
   onOpenPeerMessages: (peer: PeerReceiptTarget, trigger: HTMLButtonElement) => void;
   selectedPeerReceiptId?: string;
   peerStatuses?: ReadonlyMap<string, ReturnType<typeof peerReplyStatus>>;
+  groupReplyTimes?: ReadonlyMap<string, string>;
+  inGroup?: boolean;
   speakerName?: string;
   memberName?: (botId: string | undefined) => string | undefined;
   peerBot: (botId: string) => { name?: string; color: string; status?: string } | undefined;
@@ -622,7 +626,14 @@ export const MessageView = memo(function MessageView({
             const peerBotId = sent ? block.toBotId : block.fromBotId;
             const label = sent ? t`Messaged ${peer}` : t`Message from ${peer}`;
             const receiptId = peerReceiptId(message, i);
-            const reply = peerStatuses?.get(peerBotId);
+            const delivery = sent ? peerSentDeliveryStatus(block) : undefined;
+            const reply = inGroup
+              ? {
+                  delivery,
+                  waiting: delivery === "waiting_peer",
+                  repliedAt: groupReplyTimes?.get(peerBotId),
+                }
+              : peerStatuses?.get(peerBotId);
             let status: string | undefined;
             if (
               (sent && block.deliveryStatus === "policy_disabled") ||

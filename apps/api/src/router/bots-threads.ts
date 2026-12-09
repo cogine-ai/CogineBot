@@ -92,6 +92,7 @@ import { assertTeachingSendAllowed } from "../taught-skills.js";
 import { readThinkingCapabilities } from "../thinking-defaults.js";
 import { clearThreadConversation } from "../thread-clear.js";
 import {
+  loadGroupPeerReplies,
   loadMessagePage,
   projectPeerThreadEvent,
   projectThreadEventPageFallback,
@@ -1295,7 +1296,9 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
     },
     threads: {
       head: authed.threads.head.handler(async ({ context, input }) => {
-        const target = await resolveThreadTarget(deps.prisma, context.actor, input);
+        const target = await resolveThreadTarget(deps.prisma, context.actor, input, {
+          includeArchived: input.peerReceiptChangesOnly,
+        });
         return threadHead(deps.prisma, target);
       }),
       get: authed.threads.get.handler(async ({ context, input }) => {
@@ -1324,11 +1327,31 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
           context.supportsWebsiteLoginCard,
         );
       }),
+      groupPeerReplies: authed.threads.groupPeerReplies.handler(async ({ context, input }) => {
+        const [group, bot] = await Promise.all([
+          resolveThreadTarget(deps.prisma, context.actor, { groupId: input.groupId }),
+          resolveThreadTarget(
+            deps.prisma,
+            context.actor,
+            { botId: input.botId },
+            { includeArchived: true },
+          ),
+        ]);
+        return loadGroupPeerReplies(
+          deps.prisma,
+          group.threadId,
+          bot.threadId,
+          input.botId,
+          input.messageIds,
+        );
+      }),
       historySources: authed.threads.historySources.handler(({ context, input }) =>
         listHistorySources(deps.prisma, context.actor, input.references),
       ),
       subscribe: authed.threads.subscribe.handler(async function* ({ context, input }) {
-        const target = await resolveThreadTarget(deps.prisma, context.actor, input);
+        const target = await resolveThreadTarget(deps.prisma, context.actor, input, {
+          includeArchived: input.peerReceiptChangesOnly,
+        });
         const runTriggerCache = new Map<string, Promise<string | undefined>>();
         const follow = deps.events.follow(
           target.threadId,
@@ -1380,6 +1403,15 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             const event = next.value;
             // Filtered peer events also restart the heartbeat, so check before skipping them.
             await assertStillAuthorized();
+            if (
+              input.peerReceiptChangesOnly &&
+              event.type !== "thread.cleared" &&
+              (event.type !== "thread.message.created" ||
+                typeof event.payload.replyToMessageId !== "string" ||
+                !Array.isArray(event.payload.blocks) ||
+                !event.payload.blocks.some((block) => block?.kind === "bot_message_received"))
+            )
+              continue;
             if (event.type === "run.activity" && !input.includeRunActivity) continue;
             let sourceRunId = event.runId;
             if (
@@ -1404,8 +1436,17 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
                   : isBackgroundRunTrigger(trigger) && !shouldForwardBackgroundThreadEvent(event)
                     ? null
                     : event;
-            if (visible)
-              yield projectThreadEventPageFallback(visible, context.supportsWebsiteLoginCard);
+            if (visible) {
+              if (input.peerReceiptChangesOnly) {
+                const replyToMessageId = visible.payload.replyToMessageId;
+                yield {
+                  ...visible,
+                  payload: typeof replyToMessageId === "string" ? { replyToMessageId } : {},
+                };
+              } else {
+                yield projectThreadEventPageFallback(visible, context.supportsWebsiteLoginCard);
+              }
+            }
           }
         } finally {
           // Not awaited: closing can queue behind a read that the abort has not landed on yet.

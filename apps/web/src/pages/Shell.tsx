@@ -3832,18 +3832,11 @@ export function ShellPage() {
       refreshDelegatedApprovals.current();
     }
   }, []);
-  const readGroupPeerReplyPage = useCallback(
-    (botId: string, before: number | undefined, signal: AbortSignal) =>
-      rpc.threads.messages(
-        { botId, before, includePeerReceipts: true },
-        { signal, context: { spaceId: bootstrapMe?.spaceId } },
-      ),
-    [bootstrapMe?.spaceId],
-  );
-  const groupPeerReplies = useGroupPeerReplies(
-    inGroup && groupId && bootstrapMe?.spaceId ? `${bootstrapMe.spaceId}:${groupId}` : undefined,
+  const groupReplyTimes = useGroupPeerReplies(
+    inGroup && groupId && bootstrapMe?.spaceId && session.data?.session.id
+      ? { groupId, spaceId: bootstrapMe.spaceId, sessionId: session.data.session.id }
+      : undefined,
     transcriptMessages,
-    readGroupPeerReplyPage,
   );
   const pageProjection = useMemo(() => projectPageCards(transcriptMessages), [transcriptMessages]);
   const transcriptArtifactTarget = useMemo<ArtifactTarget>(
@@ -7011,7 +7004,7 @@ export function ShellPage() {
               onSentMessageScrolled={clearSentMessageScroll}
               artifactTarget={transcriptArtifactTarget}
               messages={transcriptMessages}
-              peerReplies={groupPeerReplies}
+              groupReplyTimes={inGroup ? groupReplyTimes : undefined}
               pageProjection={pageProjection}
               showToolActivity={showToolActivity}
               olderCursor={activeSnapshot?.olderCursor ?? null}

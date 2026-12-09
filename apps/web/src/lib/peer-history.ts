@@ -59,7 +59,7 @@ export async function loadPeerHistory({
 }: {
   signal: AbortSignal;
   loadPage: (before: number | undefined, signal: AbortSignal) => Promise<PeerHistoryPage>;
-  onPage?: (messages: readonly ThreadMessage[], history: readonly ThreadMessage[]) => void;
+  onPage?: (messages: readonly ThreadMessage[]) => void;
   pageTimeoutMs?: number;
   totalTimeoutMs?: number;
 }): Promise<ThreadMessage[]> {
@@ -75,7 +75,7 @@ export async function loadPeerHistory({
       throw new Error("Peer history cursor did not advance");
     }
     collected = mergePeerHistory(page.messages, collected);
-    onPage?.(page.messages, collected);
+    onPage?.(page.messages);
     before = page.olderCursor ?? undefined;
   } while (before !== undefined);
   return collected;
