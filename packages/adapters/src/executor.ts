@@ -6639,21 +6639,28 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     (account) => account.connectorId === "composio",
                   )
                 : undefined;
-            let approvalReason = reviewReason;
-            if (!approvalReason && ordinary && !routineSiteDetail && batch?.complete !== false) {
+            let approvalReason: Extract<MessageBlock, { kind: "ask" }>["approvalReason"] =
+              historyActionNeedsApproval ? "cross_chat_history" : undefined;
+            let detailReason = reviewReason;
+            if (
+              !approvalReason &&
+              !detailReason &&
+              ordinary &&
+              !routineSiteDetail &&
+              batch?.complete !== false
+            ) {
               if (approvalResolved.source === "require_approval")
-                approvalReason = "A rule requires confirmation for this action.";
-              else if (siteGate === "new")
-                approvalReason = "This destination has not been approved.";
+                detailReason = "A rule requires confirmation for this action.";
+              else if (siteGate === "new") approvalReason = "new_website";
               else if (connectorReadGated)
-                approvalReason =
+                detailReason =
                   "This run has external input and the connection has not been approved for it.";
               else if (requiresUnattendedApproval)
-                approvalReason = "This action needs confirmation when run in the background.";
+                detailReason = "This action needs confirmation when run in the background.";
             }
             const loginApproval = generation?.success && generation.data.type === "login";
             if (generationNotice && !loginApproval)
-              approvalReason = [generationNotice, approvalReason].filter(Boolean).join("\n");
+              detailReason = [generationNotice, detailReason].filter(Boolean).join("\n");
             const block = buildApprovalAskBlock(
               applied!.effect.id,
               name,
@@ -6670,7 +6677,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                         managedAccounts,
                       }
                     : undefined,
-                reviewReason: approvalReason,
+                reviewReason: detailReason,
                 routineSiteDetail,
                 batch:
                   batch && persistedArgs
@@ -6706,6 +6713,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   ),
               },
             );
+            if (approvalReason) block.approvalReason = approvalReason;
             // Voice reads only the main text. Keep the complete destination in that text
             // and preserve the ordinary approval contract for same-owner peer Runs.
             if (loginApproval && generationNotice)

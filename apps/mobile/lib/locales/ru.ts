@@ -1352,6 +1352,10 @@ export const RU_MESSAGES: Record<string, string> = {
     "Инструкции должны содержать не более {count} символов",
   "Save other settings": "Сохранить остальные настройки",
   "Bot collaboration": "Совместная работа ботов",
+  "This run read history from other chats, so this action still needs confirmation.":
+    "В ходе этого запуска была прочитана история других чатов, поэтому действие по-прежнему требует подтверждения.",
+  "This website needs approval before it can be accessed.":
+    "Для доступа к этому сайту сначала нужно разрешение.",
   "Allow access to all websites": "Разрешить доступ ко всем сайтам",
   "Websites can trick Bots into sending information to other sites.":
     "Сайты могут обманом заставить ботов отправить информацию на другие сайты.",

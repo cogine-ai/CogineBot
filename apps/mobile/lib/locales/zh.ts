@@ -1310,6 +1310,9 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Instructions must be at most {count} characters": "指令最多可包含 {count} 个字符",
   "Save other settings": "保存其他设置",
   "Bot collaboration": "Bot 协作",
+  "This run read history from other chats, so this action still needs confirmation.":
+    "本次运行读取了其他聊天的历史，因此这项操作仍需确认",
+  "This website needs approval before it can be accessed.": "访问此网站前需要获得授权。",
   "Allow access to all websites": "允许访问所有网站",
   "Websites can trick Bots into sending information to other sites.":
     "网页可能诱导 Bot 把信息发到其他网站。",

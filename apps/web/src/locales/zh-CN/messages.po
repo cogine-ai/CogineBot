@@ -7771,6 +7771,14 @@ msgstr "此身份文件没有受支持的字段。"
 msgid "This Skill needs additional files."
 msgstr "此 Skill 需要附属文件。"
 
+#: src/components/AskCard.tsx
+msgid "This run read history from other chats, so this action still needs confirmation."
+msgstr "本次运行读取了其他聊天的历史，因此这项操作仍需确认"
+
+#: src/components/AskCard.tsx
+msgid "This website needs approval before it can be accessed."
+msgstr "访问此网站前需要获得授权。"
+
 #: src/components/BotPackageImport.tsx
 msgid "This runtime file is not used."
 msgstr "此运行时文件不会使用。"
