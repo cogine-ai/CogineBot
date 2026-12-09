@@ -111,6 +111,7 @@ import {
   DeploymentSettingsSchema,
   ExportManifestSchema,
   ExternalConversationPolicySchema,
+  GROUP_MEMBER_MAX,
   GroupDetailSchema,
   GroupSchema,
   HoldingActivitySchema,
@@ -366,6 +367,9 @@ import {
   VoiceChoiceSchema,
   VoiceDefaultsSchema,
 } from "./voice-defaults.js";
+
+export const GROUP_PEER_REPLY_BATCH_SIZE = 100;
+export const GROUP_PEER_REPLY_SOURCE_LIMIT = GROUP_MEMBER_MAX * 2;
 
 export const appContract = {
   aiConsent: {
@@ -643,12 +647,14 @@ export const appContract = {
     restore: oc.input(RestoreBotSectionInput).output(BotSectionSchema),
   },
   threads: {
-    head: oc.input(threadTarget).output(
-      z.object({
-        threadId: Id,
-        cursor: z.number().int().min(-1),
-      }),
-    ),
+    head: oc
+      .input(threadTarget.safeExtend({ peerReceiptChangesOnly: z.boolean().optional() }))
+      .output(
+        z.object({
+          threadId: Id,
+          cursor: z.number().int().min(-1),
+        }),
+      ),
     get: oc
       .input(threadTarget.safeExtend({ includeRunActivity: z.boolean().optional() }))
       .output(ThreadSnapshotSchema),
@@ -667,6 +673,30 @@ export const appContract = {
         }),
       )
       .output(ThreadMessagePageSchema),
+    groupPeerReplies: oc
+      .input(
+        z.object({
+          groupId: Id,
+          botId: Id,
+          messageIds: z.array(Id).min(1).max(GROUP_PEER_REPLY_BATCH_SIZE),
+        }),
+      )
+      .output(z.array(z.object({ messageId: Id, peerBotId: Id, repliedAt: z.string() }))),
+    subscribeGroupPeerReplies: oc
+      .input(
+        z.object({
+          groupId: Id,
+          sources: z
+            .array(z.object({ botId: Id, cursor: z.number().int().min(-1) }))
+            .min(1)
+            .max(GROUP_PEER_REPLY_SOURCE_LIMIT)
+            .refine(
+              (sources) => new Set(sources.map(({ botId }) => botId)).size === sources.length,
+              "Use one cursor per Bot",
+            ),
+        }),
+      )
+      .output(eventIterator(ProductEventSchema)),
     historySources: oc
       .input(z.object({ references: HistorySourceReferencesSchema }))
       .output(z.array(HistorySourceSchema)),
@@ -675,6 +705,7 @@ export const appContract = {
         threadTarget.safeExtend({
           cursor: z.number().int().min(-1),
           includeRunActivity: z.boolean().optional(),
+          peerReceiptChangesOnly: z.boolean().optional(),
         }),
       )
       .output(eventIterator(ProductEventSchema)),

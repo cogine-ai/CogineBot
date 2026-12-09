@@ -3832,27 +3832,19 @@ export function ShellPage() {
       refreshDelegatedApprovals.current();
     }
   }, []);
-  const readGroupPeerReplies = useCallback(
-    async (botId: string, signal: AbortSignal) =>
-      (
-        await rpc.threads.messages(
-          { botId, includePeerReceipts: true },
-          { signal, context: { spaceId: bootstrapMe?.spaceId } },
-        )
-      ).messages,
-    [bootstrapMe?.spaceId],
-  );
-  const groupPeerReplies = useGroupPeerReplies(
-    inGroup && groupId && bootstrapMe?.spaceId ? `${bootstrapMe.spaceId}:${groupId}` : undefined,
+  const transcriptMembers = activeSnapshot?.members ?? activeGroup?.members;
+  const groupReplyTimes = useGroupPeerReplies(
+    inGroup && groupId && bootstrapMe?.spaceId && session.data?.session.id
+      ? { groupId, spaceId: bootstrapMe.spaceId, sessionId: session.data.session.id }
+      : undefined,
     transcriptMessages,
-    readGroupPeerReplies,
+    transcriptMembers?.map(({ botId }) => botId),
   );
   const pageProjection = useMemo(() => projectPageCards(transcriptMessages), [transcriptMessages]);
   const transcriptArtifactTarget = useMemo<ArtifactTarget>(
     () => (inGroup ? { groupId: groupId ?? "" } : { botId: active?.id ?? "" }),
     [active?.id, groupId, inGroup],
   );
-  const transcriptMembers = activeSnapshot?.members ?? activeGroup?.members;
   const canSpeakBot = (id?: string) =>
     Boolean(
       voiceStatus?.ready ||
@@ -7013,7 +7005,7 @@ export function ShellPage() {
               onSentMessageScrolled={clearSentMessageScroll}
               artifactTarget={transcriptArtifactTarget}
               messages={transcriptMessages}
-              peerReplies={groupPeerReplies}
+              groupReplyTimes={inGroup ? groupReplyTimes : undefined}
               pageProjection={pageProjection}
               showToolActivity={showToolActivity}
               olderCursor={activeSnapshot?.olderCursor ?? null}

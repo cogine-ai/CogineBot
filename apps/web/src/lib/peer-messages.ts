@@ -38,6 +38,13 @@ export function isPeerBlock(block: MessageBlock): block is PeerBlock {
   return block.kind === "bot_message_sent" || block.kind === "bot_message_received";
 }
 
+export function peerSentDeliveryStatus(block: SentBlock): SentBlock["deliveryStatus"] {
+  return block.deliveryStatus === "waiting_peer" &&
+    !botMessageExpectsReply(block.intent, block.handoff)
+    ? undefined
+    : block.deliveryStatus;
+}
+
 export function peerMessagesFrom(
   messages: readonly ThreadMessage[],
   botId?: string,
@@ -59,11 +66,7 @@ export function peerMessagesFrom(
               text: block.text,
               createdAt: message.createdAt,
               ...(block.deliveryStatus && {
-                replyDeliveryStatus:
-                  block.deliveryStatus === "waiting_peer" &&
-                  !botMessageExpectsReply(block.intent, block.handoff)
-                    ? undefined
-                    : block.deliveryStatus,
+                replyDeliveryStatus: peerSentDeliveryStatus(block),
               }),
             }
           : {

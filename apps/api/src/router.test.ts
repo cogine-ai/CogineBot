@@ -1216,7 +1216,140 @@ describe("thread stream authorization", () => {
     vi.useRealTimers();
   });
 
-  function threadStream() {
+  it("applies the group receipt source limit before opening a subscription", () => {
+    const schema = appContract.threads.subscribeGroupPeerReplies["~orpc"].inputSchema!;
+    const sources = Array.from({ length: 20 }, (_, index) => ({
+      botId: `bot-${index}`,
+      cursor: -1,
+    }));
+    expect(schema.safeParse({ groupId: "group-1", sources }).success).toBe(true);
+    expect(
+      schema.safeParse({ groupId: "group-1", sources: [sources[0], sources[0]] }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        groupId: "group-1",
+        sources: [...sources, { botId: "older-bot", cursor: 0 }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it.each([false, true])(
+    "bounds receipt source resolution with cancellation %s",
+    async (cancel) => {
+      const actor: Actor = {
+        spaceId: "space-1",
+        userId: "user-1",
+        email: "user@rakazo.test",
+        isDeploymentOwner: false,
+      };
+      const botIds = [
+        "chief",
+        "scout",
+        "former-member",
+        "archived-sender",
+        "other-owner",
+        "older-sender",
+      ];
+      const abort = new AbortController();
+      const gates = botIds.map(() => Promise.withResolvers<void>());
+      const bot = (id: string) => ({
+        id,
+        thread: { id: `thread-${id}` },
+        runs: [],
+        archivedAt: id === "archived-sender" ? new Date() : null,
+      });
+      const findBot = vi.fn(
+        async ({
+          where,
+        }: {
+          where: { id: string; spaceId: string; userId: string; archivedAt?: null };
+        }) => {
+          await gates[botIds.indexOf(where.id)]!.promise;
+          if (
+            where.spaceId !== actor.spaceId ||
+            where.userId !== actor.userId ||
+            where.id === "other-owner"
+          )
+            return null;
+          return where.archivedAt === null && bot(where.id).archivedAt ? null : bot(where.id);
+        },
+      );
+      const follow = vi.fn((threadId: string, cursor: number) =>
+        (async function* () {
+          yield {
+            id: `event-${threadId}`,
+            threadId,
+            spaceId: actor.spaceId,
+            botId: threadId.slice(7),
+            seq: cursor + 1,
+            type: "thread.cleared" as const,
+            createdAt: new Date().toISOString(),
+            payload: {},
+          };
+        })(),
+      );
+      const client = createRouterClient(
+        createRouter({
+          prisma: {
+            chatGroup: {
+              findFirst: vi.fn(async ({ where }) =>
+                where.id === "group-1"
+                  ? {
+                      id: "group-1",
+                      thread: { id: "group-thread" },
+                      members: ["chief", "scout"].map((id) => ({ bot: bot(id) })),
+                    }
+                  : null,
+              ),
+            },
+            bot: { findFirst: findBot },
+          },
+          events: { follow },
+          env: {},
+        } as unknown as RouterDeps),
+        { context: { actor, signal: abort.signal } },
+      );
+      const stream = await client.threads.subscribeGroupPeerReplies({
+        groupId: "group-1",
+        sources: botIds.map((botId, cursor) => ({ botId, cursor })),
+      });
+      const next = stream.next();
+      await vi.waitFor(() => expect(findBot).toHaveBeenCalledTimes(4));
+      expect(follow).not.toHaveBeenCalled();
+      if (cancel) abort.abort();
+      for (const gate of gates) gate.resolve();
+      if (cancel) {
+        await expect(next).resolves.toMatchObject({ done: true });
+        expect(findBot).toHaveBeenCalledTimes(4);
+        expect(follow).not.toHaveBeenCalled();
+        return;
+      }
+      await expect(next).resolves.toMatchObject({ done: false });
+      expect(findBot).toHaveBeenCalledTimes(6);
+      expect(follow.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+        ["thread-chief", 0],
+        ["thread-scout", 1],
+        ["thread-former-member", 2],
+        ["thread-archived-sender", 3],
+        ["thread-older-sender", 5],
+      ]);
+      expect(
+        findBot.mock.calls.every(
+          ([{ where }]) => where.spaceId === actor.spaceId && where.userId === actor.userId,
+        ),
+      ).toBe(true);
+      await stream.return?.(undefined);
+      const unauthorized = await client.threads.subscribeGroupPeerReplies({
+        groupId: "other-group",
+        sources: [{ botId: "chief", cursor: 0 }],
+      });
+      await expect(unauthorized.next()).rejects.toBeDefined();
+      expect(findBot).toHaveBeenCalledTimes(6);
+    },
+  );
+
+  function threadStream(trigger = "bot_message") {
     vi.useFakeTimers();
     const queued: ProductEvent[] = [];
     let waiting: ((result: IteratorResult<ProductEvent>) => void) | undefined;
@@ -1257,7 +1390,7 @@ describe("thread stream authorization", () => {
         }),
       },
       run: {
-        findUnique: vi.fn().mockResolvedValue({ trigger: "bot_message" }),
+        findUnique: vi.fn().mockResolvedValue({ trigger }),
       },
     } as unknown as PrismaClient;
     const deps = {
@@ -1276,7 +1409,7 @@ describe("thread stream authorization", () => {
     const client = createRouterClient(createRouter(deps), {
       context: { actor, stillAuthorized },
     });
-    return { client, emit, follow, stillAuthorized };
+    return { client, emit, follow, stillAuthorized, findBot: prisma.bot.findFirst };
   }
 
   it("stops delivering a busy thread once the session is revoked", async () => {
@@ -1308,6 +1441,193 @@ describe("thread stream authorization", () => {
     await vi.advanceTimersByTimeAsync(HEARTBEAT_MS);
     await ended;
     expect(follow.return).toHaveBeenCalled();
+  });
+
+  it("keeps the heartbeat deadline when ordinary peer progress is filtered", async () => {
+    const { client, emit } = threadStream();
+    const stream = await client.threads.subscribe({ botId: "bot-1", cursor: -1 });
+    let frame: ProductEvent | undefined;
+    const next = stream.next().then((result) => {
+      frame = result.value;
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(HEARTBEAT_MS / 2);
+      emit(1, "progress", { type: "thread.progress", runId: "run-peer", payload: {} });
+      await vi.advanceTimersByTimeAsync(HEARTBEAT_MS / 2);
+      expect(frame?.type).toBe("heartbeat");
+    } finally {
+      await vi.advanceTimersByTimeAsync(HEARTBEAT_MS);
+      await next;
+      await stream.return?.(undefined);
+    }
+  });
+
+  it("keeps ticket replies visible in ordinary streams without forwarding execution details", async () => {
+    const { client, emit } = threadStream("tickets");
+    const stream = await client.threads.subscribe({ botId: "bot-1", cursor: -1 });
+    const text = { kind: "text", text: "Ticket result" };
+    emit(1, "result", { runId: "run-ticket", payload: { blocks: [text, { kind: "steps" }] } });
+    await expect(stream.next()).resolves.toMatchObject({
+      value: { seq: 1, payload: { blocks: [text] } },
+    });
+    await stream.return?.(undefined);
+  });
+
+  it("keeps ticket text from admitting new events to the receipt-only stream", async () => {
+    const { client, emit } = threadStream("tickets");
+    const stream = await client.threads.subscribe({
+      botId: "bot-1",
+      cursor: -1,
+      peerReceiptChangesOnly: true,
+    });
+    const receipt = { kind: "bot_message_received", text: "Reply" };
+    emit(1, "ticket result", {
+      runId: "run-ticket",
+      payload: { replyToMessageId: "other-send", blocks: [receipt, { kind: "text" }] },
+    });
+    emit(2, "ticket input", {
+      runId: "run-ticket",
+      payload: { replyToMessageId: "group-send", blocks: [receipt, { kind: "ask" }] },
+    });
+    await expect(stream.next()).resolves.toMatchObject({
+      value: { seq: 2, payload: { replyToMessageId: "group-send" } },
+    });
+    await stream.return?.(undefined);
+  });
+
+  it("preserves the older Web receipt subscription and filters its direct conversation", async () => {
+    const { client, emit, findBot } = threadStream();
+    const stream = await client.threads.subscribe({
+      botId: "bot-1",
+      cursor: -1,
+      peerReceiptChangesOnly: true,
+    });
+    const next = stream.next();
+    emit(1, "ordinary direct conversation");
+    emit(2, "reply", {
+      payload: {
+        replyToMessageId: "group-send",
+        blocks: [{ kind: "bot_message_received", text: "Reply" }],
+      },
+    });
+    expect((await next).value).toMatchObject({ seq: 2, type: "thread.message.created" });
+    expect(findBot).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "bot-1", spaceId: "workspace-1", userId: "user-1" } }),
+    );
+    const cleared = stream.next();
+    emit(3, "clear", { type: "thread.cleared", payload: { cancelledRunIds: ["run-1"] } });
+    expect((await cleared).value?.payload).toEqual({});
+    await stream.return?.(undefined);
+  });
+
+  it("keeps one group receipt stream for two senders and projects only receipt changes", async () => {
+    vi.useFakeTimers();
+    const actor: Actor = {
+      spaceId: "space-1",
+      userId: "user-1",
+      email: "user@rakazo.test",
+      isDeploymentOwner: false,
+    };
+    const sources = new Map(
+      ["chief", "scout"].map((botId) => {
+        const threadId = `thread-${botId}`;
+        let waiting = Promise.withResolvers<IteratorResult<ProductEvent>>();
+        const source = {
+          next: () => waiting.promise,
+          return: vi.fn(async () => ({ done: true as const, value: undefined })),
+        };
+        const emit = (
+          type: ProductEvent["type"],
+          seq: number,
+          payload: ProductEvent["payload"],
+        ) => {
+          const current = waiting;
+          waiting = Promise.withResolvers();
+          current.resolve({
+            done: false,
+            value: {
+              id: `event-${botId}-${seq}`,
+              botId,
+              spaceId: actor.spaceId,
+              threadId,
+              seq,
+              type,
+              createdAt: new Date().toISOString(),
+              payload,
+            },
+          });
+        };
+        return [threadId, { emit, source }] as const;
+      }),
+    );
+    const bot = (id: string) => ({
+      id,
+      archivedAt: null,
+      runs: [],
+      thread: { id: `thread-${id}` },
+    });
+    const follow = vi.fn((threadId: string) => sources.get(threadId)!.source);
+    const abort = new AbortController();
+    const client = createRouterClient(
+      createRouter({
+        prisma: {
+          chatGroup: {
+            findFirst: vi.fn(async () => ({
+              id: "group-1",
+              thread: { id: "group-thread" },
+              members: ["chief", "scout"].map((id) => ({ bot: bot(id) })),
+            })),
+          },
+          bot: { findFirst: vi.fn(async ({ where }) => bot(where.id)) },
+        },
+        events: { follow },
+        env: {},
+      } as unknown as RouterDeps),
+      { context: { actor, signal: abort.signal } },
+    );
+    const stream = await client.threads.subscribeGroupPeerReplies({
+      groupId: "group-1",
+      sources: [
+        { botId: "chief", cursor: 4 },
+        { botId: "scout", cursor: 7 },
+      ],
+    });
+    const heartbeat = stream.next();
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_MS / 2);
+    sources.get("thread-chief")!.emit("thread.progress", 5, {});
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_MS / 2);
+    await expect(heartbeat).resolves.toMatchObject({
+      value: { type: "heartbeat", threadId: "group-thread" },
+    });
+    expect(follow.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+      ["thread-chief", 4],
+      ["thread-scout", 7],
+    ]);
+
+    const clear = stream.next();
+    sources.get("thread-scout")!.emit("thread.cleared", 8, { cancelledRunIds: ["run-1"] });
+    await expect(clear).resolves.toMatchObject({
+      value: { type: "thread.cleared", botId: "scout", seq: 8 },
+    });
+    expect((await clear).value?.payload).toEqual({});
+    const reply = stream.next();
+    sources.get("thread-chief")!.emit("thread.message.created", 6, {
+      replyToMessageId: "receipt-1",
+      blocks: [{ kind: "bot_message_received", text: "Reply" }],
+    });
+    await expect(reply).resolves.toMatchObject({
+      value: {
+        type: "thread.message.created",
+        botId: "chief",
+        seq: 6,
+      },
+    });
+    expect((await reply).value?.payload).toEqual({ replyToMessageId: "receipt-1" });
+    const idle = stream.next();
+    await vi.advanceTimersByTimeAsync(0);
+    abort.abort();
+    await expect(idle).resolves.toMatchObject({ done: true });
+    for (const { source } of sources.values()) expect(source.return).toHaveBeenCalledOnce();
   });
 
   it("re-checks authorization before skipping filtered peer events", async () => {

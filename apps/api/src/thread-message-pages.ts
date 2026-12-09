@@ -88,6 +88,68 @@ const replySelection = {
   blocks: true,
 } as const;
 
+/** Return reply times only for identifiable sends in the authorized group transcript. */
+export async function loadGroupPeerReplies(
+  prisma: MessageDb,
+  groupThreadId: string,
+  directThreadId: string,
+  botId: string,
+  messageIds: string[],
+) {
+  const selection = { id: true, runId: true, blocks: true, createdAt: true } as const;
+  const sends = await withoutPeerRunMessages(
+    prisma,
+    await prisma.message.findMany({
+      where: { threadId: groupThreadId, botId, id: { in: messageIds }, role: "bot" },
+      select: selection,
+    }),
+  );
+  const peersBySend = new Map<string, string[]>();
+  for (const { id, blocks } of sends) {
+    const peers = (blocks as MessageBlock[]).flatMap((block) =>
+      block.kind === "bot_message_sent" ? [block.toBotId] : [],
+    );
+    if (peers.length > 0) peersBySend.set(id, peers);
+  }
+  if (peersBySend.size === 0) return [];
+  // The foreign key is indexed. No part of this query depends on the age of the reply.
+  const replies = await withoutPeerRunMessages(
+    prisma,
+    await prisma.message.findMany({
+      where: {
+        threadId: directThreadId,
+        role: "user",
+        replyToMessageId: { in: [...peersBySend.keys()] },
+      },
+      select: { ...selection, replyToMessageId: true },
+      orderBy: [{ createdAt: "desc" }, { seq: "desc" }],
+    }),
+  );
+  const latest = new Map<string, { messageId: string; peerBotId: string; repliedAt: string }>();
+  for (const { replyToMessageId, blocks, createdAt } of replies) {
+    if (!replyToMessageId) continue;
+    const peers = peersBySend.get(replyToMessageId) ?? [];
+    for (const block of blocks as MessageBlock[]) {
+      if (block.kind !== "bot_message_received") continue;
+      const peerBotId = block.fromBotId;
+      // A message ID cannot distinguish duplicate sends to the same peer in one row.
+      if (
+        peers.indexOf(peerBotId) === -1 ||
+        peers.indexOf(peerBotId) !== peers.lastIndexOf(peerBotId)
+      )
+        continue;
+      const key = JSON.stringify([replyToMessageId, peerBotId]);
+      if (!latest.has(key))
+        latest.set(key, {
+          messageId: replyToMessageId,
+          peerBotId,
+          repliedAt: createdAt.toISOString(),
+        });
+    }
+  }
+  return [...latest.values()];
+}
+
 export async function loadMessagePage(
   prisma: MessageDb,
   threadId: string,
