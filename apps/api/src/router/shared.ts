@@ -281,6 +281,7 @@ export interface RouterDeps {
     privacyPolicyUrl?: string;
     screenProxySecret: string;
     sandboxProvider: string;
+    allowDesktopHost?: boolean;
     gitSha?: string;
     updaterUrl?: string;
     updaterToken?: string;
@@ -365,8 +366,15 @@ export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
         Boolean(deps.env.deploymentModelHostCredentials),
       deps.env.defaultProvider,
     ),
-    computerHost: computerHostFor(setup.settings?.computerHost, deps.env.sandboxProvider),
-    canChooseHostComputer: actor.isDeploymentOwner && deps.env.sandboxProvider === "docker",
+    computerHost: computerHostFor(
+      setup.settings?.computerHost,
+      deps.env.sandboxProvider,
+      deps.env.allowDesktopHost,
+    ),
+    canChooseHostComputer:
+      actor.isDeploymentOwner &&
+      deps.env.sandboxProvider === "docker" &&
+      deps.env.allowDesktopHost !== false,
     sandboxProvider: deps.env.sandboxProvider,
     avatarStyle: user.avatarStyle === "organic" ? "organic" : "robot",
     timezone: user.timezone ?? null,
@@ -457,9 +465,11 @@ async function allowedThinkingLevels(
 export function computerHostFor(
   stored: string | null | undefined,
   sandboxProvider: string,
+  allowDesktopHost = true,
 ): "docker" | "this-mac" | null {
   if (sandboxProvider === "desktop") return "this-mac";
   if (sandboxProvider !== "docker") return null;
+  if (!allowDesktopHost) return "docker";
   if (stored === "this-mac" || stored === "docker") return stored;
   return null;
 }

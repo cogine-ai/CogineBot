@@ -81,7 +81,16 @@ export type WorkPoolGitHubCredential =
   | string
   | ((signal: AbortSignal) => Promise<InstallationToken>);
 
-export async function loadWorkPoolConfig(env: NodeJS.ProcessEnv, fetcher: typeof fetch = fetch) {
+export async function loadWorkPoolConfig(
+  env: NodeJS.ProcessEnv,
+  {
+    fetcher = fetch,
+    mcpStdioEnabled = env.MCP_STDIO_ENABLED === "true",
+  }: {
+    fetcher?: typeof fetch;
+    mcpStdioEnabled?: boolean;
+  } = {},
+) {
   const configFile = env.WORK_POOL_CONFIG_FILE?.trim();
   const envToken = env.WORK_POOL_GITHUB_TOKEN?.trim();
   const tokenFile = env.WORK_POOL_GITHUB_TOKEN_FILE?.trim();
@@ -111,6 +120,8 @@ export async function loadWorkPoolConfig(env: NodeJS.ProcessEnv, fetcher: typeof
     if (!installationId || !GITHUB_APP_ID.test(installationId))
       throw new Error("WORK_POOL_GITHUB_APP_INSTALLATION_ID must be a positive integer");
     if (!keyFile) throw new Error("WORK_POOL_GITHUB_APP_PRIVATE_KEY_FILE is required for App mode");
+    if (mcpStdioEnabled)
+      throw new Error("Work pool GitHub App authentication requires MCP_STDIO_ENABLED=false");
     const dataDir = env.DATA_DIR ?? "./data";
     const workspaceRoots = [
       join(dataDir, "homes"),

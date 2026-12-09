@@ -543,10 +543,14 @@ export function createRouter(deps: RouterDeps) {
     deployment: {
       get: authed.deployment.get.handler(async ({ context }) => {
         if (!context.actor.isDeploymentOwner) throw new ORPCError("FORBIDDEN");
-        return deploymentDto(deps.prisma, deps.env.sandboxProvider);
+        return deploymentDto(deps);
       }),
       update: authed.deployment.update.handler(async ({ context, input }) => {
         if (!context.actor.isDeploymentOwner) throw new ORPCError("FORBIDDEN");
+        if (input.computerHost === "this-mac" && deps.env.allowDesktopHost === false)
+          throw new ORPCError("BAD_REQUEST", {
+            message: "Work pool GitHub App authentication requires an isolated computer provider.",
+          });
         if (input.computerHost === "this-mac" && deps.env.sandboxProvider !== "docker") {
           throw new ORPCError("BAD_REQUEST", {
             message:
@@ -578,7 +582,7 @@ export function createRouter(deps: RouterDeps) {
             },
           }),
         );
-        return deploymentDto(deps.prisma, deps.env.sandboxProvider);
+        return deploymentDto(deps);
       }),
     },
     updater: {
@@ -2261,7 +2265,8 @@ function requireBilling(deps: RouterDeps): BillingService {
   return deps.billing;
 }
 
-async function deploymentDto(prisma: PrismaClient, sandboxProvider: string) {
+async function deploymentDto({ prisma, env }: Pick<RouterDeps, "prisma" | "env">) {
+  const { sandboxProvider, allowDesktopHost = true } = env;
   const settings = await runAsSystem("read deployment settings", () =>
     prisma.deploymentSettings.findUnique({ where: { id: "default" } }),
   );
@@ -2274,8 +2279,8 @@ async function deploymentDto(prisma: PrismaClient, sandboxProvider: string) {
     hasDeploymentModelCredential: Boolean(settings?.deploymentModelCredentialCipher),
     defaultProvider: settings?.defaultModelProvider ?? null,
     defaultModel: settings?.defaultModelId ?? null,
-    computerHost: computerHostFor(settings?.computerHost, sandboxProvider),
-    canChooseHostComputer: sandboxProvider === "docker",
+    computerHost: computerHostFor(settings?.computerHost, sandboxProvider, allowDesktopHost),
+    canChooseHostComputer: allowDesktopHost && sandboxProvider === "docker",
     sandboxProvider,
   };
 }

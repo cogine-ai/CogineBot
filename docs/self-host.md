@@ -80,6 +80,9 @@ Choose one authentication method for all work pool services.
    regular file with mode `0600`. Mount it where only the work pool service can
    read it, outside Bot homes, project workspaces, and any repository checkouts
    accessible to Bots. A symbolic link to the key file is rejected.
+   Use isolated computers and leave `MCP_STDIO_ENABLED` off. App mode excludes
+   service-host execution (`SANDBOX_PROVIDER=desktop` and **This Mac**). Keep the
+   key out of any filesystem mounted into a Bot computer or tool process.
 
 ```dotenv
 WORK_POOL_GITHUB_APP_ID=12345
@@ -103,6 +106,7 @@ Restart the work pool services after changing their configuration or credentials
 
 Bots can read Projects cards and post comments. Issue comments inherit the
 issue's visibility, and draft comments are appended to the draft body. Bots can also comment on PRs linked to an issue.
+If a linked PR URL is redacted, use the PR number in `work_pool_comment`.
 Writes check the current board state. If an operation could not be verified,
 read the card before trying again. Comment markers prevent duplicate posts when
 retrying the same action.

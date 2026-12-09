@@ -25,6 +25,19 @@ const ctx = {
 };
 
 describe("host-aware sandbox", () => {
+  it("keeps both new and existing computers off the service host when desktop execution is disabled", async () => {
+    const findUnique = vi.fn().mockResolvedValue({ computerHost: "this-mac" });
+    const prisma = { deploymentSettings: { findUnique } } as unknown as PrismaClient;
+    const options = { dataDir: "/unused", prisma, allowDesktopHost: false };
+    expect(() => createRunSandbox("desktop", options)).toThrow(/isolated computer provider/);
+    const sandbox = createRunSandbox("docker", options);
+    expect(sandbox).not.toBeInstanceOf(HostAwareSandbox);
+    expect(
+      sandbox.providerForPower?.({ id: "old", botId: "bot", kind: "desktop", providerRef: "old" }),
+    ).toBeUndefined();
+    expect(sandbox.providerAuthority?.("desktop")).toBeUndefined();
+    expect(findUnique).not.toHaveBeenCalled();
+  });
   it("retires through the recorded provider when its original configuration is still available", async () => {
     vi.spyOn(E2BSandboxProvider.prototype, "inspectPowerState").mockResolvedValue("stopped");
     const destroyed = vi

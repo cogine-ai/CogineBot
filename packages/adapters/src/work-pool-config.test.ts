@@ -36,12 +36,20 @@ describe("work pool credentials", () => {
     configureApp();
     await writeFile(keyFile, pem, { mode: 0o600 });
     const fetcher = vi.fn<typeof fetch>();
-    await expect(loadWorkPoolConfig(env, fetcher)).resolves.toMatchObject({
+    await expect(loadWorkPoolConfig(env, { fetcher })).resolves.toMatchObject({
       config: fixtureConfig,
       credential: expect.any(Function),
     });
     expect(fetcher).not.toHaveBeenCalled();
     expect(Object.keys(env)).toEqual(["WORK_POOL_CONFIG_FILE"]);
+  });
+
+  it("rejects persistent App credentials with hosted stdio tools", async () => {
+    configureApp();
+    await writeFile(keyFile, pem, { mode: 0o600 });
+    await expect(loadWorkPoolConfig(env, { mcpStdioEnabled: true })).rejects.toThrow(
+      "MCP_STDIO_ENABLED",
+    );
   });
 
   it.each(["env", "file"])(
@@ -53,7 +61,7 @@ describe("work pool credentials", () => {
         await writeFile(keyFile, `${token}\n`, { mode: 0o600 });
         env.WORK_POOL_GITHUB_TOKEN_FILE = keyFile;
       }
-      await expect(loadWorkPoolConfig(env)).resolves.toMatchObject({
+      await expect(loadWorkPoolConfig(env, { mcpStdioEnabled: true })).resolves.toMatchObject({
         config: fixtureConfig,
         credential: token,
       });

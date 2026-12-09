@@ -80,6 +80,7 @@ describePostgres.each(["token", "app"])("GitHub Projects board (%s)", (mode) => 
     });
 
     const items: ReturnType<typeof makeItem>[] = [];
+    const linkedPullRequest = makeItem("pr-101", stages.review).content;
     const failStageWrite = false;
     let publicProject = false;
     let failReadAfterStageWriteOnce = false;
@@ -145,19 +146,30 @@ describePostgres.each(["token", "app"])("GitHub Projects board (%s)", (mode) => 
           });
         }
         case "WorkPoolAddComment": {
-          const entry = items.find(({ content }) => content.id === input.subjectId)!;
-          entry.content.comments.totalCount += 1;
-          entry.content.comments.nodes.push({
-            id: `c-${entry.content.comments.totalCount}`,
+          const isPullRequest = input.subjectId === linkedPullRequest.id;
+          const target = isPullRequest
+            ? linkedPullRequest
+            : items.find(({ content }) => content.id === input.subjectId)!.content;
+          target.comments.totalCount += 1;
+          target.comments.nodes.push({
+            id: `c-${target.comments.totalCount}`,
             body: input.body,
             createdAt: currentClock.toISOString(),
             updatedAt: currentClock.toISOString(),
             author: { login: "bot" },
           });
+          const url = isPullRequest
+            ? `https://github.com/${repository}/pull/101#issuecomment-1`
+            : undefined;
           return Response.json({
-            data: { addComment: { commentEdge: { node: { id: "c" } } } },
+            data: { addComment: { commentEdge: { node: { id: "c", url } } } },
           });
         }
+        case "WorkPoolPullRequest":
+          expect(variables.number).toBe(101);
+          return Response.json({
+            data: { repository: { nameWithOwner: repository, pullRequest: linkedPullRequest } },
+          });
         default:
           throw new Error(`Unexpected GraphQL operation: ${query}`);
       }
@@ -317,6 +329,13 @@ describePostgres.each(["token", "app"])("GitHub Projects board (%s)", (mode) => 
         commented: true,
       });
       expect(items[0]!.content.comments.nodes).toHaveLength(1);
+      expect(
+        await work.tool(coding, "work_pool_comment", { ...comment, pullRequest: 101 }),
+      ).toEqual({
+        commented: true,
+        url: `https://github.com/${displayRepository}/pull/101#issuecomment-1`,
+      });
+      expect(linkedPullRequest.comments.nodes).toHaveLength(1);
       const holding = await prisma.scratchpadItem.create({
         data: { spaceId, userId, botId: coding.botId, title: "Existing board link" },
       });

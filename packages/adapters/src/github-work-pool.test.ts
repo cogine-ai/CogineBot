@@ -132,7 +132,7 @@ describe("GitHub App work pool transport", () => {
           WORK_POOL_GITHUB_APP_INSTALLATION_ID: "88",
           WORK_POOL_GITHUB_APP_PRIVATE_KEY_FILE: keyFile,
         },
-        fetcher,
+        { fetcher },
       );
       if (!loaded) throw new Error("Expected a configured work pool");
       return new GitHubWorkPool(loaded.config, loaded.credential, fetcher);
