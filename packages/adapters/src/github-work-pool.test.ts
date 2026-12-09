@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { GitHubWorkPool } from "./github-work-pool.js";
 import { parseWorkPoolConfig } from "./work-pool-config.js";
-import { workPoolCommentMarker } from "./work-pool-provider.js";
+import { WorkPoolPlacementChanged, workPoolCommentMarker } from "./work-pool-provider.js";
 
 const config = parseWorkPoolConfig({
   organization: "fixture",
@@ -103,5 +103,35 @@ describe("GitHub work pool transport", () => {
     const board = new GitHubWorkPool(config, "fixture-token", fetcher);
     await expect(board.hasComment("item", key, AbortSignal.timeout(5_000))).resolves.toBe(true);
     expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it("checks the latest draft body before retrying a rejected comment", async () => {
+    const content = { __typename: "DraftIssue", id: "draft", body: "Draft description" };
+    const node = { id: "item", project, stage: null, owner: null, content };
+    let writes = 0;
+    const board = new GitHubWorkPool(config, "fixture-token", async (_url, request) => {
+      const { query } = JSON.parse(String(request?.body));
+      if (query.startsWith("query WorkPoolProject"))
+        return Response.json({ data: { organization: { projectV2: project } } });
+      if (query.startsWith("query WorkPoolItem")) return Response.json({ data: { node } });
+      if (!query.startsWith("mutation WorkPoolDraftComment"))
+        throw new Error("Unexpected operation");
+      writes++;
+      content.body = "Concurrent edit";
+      return new Response(null, { status: 429, headers: { "retry-after": "0" } });
+    });
+    await expect(
+      board.comment(
+        "item",
+        { author: "Bot", body: "Update", key: "a".repeat(64), recover: true },
+        {
+          expected: { stage: "", stageVersion: "", owner: null, ownerVersion: null },
+          check: async () => {},
+        },
+        AbortSignal.timeout(5_000),
+      ),
+    ).rejects.toBeInstanceOf(WorkPoolPlacementChanged);
+    expect(writes).toBe(1);
+    expect(content.body).toBe("Concurrent edit");
   });
 });

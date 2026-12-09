@@ -20,6 +20,7 @@ import {
   matchesWorkPoolPlacement,
   WORK_POOL_COMMENT_SUFFIX,
   WorkPoolCommentTargetInvalid,
+  WorkPoolCommentUnverified,
   WorkPoolPlacementChanged,
   WorkPoolRequestError,
 } from "./work-pool-provider.js";
@@ -28,6 +29,7 @@ import type { WorkPoolTool } from "./work-pool-tools.js";
 export type { WorkPoolItem, WorkPoolProvider } from "./work-pool-provider.js";
 
 const TOOL_MS = 12 * 60_000;
+const COMMENT_TOOL_MS = 45_000;
 const LOCK_WAIT_MS = 15_000;
 const LOCK_RETRY_MS = 250;
 
@@ -494,8 +496,11 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
     bindingId?: string,
     stopping?: AbortSignal,
   ) {
+    const standaloneComment = name === "work_pool_comment";
+    const budget = standaloneComment ? COMMENT_TOOL_MS : TOOL_MS;
+    let postedComment = false;
     try {
-      const result = await locked(TOOL_MS, stopping, async (tx, signal) => {
+      const result = await locked(budget, stopping, async (tx, signal) => {
         const report = await messageAssignment(tx, run);
         const actor = report ? undefined : await authorizedBoardRun(tx, run);
         if (!actor && !report) return { error: "This run has no work pool access" };
@@ -616,16 +621,20 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
           ? legacyKey
           : stableKey;
         let posted: { url: string } | undefined;
-        if (pullRequest !== undefined || !(await provider.hasComment(itemId, key, signal))) {
+        if (standaloneComment || !(await provider.hasComment(itemId, key, signal))) {
           posted = await provider.comment(
             itemId,
-            { author, body, key, pullRequest },
+            { author, body, key, pullRequest, recover: standaloneComment },
             guard(item),
             signal,
           );
+          postedComment = standaloneComment;
         }
-        if (!(await provider.hasComment(itemId, key, signal, pullRequest))) {
-          return { error: "Could not verify the comment on GitHub", status: "needs_verification" };
+        if (!standaloneComment && !(await provider.hasComment(itemId, key, signal, pullRequest))) {
+          return {
+            error: "Could not verify the comment on GitHub",
+            status: "needs_verification",
+          };
         }
         if (!target) {
           if (!report && entry?.itemId === itemId && entry.runId) {
@@ -657,7 +666,10 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
           throw new WorkPoolPlacementChanged();
         if (entry?.itemId === itemId && entry.runId) {
           const result = Object.entries(config.stages).find(([, stage]) => stage === target)?.[0];
-          await tx.run.updateMany({ where: { id: entry.runId }, data: { workPoolResult: result } });
+          await tx.run.updateMany({
+            where: { id: entry.runId },
+            data: { workPoolResult: result },
+          });
         }
         return { stage: latest.stage, owner: latest.owner };
       });
@@ -666,12 +678,50 @@ export function createWorkPoolTools({ config, provider, prisma, events }: WorkPo
       if (notice) await events.notify(notice.threadId, notice.seq).catch(() => undefined);
       return response;
     } catch (error) {
-      if (error instanceof WorkPoolCommentTargetInvalid) return { error: error.message };
+      if (error instanceof WorkPoolCommentTargetInvalid)
+        return { error: error.message, ...(standaloneComment && { status: "not_sent" }) };
       logger.warn("Work pool tool failed", {
         "run.id": run.id,
         tool: name,
-        outcome: diagnostic(error),
+        outcome: diagnostic(error instanceof WorkPoolCommentUnverified ? error.cause : error),
       });
+      if (standaloneComment) {
+        const rejection = error instanceof WorkPoolRequestError ? error.rejection : undefined;
+        const notSent = (message: string) => ({ error: message, status: "not_sent" });
+        switch (rejection) {
+          case "permission":
+            return notSent(
+              "GitHub denied permission to comment. Check the work pool connection's access to the target.",
+            );
+          case "unavailable":
+            return notSent(
+              "The GitHub comment target is unavailable. Check its link and the work pool connection's access.",
+            );
+          case "conflict":
+            return notSent(
+              "GitHub rejected the comment due to a conflict. Read the work pool item and check the target.",
+            );
+          case "invalid":
+            return notSent("GitHub rejected the comment. Check the comment and target.");
+          case "rate_limited":
+            return notSent(
+              "GitHub rate limited the comment. The retry budget ended. Try after the rate limit resets.",
+            );
+        }
+        if (error instanceof WorkPoolPlacementChanged)
+          return notSent(
+            "The work pool item or run changed before posting. Read the item and check the current assignment.",
+          );
+        if (!postedComment && !(error instanceof WorkPoolCommentUnverified))
+          return notSent(
+            "Could not check the GitHub comment target. Read the work pool item before submitting a comment.",
+          );
+        return {
+          error:
+            "Could not verify whether GitHub posted the comment. Check the original target before deciding what to do next.",
+          status: "needs_verification",
+        };
+      }
       return {
         error: "Could not confirm the work pool operation. Read the board for its current state.",
         status: "needs_verification",

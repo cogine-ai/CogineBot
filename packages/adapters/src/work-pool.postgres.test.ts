@@ -79,6 +79,14 @@ describePostgres("Shared GitHub Projects board", () => {
     let failReadAfterStageWriteOnce = false;
     let failNextItemRead = false;
     let changeStageOnOwnerClear = false;
+    let rejectComment: (() => Response | undefined) | undefined;
+    let afterComment: (() => never) | undefined;
+    const commentAttempts: { at: number; subject: string }[] = [];
+    const receiptTargets: string[] = [];
+    const linkedPullRequest = {
+      id: "fixture-original-pr",
+      comments: makeItem("1", "").content.comments,
+    };
     const events = { notify: vi.fn(async () => {}) };
     // 10:00 Asia/Shanghai on 2026-12-07 (Monday)
     const currentClock = new Date("2026-12-07T02:00:00.000Z");
@@ -139,17 +147,44 @@ describePostgres("Shared GitHub Projects board", () => {
           });
         }
         case "WorkPoolAddComment": {
-          const entry = items.find(({ content }) => content.id === input.subjectId)!;
-          entry.content.comments.totalCount += 1;
-          entry.content.comments.nodes.push({
-            id: `c-${entry.content.comments.totalCount}`,
+          commentAttempts.push({ at: performance.now(), subject: input.subjectId });
+          const rejection = rejectComment?.();
+          if (rejection) return rejection;
+          const comments =
+            input.subjectId === linkedPullRequest.id
+              ? linkedPullRequest.comments
+              : items.find(({ content }) => content.id === input.subjectId)!.content.comments;
+          comments.totalCount += 1;
+          comments.nodes.push({
+            id: `c-${comments.totalCount}`,
             body: input.body,
             createdAt: currentClock.toISOString(),
             updatedAt: currentClock.toISOString(),
             author: { login: "bot" },
           });
+          afterComment?.();
           return Response.json({
             data: { addComment: { commentEdge: { node: { id: "c" } } } },
+          });
+        }
+        case "WorkPoolPullRequest":
+          return Response.json({
+            data: {
+              repository: {
+                nameWithOwner: "fixture/repo",
+                pullRequest: variables.number === 103 ? linkedPullRequest : null,
+              },
+            },
+          });
+        case "WorkPoolCommentReceipt": {
+          receiptTargets.push(variables.id);
+          return Response.json({
+            data: {
+              node:
+                variables.id === linkedPullRequest.id
+                  ? linkedPullRequest
+                  : (items.find(({ content }) => content.id === variables.id)?.content ?? null),
+            },
           });
         }
         default:
@@ -365,6 +400,116 @@ describePostgres("Shared GitHub Projects board", () => {
         owner: null,
       });
       expect(items[2]!.content.comments.nodes).toHaveLength(1);
+      for (const [status, reason] of [
+        [403, /permission/i],
+        [404, /unavailable/i],
+        [409, /conflict/i],
+      ] as const) {
+        rejectComment = () => new Response(null, { status });
+        const requests = commentAttempts.length;
+        expect(
+          await work.tool(general, "work_pool_comment", {
+            itemId: "103",
+            pullRequest: 103,
+            body: "Refused",
+          }),
+        ).toMatchObject({ error: expect.stringMatching(reason), status: "not_sent" });
+        expect(commentAttempts).toHaveLength(requests + 1);
+        expect(receiptTargets).toEqual([]);
+      }
+      rejectComment = undefined;
+      expect(items[2]!.content.comments.nodes).toHaveLength(1);
+      expect(
+        await work.tool(general, "work_pool_comment", { itemId: "103", body: "New update" }),
+      ).toMatchObject({ commented: true });
+
+      const comment = (body: string, pullRequest?: number) =>
+        work.tool(general, "work_pool_comment", {
+          itemId: "103",
+          body,
+          pullRequest,
+        });
+      rejectComment = () =>
+        Response.json({
+          data: { addComment: null },
+          errors: [{ type: "FORBIDDEN", path: ["addComment"], message: fakeToken }],
+        });
+      const forbidden = await comment("GraphQL denied", 103);
+      expect(forbidden).toMatchObject({
+        status: "not_sent",
+        error: expect.stringMatching(/permission/i),
+      });
+      expect(JSON.stringify(forbidden)).not.toContain(fakeToken);
+      expect(receiptTargets).toEqual([]);
+
+      let requests = commentAttempts.length;
+      rejectComment = () =>
+        commentAttempts.length === requests + 1
+          ? new Response(null, { status: 429, headers: { "retry-after": "1" } })
+          : undefined;
+      expect(await comment("Wait for the rate limit")).toMatchObject({ commented: true });
+      expect(commentAttempts).toHaveLength(requests + 2);
+      expect(
+        commentAttempts[requests + 1]!.at - commentAttempts[requests]!.at,
+      ).toBeGreaterThanOrEqual(985);
+
+      requests = commentAttempts.length;
+      rejectComment = () =>
+        Response.json({ errors: [{ type: "RATE_LIMITED" }] }, { headers: { "retry-after": "0" } });
+      expect(await comment("Repeated rate limit")).toMatchObject({
+        status: "not_sent",
+        error: expect.stringMatching(/retry budget/i),
+      });
+      expect(commentAttempts).toHaveLength(requests + 3);
+
+      requests = commentAttempts.length;
+      rejectComment = () =>
+        Response.json(
+          { data: { addComment: null }, errors: [{ type: "RATE_LIMITED" }] },
+          { headers: { "retry-after": "0" } },
+        );
+      expect(await comment("Partial response")).toMatchObject({ status: "needs_verification" });
+      expect(commentAttempts).toHaveLength(requests + 1);
+      expect(receiptTargets).toEqual(["content-103"]);
+
+      requests = commentAttempts.length;
+      rejectComment = () => {
+        throw new DOMException("fixture timeout", "TimeoutError");
+      };
+      expect(await comment("Unconfirmed timeout")).toMatchObject({
+        status: "needs_verification",
+        error: expect.stringMatching(/original target/i),
+      });
+      expect(commentAttempts).toHaveLength(requests + 1);
+      expect(receiptTargets).toEqual(["content-103", "content-103"]);
+
+      requests = commentAttempts.length;
+      rejectComment = undefined;
+      afterComment = () => {
+        items[2]!.content.body = "Changed the link to https://github.com/fixture/repo/pull/105";
+        throw new TypeError("fixture connection lost after commit");
+      };
+      expect(await comment("PR comment with a lost response", 103)).toMatchObject({
+        commented: true,
+      });
+      expect(commentAttempts).toHaveLength(requests + 1);
+      expect(receiptTargets.at(-1)).toBe(linkedPullRequest.id);
+      expect(linkedPullRequest.comments.nodes).toHaveLength(1);
+      afterComment = undefined;
+      expect(await comment("Independent comment after errors")).toMatchObject({ commented: true });
+      expect(
+        await prisma.workPoolDispatch.findFirst({ where: { poolId, itemId: "103" } }),
+      ).toBeNull();
+
+      requests = commentAttempts.length;
+      const startedAt = performance.now();
+      rejectComment = () => new Response(null, { status: 429, headers: { "retry-after": "120" } });
+      expect(await comment("Rate limit longer than the budget")).toMatchObject({
+        status: "not_sent",
+        error: expect.stringMatching(/retry budget/i),
+      });
+      expect(commentAttempts).toHaveLength(requests + 1);
+      expect(performance.now() - startedAt).toBeLessThan(5_000);
       expect(
         await work.tool({ ...general, fence: 0 }, "work_pool_claim", { itemId: "101" }),
       ).toHaveProperty("error");

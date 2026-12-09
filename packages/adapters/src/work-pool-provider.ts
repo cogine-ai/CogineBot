@@ -5,11 +5,18 @@ export type WorkPoolComment = {
   at: string;
 };
 
+export type WorkPoolRejection =
+  | "permission"
+  | "unavailable"
+  | "conflict"
+  | "invalid"
+  | "rate_limited";
+
 export class WorkPoolRequestError extends Error {
   constructor(
     readonly reason: "network" | "rate_limited" | "http" | "graphql" | "invalid_response",
     readonly status?: number,
-    readonly rejected = false,
+    readonly rejection?: WorkPoolRejection,
   ) {
     super(`GitHub Projects request failed (${reason}${status ? ` HTTP ${status}` : ""})`);
   }
@@ -48,12 +55,16 @@ export class WorkPoolHandoffCommentMissing extends Error {}
 /** The requested comment target is not valid for this item. Raised before anything is sent. */
 export class WorkPoolCommentTargetInvalid extends Error {}
 
+export class WorkPoolCommentUnverified extends Error {}
+
 export type WorkPoolCommentInput = {
   key: string;
   author: string;
   body: string;
   /** Post on a pull request linked from the item instead of on the item itself. */
   pullRequest?: string | number;
+  /** Recover a standalone comment independently of a compound handoff. */
+  recover?: boolean;
 };
 
 export type WorkPoolItem = {
