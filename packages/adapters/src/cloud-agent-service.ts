@@ -127,10 +127,26 @@ export async function executeCloudAgentTool(
         return { error: "Wait for the current cloud agent operation to finish." };
       }
       const { id: _id, ...followup } = cloudAgentReplySchema.parse(args);
+      const sourceRun = await deps.prisma.run.findFirst({
+        where: {
+          id: run.id,
+          spaceId: context.spaceId,
+          userId: context.userId,
+          botId: context.botId,
+          threadId: run.threadId,
+        },
+        select: { ownerMessageIds: true, sourceMessageId: true },
+      });
+      const ownerReferences = sourceRun
+        ? [...sourceRun.ownerMessageIds, sourceRun.sourceMessageId].filter((id): id is string =>
+            Boolean(id),
+          )
+        : [];
       const updated = await deps.prisma.cloudAgent.updateMany({
         where: { id: agent.id, version: agent.version },
         data: {
           followup,
+          ...(ownerReferences.length && { ownerMessageIds: { push: ownerReferences } }),
           followupReviewEffectId: autoReviewedEffectId ?? null,
           followupReviewGeneration: autoReviewedEffectId ? agent.generation + 1 : null,
           followupDispatching: false,

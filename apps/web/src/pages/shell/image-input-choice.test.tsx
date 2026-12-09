@@ -95,6 +95,26 @@ it("ignores a late capability answer after the actual recipient changes", async 
   });
 });
 
+it("refreshes image capability when the reply changes to an older question", async () => {
+  vi.mocked(rpc.threads.imageInput)
+    .mockResolvedValueOnce({ status: "unsupported" })
+    .mockResolvedValueOnce({ status: "supported" });
+  const target = { botId: "bot-a", text: "Inspect invoice" };
+  await act(async () =>
+    root.render(<ImageInputChoice {...props} target={{ ...target, replyToMessageId: "newer" }} />),
+  );
+  await settlePreview();
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(
+    "This model cannot see images",
+  );
+  await act(async () =>
+    root.render(<ImageInputChoice {...props} target={{ ...target, replyToMessageId: "older" }} />),
+  );
+  await settlePreview();
+  expect(rpc.threads.imageInput).toHaveBeenLastCalledWith({ ...target, replyToMessageId: "older" });
+  expect(container.querySelector('[role="status"]')?.textContent).toBe("Can see images");
+});
+
 it("opens settings for the actual blocked group recipient", async () => {
   vi.mocked(rpc.threads.imageInput).mockResolvedValue({ status: "unsupported", botId: "bot-b" });
   const onChooseModel = vi.fn();

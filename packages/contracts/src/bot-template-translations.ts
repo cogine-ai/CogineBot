@@ -36,7 +36,7 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "product-v1": [
       "Product",
       "Turn ideas into requirements and verify the result",
-      "Clarify ideas, research options, write requirements for development, and verify the resulting user experience.",
+      "Clarify ideas, research and propose options, and check that the result meets the requirements.",
       "Search isn't working well for me. Help me figure out what to improve.",
     ],
     "coding-v1": [
@@ -48,13 +48,13 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "review-v1": [
       "Review",
       "Review code changes",
-      "Review PRs against requirements, give a verdict, and send reproducible issues back to development.",
+      "Review PRs against requirements and report the verdict and reproducible issues.",
       "Review this PR against the requirements and list issues that affect the outcome.",
     ],
     "testing-v1": [
       "Testing",
       "Independently verify changes and report issues",
-      "Check submitted changes against each acceptance criterion and report the results to the requester.",
+      "Check changes against the acceptance criteria and provide reproducible results.",
       "Verify this change against the agreed behavior and give me reproducible test results.",
     ],
   },
@@ -83,7 +83,7 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "product-v1": [
       "Produkt",
       "Aus Ideen Anforderungen ableiten und das Ergebnis prüfen",
-      "Ideen klären, Optionen recherchieren, Anforderungen für die Entwicklung schreiben und das Nutzererlebnis prüfen.",
+      "Ideen klären, Optionen recherchieren und vorschlagen und prüfen, ob das Ergebnis die Anforderungen erfüllt.",
       "Die Suche funktioniert für mich nicht gut. Hilf mir herauszufinden, was sich verbessern lässt.",
     ],
     "coding-v1": [
@@ -95,13 +95,13 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "review-v1": [
       "Code-Review",
       "Codeänderungen prüfen",
-      "PRs an den Anforderungen messen, ein Urteil abgeben und reproduzierbare Probleme an die Entwicklung melden.",
+      "PRs anhand der Anforderungen prüfen und das Urteil sowie reproduzierbare Probleme erläutern.",
       "Prüfe diesen PR anhand der Anforderungen und liste Probleme auf, die das Ergebnis beeinflussen.",
     ],
     "testing-v1": [
       "Test",
       "Änderungen unabhängig prüfen und Probleme melden",
-      "Änderungen anhand aller Abnahmekriterien prüfen und das Ergebnis der anfragenden Person melden.",
+      "Änderungen anhand der Abnahmekriterien prüfen und reproduzierbare Ergebnisse liefern.",
       "Prüfe diese Änderung anhand des vereinbarten Verhaltens und gib mir reproduzierbare Testergebnisse.",
     ],
   },
@@ -130,7 +130,7 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "product-v1": [
       "Producto",
       "Convertir ideas en requisitos y verificar el resultado",
-      "Aclara las ideas, investiga opciones, redacta requisitos para desarrollo y comprueba la experiencia de uso.",
+      "Aclara ideas, investiga y propone opciones, y comprueba si el resultado cumple los requisitos.",
       "La búsqueda no me funciona bien. Ayúdame a decidir cómo mejorarla.",
     ],
     "coding-v1": [
@@ -142,13 +142,13 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "review-v1": [
       "Revisión",
       "Revisar cambios de código",
-      "Revisa las PR según los requisitos, da un veredicto y comunica a desarrollo los problemas reproducibles.",
+      "Revisa las PR según los requisitos e indica el veredicto y los problemas reproducibles.",
       "Revisa esta PR según los requisitos y enumera los problemas que afecten al resultado.",
     ],
     "testing-v1": [
       "Pruebas",
       "Verificar cambios de forma independiente e informar de problemas",
-      "Comprueba los cambios según cada criterio de aceptación y comunica los resultados a quien los solicitó.",
+      "Comprueba los cambios según los criterios de aceptación y aporta resultados reproducibles.",
       "Comprueba este cambio según el comportamiento acordado y dame resultados de pruebas reproducibles.",
     ],
   },
@@ -177,7 +177,7 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "product-v1": [
       "Produit",
       "Transformer les idées en exigences et vérifier le résultat",
-      "Clarifie les idées, étudie les options, rédige les exigences pour le développement et vérifie l'expérience utilisateur.",
+      "Clarifie les idées, étudie et propose des options, puis vérifie que le résultat répond aux exigences.",
       "La recherche ne fonctionne pas bien pour moi. Aide-moi à trouver comment l'améliorer.",
     ],
     "coding-v1": [
@@ -189,13 +189,13 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "review-v1": [
       "Revue",
       "Examiner les modifications du code",
-      "Examine les PR au regard des exigences, donne un verdict et renvoie les problèmes reproductibles au développement.",
+      "Examine les PR au regard des exigences et présente le verdict et les problèmes reproductibles.",
       "Examine cette PR au regard des exigences et liste les problèmes qui influent sur le résultat.",
     ],
     "testing-v1": [
       "Tests",
       "Vérifier les modifications de façon indépendante et signaler les problèmes",
-      "Vérifie les modifications selon chaque critère d'acceptation et communique les résultats au demandeur.",
+      "Vérifie les modifications selon les critères d'acceptation et fournit des résultats reproductibles.",
       "Vérifie cette modification selon le comportement convenu et donne-moi des résultats reproductibles.",
     ],
   },
@@ -224,7 +224,7 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "product-v1": [
       "उत्पाद",
       "विचारों को आवश्यकताओं में बदलें और परिणाम जाँचें",
-      "विचार स्पष्ट करें, विकल्पों पर शोध करें, विकास के लिए आवश्यकताएं लिखें और उपयोगकर्ता अनुभव जाँचें।",
+      "विचार स्पष्ट करें, विकल्पों पर शोध करके सुझाव दें और जाँचें कि परिणाम आवश्यकताओं को पूरा करता है।",
       "खोज मेरे लिए अच्छी तरह काम नहीं कर रही। सुधार का तरीका खोजने में मदद करें।",
     ],
     "coding-v1": [
@@ -236,13 +236,13 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "review-v1": [
       "समीक्षा",
       "कोड बदलावों की समीक्षा करें",
-      "आवश्यकताओं के अनुसार PR की समीक्षा करें, निष्कर्ष दें और दोहराई जा सकने वाली समस्याएं विकास टीम को बताएं।",
+      "आवश्यकताओं के अनुसार PR की समीक्षा करें और निष्कर्ष व दोहराई जा सकने वाली समस्याएं बताएं।",
       "आवश्यकताओं के अनुसार इस PR की समीक्षा करें और परिणाम पर असर डालने वाली समस्याएं बताएं।",
     ],
     "testing-v1": [
       "परीक्षण",
       "बदलावों की स्वतंत्र जाँच करें और समस्याएं बताएं",
-      "हर स्वीकृति मानदंड के अनुसार बदलाव जाँचें और अनुरोधकर्ता को परिणाम दें।",
+      "स्वीकृति मानदंडों के अनुसार बदलाव जाँचें और दोहराए जा सकने वाले परिणाम दें।",
       "तय व्यवहार के अनुसार इस बदलाव की जाँच करें और दोहराए जा सकने वाले परिणाम दें।",
     ],
   },
@@ -271,7 +271,7 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "product-v1": [
       "제품",
       "아이디어를 요구 사항으로 정리하고 결과 검증",
-      "아이디어를 구체화하고 옵션을 조사한 뒤 개발 요구 사항을 작성하고 사용자 경험을 검증합니다.",
+      "아이디어를 구체화하고 옵션을 조사해 제안한 뒤 결과가 요구 사항을 충족하는지 확인합니다.",
       "검색이 불편해요. 어떻게 개선하면 좋을지 알아봐 주세요.",
     ],
     "coding-v1": [
@@ -283,13 +283,13 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "review-v1": [
       "리뷰",
       "코드 변경 검토",
-      "요구 사항을 기준으로 PR을 검토하고 결론과 재현 가능한 문제를 개발 담당자에게 전달합니다.",
+      "요구 사항에 따라 PR을 검토하고 결론과 재현 가능한 문제를 설명합니다.",
       "요구 사항에 따라 이 PR을 검토하고 결과에 영향을 주는 문제를 알려 주세요.",
     ],
     "testing-v1": [
       "테스트",
       "변경을 독립적으로 검증하고 문제 보고",
-      "각 인수 기준에 따라 변경을 검사하고 요청자에게 결과를 전달합니다.",
+      "인수 기준에 따라 변경을 검사하고 재현 가능한 결과를 제공합니다.",
       "합의한 동작에 따라 이 변경을 검증하고 재현 가능한 테스트 결과를 주세요.",
     ],
   },
@@ -318,7 +318,7 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "product-v1": [
       "Produto",
       "Transformar ideias em requisitos e verificar o resultado",
-      "Esclarece ideias, pesquisa alternativas, escreve requisitos para desenvolvimento e verifica a experiência de uso.",
+      "Esclarece ideias, pesquisa e propõe alternativas, e verifica se o resultado atende aos requisitos.",
       "A busca não funciona bem para mim. Ajude-me a encontrar uma forma de melhorá-la.",
     ],
     "coding-v1": [
@@ -330,13 +330,13 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "review-v1": [
       "Revisão",
       "Revisar alterações no código",
-      "Revisa PRs conforme os requisitos, dá um parecer e devolve problemas reproduzíveis à equipe de desenvolvimento.",
+      "Revisa PRs conforme os requisitos e apresenta o parecer e os problemas reproduzíveis.",
       "Revise este PR conforme os requisitos e liste os problemas que afetam o resultado.",
     ],
     "testing-v1": [
       "Testes",
       "Verificar alterações de forma independente e relatar problemas",
-      "Verifica as alterações conforme cada critério de aceitação e comunica os resultados ao solicitante.",
+      "Verifica as alterações conforme os critérios de aceitação e fornece resultados reproduzíveis.",
       "Verifique esta alteração conforme o comportamento combinado e forneça resultados de teste reproduzíveis.",
     ],
   },
@@ -365,7 +365,7 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "product-v1": [
       "Продукт",
       "Превращать идеи в требования и проверять результат",
-      "Уточняет идеи, изучает варианты, формулирует требования для разработки и проверяет пользовательский опыт.",
+      "Уточняет идеи, изучает и предлагает варианты и проверяет, соответствует ли результат требованиям.",
       "Мне неудобно пользоваться поиском. Помоги понять, как его улучшить.",
     ],
     "coding-v1": [
@@ -377,13 +377,13 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "review-v1": [
       "Ревью",
       "Проверять изменения в коде",
-      "Проверяет PR по требованиям, даёт заключение и передаёт воспроизводимые проблемы разработчикам.",
+      "Проверяет PR по требованиям и сообщает заключение и воспроизводимые проблемы.",
       "Проверь этот PR по требованиям и перечисли проблемы, влияющие на результат.",
     ],
     "testing-v1": [
       "Тестирование",
       "Независимо проверять изменения и сообщать о проблемах",
-      "Проверяет изменения по каждому критерию приёмки и сообщает результат заказчику.",
+      "Проверяет изменения по критериям приёмки и предоставляет воспроизводимые результаты.",
       "Проверь изменение по согласованному поведению и предоставь воспроизводимые результаты тестирования.",
     ],
   },
@@ -412,7 +412,7 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "product-v1": [
       "Ürün",
       "Fikirleri gereksinimlere dönüştür ve sonucu doğrula",
-      "Fikirleri netleştirir, seçenekleri araştırır, geliştirme için gereksinimler hazırlar ve kullanıcı deneyimini doğrular.",
+      "Fikirleri netleştirir, seçenekleri araştırıp önerir ve sonucun gereksinimleri karşılayıp karşılamadığını kontrol eder.",
       "Arama benim için iyi çalışmıyor. Nasıl iyileştirilebileceğini bulmama yardım et.",
     ],
     "coding-v1": [
@@ -424,13 +424,13 @@ export const BOT_TEMPLATE_TRANSLATIONS: Readonly<
     "review-v1": [
       "İnceleme",
       "Kod değişikliklerini incele",
-      "PR'leri gereksinimlere göre inceler, bir sonuca varır ve tekrarlanabilir sorunları geliştirme ekibine iletir.",
+      "PR'leri gereksinimlere göre inceler, sonucu ve tekrarlanabilir sorunları açıklar.",
       "Bu PR'yi gereksinimlere göre incele ve sonucu etkileyen sorunları listele.",
     ],
     "testing-v1": [
       "Test",
       "Değişiklikleri bağımsız doğrula ve sorunları bildir",
-      "Değişiklikleri her kabul ölçütüne göre kontrol eder ve sonuçları istekte bulunan kişiye bildirir.",
+      "Değişiklikleri kabul ölçütlerine göre kontrol eder ve tekrarlanabilir sonuçlar sağlar.",
       "Bu değişikliği kararlaştırılan davranışa göre doğrula ve tekrarlanabilir test sonuçları ver.",
     ],
   },

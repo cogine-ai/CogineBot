@@ -37,13 +37,11 @@ import {
   WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import {
-  ACTIVE_RUN_STATUSES,
   CALL_CLIENT_NONCE_PREFIX,
   COMPUTER_ACTIVE_RUN_STATUSES,
   callClientNonce,
   isBackgroundRunTrigger,
   modelConnectionBlocks,
-  THREAD_HIDDEN_RUN_TRIGGERS,
 } from "@rakazo/core";
 import type { BotSettingsRow } from "@rakazo/db";
 import {
@@ -93,18 +91,17 @@ import { readThinkingCapabilities } from "../thinking-defaults.js";
 import { clearThreadConversation } from "../thread-clear.js";
 import {
   loadMessagePage,
+  projectBackgroundThreadEvent,
   projectPeerThreadEvent,
   projectThreadEventPageFallback,
   projectThreadPageFallbacks,
   projectWorkPoolThreadEvent,
-  shouldForwardBackgroundThreadEvent,
   threadEventRunTrigger,
 } from "../thread-message-pages.js";
 import {
   reactToThreadMessage,
   resolveThreadTarget,
   setThreadUnreadState,
-  steersUserMessage,
   stopThreadRuns,
   threadHead,
   threadImageInputStatus,
@@ -1401,8 +1398,8 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
                 ? projectPeerThreadEvent(event)
                 : trigger === WORK_POOL_TRIGGER
                   ? projectWorkPoolThreadEvent(event)
-                  : isBackgroundRunTrigger(trigger) && !shouldForwardBackgroundThreadEvent(event)
-                    ? null
+                  : isBackgroundRunTrigger(trigger)
+                    ? projectBackgroundThreadEvent(event)
                     : event;
             if (visible)
               yield projectThreadEventPageFallback(visible, context.supportsWebsiteLoginCard);
@@ -1504,6 +1501,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             blocks: [{ kind: "text", text: input.text }],
             prompt: input.text,
             trigger: "follow_up",
+            allowParallelRun: true,
             clientNonce: input.clientNonce,
           });
           if (sent.taskId && sent.runId) {
@@ -1541,76 +1539,48 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             blocks,
             clientNonce: input.clientNonce,
           });
-          const activeRuns = await tx.run.findMany({
-            where: {
-              threadId: target.threadId,
+          const task = await tx.task.create({
+            data: {
+              spaceId: context.actor.spaceId,
               botId,
-              status: { in: [...ACTIVE_RUN_STATUSES] },
-              NOT: { status: "waiting_limit", trigger: { in: [...THREAD_HIDDEN_RUN_TRIGGERS] } },
+              threadId: target.threadId,
+              userId: context.actor.userId,
+              prompt: input.text,
+              status: "queued",
             },
-            select: { id: true, status: true, trigger: true },
           });
-          const active =
-            activeRuns.find(steersUserMessage) ??
-            activeRuns.find((candidate) => candidate.status !== "waiting_limit") ??
-            activeRuns[0];
-          let run: { id: string } | null = null;
-          if (!active) {
-            const task = await tx.task.create({
-              data: {
-                spaceId: context.actor.spaceId,
-                botId,
-                threadId: target.threadId,
-                userId: context.actor.userId,
-                prompt: input.text,
-                status: "queued",
-              },
-            });
-            run = await tx.run.create({
-              data: {
-                spaceId: context.actor.spaceId,
-                botId,
-                threadId: target.threadId,
-                taskId: task.id,
-                userId: context.actor.userId,
-                status: "queued",
-                trigger: "follow_up",
-                sourceMessageId: message.id,
-              },
-              select: { id: true },
-            });
-            await tx.message.update({ where: { id: message.id }, data: { runId: run.id } });
-          } else {
-            await tx.steeringMessage.create({
-              data: {
-                messageId: message.id,
-                botId,
-                userId: context.actor.userId,
-                runId: active.status === "waiting_limit" ? null : active.id,
-              },
-            });
-            await tx.message.update({ where: { id: message.id }, data: { runId: active.id } });
-          }
+          const run = await tx.run.create({
+            data: {
+              spaceId: context.actor.spaceId,
+              botId,
+              threadId: target.threadId,
+              taskId: task.id,
+              userId: context.actor.userId,
+              status: "queued",
+              trigger: "follow_up",
+              sourceMessageId: message.id,
+            },
+            select: { id: true },
+          });
+          await tx.message.update({ where: { id: message.id }, data: { runId: run.id } });
           const event = await appendEventInTransaction(tx, {
             spaceId: context.actor.spaceId,
             threadId: target.threadId,
             botId,
             type: "thread.message.created",
-            runId: run?.id ?? active?.id,
+            runId: run.id,
             payload: { messageId: message.id, messageSeq: message.seq, role: "user", blocks },
           });
           await touchGroupUpdatedAt(tx, target.groupId);
-          return { runId: run?.id, eventSeq: event.seq };
+          return { runId: run.id, eventSeq: event.seq };
         });
         if (committed) {
           await deps.events.notify(target.threadId, committed.eventSeq).catch((error) => {
             getLogger().error("group follow-up realtime notification", error);
           });
-          if (committed.runId) {
-            await deps.jobs.enqueue(runContinueJob(committed.runId)).catch((error) => {
-              getLogger().error("group follow-up enqueue", error);
-            });
-          }
+          await deps.jobs.enqueue(runContinueJob(committed.runId)).catch((error) => {
+            getLogger().error("group follow-up enqueue", error);
+          });
         }
         return { ok: true as const };
       }),

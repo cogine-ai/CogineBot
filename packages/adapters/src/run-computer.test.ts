@@ -78,4 +78,28 @@ describe("a run's computer", () => {
     expect(() => next.throwIfFailed()).not.toThrow();
     expect(start).toHaveBeenCalledTimes(2);
   });
+
+  it("lets the next tool retry a reported busy start", async () => {
+    const busy = new Error("busy fixture");
+    const start = vi
+      .fn<() => Promise<ComputerRef>>()
+      .mockRejectedValueOnce(busy)
+      .mockResolvedValue(computer);
+    const current = lazyRunComputer(start);
+    const first = current.get();
+    const delayed = current.get();
+    expect(delayed).toBe(first);
+    await expect(first).rejects.toBe(busy);
+    current.retryBusyStart(busy);
+    expect(current.failedWith(busy)).toBe(true);
+    expect(() => current.throwIfFailed()).not.toThrow();
+    const retry = current.get();
+    await expect(delayed).rejects.toBe(busy);
+    expect(current.failedWith(busy)).toBe(true);
+    current.retryBusyStart(busy);
+    expect(current.get()).toBe(retry);
+    await expect(retry).resolves.toBe(computer);
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(() => current.throwIfFailed()).not.toThrow();
+  });
 });

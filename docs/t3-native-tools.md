@@ -25,20 +25,12 @@ user in the Space. Tool access is a property of the server, not of one Bot.
    capped at approval-required and cannot start full-access threads, so use
    this flow, or a `FULL-` pairing code from T3 Settings. T3 issues no refresh
    token, so the connection must be redone when the grant expires.
-4. Restrict tool access to the tools the flow needs:
-   `orchestrator_capabilities`, `t3_project_list`, `t3_thread_launch`,
-   `t3_thread_list`, `t3_thread_read`, `t3_thread_search`, `t3_thread_send`,
-   `t3_thread_wait`, `t3_thread_interrupt`, `t3_pending_request`,
-   `list_thread_pull_requests`, `pull_request_read`, `pull_request_list`, and
-   `ci_logs`. With 20 or fewer tools the Bot receives them directly rather than
-   through the lazy catalog.
-5. The product's own approval policy still applies. A connector tool needs
-   approval unless the server marks it read-only or its name reads as read-only.
-   Judged by name alone, `orchestrator_capabilities`, `t3_thread_launch`,
-   `t3_thread_send`, `t3_thread_wait`, `t3_thread_interrupt`,
-   `t3_pending_request`, and `ci_logs` wait for a person. Add always-allow
-   action rules for the ones the Bot should call unattended, or use automatic
-   review, otherwise a check run pauses on its first such call.
+4. The T3 connection exposes capabilities, project and thread discovery,
+   launch, send, read, search, interrupt, pending requests, and linked PRs.
+5. The product's approval rules and automatic review settings apply separately
+   from the T3 grant. With no matching rule and automatic review disabled,
+   ordinary connector calls are allowed. Inside T3, the selected runtime mode
+   and the environment's permissions govern what the executor can do.
 
 Command and file approvals inside a T3 thread cannot be answered through MCP at
 any grant level; the owner approves them in T3, or the thread runs with
@@ -54,17 +46,17 @@ of one Bot are independent: each has its own binding, wake state, and
 check-schedule names.
 
 A worker job watches bound threads and wakes the Bot through the existing
-run-queue path (the same one cloud agents use) on exactly two events:
+run-queue path (the same one cloud agents use) on these events:
 
 - the latest run reaches a terminal state: completed, failed, cancelled,
   rolled back, or interrupted with no newer run active;
-- the thread blocks on a request: an approval or a question.
+- the thread blocks on an approval or a question;
+- repeated read failures stop the watch with the executor outcome unknown.
 
-Progress messages never wake the Bot. The wake text is short facts (task title
-first, the T3 thread id, state, what is pending, and the executor messages the Bot has not been given yet, each at most
-600 characters and marked as untrusted data) and one instruction to read the
-thread with the T3 tools and decide. A wake run that has nothing to report ends
-with the silent token and posts nothing.
+The platform does not wake the Bot for ordinary progress or PR check changes.
+A wake includes the T3 thread state, pending requests, and unread executor
+messages. The executor text is untrusted data. The wake uses the owner messages
+linked to that task instead of the general chat history.
 
 Wakes are idempotent. Each wake run has a client nonce built from the binding
 and the event (`terminal:<runId>` or `pending:<requestId>`), so a push repeat, a
@@ -85,8 +77,8 @@ latest message.
 - A terminal or blocked wake carries the completed executor messages not yet
   delivered and moves the cursor past them, so the final message reaches the
   Bot once. A terminal wake after everything was delivered quotes no message.
-- One wake quotes at most the newest 5 messages and says when earlier ones are
-  left to the thread.
+- Terminal delivery reads result pages and long message continuations before waking
+  the Bot. Owner and Bot timers stay scheduled when a T3 session ends.
 
 The watch stops when the latest run is terminal and one more read shows nothing
 new; a later `t3_thread_send` re-arms it.
@@ -188,14 +180,10 @@ chat; its name is free. The field is stored on the routine
 - only a one-time schedule can carry it, and only for a T3 task the Bot started
   in that chat;
 - a check run continues that task and may set the next check; no other routine run can create schedules;
-- one waiting check per task: a new linked check deletes the task's earlier
-  checks that are still waiting (linked, or named the old way), and the result
-  lists them in `replaced`. A check that already fired is left alone;
-- when a thread ends, the platform cancels the task's still-waiting checks,
-  linked or named for that thread, and no other.
+- a thread can have multiple checks. Each stays scheduled when the thread ends.
 
 Checks created before the field existed are still recognized by the name
-`T3 check:<T3 thread id> <n>`. The Bot is also taught to cancel checks itself.
+`T3 check:<T3 thread id> <n>`.
 
 ## Limits
 

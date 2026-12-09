@@ -29,7 +29,7 @@ export async function wakeTicketAssignee(
         botId: bot.id,
         threadId: bot.thread.id,
         userId: bot.userId,
-        prompt: `Work on ticket ${ticket.board.ticketPrefix}-${ticket.number}. Read it with ticket_get. Keep progress in ticket comments and update its status with ticket_update. Use ask or approval cards when user input is needed.`,
+        prompt: `Ticket ${ticket.board.ticketPrefix}-${ticket.number} was assigned to you. Its details are available through ticket_get.`,
         status: "queued",
       },
     });

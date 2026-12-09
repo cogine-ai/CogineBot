@@ -4,23 +4,28 @@ import type {
   ConnectorEvent,
   JobPublisher,
 } from "@rakazo/adapter-kit";
-import { t3ThreadWatchJob } from "@rakazo/adapter-kit";
+import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
 import type { T3SessionInput } from "@rakazo/contracts";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import type { z } from "zod";
 import {
   applyT3Observation,
   observesDifferentWorkPoolRun,
   t3ToolPayload,
 } from "./t3-thread-binding.js";
 import {
+  decideT3Wake,
+  isT3TerminalStatus,
   readT3ThreadObservation,
   T3_MAX_READ_ERRORS,
   T3_WAKE_SETTLE_MS,
+  T3ThreadReadResult,
+  t3WakeNonce,
 } from "./t3-thread-wake.js";
 import {
-  concludeWorkPoolDelivery,
+  createT3WakeRun,
   lockReachableBinding,
   NO_DELIVERY,
   settleT3WakeDelivery,
@@ -162,6 +167,15 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
         })
       : undefined;
     if (observation && !observesDifferentWorkPoolRun(binding, observation)) {
+      if (decideT3Wake(binding, observation).wake) {
+        const complete = await readWakeMessages(
+          deps.readThread,
+          binding,
+          observation.activeRunId ?? observation.latestRunId,
+        );
+        if (complete) observation.messages = complete;
+        else observation.messagesIncomplete = true;
+      }
       await applyT3Observation(deps, bindingId, observation, {
         pushHealthy: deps.pushHealthy?.() ?? false,
         observedBindingAt: binding.updatedAt,
@@ -179,15 +193,72 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
   });
 }
 
+const T3_WAKE_READ_CHAR_LIMIT = 256_000;
+const T3_WAKE_READ_ITEM_LIMIT = 1024;
+
+/** Read the executor messages and any continuation of a long text item before sending the wake. */
+async function readWakeMessages(
+  read: T3ThreadReader,
+  binding: T3ReadBinding & { messagePosition: number | null; messageId: string | null },
+  observedRunId: string | null,
+) {
+  let cursor = binding.messagePosition ?? -1;
+  const items: NonNullable<z.infer<typeof T3ThreadReadResult>["items"]> = [];
+  const signal = AbortSignal.timeout(30_000);
+  let characters = 0;
+  while (!signal.aborted) {
+    const page = await read(binding, { afterPosition: cursor, signal });
+    if (!page.ok) return undefined;
+    const parsed = T3ThreadReadResult.safeParse(page.data);
+    if (!parsed.success || !parsed.data.items) return undefined;
+    const { thread, hasMore, nextPosition } = parsed.data;
+    if ((thread.activeRunId ?? thread.latestRunId ?? null) !== observedRunId) return undefined;
+    for (const item of parsed.data.items) {
+      if (item.type !== "assistant_message" && item.type !== "user_message") continue;
+      if (item.position === undefined) return undefined;
+      characters += item.text?.length ?? 0;
+      if (characters > T3_WAKE_READ_CHAR_LIMIT || items.length >= T3_WAKE_READ_ITEM_LIMIT)
+        return undefined;
+      if (item.type === "assistant_message" && item.itemId && item.textTruncated) {
+        let offset = item.nextTextOffset;
+        while (offset && !signal.aborted) {
+          const chunk = await read(binding, {
+            afterPosition: cursor,
+            item: { id: item.itemId, position: item.position, offset },
+            signal,
+          });
+          const next = chunk.ok ? T3ThreadReadResult.safeParse(chunk.data) : undefined;
+          const part = next?.success
+            ? next.data.items?.find(({ itemId }) => itemId === item.itemId)
+            : undefined;
+          if (!part?.text) break;
+          characters += part.text.length;
+          if (characters > T3_WAKE_READ_CHAR_LIMIT) return undefined;
+          item.text = (item.text ?? "") + part.text;
+          item.textTruncated = part.textTruncated;
+          offset =
+            part.nextTextOffset && part.nextTextOffset > offset ? part.nextTextOffset : undefined;
+        }
+      }
+      items.push(item);
+    }
+    if (!hasMore) {
+      return readT3ThreadObservation({ source: "read", read: { thread, items } })?.messages;
+    }
+    if (nextPosition == null || nextPosition <= cursor) return undefined;
+    cursor = nextPosition;
+  }
+  return undefined;
+}
+
 function terminalWakeAwaitingDelivery(binding: {
   workPoolRunId: string | null;
   terminalRunId: string | null;
   wakeKey: string | null;
 }): boolean {
   return Boolean(
-    binding.workPoolRunId &&
-      binding.terminalRunId &&
-      binding.wakeKey === `terminal:${binding.terminalRunId}`,
+    binding.wakeKey?.startsWith("unreadable:") ||
+      (binding.terminalRunId && binding.wakeKey === `terminal:${binding.terminalRunId}`),
   );
 }
 
@@ -207,36 +278,38 @@ async function recordFailedRead(
     if (!current?.watching || current.updatedAt.getTime() !== binding.updatedAt.getTime()) return;
     // The recovery scan must still find a terminal wake if the worker exits before settlement.
     const terminalWake = terminalWakeAwaitingDelivery(current);
+    const abandon =
+      giveUp && !terminalWake && !(current.terminalRunId && isT3TerminalStatus(current.status));
+    const reachable = abandon && (await lockReachableBinding(tx, current));
+    const wakeKey = `unreadable:${current.runId ?? "unknown"}`;
+    const wakeRunId = reachable
+      ? await createT3WakeRun(
+          tx,
+          current,
+          t3WakeNonce(bindingId, wakeKey),
+          `T3 thread ${JSON.stringify(current.title || current.t3ThreadId)} (${current.t3ThreadId}) could no longer be read. The watch stopped after repeated read failures. Its outcome is unknown.`,
+        )
+      : undefined;
     const nextCheckAt = !giveUp
       ? new Date(now + delay)
-      : terminalWake
+      : terminalWake || wakeRunId
         ? new Date(now + T3_WAKE_SETTLE_MS)
         : null;
-    const abandon =
-      giveUp &&
-      current.workPoolRunId &&
-      !terminalWake &&
-      (current.terminalRunId === null || current.wakeKey);
-    const reachable = abandon && (await lockReachableBinding(tx, current));
     await tx.t3ThreadBinding.update({
       where: { id: bindingId },
       data: {
         errorCount,
         watching: nextCheckAt !== null,
         nextCheckAt,
-        ...(abandon && NO_DELIVERY),
+        ...(abandon && { ...NO_DELIVERY, status: "unverified" }),
+        ...(wakeRunId && { wakeKey, wakeRunId, wakeAttempts: 1 }),
       },
     });
-    return {
-      nextCheckAt,
-      notice: reachable ? await concludeWorkPoolDelivery(tx, current, "unverified") : undefined,
-    };
+    return { nextCheckAt, wakeRunId };
   });
   if (!committed) return;
-  if (committed.notice) {
-    await deps.events.notify(committed.notice.threadId, committed.notice.seq).catch(() => {
-      getLogger().warn("Work pool poll exhaustion notice deferred to catch-up");
-    });
+  if (committed.wakeRunId) {
+    await deps.jobs.enqueue(runContinueJob(committed.wakeRunId)).catch(() => undefined);
   }
   getLogger().warn(committed.nextCheckAt ? "T3 thread read failed" : "T3 thread watch given up", {
     bindingId,
@@ -247,6 +320,35 @@ async function recordFailedRead(
     await deps.jobs
       .enqueue(t3ThreadWatchJob({ bindingId }, committed.nextCheckAt))
       .catch(() => undefined);
+  }
+}
+
+/** A shell event names the state, while the read supplies the full result. */
+export async function requestT3WatchRead(
+  deps: Pick<T3PollDeps, "prisma" | "jobs">,
+  serverIds: readonly string[],
+  t3ThreadId: string,
+  dueAt: Date,
+  confirmInterruption = false,
+) {
+  const due = await runAsSystem("schedule a read for a T3 thread update", () =>
+    deps.prisma.t3ThreadBinding.updateManyAndReturn({
+      where: {
+        serverId: { in: [...serverIds] },
+        t3ThreadId,
+        stoppedAt: null,
+        watching: true,
+        errorCount: { lt: T3_MAX_READ_ERRORS },
+        ...(confirmInterruption
+          ? {}
+          : { OR: [{ nextCheckAt: null }, { nextCheckAt: { gt: dueAt } }] }),
+      },
+      data: { nextCheckAt: dueAt },
+      select: { id: true },
+    }),
+  );
+  for (const { id } of due) {
+    await deps.jobs.enqueue(t3ThreadWatchJob({ bindingId: id }, dueAt)).catch(() => undefined);
   }
 }
 

@@ -1076,6 +1076,9 @@ function Thread({
               : { botId }),
           text: plan.trimmed,
           pageContext: page?.pageContext,
+          replyToMessageId: plan.rerouteGroupId
+            ? undefined
+            : (page?.replyToMessageId ?? replyTarget?.id),
           mentions: plan.mentionPayload,
         }),
       );

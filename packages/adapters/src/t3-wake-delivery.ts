@@ -45,6 +45,9 @@ type DeliveryBinding = {
   threadId: string;
   workPoolRunId: string | null;
   requestRunId?: string | null;
+  ownerMessageIds?: string[];
+  /** The list item the thread works on; wakes for one item run one at a time. */
+  holdingId?: string | null;
 };
 
 /** The wake the binding is delivering, or nothing. */
@@ -129,6 +132,8 @@ export async function createT3WakeRun(
     prompt,
     trigger: binding.workPoolRunId ? WORK_POOL_TRIGGER : "cloud_agent",
     peerRequestRunId: binding.requestRunId,
+    ownerMessageIds: binding.ownerMessageIds,
+    holdingId: binding.holdingId,
     ...(binding.workPoolRunId
       ? {
           origin: WORK_POOL_TRIGGER,
@@ -213,9 +218,8 @@ export async function settleT3WakeDelivery(
     if (!binding?.wakeKey) return { settled: true };
     const key = binding.wakeKey;
     const readsExhausted =
-      binding.workPoolRunId &&
-      key.startsWith("terminal:") &&
-      binding.errorCount >= T3_MAX_READ_ERRORS;
+      key.startsWith("unreadable:") ||
+      (key.startsWith("terminal:") && binding.errorCount >= T3_MAX_READ_ERRORS);
     const clearDelivery = readsExhausted
       ? { ...NO_DELIVERY, watching: false, nextCheckAt: null }
       : NO_DELIVERY;
@@ -260,19 +264,24 @@ export async function settleT3WakeDelivery(
         carrier?.status === "cancelled" && carrier.error === "cancelled_by_owner";
       const reachable =
         Boolean(
-          binding.workPoolRunId && carrier && (key.startsWith("terminal:") || ownerStopped),
+          binding.workPoolRunId &&
+            carrier &&
+            (readsExhausted || key.startsWith("terminal:") || ownerStopped),
         ) && (await lockReachableBinding(tx, binding));
       await tx.t3ThreadBinding.update({ where: { id: binding.id }, data: clearDelivery });
       let noticeSeq: Awaited<ReturnType<typeof concludeWorkPoolDelivery>>;
       if (reachable && carrier) {
-        const outcome =
-          ownerStopped || executorOutcome === "cancelled"
-            ? "cancelled"
-            : executorOutcome === "failed" || carrier.error
-              ? "failed"
-              : carrier.status === "completed"
-                ? "completed"
-                : "cancelled";
+        const outcome = ownerStopped
+          ? "cancelled"
+          : key.startsWith("unreadable:")
+            ? "unverified"
+            : executorOutcome === "cancelled"
+              ? "cancelled"
+              : executorOutcome === "failed" || carrier.error
+                ? "failed"
+                : carrier.status === "completed"
+                  ? "completed"
+                  : "cancelled";
         noticeSeq = await closeAssignment(outcome);
       }
       return { settled: true, noticeSeq };
@@ -290,9 +299,12 @@ export async function settleT3WakeDelivery(
       if (binding.workPoolRunId) {
         await tx.t3ThreadBinding.update({ where: { id: binding.id }, data: clearDelivery });
         getLogger().warn("Work pool T3 wake could not be delivered");
-        const noticeSeq = key.startsWith("terminal:")
-          ? await closeAssignment(executorOutcome === "cancelled" ? "cancelled" : "failed")
-          : undefined;
+        let noticeSeq: Awaited<ReturnType<typeof concludeWorkPoolDelivery>>;
+        if (key.startsWith("unreadable:")) noticeSeq = await closeAssignment("unverified");
+        else if (key.startsWith("terminal:"))
+          noticeSeq = await closeAssignment(
+            executorOutcome === "cancelled" ? "cancelled" : "failed",
+          );
         return { settled: true, noticeSeq };
       }
       const noticeSeq = await postStallNoticeInTransaction(

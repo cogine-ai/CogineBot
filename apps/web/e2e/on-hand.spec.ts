@@ -233,14 +233,8 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
       db.prisma.scratchpadItem.findUniqueOrThrow({ where: { id: standing.id } });
     await expect.poll(standingState).toMatchObject({ status: "parked", nextWakeAt: null });
     await changeStatus();
-    const resumedAfter = Date.now();
     await page.getByRole("menuitem", { name: "In progress" }).click();
-    await expect
-      .poll(standingState)
-      .toMatchObject({ status: "open", nextWakeAt: expect.any(Date) });
-    const resumedWakeAt = (await standingState()).nextWakeAt!.getTime() - cadenceMinutes * 60_000;
-    expect(resumedWakeAt).toBeGreaterThanOrEqual(resumedAfter);
-    expect(resumedWakeAt).toBeLessThanOrEqual(Date.now());
+    await expect.poll(standingState).toMatchObject({ status: "open", nextWakeAt: null });
     await panel.getByRole("button", { name: "Back to On hand" }).click();
     await panel.getByRole("button", { name: /Review checkout tests/ }).click();
 

@@ -69,7 +69,6 @@ export {
   pauseRunForInput,
   pauseRunForTakeover,
   type RunSecretWriter,
-  retireWaitingQuestionInTransaction,
   settleReleasedTakeoverCards,
 } from "./events/run-input.js";
 export {

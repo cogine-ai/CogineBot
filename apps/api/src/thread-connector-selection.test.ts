@@ -144,18 +144,20 @@ describe("typed connector mentions", () => {
     },
   );
 
-  it("keeps background work unchanged and retains the target for its normal continuation", async () => {
+  it("keeps background work unchanged and starts a new task with the selected connector", async () => {
     const f = fixture("routine");
     await f.send();
-    expect(f.tx.steeringMessage.create).toHaveBeenCalledWith({
+    expect(f.tx.steeringMessage.create).not.toHaveBeenCalled();
+    expect(f.tx.task.updateMany).not.toHaveBeenCalled();
+    expect(f.tx.task.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        runId: null,
         connectionIds: ["account-work"],
+        prompt: "check\n\nUse these connectors if relevant: Work.",
       }),
     });
-    expect(f.tx.task.updateMany).not.toHaveBeenCalled();
-    expect(f.tx.task.create).not.toHaveBeenCalled();
-    expect(f.enqueue).not.toHaveBeenCalled();
+    expect(f.enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "run.continue", payload: { runId: "run-new" } }),
+    );
   });
 
   it("rejects unowned, cross-Space, or unavailable references before creating work", async () => {

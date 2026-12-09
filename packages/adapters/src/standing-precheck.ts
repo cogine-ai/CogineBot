@@ -7,17 +7,14 @@ import {
   nextActiveWindowStart,
   normalizeActiveHoursConfig,
   readActiveHoursConfig,
-  sameLocalWorkday,
 } from "./active-hours.js";
 import type { HoldingReconcilerDeps } from "./holding-reconciler.js";
 import { DEFAULT_STANDING_CADENCE_MINUTES } from "./holding-tools.js";
 
 export const DEFAULT_MAX_HOLDING_WAKES_PER_BOT_HOUR = 6;
-export const DEFAULT_STANDING_MIN_INTERVAL_MINUTES = 30;
 
 export type HoldingBudgetConfig = {
   maxWakesPerBotHour: number;
-  standingMinIntervalMinutes: number;
 };
 
 export function readHoldingBudgetConfig(
@@ -32,10 +29,6 @@ export function readHoldingBudgetConfig(
     maxWakesPerBotHour: parsePositiveInt(
       env.HOLDING_MAX_WAKES_PER_BOT_HOUR,
       DEFAULT_MAX_HOLDING_WAKES_PER_BOT_HOUR,
-    ),
-    standingMinIntervalMinutes: parsePositiveInt(
-      env.HOLDING_STANDING_MIN_INTERVAL_MINUTES,
-      DEFAULT_STANDING_MIN_INTERVAL_MINUTES,
     ),
   };
 }
@@ -54,7 +47,7 @@ export type HoldingTimerPrecheckDeps = {
     holdingId: string;
     botId: string;
     spaceId: string;
-    nextWakeAt: Date;
+    nextWakeAt: Date | null;
     reason?: "night_sleep" | "nothing_new";
   }) => void | Promise<void>;
 };
@@ -103,11 +96,8 @@ async function hasUnrespondedAmbientGroupMessage(
  * 1. Owner-timezone active-hours gate for standing duties (sleeps overnight / on non-workdays with
  *    zero model calls and defers to next active window start + deterministic per-bot jitter).
  *    Held-item timers are never blocked by night sleep.
- * 2. Zero-model quiet skip when `quietIfNothingNew=true` on standing duties, checking only this
- *    bot's responsible scope while guaranteeing at least one real look per configured workday.
- * 3. Standing minimum interval guardrail (default 30 min) and fixed 60 min default cadence (no
- *    automatic empty-turn backoff stretching).
- * 4. Per-bot hourly holding wake budget (default 6 wakes/hour, deferring overflow and reporting
+ * 2. An explicit quiet standing check can expire without a wake if nothing changed.
+ * 3. Per-bot hourly holding wake budget (default 6 wakes/hour, deferring overflow and reporting
  *    `wake budget reached; deferred N` on the next wake).
  */
 export function createHoldingTimerPrecheck(
@@ -121,9 +111,6 @@ export function createHoldingTimerPrecheck(
     1,
     deps.config?.maxWakesPerBotHour ?? defaults.maxWakesPerBotHour,
   );
-  const standingMinIntervalMs =
-    Math.max(1, deps.config?.standingMinIntervalMinutes ?? defaults.standingMinIntervalMinutes) *
-    60_000;
   const deferredByBot = new Map<string, number>();
 
   return async ({ tx, holding, now }) => {
@@ -155,9 +142,7 @@ export function createHoldingTimerPrecheck(
         return { decision: "skip", nextWakeAt };
       }
 
-      // Zero-model quiet skip applies only when quietIfNothingNew=true AND at least one real look
-      // has already occurred on the current workday in the owner's timezone.
-      if (holding.quietIfNothingNew && sameLocalWorkday(holding.lastLookAt, now, timeZone)) {
+      if (holding.quietIfNothingNew) {
         const otherActionable = await tx.scratchpadItem.findFirst({
           where: {
             spaceId: holding.spaceId,
@@ -180,46 +165,15 @@ export function createHoldingTimerPrecheck(
           (await hasUnrespondedAmbientGroupMessage(tx, { botId: holding.botId, since }));
 
         if (!hasSomethingNew) {
-          const candidateNext = new Date(now.getTime() + cadenceMinutes * 60_000);
-          const nextWakeAt = isWithinActiveHours(candidateNext, timeZone, activeHours)
-            ? candidateNext
-            : nextActiveWindowStart(now, timeZone, activeHours, holding.botId);
-          getLogger().info("holding.skipped", {
-            holdingId: holding.id,
-            botId: holding.botId,
-            spaceId: holding.spaceId,
-            reason: "nothing_new",
-            nextWakeAt: nextWakeAt.toISOString(),
-          });
           await deps.onSkipped?.({
             holdingId: holding.id,
             botId: holding.botId,
             spaceId: holding.spaceId,
-            nextWakeAt,
+            nextWakeAt: null,
             reason: "nothing_new",
           });
-          return { decision: "skip", nextWakeAt };
+          return { decision: "skip", nextWakeAt: null };
         }
-      }
-
-      const intervalCutoff = new Date(now.getTime() - standingMinIntervalMs);
-      const recentStanding = await tx.run.findFirst({
-        where: {
-          spaceId: holding.spaceId,
-          botId: holding.botId,
-          holdingId: holding.id,
-          trigger: HOLDING_TRIGGER,
-          createdAt: { gt: intervalCutoff },
-        },
-        orderBy: [{ createdAt: "desc" }],
-        select: { createdAt: true },
-      });
-      if (recentStanding) {
-        deferredByBot.set(holding.botId, (deferredByBot.get(holding.botId) ?? 0) + 1);
-        return {
-          decision: "defer",
-          retryAt: new Date(recentStanding.createdAt.getTime() + standingMinIntervalMs),
-        };
       }
     }
 

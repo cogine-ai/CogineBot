@@ -251,6 +251,11 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(lisbon).toBeEnabled();
       await captureScreenshot(page, testInfo, `choice-card-narrow-${colorScheme}`);
 
+      // Moving focus after a full-page screenshot can scroll the resized transcript.
+      // Bring the lower option into view before clicking above the jump-to-latest button.
+      await seoul.focus();
+      await lisbon.scrollIntoViewIfNeeded();
+      await expect(lisbon).toBeInViewport({ ratio: 1 });
       await seoul.click();
 
       const card = page.getByTestId("message-ask-card");
