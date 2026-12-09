@@ -79,6 +79,19 @@ describePostgres("Shared GitHub Projects board", () => {
     let failReadAfterStageWriteOnce = false;
     let failNextItemRead = false;
     const changeStageOnOwnerClear = false;
+    let rejectComment: (() => Response | undefined) | undefined;
+    let afterComment: (() => Response) | undefined;
+    let hideReceipt = false;
+    const commentAttempts: { at: number; subject: string }[] = [];
+    const receiptTargets: string[] = [];
+    const linkedPullRequest = {
+      id: "fixture-original-pr",
+      comments: makeItem("1", "").content.comments,
+    };
+    const otherPullRequest = {
+      id: "fixture-other-pr",
+      comments: makeItem("2", "").content.comments,
+    };
     const events = { notify: vi.fn(async () => {}) };
     // 10:00 Asia/Shanghai on 2026-12-07 (Monday)
     const currentClock = new Date("2026-12-07T02:00:00.000Z");
@@ -139,17 +152,54 @@ describePostgres("Shared GitHub Projects board", () => {
           });
         }
         case "WorkPoolAddComment": {
-          const entry = items.find(({ content }) => content.id === input.subjectId)!;
-          entry.content.comments.totalCount += 1;
-          entry.content.comments.nodes.push({
-            id: `c-${entry.content.comments.totalCount}`,
+          commentAttempts.push({ at: performance.now(), subject: input.subjectId });
+          const rejection = rejectComment?.();
+          if (rejection) return rejection;
+          const pullRequest = [linkedPullRequest, otherPullRequest].find(
+            ({ id }) => id === input.subjectId,
+          );
+          const comments =
+            pullRequest?.comments ??
+            items.find(({ content }) => content.id === input.subjectId)!.content.comments;
+          comments.totalCount += 1;
+          comments.nodes.push({
+            id: `c-${comments.totalCount}`,
             body: input.body,
             createdAt: currentClock.toISOString(),
             updatedAt: currentClock.toISOString(),
             author: { login: "bot" },
           });
+          return (
+            afterComment?.() ??
+            Response.json({
+              data: { addComment: { commentEdge: { node: { id: "c" } } } },
+            })
+          );
+        }
+        case "WorkPoolPullRequest":
           return Response.json({
-            data: { addComment: { commentEdge: { node: { id: "c" } } } },
+            data: {
+              repository: {
+                nameWithOwner: "fixture/repo",
+                pullRequest:
+                  variables.number === 103
+                    ? linkedPullRequest
+                    : variables.number === 105
+                      ? otherPullRequest
+                      : null,
+              },
+            },
+          });
+        case "WorkPoolCommentReceipt": {
+          receiptTargets.push(variables.id);
+          return Response.json({
+            data: {
+              node: hideReceipt
+                ? null
+                : variables.id === linkedPullRequest.id
+                  ? linkedPullRequest
+                  : (items.find(({ content }) => content.id === variables.id)?.content ?? null),
+            },
           });
         }
         default:
@@ -157,12 +207,14 @@ describePostgres("Shared GitHub Projects board", () => {
       }
     };
 
-    const work = createWorkPoolTools({
-      config,
-      provider: new GitHubWorkPool(config, fakeToken, fakeGitHub),
-      prisma,
-      events,
-    });
+    const createTools = () =>
+      createWorkPoolTools({
+        config,
+        provider: new GitHubWorkPool(config, fakeToken, fakeGitHub),
+        prisma,
+        events,
+      });
+    const work = createTools();
     const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
 
     try {
@@ -289,14 +341,14 @@ describePostgres("Shared GitHub Projects board", () => {
       expect(await work.tool(general, "work_pool_list", {})).toMatchObject({
         items: items.map(({ id, stage }) => ({ itemId: id, stage: stage.name })),
       });
-      expect(await work.tool(general, "work_pool_read", { itemId: "101" })).toMatchObject({
-        stage: stages.testing,
-      });
-      const comment = { itemId: "101", body: "Checked it." };
-      expect(await work.tool(coding, "work_pool_comment", comment)).toMatchObject({
+      const card = await work.tool(general, "work_pool_read", { itemId: "101" });
+      expect(card).toMatchObject({ stage: stages.testing });
+      expect(card).not.toHaveProperty("moveTargets");
+      const repeatComment = { itemId: "101", body: "Checked it." };
+      expect(await work.tool(coding, "work_pool_comment", repeatComment)).toMatchObject({
         commented: true,
       });
-      expect(await work.tool(coding, "work_pool_comment", comment)).toMatchObject({
+      expect(await work.tool(coding, "work_pool_comment", repeatComment)).toMatchObject({
         commented: true,
       });
       expect(items[0]!.content.comments.nodes).toHaveLength(1);
@@ -324,6 +376,408 @@ describePostgres("Shared GitHub Projects board", () => {
           body: "Stale worker",
         }),
       ).toHaveProperty("error");
+
+      for (const [status, reason] of [
+        [403, /permission/i],
+        [404, /unavailable/i],
+        [409, /conflict/i],
+      ] as const) {
+        rejectComment = () => new Response(null, { status });
+        const requests = commentAttempts.length;
+        expect(
+          await work.tool(general, "work_pool_comment", {
+            itemId: "103",
+            pullRequest: 103,
+            body: "Refused",
+          }),
+        ).toMatchObject({ error: expect.stringMatching(reason), status: "not_sent" });
+        expect(commentAttempts).toHaveLength(requests + 1);
+        expect(receiptTargets).toEqual([]);
+      }
+      rejectComment = undefined;
+      expect(items[2]!.content.comments.nodes).toHaveLength(0);
+      expect(
+        await work.tool(general, "work_pool_comment", { itemId: "103", body: "New update" }),
+      ).toMatchObject({ commented: true });
+
+      const comment = (body: string, pullRequest?: number) =>
+        work.tool(general, "work_pool_comment", {
+          itemId: "103",
+          body,
+          pullRequest,
+        });
+      rejectComment = () =>
+        Response.json({
+          errors: [{ type: "FORBIDDEN", message: fakeToken }],
+        });
+      const forbidden = await comment("GraphQL denied", 103);
+      expect(forbidden).toMatchObject({
+        status: "not_sent",
+        error: expect.stringMatching(/permission/i),
+      });
+      expect(JSON.stringify(forbidden)).not.toContain(fakeToken);
+      expect(receiptTargets).toEqual([]);
+
+      let requests = commentAttempts.length;
+      rejectComment = () =>
+        commentAttempts.length === requests + 1
+          ? Response.json(
+              { message: "API rate limit exceeded" },
+              { status: 429, headers: { "retry-after": "1" } },
+            )
+          : undefined;
+      expect(await comment("Wait for the rate limit")).toMatchObject({ commented: true });
+      expect(commentAttempts).toHaveLength(requests + 2);
+      expect(
+        commentAttempts[requests + 1]!.at - commentAttempts[requests]!.at,
+      ).toBeGreaterThanOrEqual(985);
+
+      requests = commentAttempts.length;
+      rejectComment = () =>
+        Response.json(
+          { errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] },
+          { headers: { "retry-after": "0" } },
+        );
+      expect(await comment("Repeated rate limit")).toMatchObject({
+        status: "not_sent",
+        error: expect.stringMatching(/retry budget/i),
+      });
+      expect(commentAttempts).toHaveLength(requests + 3);
+
+      requests = commentAttempts.length;
+      rejectComment = () =>
+        Response.json(
+          {
+            data: { addComment: null },
+            errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }],
+          },
+          { headers: { "retry-after": "0" } },
+        );
+      expect(await comment("Partial response")).toMatchObject({ status: "needs_verification" });
+      expect(commentAttempts).toHaveLength(requests + 1);
+      expect(receiptTargets).toEqual(["content-103"]);
+
+      requests = commentAttempts.length;
+      rejectComment = () => {
+        throw new DOMException("fixture timeout", "TimeoutError");
+      };
+      expect(await comment("Unconfirmed timeout")).toMatchObject({
+        status: "needs_verification",
+        error: expect.stringMatching(/original target/i),
+      });
+      expect(commentAttempts).toHaveLength(requests + 1);
+      expect(receiptTargets).toEqual(["content-103", "content-103"]);
+
+      rejectComment = undefined;
+      const replay = await createTools().tool(general, "work_pool_comment", {
+        itemId: "103",
+        body: "Unconfirmed timeout",
+      });
+      expect(replay).toMatchObject({ status: "needs_verification" });
+      expect(commentAttempts).toHaveLength(requests + 1);
+
+      requests = commentAttempts.length;
+      afterComment = () =>
+        Response.json(
+          {
+            data: null,
+            errors: [
+              {
+                type: "RATE_LIMITED",
+                message: "Rate limit exceeded",
+                path: ["addComment", "commentEdge"],
+              },
+            ],
+          },
+          { status: 403, headers: { "retry-after": "0" } },
+        );
+      expect(await comment("Nested failure after commit")).toMatchObject({ commented: true });
+      expect(commentAttempts).toHaveLength(requests + 1);
+      expect(receiptTargets.at(-1)).toBe("content-103");
+
+      afterComment = undefined;
+      for (const [body, reply] of [
+        [
+          "Malformed limited reply",
+          () => new Response("{", { status: 429, headers: { "retry-after": "0" } }),
+        ],
+        [
+          "Contradictory limited reply",
+          () =>
+            Response.json(
+              { errors: [{ type: "FORBIDDEN", message: "Denied" }] },
+              { status: 429, headers: { "retry-after": "0" } },
+            ),
+        ],
+      ] as const) {
+        requests = commentAttempts.length;
+        rejectComment = reply;
+        expect(await comment(body)).toMatchObject({ status: "needs_verification" });
+        expect(commentAttempts).toHaveLength(requests + 1);
+        expect(receiptTargets.at(-1)).toBe("content-103");
+      }
+
+      requests = commentAttempts.length;
+      rejectComment = undefined;
+      hideReceipt = true;
+      const stopping = new AbortController();
+      afterComment = () => {
+        items[2]!.content.body = "Changed the link to https://github.com/fixture/repo/pull/105";
+        stopping.abort();
+        throw new TypeError("fixture connection lost after commit");
+      };
+      const prBody = "PR comment with a lost response";
+      expect(
+        await work.tool(
+          general,
+          "work_pool_comment",
+          {
+            itemId: "103",
+            body: prBody,
+            pullRequest: 103,
+          },
+          undefined,
+          stopping.signal,
+        ),
+      ).toMatchObject({ status: "needs_verification" });
+      expect(commentAttempts).toHaveLength(requests + 1);
+      expect(linkedPullRequest.comments.nodes).toHaveLength(1);
+      expect(
+        await prisma.workPoolCommentWrite.findFirst({
+          where: { runId: general.id, subjectId: linkedPullRequest.id, state: "pending" },
+        }),
+      ).not.toBeNull();
+      afterComment = undefined;
+      const prReplay = (tools = createTools()) =>
+        tools.tool(general, "work_pool_comment", {
+          itemId: "103",
+          body: prBody,
+          pullRequest: "https://github.com/fixture/repo/pull/103/files",
+        });
+      const beforeReplay = receiptTargets.length;
+      expect(await Promise.all([prReplay(), prReplay()])).toEqual([
+        expect.objectContaining({ status: "needs_verification" }),
+        expect.objectContaining({ status: "needs_verification" }),
+      ]);
+      expect(receiptTargets.slice(beforeReplay)).toEqual([
+        linkedPullRequest.id,
+        linkedPullRequest.id,
+      ]);
+      expect(commentAttempts).toHaveLength(requests + 1);
+      expect(
+        await work.tool(general, "work_pool_comment", {
+          itemId: "103",
+          body: prBody,
+          pullRequest: "https://github.com/other/repo/pull/103",
+        }),
+      ).toMatchObject({ status: "not_sent" });
+      expect(receiptTargets).toHaveLength(beforeReplay + 2);
+      expect(await comment(prBody, 105)).toMatchObject({ commented: true });
+      expect(otherPullRequest.comments.nodes).toHaveLength(1);
+      hideReceipt = false;
+      expect(await prReplay()).toMatchObject({ commented: true });
+      expect(commentAttempts).toHaveLength(requests + 2);
+      expect(linkedPullRequest.comments.nodes).toHaveLength(1);
+
+      const sharedArgs = { itemId: "103", body: "Concurrent first attempts" };
+      requests = commentAttempts.length;
+      const concurrent = await Promise.all([
+        createTools().tool(general, "work_pool_comment", sharedArgs),
+        createTools().tool(general, "work_pool_comment", sharedArgs),
+      ]);
+      expect(concurrent).toContainEqual(expect.objectContaining({ commented: true }));
+      expect(commentAttempts).toHaveLength(requests + 1);
+      expect(await work.tool(general, "work_pool_comment", sharedArgs)).toMatchObject({
+        commented: true,
+      });
+      expect(commentAttempts).toHaveLength(requests + 1);
+
+      const heldRun = await createLeasedRun(botsByName.Coding!, "user");
+      await prisma.run.update({ where: { id: heldRun.id }, data: { holdingId: holding.id } });
+      await prisma.workPoolDispatch.update({
+        where: { poolId_itemId: workPoolKey },
+        data: { runId: coding.id },
+      });
+      items[0]!.content.body = "Linked PR: https://github.com/fixture/repo/pull/103";
+      for (const firstIsExplicit of [false, true]) {
+        const body = `Held comment ${firstIsExplicit}`;
+        const args = { body, pullRequest: 103 };
+        const explicit = { ...args, itemId: "101" };
+        requests = commentAttempts.length;
+        hideReceipt = true;
+        afterComment = () => {
+          throw new TypeError("Fixture lost response after writing");
+        };
+        expect(
+          await work.tool(heldRun, "work_pool_comment", firstIsExplicit ? explicit : args),
+        ).toMatchObject({ status: "needs_verification" });
+        afterComment = undefined;
+        hideReceipt = false;
+        const receipts = receiptTargets.length;
+        expect(
+          await createTools().tool(heldRun, "work_pool_comment", firstIsExplicit ? args : explicit),
+        ).toMatchObject({ commented: true });
+        expect(commentAttempts).toHaveLength(requests + 1);
+        expect(receiptTargets.slice(receipts)).toEqual([linkedPullRequest.id]);
+      }
+      items[0]!.content.body = "Linked PR: https://github.com/fixture/repo/pull/105";
+      requests = commentAttempts.length;
+      expect(
+        await work.tool(heldRun, "work_pool_comment", {
+          itemId: "101",
+          body: "Held comment false",
+          pullRequest: 105,
+        }),
+      ).toMatchObject({ commented: true });
+      expect(commentAttempts.slice(requests).map(({ subject }) => subject)).toEqual([
+        otherPullRequest.id,
+      ]);
+
+      const transaction = prisma.$transaction.bind(prisma);
+      const preSend = new AbortController();
+      const abortAfterReservation = vi
+        .spyOn(prisma, "$transaction")
+        .mockImplementationOnce(async (fn, options) => {
+          const result = await transaction(fn, options);
+          preSend.abort();
+          return result;
+        });
+      const cancelledArgs = { itemId: "103", body: "Cancelled after reservation" };
+      requests = commentAttempts.length;
+      try {
+        expect(
+          await work.tool(general, "work_pool_comment", cancelledArgs, undefined, preSend.signal),
+        ).toMatchObject({ status: "not_sent" });
+      } finally {
+        abortAfterReservation.mockRestore();
+      }
+      expect(commentAttempts).toHaveLength(requests);
+      expect(await createTools().tool(general, "work_pool_comment", cancelledArgs)).toMatchObject({
+        commented: true,
+      });
+      expect(commentAttempts).toHaveLength(requests + 1);
+
+      const grantedAbort = new AbortController();
+      const abortAfterClaim = vi
+        .spyOn(prisma, "$transaction")
+        .mockImplementationOnce(transaction)
+        .mockImplementationOnce(async (fn, options) => {
+          const result = await transaction(fn, options);
+          grantedAbort.abort();
+          return result;
+        });
+      const grantedArgs = { itemId: "103", body: "Cancelled after gaining permission to send" };
+      requests = commentAttempts.length;
+      try {
+        expect(
+          await work.tool(
+            general,
+            "work_pool_comment",
+            grantedArgs,
+            undefined,
+            grantedAbort.signal,
+          ),
+        ).toMatchObject({ status: "not_sent" });
+      } finally {
+        abortAfterClaim.mockRestore();
+      }
+      expect(commentAttempts).toHaveLength(requests);
+      expect(await createTools().tool(general, "work_pool_comment", grantedArgs)).toMatchObject({
+        commented: true,
+      });
+      expect(commentAttempts).toHaveLength(requests + 1);
+
+      let writeCommitted = false;
+      afterComment = () => {
+        writeCommitted = true;
+        return Response.json({
+          data: { addComment: { commentEdge: { node: { id: "fixture-accepted" } } } },
+        });
+      };
+      const rollbackResult = vi.spyOn(prisma, "$transaction").mockImplementation((fn, options) =>
+        transaction(async (tx) => {
+          const result = await fn(tx);
+          if (writeCommitted)
+            throw new Error("Fixture rolls back saved result after GitHub commits");
+          return result;
+        }, options),
+      );
+      const rollbackArgs = {
+        itemId: "103",
+        body: "GitHub committed before the result rolled back",
+      };
+      requests = commentAttempts.length;
+      try {
+        expect(await work.tool(general, "work_pool_comment", rollbackArgs)).toMatchObject({
+          status: "needs_verification",
+        });
+      } finally {
+        rollbackResult.mockRestore();
+        afterComment = undefined;
+      }
+      expect(commentAttempts).toHaveLength(requests + 1);
+      const beforeRollbackReplay = receiptTargets.length;
+      expect(await createTools().tool(general, "work_pool_comment", rollbackArgs)).toMatchObject({
+        commented: true,
+      });
+      expect(receiptTargets.slice(beforeRollbackReplay)).toEqual(["content-103"]);
+      expect(commentAttempts).toHaveLength(requests + 1);
+
+      expect(await comment("Independent comment after errors")).toMatchObject({ commented: true });
+      expect(
+        await prisma.workPoolDispatch.findFirst({ where: { poolId, itemId: "103" } }),
+      ).toBeNull();
+
+      requests = commentAttempts.length;
+      const startedAt = performance.now();
+      rejectComment = () =>
+        Response.json(
+          { message: "API rate limit exceeded" },
+          { status: 429, headers: { "retry-after": "120" } },
+        );
+      expect(await comment("Rate limit longer than the budget")).toMatchObject({
+        status: "not_sent",
+        error: expect.stringMatching(/retry budget/i),
+      });
+      expect(commentAttempts).toHaveLength(requests + 1);
+      const independentArgs = { itemId: "102", body: "Independent operation during cooldown" };
+      const cooldown = await Promise.all([
+        work.tool(
+          general,
+          "work_pool_comment",
+          independentArgs,
+          undefined,
+          AbortSignal.timeout(2_000),
+        ),
+        work.tool(
+          general,
+          "work_pool_read",
+          { itemId: "101" },
+          undefined,
+          AbortSignal.timeout(2_000),
+        ),
+      ]);
+      for (const result of cooldown)
+        expect(result).toMatchObject({
+          status: "rate_limited",
+          retryAfterSeconds: expect.any(Number),
+        });
+      expect(commentAttempts).toHaveLength(requests + 1);
+      expect(performance.now() - startedAt).toBeLessThan(2_000);
+
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now + 121_000);
+      try {
+        rejectComment = undefined;
+        expect(await work.tool(general, "work_pool_comment", independentArgs)).toMatchObject({
+          commented: true,
+        });
+        expect(await comment("Rate limit longer than the budget")).toMatchObject({
+          commented: true,
+        });
+      } finally {
+        clock.mockRestore();
+      }
       expect(
         await work.tool({ ...general, spaceId: randomUUID() }, "work_pool_list", {}),
       ).toHaveProperty("error");

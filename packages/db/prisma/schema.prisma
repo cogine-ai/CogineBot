@@ -943,6 +943,7 @@ model Run {
   workPoolDeliveryText String?
   workPoolConclusionMessageId String?
   workPoolDispatch     WorkPoolDispatch?
+  workPoolCommentWrites WorkPoolCommentWrite[]
   workPoolBindings     T3ThreadBinding[]
   /// Scope for ordinary card answers carried across work pool attempts.
   workPoolScope        String?
@@ -1195,6 +1196,28 @@ model WorkPoolDispatch {
 
   @@id([poolId, itemId])
   @@map("work_pool_dispatches")
+  @@schema("public")
+}
+
+enum WorkPoolCommentWriteState {
+  reserved
+  pending
+  confirmed
+
+  @@schema("public")
+}
+
+model WorkPoolCommentWrite {
+  id        String @id
+  runId     String
+  run       Run @relation(fields: [runId], references: [id], onDelete: Cascade)
+  subjectId String
+  repository String?
+  marker    String
+  state     WorkPoolCommentWriteState @default(reserved)
+
+  @@index([runId])
+  @@map("work_pool_comment_writes")
   @@schema("public")
 }
 

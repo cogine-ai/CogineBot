@@ -127,6 +127,9 @@ itPostgres(
         },
         read: async (id) => (id === "700" ? item700 : null),
         stages: async () => allConfiguredStages,
+        commentSubject: async () => ({ id: "issue-700" }),
+        verifyComment: async (_subject, key) =>
+          comments.some((body) => body.includes(key)) ? {} : undefined,
         hasComment: async (_id, key) => comments.some((body) => body.includes(key)),
         comment: async (_id, input) => {
           comments.push(`${input.body}\n<!-- ${input.key} -->`);
