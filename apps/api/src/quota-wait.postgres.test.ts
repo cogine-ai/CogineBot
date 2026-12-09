@@ -22,6 +22,7 @@ const origin = "http://127.0.0.1:5173";
 class TimedProviderRuntime implements AgentRuntime {
   resetAt: Date | undefined;
   readonly resumed: string[] = [];
+  readonly steering: Array<{ runId: string; text: string }> = [];
 
   describe() {
     return {
@@ -51,7 +52,8 @@ class TimedProviderRuntime implements AgentRuntime {
         costOwner: "deployment",
       });
     }
-    await request.claimSteering?.([]);
+    const steering = await request.claimSteering?.([]);
+    for (const { text } of steering ?? []) this.steering.push({ runId: request.runId, text });
     yield { type: "text", text: "The model is available again." };
     yield { type: "done" };
   }
@@ -419,27 +421,28 @@ describe.skipIf(!enabled).sequential("durable model limit wait (PostgreSQL)", ()
     });
     expect(runtime.resumed).not.toContain(wait.id);
 
-    const handoffTask = await database.prisma.task.create({
-      data: { ...scope, prompt: "Synthetic handed-off work", status: "queued" },
-    });
-    const handoff = await database.prisma.run.create({
-      data: {
-        ...scope,
-        taskId: handoffTask.id,
-        trigger: "follow_up",
-        status: "queued",
-        wakeAt: new Date(until.getTime() + 60_000),
-      },
-    });
     for (const status of ["queued", "waiting_takeover"] as const) {
-      await database.prisma.run.update({ where: { id: handoff.id }, data: { status } });
-      const steered = await followUp(`Continue the handed-off work in ${status}.`);
+      const handoffTask = await database.prisma.task.create({
+        data: { ...scope, prompt: "Synthetic handed-off work", status: "queued" },
+      });
+      const handoff = await database.prisma.run.create({
+        data: {
+          ...scope,
+          taskId: handoffTask.id,
+          trigger: "follow_up",
+          status,
+          wakeAt: status === "queued" ? new Date(until.getTime() + 60_000) : null,
+        },
+      });
+      const text = `Continue the handed-off work in ${status}.`;
+      const steered = await followUp(text);
       expect(steered.runId).toBe(handoff.id);
+      expect(runtime.steering).toContainEqual({ runId: handoff.id, text });
       expect(
-        await database.prisma.steeringMessage.findFirstOrThrow({
-          where: { messageId: steered.id },
-        }),
-      ).toMatchObject({ runId: handoff.id, claimedAt: null });
+        await database.prisma.run.findUniqueOrThrow({ where: { id: handoff.id } }),
+      ).toMatchObject({
+        status: "completed",
+      });
     }
     expect(await database.prisma.run.findUniqueOrThrow({ where: { id: wait.id } })).toMatchObject({
       status: "waiting_limit",

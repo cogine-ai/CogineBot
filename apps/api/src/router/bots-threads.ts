@@ -1555,6 +1555,8 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             activeRuns.find(
               (run) => run.status === "waiting_limit" && isConversationalRun(run.trigger),
             );
+          const shouldWake =
+            !active || active.status === "queued" || active.status === "waiting_takeover";
           let runId: string;
           if (active) {
             await tx.steeringMessage.create({
@@ -1565,6 +1567,12 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
                 runId: active.status === "waiting_limit" ? null : active.id,
               },
             });
+            if (shouldWake) {
+              await tx.run.updateMany({
+                where: { id: active.id, status: active.status },
+                data: { wakeAt: new Date() },
+              });
+            }
             runId = active.id;
           } else {
             const task = await tx.task.create({
@@ -1602,14 +1610,14 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             payload: { messageId: message.id, messageSeq: message.seq, role: "user", blocks },
           });
           await touchGroupUpdatedAt(tx, target.groupId);
-          return { newRunId: active ? null : runId, eventSeq: event.seq };
+          return { runIdToWake: shouldWake ? runId : null, eventSeq: event.seq };
         });
         if (committed) {
           await deps.events.notify(target.threadId, committed.eventSeq).catch((error) => {
             getLogger().error("group follow-up realtime notification", error);
           });
-          if (committed.newRunId) {
-            await deps.jobs.enqueue(runContinueJob(committed.newRunId)).catch((error) => {
+          if (committed.runIdToWake) {
+            await deps.jobs.enqueue(runContinueJob(committed.runIdToWake)).catch((error) => {
               getLogger().error("group follow-up enqueue", error);
             });
           }
