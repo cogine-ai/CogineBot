@@ -69,14 +69,46 @@ describe("resolveUiLocale", () => {
     ).toBe("ko");
   });
 
-  it("uses VITE_DEFAULT_UI_LOCALE when nothing is saved", () => {
+  it("uses VITE_DEFAULT_UI_LOCALE when the browser has no supported language", () => {
     expect(
       resolveUiLocale({
         stored: null,
         envDefault: "de-AT",
-        navigatorLanguage: "ko-KR",
+        navigatorLanguage: "it-IT",
       }),
     ).toBe("de");
+  });
+
+  it.each(["en-US", "en-GB"])("uses browser %s before German or a Chinese default", (english) => {
+    expect(
+      resolveUiLocale({
+        stored: null,
+        envDefault: "zh-CN",
+        navigator: { language: english, languages: [english, "de-DE"] },
+      }),
+    ).toBe("en");
+  });
+
+  it("preserves a saved Simplified Chinese selection for an English browser", () => {
+    const options = { stored: "zh-CN", envDefault: "de", navigatorLanguage: "en-GB" };
+    expect(resolveUiLocale(options)).toBe("zh-CN");
+    expect(resolveUiLocalePreference(options)).toBe("zh-CN");
+  });
+
+  it("uses the first supported browser preference after an unsupported one", () => {
+    expect(
+      resolveUiLocale({
+        stored: "unknown",
+        envDefault: "unknown",
+        navigator: { language: "it-IT", languages: ["it-IT", "de-DE", "en-GB"] },
+      }),
+    ).toBe("de");
+  });
+
+  it("falls back to English when all candidates are unsupported", () => {
+    const options = { stored: "unknown", envDefault: "unknown", navigatorLanguage: "zh-TW" };
+    expect(resolveUiLocale(options)).toBe("en");
+    expect(resolveUiLocalePreference(options)).toBeUndefined();
   });
 
   it("uses navigator.language next, then English", () => {
@@ -150,7 +182,7 @@ describe("explicit UI locale preference", () => {
       resolveUiLocalePreference({ stored: "en", envDefault: "de", navigatorLanguage: "zh-TW" }),
     ).toBe("en");
     expect(
-      resolveUiLocalePreference({ stored: null, envDefault: "en", navigatorLanguage: "en-GB" }),
+      resolveUiLocalePreference({ stored: null, envDefault: "en", navigatorLanguage: "it-IT" }),
     ).toBe("en");
     expect(
       resolveUiLocalePreference({ stored: null, envDefault: null, navigatorLanguage: "zh-TW" }),
@@ -189,37 +221,37 @@ describe("configured speech preference provenance", () => {
     ["FR_ca", "fr"],
   ] as const;
 
-  it.each(cases)("classifies stored %s without changing display normalization", (raw, expected) => {
+  it.each(cases)("classifies saved locale %s and falls through to the browser", (raw, expected) => {
     const options = { stored: raw, envDefault: null, navigatorLanguage: "de-CH" };
     expect(resolveUiLocalePreference(options)).toBe(expected);
-    expect(resolveUiLocale(options)).toBe(raw ? normalizeUiLocale(raw) : "de");
+    expect(resolveUiLocale(options)).toBe(expected ?? "de");
   });
 
   it.each(cases)(
-    "classifies configured %s without changing display normalization",
+    "classifies deployment default %s when the browser has no supported language",
     (raw, expected) => {
       const options = {
         stored: null,
         env: { VITE_DEFAULT_UI_LOCALE: raw ?? "" },
-        navigatorLanguage: "de-CH",
+        navigatorLanguage: "it-IT",
       };
       expect(resolveUiLocalePreference(options)).toBe(expected);
-      expect(resolveUiLocale(options)).toBe(raw?.trim() ? normalizeUiLocale(raw) : "de");
+      expect(resolveUiLocale(options)).toBe(expected ?? "en");
       expect(resolveUiLocalePreference({ ...options, envDefault: raw })).toBe(expected);
-      expect(resolveUiLocale({ ...options, envDefault: raw })).toBe(
-        raw ? normalizeUiLocale(raw) : "de",
-      );
+      expect(resolveUiLocale({ ...options, envDefault: raw })).toBe(expected ?? "en");
     },
   );
 
-  it("does not promote an ignored environment default past an unsupported saved value", () => {
+  it("does not use the deployment default as a speech preference when the browser wins", () => {
     const options = { stored: "it-IT", envDefault: "de", navigatorLanguage: "ko-KR" };
-    expect(resolveUiLocale(options)).toBe("en");
+    expect(resolveUiLocale(options)).toBe("ko");
     expect(resolveUiLocalePreference(options)).toBeUndefined();
   });
 
   it("uses the configured preference after an empty or inaccessible stored value", () => {
-    expect(resolveUiLocalePreference({ stored: "", envDefault: "EN_gb" })).toBe("en");
+    expect(
+      resolveUiLocalePreference({ stored: "", envDefault: "EN_gb", navigatorLanguage: null }),
+    ).toBe("en");
     expect(
       resolveUiLocalePreference({
         storage: {
@@ -228,6 +260,7 @@ describe("configured speech preference provenance", () => {
           },
         },
         envDefault: "zh_Hans_CN",
+        navigatorLanguage: null,
       }),
     ).toBe("zh-CN");
   });

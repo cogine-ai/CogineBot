@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   activateUiLocale,
   bootstrapI18n,
@@ -8,7 +8,7 @@ import {
   setCatalogLoadersForTests,
   setUiLocale,
 } from "./i18n";
-import { UI_LOCALE_STORAGE_KEY, UI_LOCALES } from "./ui-locale";
+import { resolveUiLocale, UI_LOCALE_STORAGE_KEY, UI_LOCALES } from "./ui-locale";
 
 vi.mock("./apply-ui-direction", () => ({
   applyUiDirection: vi.fn(),
@@ -38,8 +38,34 @@ describe("activateUiLocale", () => {
     setCatalogLoadersForTests(null);
     i18n.load("en", {});
     i18n.activate("en");
+  });
+
+  afterEach(() => {
     vi.unstubAllGlobals();
   });
+
+  it.each([
+    [null, "en", "Create new Bot"],
+    ["zh-CN", "zh-CN", "新建 Bot"],
+  ])(
+    "activates the picker language on startup with saved locale %s",
+    async (saved, locale, label) => {
+      const storage = stubLocaleStorage();
+      if (saved) storage.set(UI_LOCALE_STORAGE_KEY, saved);
+      vi.stubGlobal("navigator", { language: "en-GB", languages: ["en-GB", "de-DE"] });
+      const loaders = Object.fromEntries(
+        UI_LOCALES.map((key) => [key, async () => ({ messages: {} })]),
+      ) as NonNullable<Parameters<typeof setCatalogLoadersForTests>[0]>;
+      loaders.en = async () => ({ messages: { "Create new Bot": "Create new Bot" } });
+      loaders["zh-CN"] = async () => ({ messages: { "Create new Bot": "新建 Bot" } });
+      setCatalogLoadersForTests(loaders);
+
+      await bootstrapI18n(resolveUiLocale({ env: { VITE_DEFAULT_UI_LOCALE: "zh-CN" } }));
+
+      expect(i18n._({ id: "Create new Bot", message: "Create new Bot" })).toBe(label);
+      expect(i18n.locale).toBe(locale);
+    },
+  );
 
   it("does not turn the browser's display fallback into an explicit speech preference", async () => {
     stubLocaleStorage();
@@ -66,7 +92,7 @@ describe("activateUiLocale", () => {
         ) as NonNullable<Parameters<typeof setCatalogLoadersForTests>[0]>,
       );
       await bootstrapI18n();
-      expect(getActiveUiLocale()).toBe("en");
+      expect(getActiveUiLocale()).toBe("de");
       expect(getUiLocalePreference()).toBeUndefined();
       await activateUiLocale("de");
       expect(getActiveUiLocale()).toBe("de");

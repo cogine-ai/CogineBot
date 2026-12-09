@@ -9,7 +9,7 @@ import {
   webSpeechAvailable,
   webSpeechNeedsServerFallback,
 } from "./dictation.js";
-import { bootstrapI18n, getActiveUiLocale, setCatalogLoadersForTests } from "./i18n.js";
+import { bootstrapI18n, setCatalogLoadersForTests } from "./i18n.js";
 import {
   currentRpcSessionGeneration,
   currentSpaceSelectionGeneration,
@@ -126,7 +126,6 @@ describe("Dictation recorder fallback", () => {
       vi.stubGlobal("navigator", { ...navigator, language });
       stubCatalogs();
       await bootstrapI18n();
-      if (preference === "it-IT") expect(getActiveUiLocale()).toBe("en");
       const dictation = new Dictation();
       const onFinal = vi.fn();
       await dictation.listen({ mode: "hold", transcribe: true, onFinal });
@@ -911,7 +910,6 @@ describe("Dictation web speech", () => {
       vi.stubGlobal("navigator", { language });
       stubCatalogs();
       await bootstrapI18n();
-      if (preference === "it-IT") expect(getActiveUiLocale()).toBe("en");
       const value = new Dictation();
       await value.listen({ mode: "endpoint", onFinal: () => undefined });
       expect(instances[0]?.lang).toBe(expected);
