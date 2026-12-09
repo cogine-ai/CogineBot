@@ -40,6 +40,24 @@ describe("lingui catalogs", () => {
     expect(catalog).toContain('msgid "Needs you: {0}"\nmsgstr "需要你：{0}"');
   });
 
+  it("translates all ticket status and priority labels in Simplified Chinese", () => {
+    const catalog = readFileSync(new URL("../locales/zh-CN/messages.po", import.meta.url), "utf8");
+    for (const [source, translation] of Object.entries({
+      "To do": "待处理",
+      "In progress": "进行中",
+      "In review": "审核中",
+      Blocked: "卡住",
+      Done: "完成",
+      "Won't do": "不做",
+      Low: "低",
+      Normal: "普通",
+      High: "高",
+      Urgent: "紧急",
+    })) {
+      expect(catalog.includes(`msgid "${source}"\nmsgstr "${translation}"`), source).toBe(true);
+    }
+  });
+
   it("falls back to the English source message when a translation is missing", () => {
     i18n.load("de", {});
     i18n.activate("de");

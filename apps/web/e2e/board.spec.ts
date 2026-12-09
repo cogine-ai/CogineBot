@@ -13,6 +13,13 @@ const copy = {
     status: "Status",
     priority: "Priority",
     comment: "Comment",
+    back: "Back",
+    close: "Close",
+    save: "Save",
+    statuses: ["To do", "In progress", "In review", "Blocked", "Done", "Won't do"],
+    priorities: ["Low", "Normal", "High", "Urgent"],
+    ticketMissing: "Ticket not found.",
+    justNow: "just now",
   },
   "zh-CN": {
     board: "看板",
@@ -25,6 +32,13 @@ const copy = {
     status: "状态",
     priority: "优先级",
     comment: "评论",
+    back: "返回",
+    close: "关闭",
+    save: "保存",
+    statuses: ["待处理", "进行中", "审核中", "卡住", "完成", "不做"],
+    priorities: ["低", "普通", "高", "紧急"],
+    ticketMissing: "找不到工单。",
+    justNow: "刚刚",
   },
 };
 
@@ -52,7 +66,10 @@ for (const [locale, labels] of Object.entries(copy)) {
     await expect(page.getByText(labels.empty, { exact: true })).toBeVisible();
     const board = page.getByTestId("board-columns");
     expect(await board.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
-    await expect(page.getByRole("heading", { name: "Won't do", exact: true })).toBeInViewport();
+    await expect(page.getByRole("link", { name: labels.back, exact: true })).toBeVisible();
+    const columns = board.getByRole("heading", { level: 2 });
+    await expect(columns).toHaveText(labels.statuses);
+    await expect(columns.last()).toBeInViewport();
     await page.setViewportSize({ width: 800, height: 900 });
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
@@ -67,15 +84,17 @@ for (const [locale, labels] of Object.entries(copy)) {
 
     await page.getByRole("button", { name: labels.newTicket, exact: true }).click();
     const dialog = page.getByRole("dialog", { name: labels.newTicket });
-    await expect(
-      dialog.getByRole("combobox", { name: labels.priority, exact: true }),
-    ).toBeVisible();
-    await captureScreenshot(page, testInfo, "board-ticket-form");
+    await expect(dialog.getByRole("button", { name: labels.close, exact: true })).toBeVisible();
+    const priority = dialog.getByRole("combobox", { name: labels.priority, exact: true });
+    await expect(priority.getByRole("option")).toHaveText(labels.priorities);
+    await expect(priority).toHaveValue("normal");
+    await priority.selectOption({ label: labels.priorities[3] });
     await dialog.getByLabel(labels.title).fill(title);
     await dialog.getByLabel(labels.description).fill(description);
     const owner = dialog.getByLabel(labels.owner);
     await expect(owner.locator("option", { hasText: "Planner" })).toHaveCount(1);
     await owner.selectOption({ label: "Planner" });
+    await captureScreenshot(page, testInfo, "board-ticket-form");
     await dialog.getByRole("button", { name: labels.create, exact: true }).click();
 
     await expect(dialog).toBeHidden();
@@ -89,12 +108,51 @@ for (const [locale, labels] of Object.entries(copy)) {
     await expect(detail.getByLabel(labels.title)).toHaveValue(title);
     await expect(detail.getByTestId("ticket-description")).toHaveValue(description);
     await expect(detail.getByTestId("ticket-comments")).toBeVisible();
-    await expect(detail.getByRole("combobox", { name: labels.status, exact: true })).toBeVisible();
-    await expect(
-      detail.getByRole("combobox", { name: labels.priority, exact: true }),
-    ).toBeVisible();
-    await expect(detail.getByRole("textbox", { name: labels.comment, exact: true })).toBeVisible();
-    await expect(detail.getByRole("button", { name: labels.comment, exact: true })).toBeVisible();
+    const status = detail.getByRole("combobox", { name: labels.status, exact: true });
+    await expect(status.getByRole("option")).toHaveText(labels.statuses);
+    await expect(status).toHaveValue("todo");
+    await expect(detail.getByRole("combobox", { name: labels.priority, exact: true })).toHaveValue(
+      "urgent",
+    );
+    const comment = "Keep the release notes short.";
+    await detail.getByRole("textbox", { name: labels.comment, exact: true }).fill(comment);
+    await detail.getByRole("button", { name: labels.comment, exact: true }).click();
+    await expect(detail.getByText(comment, { exact: true })).toBeVisible();
+    await expect(detail.locator("time")).toHaveText(labels.justNow);
+
+    await status.selectOption({ label: labels.statuses[2] });
     await captureScreenshot(page, testInfo, "board-ticket-detail");
+    await page.route(
+      "**/rpc/tickets/update",
+      (route) =>
+        route.fulfill({
+          status: 400,
+          json: {
+            json: {
+              defined: false,
+              code: "BAD_REQUEST",
+              status: 400,
+              message: "Ticket not found.",
+            },
+          },
+        }),
+      { times: 1 },
+    );
+    const save = detail.getByRole("button", { name: labels.save, exact: true });
+    await save.click();
+    await expect(detail.getByRole("alert")).toHaveText(labels.ticketMissing);
+    await captureScreenshot(page, testInfo, "board-ticket-save-error");
+
+    await save.click();
+    await expect(detail).toBeHidden();
+    const reviewColumn = board.locator("section").filter({
+      has: page.getByRole("heading", { name: labels.statuses[2], exact: true }),
+    });
+    await expect(reviewColumn.getByText(title, { exact: true })).toBeVisible();
+    await captureScreenshot(page, testInfo, "board-ticket-moved");
+    await card.click();
+    await expect(status).toHaveValue("review");
+    await detail.getByRole("button", { name: labels.close, exact: true }).click();
+    await expect(detail).toBeHidden();
   });
 }

@@ -24,9 +24,9 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { formatRelativeTime } from "../lib/relative-time";
 import { rpc } from "../lib/rpc";
+import { ticketErrorText } from "../lib/ticket-error";
 import { useTicketPriorityLabels } from "../lib/ticket-priority";
 import { useTicketStatusLabels } from "../lib/ticket-status";
-import { errorText } from "../lib/user-error";
 import { WindowChrome } from "./WindowChrome";
 
 export function BoardPage() {
@@ -52,7 +52,7 @@ export function BoardPage() {
         setBots(owners);
       })
       .catch((cause) => {
-        if (active) setError(errorText(cause));
+        if (active) setError(ticketErrorText(cause));
       });
     let cancelRetry: (() => void) | undefined;
     void (async () => {
@@ -80,7 +80,7 @@ export function BoardPage() {
             if (active) setTickets(result.tickets);
           }
         } catch (cause) {
-          if (active) setError(errorText(cause));
+          if (active) setError(ticketErrorText(cause));
         } finally {
           controller.abort();
         }
@@ -205,7 +205,7 @@ function TicketDialog({
         if (active) setComments(rows);
       })
       .catch((cause) => {
-        if (active) setError(errorText(cause));
+        if (active) setError(ticketErrorText(cause));
       });
     return () => {
       active = false;
@@ -231,7 +231,7 @@ function TicketDialog({
       await onSaved();
       onClose();
     } catch (cause) {
-      setError(errorText(cause));
+      setError(ticketErrorText(cause));
     } finally {
       setBusy(false);
     }
@@ -245,7 +245,7 @@ function TicketDialog({
       setComments((previous) => [...previous, row]);
       setBody("");
     } catch (cause) {
-      setError(errorText(cause));
+      setError(ticketErrorText(cause));
     } finally {
       setBusy(false);
     }
@@ -258,7 +258,7 @@ function TicketDialog({
         if (!open) onClose();
       }}
     >
-      <DialogContent className="max-h-[90vh] overflow-y-auto">
+      <DialogContent closeLabel={t`Close`} className="max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{ticket?.title ?? t`New ticket`}</DialogTitle>
         </DialogHeader>

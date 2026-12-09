@@ -1373,6 +1373,7 @@ msgstr "Client ID"
 msgid "Client secret"
 msgstr "Client secret"
 
+#: src/pages/Board.tsx
 #: src/components/ErrorBoundary.tsx
 #: src/pages/KnowledgeSection.tsx
 #: src/pages/MessagingSettingsOverlay.tsx
@@ -2042,6 +2043,7 @@ msgstr "Could not play a test clip"
 msgid "Could not reach the model server."
 msgstr "Could not reach the model server."
 
+#: src/lib/ticket-error.ts
 #: src/lib/computer-sandbox.ts
 #: src/lib/user-error.ts
 #: src/pages/AccountSettingsOverlay.tsx
@@ -5098,6 +5100,7 @@ msgstr "Slack not enabled"
 msgid "Software update"
 msgstr "Software update"
 
+#: src/lib/ticket-error.ts
 #: src/App.tsx
 #: src/lib/user-error.ts
 msgid "Something went wrong. Try again."
@@ -8593,3 +8596,27 @@ msgstr "Review"
 msgctxt "computer takeover"
 msgid "Needs you"
 msgstr "Needs you"
+
+#: src/lib/ticket-error.ts
+msgid "Board unavailable."
+msgstr "Board unavailable."
+
+#: src/lib/ticket-error.ts
+msgid "Invalid comment."
+msgstr "Invalid comment."
+
+#: src/lib/ticket-error.ts
+msgid "Invalid ticket."
+msgstr "Invalid ticket."
+
+#: src/lib/ticket-error.ts
+msgid "Resource not found"
+msgstr "Resource not found"
+
+#: src/lib/ticket-error.ts
+msgid "Ticket not found."
+msgstr "Ticket not found."
+
+#: src/lib/ticket-error.ts
+msgid "Unknown bot."
+msgstr "Unknown bot."
