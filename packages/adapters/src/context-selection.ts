@@ -653,6 +653,49 @@ function shortenWebFetchPage(
   return JSON.stringify(result).length <= size ? result : null;
 }
 
+function shortenTeammateReport(
+  original: unknown,
+  size: number,
+  wrap: (value: unknown) => unknown,
+  trustedEnvelope: boolean,
+  args: unknown,
+): unknown {
+  if (!original || typeof original !== "object") return undefined;
+  const envelope = "result" in original ? original : undefined;
+  const report = envelope ? envelope.result : original;
+  if (!report || typeof report !== "object") return undefined;
+  const page = report as {
+    text?: unknown;
+    offset?: unknown;
+    nextOffset?: unknown;
+    untrusted?: unknown;
+  };
+  if (page.untrusted !== true || typeof page.text !== "string") return undefined;
+  const originalText = page.text;
+  if (page.nextOffset !== null && typeof page.nextOffset !== "number") return undefined;
+  const offset =
+    page.offset ?? (args && typeof args === "object" && "offset" in args ? args.offset : 0);
+  if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) return undefined;
+
+  const project = (length: number) => {
+    const text = truncatePlainText(originalText, length);
+    const nextOffset = text.length === originalText.length ? page.nextOffset : offset + text.length;
+    const result = { untrusted: true, text, offset, nextOffset };
+    return wrap(envelope && trustedEnvelope ? { ...envelope, result } : result);
+  };
+  // The serialized budget can shrink after tool execution. Only a contiguous prefix
+  // advances the offset, including when the original page reached the end.
+  let low = 0;
+  let high = originalText.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (JSON.stringify(project(middle)).length <= size) low = middle;
+    else high = middle - 1;
+  }
+  if (!low || !truncatePlainText(originalText, low)) return null;
+  return project(low);
+}
+
 /** A final model-facing bound. Structured results are never cut into partial JSON. */
 export function boundToolResultText(
   source: string,
@@ -739,6 +782,16 @@ export function boundToolResult(
   }
   if (tool.name === "web_fetch" && !tool.afterUse) {
     const page = shortenWebFetchPage(original, size, wrap, trustedView);
+    if (page === null)
+      return encode({ contextTruncated: true, error: "budget_error", ...evidence });
+    if (page !== undefined) return encode(page);
+  }
+  const builtIn =
+    tool.name === "use_tool" && tool.arguments && typeof tool.arguments === "object"
+      ? (tool.arguments as { name?: string; arguments?: unknown })
+      : tool;
+  if (builtIn.name === "read_teammate_result") {
+    const page = shortenTeammateReport(original, size, wrap, trustedView, builtIn.arguments);
     if (page === null)
       return encode({ contextTruncated: true, error: "budget_error", ...evidence });
     if (page !== undefined) return encode(page);

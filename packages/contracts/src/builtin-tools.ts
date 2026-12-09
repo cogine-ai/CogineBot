@@ -53,9 +53,7 @@ export const BUILTIN_TOOL_NAMES = [
   "ticket_comment",
   "work_pool_list",
   "work_pool_read",
-  "work_pool_claim",
   "work_pool_comment",
-  "work_pool_move",
   "schedule_create",
   "schedule_list",
   "schedule_update",
@@ -72,6 +70,7 @@ export const BUILTIN_TOOL_NAMES = [
   "update_preferences",
   "archive_bot",
   "message_bot",
+  "read_teammate_result",
   "recall_bot_request",
   "handoff_to_bot",
   "connect_agent",
@@ -97,7 +96,11 @@ const LEGACY_BUILTIN_TOOL_ALIASES: Readonly<Record<string, BuiltinToolName>> = {
 };
 
 /** Retired tool names still accepted in stored bot configs without disabling active replacements. */
-const RETIRED_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set(["scratchpad_remove"]);
+const RETIRED_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "scratchpad_remove",
+  "work_pool_claim",
+  "work_pool_move",
+]);
 
 function isKnownOrLegacyBuiltinToolName(name: string): boolean {
   return (

@@ -6,8 +6,8 @@ import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem, runAsTenant } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
-import { type ContinuationTask, MAX_CONTEXT_TASKS } from "./continuation-context.js";
-import { cancelScheduleFromTool } from "./schedule-tools.js";
+import type { ContinuationTask } from "./continuation-context.js";
+import { CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
 import {
   buildT3WakePrompt,
   decideT3Messages,
@@ -23,7 +23,6 @@ import {
   t3WakeBindingId,
   t3WakeEventIsCurrent,
   t3WakeNonce,
-  waitingT3ChecksWhere,
 } from "./t3-thread-wake.js";
 import {
   concludeWorkPoolDelivery,
@@ -86,6 +85,9 @@ export type T3BindingInput = {
   workPoolRunId?: string;
   /** The source binding must still belong to this assignment when the receipt arrives. */
   workPoolWakeBindingId?: string;
+  ownerMessageIds?: string[];
+  requestRunId?: string;
+  sourceRunId?: string;
   toolName: string;
   args: Record<string, unknown>;
   result: unknown;
@@ -161,6 +163,7 @@ export async function recordT3ThreadBinding(
     stoppedAt: null,
     terminalRunId: null,
     pendingKey: null,
+    pendingRequestId: null,
     // The Bot acted on the thread, so whatever it was last woken for has reached it.
     ...NO_DELIVERY,
     // The executor's messages before this call are not news: a launch starts the thread, and a send
@@ -173,7 +176,10 @@ export async function recordT3ThreadBinding(
     errorCount: 0,
     nextCheckAt,
   };
-  const upsert = (store: Pick<Prisma.TransactionClient, "t3ThreadBinding">) =>
+  const upsert = (
+    store: Pick<Prisma.TransactionClient, "t3ThreadBinding">,
+    newAssignment = false,
+  ) =>
     store.t3ThreadBinding.upsert({
       where: { botId_serverId_t3ThreadId: key },
       create: {
@@ -185,12 +191,28 @@ export async function recordT3ThreadBinding(
         ...(title ? { title } : {}),
         ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
         ...(input.holdingId ? { holdingId: input.holdingId } : {}),
+        ...(input.requestRunId ? { requestRunId: input.requestRunId } : {}),
+        ...(input.sourceRunId ? { sourceRunId: input.sourceRunId } : {}),
+        ...(input.ownerMessageIds?.length ? { ownerMessageIds: input.ownerMessageIds } : {}),
         ...state,
       },
       update: {
         ...(title ? { title } : {}),
         ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
-        ...(input.holdingId ? { holdingId: input.holdingId } : {}),
+        ...(newAssignment
+          ? {
+              holdingId: input.holdingId ?? null,
+              requestRunId: input.requestRunId ?? null,
+              sourceRunId: input.sourceRunId ?? null,
+              ownerMessageIds: input.ownerMessageIds ?? [],
+            }
+          : {
+              ...(input.holdingId ? { holdingId: input.holdingId } : {}),
+              ...(input.requestRunId ? { requestRunId: input.requestRunId } : {}),
+              ...(input.ownerMessageIds?.length
+                ? { ownerMessageIds: { push: input.ownerMessageIds } }
+                : {}),
+            }),
         ...state,
       },
       select: { id: true },
@@ -250,7 +272,10 @@ export async function recordT3ThreadBinding(
             select: { id: true },
           });
           if (!dispatch) return;
-          const binding = await upsert(tx);
+          const binding = await upsert(
+            tx,
+            Boolean(previous && previous.workPoolRunId !== dispatch.id),
+          );
           const notice =
             previous?.workPoolRunId &&
             previous.workPoolRunId !== dispatch.id &&
@@ -274,58 +299,6 @@ export async function recordT3ThreadBinding(
   }
   await scheduleWatch(deps, committed.binding.id, nextCheckAt);
   return committed.binding.id;
-}
-
-type PullRequestSessionScope = {
-  spaceId: string;
-  userId: string;
-  botId: string;
-  serverId: string;
-};
-
-/**
- * The T3 thread in which this Bot already reviews the pull request, if any, and whether the
- * platform is still watching it. One pull request keeps one review session, so approvals,
- * completion and the recheck all land in it.
- */
-export async function findPullRequestReviewThread(
-  prisma: Pick<PrismaClient, "t3ThreadBinding" | "run">,
-  input: PullRequestSessionScope & { pullRequestKey: string; workPoolRunId?: string },
-): Promise<{ t3ThreadId: string; active: boolean } | undefined> {
-  const { workPoolRunId, ...scope } = input;
-  const root = workPoolRunId
-    ? await prisma.run.findFirst({
-        where: {
-          id: workPoolRunId,
-          spaceId: scope.spaceId,
-          userId: scope.userId,
-          botId: scope.botId,
-        },
-        select: { workPoolScope: true },
-      })
-    : null;
-  const row = await prisma.t3ThreadBinding.findFirst({
-    where: {
-      ...scope,
-      ...(workPoolRunId && {
-        OR: [
-          { workPoolRunId },
-          ...(root?.workPoolScope ? [{ workPoolRun: { workPoolScope: root.workPoolScope } }] : []),
-        ],
-      }),
-    },
-    select: { t3ThreadId: true, watching: true, stoppedAt: true },
-    orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
-  });
-  return row ? { t3ThreadId: row.t3ThreadId, active: row.watching && !row.stoppedAt } : undefined;
-}
-
-/** Detach a settled review session that could not be reached, so the next launch starts a new one. */
-export async function releasePullRequestReviewThread(
-  prisma: Pick<PrismaClient, "t3ThreadBinding">,
-  input: PullRequestSessionScope & { t3ThreadId: string },
-): Promise<void> {
-  await prisma.t3ThreadBinding.updateMany({ where: input, data: { pullRequestKey: null } });
 }
 
 /** The one-off T3 check a run was started by, when it was. Any doubt answers undefined. */
@@ -357,9 +330,11 @@ export async function runIsT3Check(
 }
 
 type ContinuationRun = {
+  id?: string;
   trigger: string;
   routineId?: string | null;
   clientNonce?: string | null;
+  workPoolSourceRunId?: string | null;
   botId: string;
   spaceId: string;
   userId: string;
@@ -373,8 +348,13 @@ export type T3ContinuationContext = {
    * else.
    */
   bindingId?: string;
+  t3ThreadId?: string;
+  serverId?: string;
+  holdingId?: string | null;
+  ownerMessageIds?: string[];
   /** The tasks in flight, named for a run that serves a person. A wake or check has its own task. */
   tasks?: ContinuationTask[];
+  moreT3Tasks?: boolean;
 };
 
 /** The tasks of this Bot that the chat is still watching, each named with its own thread id. */
@@ -391,13 +371,21 @@ async function loadActiveTasksContext(
       watching: true,
       stoppedAt: null,
     },
-    select: { id: true, title: true, t3ThreadId: true },
+    select: { id: true, title: true, t3ThreadId: true, status: true, pendingKey: true },
     orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
-    take: MAX_CONTEXT_TASKS,
+    take: CURRENT_WORK_LIST_LIMIT + 1,
   });
   if (!rows.length) return undefined;
   return {
-    tasks: rows.reverse().map((row) => ({ title: row.title, t3ThreadId: row.t3ThreadId })),
+    tasks: rows
+      .slice(0, CURRENT_WORK_LIST_LIMIT)
+      .reverse()
+      .map((row) => ({
+        title: row.title,
+        t3ThreadId: row.t3ThreadId,
+        status: row.pendingKey ? "needs input" : row.status,
+      })),
+    ...(rows.length > CURRENT_WORK_LIST_LIMIT ? { moreT3Tasks: true } : {}),
   };
 }
 
@@ -414,15 +402,37 @@ export async function loadT3ContinuationContext(
 ): Promise<T3ContinuationContext | undefined> {
   try {
     const scope = { botId: run.botId, spaceId: run.spaceId, userId: run.userId };
-    const select = { id: true } as const;
-    let binding: { id: string } | null = null;
+    const select = {
+      id: true,
+      t3ThreadId: true,
+      serverId: true,
+      holdingId: true,
+      ownerMessageIds: true,
+    } as const;
+    let binding: {
+      id: string;
+      t3ThreadId: string;
+      serverId: string;
+      holdingId: string | null;
+      ownerMessageIds: string[];
+    } | null = null;
     const wakeBindingId =
       run.trigger === "cloud_agent" || run.trigger === WORK_POOL_TRIGGER
         ? t3WakeBindingId(run.clientNonce)
         : undefined;
     if (wakeBindingId) {
+      const delivery = run.workPoolSourceRunId
+        ? { workPoolRunId: run.workPoolSourceRunId }
+        : run.id
+          ? { wakeRunId: run.id }
+          : undefined;
+      if (!delivery) return undefined;
       binding = await prisma.t3ThreadBinding.findFirst({
-        where: { id: wakeBindingId, ...scope },
+        where: {
+          id: wakeBindingId,
+          ...scope,
+          ...delivery,
+        },
         select,
       });
     } else {
@@ -445,7 +455,13 @@ export async function loadT3ContinuationContext(
       }
     }
     if (!binding) return undefined;
-    return { bindingId: binding.id };
+    return {
+      bindingId: binding.id,
+      t3ThreadId: binding.t3ThreadId,
+      serverId: binding.serverId,
+      holdingId: binding.holdingId,
+      ownerMessageIds: binding.ownerMessageIds,
+    };
   } catch {
     return undefined;
   }
@@ -520,30 +536,6 @@ export async function recordT3ThreadStop(
     });
   }
   return Boolean(result);
-}
-
-/** Cancel the one-off checks the Bot set for a thread whose work has ended. */
-export async function cancelT3CheckSchedules(
-  deps: T3WatchDeps,
-  binding: { spaceId: string; userId: string; botId: string; threadId: string; t3ThreadId: string },
-): Promise<number> {
-  const rows = await deps.prisma.routine.findMany({
-    where: waitingT3ChecksWhere(binding),
-    select: { id: true },
-    take: 50,
-  });
-  let cancelled = 0;
-  for (const row of rows) {
-    const result = await cancelScheduleFromTool(deps, {
-      spaceId: binding.spaceId,
-      userId: binding.userId,
-      botId: binding.botId,
-      threadId: binding.threadId,
-      routineId: row.id,
-    });
-    if ("ok" in result) cancelled += 1;
-  }
-  return cancelled;
 }
 
 export type T3ApplyResult = {
@@ -649,6 +641,8 @@ export async function applyT3Observation(
         ...(decision.patch.title ? { title: decision.patch.title.slice(0, 200) } : {}),
         terminalRunId: decision.patch.terminalRunId,
         pendingKey: decision.patch.pendingKey,
+        pendingRequestId: decision.patch.pendingRequestId,
+        pendingSequence: decision.patch.pendingSequence,
         watching,
         nextCheckAt,
         errorCount: 0,
@@ -659,16 +653,11 @@ export async function applyT3Observation(
     return { binding, decision, wakeRunId, watching, nextCheckAt };
   });
   if (!committed) return undefined;
-  const { binding, decision, wakeRunId, watching, nextCheckAt } = committed;
+  const { binding, wakeRunId, watching, nextCheckAt } = committed;
   if (wakeRunId) {
     // The existing run reconciler recovers a queued wake after an enqueue failure.
     await deps.jobs.enqueue(runContinueJob(wakeRunId)).catch(() => {
       getLogger().warn("T3 wake deferred to reconciliation");
-    });
-  }
-  if (decision.wake?.reason === "terminal") {
-    await cancelT3CheckSchedules(deps, binding).catch((error) => {
-      getLogger().warn("T3 check schedules were not cancelled", { error });
     });
   }
   await scheduleWatch(deps, binding.id, nextCheckAt);

@@ -5,11 +5,6 @@ import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { buildHoldingWakePrompt, decideHoldingWake, holdingWakeNonce } from "./holding-promise.js";
 import {
-  DEFAULT_STANDING_CADENCE_MINUTES,
-  STANDING_STAGE_NOTES_PREFIX,
-  standingInitialNextWakeAt,
-} from "./holding-tools.js";
-import {
   buildWakeRedeliveryPrompt,
   createOutboxWakeRun,
   formatWakeStallNotice,
@@ -45,7 +40,7 @@ export type HoldingReconcilerDeps = {
     now: Date;
   }) => Promise<
     | { decision: "wake"; deferredNote?: string }
-    | { decision: "skip"; nextWakeAt: Date }
+    | { decision: "skip"; nextWakeAt: Date | null }
     | { decision: "defer"; retryAt: Date }
   >;
 };
@@ -159,6 +154,7 @@ export async function processHoldingWake(
           prompt: holding.handoffWakePrompt,
           ...wakeRunMetadata,
           holdingId: holding.id,
+          ownerMessageIds: holding.ownerMessageIds,
         });
         const runId =
           createdRunId ??
@@ -193,23 +189,14 @@ export async function processHoldingWake(
         : null;
 
       if (!carrier || WAKE_DELIVERED_STATUSES.has(carrier.status)) {
-        // Standing duties stay scheduled even when the bot stays silent (NO_RESPONSE) without calling holding_update.
-        const standingReschedule =
-          holding.kind === "standing" && holding.status === "open" && holding.nextWakeAt === null
-            ? new Date(
-                now.getTime() +
-                  Math.max(1, holding.cadenceMinutes ?? DEFAULT_STANDING_CADENCE_MINUTES) * 60_000,
-              )
-            : undefined;
         await tx.scratchpadItem.update({
           where: { id: holding.id },
           data: {
             ...NO_WAKE_DELIVERY,
-            ...(standingReschedule ? { nextWakeAt: standingReschedule } : {}),
             updatedAt: holding.updatedAt,
           },
         });
-        return standingReschedule ? { scheduleRetryAt: standingReschedule } : {};
+        return {};
       }
 
       if (carrier.status !== "failed") {
@@ -264,6 +251,7 @@ export async function processHoldingWake(
         prompt,
         ...wakeRunMetadata,
         holdingId: holding.id,
+        ownerMessageIds: holding.ownerMessageIds,
       });
       const retryRunId =
         createdRunId ??
@@ -300,7 +288,7 @@ export async function processHoldingWake(
             where: { id: holding.id, nextWakeAt: decision.scheduledFor, wakeKey: null },
             data: { nextWakeAt: precheck.nextWakeAt },
           });
-          return { scheduleRetryAt: precheck.nextWakeAt };
+          return precheck.nextWakeAt ? { scheduleRetryAt: precheck.nextWakeAt } : null;
         }
         if (precheck.decision === "defer") {
           return { scheduleRetryAt: precheck.retryAt };
@@ -325,7 +313,7 @@ export async function processHoldingWake(
         id: holding.id,
         title: holding.title,
         kind: holding.kind,
-        why: `your planned look at ${decision.scheduledFor.toISOString()}`,
+        why: `a holding wake was scheduled for ${decision.scheduledFor.toISOString()}`,
         wakeNote: holding.wakeNote,
         budgetDeferredNote: deferredNote,
         now,
@@ -355,6 +343,7 @@ export async function processHoldingWake(
         prompt,
         ...wakeRunMetadata,
         holdingId: holding.id,
+        ownerMessageIds: holding.ownerMessageIds,
       });
       const runId =
         createdRunId ??
@@ -445,7 +434,7 @@ export async function reconcileHoldings(
     if (result === "acted") acted += 1;
   }
 
-  await backfillStandingHoldings(deps.prisma, now).catch((error) => {
+  await backfillStandingHoldings(deps.prisma).catch((error) => {
     getLogger().warn("standing holding backfill failed", error);
   });
 
@@ -460,7 +449,6 @@ const STANDING_BACKFILL_BATCH_SIZE = 50;
  */
 export async function backfillStandingHoldings(
   prisma: PrismaClient,
-  now: Date = new Date(),
   limit = STANDING_BACKFILL_BATCH_SIZE,
 ): Promise<number> {
   const missing = await prisma.bot.findMany({
@@ -493,8 +481,6 @@ export async function backfillStandingHoldings(
           notes: "",
           planRequired: false,
           quietIfNothingNew: false,
-          cadenceMinutes: DEFAULT_STANDING_CADENCE_MINUTES,
-          nextWakeAt: standingInitialNextWakeAt(bot.id, now),
         },
       });
       created += 1;
@@ -503,52 +489,5 @@ export async function backfillStandingHoldings(
     }
   }
 
-  // Safely upgrade untouched legacy platform-default 24h standing rows to the 60m cadence
-  // without altering standing holdings customized by a Bot or owner or currently mid-wake.
-  const legacyDefaults = await prisma.scratchpadItem.findMany({
-    where: {
-      kind: "standing",
-      status: "open",
-      title: "Standing duties",
-      OR: [{ notes: "" }, { notes: { startsWith: STANDING_STAGE_NOTES_PREFIX } }],
-      wakeNote: "",
-      wakeKey: null,
-      wakeRunId: null,
-      cadenceMinutes: 24 * 60,
-      quietIfNothingNew: true,
-      bot: { archivedAt: null },
-    },
-    select: { id: true, botId: true, nextWakeAt: true },
-    orderBy: [{ createdAt: "asc" }],
-    take: limit,
-  });
-  for (const row of legacyDefaults) {
-    const nextStanding = standingInitialNextWakeAt(row.botId, now);
-    const tightenedWake =
-      !row.nextWakeAt || row.nextWakeAt.getTime() > nextStanding.getTime()
-        ? nextStanding
-        : row.nextWakeAt;
-    await prisma.scratchpadItem
-      .updateMany({
-        where: {
-          id: row.id,
-          kind: "standing",
-          status: "open",
-          title: "Standing duties",
-          OR: [{ notes: "" }, { notes: { startsWith: STANDING_STAGE_NOTES_PREFIX } }],
-          wakeNote: "",
-          wakeKey: null,
-          wakeRunId: null,
-          cadenceMinutes: 24 * 60,
-          quietIfNothingNew: true,
-        },
-        data: {
-          cadenceMinutes: DEFAULT_STANDING_CADENCE_MINUTES,
-          quietIfNothingNew: false,
-          nextWakeAt: tightenedWake,
-        },
-      })
-      .catch(() => undefined);
-  }
   return created;
 }

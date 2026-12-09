@@ -154,7 +154,7 @@ function scheduleCreateBranch(active: readonly (keyof typeof scheduleTimingSpecs
     t3ThreadId: {
       type: "string",
       description:
-        "For a check on a T3 task you delegated: that task's T3 threadId. One-time only. The check run continues that task, the platform keeps one waiting check per task (this one replaces an earlier one) and cancels it when the task ends.",
+        "The T3 thread this one-time check continues. More than one check can be scheduled for a thread.",
     },
     startAt:
       activeNames.has("cron") || activeNames.has("every") ? startAtSpec : blankScheduleTiming,
@@ -406,7 +406,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "message_user",
     description:
-      "Send a short interim update in this chat without ending your turn. Use purpose human_action for the first update when the user will need to authorize access or participate. List the known actions together while you can still work. Ordinary updates wait one minute. Progress is limited, so use it for meaningful developments or a brief answer to a new message from the user. Keep it within 500 characters. Write your complete result in your normal final reply.",
+      "Send up to 500 characters to the user in this chat during a turn. Updates are rate-limited. In an owner turn, the first human_action update can be sent immediately.",
     inputSchema: {
       type: "object",
       properties: {
@@ -856,11 +856,20 @@ export const builtinAgentTools: ConnectorTool[] = [
   },
   {
     name: "task_catalog",
-    description:
-      "Read-only inventory and source of truth for this bot's real open tasks, work it handed out that has not come back (delegations), saved routines, taught skills, reusable skills, and currently exposed tools. Call it before claiming a task or skill exists. Use the returned ids and exact names; do not infer capabilities from memory or conversation text.",
+    description: "Read open work, delegations, saved routines, skills, and available tools.",
     inputSchema: {
       type: "object",
       properties: {
+        workAssignees: {
+          type: "boolean",
+          description:
+            "Include tracked work and its assigned Bot IDs, with pending questions in this chat.",
+        },
+        workAssigneesOffset: {
+          type: "integer",
+          minimum: 0,
+          description: "Tracked work page offset from workAssigneesPage.nextOffset.",
+        },
         skillsQuery: {
           type: "string",
           description: "Optional case-insensitive skill name or description substring.",
@@ -918,6 +927,13 @@ export const builtinAgentTools: ConnectorTool[] = [
           enum: ["open", "parked"],
           description: "Defaults to open.",
         },
+        t3ThreadIds: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 20,
+          description:
+            "T3 thread ids you already started or continued for this item. Their wakes then name this item.",
+        },
         next: {
           type: "object",
           description: "Optional wake time (at or afterMinutes).",
@@ -955,6 +971,13 @@ export const builtinAgentTools: ConnectorTool[] = [
         title: { type: "string" },
         status: { type: "string", enum: ["open", "parked"] },
         notes: { type: "string", description: "Replaces all of the notes." },
+        t3ThreadIds: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 20,
+          description:
+            "T3 thread ids you already started or continued for this item. Their wakes then name this item.",
+        },
         appendNotes: {
           type: "string",
           description: "Added after the current notes on a new line.",
@@ -970,8 +993,9 @@ export const builtinAgentTools: ConnectorTool[] = [
         },
         next: {
           type: "object",
-          description: "Update when to come back to this item (at or afterMinutes).",
+          description: "Set or clear the next wake.",
           properties: {
+            clear: { type: "boolean", description: "Clear the scheduled wake." },
             at: { type: "string", description: "ISO-8601 timestamp when you will look again." },
             afterMinutes: {
               type: "number",
@@ -1293,7 +1317,7 @@ export const builtinAgentTools: ConnectorTool[] = [
           type: "string",
           enum: ["team", "dedicated"],
           description:
-            "Optional. team shares one screen with other Team bots; dedicated (Private) gets its own. Defaults to team.",
+            "Optional. team shares a computer with other Team bots, with a separate screen for each bot; dedicated (Private) gets its own computer. Defaults to team.",
         },
       },
       required: ["name"],
@@ -1407,14 +1431,14 @@ export const builtinAgentTools: ConnectorTool[] = [
         },
         message: {
           type: "string",
-          description: "What to send. Send code, logs or other long content as files instead.",
+          description: "The text to deliver.",
         },
         files: {
           type: "array",
           items: { type: "string" },
           maxItems: ATTACHMENT_MAX_COUNT,
           description:
-            "Paths of files or folders on your computer to send with it. A bot on your computer reads them in place; one with its own computer gets copies, so zip a folder for it. Never paste file contents into message.",
+            "Paths of files or folders to send with the message. Bots on the same computer read them in place. Bots on other computers receive file copies; folders can be sent as archives.",
         },
         intent: {
           type: "string",
@@ -1424,10 +1448,32 @@ export const builtinAgentTools: ConnectorTool[] = [
         handoff: {
           type: "boolean",
           description:
-            "With request intent, transfer ownership of the whole task to the teammate. They report directly to the user in their own chat without returning their final answer to you.",
+            "With request intent, transfer the whole task to the teammate. Their replies go to the user in their own chat.",
+        },
+        holdingId: {
+          type: "string",
+          description:
+            "Optional id of the item on your list this request is for. Its result then wakes you about that item.",
         },
       },
       required: ["message"],
+    },
+  },
+  {
+    name: "read_teammate_result",
+    description: "Read a page of a teammate report from a received message.",
+    readOnly: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        messageId: { type: "string", description: "Received message ID." },
+        offset: {
+          type: "integer",
+          minimum: 0,
+          description: "Offset from nextOffset. Defaults to zero.",
+        },
+      },
+      required: ["messageId"],
     },
   },
   {
@@ -1472,7 +1518,7 @@ export const builtinAgentTools: ConnectorTool[] = [
           items: { type: "string" },
           maxItems: ATTACHMENT_MAX_COUNT,
           description:
-            "Paths of files or folders on your computer to send with it. A bot on your computer reads them in place; one with its own computer gets copies, so zip a folder for it. Never paste file contents into message.",
+            "Paths of files or folders to send with the message. Bots on the same computer read them in place. Bots on other computers receive file copies; folders can be sent as archives.",
         },
       },
       required: ["message"],

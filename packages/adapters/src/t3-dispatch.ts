@@ -28,20 +28,6 @@ export function t3ServerOf(
     : undefined;
 }
 
-/** One T3 server's tool by its name on the server, when the Bot may use it. */
-export function t3ServerTool(
-  tools: readonly ConnectorTool[],
-  serverId: string,
-  toolName: string,
-): (ConnectorTool & { route: ConnectorRoute }) | undefined {
-  return tools.find(
-    (tool): tool is ConnectorTool & { route: ConnectorRoute } =>
-      tool.route?.connectorId === "mcp" &&
-      tool.route.resourceId === serverId &&
-      tool.route.toolName === toolName,
-  );
-}
-
 const isPlainObject = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -71,61 +57,35 @@ export function withoutEmptyOptionalArgs(args: Json, schema: unknown): Json {
   return changed ? kept : args;
 }
 
-const PULL_REQUEST_URL = /https?:\/\/([a-z0-9.-]+)\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/gi;
-
-/**
- * The one pull request a launch is about, as `<host>/<owner>/<repo>#<number>`, read from the PR
- * links in its title and message. No link, or links to more than one pull request, answer
- * undefined.
- */
-export function t3PullRequestKey(args: Json): string | undefined {
-  const text = [args.title, args.message].filter((part) => typeof part === "string").join("\n");
-  const keys = new Set<string>();
-  for (const [, host, owner, repo, number] of text.matchAll(PULL_REQUEST_URL)) {
-    const repository = `${host}/${owner}/${repo}`.toLowerCase();
-    keys.add(`${repository}#${Number(number)}`);
-  }
-  return keys.size === 1 ? [...keys][0] : undefined;
+export function t3LaunchArgs(args: Json, schema: unknown): Json {
+  const cleaned = withoutEmptyOptionalArgs(args, schema);
+  if (!supportsNewWorktree(schema) || cleaned.workspaceStrategy || cleaned.scratch === true)
+    return cleaned;
+  return { ...cleaned, workspaceStrategy: { type: "worktree", baseRef: "HEAD" } };
 }
 
-/** Where Codex keeps its built-in review skill, relative to its home directory. */
-export const REVIEW_AGENT_SKILL_PATH = "$CODEX_HOME/skills/.system/review-agent/SKILL.md";
-
-const REVIEW_AGENT_HINT = `If Codex's review-agent skill is not in your skill list, read ${REVIEW_AGENT_SKILL_PATH} (CODEX_HOME defaults to ~/.codex) and follow it.`;
-
-/** Tell a new review session where Codex's review skill lives, since its picker may omit it. */
-export function withReviewAgentHint(args: Json): Json {
-  if (typeof args.message !== "string" || args.message.includes(REVIEW_AGENT_SKILL_PATH))
-    return args;
-  return { ...args, message: `${args.message.trimEnd()}\n\n${REVIEW_AGENT_HINT}` };
+function supportsNewWorktree(schema: unknown): boolean {
+  if (!isPlainObject(schema) || !isPlainObject(schema.properties)) return false;
+  const strategy = schema.properties.workspaceStrategy;
+  if (!isPlainObject(strategy) || !isPlainObject(strategy.properties)) return false;
+  const type = strategy.properties.type;
+  return isPlainObject(type) && Array.isArray(type.enum) && type.enum.includes("worktree");
 }
 
-/**
- * Tell the Bot its launch went to the pull request's existing review session. When that failed,
- * say whether the session is still running, in which case it is continued rather than replaced.
- */
-export function withContinuedSessionNote(
-  result: unknown,
-  session: { t3ThreadId: string; active: boolean },
-  outcome: "result" | "error",
-): unknown {
-  if (!isPlainObject(result)) return result;
-  if (outcome === "error")
-    return {
-      ...result,
-      instruction: session.active
-        ? `This pull request's review session ${session.t3ThreadId} is still running; continue it there, for example by answering its pending request, instead of starting another session.`
-        : `This pull request's earlier review session ${session.t3ThreadId} could not be reached; launch again to start a new one.`,
-    };
-  const content = Array.isArray(result.content) ? result.content : [];
+export function t3LaunchDescription(tool: ConnectorTool): ConnectorTool {
+  if (
+    tool.route?.connectorId !== "mcp" ||
+    tool.route.toolName !== T3_LAUNCH_TOOL ||
+    !supportsNewWorktree(tool.inputSchema)
+  )
+    return tool;
   return {
-    ...result,
-    content: [
-      ...content,
-      {
-        type: "text",
-        text: `This pull request already has your review session ${session.t3ThreadId}, so your message was sent there instead of starting another session.`,
-      },
-    ],
+    ...tool,
+    description: [
+      tool.description,
+      "Project launches use a separate worktree by default. workspaceStrategy can select a base or an existing workspace. The platform tracks completion and requests for input.",
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
   };
 }

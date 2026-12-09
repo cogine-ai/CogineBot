@@ -187,9 +187,9 @@ describeIntegration("run executor lifecycle", () => {
   });
 
   it.each([
-    { outcome: "completed", conclusion: "No action was needed" },
-    { outcome: "failed", conclusion: "I couldn't finish processing" },
-    { outcome: "cancelled", conclusion: "I stopped processing" },
+    { outcome: "completed", conclusion: "The requested update is ready." },
+    { outcome: "failed", conclusion: "Board task failed." },
+    { outcome: "cancelled", conclusion: "Board task was cancelled." },
   ] as const)(
     "keeps one pool conclusion and private diagnostics on $outcome",
     async ({ outcome, conclusion }) => {
@@ -217,7 +217,7 @@ describeIntegration("run executor lifecycle", () => {
         };
         const result =
           outcome === "completed"
-            ? { outcome, blocks: [], workPoolFinalText: "NO_WORK" }
+            ? { outcome, blocks: [], workPoolFinalText: conclusion }
             : {
                 outcome,
                 error: "Early failure, token=SYNTHETIC_PRIVATE_VALUE",
@@ -277,7 +277,7 @@ describeIntegration("run executor lifecycle", () => {
       ).toMatchObject([
         {
           id: ended.workPoolConclusionMessageId,
-          blocks: [{ kind: "text", text: expect.stringContaining("I stopped processing") }],
+          blocks: [{ kind: "text", text: expect.stringContaining("Board task was cancelled.") }],
         },
       ]);
     } finally {
@@ -5061,7 +5061,11 @@ describeIntegration("run executor lifecycle", () => {
       });
       expect(computer.state).toBe("booting");
       const run = await handles.prisma.run.findUniqueOrThrow({ where: { id: seeded.run.id } });
-      expect(run.status).not.toBe("completed");
+      expect(run.status).toBe("completed");
+      const receipt = await handles.prisma.externalEffect.findFirst({
+        where: { runId: run.id, kind: "write_file" },
+      });
+      expect(receipt?.result).toMatchObject({ error: "Computer is busy. This tool did not run." });
     } finally {
       // Shared Postgres journeys reuse one database. Leave this run terminal and the computer
       // unblocked so later suites' reconcilers do not keep retrying a wedged boot forever.

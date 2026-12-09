@@ -1994,11 +1994,11 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
   it.each([
     {
       reason: "done" as const,
-      note: "The user handed the computer back. Continue from where you left off. Do not request takeover again.",
+      note: "The user handed the computer back.",
     },
     {
       reason: "skipped" as const,
-      note: "The takeover ended without the user completing it. Continue without assuming that step was done. Do not request takeover again unless you still cannot proceed.",
+      note: "The takeover ended without the user completing it.",
     },
     {
       reason: "steering" as const,
@@ -2207,6 +2207,7 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           .map((message) => JSON.stringify(message.content))
           .join("\n");
         expect(resumedContent).toContain(note);
+        expect(resumedContent).not.toContain("Do not request takeover again");
         if (reason !== "steering") expect(resumedContent.split(note)).toHaveLength(2);
         if (reason === "steering") {
           expect(await takeoverFootprint()).toEqual(originalTakeover);

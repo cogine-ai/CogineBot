@@ -25,16 +25,8 @@ const MINUTE = 60_000;
 
 /** The provider seam emits completions; the actual worker owns every persisted run and message. */
 class RoutineCompletionRuntime implements AgentRuntime {
-  mode:
-    | "empty"
-    | "sentinel"
-    | "result"
-    | "steering-result"
-    | "failure"
-    | "transient"
-    | "tool-then-transient" = "empty";
+  mode: "empty" | "sentinel" | "result" | "failure" | "transient" | "tool-then-transient" = "empty";
   readonly calls: string[] = [];
-  readonly claimedSteering: string[] = [];
 
   describe() {
     return {
@@ -61,14 +53,10 @@ class RoutineCompletionRuntime implements AgentRuntime {
     if (this.mode === "transient" || this.mode === "tool-then-transient") {
       throw new TransientModelError("Synthetic provider temporarily unavailable");
     }
-    if (this.mode === "steering-result") {
-      const messages = await request.claimSteering?.([]);
-      this.claimedSteering.push(...(messages?.map((message) => message.text) ?? []));
-    }
     const text =
       this.mode === "sentinel"
         ? "NO_RESPONSE"
-        : this.mode === "result" || this.mode === "steering-result"
+        : this.mode === "result"
           ? "A new result is available."
           : "";
     if (text) yield { type: "text", text };
@@ -363,23 +351,42 @@ describePostgres("scheduled routine completion acceptance", () => {
     expect(handles.backgroundFailures?.()).toEqual([]);
   });
 
-  it("cancels a queued retry after pause and answers the human message waiting behind it", async () => {
+  it("answers the human message independently and cancels the queued retry after pause", async () => {
     const { owner, source, retryAt } = await failOneShot();
     vi.setSystemTime(retryAt);
     const enqueue = handles.jobs.enqueue.bind(handles.jobs);
+    let retryRunId: string | undefined;
     const holdRunWake = vi.spyOn(handles.jobs, "enqueue").mockImplementation(async (job) => {
-      if (job.name !== "run.continue") await enqueue(job);
+      if (job.name !== "run.continue" || (retryRunId && job.payload.runId !== retryRunId))
+        await enqueue(job);
     });
-    let child: { id: string; taskId: string; threadId: string };
+    let child: { id: string; taskId: string };
+    let humanRunId: string;
     try {
       await handles.awaitIdle!();
       child = await database.prisma.run.findUniqueOrThrow({
         where: { retryOfRunId: source.id },
       });
       expect(child).toMatchObject({ status: "queued", startedAt: null });
-      await rpc(owner.cookie, "threads/send", {
+      retryRunId = child.id;
+      runtime.mode = "result";
+      const human = await rpc<{ runId: string }>(owner.cookie, "threads/send", {
         botId: owner.bot.id,
         text: "Please answer this instead.",
+      });
+      humanRunId = human.runId;
+      await handles.awaitIdle!();
+      expect(
+        await database.prisma.run.findUniqueOrThrow({ where: { id: humanRunId } }),
+      ).toMatchObject({
+        trigger: "user",
+        status: "completed",
+      });
+      expect(
+        await database.prisma.run.findUniqueOrThrow({ where: { id: child.id } }),
+      ).toMatchObject({
+        status: "queued",
+        startedAt: null,
       });
       await rpc<Routine>(owner.cookie, "routines/update", {
         routineId: owner.routine.id,
@@ -388,7 +395,6 @@ describePostgres("scheduled routine completion acceptance", () => {
     } finally {
       holdRunWake.mockRestore();
     }
-    runtime.mode = "steering-result";
     await handles.jobs.enqueue(runContinueJob(child.id));
     await handles.awaitIdle!();
     expect(runtime.calls).not.toContain(child.id);
@@ -406,15 +412,10 @@ describePostgres("scheduled routine completion acceptance", () => {
         where: { runId: child.id, type: "run.cancelled" },
       }),
     ).toBe(1);
-    const followUp = await database.prisma.run.findFirstOrThrow({
-      where: { threadId: child.threadId, trigger: "follow_up" },
-    });
-    expect(followUp.status).toBe("completed");
-    expect(runtime.calls).toContain(followUp.id);
-    expect(runtime.claimedSteering).toContain("Please answer this instead.");
+    expect(runtime.calls).toContain(humanRunId);
     expect(
       await database.prisma.message.count({
-        where: { runId: followUp.id, role: "bot" },
+        where: { runId: humanRunId, role: "bot" },
       }),
     ).toBe(1);
     expect(handles.backgroundFailures?.()).toEqual([]);

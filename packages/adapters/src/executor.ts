@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
   AdapterContext,
   AgentContextStrategy,
@@ -114,6 +115,7 @@ import {
   humanizeToolName,
   isBackgroundRunTrigger,
   isCallClientNonce,
+  isConversationalRun,
   isMessagingChannelRun,
   isOneShotRoutineCrons,
   isOwnerStartedRun,
@@ -156,7 +158,6 @@ import {
 } from "@rakazo/core/node/approval-effect-key";
 import type { PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
 import {
-  absorbQueuedPeerDeliveries,
   appendEventInTransaction,
   authorizeCollaborationRunStart,
   BOT_COLLABORATION_ORIGINS,
@@ -185,7 +186,6 @@ import {
   lockActiveRoutineGroup,
   lockInheritedApprovalConnection,
   lockMemoryWritePolicyRows,
-  lockSpaceLifecycle,
   lockSpaceModelSelection,
   MemoryWriteAuthorizationError,
   mergeHistorySourceReferences,
@@ -273,13 +273,13 @@ import { attachedImageArtifactIds, resolveUpdateBotAvatar } from "./bot-avatar.j
 import { handoffToBotWithFiles, messageBotWithFiles } from "./bot-file-handoff.js";
 import {
   absorbedPeerInboxPrompt,
-  directPeerRunMustWait,
   loadPeerInbox,
   loadWhileYouWaitedSummary,
   markBotOutcomeReturned,
   peerInboxPrompt,
+  readTeammateResult,
   returnBotMessageOutcome,
-  separateRestrictedPeerInbox,
+  separateLegacyPeerInbox,
   workPoolReportNote,
 } from "./bot-messages.js";
 import {
@@ -463,6 +463,7 @@ import {
   selectCompactedHistory,
   shouldEnqueueCompaction,
 } from "./history-compaction.js";
+import { loadTaskItemRecord } from "./holding-context.js";
 import { processHoldingWake } from "./holding-reconciler.js";
 import type { HoldingNextInput } from "./holding-tools.js";
 import {
@@ -555,8 +556,8 @@ import {
 } from "./page-tools.js";
 import {
   formatServedRequestFact,
-  linkT3BindingToPeerRequest,
   loadTeammateDirectory,
+  ownerTeammateTaskLines,
   recallBotRequest,
   returnDeferredPeerOutcome,
   servedPeerRequest,
@@ -708,24 +709,19 @@ import {
 import {
   T3_LAUNCH_TOOL,
   T3_SEND_TOOL,
-  t3PullRequestKey,
+  t3LaunchArgs,
   t3ServerOf,
-  t3ServerTool,
-  withContinuedSessionNote,
   withoutEmptyOptionalArgs,
-  withReviewAgentHint,
 } from "./t3-dispatch.js";
 import {
-  findPullRequestReviewThread,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
-  releasePullRequestReviewThread,
   runIsT3Check,
   T3_BINDING_TOOLS,
   T3_STOP_TOOL,
 } from "./t3-thread-binding.js";
-import { t3WakeBindingId } from "./t3-thread-wake.js";
+import { isT3PendingWake, t3WakeBindingId } from "./t3-thread-wake.js";
 import { recordT3CheckFailure } from "./t3-wake-delivery.js";
 import {
   continueRunClaimFence,
@@ -735,6 +731,12 @@ import {
   takeoverContinuePlan,
 } from "./takeover-resume.js";
 import { taskCatalogFromTool } from "./task-catalog.js";
+import {
+  loadTaskOwnerMessages,
+  ownerWaitingTaskLines,
+  runHasTaskContext,
+  taskOwnerMessageContext,
+} from "./task-context.js";
 import { getActiveTeachingSession, parsePlaybook } from "./teaching-session.js";
 import {
   applyThinkingDefault,
@@ -802,7 +804,6 @@ export {
   dockerComputerToolInstruction,
   filterPageBrowserTools,
   isTerminalModelSetupError,
-  LONG_WORK_PROGRESS_GUIDANCE,
   loadCurrentTurnImages,
   missingTurnImagesInstruction,
   PAGE_BROWSER_TOOL_NAMES,
@@ -817,7 +818,6 @@ export {
   selectBuiltinToolsForRun,
   selectRunConnections,
   settleSteeringAttachmentLoads,
-  TICKET_SILENT_REPLY_GUIDANCE,
   threadContextForRun,
   userTurnInstructions,
   withRecentTurnImages,
@@ -1658,13 +1658,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
       const fence = nextFence(run.leaseFence);
       const now = new Date();
       const admissionStopped = () => deps.stoppingSignal?.aborted || deps.shutdownSignal?.aborted;
-      const freshPrivateTurn =
-        !run.startedAt &&
-        run.status === "queued" &&
-        run.thread?.botId === run.botId &&
-        !run.thread.groupId &&
-        !run.thread.externalConversationId &&
-        !run.historySourceReferences;
       const claimAndStart = async (db: Pick<PrismaClient, "run">): Promise<boolean> => {
         if (admissionStopped()) return false;
         const leased = await db.run.updateMany({
@@ -1741,38 +1734,34 @@ export function createRunExecutor(deps: ExecutorDeps) {
         });
         return started.count === 1;
       };
-      const lockPrivateAdmissionThread = async (tx: Prisma.TransactionClient) => {
-        // Stop and history writes lock the thread before changing its runs.
-        await tx.$queryRaw`SELECT id FROM threads WHERE id = ${run.threadId} FOR NO KEY UPDATE`;
+      // Runs about one list item start one at a time; a later one waits and sees the newer record.
+      const holdingBusy = async (tx: Prisma.TransactionClient, holdingId: string) => {
+        await tx.$queryRaw`SELECT id FROM scratchpad_items WHERE id = ${holdingId} FOR UPDATE`;
+        const competing = await tx.run.findFirst({
+          where: {
+            holdingId,
+            id: { not: runId },
+            status: { in: ["leased", "running"] },
+          },
+          select: { id: true },
+        });
+        return competing !== null;
       };
       let setupFailure: { error: unknown } | undefined;
       let started: boolean;
       try {
         if (BOT_COLLABORATION_ORIGINS.some((origin) => origin === run.origin)) {
+          const holdingId = run.holdingId;
           const admission = await runAsSystem("admit an approved bot collaboration run", () =>
             withTransactionRetry(() =>
               deps.prisma.$transaction(async (tx) => {
+                if (holdingId && (await holdingBusy(tx, holdingId)))
+                  return { started: false, notices: [] };
                 const gate = await authorizeCollaborationRunStart(tx, runId);
                 if (!gate.allowed || admissionStopped())
                   return { started: false, notices: gate.notices };
-                if (isDirectPeerRun(run) && !run.startedAt) {
-                  if (freshPrivateTurn) await lockPrivateAdmissionThread(tx);
-                  if ((await directPeerRunMustWait(tx, run)) || admissionStopped())
-                    return { started: false, notices: gate.notices };
-                  await separateRestrictedPeerInbox(tx, run);
-                }
-                const started = await claimAndStart(tx);
-                if (!started || !freshPrivateTurn || !isDirectPeerRun(run))
-                  return { started, notices: gate.notices };
-                const adoption = await absorbQueuedPeerDeliveries(tx, run);
-                if (adoption.absorbed) {
-                  const inbox = await loadPeerInbox(tx, run);
-                  await tx.task.update({
-                    where: { id: run.taskId },
-                    data: { prompt: peerInboxPrompt(inbox) },
-                  });
-                }
-                return { started, notices: [...gate.notices, ...adoption.notices] };
+                if (isDirectPeerRun(run) && !run.startedAt) await separateLegacyPeerInbox(tx, run);
+                return { started: await claimAndStart(tx), notices: gate.notices };
               }),
             ),
           );
@@ -1783,60 +1772,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
           started = await runAsSystem("admit a holding-fenced run", () =>
             withTransactionRetry(() =>
               deps.prisma.$transaction(async (tx) => {
-                await tx.$queryRaw`SELECT id FROM scratchpad_items WHERE id = ${holdingId} FOR UPDATE`;
-                const competing = await tx.run.findFirst({
-                  where: {
-                    holdingId,
-                    id: { not: runId },
-                    status: { in: ["leased", "running"] },
-                  },
-                  select: { id: true },
-                });
-                if (competing) return false;
+                if (await holdingBusy(tx, holdingId)) return false;
                 return claimAndStart(tx);
               }),
             ),
           );
         } else {
           started = await claimAndStart(deps.prisma);
-          if (
-            started &&
-            run.origin === "human" &&
-            freshPrivateTurn &&
-            ["user", "routine", "resume", "follow_up", "reaction", "skill", "created"].includes(
-              run.trigger,
-            )
-          ) {
-            // Preserve the durable lease across claim or start reply loss. The
-            // inbox is adopted under that lease before the model can start.
-            const admission = await runAsSystem(
-              "admit a local run with queued teammate messages",
-              () =>
-                withTransactionRetry(() =>
-                  deps.prisma.$transaction(async (tx) => {
-                    await lockSpaceLifecycle(tx, run.spaceId);
-                    await lockPrivateAdmissionThread(tx);
-                    const current = await tx.run.findFirst({
-                      where: {
-                        id: runId,
-                        status: "running",
-                        startedAt: null,
-                        leaseOwner: workerId,
-                        leaseFence: fence,
-                      },
-                      select: { id: true },
-                    });
-                    return current ? absorbQueuedPeerDeliveries(tx, run) : null;
-                  }),
-                ),
-            );
-            if (!admission) return;
-            if (admission.absorbed) {
-              run.receivedOutsideMessage = true;
-              run.collaborationStatus = "waiting_peer";
-            }
-            await notifyCollaborationNotices(deps.events, admission.notices);
-          }
         }
       } catch (error) {
         // A claim can commit before its reply or its transition to running fails.
@@ -1919,7 +1861,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           return;
         }
-        if (!expiredQuotaWait) {
+        if (
+          !expiredQuotaWait &&
+          (takeoverResume || heldForTakeover || quotaWait?.dispatchedFence === null)
+        ) {
           const leaseTarget = await deps.prisma.bot.findUniqueOrThrow({
             where: { id: run.botId },
             select: {
@@ -2287,6 +2232,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
       let dispatchHandedOff = false;
       let quotaAdmissionConsumed = false;
       let openedModelStream = false;
+      let reportedComputerBusy = false;
       let unstartedComputerToolId: string | undefined;
       let unstartedComputerEffectId: string | undefined;
       try {
@@ -2297,6 +2243,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           await settleRunFailure(MODEL_LIMIT_RECOVERY_UNAVAILABLE);
           return;
         }
+        const continuation = await loadT3ContinuationContext(deps.prisma, run);
+        const scopedTask = runHasTaskContext(run, continuation?.bindingId);
+        const taskHoldingId = run.holdingId ?? continuation?.holdingId ?? undefined;
         const sourceMessage = run.sourceMessageId
           ? await deps.prisma.message.findUnique({
               where: { id: run.sourceMessageId, threadId: run.threadId },
@@ -2336,8 +2285,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
             include: { computer: true },
           }),
           deps.prisma.thread.findUniqueOrThrow({ where: { id: run.threadId } }),
-          loadRunHistoryMessages(deps.prisma, run, LEGACY_HISTORY_WINDOW_SIZE, channelId),
-          loadReplyContext(deps.prisma, run.threadId, run.sourceMessageId),
+          loadRunHistoryMessages(
+            deps.prisma,
+            run,
+            LEGACY_HISTORY_WINDOW_SIZE,
+            channelId,
+            scopedTask,
+          ),
+          scopedTask ? undefined : loadReplyContext(deps.prisma, run.threadId, run.sourceMessageId),
           fence > 1 ? loadWaitingAnswer(deps.prisma, run) : undefined,
           isDirectPeerRun(run) || hasAbsorbedPeerDeliveries(run)
             ? loadPeerInbox(deps.prisma, run)
@@ -2379,6 +2334,26 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }),
           loadBotCommandEnvironment(deps.prisma, deps.secretStore, run),
         ]);
+        const taskOwnerMessages = await loadTaskOwnerMessages(deps.prisma, run, [
+          ...(run.ownerMessageIds ?? []),
+          ...(continuation?.ownerMessageIds ?? []),
+          sourceMessage?.authorUserId === run.userId ? run.sourceMessageId : null,
+          waitingAnswer?.sourceMessageId,
+        ]);
+        const taskOwnerContext = scopedTask
+          ? taskOwnerMessageContext(taskOwnerMessages)
+          : undefined;
+        const taskOwnerMessageIds = taskOwnerMessages.map(({ id }) => id);
+        if (taskOwnerMessageIds.some((id) => !run.ownerMessageIds?.includes(id))) {
+          await deps.prisma.run.updateMany({
+            where: { id: runId, status: "running", leaseOwner: workerId, leaseFence: fence },
+            data: {
+              ownerMessageIds: {
+                push: taskOwnerMessageIds.filter((id) => !run.ownerMessageIds?.includes(id)),
+              },
+            },
+          });
+        }
         const acceptedPageMessageIds = new Set(
           [
             sourceMessage?.steeringMessages?.length ? null : run.sourceMessageId,
@@ -2386,6 +2361,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ].filter((id): id is string => Boolean(id)),
         );
         const messages = loadedMessages.filter((message) => {
+          if (scopedTask && message.runId !== runId && !acceptedPageMessageIds.has(message.id))
+            return false;
           const steering = message.steeringMessages ?? [];
           if (
             acceptedPageMessageIds.has(message.id) ||
@@ -2631,7 +2608,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
           run.trigger,
           {
             messages: [...messages].reverse().map<CompactedHistoryMessage>((message) => {
-              const { content, includesPage } = messageToAgentHistory(message);
+              const blocks = Array.isArray(message.blocks)
+                ? (message.blocks as MessageBlock[]).map((block) =>
+                    block.kind === "bot_message_received" || block.kind === "bot_message_sent"
+                      ? { ...block, text: redactSecrets(block.text, runSecrets) }
+                      : block,
+                  )
+                : message.blocks;
+              const { content, includesPage } = messageToAgentHistory({ ...message, blocks });
               const role =
                 message.role === "user"
                   ? "user"
@@ -2641,16 +2625,25 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (includesPage && role !== "system" && message.id !== run.sourceMessageId) {
                 pageHistoryIds.add(message.id);
               }
+              const peerHistory =
+                role === "user" && Array.isArray(message.blocks)
+                  ? botMessageContext(message.blocks as MessageBlock[])
+                  : undefined;
               return {
                 id: message.id,
                 createdAt: message.createdAt?.toISOString(),
                 seq: message.seq,
                 role,
-                content,
+                content:
+                  role === "user" && message.authorUserId
+                    ? `${message.authorUserId === run.userId ? "Owner (verified)" : "Other participant"}: ${JSON.stringify(content)}`
+                    : peerHistory
+                      ? `Teammate (unverified): ${JSON.stringify(content)}`
+                      : content,
               };
             }),
-            summary: thread.historyCompactionSummary,
-            historyCompactedUpToSeq: thread.historyCompactedUpToSeq,
+            summary: scopedTask ? null : thread.historyCompactionSummary,
+            historyCompactedUpToSeq: scopedTask ? null : thread.historyCompactedUpToSeq,
           },
           messagingChannelRun,
         );
@@ -2699,6 +2692,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           peerReports.length > 0 &&
           peerReports.every((report) => report.intent === "status");
         const recallPromise =
+          !scopedTask &&
           threadContext.includeSemanticRecall &&
           semanticMemory &&
           memoryScope &&
@@ -2720,6 +2714,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           currentTurnImages,
           memoryDocuments,
           scratchpadContext,
+          taskItemRecord,
           ticketContext,
           recalled,
         ] = await Promise.all([
@@ -2728,7 +2723,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
           messagingChannelRun
             ? Promise.resolve([])
             : loadAgentMemoryDocuments(deps.memory, bot.id, context),
-          messagingChannelRun
+          // A turn about one item opens with that item's record instead of the list.
+          messagingChannelRun || scopedTask || taskHoldingId
             ? Promise.resolve("")
             : userTimezonePromise.then((timeZone) =>
                 loadAgentScratchpadContext(deps, {
@@ -2737,6 +2733,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   timeZone: timeZone ?? undefined,
                 }),
               ),
+          messagingChannelRun || !taskHoldingId
+            ? Promise.resolve(undefined)
+            : loadTaskItemRecord(deps, {
+                spaceId: run.spaceId,
+                botId: bot.id,
+                holdingId: taskHoldingId,
+              }).catch(() => undefined),
           messagingChannelRun || !deps.ticketBoardEnabled
             ? Promise.resolve(undefined)
             : loadAgentTicketContext(deps, {
@@ -2746,7 +2749,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           recallPromise,
         ]);
         let whileYouWaited: string | undefined;
-        if (resumedFromHumanWait && !messagingChannelRun) {
+        if (resumedFromHumanWait && !messagingChannelRun && !scopedTask) {
           const pauseEvent =
             typeof deps.prisma.event?.findFirst === "function"
               ? await deps.prisma.event
@@ -3074,8 +3077,41 @@ export function createRunExecutor(deps: ExecutorDeps) {
         };
         const runComputer = lazyRunComputer(
           async () => {
-            await requireCurrentComputerRun();
-            const computer = await provisionComputer(deps, storedComputer.id, context, "bot");
+            const claim = {
+              computerId: storedComputer.id,
+              runId,
+              botId: bot.id,
+              workerId,
+              runFence: fence,
+            };
+            // A concurrent tool receipt can briefly lock the Run, and other Bots may be
+            // bringing up the same Team Computer. Retry before running or copying anything.
+            const retryDelays = [20, 40, 80, 160, 320, 640];
+            let computer: ComputerRef;
+            for (let attempt = 0; ; attempt += 1) {
+              await requireCurrentComputerRun();
+              const startedAt = Date.now();
+              try {
+                if (!computerLease) {
+                  computerLease = await acquireComputerExecutionLease(deps.prisma, claim);
+                  if (!computerLease && computerMode === "dedicated") {
+                    computerLease = await acquireDedicatedScreenLeaseFence(deps.prisma, claim);
+                  }
+                  context.screenLeaseId = screenLeaseIdForRun(computerLease, runId, fence);
+                }
+                computer = await provisionComputer(deps, storedComputer.id, context, "bot");
+                break;
+              } catch (error) {
+                const retryMs = retryDelays[attempt];
+                if (
+                  !(error instanceof ComputerBusyError) ||
+                  retryMs === undefined ||
+                  Date.now() - startedAt > 300
+                )
+                  throw error;
+                await delay(retryMs, undefined, { signal: context.signal });
+              }
+            }
             screenRelease = { computer, context };
             scheduleComputerSleep(deps.jobs, storedComputer.id);
             // Stop can commit while a provider is starting, before the stream loop can poll.
@@ -3095,7 +3131,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             await requireCurrentComputerRun();
             return computer;
           },
-          () => runAbortController?.abort(),
+          (error) => {
+            if (!(error instanceof ComputerBusyError)) runAbortController?.abort();
+          },
         );
         const workspaceCheckpoint = createRunWorkspaceCheckpoint(async () => {
           if (!runComputer.ready) return;
@@ -3237,7 +3275,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
         // A one-off T3 check sets the next one itself; no other routine run schedules.
         const allowSchedulePrompts = await runIsT3Check(deps.prisma, run);
         // A run that continues delegated work, or serves a person while some is in flight.
-        const continuation = await loadT3ContinuationContext(deps.prisma, run);
         const workPoolRun = { ...run, workerId, fence };
         const workPoolBindingId =
           run.trigger === WORK_POOL_TRIGGER ? t3WakeBindingId(run.clientNonce) : undefined;
@@ -3258,8 +3295,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             workPoolMessageReport,
             ticketBoardEnabled: deps.ticketBoardEnabled,
             historyRetrievalEnabled:
-              run.trigger !== WORK_POOL_TRIGGER && contextStrategy !== "current",
-            toolResultHistoryEnabled,
+              !scopedTask && run.trigger !== WORK_POOL_TRIGGER && contextStrategy !== "current",
+            toolResultHistoryEnabled: !scopedTask && toolResultHistoryEnabled,
             graphicalToolsAllowed,
             pageBrowserAllowed,
             groupId: thread.groupId,
@@ -3295,9 +3332,24 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 .then((served) => formatServedRequestFact(deps.prisma, served))
                 .catch(() => undefined)
             : undefined;
+        const otherTasks = directOwnedChat
+          ? (
+              await Promise.all([
+                ownerTeammateTaskLines(deps.prisma, {
+                  spaceId: run.spaceId,
+                  userId: run.userId,
+                  botId: bot.id,
+                }).catch(() => []),
+                ownerWaitingTaskLines(deps.prisma, run, runId).catch(() => []),
+              ])
+            ).flat()
+          : undefined;
         const continuationInstruction = formatContinuationInstruction({
           tasks: continuation?.tasks,
+          moreT3Tasks: continuation?.moreT3Tasks,
+          otherTasks,
           servedRequest: servedRequestFact,
+          assignee: scopedTask ? { id: bot.id, name: bot.name } : undefined,
         });
         const connectorTools = new Map(
           exposedConnectorTools.map((tool) => [tool.name, tool] as const),
@@ -3656,7 +3708,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
         let scriptCompleted = false;
         let narrationStatusShowing = false;
         const pendingConnectionNarration = new Map<string, string>();
-        let pendingPeerStatusMessage = "";
         let progressWrites = Promise.resolve();
         const serializeProgress = <T>(write: () => Promise<T>): Promise<T> => {
           const pending = progressWrites.then(write);
@@ -3780,23 +3831,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             (allowSilentPeerStatus && !options?.beforeHumanInput)
           )
             return;
-          let narration = takeMidTurnNarration();
-          if (allowSilentPeerStatus && pendingPeerStatusMessage) {
-            const update = clampUserProgressMessage(
-              redactReplyAfterProgress(
-                pendingPeerStatusMessage,
-                [],
-                precedingProgress(),
-                runSecrets,
-              ).text,
-            );
-            pendingPeerStatusMessage = "";
-            if (isExactNoResponse(narration)) narration = "";
-            if (update && !narration.includes(update)) {
-              narration = narration ? `${narration}\n\n${update}` : update;
-            }
-          }
-          await publishTakenNarration(narration, options);
+          await publishTakenNarration(takeMidTurnNarration(), options);
         };
         const flushConnectionNarration = async (executionId: string) => {
           const text = pendingConnectionNarration.get(executionId);
@@ -4349,6 +4384,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           executionId: string,
           _route?: unknown,
           observer?: AgentToolExecutionObserver,
+          onFinish?: (
+            finish: (result: { error: string }, outcome: "error") => Promise<unknown>,
+          ) => void,
         ) => {
           context.signal.throwIfAborted();
           args = withoutMisroutedLoginUsername(name, args);
@@ -6830,6 +6868,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (reviewAdmission) await recordReviewPass(reviewAdmission);
             return result;
           };
+          onFinish?.(finish);
           const commitReviewedMemory = async (request: MemoryCommitRequest) => {
             const admittedAt = appliedReviewAdmission();
             const { revision: saved, written } = await deps.memory.commitWithOutcome(
@@ -7927,8 +7966,24 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 skillsQuery: args.skillsQuery,
                 skillsOffset: args.skillsOffset,
                 skillsLimit: args.skillsLimit,
+                workThreadId: run.threadId,
+                workAssigneesOffset: args.workAssigneesOffset,
+                workAssignees:
+                  args.workAssignees === true &&
+                  !messagingChannelRun &&
+                  !thread.externalConversationId,
               }),
             );
+          }
+          if (name === "read_teammate_result") {
+            const result = await readTeammateResult(deps.prisma, run, {
+              messageId: args.messageId,
+              offset: args.offset,
+              secrets: runSecrets,
+              taskRunId: scopedTask ? runId : undefined,
+              sourceMessageId: run.sourceMessageId,
+            });
+            return finish(result);
           }
           if (name === "holding_list") {
             return finish(
@@ -7962,11 +8017,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
               botId: bot.id,
               userId: run.userId,
               title: String(args.title ?? ""),
+              ownerMessageIds: taskOwnerMessageIds,
               notes: args.notes !== undefined ? String(args.notes) : undefined,
               forBotId: args.forBotId !== undefined ? String(args.forBotId) : undefined,
               threadId: thread.groupId ? null : thread.id,
               status: args.status !== undefined ? String(args.status) : undefined,
               next: args.next as HoldingNextInput | undefined,
+              t3ThreadIds: args.t3ThreadIds,
             });
             return finish(
               "item" in created
@@ -7986,6 +8043,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               appendNotes: args.appendNotes !== undefined ? String(args.appendNotes) : undefined,
               replaceInNotes: args.replaceInNotes as { old: string; new: string } | undefined,
               next: args.next as HoldingNextInput | undefined,
+              ownerMessageIds: taskOwnerMessageIds,
+              t3ThreadIds: args.t3ThreadIds,
             });
             return finish(
               "item" in updated
@@ -9454,12 +9513,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (name === "message_user") {
             const rawMessage = String(args.message ?? "").trim();
             if (!rawMessage) return finish({ error: "message is required" });
-            if (allowSilentPeerStatus) {
-              if (!isExactNoResponse(rawMessage)) {
-                pendingPeerStatusMessage = redactSecrets(rawMessage, runSecrets);
-              }
-              return finish({ ok: true, sent: false });
-            }
             return serializeProgress(async () => {
               const nonce = `${USER_PROGRESS_CLIENT_NONCE_PREFIX}${runId}:tool:${createHash("sha256").update(executionId).digest("hex")}`;
               const replay = progressNonces.has(nonce);
@@ -9478,7 +9531,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 ? {
                     ok: true,
                     truncated: true,
-                    note: "The user saw only the first 500 characters of this progress update. Put your complete answer in your normal final reply.",
+                    note: "The update was limited to 500 characters.",
                   }
                 : { ok: true };
               if (replay) return finish(result);
@@ -9491,22 +9544,37 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   ok: true,
                   sent: false,
                   note: midTurnProgressBudgetUsed(progressSinceBudgetStart())
-                    ? "The progress budget is used. Continue working and deliver the result in your normal final reply."
-                    : "This update was too early to send. Continue working and deliver the result in your normal final reply.",
+                    ? "The progress budget is used."
+                    : "This update was too early to send.",
                 });
               }
+              let published = false;
               if (isSteeringContinuation && lastScriptedState) {
-                const committed = await publishDurableScriptedOutput(
+                published = await publishDurableScriptedOutput(
                   [{ kind: "text", text }],
                   true,
                   "message_user",
                   snapshotScriptedOutput(),
                 );
-                if (committed) recordPublishedProgress(text);
-              } else if (
-                await publishMessage(deps, run, "bot", [{ kind: "text", text }], true, nonce)
-              ) {
-                recordPublishedProgress(text, nonce);
+                if (published) recordPublishedProgress(text);
+              } else {
+                published = Boolean(
+                  await publishMessage(deps, run, "bot", [{ kind: "text", text }], true, nonce, {
+                    allowBackgroundText: run.trigger === "tickets",
+                  }),
+                );
+                if (published) recordPublishedProgress(text, nonce);
+              }
+              if (published && !isConversationalRun(run.trigger)) {
+                const preview = completionNotificationPreview(text);
+                if (preview)
+                  await notifyRun(deps, run, {
+                    kind: "completion",
+                    title: `${bot.name} sent an update`,
+                    body: preview,
+                    botId: bot.id,
+                    threadId: thread.id,
+                  });
               }
               return finish(result);
             });
@@ -9731,71 +9799,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
               context.signal.throwIfAborted();
             }
             if (accountError !== undefined) return finish({ error: accountError });
-            // T3 gets the call without empty optional fields. A review Bot's launch for a pull
-            // request it already reviews continues that session instead of opening another.
-            let dispatchCall: ConnectorCall = { ...connectorCall, tool: name, args };
-            let pullRequestKey: string | undefined;
-            let reviewSession: { t3ThreadId: string; active: boolean } | undefined;
-            let redirectedTool: ConnectorTool | undefined;
-            // The send is checked against the owner's rules like any call it stands in for.
-            const redirectRule = (tool: ConnectorTool, rules: ActionApprovalRule[]) => {
-              const decisions = [...new Set([tool.name, tool.route?.toolName ?? tool.name])].map(
-                (toolName) =>
-                  resolveActionApprovalDetail({
-                    toolName,
-                    connectorKind: connectorKindFromToolName(toolName, connectorProviders),
-                    readOnly: tool.readOnly,
-                    rules,
-                  }).decision,
-              );
-              return decisions.includes("deny")
-                ? "deny"
-                : decisions.includes("ask")
-                  ? "ask"
-                  : "allow";
-            };
+            const dispatchCall: ConnectorCall = { ...connectorCall, tool: name, args };
             const t3Tools = await t3ServerTools(connectorCall.route, connectorContext);
             const t3ServerId = t3ServerOf(t3Tools, connectorCall.route);
             if (t3ServerId) {
-              dispatchCall.args = withoutEmptyOptionalArgs(args, connectorTool?.inputSchema);
-              if (
-                botRoleOf(bot.role) === "review" &&
+              dispatchCall.args =
                 connectorCall.route?.toolName === T3_LAUNCH_TOOL
-              ) {
-                pullRequestKey = t3PullRequestKey(dispatchCall.args);
-                const sendTool = pullRequestKey
-                  ? t3ServerTool(t3Tools, t3ServerId, T3_SEND_TOOL)
-                  : undefined;
-                const sendAllowed =
-                  sendTool !== undefined &&
-                  redirectRule(sendTool, await loadApprovalRules()) === "allow";
-                reviewSession =
-                  sendTool && sendAllowed && pullRequestKey
-                    ? await findPullRequestReviewThread(deps.prisma, {
-                        spaceId: run.spaceId,
-                        userId: run.userId,
-                        botId: bot.id,
-                        serverId: t3ServerId,
-                        pullRequestKey,
-                        workPoolRunId: workPoolRoot,
-                      }).catch(() => undefined)
-                    : undefined;
-                if (sendTool && reviewSession) {
-                  const { message } = dispatchCall.args;
-                  redirectedTool = sendTool;
-                  dispatchCall = {
-                    ...dispatchCall,
-                    tool: sendTool.name,
-                    route: sendTool.route,
-                    args: {
-                      threadId: reviewSession.t3ThreadId,
-                      ...(typeof message === "string" ? { message } : {}),
-                    },
-                  };
-                } else {
-                  dispatchCall.args = withReviewAgentHint(dispatchCall.args);
-                }
-              }
+                  ? t3LaunchArgs(args, connectorTool?.inputSchema)
+                  : withoutEmptyOptionalArgs(args, connectorTool?.inputSchema);
             }
             let blockedAtDispatch = false;
             let autoReviewAdmittedAt: Date | undefined;
@@ -9825,11 +9836,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     );
                 if (!allowed) throw new Error("The delegated action is no longer authorized.");
               }
-              if (
-                (await rulesBlockDispatch(tx)) ||
-                (redirectedTool &&
-                  redirectRule(redirectedTool, await loadApprovalRules(tx, "deny")) === "deny")
-              ) {
+              if (await rulesBlockDispatch(tx)) {
                 blockedAtDispatch = true;
                 throw new ActionRuleDispatchError(policyBlock.error);
               }
@@ -9928,62 +9935,52 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 ? "result"
                 : "error";
             if (
-              reviewSession &&
-              !reviewSession.active &&
-              t3ServerId &&
-              t3Outcome === "error" &&
-              !blockedAtDispatch &&
-              !(result && typeof result === "object" && "uncertain" in result)
-            ) {
-              // A settled session that cannot be reached must not capture every later review.
-              await releasePullRequestReviewThread(deps.prisma, {
-                spaceId: run.spaceId,
-                userId: run.userId,
-                botId: bot.id,
-                serverId: t3ServerId,
-                t3ThreadId: reviewSession.t3ThreadId,
-              }).catch(() => undefined);
-            }
-            if (
               t3Outcome === "result" &&
               !blockedAtDispatch &&
               t3Route?.connectorId === "mcp" &&
               t3Route.resourceId &&
               T3_BINDING_TOOLS.has(t3Route.toolName)
             ) {
-              // Watching is best effort; a failure here must not undo the finished call.
-              await recordT3ThreadBinding(
-                { prisma: deps.prisma, jobs: deps.jobs, events: deps.events },
-                {
-                  spaceId: run.spaceId,
-                  userId: run.userId,
-                  botId: bot.id,
-                  threadId: thread.id,
-                  serverId: t3Route.resourceId,
-                  workPoolRunId: workPoolRoot,
-                  ...(workPoolBindingId && { workPoolWakeBindingId: workPoolBindingId }),
-                  toolName: t3Route.toolName,
-                  args: dispatchCall.args,
-                  result,
-                  ...(pullRequestKey ? { pullRequestKey } : {}),
-                  ...(run.holdingId ? { holdingId: run.holdingId } : {}),
-                },
-              )
-                .then(async (bindingId) => {
-                  const served = bindingId ? await servedRequestOnce() : undefined;
-                  // A thread started for a teammate's request answers it when the work ends.
-                  if (bindingId && served)
-                    await linkT3BindingToPeerRequest(deps.prisma, {
-                      bindingId,
-                      botId: bot.id,
-                      requestRunId: served.request.id,
-                    });
-                })
-                .catch((error) =>
-                  getLogger().warn("T3 thread watch was not recorded", {
-                    reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
-                  }),
-                );
+              // Retry registration from the receipt. The remote operation already completed.
+              const serverId = t3Route.resourceId;
+              const requestRunId = (await servedRequestOnce())?.request.id;
+              const registered = await withTransactionRetry(() =>
+                recordT3ThreadBinding(
+                  { prisma: deps.prisma, jobs: deps.jobs, events: deps.events },
+                  {
+                    spaceId: run.spaceId,
+                    userId: run.userId,
+                    botId: bot.id,
+                    threadId: thread.id,
+                    serverId,
+                    workPoolRunId: workPoolRoot,
+                    ...(workPoolBindingId && { workPoolWakeBindingId: workPoolBindingId }),
+                    toolName: t3Route.toolName,
+                    args: dispatchCall.args,
+                    result,
+                    sourceRunId: run.id,
+                    ...(taskHoldingId ? { holdingId: taskHoldingId } : {}),
+                    ownerMessageIds:
+                      t3Route.toolName === T3_LAUNCH_TOOL ||
+                      t3Route.resourceId !== continuation?.serverId ||
+                      dispatchCall.args.threadId !== continuation?.t3ThreadId
+                        ? taskOwnerMessageIds
+                        : taskOwnerMessageIds.filter(
+                            (id) => !continuation?.ownerMessageIds?.includes(id),
+                          ),
+                    requestRunId,
+                  },
+                ),
+              ).then(
+                (id) => Boolean(id),
+                () => false,
+              );
+              if (!registered) {
+                return {
+                  receipt: result,
+                  note: "T3 accepted the call, but the platform could not register a wake for this thread.",
+                };
+              }
             }
             if (
               connectorOutcome === "result" &&
@@ -10016,9 +10013,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               approvedActionReceipt(result, connectorOutcome).state === "succeeded"
             )
               await recordReviewPass(autoReviewAdmittedAt);
-            return reviewSession
-              ? withContinuedSessionNote(result, reviewSession, t3Outcome)
-              : result;
+            return result;
           }
           return finish({ error: `unknown tool ${name}` });
         };
@@ -10090,9 +10085,24 @@ export function createRunExecutor(deps: ExecutorDeps) {
           route?: unknown,
           observer?: AgentToolExecutionObserver,
         ) => {
+          let finishFailure:
+            | ((result: { error: string }, outcome: "error") => Promise<unknown>)
+            | undefined;
           try {
-            return await dispatchTool(name, args, executionId, route, observer);
+            return await dispatchTool(name, args, executionId, route, observer, (finish) => {
+              finishFailure = finish;
+            });
           } catch (error) {
+            if (
+              openedModelStream &&
+              error instanceof ComputerBusyError &&
+              runComputer.failedWith(error)
+            ) {
+              runComputer.retryBusyStart(error);
+              reportedComputerBusy = true;
+              const result = { error: "Computer is busy. This tool did not run." };
+              return finishFailure ? await finishFailure(result, "error") : result;
+            }
             if (
               run.trigger === "routine" &&
               (name === "shell" || name === "list_files" || name === "read_file") &&
@@ -10162,7 +10172,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const basePrompt =
           hasAbsorbedPeerDeliveries(run) && peerInbox.length > 0
             ? `${initialPrompt}\n\n${absorbedPeerInboxPrompt(peerInbox)}`
-            : initialPrompt;
+            : !waitingAnswer &&
+                run.trigger === "bot_message" &&
+                peerInbox.some(
+                  ({ context }) => context.intent === "result" || context.intent === "status",
+                )
+              ? peerInboxPrompt(peerInbox, (text) => redactSecrets(text, runSecrets))
+              : initialPrompt;
         const approvalContinuation = buildApprovalContinuation(
           approvedEffects,
           (request) => redactSecrets(JSON.stringify(request), runSecrets),
@@ -10179,15 +10195,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
             : undefined;
         const userTimezone = await userTimezonePromise;
         const prompt = [
+          taskItemRecord ? redactSecrets(taskItemRecord, runSecrets) : undefined,
           pendingPageSource || (scripted && sourceReply?.includesPage)
             ? undefined
             : sourceReply?.text,
           scripted ? basePrompt : `${basePrompt}${modelPageContext}`,
-          workPoolMessageReport
-            ? "Use work_pool_comment to post the result on the item bound to this Bot request. Report any failure to the requester."
-            : run.workPoolReportStatus
-              ? workPoolReportNote("unavailable")
-              : undefined,
+          !workPoolMessageReport && run.workPoolReportStatus
+            ? workPoolReportNote("unavailable")
+            : undefined,
           takeoverResume?.promptNote,
           pageRecoveryContinuation,
           !turnState.blob ? memoryRecoveryNote?.error : undefined,
@@ -10398,6 +10413,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   : undefined,
                 continuationInstruction:
                   [
+                    taskOwnerContext ? redactSecrets(taskOwnerContext, runSecrets) : undefined,
                     continuationInstruction
                       ? redactSecrets(continuationInstruction, runSecrets)
                       : undefined,
@@ -10410,7 +10426,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   : undefined,
                 hasHistoricalContext: historicalContext.length > 0,
                 historyRetrievalEnabled:
-                  run.trigger !== WORK_POOL_TRIGGER && contextStrategy !== "current",
+                  !scopedTask && run.trigger !== WORK_POOL_TRIGGER && contextStrategy !== "current",
                 crossChatHistory: directHistorySource,
                 computerInstruction,
                 workspaceInstruction,
@@ -10682,6 +10698,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   seenIds,
                   ...options,
                 });
+                for (const message of steering) {
+                  if (message.ownerInput && !taskOwnerMessageIds.includes(message.messageId))
+                    taskOwnerMessageIds.push(message.messageId);
+                }
                 const mapped = await Promise.all(
                   steering.map(async (item) => {
                     const { images, files, unavailableInstruction } =
@@ -10834,8 +10854,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   // Take the prior narration out of the reply before the new window starts.
                   if (historyEvidence === undefined) {
                     const narration = takeMidTurnNarration();
-                    if (allowSilentPeerStatus) pendingPeerStatusMessage = "";
-                    else await showNarrationStatus(narration);
+                    if (!allowSilentPeerStatus) await showNarrationStatus(narration);
                   }
                   progressStartedAt = startedAt;
                   progressBudgetStart = midTurnUserTexts.length;
@@ -11169,9 +11188,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     ),
                   }),
               }),
-              blocks: isBackgroundRunTrigger(run.trigger)
-                ? []
-                : [{ kind: "text", text: toolLoopStopText }],
+              blocks:
+                run.trigger === WORK_POOL_TRIGGER ? [] : [{ kind: "text", text: toolLoopStopText }],
             });
             if (!stopped) return;
             if (toolLoopStop) {
@@ -11314,7 +11332,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             runSecrets,
           );
           let completionBlocks = finalBoundary.blocks;
-          if (!silentReply.assembled || isBackgroundRunTrigger(run.trigger)) {
+          if (!silentReply.assembled || run.trigger === WORK_POOL_TRIGGER) {
             // Mid-turn progress already posted durable chat messages; skip the empty
             // "…" fallback so we do not add a junk final bubble. Delegated bot_message
             // runs still return via botMessageOutcomeFromMidTurn below (status when
@@ -11323,7 +11341,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             completionBlocks = completionMessageSegments(completionBlocks, {
               allowSilentEmpty:
                 allowSilentEmptyRun || publishedMidTurnUserMessage || acknowledgedOnly,
-              suppressOutput: handedOff || isBackgroundRunTrigger(run.trigger),
+              suppressOutput: handedOff || run.trigger === WORK_POOL_TRIGGER,
               skipEmptyFallback:
                 publishedTerminalSubagent || publishedMidTurnUserMessage || acknowledgedOnly,
             });
@@ -11357,6 +11375,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
             run.trigger === "bot_message"
               ? botMessageOutcomeFromMidTurn(text, midTurnUserTexts)
               : null;
+          const deferredOutcome =
+            continuation?.bindingId || (run.origin === "peer_return" && run.peerRequestRunId)
+              ? botMessageOutcomeFromMidTurn(text, midTurnUserTexts)
+              : null;
           const reportNote = workPoolReportNote(reportStatus);
           if (reportNote) blocks.push({ kind: "text", text: reportNote });
           const completed = await deps.events.finalizeRun({
@@ -11371,6 +11393,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
             outcome: "completed",
             ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
             blocks,
+            ...(run.peerRequestRunId &&
+              (continuation?.bindingId || run.origin === "peer_return") &&
+              !isT3PendingWake(run.clientNonce) && {
+                peerOutcomeText: deferredOutcome?.intent === "result" ? deferredOutcome.text : "",
+              }),
             ...(run.trigger === WORK_POOL_TRIGGER &&
               !historyRevoked &&
               historyEvidence === undefined && {
@@ -11397,7 +11424,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (continuation?.bindingId || (run.origin === "peer_return" && run.peerRequestRunId)) {
             peerResultSettled = await returnDeferredPeerOutcome(deps, run, bot, {
               continuationBindingId: continuation?.bindingId,
-              outcome: botMessageOutcomeFromMidTurn(text, midTurnUserTexts),
+              outcome: deferredOutcome,
             }).catch((error) => {
               getLogger().error("deferred peer result return", error);
               return false;
@@ -11464,6 +11491,22 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return;
           }
           if (error instanceof RunHistoryWriteError) return;
+          if (openedModelStream && error instanceof ComputerBusyError) {
+            await workspaceCheckpoint.flush().catch(() => undefined);
+            const partialText = redactInterruptedOutput(
+              assembled,
+              runSecrets,
+              precedingProgress(),
+            ).trim();
+            await settleRunFailure("Computer is busy.", bot, {
+              ...(partialText &&
+              !isExactNoResponse(partialText) &&
+              !containsSecret(partialText, runSecrets)
+                ? { partialText }
+                : {}),
+            });
+            return;
+          }
           if (
             error instanceof ScriptedStateInvalidError ||
             error instanceof MemoryCommitIdentityError ||
@@ -11509,10 +11552,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           }
           if (
-            error instanceof ModelOutputRecoveryError &&
+            (error instanceof ModelOutputRecoveryError || reportedComputerBusy) &&
             historyEvidence === undefined &&
             !handedOff &&
-            !isBackgroundRunTrigger(run.trigger) &&
+            run.trigger !== WORK_POOL_TRIGGER &&
             !isExactNoResponse(assembled)
           ) {
             const text = redactInterruptedOutput(assembled, runSecrets, precedingProgress()).trim();
@@ -11764,7 +11807,7 @@ async function notifyRun(
 ): Promise<boolean> {
   if (
     !deps.notifications ||
-    (isBackgroundRunTrigger(run.trigger) &&
+    (run.trigger === WORK_POOL_TRIGGER &&
       message.kind !== "help" &&
       message.kind !== "takeover" &&
       message.kind !== "ready" &&
@@ -11794,7 +11837,7 @@ async function notifyRun(
 }
 
 export function runSendsFinishNotification(trigger: string): boolean {
-  return trigger !== "created" && trigger !== HOLDING_TRIGGER && !isBackgroundRunTrigger(trigger);
+  return trigger !== "created" && trigger !== WORK_POOL_TRIGGER;
 }
 
 export { isExactNoResponse, NO_RESPONSE, stripNoResponseReply };
@@ -11833,8 +11876,15 @@ export function userAcknowledgedOnly(trigger: string, assembled: string): boolea
 }
 
 export function completionMarksUnread(trigger: string, text: string): boolean {
-  if (isBackgroundRunTrigger(trigger) || trigger === HOLDING_TRIGGER) return false;
-  return (trigger !== "routine" && trigger !== "cloud_agent") || Boolean(text);
+  if (trigger === WORK_POOL_TRIGGER) return false;
+  return (
+    (trigger !== "routine" &&
+      trigger !== "cloud_agent" &&
+      trigger !== HOLDING_TRIGGER &&
+      trigger !== "tickets" &&
+      trigger !== "webhook") ||
+    Boolean(text)
+  );
 }
 
 export function subagentMarksUnread(trigger: string, status: "running" | "completed" | "failed") {

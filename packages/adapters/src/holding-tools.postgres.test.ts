@@ -121,6 +121,42 @@ describePostgres("Holdings persistence, standing uniqueness, and handoffs (Postg
     expect(closed.item.nextWakeAt).toBeNull();
   });
 
+  it("keeps the updating turn's owner messages with the item, once, but not on standing", async () => {
+    const scope = await createScope();
+    const deps = { prisma, now: () => new Date("2026-12-06T12:00:00.000Z") };
+    const ids = { spaceId: scope.spaceId, botId: scope.botAId, userId: scope.userId };
+    const added = await addHoldingFromTool(deps, {
+      ...ids,
+      title: "Ship PR #42",
+      ownerMessageIds: ["owner-ask"],
+    });
+    if (!("item" in added)) throw new Error("holding was not added");
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const updated = await updateHoldingFromTool(deps, {
+        ...ids,
+        id: added.item.id,
+        appendNotes: "Owner: hold the merge.",
+        ownerMessageIds: ["owner-ask", "owner-hold"],
+      });
+      expect("item" in updated).toBe(true);
+    }
+    await expect(
+      prisma.scratchpadItem.findUniqueOrThrow({ where: { id: added.item.id } }),
+    ).resolves.toMatchObject({ ownerMessageIds: ["owner-ask", "owner-hold"] });
+
+    const standing = await updateHoldingFromTool(deps, {
+      ...ids,
+      id: "standing",
+      notes: "Watch the board.",
+      ownerMessageIds: ["owner-hold"],
+    });
+    if (!("item" in standing)) throw new Error("standing was not updated");
+    await expect(
+      prisma.scratchpadItem.findUniqueOrThrow({ where: { id: standing.item.id } }),
+    ).resolves.toMatchObject({ ownerMessageIds: [] });
+  });
+
   it("enforces standing uniqueness, turns off quietIfNothingNew on explicit standing timer, and flips legacy rows on update", async () => {
     const scope = await createScope();
     const now = new Date("2026-12-06T12:00:00.000Z");

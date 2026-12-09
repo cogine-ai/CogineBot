@@ -23,12 +23,8 @@ import {
   routineNextRepeat,
   syncRoutineWakeup,
 } from "./routine-timing.js";
-import { waitingT3ChecksWhere } from "./t3-thread-wake.js";
 
 export { isOneShotRoutineCron, ONCE_ROUTINE_CRON };
-
-/** Rolls back a schedule transaction that already replaced checks when the new one is refused. */
-class ScheduleRejected extends Error {}
 
 export const SCHEDULE_TOOL_NAMES = new Set([
   "schedule_create",
@@ -326,10 +322,7 @@ export async function createScheduleFromTool(
   const resolved = resolveScheduleTiming(input.schedule, timezone);
   if (!resolved.ok) return { error: resolved.error };
   if (t3ThreadId && !resolved.oneShot) {
-    return {
-      error:
-        "A check on a T3 task must be one-time. Set the next check from the check run when it fires.",
-    };
+    return { error: "A check on a T3 task must be one-time." };
   }
   const intervalBased = isScheduleValueProvided(input.schedule.every);
 
@@ -345,7 +338,6 @@ export async function createScheduleFromTool(
         if (input.groupScoped && !(await lockActiveRoutineGroup(tx, scope))) {
           return { error: "The original conversation is no longer available." };
         }
-        let replaced: Array<{ id: string; name: string }> = [];
         if (t3ThreadId) {
           const task = await tx.t3ThreadBinding.findFirst({
             where: { ...scope, t3ThreadId },
@@ -354,26 +346,13 @@ export async function createScheduleFromTool(
           if (!task) {
             return { error: "No T3 task with that thread id was started in this conversation." };
           }
-          // One waiting check per task: this one replaces any earlier check still waiting.
-          replaced = await tx.routine.findMany({
-            where: waitingT3ChecksWhere({ ...scope, t3ThreadId }),
-            select: { id: true, name: true },
-            take: 50,
-          });
-          if (replaced.length) {
-            await tx.routine.deleteMany({ where: { id: { in: replaced.map((row) => row.id) } } });
-          }
         }
         const error = await routineAdmissionError(tx, {
           ...scope,
           name,
           directThreadId: input.directThreadId,
         });
-        // A rejected check must not take away the checks it would have replaced.
-        if (error) {
-          if (replaced.length) throw new ScheduleRejected(error);
-          return { error };
-        }
+        if (error) return { error };
         return {
           row: await tx.routine.create({
             data: {
@@ -395,21 +374,14 @@ export async function createScheduleFromTool(
               ...(t3ThreadId ? { t3ThreadId } : {}),
             },
           }),
-          replaced,
         };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     ),
-  ).catch((error: unknown) => {
-    if (error instanceof ScheduleRejected) return { error: error.message };
-    throw error;
-  });
+  );
   if (!("row" in result) || !result.row) return { error: result.error };
   const { row } = result;
   await syncRoutineWakeup(deps.jobs, row);
-  for (const old of result.replaced) {
-    await deps.jobs.cancel(routineJobKey(old.id)).catch(() => undefined);
-  }
 
   try {
     await deps.events.append({
@@ -433,7 +405,6 @@ export async function createScheduleFromTool(
     timezone: row.timezone,
     oneShot: resolved.oneShot,
     ...(row.t3ThreadId ? { t3ThreadId: row.t3ThreadId } : {}),
-    ...(result.replaced.length ? { replaced: result.replaced.map((old) => old.id) } : {}),
   };
 }
 

@@ -1199,6 +1199,8 @@ describe("sendThreadMessage", () => {
       const answer = "Paris";
       const waitingAsk = {
         id: "ask-1",
+        role: "bot",
+        runId: "run-waiting",
         blocks: [{ kind: "ask", text: "Which city should I use?", status: "pending" }],
       };
       const references = [
@@ -1312,6 +1314,7 @@ describe("sendThreadMessage", () => {
           target,
           {
             text: answer,
+            replyToMessageId: "ask-1",
             mentions: [{ kind: "connector", id: "gmail-work" }],
             clientNonce: `nonce-waiting-account-${kind}`,
           },
@@ -1359,7 +1362,7 @@ describe("sendThreadMessage", () => {
     },
   );
 
-  it("answers a waiting question with a free-text chat message", async () => {
+  it("answers a waiting question with a free-text reply", async () => {
     const tx = {
       $queryRaw: vi.fn().mockResolvedValue([{ id: "thread-1" }]),
       thread: {
@@ -1387,6 +1390,8 @@ describe("sendThreadMessage", () => {
         ]),
         findFirst: vi.fn().mockResolvedValue({
           id: "ask-1",
+          role: "bot",
+          runId: "run-waiting",
           blocks: [{ kind: "ask", text: "Which city should I use?", status: "pending" }],
         }),
         update: vi.fn(),
@@ -1430,6 +1435,7 @@ describe("sendThreadMessage", () => {
         target,
         {
           text: "Paris",
+          replyToMessageId: "ask-1",
           clientNonce: "nonce-ask",
         },
       ),
@@ -1460,7 +1466,7 @@ describe("sendThreadMessage", () => {
     });
   });
 
-  it("resumes the latest question and retires the older question when several private runs wait", async () => {
+  it("resumes only the question named in a private reply", async () => {
     const waitingAsk = {
       id: "ask-1",
       seq: 1,
@@ -1551,6 +1557,7 @@ describe("sendThreadMessage", () => {
         target,
         {
           text: "Paris",
+          replyToMessageId: "ask-1",
           clientNonce: "nonce-ask-multi",
         },
       ),
@@ -1561,13 +1568,9 @@ describe("sendThreadMessage", () => {
       runIds: ["run-waiting-1"],
     });
     expect(tx.run.updateMany).toHaveBeenCalledTimes(2);
-    expect(tx.run.updateMany).toHaveBeenCalledWith({
-      where: expect.objectContaining({ id: "run-waiting-2", status: "waiting_input" }),
-      data: expect.objectContaining({ status: "cancelled" }),
-    });
-    expect(tx.message.update).toHaveBeenCalledWith({
+    expect(tx.message.update).not.toHaveBeenCalledWith({
       where: { id: "ask-older" },
-      data: { blocks: [expect.objectContaining({ status: "answered", answer: "Paris" })] },
+      data: expect.anything(),
     });
     expect(tx.event.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -1575,38 +1578,20 @@ describe("sendThreadMessage", () => {
         payload: expect.objectContaining({ runIds: ["run-waiting-1"] }),
       }),
     });
-    expect(tx.externalEffect.deleteMany).toHaveBeenCalledExactlyOnceWith({
-      where: {
-        OR: [
-          {
-            idempotencyKey: JSON.stringify(["runtime_checkpoint", "run-waiting-2"]),
-            runId: "run-waiting-2",
-            spaceId: "workspace-1",
-            kind: "runtime_checkpoint",
-            status: "runtime_checkpoint",
-          },
-        ],
-      },
-    });
-    expect(tx.secret.deleteMany).toHaveBeenCalledExactlyOnceWith({
-      where: {
-        OR: expect.arrayContaining([
-          { userId: "user-1", spaceId: "workspace-1", kind: "run-secret:run-waiting-2" },
-        ]),
-      },
-    });
-    expect(tx.task.updateMany).toHaveBeenCalledWith({
+    expect(tx.externalEffect.deleteMany).not.toHaveBeenCalled();
+    expect(tx.secret.deleteMany).not.toHaveBeenCalled();
+    expect(tx.task.updateMany).not.toHaveBeenCalledWith({
       where: { id: "task-2", runs: { none: { status: { in: expect.any(Array) } } } },
       data: { status: "cancelled" },
     });
-    expect(tx.event.create).toHaveBeenCalledWith({
+    expect(tx.event.create).not.toHaveBeenCalledWith({
       data: expect.objectContaining({
         type: "thread.message.updated",
         runId: "run-waiting-2",
         payload: expect.objectContaining({ messageId: "ask-older", messageSeq: 0 }),
       }),
     });
-    expect(tx.event.create).toHaveBeenCalledWith({
+    expect(tx.event.create).not.toHaveBeenCalledWith({
       data: expect.objectContaining({ type: "run.cancelled", runId: "run-waiting-2" }),
     });
     expect(enqueue).not.toHaveBeenCalledWith(
@@ -1699,7 +1684,7 @@ describe("sendThreadMessage", () => {
     );
   });
 
-  it("resumes the latest question and retires the older question when several group runs wait", async () => {
+  it("answers a replied-to group question and preserves other questions", async () => {
     const waitingAsk = {
       id: "ask-1",
       seq: 1,
@@ -1803,6 +1788,7 @@ describe("sendThreadMessage", () => {
         target,
         {
           text: "Paris",
+          replyToMessageId: "ask-1",
           clientNonce: "nonce-ask-group-multi",
         },
       ),
@@ -1812,15 +1798,9 @@ describe("sendThreadMessage", () => {
       seq: 2,
       runIds: ["run-waiting-1"],
     });
-    expect(tx.run.updateMany).toHaveBeenCalledTimes(2);
-    expect(tx.run.updateMany).toHaveBeenCalledWith({
-      where: expect.objectContaining({ id: "run-waiting-2", status: "waiting_input" }),
-      data: expect.objectContaining({ status: "cancelled" }),
-    });
-    expect(tx.message.update).toHaveBeenCalledWith({
-      where: { id: "ask-older" },
-      data: { blocks: [expect.objectContaining({ status: "answered", answer: "Paris" })] },
-    });
+    expect(tx.message.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "ask-older" } }),
+    );
     expect(tx.task.create).not.toHaveBeenCalled();
     expect(tx.run.create).not.toHaveBeenCalled();
     expect(tx.event.create).toHaveBeenCalledWith({
@@ -1829,40 +1809,8 @@ describe("sendThreadMessage", () => {
         payload: expect.objectContaining({ runIds: ["run-waiting-1"] }),
       }),
     });
-    expect(tx.externalEffect.deleteMany).toHaveBeenCalledExactlyOnceWith({
-      where: {
-        OR: [
-          {
-            idempotencyKey: JSON.stringify(["runtime_checkpoint", "run-waiting-2"]),
-            runId: "run-waiting-2",
-            spaceId: "workspace-1",
-            kind: "runtime_checkpoint",
-            status: "runtime_checkpoint",
-          },
-        ],
-      },
-    });
-    expect(tx.secret.deleteMany).toHaveBeenCalledExactlyOnceWith({
-      where: {
-        OR: expect.arrayContaining([
-          { userId: "user-1", spaceId: "workspace-1", kind: "run-secret:run-waiting-2" },
-        ]),
-      },
-    });
-    expect(tx.task.updateMany).toHaveBeenCalledWith({
-      where: { id: "task-2", runs: { none: { status: { in: expect.any(Array) } } } },
-      data: { status: "cancelled" },
-    });
-    expect(tx.event.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        type: "thread.message.updated",
-        runId: "run-waiting-2",
-        payload: expect.objectContaining({ messageId: "ask-older", messageSeq: 0 }),
-      }),
-    });
-    expect(tx.event.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ type: "run.cancelled", runId: "run-waiting-2" }),
-    });
+    expect(tx.externalEffect.deleteMany).not.toHaveBeenCalled();
+    expect(tx.secret.deleteMany).not.toHaveBeenCalled();
     expect(enqueue).not.toHaveBeenCalledWith(
       expect.objectContaining({ payload: { runId: "run-waiting-2" } }),
     );
@@ -2204,7 +2152,10 @@ describe("sendThreadMessage", () => {
         target,
         { text: "status?", mentions: ["bot-1"], clientNonce: "nonce-wait-bypass" },
       );
-      if (background && status === "waiting_takeover") {
+      if (
+        background &&
+        (status === "waiting_takeover" || (kind === "bot" && trigger !== "created"))
+      ) {
         expect(result).toMatchObject({ runId: "run-new", taskId: "task-new", runIds: ["run-new"] });
         expect(tx.run.create).toHaveBeenCalledExactlyOnceWith({
           data: expect.objectContaining({
@@ -2356,7 +2307,7 @@ describe("sendThreadMessage", () => {
     expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ name: "run.continue" }));
   });
   it.each([
-    { status: "running", trigger: "routine", held: true },
+    { status: "running", trigger: "routine", held: false },
     { status: "waiting_limit", trigger: "user", held: true },
     { status: "waiting_limit", trigger: "bot_message", held: false },
     { status: "waiting_limit", trigger: "tickets", held: false },
@@ -2564,6 +2515,8 @@ describe("sendThreadMessage", () => {
   it("answers a routine run waiting for input from the composer", async () => {
     const waitingAsk = {
       id: "ask-1",
+      role: "bot",
+      runId: "run-routine",
       blocks: [{ kind: "ask", text: "Which city should I use?", status: "pending" }],
     };
     const tx = {
@@ -2630,7 +2583,7 @@ describe("sendThreadMessage", () => {
         },
         actor,
         target,
-        { text: "Paris", clientNonce: "nonce-routine-waiting" },
+        { text: "Paris", replyToMessageId: "ask-1", clientNonce: "nonce-routine-waiting" },
       ),
     ).resolves.toMatchObject({
       runId: "run-routine",
@@ -2657,6 +2610,8 @@ describe("sendThreadMessage", () => {
   it("answers a group webhook run waiting for input from the composer", async () => {
     const waitingAsk = {
       id: "ask-1",
+      role: "bot",
+      runId: "run-webhook",
       blocks: [{ kind: "ask", text: "Which city should I use?", status: "pending" }],
     };
     const tx = {
@@ -2736,7 +2691,7 @@ describe("sendThreadMessage", () => {
         },
         actor,
         target,
-        { text: "Paris", clientNonce: "nonce-group-webhook-waiting" },
+        { text: "Paris", replyToMessageId: "ask-1", clientNonce: "nonce-group-webhook-waiting" },
       ),
     ).resolves.toMatchObject({
       runId: "run-webhook",
@@ -2760,7 +2715,7 @@ describe("sendThreadMessage", () => {
       expect.objectContaining({ name: "run.continue", payload: { runId: "run-webhook" } }),
     );
   });
-  it("answers the latest waiting routine question before steering a conversational run", async () => {
+  it("answers the targeted routine question before steering a conversational run", async () => {
     const waitingAsk = {
       id: "latest-waiting-ask",
       seq: 0,
@@ -2847,7 +2802,7 @@ describe("sendThreadMessage", () => {
         },
         actor,
         target,
-        { text: "Paris", clientNonce: "nonce-routine-and-chat" },
+        { text: "Paris", clientNonce: "nonce-routine-and-chat", replyToMessageId: waitingAsk.id },
       ),
     ).resolves.toMatchObject({
       runId: "run-routine",
@@ -2863,7 +2818,8 @@ describe("sendThreadMessage", () => {
       where: { id: waitingAsk.id },
       data: { blocks: [expect.objectContaining({ status: "answered", answer: "Paris" })] },
     });
-    expect(tx.run.updateMany).toHaveBeenCalledExactlyOnceWith({
+    expect(tx.run.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.run.updateMany).toHaveBeenCalledWith({
       where: {
         id: "run-routine",
         spaceId: "workspace-1",
@@ -2883,7 +2839,7 @@ describe("sendThreadMessage", () => {
     );
     expect(waitingAsk.blocks).toEqual([{ kind: "ask", text: "Which city?", status: "pending" }]);
   });
-  it("answers the latest group webhook question before steering a conversational run", async () => {
+  it("answers the targeted group webhook question before steering a conversational run", async () => {
     const waitingAsk = {
       id: "latest-waiting-ask",
       seq: 0,
@@ -2989,7 +2945,11 @@ describe("sendThreadMessage", () => {
         },
         actor,
         target,
-        { text: "Paris", clientNonce: "nonce-group-webhook-and-chat" },
+        {
+          text: "Paris",
+          clientNonce: "nonce-group-webhook-and-chat",
+          replyToMessageId: waitingAsk.id,
+        },
       ),
     ).resolves.toMatchObject({
       runId: "run-webhook",
@@ -3005,7 +2965,8 @@ describe("sendThreadMessage", () => {
       where: { id: waitingAsk.id },
       data: { blocks: [expect.objectContaining({ status: "answered", answer: "Paris" })] },
     });
-    expect(tx.run.updateMany).toHaveBeenCalledExactlyOnceWith({
+    expect(tx.run.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.run.updateMany).toHaveBeenCalledWith({
       where: {
         id: "run-webhook",
         spaceId: "workspace-1",
@@ -3116,7 +3077,7 @@ describe("sendThreadMessage", () => {
     expect(result).toMatchObject({ runId: "run-1", taskId: "task-1" });
     expect(tx.message.findFirst).toHaveBeenCalledWith({
       where: { id: "parent", threadId: "thread-1" },
-      select: { id: true, blocks: true, role: true, botId: true },
+      select: { id: true, blocks: true, role: true, botId: true, runId: true },
     });
     expect(tx.message.create).toHaveBeenCalledWith({
       data: expect.objectContaining({

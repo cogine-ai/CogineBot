@@ -3,10 +3,6 @@
  *  that forgotten work is not silent until the next day. */
 export const STUCK_WORK_NOTIFY_AFTER_MS = 4 * 60 * 60 * 1000;
 
-/** Cancel once that same work has been sitting this long.
- *  Leaves the hours after the reminder for someone to answer before the thread is freed. */
-export const STUCK_WORK_EXPIRE_AFTER_MS = 24 * 60 * 60 * 1000;
-
 /** An unanswered handoff stays open. At thirty minutes the thread gets one reminder. */
 export const TAKEOVER_WAIT_NOTIFY_AFTER_MS = 30 * 60 * 1000;
 export const TAKEOVER_REMINDER_TEXT =
@@ -18,7 +14,7 @@ export const STUCK_WORK_NOTICE = "stuck";
 export const STUCK_WORK_STATUSES = ["queued", "waiting_input", "waiting_takeover"] as const;
 export type StuckWorkStatus = (typeof STUCK_WORK_STATUSES)[number];
 
-export type StuckWorkAction = "notify" | "expire" | "none";
+export type StuckWorkAction = "notify" | "none";
 
 export function isStuckWorkStatus(status: string): status is StuckWorkStatus {
   return (STUCK_WORK_STATUSES as readonly string[]).includes(status);
@@ -30,7 +26,7 @@ export function stuckWorkAgeMs(updatedAt: Date | string, now: Date): number {
   return now.getTime() - at;
 }
 
-/** How long a run in this status may sit before the first reminder or cancellation. */
+/** How long a run in this status may sit before the first reminder. */
 export function stuckWorkDueAfterMs(status: StuckWorkStatus): number {
   return status === "waiting_takeover" ? TAKEOVER_WAIT_NOTIFY_AFTER_MS : STUCK_WORK_NOTIFY_AFTER_MS;
 }
@@ -41,8 +37,6 @@ export function stuckWorkAction(input: {
   ageMs: number;
   alreadyNotified: boolean;
 }): StuckWorkAction {
-  if (input.status !== "waiting_takeover" && input.ageMs >= STUCK_WORK_EXPIRE_AFTER_MS)
-    return "expire";
   if (input.ageMs >= stuckWorkDueAfterMs(input.status) && !input.alreadyNotified) return "notify";
   return "none";
 }
