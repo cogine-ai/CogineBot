@@ -250,12 +250,12 @@ export async function returnDeferredPeerOutcome(
     await settlePeerDelivery(deps, request.id, "completed");
     return true;
   }
-  const [unreadable, reports] = await Promise.all([
+  const [unreadable, latestReport] = await Promise.all([
     deps.prisma.t3ThreadBinding.findFirst({
       where: { requestRunId: request.id, status: "unverified" },
       select: { id: true },
     }),
-    deps.prisma.run.findMany({
+    deps.prisma.run.findFirst({
       where: {
         peerRequestRunId: request.id,
         peerOutcomeText: { not: "" },
@@ -263,7 +263,7 @@ export async function returnDeferredPeerOutcome(
         botId: request.botId,
       },
       select: { peerOutcomeText: true },
-      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     }),
   ]);
   const outcome = await messageBot(
@@ -277,7 +277,7 @@ export async function returnDeferredPeerOutcome(
           unreadable
             ? "The T3 watch stopped after repeated read failures. The outcome is unknown."
             : "",
-          ...reports.map(({ peerOutcomeText }) => peerOutcomeText),
+          latestReport?.peerOutcomeText,
         ]
           .filter(Boolean)
           .join("\n\n") ||
