@@ -41,8 +41,16 @@ const scope = { groupId: "group", spaceId: "space", sessionId: "session" };
 let root: Root;
 let current: ReturnType<typeof useGroupPeerReplies>;
 
-function Probe({ messages, memberIds }: { messages: ThreadMessage[]; memberIds?: string[] }) {
-  current = useGroupPeerReplies(scope, messages, memberIds);
+function Probe({
+  messages,
+  memberIds,
+  group = scope,
+}: {
+  messages: ThreadMessage[];
+  memberIds?: string[];
+  group?: typeof scope;
+}) {
+  current = useGroupPeerReplies(group, messages, memberIds);
   return null;
 }
 
@@ -76,6 +84,13 @@ function receiptEvent(seq: number, replyToMessageId?: string): ProductEvent {
     type: replyToMessageId ? "thread.message.created" : "thread.cleared",
     payload: replyToMessageId ? { replyToMessageId } : {},
   };
+}
+
+function rotatingGroup() {
+  const members = Array.from({ length: 10 }, (_, index) => `member-${index}`);
+  const history = Array.from({ length: 11 }, (_, index) => `history-${index}`);
+  const messages = [...history, ...members].map((botId) => groupSend(`send-${botId}`, botId));
+  return { members, history, messages };
 }
 
 describe("group peer receipt lookups", () => {
@@ -194,9 +209,7 @@ describe("group peer receipt lookups", () => {
 
   it("keeps current members and rotates older senders without losing their receipt or cursor", async () => {
     vi.useFakeTimers();
-    const members = Array.from({ length: 10 }, (_, index) => `member-${index}`);
-    const history = Array.from({ length: 11 }, (_, index) => `history-${index}`);
-    const messages = [...history, ...members].map((botId) => groupSend(`send-${botId}`, botId));
+    const { members, messages } = rotatingGroup();
     const cleared = new Set<string>();
     groupPeerReplies.mockImplementation(async ({ messageIds }) =>
       messageIds.filter((id: string) => !cleared.has(id)).map(reply),
@@ -208,7 +221,7 @@ describe("group peer receipt lookups", () => {
     expect(current.get("send-history-10")?.get("peer")).toBe(time);
     const initial = subscribeGroupPeerReplies.mock.calls[0]![1].signal;
     cleared.add("send-history-10");
-    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
     expect(initial.aborted).toBe(true);
     expect(sources(1)).toEqual([
       ...members.map((botId) => ({ botId, cursor: 0 })),
@@ -221,9 +234,9 @@ describe("group peer receipt lookups", () => {
     );
     expect(current.has("send-history-10")).toBe(false);
     expect(current.get("send-member-0")?.get("peer")).toBe(time);
-    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
     subscriptions.mock.calls[2]![0].onHeartbeat?.();
-    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
     expect(sources(3).at(-1)).toEqual({ botId: "history-10", cursor: 3 });
     expect(current.has("send-history-10")).toBe(false);
     await act(async () => root.render(null));
@@ -231,12 +244,31 @@ describe("group peer receipt lookups", () => {
     expect(subscribeGroupPeerReplies).toHaveBeenCalledTimes(4);
   });
 
+  it("rotates after the replay grace when the last source emits just past the deadline", async () => {
+    vi.useFakeTimers();
+    const { members, messages } = rotatingGroup();
+    await act(async () => root.render(<Probe messages={messages} memberIds={members} />));
+    const { onEvent } = subscriptions.mock.calls[0]![0];
+    const sources: { botId: string }[] = subscribeGroupPeerReplies.mock.calls[0]![0].sources;
+    const frame = (botId: string) => ({ ...receiptEvent(1, "other-send"), botId, threadId: botId });
+    for (const { botId } of sources.slice(1)) onEvent(frame(botId));
+    await act(async () => vi.advanceTimersByTimeAsync(21_000));
+    expect(subscribeGroupPeerReplies).toHaveBeenCalledTimes(1);
+    expect(groupPeerReplies.mock.calls.slice(21).map(([input]) => input.botId)).toEqual([
+      members[0],
+    ]);
+    await act(async () => onEvent(frame(members[0]!)));
+    await act(async () => vi.advanceTimersByTimeAsync(4_999));
+    expect(subscribeGroupPeerReplies).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(subscribeGroupPeerReplies).toHaveBeenCalledTimes(2);
+  });
+
   it.each([21_000, null])(
     "recovers a 21-sender group when the first frame is %s",
     async (frameMs) => {
       vi.useFakeTimers();
-      const members = Array.from({ length: 10 }, (_, index) => `member-${index}`);
-      const history = Array.from({ length: 11 }, (_, index) => `history-${index}`);
+      const { members, messages } = rotatingGroup();
       let received = false;
       let inFlight = 0;
       let peak = 0;
@@ -269,7 +301,6 @@ describe("group peer receipt lookups", () => {
           }
         }, frameMs);
       });
-      const messages = [...history, ...members].map((botId) => groupSend(`send-${botId}`, botId));
       await act(async () => root.render(<Probe messages={messages} memberIds={members} />));
       expect(current.size).toBe(0);
       received = true;
@@ -288,6 +319,127 @@ describe("group peer receipt lookups", () => {
       expect(connections.every((connection) => connection.aborted)).toBe(true);
     },
   );
+
+  it("catches up silent sources across rotations while a fixed source keeps streaming", async () => {
+    vi.useFakeTimers();
+    const { members, messages } = rotatingGroup();
+    const fast = "member-0";
+    const slow = "member-1";
+    const connections: AbortSignal[] = [];
+    const recovered: string[] = [];
+    const stored = new Set<string>();
+    let fastCursor = 0;
+    let inFlight = 0;
+    let peak = 0;
+    groupPeerReplies.mockImplementation(async ({ botId, messageIds }) => {
+      if (stored.size === 0) return [];
+      recovered.push(botId);
+      peak = Math.max(peak, ++inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      inFlight--;
+      return messageIds.filter((id: string) => stored.has(id)).map(reply);
+    });
+    subscribeGroupPeerReplies.mockImplementation((_request, { signal }) => {
+      expect(connections.every((connection) => connection.aborted)).toBe(true);
+      connections.push(signal);
+    });
+    subscriptions.mockImplementation(async ({ loadInitial, subscribe, signal, onEvent }) => {
+      await loadInitial();
+      await subscribe();
+      const fastFrames = setInterval(() => {
+        onEvent({ ...receiptEvent(++fastCursor, "other-send"), botId: fast, threadId: fast });
+      }, 2_000);
+      const slowFrame = setTimeout(() => {
+        onEvent({ ...receiptEvent(3, "other-send"), botId: slow, threadId: slow });
+      }, 21_000);
+      signal.addEventListener("abort", () => {
+        clearInterval(fastFrames);
+        clearTimeout(slowFrame);
+      });
+    });
+    await act(async () => root.render(<Probe messages={messages} memberIds={members} />));
+    expect(current.size).toBe(0);
+    stored.add(`send-${slow}`);
+    stored.add("send-member-9");
+    stored.add("send-history-9");
+    stored.add("send-history-10");
+    await act(async () => vi.advanceTimersByTimeAsync(89_000));
+
+    for (const id of stored) expect(current.get(id)?.get("peer"), id).toBe(time);
+    expect(peak).toBe(4);
+    expect(recovered).not.toContain(fast);
+    expect(recovered.filter((botId) => botId === slow)).toHaveLength(3);
+    expect(subscribeGroupPeerReplies).toHaveBeenCalledTimes(3);
+    const lastSources = subscribeGroupPeerReplies.mock.calls[2]![0].sources;
+    expect(lastSources).toContainEqual({ botId: slow, cursor: 3 });
+    expect(lastSources).toContainEqual({ botId: "history-9", cursor: 0 });
+    expect(current.size).toBe(4);
+  });
+
+  it("keeps queued recovery unique and serves older waiting senders across a rotation", async () => {
+    vi.useFakeTimers();
+    const { members, history, messages } = rotatingGroup();
+    const starts: string[] = [];
+    const active = new Set<string>();
+    let recovering = false;
+    groupPeerReplies.mockImplementation(async ({ botId, messageIds }) => {
+      if (!recovering) return [];
+      expect(active.has(botId)).toBe(false);
+      starts.push(botId);
+      active.add(botId);
+      expect(active.size).toBeLessThanOrEqual(4);
+      await new Promise((resolve) => setTimeout(resolve, 12_000));
+      active.delete(botId);
+      return messageIds.map(reply);
+    });
+    await act(async () => root.render(<Probe messages={messages} memberIds={members} />));
+    recovering = true;
+    await act(async () => vi.advanceTimersByTimeAsync(92_000));
+    expect(starts.slice(0, 21)).toEqual([...members, ...history]);
+    expect(current.size).toBe(21);
+    expect(current.get("send-history-10")?.get("peer")).toBe(time);
+  });
+
+  it("ignores a replaced window's frames and cancels recovery for the previous group", async () => {
+    vi.useFakeTimers();
+    const { members, messages } = rotatingGroup();
+    const botId = members[0]!;
+    const id = `send-${botId}`;
+    let finishLookup!: (replies: ReturnType<typeof reply>[]) => void;
+    const lookup = new Promise<ReturnType<typeof reply>[]>((resolve) => {
+      finishLookup = resolve;
+    });
+    await act(async () => root.render(<Probe messages={messages} memberIds={members} />));
+    groupPeerReplies.mockImplementation(({ groupId, botId: sender }) =>
+      groupId === scope.groupId && sender === botId ? lookup : Promise.resolve([]),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    const previous = subscriptions.mock.calls[0]![0];
+    const active = subscriptions.mock.calls[1]![0];
+    const recovery = groupPeerReplies.mock.calls[21]![1].signal;
+    expect(previous.signal.aborted).toBe(true);
+    expect(recovery.aborted).toBe(false);
+    const count = groupPeerReplies.mock.calls.length;
+    await act(async () => {
+      previous.onEvent({ ...receiptEvent(99, id), botId, threadId: botId });
+      active.onEvent({ ...receiptEvent(3), botId, threadId: botId });
+      active.onEvent({ ...receiptEvent(2, id), botId, threadId: botId });
+    });
+    expect(recovery.aborted).toBe(true);
+    expect(groupPeerReplies).toHaveBeenCalledTimes(count);
+    await act(async () =>
+      root.render(
+        <Probe messages={[groupSend(id, botId)]} group={{ ...scope, groupId: "next" }} />,
+      ),
+    );
+    expect(active.signal.aborted).toBe(true);
+    await act(async () => finishLookup([reply(id)]));
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(current.size).toBe(0);
+    expect(
+      groupPeerReplies.mock.calls.slice(count).every(([input]) => input.groupId === "next"),
+    ).toBe(true);
+  });
 
   it.each([400, 404])(
     "does not retry a shared subscription rejected with HTTP %s",
@@ -312,6 +464,29 @@ describe("group peer receipt lookups", () => {
       expect(current.get("send-1")?.get("peer")).toBe(time);
     },
   );
+
+  it("checks again at the first recovery deadline when a rotating group gets HTTP 404", async () => {
+    vi.useFakeTimers();
+    const { members, messages } = rotatingGroup();
+    const id = "send-member-0";
+    let stored = false;
+    groupPeerReplies.mockImplementation(async ({ messageIds }) =>
+      stored && messageIds.includes(id) ? [reply(id)] : [],
+    );
+    subscribeGroupPeerReplies.mockRejectedValue(
+      Object.assign(new Error("Unsupported"), { status: 404 }),
+    );
+    subscriptions.mockImplementation(async ({ loadInitial, subscribe }) => {
+      await loadInitial();
+      await expect(subscribe()).rejects.toMatchObject({ status: 404 });
+    });
+    await act(async () => root.render(<Probe messages={messages} memberIds={members} />));
+    expect(current.size).toBe(0);
+    stored = true;
+    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    expect(subscribeGroupPeerReplies).toHaveBeenCalledTimes(1);
+    expect(current.get(id)?.get("peer")).toBe(time);
+  });
 
   it("keeps delayed recovery snapshots from restoring a cleared receipt", async () => {
     vi.useFakeTimers();
