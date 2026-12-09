@@ -51,9 +51,7 @@ describe("bot message replies", () => {
       handoff: true,
     });
     expect(prompt).toContain("This is a whole-task handoff.");
-    expect(prompt).toContain(
-      "Your replies go directly to the user in this chat.",
-    );
+    expect(prompt).toContain("Your replies go directly to the user in this chat.");
     expect(prompt).not.toContain("automatically returned");
   });
 });

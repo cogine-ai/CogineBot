@@ -334,6 +334,8 @@ export async function updateHoldingFromTool(
     title?: string;
     status?: string;
     next?: HoldingNextInput;
+    /** Verified owner messages of the updating turn; they stay with the item for its later wakes. */
+    ownerMessageIds?: string[];
   } & ScratchpadNotesEdit,
 ) {
   const rawId = input.id.trim();
@@ -413,6 +415,11 @@ export async function updateHoldingFromTool(
       if (input.title !== undefined) data.title = input.title.trim();
       if (input.status !== undefined) data.status = nextStatus;
       if (input.notes !== undefined) data.notes = input.notes.trim();
+      const ownerMessageIds =
+        existing.kind === "standing"
+          ? []
+          : (input.ownerMessageIds ?? []).filter((id) => !existing.ownerMessageIds.includes(id));
+      if (ownerMessageIds.length) data.ownerMessageIds = { push: ownerMessageIds };
       if (inPlace) {
         const edited = applyNotesEdit(existing.notes, input);
         if ("error" in edited) return edited;

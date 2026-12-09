@@ -3567,7 +3567,7 @@ describe("ticket board tool capability", () => {
       ).toEqual([]);
     }
   });
-  it("offers direct owner updates on ticket wakes", () => {
+  it("offers owner updates and teammate requests on ticket wakes", () => {
     const names = selectBuiltinToolsForRun({ ...options, ticketBoardEnabled: true }).map(
       (tool) => tool.name,
     );
@@ -3584,8 +3584,8 @@ describe("ticket board tool capability", () => {
       trigger: "tickets",
       ticketBoardEnabled: true,
     }).map((tool) => tool.name);
-    for (const name of ["message_bot", "handoff_to_bot", "message_agent"])
-      expect(backgroundNames).not.toContain(name);
+    expect(backgroundNames).toContain("message_bot");
+    expect(backgroundNames).not.toContain("message_agent");
   });
 });
 

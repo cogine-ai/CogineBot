@@ -27,6 +27,7 @@ import {
   isApprovalAskBlock,
   isCallClientNonce,
   isSecretAskBlock,
+  messageReaction,
   readBotSecretHttpEffect,
   releasedTakeoverComputerBlocks,
   resolveAskChoice,
@@ -856,7 +857,7 @@ export async function answerDelegatedApproval(
   return "accepted";
 }
 
-/** Read-only eligibility for an explicitly targeted ordinary question. */
+/** Read-only eligibility for a targeted or immediately preceding ordinary question. */
 export async function eligibleWaitingTextAnswer(
   tx: Prisma.TransactionClient,
   input: {
@@ -868,6 +869,7 @@ export async function eligibleWaitingTextAnswer(
     taskPrompt?: string;
     choiceAnswer?: string;
     answerSourceMessageId?: string;
+    beforeMessageSeq?: number;
     targetsWaitingRun?: boolean;
     replyToMessageId?: string;
   },
@@ -883,7 +885,22 @@ export async function eligibleWaitingTextAnswer(
     return null;
   if (input.replyToMessageId)
     return input.replyToMessageId === found.messageId ? found.messageId : null;
-  return input.targetsWaitingRun ? found.messageId : null;
+  if (input.targetsWaitingRun) return found.messageId;
+  let beforeSeq = input.beforeMessageSeq;
+  while (true) {
+    const latest = await tx.message.findFirst({
+      where: {
+        threadId: input.threadId,
+        ...(beforeSeq === undefined ? {} : { seq: { lt: beforeSeq } }),
+      },
+      orderBy: { seq: "desc" },
+      select: { id: true, seq: true, role: true, blocks: true, replyToMessageId: true },
+    });
+    if (!latest) return null;
+    if (!messageReaction({ ...latest, blocks: latest.blocks as MessageBlock[] }))
+      return latest.id === found.messageId ? found.messageId : null;
+    beforeSeq = latest.seq;
+  }
 }
 
 /** Commit only ordinary answers that pass the read-only composer eligibility check. */

@@ -1328,6 +1328,7 @@ export async function sendThreadMessage(
               answer: waitingAnswer,
               ...answerContext,
               answerSourceMessageId: message.id,
+              beforeMessageSeq: message.seq,
               replyToMessageId: replyQuestionRunId ? replyToMessageId : undefined,
               targetsWaitingRun: linkedWork?.namedWaitingRunId === run.id,
             })
@@ -1336,6 +1337,7 @@ export async function sendThreadMessage(
             await updateTaskConnectionSelection(tx, actor, run.taskId, [
               mentionTargets.connectorMentionIds,
             ]);
+            // An implicit answer can match only the latest ordinary question card.
             break;
           }
         }
@@ -1561,6 +1563,7 @@ export async function sendThreadMessage(
             answer: waitingAnswer,
             ...answerContext,
             answerSourceMessageId: message.id,
+            beforeMessageSeq: message.seq,
             replyToMessageId: replyQuestionRunId === run.id ? replyToMessageId : undefined,
           });
           if (answered) {

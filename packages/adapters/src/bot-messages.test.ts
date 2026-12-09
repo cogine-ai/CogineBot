@@ -370,14 +370,14 @@ describe("messaging another bot", () => {
     expect(unreadWrites).toHaveLength(2);
   });
 
-  it("tells the sender to continue independent work", async () => {
+  it("states the asynchronous delivery fact without instructing the sender", async () => {
     const harness = deps();
     const sent = await messageBot(harness.deps, run, sender, {
       bot_id: "bot-target",
       message: "ping",
     });
     expect(sent.ok && sent.note).toContain("async");
-    expect(sent.ok && sent.note).toContain("Continue independent work");
+    expect(sent.ok && sent.note).not.toContain("Continue independent work");
   });
 
   it("refuses a bot messaging itself", async () => {

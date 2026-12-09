@@ -126,19 +126,6 @@ export async function loadTrackedWork(db: Store, scope: OwnerScope): Promise<Tra
   ];
 }
 
-function mentionsWork(text: string, work: TrackedWork): boolean {
-  const title = work.title.trim().toLowerCase();
-  const shortLabel = title.match(/^[a-z]+\d+(?=$|[^\p{Script=Latin}\p{N}_])/u)?.[0];
-  return [title.length >= 2 ? title : undefined, shortLabel, work.id, work.remoteId].some(
-    (alias) => {
-      if (!alias) return false;
-      const literal = alias.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const word = /^[a-z0-9_-]+$/i.test(alias) ? "\\p{Script=Latin}\\p{N}_" : "\\p{L}\\p{N}_";
-      return new RegExp(`(^|[^${word}])${literal}(?=$|[^${word}])`, "u").test(text);
-    },
-  );
-}
-
 function workLinks(work: TrackedWork): string[] {
   return [work.id, work.holdingId, work.requestRunId].filter((id): id is string => Boolean(id));
 }
@@ -169,7 +156,7 @@ function deliveryRunIds(work: TrackedWork[]) {
   );
 }
 
-/** Resolve a reply target or a unique tracked work identifier without writing to it. */
+/** Resolve the work an explicit reply points at, without writing to it. */
 export async function resolveOwnerMessageWork(
   db: Store,
   scope: OwnerScope,
@@ -221,20 +208,11 @@ export async function resolveOwnerMessageWork(
   }
   // A reply to an old executor wake must not fall through to its successor or another question.
   if (wakeBindingId && !quoted.length) return { related: [], runIds: new Set<string>() };
-  const named = (quoted.length ? quoted : work).filter((item) =>
-    mentionsWork(message.text.toLowerCase(), item),
-  );
-  const matches = named.length ? named : quoted;
-  if (!matches.length) return;
-  if (matches.length !== 1) return { related: [], runIds: new Set<string>() };
-  const selected = matches[0]!;
-  const related = named.length ? [selected] : quotedWork(work, selected);
-  const runIds = deliveryRunIds([selected]);
-  return {
-    related,
-    runIds,
-    namedWaitingRunId: named.length === 1 ? [...runIds][0] : undefined,
-  };
+  // Only an explicit reply selects work here. Which task an unquoted remark is about is the Bot's call.
+  if (!quoted.length) return;
+  if (quoted.length !== 1) return { related: [], runIds: new Set<string>() };
+  const selected = quoted[0]!;
+  return { related: quotedWork(work, selected), runIds: deliveryRunIds([selected]) };
 }
 
 /** Persist the same work selection that was used to route the authenticated input. */

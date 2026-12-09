@@ -8026,6 +8026,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               appendNotes: args.appendNotes !== undefined ? String(args.appendNotes) : undefined,
               replaceInNotes: args.replaceInNotes as { old: string; new: string } | undefined,
               next: args.next as HoldingNextInput | undefined,
+              ownerMessageIds: taskOwnerMessageIds,
             });
             return finish(
               "item" in updated
