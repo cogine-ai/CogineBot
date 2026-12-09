@@ -261,4 +261,46 @@ describe("GitHub App work pool transport", () => {
     expect(github.issued()).toBe(2);
     expect(graphql).toHaveBeenCalledOnce();
   });
+
+  it("redacts a credential echo on read and preserves the original draft when appending a comment", async () => {
+    const body = `Original draft text with ${issuedTokens[0]}`;
+    const stage = config.stages.development;
+    const node = {
+      id: "item",
+      project,
+      isArchived: false,
+      stage: { id: "s1", name: stage, updatedAt: "fixture-time" },
+      owner: null,
+      content: { __typename: "DraftIssue", id: "draft", title: "Fixture draft", body },
+    };
+    const writes: string[] = [];
+    const github = fakeGitHub((request) => {
+      const { query, variables } = JSON.parse(String(request.body));
+      if (query.startsWith("query WorkPoolProject"))
+        return Response.json({ data: { organization: { projectV2: project } } });
+      if (query.startsWith("query WorkPoolItem")) return Response.json({ data: { node } });
+      expect(query).toMatch(/^mutation WorkPoolDraftComment/);
+      writes.push(variables.input.body);
+      return Response.json({
+        data: { updateProjectV2DraftIssue: { draftIssue: { id: "draft" } } },
+      });
+    });
+    const board = await appBoard(github.fetcher);
+    await expect(board.read("item", signal)).resolves.toMatchObject({
+      body: "Original draft text with [redacted]",
+    });
+    const comment = { key: "c".repeat(64), author: "Code", body: "Completed" };
+    await board.comment(
+      "item",
+      comment,
+      {
+        expected: { stage, stageVersion: "s1:fixture-time", owner: null, ownerVersion: null },
+        check: async () => {},
+      },
+      signal,
+    );
+    expect(writes).toEqual([
+      `${body}\n\n${workPoolCommentMarker(comment.key)}\n**Code**\nCompleted\n<!-- /work-pool-comment -->`,
+    ]);
+  });
 });

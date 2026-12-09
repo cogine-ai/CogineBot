@@ -159,7 +159,13 @@ export class GitHubWorkPool implements WorkPoolProvider {
     query: string,
     variables: object,
     signal: AbortSignal,
-    beforeSend?: () => Promise<void>,
+    {
+      beforeSend,
+      preserveDraftBody = false,
+    }: {
+      beforeSend?: () => Promise<void>;
+      preserveDraftBody?: boolean;
+    } = {},
   ): Promise<T> {
     const read = query.startsWith("query ");
     for (let attempt = 0; ; attempt++) {
@@ -181,6 +187,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
           variables,
           typeof token === "string" ? token : token.accessToken,
           signal,
+          preserveDraftBody,
         );
       } catch (error) {
         const retryable =
@@ -213,6 +220,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
     variables: object,
     token: string,
     signal: AbortSignal,
+    preserveDraftBody: boolean,
   ): Promise<T> {
     let response: Response;
     const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(REQUEST_MS)]);
@@ -233,9 +241,12 @@ export class GitHubWorkPool implements WorkPoolProvider {
         ? ((await response
             .text()
             .then((body) =>
-              JSON.parse(body, (_key, value) =>
-                typeof value === "string" ? value.replaceAll(token, "[redacted]") : value,
-              ),
+              JSON.parse(body, function (this: { __typename?: string }, key, value: unknown) {
+                // The draft-comment mutation appends to the original body after comparing both reads.
+                if (preserveDraftBody && key === "body" && this.__typename === "DraftIssue")
+                  return value;
+                return typeof value === "string" ? value.replaceAll(token, "[redacted]") : value;
+              }),
             )
             .catch(() => null)) as {
             data?: T;
@@ -369,13 +380,14 @@ export class GitHubWorkPool implements WorkPoolProvider {
     return items;
   }
 
-  private async node(itemId: string, signal: AbortSignal) {
+  private async node(itemId: string, signal: AbortSignal, options?: { preserveDraftBody: true }) {
     const { node } = await this.request<{ node: ProjectItem | null }>(
       `query WorkPoolItem($id: ID!, $stageField: String!, $ownerField: String!) {
         node(id: $id) { ... on ProjectV2Item { ${itemFields} } }
       }`,
       { id: itemId, stageField: this.config.stageField, ownerField: this.config.ownerField },
       signal,
+      options,
     );
     return node;
   }
@@ -545,7 +557,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
           input: { projectId: fields.projectId, itemId, fieldId: fields.ownerId },
         },
         signal,
-        this.boundary(fields, itemId, guard, signal),
+        { beforeSend: this.boundary(fields, itemId, guard, signal) },
       );
       return this.fieldReceipt(fields, itemId, result.clearProjectV2ItemFieldValue?.projectV2Item);
     }
@@ -582,7 +594,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
       }`,
       { ...this.variables(), input: { projectId: fields.projectId, itemId, fieldId, value } },
       signal,
-      this.boundary(fields, itemId, guard, signal),
+      { beforeSend: this.boundary(fields, itemId, guard, signal) },
     );
     return this.fieldReceipt(fields, itemId, result.updateProjectV2ItemFieldValue?.projectV2Item);
   }
@@ -697,7 +709,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
       }`,
       { input: { subjectId, body } },
       signal,
-      beforeSend,
+      { beforeSend },
     );
     return addComment?.commentEdge?.node?.url;
   }
@@ -709,7 +721,8 @@ export class GitHubWorkPool implements WorkPoolProvider {
     signal: AbortSignal,
   ): Promise<{ url: string } | undefined> {
     const fields = await this.fields(signal);
-    const node = this.requirePlacement(await this.node(itemId, signal), fields, guard);
+    const draftRead = { preserveDraftBody: true } as const;
+    const node = this.requirePlacement(await this.node(itemId, signal, draftRead), fields, guard);
     const content = node.content;
     if (!content) throw new WorkPoolPlacementChanged();
     const marker = workPoolCommentMarker(comment.key);
@@ -745,7 +758,11 @@ export class GitHubWorkPool implements WorkPoolProvider {
       // A draft comment rewrites the whole body. Compare it again right before the write so a
       // concurrent edit is detected instead of overwritten.
       const unchanged = async () => {
-        const latest = this.requirePlacement(await this.node(itemId, signal), fields, guard);
+        const latest = this.requirePlacement(
+          await this.node(itemId, signal, draftRead),
+          fields,
+          guard,
+        );
         if (latest.content?.__typename !== "DraftIssue" || latest.content.body !== content.body)
           throw new WorkPoolPlacementChanged();
         await guard.check();
@@ -761,7 +778,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
           },
         },
         signal,
-        unchanged,
+        { beforeSend: unchanged },
       );
     }
   }
