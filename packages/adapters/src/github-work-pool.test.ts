@@ -118,7 +118,10 @@ describe("GitHub work pool transport", () => {
         throw new Error("Unexpected operation");
       writes++;
       content.body = "Concurrent edit";
-      return new Response(null, { status: 429, headers: { "retry-after": "0" } });
+      return Response.json(
+        { message: "API rate limit exceeded" },
+        { status: 429, headers: { "retry-after": "0" } },
+      );
     });
     await expect(
       board.comment(

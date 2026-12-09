@@ -11,9 +11,11 @@ import type {
 } from "./work-pool-provider.js";
 import {
   matchesWorkPoolPlacement,
+  pullRequestTarget,
   WORK_POOL_COMMENT_SUFFIX,
   WorkPoolCommentTargetInvalid,
   WorkPoolCommentUnverified,
+  WorkPoolCooldown,
   WorkPoolHandoffCommentMissing,
   WorkPoolPlacementChanged,
   WorkPoolRequestError,
@@ -42,9 +44,6 @@ const httpRejections: Readonly<Record<number, WorkPoolRejection | undefined>> = 
 };
 const DRAFT_COMMENT =
   /\n\n<!-- work-pool-comment:([a-f0-9]{64}) -->\n\*\*([^\n]+)\*\*\n([\s\S]*?)\n<!-- \/work-pool-comment -->/g;
-const PULL_REQUEST_URL =
-  /^https:\/\/github\.com\/([a-z0-9-]+\/[a-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/(?:files|changes|commits|checks))?\/?(?:[?#][^\s]*)?$/i;
-
 const commentPageFields =
   "pageInfo { startCursor hasPreviousPage } nodes { id body url createdAt updatedAt author { login } }";
 const placementFields = `
@@ -122,6 +121,21 @@ type IssueComments = {
   } | null)[];
 };
 type IssueComment = NonNullable<IssueComments["nodes"][number]>;
+type GitHubResponse<T> = {
+  data?: T;
+  errors?: { type?: string; message?: string; path?: unknown }[];
+  message?: string;
+};
+
+function parseGitHubResponse<T>(raw: string | undefined): GitHubResponse<T> | undefined {
+  if (!raw) return undefined;
+  try {
+    const result: unknown = JSON.parse(raw);
+    if (result && typeof result === "object" && !Array.isArray(result)) return result;
+  } catch {
+    // An incomplete or malformed reply carries no evidence about mutation execution.
+  }
+}
 type Draft = { __typename: "DraftIssue"; id: string; title: string; body: string };
 type ProjectItem = {
   id: string;
@@ -144,13 +158,6 @@ function placement(node: ProjectItem) {
     owner: node.owner?.text?.trim() || null,
     ownerVersion: fieldVersion(node.owner),
   };
-}
-
-function pullRequestTarget(value: string | number) {
-  const match = typeof value === "string" ? PULL_REQUEST_URL.exec(value.trim()) : null;
-  const number = typeof value === "number" ? value : Number(match?.[2]);
-  if (!Number.isInteger(number) || number < 1 || number > 2147483647) return null;
-  return { number, repository: match?.[1]?.toLowerCase() };
 }
 
 export class GitHubWorkPool implements WorkPoolProvider {
@@ -186,8 +193,8 @@ export class GitHubWorkPool implements WorkPoolProvider {
     const retryUntil = Date.now() + COMMENT_RETRY_MS;
     for (let attempt = 0; ; attempt++) {
       const wait = this.#retryAt - Date.now();
-      if (retryComment && this.#retryAt >= retryUntil)
-        throw new WorkPoolRequestError("rate_limited", undefined, "rate_limited");
+      if (wait >= COMMENT_RETRY_MS || (retryComment && this.#retryAt >= retryUntil))
+        throw new WorkPoolCooldown(this.#retryAt);
       signal.throwIfAborted();
       if (wait > 0) await sleep(wait, undefined, { signal });
       await beforeSend?.();
@@ -237,70 +244,72 @@ export class GitHubWorkPool implements WorkPoolProvider {
       throw new WorkPoolRequestError("network");
     }
     // Inspect only the classification. Response bodies and request objects may carry secrets.
-    const result =
-      response.ok || response.status === 403 || response.status === 429
-        ? ((await response.json().catch(() => null)) as {
-            data?: T;
-            errors?: { type?: string; message?: string; path?: (string | number)[] }[];
-            message?: string;
-          } | null)
-        : null;
+    const raw = await response.text().catch(() => undefined);
+    const result = parseGitHubResponse<T>(raw);
+    const errors = Array.isArray(result?.errors) ? result.errors : [];
+    const beforeExecution =
+      result &&
+      !Object.hasOwn(result, "data") &&
+      errors.length > 0 &&
+      errors.every(
+        (error) =>
+          error &&
+          typeof error.message === "string" &&
+          error.message.length > 0 &&
+          !Object.hasOwn(error, "path"),
+      );
+    const gatewayError =
+      result &&
+      !Object.hasOwn(result, "data") &&
+      !Object.hasOwn(result, "errors") &&
+      typeof result.message === "string";
     const retryAfter = response.headers.get("retry-after");
+    const retrySeconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : NaN;
+    const retryDate = retryAfter && /^[a-z]/i.test(retryAfter) ? Date.parse(retryAfter) : NaN;
+    const hasRetryDeadline = Number.isFinite(retrySeconds) || Number.isFinite(retryDate);
     const exhausted = response.headers.get("x-ratelimit-remaining") === "0";
     const rateLimited =
       response.status === 429 ||
       (response.status === 403 &&
         (retryAfter !== null || exhausted || /rate limit/i.test(result?.message ?? ""))) ||
-      result?.errors?.some(
-        ({ type, message }) => type === "RATE_LIMITED" || /rate limit/i.test(message ?? ""),
+      errors.some(
+        (error) =>
+          error?.type === "RATE_LIMITED" ||
+          (typeof error?.message === "string" && /rate limit/i.test(error.message)),
       );
     if (rateLimited || (!response.ok && retryAfter !== null)) {
-      const retryMs = retryAfter === null ? NaN : Number(retryAfter) * 1000;
-      const retryDate = retryAfter && !Number.isFinite(retryMs) ? Date.parse(retryAfter) : NaN;
-      const reset = exhausted ? Number(response.headers.get("x-ratelimit-reset")) * 1000 : 0;
       const now = Date.now();
-      const wait = Math.max(
-        Number.isFinite(retryMs) ? now + retryMs : 0,
+      const reset = exhausted ? Number(response.headers.get("x-ratelimit-reset")) * 1000 : NaN;
+      const deadline = Math.max(
+        Number.isFinite(retrySeconds) ? now + retrySeconds * 1000 : 0,
         Number.isFinite(retryDate) ? retryDate : 0,
-        Number.isFinite(reset) ? reset : 0,
+        Number.isFinite(reset) && reset > now ? reset : 0,
       );
-      this.#retryAt = Math.max(this.#retryAt, wait || (rateLimited ? now + 60_000 : 0));
+      this.#retryAt = Math.max(this.#retryAt, deadline || (rateLimited ? now + 60_000 : 0));
     }
     if (rateLimited) {
       const denied =
-        !result?.data &&
-        (response.status === 403 ||
-          response.status === 429 ||
-          (result?.errors?.length &&
-            result.errors.every(
-              ({ type, path }) => type === "RATE_LIMITED" && (!path || path.length === 1),
-            )));
+        (retryAfter === null || hasRetryDeadline) &&
+        ((beforeExecution &&
+          errors.every(({ type }) => type === "RATE_LIMITED") &&
+          [200, 403, 429].includes(response.status)) ||
+          (gatewayError &&
+            [403, 429].includes(response.status) &&
+            /rate limit/i.test(result.message ?? "")));
       throw new WorkPoolRequestError(
         "rate_limited",
         response.status,
         denied ? "rate_limited" : undefined,
       );
     }
-    if (!response.ok)
-      throw new WorkPoolRequestError(
-        "http",
-        response.status,
-        result?.data ? undefined : httpRejections[response.status],
-      );
-    if (result?.errors?.length) {
-      const rejection = graphqlRejections.get(result.errors[0]?.type ?? "");
-      // A nested field can fail after the mutation has already committed.
+    if (!response.ok && (raw === "" || gatewayError))
+      throw new WorkPoolRequestError("http", response.status, httpRejections[response.status]);
+    if (errors.length || !response.ok || (result && Object.hasOwn(result, "errors"))) {
+      const rejection = graphqlRejections.get(errors[0]?.type ?? "");
       const denied =
-        rejection &&
-        result.errors.every(({ type, path }) => {
-          if (graphqlRejections.get(type ?? "") !== rejection || (path && path.length !== 1))
-            return false;
-          if (!result.data) return true;
-          const field = path?.[0];
-          return (
-            typeof field === "string" && (result.data as Record<string, unknown>)[field] === null
-          );
-        });
+        beforeExecution &&
+        (response.ok || httpRejections[response.status] === rejection) &&
+        errors.every(({ type }) => graphqlRejections.get(type ?? "") === rejection);
       throw new WorkPoolRequestError("graphql", response.status, denied ? rejection : undefined);
     }
     if (!result?.data)
@@ -766,16 +775,20 @@ export class GitHubWorkPool implements WorkPoolProvider {
       if (!(error instanceof WorkPoolCommentUnverified)) throw error;
       // The request may have committed. Verify only the node that received it, even if the
       // item's current PR link or placement changed after sending.
-      const readSignal = AbortSignal.any([signal, AbortSignal.timeout(COMMENT_VERIFY_MS)]);
-      const receipt = await this.commentReceipt(subjectId, marker, readSignal).catch(
+      const receipt = await this.readCommentReceipt(subjectId, marker, signal).catch(
         () => undefined,
       );
       if (!receipt) throw error;
-      return receipt.url ? { url: receipt.url.replaceAll(this.#token, "[redacted]") } : undefined;
+      return receipt.url ? { url: receipt.url } : undefined;
     }
   }
 
-  private async commentReceipt(subjectId: string, marker: string, signal: AbortSignal) {
+  verifyComment(subjectId: string, key: string, signal: AbortSignal) {
+    return this.readCommentReceipt(subjectId, workPoolCommentMarker(key), signal);
+  }
+
+  private async readCommentReceipt(subjectId: string, marker: string, stopping: AbortSignal) {
+    const signal = AbortSignal.any([stopping, AbortSignal.timeout(COMMENT_VERIFY_MS)]);
     const { node } = await this.request<{
       node: { comments?: IssueComments; body?: string } | null;
     }>(
@@ -789,14 +802,42 @@ export class GitHubWorkPool implements WorkPoolProvider {
       { id: subjectId },
       signal,
     );
-    if (node?.comments)
-      return await this.findComment(
+    if (node?.comments) {
+      const comment = await this.findComment(
         subjectId,
         node.comments,
         (entry) => entry.body.endsWith(marker),
         signal,
       );
+      if (comment)
+        return {
+          url:
+            typeof comment.url === "string"
+              ? comment.url.replaceAll(this.#token, "[redacted]")
+              : undefined,
+        };
+    }
     return node?.body?.includes(marker) ? { url: undefined } : undefined;
+  }
+
+  async commentSubject(
+    itemId: string,
+    pullRequest: string | number | undefined,
+    signal: AbortSignal,
+  ) {
+    const fields = await this.fields(signal);
+    const node = await this.node(itemId, signal);
+    const content = this.belongsToPool(node, fields) ? node.content : null;
+    if (pullRequest !== undefined && content?.__typename === "Issue") {
+      const target = await this.linkedPullRequest(content, pullRequest, signal);
+      return { id: target.id, repository: content.repository.nameWithOwner.toLowerCase() };
+    }
+    if (
+      pullRequest === undefined &&
+      (content?.__typename === "Issue" || content?.__typename === "DraftIssue")
+    )
+      return { id: content.id };
+    throw new WorkPoolCommentTargetInvalid("The GitHub comment target is unavailable.");
   }
 
   async comment(
@@ -834,13 +875,18 @@ export class GitHubWorkPool implements WorkPoolProvider {
           "Choose a claimed repository issue with a linked pull request",
         );
       const pullRequest = await this.linkedPullRequest(content, comment.pullRequest, signal);
+      if (comment.subjectId && comment.subjectId !== pullRequest.id)
+        throw new WorkPoolPlacementChanged();
       const existing = await this.findComment(
         pullRequest.id,
         pullRequest.comments,
         (entry) => entry.body.endsWith(marker),
         signal,
       );
-      if (existing) return { url: existing.url };
+      if (existing)
+        return typeof existing.url === "string"
+          ? { url: existing.url.replaceAll(this.#token, "[redacted]") }
+          : undefined;
       return await this.submitComment(pullRequest.id, marker, signal, async () => {
         const url = await this.addComment(
           pullRequest.id,
@@ -853,6 +899,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
         return url;
       });
     }
+    if (comment.subjectId && comment.subjectId !== content.id) throw new WorkPoolPlacementChanged();
     if (content.__typename === "Issue") {
       if (
         comment.recover

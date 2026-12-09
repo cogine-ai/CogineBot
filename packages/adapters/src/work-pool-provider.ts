@@ -24,6 +24,12 @@ export class WorkPoolRequestError extends Error {
 
 export class WorkPoolPlacementChanged extends Error {}
 
+export class WorkPoolCooldown extends WorkPoolRequestError {
+  constructor(readonly retryAt: number) {
+    super("rate_limited", undefined, "rate_limited");
+  }
+}
+
 export type WorkPoolPlacement = Pick<
   WorkPoolItem,
   "stage" | "stageVersion" | "owner" | "ownerVersion"
@@ -65,6 +71,8 @@ export type WorkPoolCommentInput = {
   pullRequest?: string | number;
   /** Recover a standalone comment independently of a compound handoff. */
   recover?: boolean;
+  /** GitHub node recorded before the standalone mutation can be sent. */
+  subjectId?: string;
 };
 
 export type WorkPoolItem = {
@@ -86,6 +94,16 @@ export interface WorkPoolProvider {
   list(signal: AbortSignal): Promise<WorkPoolItem[]>;
   read(itemId: string, signal: AbortSignal): Promise<WorkPoolItem | null>;
   stages(signal: AbortSignal): Promise<readonly string[]>;
+  commentSubject(
+    itemId: string,
+    pullRequest: string | number | undefined,
+    signal: AbortSignal,
+  ): Promise<{ id: string; repository?: string }>;
+  verifyComment(
+    subjectId: string,
+    key: string,
+    signal: AbortSignal,
+  ): Promise<{ url?: string } | undefined>;
   hasComment(
     itemId: string,
     key: string,
@@ -114,6 +132,16 @@ export interface WorkPoolProvider {
 
 export function workPoolCommentMarker(key: string) {
   return `<!-- work-pool-comment:${key} -->`;
+}
+
+const PULL_REQUEST_URL =
+  /^https:\/\/github\.com\/([a-z0-9-]+\/[a-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/(?:files|changes|commits|checks))?\/?(?:[?#][^\s]*)?$/i;
+
+export function pullRequestTarget(value: string | number) {
+  const match = typeof value === "string" ? PULL_REQUEST_URL.exec(value.trim()) : null;
+  const number = typeof value === "number" ? value : Number(match?.[2]);
+  if (!Number.isInteger(number) || number < 1 || number > 2147483647) return null;
+  return { number, repository: match?.[1]?.toLowerCase() };
 }
 
 export const WORK_POOL_COMMENT_SUFFIX = /\n\n<!-- work-pool-comment:[a-f0-9]{64} -->$/;
