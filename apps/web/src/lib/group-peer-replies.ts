@@ -11,7 +11,7 @@ import { rpc } from "./rpc";
 
 type ReplyTimes = ReadonlyMap<string, ReadonlyMap<string, string>>;
 const NO_REPLIES: ReplyTimes = new Map();
-const RECEIPT_RETRY_DELAYS_MS = [0, 250, 1_000];
+const RECEIPT_RETRY_DELAYS_MS = [250, 1_000];
 const RECEIPT_HISTORY_ROTATION_MS = 20_000;
 const RECEIPT_MAX_WINDOW_MS = 30_000;
 const RECEIPT_REPLAY_GRACE_MS = 5_000;
@@ -22,7 +22,8 @@ type PublishReplies = (ids: string[], replies: ReplyTimes, signal: AbortSignal) 
 type ReceiptReader = {
   cursor: () => number | undefined;
   applyEvent: (event: ProductEvent) => boolean;
-  recover: () => Promise<AbortSignal | undefined>;
+  recover: () => Promise<void>;
+  retry: () => Promise<void>;
   updateIds: (ids: string[]) => void;
   stop: () => void;
 };
@@ -96,7 +97,8 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
     | { startedAt: number; seen: Set<ReceiptReader>; allSourcesSeenAt?: number }
     | undefined;
   // Each retained reader can be waiting or running once, even across stream replacements.
-  const recoveryQueue = new Set<ReceiptReader>();
+  const recoveryQueue = new Map<ReceiptReader, "poll" | "retry">();
+  const retryDue = new Map<ReceiptReader, number>();
   const recovering = new Set<ReceiptReader>();
   let currentMembers = new Set<string>();
   let historyPage = 0;
@@ -107,14 +109,11 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
   let stopped = false;
   const drainRecovery = () => {
     while (!stopped && recoveryQueue.size && recovering.size < RECEIPT_RECOVERY_CONCURRENCY) {
-      const reader = recoveryQueue.values().next().value!;
+      const [reader, kind] = recoveryQueue.entries().next().value!;
       recoveryQueue.delete(reader);
       recovering.add(reader);
-      void reader
-        .recover()
-        .then((retrySignal) => {
-          if (!stopped && retrySignal && !retrySignal.aborted) armCatchUp([reader]);
-        })
+      const attempt = kind === "poll" ? reader.recover() : reader.retry();
+      void attempt
         .catch(() => {})
         .finally(() => {
           recovering.delete(reader);
@@ -123,41 +122,52 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
         });
     }
   };
+  const available = (reader: ReceiptReader) =>
+    !recovering.has(reader) && !recoveryQueue.has(reader);
   const recover = (sources: Iterable<ReceiptReader>) => {
     for (const reader of sources) {
-      if (!recovering.has(reader)) recoveryQueue.add(reader);
+      if (available(reader)) recoveryQueue.set(reader, "poll");
     }
     drainRecovery();
   };
   const armCatchUp = (sources: Iterable<ReceiptReader>) => {
     const at = Date.now() + RECEIPT_HISTORY_ROTATION_MS;
     for (const reader of sources) {
-      if (!catchUpDue.has(reader) && !recoveryQueue.has(reader)) catchUpDue.set(reader, at);
+      if (!catchUpDue.has(reader) && recoveryQueue.get(reader) !== "poll")
+        catchUpDue.set(reader, at);
     }
   };
   const scheduleCatchUp = () => {
     clearTimeout(catchUpTimer);
     if (stopped) return;
     let next = Infinity;
-    for (const [reader, at] of catchUpDue) {
-      if (!recovering.has(reader)) next = Math.min(next, at);
+    for (const deadlines of [catchUpDue, retryDue]) {
+      for (const [reader, at] of deadlines) {
+        if (available(reader)) next = Math.min(next, at);
+      }
     }
     if (next === Infinity) return;
     catchUpTimer = setTimeout(
       () => {
         const now = Date.now();
-        const due = new Set<ReceiptReader>();
-        for (const [reader, at] of catchUpDue) {
-          if (at > now || recovering.has(reader)) continue;
-          catchUpDue.delete(reader);
-          due.add(reader);
+        const due = [...new Set([...catchUpDue.keys(), ...retryDue.keys()])].flatMap((reader) => {
+          if (!available(reader)) return [];
+          const poll = catchUpDue.get(reader) ?? Infinity;
+          const retry = retryDue.get(reader) ?? Infinity;
+          const at = Math.min(poll, retry);
+          return at <= now ? [{ reader, at, poll: poll <= retry }] : [];
+        });
+        // Older ready work keeps its place even if newer work arrived during a retry delay.
+        due.sort((left, right) => left.at - right.at);
+        const selected = new Set(activeReaders.values());
+        for (const { reader, poll } of due) {
+          if (poll) {
+            catchUpDue.delete(reader);
+            if (!replay && !transportAlive && selected.has(reader)) armCatchUp([reader]);
+          }
+          recoveryQueue.set(reader, poll ? "poll" : "retry");
         }
-        // A healthy single page only needs the initial check for sources with no replay evidence.
-        // Without transport progress, keep polling the selected sources.
-        if (!replay && !transportAlive) {
-          armCatchUp([...activeReaders.values()].filter((reader) => due.has(reader)));
-        }
-        recover(due);
+        drainRecovery();
         scheduleCatchUp();
       },
       Math.max(0, next - Date.now()),
@@ -255,9 +265,14 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
               scheduleReplay();
             }
           },
-          onReconnect: () => {
+          onConnectionChange: () => {
             if (stopped || activeReaders !== current) return;
             transportAlive = false;
+            if (replay) {
+              replay.seen.clear();
+              replay.allSourcesSeenAt = undefined;
+              scheduleReplay();
+            }
             armCatchUp(current.values());
             scheduleCatchUp();
           },
@@ -281,24 +296,33 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
         recoveryQueue.delete(reader);
         replay?.seen.delete(reader);
         catchUpDue.delete(reader);
+        retryDue.delete(reader);
         reader.stop();
         readers.delete(botId);
       }
       for (const [botId, messageIds] of targets) {
         const reader = readers.get(botId);
         if (reader) reader.updateIds(messageIds);
-        else
-          readers.set(
+        else {
+          const added = watchReplies({
+            groupId,
+            spaceId,
             botId,
-            watchReplies({
-              groupId,
-              spaceId,
-              botId,
-              messageIds,
-              publish,
-              onReady: syncSubscription,
-            }),
-          );
+            messageIds,
+            publish,
+            onReady: syncSubscription,
+            onRetry: (at) => {
+              if (at === undefined) {
+                retryDue.delete(added);
+                if (recoveryQueue.get(added) === "retry") recoveryQueue.delete(added);
+              } else {
+                retryDue.set(added, at);
+              }
+              scheduleCatchUp();
+            },
+          });
+          readers.set(botId, added);
+        }
       }
       syncSubscription();
     },
@@ -306,6 +330,7 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
       stopped = true;
       recoveryQueue.clear();
       catchUpDue.clear();
+      retryDue.clear();
       clearTimeout(catchUpTimer);
       clearTimeout(replayTimer);
       stopSubscription?.();
@@ -321,7 +346,7 @@ function subscribeToGroupReceipts(
   callbacks: {
     onFrame: () => void;
     onSourceEvent: (reader: ReceiptReader, event: ProductEvent) => void;
-    onReconnect: () => void;
+    onConnectionChange: () => void;
     onUnsupported: () => void;
   },
 ) {
@@ -334,12 +359,17 @@ function subscribeToGroupReceipts(
     loadInitial: async () => anchor,
     loadHead: async () => anchor,
     currentSnapshot: () => anchor,
-    refresh: async () => callbacks.onReconnect(),
+    refresh: async () => {
+      connection?.abort();
+      callbacks.onConnectionChange();
+    },
     subscribe: async () => {
       connection?.abort();
       connection = new AbortController();
+      const signal = AbortSignal.any([abort.signal, connection.signal]);
+      callbacks.onConnectionChange();
       try {
-        return await rpc.threads.subscribeGroupPeerReplies(
+        const events = await rpc.threads.subscribeGroupPeerReplies(
           {
             groupId,
             sources: [...readers].map(([botId, reader]) => ({
@@ -347,11 +377,19 @@ function subscribeToGroupReceipts(
               cursor: reader.cursor() ?? -1,
             })),
           },
-          { context: { spaceId }, signal: AbortSignal.any([abort.signal, connection.signal]) },
+          { context: { spaceId }, signal },
         );
+        return {
+          async *[Symbol.asyncIterator]() {
+            for await (const event of events) {
+              if (signal.aborted) return;
+              yield event;
+            }
+          },
+        };
       } catch (error) {
         const status = error instanceof Error ? (error as { status?: number }).status : undefined;
-        if (!abort.signal.aborted && (status === 400 || status === 404)) {
+        if (!signal.aborted && (status === 400 || status === 404)) {
           abort.abort();
           callbacks.onUnsupported();
         }
@@ -360,10 +398,10 @@ function subscribeToGroupReceipts(
     },
     applyEvent: () => {},
     onHeartbeat: () => {
-      if (!abort.signal.aborted) callbacks.onFrame();
+      if (!abort.signal.aborted && !connection?.signal.aborted) callbacks.onFrame();
     },
     onEvent: (event) => {
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted || connection?.signal.aborted) return;
       callbacks.onFrame();
       const reader = readers.get(event.botId);
       if (reader?.applyEvent(event)) callbacks.onSourceEvent(reader, event);
@@ -379,6 +417,7 @@ function watchReplies({
   messageIds,
   publish,
   onReady,
+  onRetry,
 }: {
   groupId: string;
   spaceId: string;
@@ -386,6 +425,7 @@ function watchReplies({
   messageIds: string[];
   publish: PublishReplies;
   onReady: () => void;
+  onRetry: (at: number | undefined) => void;
 }): ReceiptReader {
   const abort = new AbortController();
   const { signal } = abort;
@@ -393,55 +433,68 @@ function watchReplies({
   const context = { spaceId };
   let matched = new Set(messageIds);
   let head: Awaited<ReturnType<typeof rpc.threads.head>> | null = null;
-  const pending = new Map<string, symbol>();
+  type Read = { ids: Set<string>; signal: AbortSignal; failures: number; dueAt: number };
+  const pending = new Map<string, Read>();
+  const retries = new Set<Read>();
   let generation = new AbortController();
   let recoveryOffset = 0;
 
-  const readBatch = async (ids: string[]) => {
-    const read = Symbol();
-    for (const id of ids) pending.set(id, read);
-    const currentGeneration = AbortSignal.any([signal, generation.signal]);
+  const reportRetries = () => {
+    let next = Infinity;
+    for (const read of retries) next = Math.min(next, read.dueAt);
+    onRetry(next === Infinity ? undefined : next);
+  };
+  const removePending = (id: string) => {
+    const read = pending.get(id);
+    if (!read) return;
+    pending.delete(id);
+    read.ids.delete(id);
+    if (read.ids.size === 0) retries.delete(read);
+  };
+  const attempt = async (read: Read) => {
+    if (read.signal.aborted || !read.ids.size) return;
+    const messageIds = [...read.ids];
+    const requestSignal = AbortSignal.any([read.signal, AbortSignal.timeout(15_000)]);
     try {
-      for (const delay of RECEIPT_RETRY_DELAYS_MS) {
-        if (delay) await abortableDelay(delay, currentGeneration);
-        if (currentGeneration.aborted) return;
-        const requestIds = ids.filter((id) => pending.get(id) === read);
-        if (requestIds.length === 0) return;
-        const requestSignal = AbortSignal.any([currentGeneration, AbortSignal.timeout(15_000)]);
-        let response: Awaited<ReturnType<typeof rpc.threads.groupPeerReplies>>;
-        try {
-          response = await rpc.threads.groupPeerReplies(
-            { groupId, botId, messageIds: requestIds },
-            {
-              context,
-              signal: requestSignal,
-            },
-          );
-          requestSignal.throwIfAborted();
-        } catch (error) {
-          if (currentGeneration.aborted || !isRecoverableReadError(error)) return;
-          continue;
-        }
-        // A fresher receipt read can supersede part of a pending batch.
-        const currentIds = requestIds.filter((id) => pending.get(id) === read);
-        const current = new Set(currentIds);
-        const replies = new Map<string, Map<string, string>>();
-        for (const { messageId, peerBotId, repliedAt } of response) {
-          if (!current.has(messageId)) continue;
-          const times = replies.get(messageId);
-          if (times) times.set(peerBotId, repliedAt);
-          else replies.set(messageId, new Map([[peerBotId, repliedAt]]));
-        }
-        publish(currentIds, replies, currentGeneration);
+      const response = await rpc.threads.groupPeerReplies(
+        { groupId, botId, messageIds },
+        { context, signal: requestSignal },
+      );
+      requestSignal.throwIfAborted();
+      const replies = new Map<string, Map<string, string>>();
+      for (const { messageId, peerBotId, repliedAt } of response) {
+        if (!read.ids.has(messageId)) continue;
+        const times = replies.get(messageId);
+        if (times) times.set(peerBotId, repliedAt);
+        else replies.set(messageId, new Map([[peerBotId, repliedAt]]));
+      }
+      publish([...read.ids], replies, read.signal);
+    } catch (error) {
+      if (read.signal.aborted || !read.ids.size) return;
+      if (isRecoverableReadError(error)) {
+        const delay = RECEIPT_RETRY_DELAYS_MS[read.failures] ?? RECEIPT_HISTORY_ROTATION_MS;
+        read.failures++;
+        read.dueAt = Date.now() + delay;
+        retries.add(read);
+        reportRetries();
         return;
       }
-      // A retry after this batch must still belong to the same source and clear generation.
-      if (!currentGeneration.aborted) return currentGeneration;
-    } finally {
-      for (const id of ids) {
-        if (pending.get(id) === read) pending.delete(id);
-      }
     }
+    for (const id of read.ids) removePending(id);
+  };
+  const readBatch = (ids: string[]) => {
+    const read = {
+      ids: new Set(ids),
+      signal: AbortSignal.any([signal, generation.signal]),
+      failures: 0,
+      dueAt: 0,
+    };
+    for (const id of ids) {
+      removePending(id);
+      pending.set(id, read);
+    }
+    reportRetries();
+    return attempt(read);
   };
   const refresh = async (ids = [...matched]) => {
     const batches = [];
@@ -476,7 +529,15 @@ function watchReplies({
       const offset = recoveryOffset % ids.length;
       const next = offset + GROUP_PEER_REPLY_BATCH_SIZE;
       recoveryOffset = next >= ids.length ? 0 : next;
-      return readBatch(ids.slice(offset, next));
+      const uncovered = ids.slice(offset, next).filter((id) => !pending.has(id));
+      if (uncovered.length) await readBatch(uncovered);
+    },
+    retry: async () => {
+      const read = [...retries].find((batch) => batch.dueAt <= Date.now());
+      if (!read) return;
+      retries.delete(read);
+      reportRetries();
+      await attempt(read);
     },
     applyEvent: (event) => {
       if (signal.aborted || !head || event.threadId !== head.threadId || event.seq <= head.cursor)
@@ -487,6 +548,8 @@ function watchReplies({
         generation.abort();
         generation = new AbortController();
         pending.clear();
+        retries.clear();
+        reportRetries();
         publish([...matched], NO_REPLIES, signal);
       } else {
         const id = event.payload.replyToMessageId;
@@ -499,7 +562,8 @@ function watchReplies({
       const added = ids.filter((id) => !matched.has(id));
       const removed = [...matched].filter((id) => !next.has(id));
       matched = next;
-      for (const id of removed) pending.delete(id);
+      for (const id of removed) removePending(id);
+      if (removed.length) reportRetries();
       if (head && added.length) void refresh(added);
     },
     stop: () => abort.abort(),

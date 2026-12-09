@@ -842,45 +842,49 @@ test("two group receipt senders share one open stream and the direct chat keeps 
   await captureScreenshot(page, testInfo, "group-reply-from-an-archived-sender");
 });
 
-test("a group receipt retries an unavailable lookup while its event stream stays open", async ({
-  page,
-}, testInfo) => {
-  const fixture = await setupGroupReplyHistory(page, "retry");
-  const { sendId } = await seedGroupReplyHistory({
-    ...fixture,
-    newerMessages: 100,
-    hasReply: true,
+for (const failures of [1, 3]) {
+  test(`a group receipt recovers after ${failures} unavailable lookups with a healthy stream`, async ({
+    page,
+  }, testInfo) => {
+    const fixture = await setupGroupReplyHistory(page, `retry-${failures}`);
+    const { sendId } = await seedGroupReplyHistory({
+      ...fixture,
+      newerMessages: 100,
+      hasReply: true,
+    });
+    const watchedRequests: Request[] = [];
+    const lookups: number[] = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/rpc/threads/subscribeGroupPeerReplies")) {
+        watchedRequests.push(request);
+      }
+    });
+    page.on("response", (response) => {
+      if (response.url().endsWith("/rpc/threads/groupPeerReplies")) lookups.push(response.status());
+    });
+    await page.route(
+      "**/rpc/threads/groupPeerReplies",
+      (route) =>
+        route.fulfill({
+          status: 503,
+          json: {
+            json: { code: "SERVICE_UNAVAILABLE", status: 503, message: "Temporary test outage" },
+          },
+        }),
+      { times: failures },
+    );
+    await page.goto(`/app/g/${fixture.groupId}`);
+    const chip = groupReceipt(page, sendId);
+    await expect
+      .poll(() => lookups, { timeout: 30_000 })
+      .toEqual([...Array(failures).fill(503), 200]);
+    await expect(chip).toHaveAccessibleName(/^Messaged Researcher\. Replied /);
+    expect((await watchedRequests[0]?.response())?.ok()).toBe(true);
+    expect(watchedRequests).toHaveLength(1);
+    expect(watchedRequests[0]?.failure()).toBeNull();
+    await captureScreenshot(page, testInfo, `group-reply-after-${failures}-failures`);
   });
-  const watchedRequests: Request[] = [];
-  const lookups: number[] = [];
-  page.on("request", (request) => {
-    if (request.url().endsWith("/rpc/threads/subscribeGroupPeerReplies")) {
-      watchedRequests.push(request);
-    }
-  });
-  page.on("response", (response) => {
-    if (response.url().endsWith("/rpc/threads/groupPeerReplies")) lookups.push(response.status());
-  });
-  await page.route(
-    "**/rpc/threads/groupPeerReplies",
-    (route) =>
-      route.fulfill({
-        status: 503,
-        json: {
-          json: { code: "SERVICE_UNAVAILABLE", status: 503, message: "Temporary test outage" },
-        },
-      }),
-    { times: 1 },
-  );
-  await page.goto(`/app/g/${fixture.groupId}`);
-  const chip = groupReceipt(page, sendId);
-  await expect.poll(() => lookups).toEqual([503, 200]);
-  await expect(chip).toHaveAccessibleName(/^Messaged Researcher\. Replied /);
-  expect((await watchedRequests[0]?.response())?.ok()).toBe(true);
-  expect(watchedRequests).toHaveLength(1);
-  expect(watchedRequests[0]?.failure()).toBeNull();
-  await captureScreenshot(page, testInfo, "group-reply-after-retry");
-});
+}
 
 test("a slow receipt stream does not delay a stored reply in a reopened group", async ({
   page,

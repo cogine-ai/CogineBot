@@ -559,7 +559,14 @@ describe("group peer receipt lookups", () => {
         receiptStates.push(current.has(retained));
         if (index === 2) stored = initial;
       }
-      expect(receiptStates).toEqual([initial, !initial, !initial, !initial, initial, initial]);
+      expect(receiptStates).toEqual([
+        initial,
+        !initial,
+        !initial,
+        stream === "404" ? !initial : initial,
+        initial,
+        initial,
+      ]);
       if (stream === "404") expect(subscribeGroupPeerReplies).toHaveBeenCalledTimes(1);
     },
   );
@@ -734,14 +741,184 @@ describe("group peer receipt lookups", () => {
         }
         return messageIds.map(reply);
       });
-      await act(async () => vi.advanceTimersByTimeAsync(66_249));
-      expect(attempts).toEqual([...delayed, ...delayed, ...delayed]);
+      await act(async () => vi.advanceTimersByTimeAsync(34_999));
+      expect(attempts).toEqual(delayed);
       await act(async () => vi.advanceTimersByTimeAsync(1));
-      expect(attempts[12]).toBe(queued);
+      expect(attempts[4]).toBe(queued);
       expect(current.has(`send-${queued}`)).toBe(true);
+      await act(async () => vi.advanceTimersByTimeAsync(31_250));
+      for (const botId of delayed)
+        expect(attempts.filter((attempt) => attempt === botId)).toHaveLength(3);
     } finally {
       timeout.mockRestore();
     }
+  });
+
+  it("rechecks a retained source after its proven connection is replaced repeatedly", async () => {
+    vi.useFakeTimers();
+    const chief = groupSend("send-1", "chief");
+    const scout = groupSend("send-2", "scout");
+    const extra = groupSend("send-3", "extra");
+    let stored = false;
+    let fastSeq = 0;
+    groupPeerReplies.mockImplementation(async ({ messageIds }) =>
+      stored && messageIds.includes(scout.id) ? [reply(scout.id)] : [],
+    );
+    subscriptions.mockImplementation(async ({ loadInitial, subscribe, onEvent, signal }) => {
+      await loadInitial();
+      await subscribe();
+      onEvent(receiptEvent(++fastSeq, "other-send"));
+      if (fastSeq === 1) {
+        onEvent({ ...receiptEvent(1, "other-send"), botId: "scout", threadId: "scout" });
+      } else {
+        const slowFrame = setTimeout(() => {
+          onEvent({ ...receiptEvent(2, scout.id), botId: "scout", threadId: "scout" });
+        }, 21_000);
+        signal.addEventListener("abort", () => clearTimeout(slowFrame), { once: true });
+      }
+    });
+    await act(async () => root.render(<Probe messages={[chief, scout]} />));
+    stored = true;
+    await act(async () => root.render(<Probe messages={[chief, scout, extra]} />));
+    const observed = [];
+    for (let second = 1; second <= 60; second++) {
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      if (second % 20 === 0) observed.push(current.get(scout.id)?.get("peer"));
+      const messages = second % 2 ? [chief, scout] : [chief, scout, extra];
+      await act(async () => root.render(<Probe messages={messages} />));
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(21_001));
+    expect(current.get(scout.id)?.get("peer")).toBe(time);
+    expect(observed).toEqual([time, time, time]);
+  });
+
+  it("retains a failed first receipt page after the last page succeeds", async () => {
+    vi.useFakeTimers();
+    const ids = Array.from({ length: 101 }, (_, index) => `send-${index}`);
+    let rejectFirst = false;
+    let stored = false;
+    groupPeerReplies.mockImplementation(async ({ messageIds }) => {
+      if (rejectFirst && messageIds.includes(ids[0])) throw unavailable;
+      return stored ? messageIds.filter((id: string) => id === ids[0]).map(reply) : [];
+    });
+    await act(async () =>
+      root.render(<Probe messages={ids.map((id) => groupSend(id, "chief"))} />),
+    );
+    rejectFirst = true;
+    await act(async () => vi.advanceTimersByTimeAsync(21_250));
+    subscriptions.mock.calls[0]![0].onHeartbeat();
+    await act(async () => vi.advanceTimersByTimeAsync(18_750));
+    const firstRound = groupPeerReplies.mock.calls
+      .slice(2)
+      .map(([query]) => query.messageIds.length);
+    expect(firstRound).toEqual([100, 100, 100, 1]);
+    rejectFirst = false;
+    stored = true;
+    await act(async () => vi.advanceTimersByTimeAsync(92_000));
+    expect(current.get(ids[0]!)?.get("peer")).toBe(time);
+  });
+
+  it("recovers an event receipt after its fast retries are exhausted", async () => {
+    vi.useFakeTimers();
+    const send = groupSend("send-1", "chief");
+    await act(async () => root.render(<Probe messages={[send]} />));
+    const { onEvent } = subscriptions.mock.calls[0]![0];
+    groupPeerReplies
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable)
+      .mockResolvedValue([reply(send.id)]);
+    await act(async () => onEvent(receiptEvent(1, send.id)));
+    await act(async () => vi.advanceTimersByTimeAsync(1_250));
+    expect(current.has(send.id)).toBe(false);
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(current.get(send.id)?.get("peer")).toBe(time);
+    expect(groupPeerReplies).toHaveBeenCalledTimes(5);
+  });
+
+  it("waits for the reconnected page's own frames even when the previous page delivered all twenty", async () => {
+    vi.useFakeTimers();
+    const { members, messages } = rotatingGroup();
+    await act(async () => root.render(<Probe messages={messages} memberIds={members} />));
+    const { onEvent, refresh, subscribe } = subscriptions.mock.calls[0]![0];
+    const first = subscribeGroupPeerReplies.mock.calls[0]![0].sources;
+    expect(first).toHaveLength(20);
+    for (const { botId } of first) {
+      onEvent({ ...receiptEvent(1, "other-send"), botId, threadId: botId });
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    await act(async () => {
+      await refresh();
+      for (const { botId } of first) {
+        onEvent({ ...receiptEvent(2, "other-send"), botId, threadId: botId });
+      }
+      await subscribe();
+    });
+    const replaced = subscribeGroupPeerReplies.mock.calls[0]![1].signal;
+    const reconnect = subscribeGroupPeerReplies.mock.calls[1]![1].signal;
+    expect(replaced.aborted).toBe(true);
+    expect(subscribeGroupPeerReplies.mock.calls[1]![0].sources).toEqual(
+      first.map(({ botId }: { botId: string }) => ({ botId, cursor: 1 })),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(reconnect.aborted).toBe(false);
+    expect(subscribeGroupPeerReplies).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(reconnect.aborted).toBe(true);
+    expect(subscribeGroupPeerReplies).toHaveBeenCalledTimes(3);
+  });
+
+  it("retries a persistently failed page without starving healthy pages or other senders", async () => {
+    vi.useFakeTimers();
+    const sends = Array.from({ length: 101 }, (_, index) => groupSend(`chief-${index}`, "chief"));
+    const scout = groupSend("scout-1", "scout");
+    groupPeerReplies.mockImplementation(async ({ messageIds }) => {
+      if (messageIds.includes("chief-0")) throw unavailable;
+      return messageIds.map(reply);
+    });
+    await act(async () => root.render(<Probe messages={[...sends, scout]} />));
+    const { onHeartbeat } = subscriptions.mock.calls[0]![0];
+    onHeartbeat();
+    expect(current.get("chief-100")?.get("peer")).toBe(time);
+    expect(current.get(scout.id)?.get("peer")).toBe(time);
+    await act(async () => vi.advanceTimersByTimeAsync(100_000));
+    const failed = groupPeerReplies.mock.calls.filter(([input]) =>
+      input.messageIds.includes("chief-0"),
+    );
+    expect(failed).toHaveLength(7);
+    expect(failed.every(([input]) => input.messageIds.length === 100)).toBe(true);
+    expect(current.has("chief-0")).toBe(false);
+    expect(current.size).toBe(2);
+  });
+
+  it.each(["clear", "remove"])("discards a late shared retry after %s", async (action) => {
+    vi.useFakeTimers();
+    const send = groupSend("send-1", "chief");
+    const other = groupSend("send-other", "scout");
+    await act(async () => root.render(<Probe messages={[send, other]} />));
+    const { onEvent, onHeartbeat } = subscriptions.mock.calls[0]![0];
+    onHeartbeat();
+    let finish!: (result: ReturnType<typeof reply>[]) => void;
+    const late = new Promise<ReturnType<typeof reply>[]>((resolve) => {
+      finish = resolve;
+    });
+    groupPeerReplies
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable)
+      .mockImplementationOnce(() => late);
+    await act(async () => onEvent(receiptEvent(1, send.id)));
+    await act(async () => vi.advanceTimersByTimeAsync(21_250));
+    const retrySignal = groupPeerReplies.mock.calls.at(-1)![1].signal;
+    expect(retrySignal.aborted).toBe(false);
+    if (action === "clear") await act(async () => onEvent(receiptEvent(2)));
+    else {
+      await act(async () => root.render(<Probe messages={[other]} />));
+      await act(async () => root.render(<Probe messages={[send, other]} />));
+    }
+    expect(retrySignal.aborted).toBe(true);
+    await act(async () => finish([reply(send.id)]));
+    expect(current.has(send.id)).toBe(false);
   });
 
   it("checks one bounded batch at a time for a sender with multiple receipt pages", async () => {
