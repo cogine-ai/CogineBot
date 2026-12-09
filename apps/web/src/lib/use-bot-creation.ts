@@ -1,3 +1,4 @@
+import { i18n } from "@lingui/core";
 import { isBotCreationNotWritten } from "@rakazo/contracts";
 import { createBotCreation, createBotTemplateExamples } from "@rakazo/core";
 import { useLayoutEffect, useMemo, useRef } from "react";
@@ -36,6 +37,7 @@ export function useBotCreation(input: { ownerKey: string | null; spaceId: string
       scope.generation === currentSpaceSelectionGeneration() &&
       scope.origin === window.location.origin;
     const examples = createBotTemplateExamples({
+      getLocale: () => i18n.locale,
       isCurrent: (key) => key === scope.key && scopeCurrent(),
     });
     return { scopeKey: scope.key, scopeCurrent, examples };

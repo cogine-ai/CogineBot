@@ -22,6 +22,29 @@ async function fileFixture(page: Page, label: string) {
   return activeBotId(page);
 }
 
+test("Simplified Chinese Files filters and empty states", async ({ page }, testInfo) => {
+  await fileFixture(page, "zh-cn");
+  await page.evaluate(() => localStorage.setItem("rakazo.uiLocale", "zh-CN"));
+  await page.reload();
+  await page.getByTestId("sidebar-files-trigger").click();
+  await expect(page.getByRole("heading", { name: "文件", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "筛选", exact: true }).click();
+  await expect(page.getByPlaceholder("搜索制品…")).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "按日期筛选" })).toBeVisible();
+  await expect(page.getByText("暂无制品。")).toBeVisible();
+  await captureScreenshot(page, testInfo, "artifacts-filters-zh-cn");
+
+  await page.route("**/rpc/artifacts/listSpace", (route) =>
+    route.fulfill({ status: 500, body: "fixture failure" }),
+  );
+  await page.reload();
+  await expect(page.getByText("无法加载制品。")).toBeVisible();
+  await captureScreenshot(page, testInfo, "artifacts-error-zh-cn");
+  await page.unroute("**/rpc/artifacts/listSpace");
+  await page.getByRole("button", { name: "立即重试", exact: true }).click();
+  await expect(page.getByText("暂无制品。")).toBeVisible();
+});
+
 function artifactIds(scroller: Locator) {
   return scroller
     .locator("[data-artifact-id]")

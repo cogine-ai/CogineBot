@@ -259,7 +259,10 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
     await expect(target).toBeVisible();
     await captureScreenshot(page, testInfo, "on-hand-handoff-light");
     await target.click();
-    await expect(panel.getByText("Handed off", { exact: true })).toBeVisible();
+    const itemHeader = panel
+      .getByRole("heading", { name: transferable.title, exact: true })
+      .locator("..");
+    await expect(itemHeader.getByText("Handed off", { exact: true })).toBeVisible();
     await expect(
       panel.getByText("Owner", { exact: true }).locator("..").getByText("Noah"),
     ).toBeVisible();

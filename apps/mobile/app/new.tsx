@@ -3,9 +3,9 @@ import {
   BOT_DESCRIPTION_MAX_LENGTH,
   BOT_INSTRUCTIONS_MAX_LENGTH,
   BOT_NAME_MAX_LENGTH,
-  BOT_TEMPLATES,
   BOT_TITLE_MAX_LENGTH,
   botTemplateDraft,
+  getBotTemplates,
 } from "@rakazo/contracts";
 import type { BotCreationReceipt } from "@rakazo/core";
 import { BotCreationError } from "@rakazo/core";
@@ -47,7 +47,8 @@ export default function NewBot() {
 }
 
 function NewBotEditor({ scope }: { scope: MobileScope }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const templates = getBotTemplates(locale);
   const tokens = useMobileTokens();
   const router = useRouter();
   const [draft, setDraft] = useState(() => botTemplateDraft(null));
@@ -82,7 +83,7 @@ function NewBotEditor({ scope }: { scope: MobileScope }) {
     setDraft(next);
   }
   function choose(templateId: string | null) {
-    const template = BOT_TEMPLATES.find((item) => item.templateId === templateId) ?? null;
+    const template = templates.find((item) => item.templateId === templateId) ?? null;
     const next = botTemplateDraft(template);
     live.current = {
       draft: next,
@@ -198,7 +199,7 @@ function NewBotEditor({ scope }: { scope: MobileScope }) {
           prominence="quiet"
           onPress={() => choose(null)}
         />
-        {BOT_TEMPLATES.map((template) => (
+        {templates.map((template) => (
           <NativeActionButton
             key={template.templateId}
             label={template.name}

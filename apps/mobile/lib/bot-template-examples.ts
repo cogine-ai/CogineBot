@@ -1,11 +1,13 @@
 import type { BotCreationReceipt, BotTemplateExampleHandoff } from "@rakazo/core";
 import { createBotTemplateExamples } from "@rakazo/core";
+import { getActiveUiLocale } from "./i18n";
 import type { MobileScope } from "./mobile-scope";
 import { isMobileScopeCurrent } from "./mobile-scope";
 import { currentReadySessionGeneration } from "./session";
 
 let authority: { key: string; scope: MobileScope; bots: Set<string> } | null = null;
 const examples = createBotTemplateExamples({
+  getLocale: getActiveUiLocale,
   isCurrent: (key, botId) =>
     Boolean(
       authority &&

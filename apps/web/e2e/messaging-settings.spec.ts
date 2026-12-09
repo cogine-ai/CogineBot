@@ -1,3 +1,4 @@
+import type { Page, TestInfo } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import {
   captureScreenshot,
@@ -186,7 +187,16 @@ test("a reopened connection requires a fresh decision in settings", async ({ pag
   expect(status).toBe("approved");
 });
 
-test("team conversation settings open from messaging overlay", async ({ page }, testInfo) => {
+for (const locale of ["en", "zh-CN"] as const) {
+  test(`team conversation settings open from messaging overlay (${locale})`, ({ page }, testInfo) =>
+    checkTeamConversationSettings(page, testInfo, locale));
+}
+
+async function checkTeamConversationSettings(
+  page: Page,
+  testInfo: TestInfo,
+  locale: "en" | "zh-CN",
+) {
   await page.route("**/rpc/messaging/status", (route) =>
     route.fulfill({
       contentType: "application/json",
@@ -272,35 +282,55 @@ test("team conversation settings open from messaging overlay", async ({ page }, 
     });
   });
 
+  const chinese = locale === "zh-CN";
   const stamp = Date.now();
   const userName = `TeamChat ${stamp}`;
   await signup(page, `team-chat-${stamp}@rakazo.test`, "password12", userName);
   await completeOnboarding(page);
+  if (chinese) {
+    await page.evaluate(() => localStorage.setItem("rakazo.uiLocale", "zh-CN"));
+    await page.reload();
+  }
 
   await page.getByRole("button", { name: new RegExp(userName) }).click();
-  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: chinese ? "设置" : "Settings" }).click();
   await page.getByTestId("settings-nav-messaging").click();
   await expect(
-    page.getByTestId("user-settings").getByRole("heading", { name: "Messaging" }),
+    page
+      .getByTestId("user-settings")
+      .getByRole("heading", { name: chinese ? "消息" : "Messaging" }),
   ).toBeVisible();
 
   const messagingSettings = page.getByTestId("messaging-settings");
   await expect(messagingSettings).toBeVisible();
   await expect(
-    messagingSettings.getByRole("heading", { name: "Team conversations" }),
+    messagingSettings.getByRole("heading", { name: chinese ? "团队对话" : "Team conversations" }),
   ).toBeVisible();
   await expect(messagingSettings.getByText("#launch")).toBeVisible();
   await expect(
     messagingSettings.getByRole("listitem").getByText("Slack", { exact: true }),
   ).toBeVisible();
-  await messagingSettings.getByRole("button", { name: "Settings", exact: true }).click();
+  await messagingSettings
+    .getByRole("button", { name: chinese ? "设置" : "Settings", exact: true })
+    .click();
   const conversationSettings = page.getByTestId("external-conversation-settings");
   await expect(conversationSettings).toBeVisible();
-  await expect(conversationSettings.getByText("Listening")).toBeVisible();
-  await expect(conversationSettings.getByText("Room guidance")).toBeVisible();
+  await expect(conversationSettings.getByText(chinese ? "消息监听" : "Listening")).toBeVisible();
+  await expect(
+    conversationSettings.getByText(chinese ? "对话指引" : "Room guidance"),
+  ).toBeVisible();
   await expect(conversationSettings.getByText("GitHub")).toBeVisible();
-  await captureScreenshot(page, testInfo, "messaging-team-conversation-settings");
-});
+  const sender = conversationSettings.getByRole("combobox", {
+    name: chinese ? "GitHub 的处理方式" : "GitHub handling",
+  });
+  await sender.selectOption("rollup");
+  const rollup = conversationSettings.getByRole("spinbutton", {
+    name: chinese ? "GitHub 的汇总间隔（小时）" : "GitHub rollup hours",
+  });
+  await expect(rollup).toHaveValue("6");
+  await rollup.scrollIntoViewIfNeeded();
+  await captureScreenshot(page, testInfo, `messaging-team-conversation-settings-${locale}`);
+}
 
 test("shows channel acceptance and delivery uncertainty beside bot replies", async ({
   page,

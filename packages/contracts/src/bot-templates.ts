@@ -1,3 +1,4 @@
+import { BOT_TEMPLATE_TRANSLATIONS } from "./bot-template-translations.js";
 import type { BotRole } from "./domain.js";
 
 export type BotTemplateId =
@@ -131,10 +132,29 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = Object.freeze([
   }),
 ]);
 
-export function getBotTemplate(templateId: string, version: number): BotTemplate | undefined {
-  return BOT_TEMPLATES.find(
+function localizeBotTemplate(template: BotTemplate, locale: string): BotTemplate {
+  if (locale === BOT_TEMPLATE_CONTENT_LOCALE) return template;
+  const translations =
+    (Object.hasOwn(BOT_TEMPLATE_TRANSLATIONS, locale) && BOT_TEMPLATE_TRANSLATIONS[locale]) ||
+    BOT_TEMPLATE_TRANSLATIONS.en;
+  const [name, title, description, examplePrompt, instructions = ""] =
+    translations[template.templateId];
+  return { ...template, name, title, description, examplePrompt, instructions };
+}
+
+export function getBotTemplates(locale: string): readonly BotTemplate[] {
+  return BOT_TEMPLATES.map((template) => localizeBotTemplate(template, locale));
+}
+
+export function getBotTemplate(
+  templateId: string,
+  version: number,
+  locale = BOT_TEMPLATE_CONTENT_LOCALE,
+): BotTemplate | undefined {
+  const template = BOT_TEMPLATES.find(
     (template) => template.templateId === templateId && template.version === version,
   );
+  return template && localizeBotTemplate(template, locale);
 }
 
 export function botTemplateDraft(template: BotTemplate | null): BotCreationDraft {

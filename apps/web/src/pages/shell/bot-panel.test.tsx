@@ -29,7 +29,10 @@ vi.mock("@lingui/react/macro", () => {
           (text, part, index) => `${text}${index > 0 ? values[index - 1] : ""}${part}`,
           "",
         );
-  return { useLingui: () => ({ t }), Trans: ({ children }: { children: ReactNode }) => children };
+  return {
+    useLingui: () => ({ i18n: { locale: "zh-CN" }, t }),
+    Trans: ({ children }: { children: ReactNode }) => children,
+  };
 });
 vi.mock("@rakazo/ui-web", () => ({
   BotAvatar: () => null,
