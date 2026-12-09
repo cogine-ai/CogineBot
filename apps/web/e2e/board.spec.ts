@@ -20,6 +20,10 @@ const copy = {
     priorities: ["Low", "Normal", "High", "Urgent"],
     ticketMissing: "Ticket not found.",
     justNow: "just now",
+    copyCode: "Copy code",
+    copyDiagramSource: "Copy diagram source",
+    showSource: "Show source",
+    showDiagram: "Show diagram",
   },
   "zh-CN": {
     board: "看板",
@@ -39,6 +43,10 @@ const copy = {
     priorities: ["低", "普通", "高", "紧急"],
     ticketMissing: "找不到工单。",
     justNow: "刚刚",
+    copyCode: "复制代码",
+    copyDiagramSource: "复制图表源码",
+    showSource: "显示源码",
+    showDiagram: "显示图表",
   },
 };
 
@@ -115,10 +123,29 @@ for (const [locale, labels] of Object.entries(copy)) {
       "urgent",
     );
     const comment = "Keep the release notes short.";
-    await detail.getByRole("textbox", { name: labels.comment, exact: true }).fill(comment);
+    const code = "const release = 'ready';";
+    const diagram = "flowchart TD\n  A[Draft] --> B[Review]\n  accTitle: Release flow";
+    await detail
+      .getByRole("textbox", { name: labels.comment, exact: true })
+      .fill(`${comment}\n\n\`\`\`js\n${code}\n\`\`\`\n\n\`\`\`mermaid\n${diagram}\n\`\`\``);
     await detail.getByRole("button", { name: labels.comment, exact: true }).click();
     await expect(detail.getByText(comment, { exact: true })).toBeVisible();
     await expect(detail.locator("time")).toHaveText(labels.justNow);
+    await expect(detail.getByText(code, { exact: true })).toBeVisible();
+    const diagramImage = detail.getByRole("img", { name: "Release flow", exact: true });
+    await expect(diagramImage).toBeVisible();
+    await expect(detail.getByRole("button", { name: labels.copyCode, exact: true })).toBeVisible();
+    await expect(
+      detail.getByRole("button", { name: labels.copyDiagramSource, exact: true }),
+    ).toBeVisible();
+    await captureScreenshot(page, testInfo, "board-comment-markdown");
+    await detail.getByRole("button", { name: labels.showSource, exact: true }).click();
+    await expect(detail.locator("pre code.language-mermaid")).toHaveJSProperty(
+      "textContent",
+      `${diagram}\n`,
+    );
+    await detail.getByRole("button", { name: labels.showDiagram, exact: true }).click();
+    await expect(diagramImage).toBeVisible();
 
     await status.selectOption({ label: labels.statuses[2] });
     await captureScreenshot(page, testInfo, "board-ticket-detail");

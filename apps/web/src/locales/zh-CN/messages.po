@@ -8984,3 +8984,33 @@ msgstr "找不到工单。"
 #: src/lib/ticket-error.ts
 msgid "Unknown bot."
 msgstr "找不到该 Bot。"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copied"
+msgstr "已复制"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copy code"
+msgstr "复制代码"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copy diagram source"
+msgstr "复制图表源码"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copy failed"
+msgstr "复制失败"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Show diagram"
+msgstr "显示图表"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Show source"
+msgstr "显示源码"

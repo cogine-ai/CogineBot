@@ -8620,3 +8620,33 @@ msgstr "Ticket not found."
 #: src/lib/ticket-error.ts
 msgid "Unknown bot."
 msgstr "Unknown bot."
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copied"
+msgstr "Copied"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copy code"
+msgstr "Copy code"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copy diagram source"
+msgstr "Copy diagram source"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copy failed"
+msgstr "Copy failed"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Show diagram"
+msgstr "Show diagram"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Show source"
+msgstr "Show source"

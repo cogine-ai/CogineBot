@@ -20,7 +20,7 @@ import {
   Textarea,
 } from "@rakazo/ui-web";
 import { ChevronLeft } from "lucide-react";
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { formatRelativeTime } from "../lib/relative-time";
 import { rpc } from "../lib/rpc";
@@ -186,6 +186,17 @@ function TicketDialog({
   const formId = useId();
   const statuses = useTicketStatusLabels();
   const priorities = useTicketPriorityLabels();
+  const blockLabels = useMemo(
+    () => ({
+      copyCode: t({ message: "Copy code", context: "ticket comment markdown" }),
+      copyDiagramSource: t({ message: "Copy diagram source", context: "ticket comment markdown" }),
+      copied: t({ message: "Copied", context: "ticket comment markdown" }),
+      copyFailed: t({ message: "Copy failed", context: "ticket comment markdown" }),
+      showSource: t({ message: "Show source", context: "ticket comment markdown" }),
+      showDiagram: t({ message: "Show diagram", context: "ticket comment markdown" }),
+    }),
+    [t],
+  );
   const [title, setTitle] = useState(ticket?.title ?? "");
   const [description, setDescription] = useState(ticket?.description ?? "");
   const [owner, setOwner] = useState(ticket?.assigneeBotId ?? bots[0]?.id ?? "");
@@ -361,7 +372,7 @@ function TicketDialog({
                   <span>{row.authorName}</span>
                   <time dateTime={row.createdAt}>{formatRelativeTime(row.createdAt)}</time>
                 </div>
-                <ChatMarkdown>{row.body}</ChatMarkdown>
+                <ChatMarkdown blockLabels={blockLabels}>{row.body}</ChatMarkdown>
               </div>
             ))}
             <form
