@@ -394,7 +394,13 @@ describe("group peer receipt lookups", () => {
     });
     await act(async () => root.render(<Probe messages={messages} memberIds={members} />));
     recovering = true;
-    await act(async () => vi.advanceTimersByTimeAsync(92_000));
+    await act(async () => vi.advanceTimersByTimeAsync(25_000));
+    const inFlight = groupPeerReplies.mock.calls.slice(21, 25).map(([, options]) => options.signal);
+    const roster = [...members.slice(0, -1), history[10]!];
+    await act(async () => root.render(<Probe messages={messages} memberIds={roster} />));
+    expect(inFlight).toHaveLength(4);
+    expect(inFlight.every((signal) => !signal.aborted)).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(67_000));
     expect(starts.slice(0, 21)).toEqual([...members, ...history]);
     expect(current.size).toBe(21);
     expect(current.get("send-history-10")?.get("peer")).toBe(time);
@@ -502,6 +508,113 @@ describe("group peer receipt lookups", () => {
     expect(groupPeerReplies.mock.calls[1]![1].signal.aborted).toBe(true);
     await act(async () => resolveDelayed([reply("send-1")]));
     expect(current.has("send-1")).toBe(false);
+  });
+
+  it.each([
+    { stream: "connected", change: "stored" },
+    { stream: "connected", change: "cleared" },
+    { stream: "404", change: "stored" },
+    { stream: "404", change: "cleared" },
+  ])(
+    "reconciles a $change receipt during roster changes with stream $stream",
+    async ({ stream, change }) => {
+      vi.useFakeTimers();
+      const { members, messages } = rotatingGroup();
+      const retained = "send-member-0";
+      const replaced = members.at(-1)!;
+      const initial = change === "cleared";
+      let stored = initial;
+      groupPeerReplies.mockImplementation(async ({ messageIds }) =>
+        stored && messageIds.includes(retained) ? [reply(retained)] : [],
+      );
+      if (stream === "404") {
+        subscribeGroupPeerReplies.mockRejectedValue(
+          Object.assign(new Error("Unsupported"), { status: 404 }),
+        );
+      }
+      subscriptions.mockImplementation(async ({ loadInitial, subscribe, onHeartbeat }) => {
+        await loadInitial();
+        if (stream === "404") await expect(subscribe()).rejects.toMatchObject({ status: 404 });
+        else {
+          await subscribe();
+          onHeartbeat();
+        }
+      });
+      const render = async (member: string) => {
+        const currentMembers = [...members.slice(0, -1), member];
+        const currentMessages = messages.map((message) =>
+          message.botId === replaced ? groupSend(`send-${member}`, member) : message,
+        );
+        await act(async () =>
+          root.render(<Probe messages={currentMessages} memberIds={currentMembers} />),
+        );
+      };
+      await render(replaced);
+      expect(current.has(retained)).toBe(initial);
+      stored = !initial;
+      const receiptStates: boolean[] = [];
+      for (let index = 0; index < 6; index++) {
+        await act(async () => vi.advanceTimersByTimeAsync(10_000));
+        await render(`replacement-${index}`);
+        receiptStates.push(current.has(retained));
+        if (index === 2) stored = initial;
+      }
+      expect(receiptStates).toEqual([initial, !initial, !initial, !initial, initial, initial]);
+      if (stream === "404") expect(subscribeGroupPeerReplies).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("discards recovery from a source removed and readded with the same send", async () => {
+    vi.useFakeTimers();
+    const chief = groupSend("send-1", "chief");
+    const scout = groupSend("send-2", "scout");
+    let resolveStale!: (replies: ReturnType<typeof reply>[]) => void;
+    const stale = new Promise<ReturnType<typeof reply>[]>((resolve) => {
+      resolveStale = resolve;
+    });
+    await act(async () => root.render(<Probe messages={[chief, scout]} />));
+    groupPeerReplies.mockImplementationOnce(() => stale);
+    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    const [lookup, options] = groupPeerReplies.mock.calls[2]!;
+    expect(lookup.botId).toBe("chief");
+    await act(async () => root.render(<Probe messages={[scout]} />));
+    expect(options.signal.aborted).toBe(true);
+    await act(async () => root.render(<Probe messages={[chief, scout]} />));
+    await act(async () => resolveStale([reply(chief.id)]));
+    expect(current.has(chief.id)).toBe(false);
+  });
+
+  it("releases recovery slots after bounded timeouts without moving the next sender back", async () => {
+    vi.useFakeTimers();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const abort = new AbortController();
+      const error = Object.assign(new Error("Timed out"), { name: "TimeoutError" });
+      setTimeout(() => abort.abort(error), ms);
+      return abort.signal;
+    });
+    try {
+      const { members, messages } = rotatingGroup();
+      const delayed = members.slice(0, 4);
+      const queued = members[4]!;
+      const attempts: string[] = [];
+      await act(async () => root.render(<Probe messages={messages} memberIds={members} />));
+      groupPeerReplies.mockImplementation(async ({ botId, messageIds }, { signal }) => {
+        attempts.push(botId);
+        if (delayed.includes(botId)) {
+          return new Promise((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        }
+        return messageIds.map(reply);
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(66_249));
+      expect(attempts).toEqual([...delayed, ...delayed, ...delayed]);
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(attempts[12]).toBe(queued);
+      expect(current.has(`send-${queued}`)).toBe(true);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("checks one bounded batch at a time for a sender with multiple receipt pages", async () => {
