@@ -546,7 +546,8 @@ async function buildApp(
     createWorkPoolTools({
       config: workPoolConfig.config,
       provider:
-        workPoolProviderOverride ?? new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+        workPoolProviderOverride ??
+        new GitHubWorkPool(workPoolConfig.config, workPoolConfig.credential),
       prisma,
       events,
     });

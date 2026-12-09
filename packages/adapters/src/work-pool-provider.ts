@@ -7,7 +7,13 @@ export type WorkPoolComment = {
 
 export class WorkPoolRequestError extends Error {
   constructor(
-    readonly reason: "network" | "rate_limited" | "http" | "graphql" | "invalid_response",
+    readonly reason:
+      | "authorization"
+      | "network"
+      | "rate_limited"
+      | "http"
+      | "graphql"
+      | "invalid_response",
     readonly status?: number,
     readonly rejected = false,
   ) {

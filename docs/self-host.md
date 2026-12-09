@@ -62,12 +62,44 @@ machine. Existing configuration may keep its `stages` labels. The previous
 `bots`, `intervalSeconds`, `scanIntervalMinutes`, `unclaimedFallbackMinutes`,
 and `maxItemsPerBot` settings are accepted for upgrade compatibility.
 
-Set either `WORK_POOL_GITHUB_TOKEN` or `WORK_POOL_GITHUB_TOKEN_FILE` on each of
-those services. A token file must be a regular file with mode `0600`, outside Bot
-workspaces. Use organization Projects read/write permissions and issue read/write
-access to the repositories on the board. Restart the execution processes after
-changing the configuration or token.
+Choose one authentication method for all work pool services.
+
+**GitHub App installation**
+
+1. [Register a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)
+   for this deployment. Disable its webhook if it is only used for the board.
+2. Grant **Organization permissions → Projects: Read and write**. Under
+   **Repository permissions**, grant **Issues: Read and write**, **Pull requests:
+   Read-only** for linked PRs, and **Metadata: Read-only**. Install the App on the
+   organization that owns the board, with access to the repositories the board uses.
+   [GitHub Projects permissions](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/automating-projects-using-actions)
+3. Copy the numeric **App ID** from the App's settings. In the organization's
+   settings, open **GitHub Apps** and select **Configure** for the installed App.
+   The number at the end of the installation settings URL is the **Installation ID**.
+4. Generate a private key in the App's settings and put the downloaded PEM in a
+   regular file with mode `0600`. Mount it where only the work pool service can
+   read it, outside Bot homes, project workspaces, and any repository checkouts
+   accessible to Bots. A symbolic link to the key file is rejected.
+
+```dotenv
+WORK_POOL_GITHUB_APP_ID=12345
+WORK_POOL_GITHUB_APP_INSTALLATION_ID=67890
+WORK_POOL_GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/work-pool-github-app.pem
+```
+
+Comments on GitHub issues and pull requests appear under the App's `[bot]`
+identity. Each work pool process automatically renews its short-lived installation
+token before it expires.
+
+**GitHub token**
+
+Set either `WORK_POOL_GITHUB_TOKEN` or `WORK_POOL_GITHUB_TOKEN_FILE`. A token file
+must be a regular file with mode `0600`, outside Bot workspaces. Use organization
+Projects read/write permissions and issue read/write access to the repositories
+on the board.
 [GitHub Projects API permissions](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)
+
+Restart the work pool services after changing their configuration or credentials.
 
 Bots can read Projects cards and post comments. Issue comments inherit the
 issue's visibility, and draft comments are appended to the draft body. Bots can also comment on PRs linked to an issue.

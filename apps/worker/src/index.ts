@@ -246,7 +246,7 @@ async function main() {
     workPoolConfig &&
     createWorkPoolTools({
       config: workPoolConfig.config,
-      provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+      provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.credential),
       prisma,
       events,
     });
