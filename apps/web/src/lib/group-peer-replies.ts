@@ -22,7 +22,7 @@ type PublishReplies = (ids: string[], replies: ReplyTimes, signal: AbortSignal) 
 type ReceiptReader = {
   cursor: () => number | undefined;
   applyEvent: (event: ProductEvent) => boolean;
-  recover: () => Promise<void>;
+  recover: () => Promise<AbortSignal | undefined>;
   updateIds: (ids: string[]) => void;
   stop: () => void;
 };
@@ -88,24 +88,19 @@ export function useGroupPeerReplies(
 function observeGroupReceipts(groupId: string, spaceId: string, publish: PublishReplies) {
   const readers = new Map<string, ReceiptReader>();
   let activeReaders = new Map<string, ReceiptReader>();
-  let activeRotating = false;
   let streamAvailable = true;
   let transportAlive = false;
+  const catchUpDue = new Map<ReceiptReader, number>();
+  let catchUpTimer: ReturnType<typeof setTimeout> | undefined;
   let replay:
-    | {
-        checkAt: number;
-        endAt: number;
-        seen: Set<ReceiptReader>;
-        requested: Set<ReceiptReader>;
-        checked: boolean;
-        allSourcesSeenAt?: number;
-      }
+    | { startedAt: number; seen: Set<ReceiptReader>; allSourcesSeenAt?: number }
     | undefined;
   // Each retained reader can be waiting or running once, even across stream replacements.
   const recoveryQueue = new Set<ReceiptReader>();
   const recovering = new Set<ReceiptReader>();
   let currentMembers = new Set<string>();
   let historyPage = 0;
+  let advancePage = false;
   let replayTimer: ReturnType<typeof setTimeout> | undefined;
   let stopSubscription: (() => void) | undefined;
   let scheduled = false;
@@ -117,10 +112,14 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
       recovering.add(reader);
       void reader
         .recover()
+        .then((retrySignal) => {
+          if (!stopped && retrySignal && !retrySignal.aborted) armCatchUp([reader]);
+        })
         .catch(() => {})
         .finally(() => {
           recovering.delete(reader);
           drainRecovery();
+          scheduleCatchUp();
         });
     }
   };
@@ -130,70 +129,63 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
     }
     drainRecovery();
   };
-  const startReplay = () => {
-    const now = Date.now();
-    replay = {
-      checkAt: now + RECEIPT_HISTORY_ROTATION_MS,
-      endAt: now + RECEIPT_MAX_WINDOW_MS,
-      seen: new Set(),
-      requested: new Set(),
-      checked: false,
-    };
-  };
-  const recoverReplay = (sources: Iterable<ReceiptReader>) => {
-    const window = replay;
-    if (!activeRotating || !window) {
-      recover(sources);
-      return;
-    }
-    const pending = [];
+  const armCatchUp = (sources: Iterable<ReceiptReader>) => {
+    const at = Date.now() + RECEIPT_HISTORY_ROTATION_MS;
     for (const reader of sources) {
-      if (window.requested.has(reader)) continue;
-      window.requested.add(reader);
-      pending.push(reader);
+      if (!catchUpDue.has(reader) && !recoveryQueue.has(reader)) catchUpDue.set(reader, at);
     }
-    recover(pending);
+  };
+  const scheduleCatchUp = () => {
+    clearTimeout(catchUpTimer);
+    if (stopped) return;
+    let next = Infinity;
+    for (const [reader, at] of catchUpDue) {
+      if (!recovering.has(reader)) next = Math.min(next, at);
+    }
+    if (next === Infinity) return;
+    catchUpTimer = setTimeout(
+      () => {
+        const now = Date.now();
+        const due = new Set<ReceiptReader>();
+        for (const [reader, at] of catchUpDue) {
+          if (at > now || recovering.has(reader)) continue;
+          catchUpDue.delete(reader);
+          due.add(reader);
+        }
+        // A healthy single page only needs the initial check for sources with no replay evidence.
+        // Without transport progress, keep polling the selected sources.
+        if (!replay && !transportAlive) {
+          armCatchUp([...activeReaders.values()].filter((reader) => due.has(reader)));
+        }
+        recover(due);
+        scheduleCatchUp();
+      },
+      Math.max(0, next - Date.now()),
+    );
   };
   const scheduleReplay = () => {
     clearTimeout(replayTimer);
     const window = replay;
     if (!window) return;
-    const rotateAt = () =>
-      Math.min(window.endAt, (window.allSourcesSeenAt ?? Infinity) + RECEIPT_REPLAY_GRACE_MS);
-    const at = activeRotating && window.checked ? rotateAt() : window.checkAt;
+    const allSeen = [...activeReaders.values()].every((reader) => window.seen.has(reader));
+    window.allSourcesSeenAt = allSeen ? (window.allSourcesSeenAt ?? Date.now()) : undefined;
+    const at = Math.min(
+      window.startedAt + RECEIPT_MAX_WINDOW_MS,
+      Math.max(
+        window.startedAt + RECEIPT_HISTORY_ROTATION_MS,
+        (window.allSourcesSeenAt ?? Infinity) + RECEIPT_REPLAY_GRACE_MS,
+      ),
+    );
     replayTimer = setTimeout(
       () => {
         if (stopped || replay !== window) return;
-        if (!activeRotating) {
-          replay = undefined;
-          if (!transportAlive) {
-            recover(activeReaders.values());
-            startReplay();
-            scheduleReplay();
-          }
-          return;
-        }
-        if (!window.checked) {
-          window.checked = true;
-          // A heartbeat or another sender's event gives no replay information for this sender.
-          recoverReplay([...activeReaders.values()].filter((reader) => !window.seen.has(reader)));
-        }
-        if (Date.now() < rotateAt()) {
-          scheduleReplay();
-        } else {
-          historyPage++;
-          replay = undefined;
-          syncSubscription();
-        }
+        historyPage++;
+        advancePage = true;
+        replay = undefined;
+        syncSubscription();
       },
       Math.max(0, at - Date.now()),
     );
-  };
-  const updateReplayReadiness = () => {
-    const window = replay;
-    if (!window || !activeRotating) return;
-    const allSeen = [...activeReaders.values()].every((reader) => window.seen.has(reader));
-    window.allSourcesSeenAt = allSeen ? (window.allSourcesSeenAt ?? Date.now()) : undefined;
   };
   const syncSubscription = () => {
     if (scheduled || stopped) return;
@@ -216,67 +208,68 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
       } else {
         historyPage = 0;
       }
-      if (
-        rotating === activeRotating &&
-        sources.length === activeReaders.size &&
-        sources.every(([botId, reader]) => activeReaders.get(botId) === reader)
-      ) {
-        if (rotating && !replay) {
-          startReplay();
-          scheduleReplay();
+      const nextPage = advancePage;
+      advancePage = false;
+      const newReplay = rotating && !replay;
+      if (newReplay) replay = { startedAt: Date.now(), seen: new Set() };
+      if (!rotating) replay = undefined;
+
+      const previous = activeReaders;
+      const changed =
+        sources.length !== previous.size ||
+        sources.some(([botId, reader]) => previous.get(botId) !== reader);
+      // Only a source's own evidence or lookup can discharge its scheduled catch-up.
+      // Keep that deadline even when a different page is selected before it is due.
+      for (const [botId, reader] of sources) {
+        const entering = previous.get(botId) !== reader;
+        if (!newReplay && !entering) continue;
+        if (nextPage && entering && !currentMembers.has(botId) && !catchUpDue.has(reader)) {
+          recover([reader]);
+        } else {
+          armCatchUp([reader]);
         }
+      }
+      scheduleCatchUp();
+      if (!changed) {
+        scheduleReplay();
         return;
       }
-      const previous = activeReaders;
+
       stopSubscription?.();
       activeReaders = new Map(sources);
-      activeRotating = rotating;
       stopSubscription = undefined;
       transportAlive = false;
-      if (!sources.length) {
-        replay = undefined;
-        clearTimeout(replayTimer);
-        return;
-      }
-      // A roster change replaces the socket. Keep the observer's replay deadline and FIFO work.
-      if (!replay) startReplay();
-      const current = activeReaders;
-      updateReplayReadiness();
       scheduleReplay();
-      if (streamAvailable) {
+      if (streamAvailable && sources.length) {
+        const current = activeReaders;
         stopSubscription = subscribeToGroupReceipts(groupId, spaceId, current, {
           onFrame: () => {
             if (activeReaders === current) transportAlive = true;
           },
-          onSourceEvent: (reader) => {
-            if (activeReaders !== current || !activeRotating || !replay) return;
-            if (replay.seen.has(reader)) return;
-            replay.seen.add(reader);
-            updateReplayReadiness();
-            if (replay.checked) scheduleReplay();
+          onSourceEvent: (reader, event) => {
+            if (activeReaders !== current) return;
+            if (event.type === "thread.cleared") recoveryQueue.delete(reader);
+            if (catchUpDue.delete(reader)) scheduleCatchUp();
+            if (replay && !replay.seen.has(reader)) {
+              replay.seen.add(reader);
+              scheduleReplay();
+            }
           },
           onReconnect: () => {
-            if (!stopped && activeReaders === current) recoverReplay(current.values());
+            if (stopped || activeReaders !== current) return;
+            transportAlive = false;
+            armCatchUp(current.values());
+            scheduleCatchUp();
           },
           onUnsupported: () => {
             streamAvailable = false;
             transportAlive = false;
             // Take an immediate snapshot and keep the scheduled polling deadline.
+            armCatchUp(current.values());
             recover(current.values());
-            if (!replay) {
-              startReplay();
-              scheduleReplay();
-            }
+            scheduleCatchUp();
           },
         });
-      }
-      if (rotating && previous.size) {
-        // Reconcile a returning historical sender even if its event replay is still catching up.
-        recoverReplay(
-          sources
-            .filter(([botId]) => !currentMembers.has(botId) && !previous.has(botId))
-            .map(([, reader]) => reader),
-        );
       }
     });
   };
@@ -287,7 +280,7 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
         if (targets.has(botId)) continue;
         recoveryQueue.delete(reader);
         replay?.seen.delete(reader);
-        replay?.requested.delete(reader);
+        catchUpDue.delete(reader);
         reader.stop();
         readers.delete(botId);
       }
@@ -312,6 +305,8 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
     stop: () => {
       stopped = true;
       recoveryQueue.clear();
+      catchUpDue.clear();
+      clearTimeout(catchUpTimer);
       clearTimeout(replayTimer);
       stopSubscription?.();
       for (const reader of readers.values()) reader.stop();
@@ -325,7 +320,7 @@ function subscribeToGroupReceipts(
   readers: Map<string, ReceiptReader>,
   callbacks: {
     onFrame: () => void;
-    onSourceEvent: (reader: ReceiptReader) => void;
+    onSourceEvent: (reader: ReceiptReader, event: ProductEvent) => void;
     onReconnect: () => void;
     onUnsupported: () => void;
   },
@@ -371,7 +366,7 @@ function subscribeToGroupReceipts(
       if (abort.signal.aborted) return;
       callbacks.onFrame();
       const reader = readers.get(event.botId);
-      if (reader?.applyEvent(event)) callbacks.onSourceEvent(reader);
+      if (reader?.applyEvent(event)) callbacks.onSourceEvent(reader, event);
     },
   });
   return () => abort.abort();
@@ -440,6 +435,8 @@ function watchReplies({
         publish(currentIds, replies, currentGeneration);
         return;
       }
+      // A retry after this batch must still belong to the same source and clear generation.
+      if (!currentGeneration.aborted) return currentGeneration;
     } finally {
       for (const id of ids) {
         if (pending.get(id) === read) pending.delete(id);
@@ -477,11 +474,9 @@ function watchReplies({
       if (signal.aborted || matched.size === 0) return;
       const ids = [...matched];
       const offset = recoveryOffset % ids.length;
-      recoveryOffset =
-        offset + GROUP_PEER_REPLY_BATCH_SIZE >= ids.length
-          ? 0
-          : offset + GROUP_PEER_REPLY_BATCH_SIZE;
-      await readBatch(ids.slice(offset, offset + GROUP_PEER_REPLY_BATCH_SIZE));
+      const next = offset + GROUP_PEER_REPLY_BATCH_SIZE;
+      recoveryOffset = next >= ids.length ? 0 : next;
+      return readBatch(ids.slice(offset, next));
     },
     applyEvent: (event) => {
       if (signal.aborted || !head || event.threadId !== head.threadId || event.seq <= head.cursor)

@@ -564,6 +564,133 @@ describe("group peer receipt lookups", () => {
     },
   );
 
+  it.each([
+    { restore: "before", status: 200 },
+    { restore: "after", status: 200 },
+    { restore: "after", status: 404 },
+  ])(
+    "checks a retained source when the roster returns $restore the deadline (HTTP $status)",
+    async ({ restore, status }) => {
+      vi.useFakeTimers();
+      const { members, messages } = rotatingGroup();
+      const fast = members[0]!;
+      const slow = members[1]!;
+      const id = `send-${slow}`;
+      let stored = false;
+      let seq = 0;
+      let elapsed = 0;
+      groupPeerReplies.mockImplementation(async ({ messageIds }) =>
+        stored && messageIds.includes(id) ? [reply(id)] : [],
+      );
+      if (status === 404) {
+        subscribeGroupPeerReplies.mockRejectedValue(
+          Object.assign(new Error("Unsupported"), { status }),
+        );
+      }
+      subscriptions.mockImplementation(async ({ loadInitial, subscribe, onEvent }) => {
+        await loadInitial();
+        if (status === 404) await expect(subscribe()).rejects.toMatchObject({ status });
+        else {
+          await subscribe();
+          onEvent({ ...receiptEvent(++seq, "other-send"), botId: fast, threadId: fast });
+        }
+      });
+      const renderAt = async (at: number, count = 21) => {
+        await act(async () => vi.advanceTimersByTimeAsync(at - elapsed));
+        elapsed = at;
+        // Temporarily remove historical senders. All current members remain observed.
+        await act(async () =>
+          root.render(<Probe messages={messages.slice(21 - count)} memberIds={members} />),
+        );
+      };
+      await renderAt(0);
+      expect(current.size).toBe(0);
+      stored = true;
+      const observed: (string | undefined)[] = [];
+      for (const deadline of [20_000, 41_000, 62_000]) {
+        await renderAt(deadline - 10, 20);
+        await renderAt(deadline - 5, 19);
+        if (restore === "before") await renderAt(deadline - 1);
+        await renderAt(deadline + 5, restore === "before" ? 21 : 19);
+        observed.push(current.get(id)?.get("peer"));
+        await renderAt(deadline + 1_000);
+      }
+      await renderAt(83_000);
+      expect(current.get(id)?.get("peer")).toBe(time);
+      expect(observed).toEqual([time, time, time]);
+      if (status === 404) expect(subscribeGroupPeerReplies).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([false, true])(
+    "stops polling a healthy single page after catching up (retry: %s)",
+    async (retry) => {
+      vi.useFakeTimers();
+      const chief = groupSend("send-1", "chief");
+      const scout = groupSend("send-2", "scout");
+      await act(async () => root.render(<Probe messages={[chief, scout]} />));
+      const { onEvent } = subscriptions.mock.calls[0]![0];
+      onEvent(receiptEvent(1, "other-send"));
+      if (retry) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          groupPeerReplies.mockRejectedValueOnce(unavailable);
+        }
+      }
+      groupPeerReplies.mockResolvedValueOnce([reply(scout.id)]);
+      await act(async () => vi.advanceTimersByTimeAsync(19_999));
+      expect(groupPeerReplies).toHaveBeenCalledTimes(2);
+      await act(async () => vi.advanceTimersByTimeAsync(retry ? 21_251 : 1));
+      expect(current.get(scout.id)?.get("peer")).toBe(time);
+      onEvent(receiptEvent(2, "other-send"));
+      await act(async () => vi.advanceTimersByTimeAsync(100_000));
+      expect(groupPeerReplies.mock.calls.slice(2).map(([input]) => input.botId)).toEqual(
+        Array.from({ length: retry ? 4 : 1 }, () => "scout"),
+      );
+    },
+  );
+
+  it("uses a retained source's clear as evidence across a threshold change", async () => {
+    vi.useFakeTimers();
+    const { members, messages } = rotatingGroup();
+    const botId = members[0]!;
+    const id = `send-${botId}`;
+    groupPeerReplies.mockImplementation(async ({ messageIds }) =>
+      messageIds.includes(id) ? [reply(id)] : [],
+    );
+    await act(async () => root.render(<Probe messages={messages} memberIds={members} />));
+    expect(current.get(id)?.get("peer")).toBe(time);
+    const oldTransport = subscriptions.mock.calls[0]![0];
+    await act(async () => vi.advanceTimersByTimeAsync(19_995));
+    await act(async () => root.render(<Probe messages={messages.slice(2)} memberIds={members} />));
+    const { onEvent } = subscriptions.mock.calls[1]![0];
+    await act(async () => onEvent({ ...receiptEvent(2), botId, threadId: botId }));
+    await act(async () => oldTransport.onEvent({ ...receiptEvent(3, id), botId, threadId: botId }));
+    await act(async () => vi.advanceTimersByTimeAsync(10));
+    expect(current.has(id)).toBe(false);
+    expect(groupPeerReplies.mock.calls.filter(([input]) => input.botId === botId)).toHaveLength(1);
+  });
+
+  it("keeps the original catch-up deadline across a transport reconnect", async () => {
+    vi.useFakeTimers();
+    const chief = groupSend("send-1", "chief");
+    const scout = groupSend("send-2", "scout");
+    await act(async () => root.render(<Probe messages={[chief, scout]} />));
+    const { onEvent, refresh, subscribe } = subscriptions.mock.calls[0]![0];
+    onEvent(receiptEvent(1, "other-send"));
+    await act(async () => vi.advanceTimersByTimeAsync(19_995));
+    await act(async () => {
+      await refresh();
+      await subscribe();
+      onEvent(receiptEvent(2, "other-send"));
+    });
+    expect(subscribeGroupPeerReplies.mock.calls[0]![1].signal.aborted).toBe(true);
+    groupPeerReplies.mockImplementation(async ({ messageIds }) =>
+      messageIds.includes(scout.id) ? [reply(scout.id)] : [],
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(5));
+    expect(current.get(scout.id)?.get("peer")).toBe(time);
+  });
+
   it("discards recovery from a source removed and readded with the same send", async () => {
     vi.useFakeTimers();
     const chief = groupSend("send-1", "chief");
