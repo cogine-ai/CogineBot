@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { BotHoldingSummary, BotHoldingWaitKind } from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -22,11 +21,11 @@ export const MAX_WAKE_MINUTES = MAX_WAKE_HORIZON_DAYS * 24 * 60;
 export const WAKE_NOTE_MAX = 500;
 export const CLOSE_SUMMARY_MAX = 500;
 export const DEFAULT_STANDING_CADENCE_MINUTES = 60;
-export const STANDING_STAGE_NOTES_PREFIX = "Watch my board stage(s): ";
-const STANDING_INITIAL_JITTER_MS = 15 * 60 * 1000;
+export const LINKED_T3_THREADS_MAX = 20;
 const NOTES_EDIT_ATTEMPTS = 3;
 
 export type HoldingNextInput = {
+  clear?: boolean;
   at?: string;
   afterMinutes?: number;
   note?: string;
@@ -34,6 +33,7 @@ export type HoldingNextInput = {
 };
 
 export type ParsedHoldingNext = {
+  clear?: true;
   hasTimer: boolean;
   nextWakeAt?: Date;
   cadenceMinutes?: number;
@@ -89,6 +89,13 @@ export function parseHoldingNext(
 
   if (rawAt !== undefined && rawAfterMinutes !== undefined) {
     return { error: "Provide either next.at or next.afterMinutes, not both." };
+  }
+
+  if (next.clear != null && typeof next.clear !== "boolean") {
+    return { error: "next.clear must be a boolean." };
+  }
+  if (next.clear === true && (rawAt !== undefined || rawAfterMinutes !== undefined)) {
+    return { error: "A wake time cannot be set and cleared at the same time." };
   }
 
   let hasTimer = false;
@@ -155,6 +162,7 @@ export function parseHoldingNext(
 
   return {
     parsed: {
+      ...(next.clear === true && { clear: true }),
       hasTimer,
       nextWakeAt,
       cadenceMinutes,
@@ -162,12 +170,6 @@ export function parseHoldingNext(
       quietIfNothingNew: rawQuiet,
     },
   };
-}
-
-export function standingInitialNextWakeAt(botId: string, now: Date): Date {
-  const hash = createHash("sha256").update(botId).digest().readUInt32BE(0);
-  const jitterMs = Math.floor((hash / 0xffff_ffff) * STANDING_INITIAL_JITTER_MS);
-  return new Date(now.getTime() + DEFAULT_STANDING_CADENCE_MINUTES * 60_000 + jitterMs);
 }
 
 export function formatHoldingCommitment(
@@ -192,6 +194,50 @@ export function formatHoldingCommitment(
 
 type HoldingDbClient = PrismaClient | Prisma.TransactionClient;
 
+/** The T3 thread ids a Bot names for an item: distinct, non-empty strings. */
+export function parseLinkedT3ThreadIds(
+  raw: unknown,
+): { ids: string[] } | { error: string } | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw) || raw.some((id) => typeof id !== "string")) {
+    return { error: "t3ThreadIds must be a list of T3 thread ids." };
+  }
+  const ids = [...new Set(raw.map((id: string) => id.trim()).filter(Boolean))];
+  if (ids.length > LINKED_T3_THREADS_MAX) {
+    return { error: `t3ThreadIds can name at most ${LINKED_T3_THREADS_MAX} T3 threads.` };
+  }
+  return { ids };
+}
+
+/**
+ * The bindings of T3 threads this Bot started or continued, for each id it named. A thread the
+ * Bot never started or continued is reported instead, and nothing is linked.
+ */
+async function ownT3Bindings(
+  db: HoldingDbClient,
+  scope: { spaceId: string; userId: string; botId: string },
+  ids: readonly string[],
+): Promise<{ bindingIds: string[] } | { error: string }> {
+  if (ids.length === 0) return { bindingIds: [] };
+  const rows = await db.t3ThreadBinding.findMany({
+    where: { ...scope, t3ThreadId: { in: [...ids] } },
+    select: { id: true, t3ThreadId: true },
+  });
+  const found = new Set(rows.map((row) => row.t3ThreadId));
+  const missing = ids.filter((id) => !found.has(id));
+  if (missing.length) {
+    return {
+      error: `No T3 thread you started or continued has the id ${missing.join(", ")}. Nothing was changed.`,
+    };
+  }
+  return { bindingIds: rows.map((row) => row.id) };
+}
+
+async function linkT3Bindings(db: HoldingDbClient, bindingIds: string[], holdingId: string) {
+  if (bindingIds.length === 0) return;
+  await db.t3ThreadBinding.updateMany({ where: { id: { in: bindingIds } }, data: { holdingId } });
+}
+
 async function inHoldingTransaction<T>(
   prisma: PrismaClient,
   fn: (tx: HoldingDbClient) => Promise<T>,
@@ -213,39 +259,7 @@ export async function ensureStandingHolding(
   const existing = await deps.prisma.scratchpadItem.findFirst({
     where: { spaceId: scope.spaceId, botId: scope.botId, userId: scope.userId, kind: "standing" },
   });
-  const now = deps.now ? deps.now() : new Date();
-  if (existing) {
-    const needsReopen = existing.status !== "open";
-    const isUntouchedLegacyDefault =
-      existing.title === "Standing duties" &&
-      (existing.notes === "" || existing.notes.startsWith(STANDING_STAGE_NOTES_PREFIX)) &&
-      existing.wakeNote === "" &&
-      existing.wakeKey === null &&
-      existing.wakeRunId === null &&
-      existing.cadenceMinutes === 24 * 60 &&
-      existing.quietIfNothingNew === true;
-    if (needsReopen || isUntouchedLegacyDefault) {
-      const nextStanding = standingInitialNextWakeAt(scope.botId, now);
-      const tightenedWake =
-        !existing.nextWakeAt || existing.nextWakeAt.getTime() > nextStanding.getTime()
-          ? nextStanding
-          : existing.nextWakeAt;
-      return deps.prisma.scratchpadItem.update({
-        where: { id: existing.id },
-        data: {
-          ...(needsReopen ? { status: "open" } : {}),
-          ...(isUntouchedLegacyDefault
-            ? {
-                cadenceMinutes: DEFAULT_STANDING_CADENCE_MINUTES,
-                quietIfNothingNew: false,
-                nextWakeAt: tightenedWake,
-              }
-            : {}),
-        },
-      });
-    }
-    return existing;
-  }
+  if (existing) return existing;
   try {
     return await deps.prisma.scratchpadItem.create({
       data: {
@@ -255,9 +269,6 @@ export async function ensureStandingHolding(
         kind: "standing",
         title: "Standing duties",
         status: "open",
-        nextWakeAt: standingInitialNextWakeAt(scope.botId, now),
-        cadenceMinutes: DEFAULT_STANDING_CADENCE_MINUTES,
-        quietIfNothingNew: false,
         planRequired: false,
       },
     });
@@ -305,6 +316,9 @@ export async function addHoldingFromTool(
     threadId?: string | null;
     status?: string;
     next?: HoldingNextInput;
+    ownerMessageIds?: string[];
+    /** T3 threads the Bot already started or continued for this item. */
+    t3ThreadIds?: unknown;
   },
 ) {
   const title = input.title.trim();
@@ -326,25 +340,42 @@ export async function addHoldingFromTool(
     parsedNext = result.parsed;
   }
 
+  const linked = parseLinkedT3ThreadIds(input.t3ThreadIds);
+  if (linked && "error" in linked) return linked;
+
   const nextWakeAt = status === "open" ? (parsedNext?.nextWakeAt ?? null) : null;
-  const row = await deps.prisma.scratchpadItem.create({
-    data: {
-      spaceId: input.spaceId,
-      botId: input.botId,
-      userId: input.userId,
-      kind: "held",
-      title,
-      status,
-      notes,
-      forBotId: input.forBotId?.trim() || null,
-      threadId: input.threadId ?? null,
-      nextWakeAt,
-      cadenceMinutes: status === "open" ? (parsedNext?.cadenceMinutes ?? null) : null,
-      wakeNote: parsedNext?.note ?? "",
-      quietIfNothingNew: parsedNext?.quietIfNothingNew ?? false,
-      planRequired: false,
-    },
-  });
+  const data = {
+    spaceId: input.spaceId,
+    botId: input.botId,
+    userId: input.userId,
+    kind: "held",
+    title,
+    status,
+    notes,
+    forBotId: input.forBotId?.trim() || null,
+    threadId: input.threadId ?? null,
+    nextWakeAt,
+    cadenceMinutes: status === "open" ? (parsedNext?.cadenceMinutes ?? null) : null,
+    wakeNote: parsedNext?.note ?? "",
+    quietIfNothingNew: parsedNext?.quietIfNothingNew ?? false,
+    planRequired: false,
+    ownerMessageIds: input.ownerMessageIds ?? [],
+  };
+  const created = linked?.ids.length
+    ? await inHoldingTransaction(deps.prisma, async (tx) => {
+        const bindings = await ownT3Bindings(
+          tx,
+          { spaceId: input.spaceId, userId: input.userId, botId: input.botId },
+          linked.ids,
+        );
+        if ("error" in bindings) return bindings;
+        const item = await tx.scratchpadItem.create({ data });
+        await linkT3Bindings(tx, bindings.bindingIds, item.id);
+        return { item };
+      })
+    : { item: await deps.prisma.scratchpadItem.create({ data }) };
+  if ("error" in created) return created;
+  const row = created.item;
 
   if (nextWakeAt) {
     await deps.onNextWakeScheduled?.(row.id, nextWakeAt);
@@ -366,6 +397,10 @@ export async function updateHoldingFromTool(
     title?: string;
     status?: string;
     next?: HoldingNextInput;
+    /** Verified owner messages of the updating turn; they stay with the item for its later wakes. */
+    ownerMessageIds?: string[];
+    /** T3 threads the Bot already started or continued for this item. */
+    t3ThreadIds?: unknown;
   } & ScratchpadNotesEdit,
 ) {
   const rawId = input.id.trim();
@@ -373,11 +408,9 @@ export async function updateHoldingFromTool(
 
   const now = deps.now ? deps.now() : new Date();
   let targetId = rawId;
-  let isStanding = false;
   if (rawId === "standing") {
     const standing = await ensureStandingHolding(deps, input);
     targetId = standing.id;
-    isStanding = true;
   }
 
   const scope = {
@@ -417,16 +450,21 @@ export async function updateHoldingFromTool(
     parsedNext = result.parsed;
   }
 
+  const linked = parseLinkedT3ThreadIds(input.t3ThreadIds);
+  if (linked && "error" in linked) return linked;
+
   const inPlace = editsNotesInPlace(input);
   if (
     input.title === undefined &&
     input.status === undefined &&
     input.notes === undefined &&
     !inPlace &&
-    parsedNext === undefined
+    parsedNext === undefined &&
+    !linked?.ids.length
   ) {
     return {
-      error: "Provide title, status, notes, appendNotes, replaceInNotes, and/or next to update.",
+      error:
+        "Provide title, status, notes, appendNotes, replaceInNotes, next, and/or t3ThreadIds to update.",
     };
   }
 
@@ -434,13 +472,13 @@ export async function updateHoldingFromTool(
     const txOutcome = await inHoldingTransaction(deps.prisma, async (tx) => {
       const existing = await tx.scratchpadItem.findFirst({ where: scope });
       if (!existing) return { error: "Holding item not found." } as const;
-      const standingItem = isStanding || existing.kind === "standing";
-
-      if (standingItem && input.status?.trim() === "parked") {
-        return { error: "Your standing item stays open; update its next wake instead." } as const;
-      }
-
-      if (input.next !== undefined && input.status === undefined && existing.status === "parked") {
+      const bindings = await ownT3Bindings(
+        tx,
+        { spaceId: input.spaceId, userId: input.userId, botId: input.botId },
+        linked?.ids ?? [],
+      );
+      if ("error" in bindings) return bindings;
+      if (parsedNext?.hasTimer && input.status === undefined && existing.status !== "open") {
         return {
           error: 'Item is parked; pass status: "open" to schedule a next wake.',
         } as const;
@@ -453,25 +491,28 @@ export async function updateHoldingFromTool(
       if (input.title !== undefined) data.title = input.title.trim();
       if (input.status !== undefined) data.status = nextStatus;
       if (input.notes !== undefined) data.notes = input.notes.trim();
+      const ownerMessageIds =
+        existing.kind === "standing"
+          ? []
+          : (input.ownerMessageIds ?? []).filter((id) => !existing.ownerMessageIds.includes(id));
+      if (ownerMessageIds.length) data.ownerMessageIds = { push: ownerMessageIds };
       if (inPlace) {
         const edited = applyNotesEdit(existing.notes, input);
         if ("error" in edited) return edited;
         data.notes = edited.notes;
       }
 
-      if (parking) {
+      if (parking || parsedNext?.clear) {
         data.nextWakeAt = null;
+        data.cadenceMinutes = null;
         data.missedPlans = 0;
         data.attentionAt = null;
-      } else if (parsedNext) {
+      }
+      if (!parking && parsedNext) {
         if (parsedNext.hasTimer && parsedNext.nextWakeAt) {
           data.nextWakeAt = parsedNext.nextWakeAt;
           if (parsedNext.cadenceMinutes !== undefined) {
             data.cadenceMinutes = parsedNext.cadenceMinutes;
-          }
-          // An explicit timer on standing duties marks an intentional look unless quietIfNothingNew is explicitly requested.
-          if (standingItem && parsedNext.quietIfNothingNew === undefined) {
-            data.quietIfNothingNew = false;
           }
         }
         if (parsedNext.note !== undefined) data.wakeNote = parsedNext.note;
@@ -492,6 +533,7 @@ export async function updateHoldingFromTool(
         if (!inPlace) return { error: "Holding item not found." } as const;
         return { retry: true } as const;
       }
+      await linkT3Bindings(tx, bindings.bindingIds, updated.id);
 
       return { updated, parking } as const;
     });
@@ -525,11 +567,10 @@ export async function closeHoldingFromTool(
     initiatedByOwner?: boolean;
   },
 ) {
-  const id = input.id.trim();
-  if (!id) return { error: "id is required." };
-  if (id === "standing") {
-    return { error: "Your standing item stays open; update its next wake instead." };
-  }
+  const requestedId = input.id.trim();
+  if (!requestedId) return { error: "id is required." };
+  const id =
+    requestedId === "standing" ? (await ensureStandingHolding(deps, input)).id : requestedId;
   const outcome = input.outcome.trim();
   if (!isCloseOutcome(outcome)) {
     return { error: 'outcome must be "done", "handed_off", or "dropped".' };
@@ -552,10 +593,6 @@ export async function closeHoldingFromTool(
   const committed = await inHoldingTransaction(deps.prisma, async (tx) => {
     const existing = await tx.scratchpadItem.findFirst({ where: scope });
     if (!existing) return { error: "Holding item not found." } as const;
-    if (existing.kind === "standing") {
-      return { error: "Your standing item stays open; update its next wake instead." } as const;
-    }
-
     let recipient:
       | {
           id: string;
@@ -572,7 +609,11 @@ export async function closeHoldingFromTool(
           id: toBotId,
           spaceId: input.spaceId,
           archivedAt: null,
-          ...(input.initiatedByOwner ? { userId: input.userId } : {}),
+          userId: input.userId,
+          space: {
+            deletingAt: null,
+            ...(input.initiatedByOwner ? {} : { allowBotCollaboration: true }),
+          },
         },
         select: {
           id: true,
@@ -582,10 +623,7 @@ export async function closeHoldingFromTool(
         },
       });
       if (!targetBot) {
-        return {
-          error:
-            "Target bot is archived or not in this space; hand off to another active teammate or notify the owner instead.",
-        } as const;
+        return { error: "The target Bot is unavailable for a handoff." } as const;
       }
       recipient = targetBot;
       if (!input.initiatedByOwner) {
@@ -637,6 +675,7 @@ export async function closeHoldingFromTool(
           kind: "held",
           title: updated.title,
           status: "open",
+          ownerMessageIds: updated.ownerMessageIds,
           notes: input.initiatedByOwner ? updated.notes : combinedNotes,
           forBotId: input.initiatedByOwner ? updated.forBotId : input.botId,
           planRequired: false,

@@ -3,6 +3,47 @@ import { BUILTIN_AGENT_SKILLS } from "./builtin-skills.js";
 import { taskCatalogFromTool } from "./task-catalog.js";
 
 describe("task catalog", () => {
+  it("lets another Bot see the persisted assignee of tracked work in the owner's space", async () => {
+    const { prisma, input } = catalogFixture([]);
+    const findMany = vi.fn(async (query: { where: { userId: string; spaceId: string } }) =>
+      query.where.userId === input.userId && query.where.spaceId === input.spaceId
+        ? [
+            {
+              id: "binding",
+              t3ThreadId: "parser-thread",
+              title: "Parser",
+              botId: "coding-bot",
+              status: "running",
+              requestRunId: null,
+              holdingId: null,
+              sourceRunId: "launch-run",
+              wakeRunId: null,
+            },
+          ]
+        : [],
+    );
+    Object.assign(prisma, {
+      t3ThreadBinding: { findMany },
+      run: { findMany: vi.fn(async () => []) },
+    });
+    const result = await taskCatalogFromTool(
+      { prisma: prisma as never },
+      { ...input, botId: "third-bot", workAssignees: true },
+    );
+    expect(result.workAssignees).toContainEqual({
+      kind: "t3",
+      id: "parser-thread",
+      title: "Parser",
+      status: "running",
+      botId: "coding-bot",
+    });
+    const foreign = await taskCatalogFromTool(
+      { prisma: prisma as never },
+      { ...input, userId: "different-owner", workAssignees: true },
+    );
+    expect(foreign.workAssignees).toEqual([]);
+  });
+
   it.each([0, 1, 49, 50, 51, 200, 201])(
     "counts and pages %s authorized matching skills",
     async (count) => {

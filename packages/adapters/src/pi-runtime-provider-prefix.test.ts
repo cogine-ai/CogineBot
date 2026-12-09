@@ -418,9 +418,7 @@ describe("Pi outgoing provider prefixes", () => {
       for (const request of requests) {
         const system = request.messages[0];
         expect(system?.role).toBe("system");
-        expect(system?.content).toMatch(
-          /^You own the outcome the owner asked for, not just your step;/,
-        );
+        expect(system?.content).toMatch(/^You own the outcome the owner asked for\./);
         expect(system?.content).toContain("\n\nStable guidance.\nStable constraints.\n\n");
       }
       const first = requests[0]!.messages[0]!.content;

@@ -208,19 +208,19 @@ describeAttachments("chat attachments", () => {
     expect(second).toEqual(first);
     const runs = await prisma.run.findMany({ where: { threadId, routineId: routine.id } });
     expect(runs).toHaveLength(1);
-    expect(runs[0]?.id).toBe(first.runId);
+    expect(runs[0]?.id).not.toBe(first.runId);
     const message = await prisma.message.findUniqueOrThrow({
       where: { threadId_seq: { threadId, seq: first.seq } },
     });
     expect(message.blocks).toEqual(
       expect.arrayContaining([expect.objectContaining({ kind: "file", artifactId: image.id })]),
     );
-    // The routine still consumes its own prompt. The attachment waits for a conversational Run.
-    expect(
-      await prisma.steeringMessage.findFirst({ where: { messageId: message.id } }),
-    ).toMatchObject({
-      runId: null,
+    expect(await prisma.run.findUniqueOrThrow({ where: { id: first.runId } })).toMatchObject({
+      trigger: "user",
+      routineId: null,
+      sourceMessageId: message.id,
     });
+    expect(await prisma.steeringMessage.findFirst({ where: { messageId: message.id } })).toBeNull();
     expect(
       await prisma.message.count({ where: { threadId, clientNonce: input.clientNonce } }),
     ).toBe(1);

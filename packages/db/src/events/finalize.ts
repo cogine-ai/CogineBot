@@ -57,6 +57,7 @@ export type FinalizeRunInput = FinalizeRunBase &
     | {
         outcome: "completed";
         blocks: MessageBlock[];
+        peerOutcomeText?: string;
         workPoolStopReason?: string;
         routineId?: string;
         markUnread?: boolean;
@@ -276,6 +277,10 @@ async function finalizeRunOnce(
         }),
         ...(input.outcome === "failed" &&
           input.routineFailureCause && { routineFailureCause: input.routineFailureCause }),
+        ...(input.outcome === "completed" &&
+          input.peerOutcomeText !== undefined && {
+            peerOutcomeText: historyRevoked ? "" : input.peerOutcomeText,
+          }),
         completedAt: now,
         leaseOwner: null,
         leaseExpiresAt: null,

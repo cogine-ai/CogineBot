@@ -238,6 +238,8 @@ async function commitAnswerRunInput(
       checkpoint: true,
       quotaWait: true,
       trigger: true,
+      holdingId: true,
+      peerRequestRunId: true,
     },
   });
   if (!run) return null;
@@ -430,6 +432,15 @@ async function commitAnswerRunInput(
   });
   if (queued.count !== 1) return null;
 
+  const batchDecisions =
+    batchAnswer && batch
+      ? batchAnswer.map((answer, index) => ({
+          question: batch[index]!.text,
+          answer: answer.selected
+            ? answer.selected.map((action) => resumeChoiceLabel(action, run.checkpoint))
+            : answer.text,
+        }))
+      : null;
   const recordedAnswer = secretAsk
     ? ""
     : cardAnswer?.kind === "multiple"
@@ -579,14 +590,8 @@ async function commitAnswerRunInput(
       throw new Error("Protected input request changed; retry");
   } else {
     let prompt = input.taskPrompt ?? input.answer;
-    if (batchAnswer && batch) {
-      const answers = batchAnswer.map((answer, index) => ({
-        question: batch[index]!.text,
-        answer: answer.selected
-          ? answer.selected.map((action) => resumeChoiceLabel(action, run.checkpoint))
-          : answer.text,
-      }));
-      prompt = `Answers: ${JSON.stringify(answers)}`;
+    if (batchDecisions) {
+      prompt = `Answers: ${JSON.stringify(batchDecisions)}`;
     } else if (cardAnswer?.kind === "text") {
       prompt = cardAnswer.text;
     } else if (cardAnswer?.kind === "multiple") {
@@ -638,6 +643,16 @@ async function commitAnswerRunInput(
       },
       select: { id: true },
     }));
+  const taskOwnerAnswer =
+    !secretAsk && !approvalAsk && !recordsCallUtterance && input.answeredByUserId === run.userId
+      ? cardAnswer?.kind === "multiple"
+        ? cardAnswer.selected
+            .map(({ id }) => pendingAsk.actions?.find((action) => action.id === id)?.label ?? id)
+            .join(", ")
+        : cardAnswer?.kind === "text"
+          ? cardAnswer.text
+          : (selectedChoice?.label ?? input.choiceAnswer ?? input.answer)
+      : undefined;
   const updated = await appendEventInTransaction(tx, {
     spaceId: input.spaceId,
     threadId: input.threadId,
@@ -650,11 +665,57 @@ async function commitAnswerRunInput(
       role: "bot",
       blocks,
       ...(workPoolOwnerAnswer && { workPoolOwnerAnswer: true }),
+      ...(taskOwnerAnswer && {
+        taskOwnerAnswer,
+        taskOwnerQuestion: pendingAsk.text,
+        taskOwnerAnswerUserId: input.answeredByUserId,
+        ...(batchAnswer &&
+          batch && {
+            taskOwnerBatchDecisions: batchAnswer.map((answer, index) => ({
+              question: batch[index]!.text,
+              answer: answer.selected ? answer.selected.map(({ label }) => label) : answer.text,
+            })),
+          }),
+      }),
       ...(input.answerSourceMessageId
         ? { answerSourceMessageId: input.answerSourceMessageId }
         : {}),
     },
   });
+  if (taskOwnerAnswer) {
+    const ownerReference = `answer:${updated.id}`;
+    await tx.run.updateMany({
+      where: { id: input.runId, spaceId: input.spaceId },
+      data: { ownerMessageIds: { push: ownerReference } },
+    });
+    const scope = { spaceId: input.spaceId, userId: run.userId, botId: run.botId };
+    const data = { ownerMessageIds: { push: ownerReference } };
+    if (run.holdingId) {
+      await tx.scratchpadItem.updateMany({ where: { ...scope, id: run.holdingId }, data });
+    }
+    if (tx.t3ThreadBinding) {
+      const wake = await tx.t3ThreadBinding.findFirst({
+        where: { ...scope, wakeRunId: input.runId },
+        select: { id: true },
+      });
+      const bindings = wake
+        ? [wake]
+        : await tx.t3ThreadBinding.findMany({
+            where: {
+              ...scope,
+              OR: [{ sourceRunId: input.runId }, { requestRunId: input.runId }],
+            },
+            select: { id: true },
+            take: 2,
+          });
+      if (bindings.length === 1) {
+        await tx.t3ThreadBinding.updateMany({
+          where: { ...scope, id: bindings[0]!.id },
+          data,
+        });
+      }
+    }
+  }
   const stateEvent =
     run.trigger === WORK_POOL_TRIGGER
       ? await appendEventInTransaction(tx, {
@@ -796,98 +857,7 @@ export async function answerDelegatedApproval(
   return "accepted";
 }
 
-/** The caller holds the thread row lock acquired while accepting the new user message. */
-export async function retireWaitingQuestionInTransaction(
-  tx: Prisma.TransactionClient,
-  input: { spaceId: string; threadId: string; botId: string; runId: string; answer: string },
-): Promise<boolean> {
-  const answer = input.answer.trim();
-  if (!answer) return false;
-  const where = {
-    id: input.runId,
-    spaceId: input.spaceId,
-    threadId: input.threadId,
-    botId: input.botId,
-    status: "waiting_input",
-  };
-  const run = await tx.run.findFirst({
-    where,
-    select: { taskId: true, userId: true, trigger: true },
-  });
-  if (!run) return false;
-  const messages = await tx.message.findMany({
-    where: { threadId: input.threadId, runId: input.runId, role: "bot" },
-    select: { id: true, seq: true, blocks: true },
-  });
-  const questions = [];
-  for (const message of messages) {
-    const parsed = MessageBlockSchema.array().safeParse(message.blocks);
-    if (!parsed.success) return false;
-    const pending = parsed.data.filter(
-      (block) => block.kind === "ask" && block.status !== "answered",
-    );
-    // Never implicitly dismiss credentials or authorize an external effect, even on a mixed card.
-    if (
-      pending.some(
-        (block) => block.kind === "ask" && (block.input === "secret" || block.approvalEffectId),
-      )
-    )
-      return false;
-    if (pending.length) {
-      questions.push({
-        id: message.id,
-        seq: message.seq,
-        blocks: askUserBatchQuestions(parsed.data)
-          ? parsed.data
-          : parsed.data.map((block) =>
-              pending.includes(block) ? { ...block, status: "answered" as const, answer } : block,
-            ),
-      });
-    }
-  }
-  if (!questions.length) return false;
-  const now = new Date();
-  const retired = await tx.run.updateMany({
-    where,
-    data: {
-      status: "cancelled",
-      ...(run.trigger === WORK_POOL_TRIGGER && { error: "question_retired" }),
-      completedAt: now,
-      checkpoint: null,
-      leaseOwner: null,
-      leaseExpiresAt: null,
-    },
-  });
-  if (retired.count !== 1) return false;
-  await clearEndedRunState(tx, [{ id: input.runId, userId: run.userId, spaceId: input.spaceId }]);
-  await tx.attempt.updateMany({
-    where: { runId: input.runId, status: "waiting_input" },
-    data: { status: "cancelled", finishedAt: now },
-  });
-  await tx.task.updateMany({
-    where: { id: run.taskId, runs: { none: { status: { in: [...ACTIVE_RUN_STATUSES] } } } },
-    data: { status: "cancelled" },
-  });
-  for (const question of questions) {
-    await tx.message.update({ where: { id: question.id }, data: { blocks: question.blocks } });
-    await appendEventInTransaction(tx, {
-      ...input,
-      type: "thread.message.updated",
-      allowCancelledRun: true,
-      payload: {
-        messageId: question.id,
-        messageSeq: question.seq,
-        role: "bot",
-        blocks: question.blocks,
-      },
-    });
-  }
-  if (run.trigger === WORK_POOL_TRIGGER) await writeWorkPoolConclusionInTransaction(tx, input);
-  await appendEventInTransaction(tx, { ...input, type: "run.cancelled", payload: {} });
-  return true;
-}
-
-/** Read-only eligibility for an ordinary question immediately preceding composer text. */
+/** Read-only eligibility for a targeted or immediately preceding ordinary question. */
 export async function eligibleWaitingTextAnswer(
   tx: Prisma.TransactionClient,
   input: {
@@ -900,12 +870,22 @@ export async function eligibleWaitingTextAnswer(
     choiceAnswer?: string;
     answerSourceMessageId?: string;
     beforeMessageSeq?: number;
+    targetsWaitingRun?: boolean;
+    replyToMessageId?: string;
   },
 ): Promise<string | null> {
   if (!input.answer.trim()) return null;
   const found = await findPendingAsk(tx, input);
-  if (!found || isApprovalAskBlock(found.pendingAsk) || isSecretAskBlock(found.pendingAsk))
+  if (
+    !found ||
+    found.grouped ||
+    isApprovalAskBlock(found.pendingAsk) ||
+    isSecretAskBlock(found.pendingAsk)
+  )
     return null;
+  if (input.replyToMessageId)
+    return input.replyToMessageId === found.messageId ? found.messageId : null;
+  if (input.targetsWaitingRun) return found.messageId;
   let beforeSeq = input.beforeMessageSeq;
   while (true) {
     const latest = await tx.message.findFirst({

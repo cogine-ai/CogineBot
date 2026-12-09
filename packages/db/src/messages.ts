@@ -1,10 +1,11 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import { MessageBlock as MessageBlockSchema, WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import { askUserBatchQuestions } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "./client.js";
 import { withTransactionRetry } from "./transaction-retry.js";
 
 export async function findPendingAsk(
-  tx: Prisma.TransactionClient,
+  tx: Pick<Prisma.TransactionClient, "message">,
   input: { threadId: string; runId: string },
 ) {
   const messages = await tx.message.findMany({
@@ -23,7 +24,12 @@ export async function findPendingAsk(
     const pendingAsk = parsed.data.find(
       (block) => block.kind === "ask" && block.status !== "answered",
     );
-    if (pendingAsk?.kind === "ask") return { messageId: message.id, pendingAsk };
+    if (pendingAsk?.kind === "ask")
+      return {
+        messageId: message.id,
+        pendingAsk,
+        grouped: Boolean(askUserBatchQuestions(parsed.data)),
+      };
   }
   return null;
 }
@@ -31,25 +37,45 @@ export async function findPendingAsk(
 /** Group turns use channel inputs and their own outputs, never private thread history. */
 export function loadRunHistoryMessages(
   prisma: PrismaClient,
-  run: { id: string; threadId: string; botId: string; trigger?: string },
+  run: {
+    id: string;
+    threadId: string;
+    botId: string;
+    trigger?: string;
+    sourceMessageId?: string | null;
+  },
   limit: number,
   channelId?: string,
+  taskOnly = false,
 ) {
   return prisma.message.findMany({
     where: {
       threadId: run.threadId,
-      ...(run.trigger === WORK_POOL_TRIGGER && { runId: run.id }),
-      ...(channelId
-        ? {
-            OR: [
+      AND: [
+        ...(run.trigger === WORK_POOL_TRIGGER || taskOnly
+          ? [
               {
-                role: "user",
-                blocks: { array_contains: [{ kind: "channel_message", channelId }] },
+                OR: [
+                  { runId: run.id },
+                  ...(run.sourceMessageId ? [{ id: run.sourceMessageId }] : []),
+                ],
               },
-              { role: "bot", runId: run.id },
-            ],
-          }
-        : {}),
+            ]
+          : []),
+        ...(channelId
+          ? [
+              {
+                OR: [
+                  {
+                    role: "user",
+                    blocks: { array_contains: [{ kind: "channel_message", channelId }] },
+                  },
+                  { role: "bot", runId: run.id },
+                ],
+              },
+            ]
+          : []),
+      ],
     },
     orderBy: { seq: "desc" },
     take: limit,
@@ -59,6 +85,7 @@ export function loadRunHistoryMessages(
       seq: true,
       role: true,
       botId: true,
+      authorUserId: true,
       runId: true,
       blocks: true,
       createdAt: true,

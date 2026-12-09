@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createDb } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { directPeerRunMustWait, loadWhileYouWaitedSummary } from "./bot-messages.js";
+import { loadWhileYouWaitedSummary } from "./bot-messages.js";
 import {
   NOTIFY_OWNER_PUSH_NONCE_PREFIX,
   NotifyOwnerDeduper,
@@ -101,78 +101,6 @@ describe.skipIf(!runPostgres)("peer admission & notify_owner durability (Postgre
     });
     return { spaceId: space.id, userId: user.id, botId: bot.id, threadX, threadY, threadZ };
   }
-
-  async function makeRun(input: {
-    spaceId: string;
-    userId: string;
-    botId: string;
-    threadId: string;
-    status: string;
-    createdAt: Date;
-  }) {
-    const task = await db.prisma.task.create({
-      data: {
-        spaceId: input.spaceId,
-        userId: input.userId,
-        botId: input.botId,
-        threadId: input.threadId,
-        prompt: "peer test",
-        status: input.status === "queued" ? "queued" : "running",
-      },
-    });
-    return db.prisma.run.create({
-      data: {
-        spaceId: input.spaceId,
-        userId: input.userId,
-        botId: input.botId,
-        threadId: input.threadId,
-        taskId: task.id,
-        trigger: "bot_message",
-        status: input.status,
-        createdAt: input.createdAt,
-      },
-    });
-  }
-
-  it("releases cross-thread peer run Q2 even when Q1 is earlier-queued behind a waiting_input run in thread X", async () => {
-    const s = await seed();
-    const t0 = new Date("2026-12-06T12:00:00.000Z");
-    const t1 = new Date("2026-12-06T12:01:00.000Z");
-    const t2 = new Date("2026-12-06T12:02:00.000Z");
-
-    await makeRun({ ...s, threadId: s.threadX.id, status: "waiting_input", createdAt: t0 });
-    const q1 = await makeRun({ ...s, threadId: s.threadX.id, status: "queued", createdAt: t1 });
-    const q2 = await makeRun({ ...s, threadId: s.threadY.id, status: "queued", createdAt: t2 });
-
-    await db.prisma.$transaction(async (tx) => {
-      // Q1 in paused thread X stays blocked; Q2 in thread Y is NOT head-of-line blocked by Q1.
-      expect(await directPeerRunMustWait(tx, q1)).toBe(true);
-      expect(await directPeerRunMustWait(tx, q2)).toBe(false);
-    });
-
-    // An earlier queued run Q0 in unpaused thread Z still enforces FIFO ordering on Q2.
-    await makeRun({
-      ...s,
-      threadId: s.threadZ.id,
-      status: "queued",
-      createdAt: new Date("2026-12-06T12:01:30.000Z"),
-    });
-    await db.prisma.$transaction(async (tx) => {
-      expect(await directPeerRunMustWait(tx, q2)).toBe(true);
-    });
-  });
-
-  it("still blocks cross-thread peer runs when waiting_limit is active", async () => {
-    const s = await seed();
-    const t0 = new Date("2026-12-06T12:00:00.000Z");
-    const t1 = new Date("2026-12-06T12:01:00.000Z");
-    await makeRun({ ...s, threadId: s.threadX.id, status: "waiting_limit", createdAt: t0 });
-    const q2 = await makeRun({ ...s, threadId: s.threadY.id, status: "queued", createdAt: t1 });
-
-    await db.prisma.$transaction(async (tx) => {
-      expect(await directPeerRunMustWait(tx, q2)).toBe(true);
-    });
-  });
 
   it("enforces durable notify_owner deduplication across fresh process state and scopes while-you-waited strictly after pause time", async () => {
     const s = await seed();

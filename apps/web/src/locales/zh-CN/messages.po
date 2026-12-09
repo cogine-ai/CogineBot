@@ -1373,6 +1373,7 @@ msgstr "客户端 ID"
 msgid "Client secret"
 msgstr "客户端密钥"
 
+#: src/pages/Board.tsx
 #: src/components/ErrorBoundary.tsx
 #: src/pages/KnowledgeSection.tsx
 #: src/pages/MessagingSettingsOverlay.tsx
@@ -2042,6 +2043,7 @@ msgstr "无法播放测试片段"
 msgid "Could not reach the model server."
 msgstr "无法连接到模型服务器。"
 
+#: src/lib/ticket-error.ts
 #: src/lib/computer-sandbox.ts
 #: src/lib/user-error.ts
 #: src/pages/AccountSettingsOverlay.tsx
@@ -3066,7 +3068,7 @@ msgstr "进行中"
 
 #: src/lib/ticket-status.ts
 msgid "In review"
-msgstr ""
+msgstr "审核中"
 
 #: src/pages/BillingSettingsPanel.tsx
 msgid "Inactive"
@@ -3843,7 +3845,7 @@ msgstr "暂无"
 
 #: src/lib/ticket-priority.ts
 msgid "Normal"
-msgstr ""
+msgstr "普通"
 
 #: src/pages/ModelBackupsSettings.tsx
 msgid "Not connected"
@@ -5068,6 +5070,7 @@ msgstr ""
 msgid "Software update"
 msgstr "软件更新"
 
+#: src/lib/ticket-error.ts
 #: src/App.tsx
 #: src/lib/user-error.ts
 msgid "Something went wrong. Try again."
@@ -5442,7 +5445,7 @@ msgstr ""
 
 #: src/lib/ticket-status.ts
 msgid "To do"
-msgstr ""
+msgstr "待处理"
 
 #: src/pages/shell/bot-picker.tsx
 #: src/pages/shell/chat-recipients.tsx
@@ -5627,7 +5630,7 @@ msgstr "上传"
 
 #: src/lib/ticket-priority.ts
 msgid "Urgent"
-msgstr ""
+msgstr "紧急"
 
 #: src/pages/AccountSettingsOverlay.tsx
 #: src/pages/SettingsOverlay.tsx
@@ -5849,7 +5852,7 @@ msgstr "整个日历"
 
 #: src/lib/ticket-status.ts
 msgid "Won't do"
-msgstr ""
+msgstr "不做"
 
 #: src/lib/roster-status.ts
 #: src/pages/Auth.tsx
@@ -8957,3 +8960,57 @@ msgstr "T3 会话"
 msgctxt "computer takeover"
 msgid "Needs you"
 msgstr "需要你接管"
+
+#: src/lib/ticket-error.ts
+msgid "Board unavailable."
+msgstr "看板暂不可用。"
+
+#: src/lib/ticket-error.ts
+msgid "Invalid comment."
+msgstr "评论内容无效。"
+
+#: src/lib/ticket-error.ts
+msgid "Invalid ticket."
+msgstr "工单信息无效。"
+
+#: src/lib/ticket-error.ts
+msgid "Resource not found"
+msgstr "找不到相关内容"
+
+#: src/lib/ticket-error.ts
+msgid "Ticket not found."
+msgstr "找不到工单。"
+
+#: src/lib/ticket-error.ts
+msgid "Unknown bot."
+msgstr "找不到该 Bot。"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copied"
+msgstr "已复制"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copy code"
+msgstr "复制代码"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copy diagram source"
+msgstr "复制图表源码"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Copy failed"
+msgstr "复制失败"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Show diagram"
+msgstr "显示图表"
+
+#: src/pages/Board.tsx
+msgctxt "ticket comment markdown"
+msgid "Show source"
+msgstr "显示源码"

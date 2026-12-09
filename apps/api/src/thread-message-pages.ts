@@ -225,7 +225,8 @@ async function withoutPeerRunMessages<
       return blocks.length ? [{ ...row, blocks }] : [];
     }
     if (backgroundRunIds.has(row.runId)) {
-      return original.some(isBackgroundInputBlock) ? [row] : [];
+      const blocks = original.filter(visibleTicketBlock);
+      return blocks.length ? [{ ...row, blocks }] : [];
     }
     if (!peerRunIds.has(row.runId)) return [row];
     const blocks = peerVisibleMessageBlocks(original);
@@ -308,16 +309,21 @@ export function projectPeerThreadEvent<T extends { type: string; payload: { bloc
   return { ...event, payload: { ...event.payload, blocks: [...visible] } };
 }
 
-/**
- * A background run's chatter stays off the transcript: no starts, progress, steps,
- * or final text. An open thread still receives the state it needs to answer without
- * a reload — waiting input, computer takeover, and terminal run events — plus the
- * existing user-input cards.
- */
+function visibleTicketBlock(block: MessageBlock): boolean {
+  return block.kind === "text" || block.kind === "file" || isBackgroundInputBlock(block);
+}
+
+/** Ticket wakes can send replies and input cards. Their execution activity stays hidden. */
 export function shouldForwardBackgroundThreadEvent(event: {
   type: string;
   payload: { blocks?: unknown };
 }): boolean {
+  return projectBackgroundThreadEvent(event) !== null;
+}
+
+export function projectBackgroundThreadEvent<
+  T extends { type: string; payload: { blocks?: unknown } },
+>(event: T): T | null {
   if (
     event.type === "run.completed" ||
     event.type === "run.failed" ||
@@ -325,13 +331,19 @@ export function shouldForwardBackgroundThreadEvent(event: {
     event.type === "run.waiting_input" ||
     event.type === "computer.takeover.requested"
   ) {
-    return true;
+    return event;
   }
   if (event.type !== "thread.message.created" && event.type !== "thread.message.updated") {
-    return false;
+    return null;
   }
   const blocks = event.payload.blocks;
-  return Array.isArray(blocks) && blocks.some(isBackgroundInputBlock);
+  const visible = Array.isArray(blocks)
+    ? blocks.filter(
+        (block) =>
+          block && typeof block === "object" && "kind" in block && visibleTicketBlock(block),
+      )
+    : [];
+  return visible.length ? { ...event, payload: { ...event.payload, blocks: visible } } : null;
 }
 
 function toThreadMessage(row: {

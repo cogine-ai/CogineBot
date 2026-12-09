@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { BackgroundJobHandlers, JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob } from "@rakazo/adapter-kit";
-import { stuckWorkStatusMessage } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import {
   appendEvent,
@@ -184,7 +183,7 @@ describePostgres("direct run dispatch (PostgreSQL)", () => {
     const owner = await createRun();
     const aged = await system.run.update({
       where: { id: blocked.id },
-      data: { createdAt: new Date(0), updatedAt: new Date(0) },
+      data: { createdAt: new Date(0), updatedAt: new Date(0), leaseFence: 1 },
     });
     const lease = await system.computerExecutionLease.create({
       data: {
@@ -212,7 +211,7 @@ describePostgres("direct run dispatch (PostgreSQL)", () => {
       expect(entered).not.toContain(blocked.id);
       expect(await system.run.findUniqueOrThrow({ where: { id: blocked.id } })).toMatchObject({
         status: "queued",
-        leaseFence: 0,
+        leaseFence: 1,
         startedAt: null,
         updatedAt: aged.updatedAt,
       });
@@ -227,7 +226,7 @@ describePostgres("direct run dispatch (PostgreSQL)", () => {
     }
   });
 
-  it("ends an untaken takeover wait so chat work for its bot can start", async () => {
+  it("starts independent work while an untaken takeover stays answerable", async () => {
     const computer = await system.computer.create({
       data: {
         spaceId: identity.spaceId,
@@ -270,16 +269,16 @@ describePostgres("direct run dispatch (PostgreSQL)", () => {
       await wait(() => expect(entered).toEqual(expect.arrayContaining([reply.id, peer.id])));
       expect(entered).not.toContain(waiting.id);
       expect(await system.run.findUniqueOrThrow({ where: { id: waiting.id } })).toMatchObject({
-        status: "cancelled",
-        error: stuckWorkStatusMessage("waiting_takeover"),
+        status: "waiting_takeover",
+        error: null,
       });
       expect(
         await system.message.count({
           where: { threadId: identity.threadId, clientNonce: `stuck-expired:${waiting.id}` },
         }),
-      ).toBe(1);
+      ).toBe(0);
       expect(await system.computer.findUniqueOrThrow({ where: { id: computer.id } })).toMatchObject(
-        { controlRunId: null },
+        { controlRunId: waiting.id },
       );
     } finally {
       await host.stop();
@@ -292,7 +291,7 @@ describePostgres("direct run dispatch (PostgreSQL)", () => {
   });
 
   it.each([false, true])(
-    "leaves chat queued behind user control even when its lease is expired=%s",
+    "starts fresh chat without releasing user control, even when its lease is expired=%s",
     async (expired) => {
       const computer = await system.computer.create({
         data: {
@@ -345,8 +344,10 @@ describePostgres("direct run dispatch (PostgreSQL)", () => {
             await system.run.update({ where: { id: runId }, data: { status: "completed" } });
           },
         } as BackgroundJobHandlers);
-        await wait(() => expect(entered).toContain(sentinel.id));
-        expect(entered).not.toContain(reply.id);
+        await wait(() => {
+          expect(entered).toContain(sentinel.id);
+          expect(entered).toContain(reply.id);
+        });
         expect(await system.run.findUniqueOrThrow({ where: { id: waiting.id } })).toMatchObject({
           status: "waiting_takeover",
         });

@@ -1,6 +1,8 @@
 import type { ConnectorTool } from "@rakazo/adapter-kit";
 import type { SkillSource } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
+import { loadTrackedWork } from "@rakazo/db";
+import { CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
 import {
   type CatalogDelegation,
   describeOutstandingDelegations,
@@ -10,6 +12,7 @@ import {
 import { listSchedulesFromTool } from "./schedule-tools.js";
 import { listScratchpadItems } from "./scratchpad-tools.js";
 import { listAgentSkillRecords } from "./skill-tools.js";
+import { describeOwnerWaitingTask, loadOwnerWaitingTasks } from "./task-context.js";
 
 export type TaskCatalogToolDeps = {
   prisma: PrismaClient;
@@ -20,10 +23,13 @@ type TaskCatalogInput = {
   botId: string;
   userId: string;
   threadId?: string;
+  workThreadId?: string;
   tools: readonly Pick<ConnectorTool, "name" | "description" | "readOnly">[];
   skillsQuery?: unknown;
   skillsOffset?: unknown;
   skillsLimit?: unknown;
+  workAssignees?: boolean;
+  workAssigneesOffset?: unknown;
 };
 
 type CatalogSkill = {
@@ -60,9 +66,52 @@ async function readDelegations(
   }
 }
 
+async function readWorkAssignees(prisma: PrismaClient, input: TaskCatalogInput) {
+  const offset = input.workAssigneesOffset ?? 0;
+  if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) {
+    throw new Error("workAssigneesOffset must be a non-negative safe integer.");
+  }
+  const { spaceId, userId, botId, workThreadId } = input;
+  const [work, waits] = await Promise.all([
+    loadTrackedWork(prisma, { spaceId, userId }),
+    workThreadId
+      ? loadOwnerWaitingTasks(
+          prisma,
+          { spaceId, userId, botId, threadId: workThreadId },
+          { includeAllQuestions: true },
+        )
+      : [],
+  ]);
+  const byId = new Map(work.map((item) => [item.id, item]));
+  const waitingIds = new Set(waits.map(({ id }) => id));
+  const items = [
+    ...waits.map((wait) => ({ wait })),
+    ...work
+      .filter(({ id }) => !waitingIds.has(id))
+      .sort((left, right) => left.id.localeCompare(right.id))
+      .map((item) => ({ item })),
+  ];
+  const page = items.slice(offset, offset + CURRENT_WORK_LIST_LIMIT);
+  return {
+    workAssignees: await Promise.all(
+      page.map(async (entry) => {
+        if ("wait" in entry) {
+          const wait = await describeOwnerWaitingTask(prisma, entry.wait);
+          return { kind: byId.get(wait.id)?.kind ?? "chat", botId, ...wait };
+        }
+        const { kind, id, remoteId, title, status, botId: assignee } = entry.item;
+        return { kind, id: remoteId ?? id, title: title.slice(0, 100), status, botId: assignee };
+      }),
+    ),
+    workAssigneesPage: {
+      nextOffset: offset + page.length < items.length ? offset + page.length : null,
+    },
+  };
+}
+
 export async function taskCatalogFromTool(deps: TaskCatalogToolDeps, input: TaskCatalogInput) {
   const { query, offset, limit } = skillsCatalogOptions(input);
-  const [tasks, schedules, taughtSkills, skills, delegated] = await Promise.all([
+  const [tasks, schedules, taughtSkills, skills, delegated, work] = await Promise.all([
     listScratchpadItems(deps, {
       spaceId: input.spaceId,
       botId: input.botId,
@@ -88,6 +137,7 @@ export async function taskCatalogFromTool(deps: TaskCatalogToolDeps, input: Task
       userId: input.userId,
     }),
     readDelegations(deps, input),
+    input.workAssignees ? readWorkAssignees(deps.prisma, input) : undefined,
   ]);
 
   const seenTools = new Set<string>();
@@ -130,6 +180,7 @@ export async function taskCatalogFromTool(deps: TaskCatalogToolDeps, input: Task
       source: "scratchpad",
     })),
     ...delegated,
+    ...work,
     routines: schedules.routines,
     taughtSkills: taughtSkills.map((skill) => ({
       id: skill.id,

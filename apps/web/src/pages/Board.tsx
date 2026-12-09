@@ -20,13 +20,13 @@ import {
   Textarea,
 } from "@rakazo/ui-web";
 import { ChevronLeft } from "lucide-react";
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { formatRelativeTime } from "../lib/relative-time";
 import { rpc } from "../lib/rpc";
+import { ticketErrorText } from "../lib/ticket-error";
 import { useTicketPriorityLabels } from "../lib/ticket-priority";
 import { useTicketStatusLabels } from "../lib/ticket-status";
-import { errorText } from "../lib/user-error";
 import { WindowChrome } from "./WindowChrome";
 
 export function BoardPage() {
@@ -52,7 +52,7 @@ export function BoardPage() {
         setBots(owners);
       })
       .catch((cause) => {
-        if (active) setError(errorText(cause));
+        if (active) setError(ticketErrorText(cause));
       });
     let cancelRetry: (() => void) | undefined;
     void (async () => {
@@ -80,7 +80,7 @@ export function BoardPage() {
             if (active) setTickets(result.tickets);
           }
         } catch (cause) {
-          if (active) setError(errorText(cause));
+          if (active) setError(ticketErrorText(cause));
         } finally {
           controller.abort();
         }
@@ -186,6 +186,17 @@ function TicketDialog({
   const formId = useId();
   const statuses = useTicketStatusLabels();
   const priorities = useTicketPriorityLabels();
+  const blockLabels = useMemo(
+    () => ({
+      copyCode: t({ message: "Copy code", context: "ticket comment markdown" }),
+      copyDiagramSource: t({ message: "Copy diagram source", context: "ticket comment markdown" }),
+      copied: t({ message: "Copied", context: "ticket comment markdown" }),
+      copyFailed: t({ message: "Copy failed", context: "ticket comment markdown" }),
+      showSource: t({ message: "Show source", context: "ticket comment markdown" }),
+      showDiagram: t({ message: "Show diagram", context: "ticket comment markdown" }),
+    }),
+    [t],
+  );
   const [title, setTitle] = useState(ticket?.title ?? "");
   const [description, setDescription] = useState(ticket?.description ?? "");
   const [owner, setOwner] = useState(ticket?.assigneeBotId ?? bots[0]?.id ?? "");
@@ -205,7 +216,7 @@ function TicketDialog({
         if (active) setComments(rows);
       })
       .catch((cause) => {
-        if (active) setError(errorText(cause));
+        if (active) setError(ticketErrorText(cause));
       });
     return () => {
       active = false;
@@ -231,7 +242,7 @@ function TicketDialog({
       await onSaved();
       onClose();
     } catch (cause) {
-      setError(errorText(cause));
+      setError(ticketErrorText(cause));
     } finally {
       setBusy(false);
     }
@@ -245,7 +256,7 @@ function TicketDialog({
       setComments((previous) => [...previous, row]);
       setBody("");
     } catch (cause) {
-      setError(errorText(cause));
+      setError(ticketErrorText(cause));
     } finally {
       setBusy(false);
     }
@@ -258,7 +269,7 @@ function TicketDialog({
         if (!open) onClose();
       }}
     >
-      <DialogContent className="max-h-[90vh] overflow-y-auto">
+      <DialogContent closeLabel={t`Close`} className="max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{ticket?.title ?? t`New ticket`}</DialogTitle>
         </DialogHeader>
@@ -361,7 +372,7 @@ function TicketDialog({
                   <span>{row.authorName}</span>
                   <time dateTime={row.createdAt}>{formatRelativeTime(row.createdAt)}</time>
                 </div>
-                <ChatMarkdown>{row.body}</ChatMarkdown>
+                <ChatMarkdown blockLabels={blockLabels}>{row.body}</ChatMarkdown>
               </div>
             ))}
             <form

@@ -389,6 +389,12 @@ describe("contracts", () => {
       UpdateBotInput.parse({ botId: "bot-1", disabledBuiltinTools: ["web_search", "web_search"] })
         .disabledBuiltinTools,
     ).toEqual(["web_search"]);
+    expect(
+      UpdateBotInput.parse({
+        botId: "bot-1",
+        disabledBuiltinTools: ["work_pool_claim", "work_pool_move", "web_search"],
+      }).disabledBuiltinTools,
+    ).toEqual(["work_pool_claim", "work_pool_move", "web_search"]);
     const unknown = UpdateBotInput.safeParse({
       botId: "bot-1",
       disabledBuiltinTools: ["not_a_tool"],

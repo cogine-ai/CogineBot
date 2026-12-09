@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatContinuationInstruction } from "./continuation-context.js";
+import { CURRENT_WORK_LIMIT_NOTE, formatContinuationInstruction } from "./continuation-context.js";
 
 describe("the instruction a continuation run carries", () => {
   it("is absent when nothing is in flight", () => {
@@ -26,6 +26,18 @@ describe("the instruction a continuation run carries", () => {
       tasks: [{ title: "x".repeat(500), t3ThreadId: "t3-a" }],
     })!;
     expect(text).not.toContain("x".repeat(200));
+  });
+
+  it.each([10, 300])("bounds the combined work summary for lines of length %s", (width) => {
+    const text = formatContinuationInstruction({
+      tasks: Array.from({ length: 12 }, (_, i) => ({ title: "T3 task", t3ThreadId: `t3-${i}` })),
+      otherTasks: Array.from({ length: 24 }, () => "x".repeat(width)),
+    })!;
+    const lines = text.split("\n").slice(1);
+    if (width === 10) expect(lines).toHaveLength(25);
+    else expect(lines.length).toBeLessThan(25);
+    expect(lines.at(-1)).toBe(`- ${CURRENT_WORK_LIMIT_NOTE}`);
+    expect(text.length).toBeLessThan(4_150);
   });
 
   it("states whose request a continued task works on, as one line", () => {

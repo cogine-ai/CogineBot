@@ -36,6 +36,17 @@ describe("run recovery resource blockers", () => {
     ).toEqual(new Map());
   });
 
+  it("starts fresh work and still blocks an already claimed resource wait", async () => {
+    const { prisma } = fixture();
+    const work = { ...run, status: "queued", startedAt: null };
+    expect(await findRunRecoveryBlockers(prisma, [{ ...work, leaseFence: 0 }], now)).toEqual(
+      new Map(),
+    );
+    expect(await findRunRecoveryBlockers(prisma, [{ ...work, leaseFence: 1 }], now)).toEqual(
+      new Map([[run.id, lease.runId]]),
+    );
+  });
+
   it("does not query leases when there are no candidate runs", async () => {
     const { prisma, findMany } = fixture();
     expect(await findRunRecoveryBlockers(prisma, [], now)).toEqual(new Map());

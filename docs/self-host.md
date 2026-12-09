@@ -69,9 +69,8 @@ access to the repositories on the board. Restart the execution processes after
 changing the configuration or token.
 [GitHub Projects API permissions](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)
 
-Claiming sets the owner field. Moving records a comment, clears ownership, and
-sets the stage. Issue comments inherit the issue's visibility, and draft comments
-are appended to the draft body. Bots can also comment on PRs linked to an issue.
+Bots can read Projects cards and post comments. Issue comments inherit the
+issue's visibility, and draft comments are appended to the draft body. Bots can also comment on PRs linked to an issue.
 Writes check the current board state. If an operation could not be verified,
 read the card before trying again. Comment markers prevent duplicate posts when
 retrying the same action.

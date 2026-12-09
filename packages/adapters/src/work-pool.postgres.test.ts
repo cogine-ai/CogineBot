@@ -13,7 +13,7 @@ const runPostgres = process.env.VERIFY_DATABASE === "1" && Boolean(process.env.D
 const describePostgres = describe.skipIf(!runPostgres);
 
 describePostgres("Shared GitHub Projects board", () => {
-  it("lets any Bot work across stages and resumes from GitHub after an uncertain write", async () => {
+  it("lets any Bot read and comment across stages and deduplicates repeated comments", async () => {
     const { prisma, pool } = createDb(process.env.DATABASE_URL!);
     const spaceId = randomUUID();
     const organizationId = randomUUID();
@@ -74,11 +74,11 @@ describePostgres("Shared GitHub Projects board", () => {
     });
 
     const items: ReturnType<typeof makeItem>[] = [];
-    let failStageWrite = false;
+    const failStageWrite = false;
     let publicProject = false;
     let failReadAfterStageWriteOnce = false;
     let failNextItemRead = false;
-    let changeStageOnOwnerClear = false;
+    const changeStageOnOwnerClear = false;
     let rejectComment: (() => Response | undefined) | undefined;
     let afterComment: (() => Response) | undefined;
     let hideReceipt = false;
@@ -341,41 +341,17 @@ describePostgres("Shared GitHub Projects board", () => {
       expect(await work.tool(general, "work_pool_list", {})).toMatchObject({
         items: items.map(({ id, stage }) => ({ itemId: id, stage: stage.name })),
       });
-      expect(await work.tool(general, "work_pool_read", { itemId: "101" })).toMatchObject({
-        stage: stages.testing,
-        moveTargets: expect.arrayContaining([stages.development]),
+      const card = await work.tool(general, "work_pool_read", { itemId: "101" });
+      expect(card).toMatchObject({ stage: stages.testing });
+      expect(card).not.toHaveProperty("moveTargets");
+      const repeatComment = { itemId: "101", body: "Checked it." };
+      expect(await work.tool(coding, "work_pool_comment", repeatComment)).toMatchObject({
+        commented: true,
       });
-      expect(await work.tool(coding, "work_pool_claim", { itemId: "101" })).toMatchObject({
-        owner: "Coding",
+      expect(await work.tool(coding, "work_pool_comment", repeatComment)).toMatchObject({
+        commented: true,
       });
-      expect(await work.tool(general, "work_pool_claim", { itemId: "101" })).toMatchObject({
-        owner: "General",
-      });
-      expect(
-        await work.tool(coding, "work_pool_comment", { itemId: "101", body: "Checked it." }),
-      ).toMatchObject({ commented: true });
-      const move = { itemId: "101", stage: stages.development, body: "Reopen for a follow-up." };
-      failStageWrite = true;
-      expect(await work.tool(coding, "work_pool_move", move)).toMatchObject({
-        status: "needs_verification",
-      });
-      failStageWrite = false;
-      expect(await work.tool(general, "work_pool_read", { itemId: "101" })).toMatchObject({
-        stage: stages.testing,
-        owner: null,
-      });
-      expect(await work.tool(coding, "work_pool_move", move)).toEqual({
-        stage: stages.development,
-        owner: null,
-      });
-      expect(items[0]!.content.comments.nodes).toHaveLength(2);
-      expect(
-        await work.tool(coding, "work_pool_comment", { itemId: "101", body: "Checked it." }),
-      ).toMatchObject({ commented: true });
-      expect(
-        await work.tool(coding, "work_pool_move", { ...move, body: "Different update" }),
-      ).toHaveProperty("error");
-      expect(items[0]!.content.comments.nodes).toHaveLength(2);
+      expect(items[0]!.content.comments.nodes).toHaveLength(1);
       const holding = await prisma.scratchpadItem.create({
         data: { spaceId, userId, botId: coding.botId, title: "Existing board link" },
       });
@@ -393,30 +369,14 @@ describePostgres("Shared GitHub Projects board", () => {
           body: "Can also comment after completion",
         }),
       ).toMatchObject({ commented: true });
-      expect(await work.tool(general, "work_pool_claim", { itemId: "102" })).toMatchObject({
-        owner: "General",
-      });
-      changeStageOnOwnerClear = true;
+      expect(items[1]!.stage.name).toBe(stages.done);
       expect(
-        await work.tool(general, "work_pool_move", {
-          itemId: "102",
-          stage: stages.testing,
-          body: "Check the follow-up",
+        await work.tool({ ...general, fence: 0 }, "work_pool_comment", {
+          itemId: "101",
+          body: "Stale worker",
         }),
-      ).toMatchObject({ status: "needs_verification" });
-      changeStageOnOwnerClear = false;
-      expect(items[1]!.stage.name).toBe(stages.decision);
-      failReadAfterStageWriteOnce = true;
-      const lostReceipt = { itemId: "103", stage: stages.done, body: "Completed" };
-      expect(await work.tool(general, "work_pool_move", lostReceipt)).toMatchObject({
-        status: "needs_verification",
-      });
-      failNextItemRead = false;
-      expect(await work.tool(general, "work_pool_move", lostReceipt)).toEqual({
-        stage: stages.done,
-        owner: null,
-      });
-      expect(items[2]!.content.comments.nodes).toHaveLength(1);
+      ).toHaveProperty("error");
+
       for (const [status, reason] of [
         [403, /permission/i],
         [404, /unavailable/i],
@@ -435,7 +395,7 @@ describePostgres("Shared GitHub Projects board", () => {
         expect(receiptTargets).toEqual([]);
       }
       rejectComment = undefined;
-      expect(items[2]!.content.comments.nodes).toHaveLength(1);
+      expect(items[2]!.content.comments.nodes).toHaveLength(0);
       expect(
         await work.tool(general, "work_pool_comment", { itemId: "103", body: "New update" }),
       ).toMatchObject({ commented: true });
@@ -819,9 +779,6 @@ describePostgres("Shared GitHub Projects board", () => {
         clock.mockRestore();
       }
       expect(
-        await work.tool({ ...general, fence: 0 }, "work_pool_claim", { itemId: "101" }),
-      ).toHaveProperty("error");
-      expect(
         await work.tool({ ...general, spaceId: randomUUID() }, "work_pool_list", {}),
       ).toHaveProperty("error");
       expect(await prisma.run.count({ where: { spaceId, trigger: WORK_POOL_TRIGGER } })).toBe(0);
@@ -855,13 +812,7 @@ it("offers work pool tools to Bots in the configured Space across triggers", () 
     })
       .map(({ name }) => name)
       .filter(isWorkPoolTool);
-  const expectedTools = [
-    "work_pool_list",
-    "work_pool_read",
-    "work_pool_claim",
-    "work_pool_comment",
-    "work_pool_move",
-  ];
+  const expectedTools = ["work_pool_list", "work_pool_read", "work_pool_comment"];
   expect(names("user", false)).toEqual([]);
   expect(names(WORK_POOL_TRIGGER, false)).toEqual([]);
   expect(names("user", true)).toEqual(expectedTools);
@@ -889,5 +840,5 @@ it("offers work pool tools to Bots in the configured Space across triggers", () 
   );
   expect(listed.map(({ name }) => name)).toContain("work_pool_list");
   expect(listed.map(({ name }) => name)).toContain("work_pool_comment");
-  expect(listed.map(({ name }) => name)).toContain("work_pool_move");
+  expect(listed.map(({ name }) => name)).not.toContain("work_pool_move");
 });

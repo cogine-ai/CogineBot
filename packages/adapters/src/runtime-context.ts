@@ -593,18 +593,19 @@ export function createRuntimeContextPolicy(
     }
     // Forward pass so a reused tool-call id resolves to the call just before its result.
     const latestCalls = new Map<string, unknown>();
-    const keptWhole = messages.map((message) => {
+    const resultCalls = messages.map((message) => {
       if (message.role === "assistant")
         for (const part of message.content)
           if (part.type === "toolCall") latestCalls.set(part.id, part);
-      if (message.role !== "toolResult") return false;
-      const call = latestCalls.get(message.toolCallId);
+      if (message.role !== "toolResult") return undefined;
+      const nativeCall = latestCalls.get(message.toolCallId);
+      const call = toolCallIdentity(nativeCall, message.toolName);
       const route = mcpToolResultRoute(message.content);
-      return (
-        call !== undefined &&
+      const keepWhole =
+        nativeCall !== undefined &&
         (isVerbatimMcpResult(route, request.verbatimMcpServers) ||
-          (route?.connectorId !== "mcp" && isPageToolCall(toolCallIdentity(call))))
-      );
+          (route?.connectorId !== "mcp" && isPageToolCall(call)));
+      return { call, keepWhole };
     });
     const shortenOlderResults = (keepRecent: boolean) =>
       messages.map((message, index) => {
@@ -613,7 +614,7 @@ export function createRuntimeContextPolicy(
           index >= latestToolCall ||
           (keepRecent && recentToolResults.has(index)) ||
           (message.toolName !== undefined && UNSHORTENED_TOOL_RESULTS.has(message.toolName)) ||
-          keptWhole[index]
+          resultCalls[index]?.keepWhole
         )
           return message;
         const source = text(message);
@@ -624,7 +625,7 @@ export function createRuntimeContextPolicy(
           source,
           1024,
           {
-            name: message.toolName,
+            ...resultCalls[index]?.call,
             retained: Boolean(provenance),
             wrapped: provenance?.wrapped,
             afterUse: true,

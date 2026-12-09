@@ -193,7 +193,19 @@ export function visibleWebTextFromMarkdown(source: string): string {
   return toText(project(tree) as Parameters<typeof toText>[0]);
 }
 
-function CopyButton({ read, label }: { read: () => string; label: string }) {
+const defaultBlockLabels = {
+  copyCode: "Copy code",
+  copyDiagramSource: "Copy diagram source",
+  copied: "Copied",
+  copyFailed: "Copy failed",
+  showSource: "Show source",
+  showDiagram: "Show diagram",
+};
+const MarkdownBlockLabelsContext = createContext(defaultBlockLabels);
+
+function CopyButton({ read, diagram }: { read: () => string; diagram: boolean }) {
+  const labels = useContext(MarkdownBlockLabelsContext);
+  const label = diagram ? labels.copyDiagramSource : labels.copyCode;
   const resetTimerRef = useRef<number | undefined>(undefined);
   const mounted = useRef(true);
   const [copied, setCopied] = useState(false);
@@ -225,11 +237,11 @@ function CopyButton({ read, label }: { read: () => string; label: string }) {
         type="button"
         className="rk-chat-markdown-copy"
         onClick={handleCopy}
-        aria-label={copied ? "Copied" : label}
+        aria-label={copied ? labels.copied : label}
       >
         {copied ? <CheckIcon /> : <CopyIcon />}
       </button>
-      <span role="status">{copyFailed ? "Copy failed" : ""}</span>
+      <span role="status">{copyFailed ? labels.copyFailed : ""}</span>
     </>
   );
 }
@@ -266,10 +278,7 @@ function CodeBlock({
         </div>
       ) : null}
       <pre {...props} ref={preRef} />
-      <CopyButton
-        read={readCode}
-        label={source === undefined ? "Copy code" : "Copy diagram source"}
-      />
+      <CopyButton read={readCode} diagram={source !== undefined} />
     </div>
   );
 }
@@ -291,6 +300,7 @@ function mermaidFenceSource(node: MarkdownHast | undefined): string | undefined 
 }
 
 function MermaidDiagram({ source, fallback }: { source: string; fallback: ReactNode }) {
+  const labels = useContext(MarkdownBlockLabelsContext);
   const svg = useMermaidSvg(source);
   const [showSource, setShowSource] = useState(false);
   const readSource = useCallback(() => source, [source]);
@@ -321,9 +331,9 @@ function MermaidDiagram({ source, fallback }: { source: string; fallback: ReactN
         className="rk-chat-markdown-diagram-source"
         onClick={() => setShowSource((shown) => !shown)}
       >
-        {showSource ? "Show diagram" : "Show source"}
+        {showSource ? labels.showDiagram : labels.showSource}
       </button>
-      <CopyButton read={readSource} label="Copy diagram source" />
+      <CopyButton read={readSource} diagram />
     </div>
   );
 }
@@ -862,7 +872,8 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   streaming = false,
   onOpenPage,
   localPathsAsCode = false,
-}: ChatMarkdownProps & { localPathsAsCode?: boolean }) {
+  blockLabels = defaultBlockLabels,
+}: ChatMarkdownProps & { localPathsAsCode?: boolean; blockLabels?: typeof defaultBlockLabels }) {
   const { request, dialog } = useExternalLinkConfirm();
   const source = streaming ? closeUnterminatedFence(children) : children;
 
@@ -875,12 +886,14 @@ export const ChatMarkdown = memo(function ChatMarkdown({
           <LinkFaviconsPausedContext.Provider value={streaming}>
             <StreamingSourceContext.Provider value={streaming ? children : undefined}>
               <MarkdownTableSourceContext.Provider value={source}>
-                <ReactMarkdown
-                  {...(localPathsAsCode ? localPathMarkdownOptions : markdownOptions)}
-                  components={components}
-                >
-                  {source}
-                </ReactMarkdown>
+                <MarkdownBlockLabelsContext.Provider value={blockLabels}>
+                  <ReactMarkdown
+                    {...(localPathsAsCode ? localPathMarkdownOptions : markdownOptions)}
+                    components={components}
+                  >
+                    {source}
+                  </ReactMarkdown>
+                </MarkdownBlockLabelsContext.Provider>
               </MarkdownTableSourceContext.Provider>
             </StreamingSourceContext.Provider>
           </LinkFaviconsPausedContext.Provider>

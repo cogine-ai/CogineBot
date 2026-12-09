@@ -1887,6 +1887,7 @@ describe("answerWaitingRunWithTextInTransaction", () => {
         runId: "run-1",
         answeredByUserId: "user-1",
         answer: "Paris",
+        replyToMessageId: "message-1",
       }),
     ).resolves.toMatchObject({ threadId: "thread-1" });
     expect(tx.task.updateMany).toHaveBeenCalledWith({
@@ -3841,7 +3842,7 @@ describe("claimSteering", () => {
     });
   });
 
-  it("identifies only authenticated owner text among steering claimed for the fenced run", async () => {
+  it("keeps only authenticated owner steering in the fenced task context", async () => {
     const row = (
       id: string,
       userId = "owner",
@@ -3861,6 +3862,7 @@ describe("claimSteering", () => {
     });
     const rows = [
       row("owner-text"),
+      row("already-linked"),
       row("other-user", "other"),
       row("direct-message", "owner", "messaging:external"),
       row("held-message", "owner", null, "messaging"),
@@ -3876,9 +3878,10 @@ describe("claimSteering", () => {
       { ...row("bot"), message: { ...row("bot").message, role: "bot" } },
     ];
     const tx = {
-      $queryRaw: vi.fn().mockResolvedValue([{ id: "run-1" }]),
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "run", ownerMessageIds: ["already-linked"] }]),
       run: {
         findFirst: vi.fn().mockResolvedValue({ id: "run", trigger: "user", userId: "owner" }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
       steeringMessage: {
         findMany: vi.fn().mockResolvedValue(rows),
@@ -3899,7 +3902,12 @@ describe("claimSteering", () => {
     });
     expect(claimed.filter((item) => item.ownerInput).map((item) => item.id)).toEqual([
       "owner-text",
+      "already-linked",
     ]);
+    expect(tx.run.updateMany).toHaveBeenCalledExactlyOnceWith({
+      where: { id: "run", status: "running", leaseOwner: "worker", leaseFence: 2 },
+      data: { ownerMessageIds: { push: ["owner-text"] } },
+    });
     expect(tx.steeringMessage.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
@@ -4632,6 +4640,7 @@ describe("steering connection selection metadata", () => {
         threadId: "thread-1",
         botId: "bot-1",
         status: { in: [...ACTIVE_RUN_STATUSES] },
+        trigger: { not: "cloud_agent" },
         NOT: { status: "waiting_limit", trigger: { in: [...THREAD_HIDDEN_RUN_TRIGGERS] } },
       },
       select: { id: true },
