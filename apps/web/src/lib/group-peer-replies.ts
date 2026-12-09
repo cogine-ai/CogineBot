@@ -1,11 +1,13 @@
 import type { ThreadMessage } from "@rakazo/contracts";
 import { GROUP_PEER_REPLY_BATCH_SIZE } from "@rakazo/contracts";
-import { runThreadSubscription } from "@rakazo/core";
+import { abortableDelay, runThreadSubscription } from "@rakazo/core";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isRecoverableReadError } from "./bootstrap";
 import { rpc } from "./rpc";
 
 type ReplyTimes = ReadonlyMap<string, ReadonlyMap<string, string>>;
 const NO_REPLIES: ReplyTimes = new Map();
+const RECEIPT_RETRY_DELAYS_MS = [0, 250, 1_000];
 
 type GroupScope = { groupId: string; spaceId: string; sessionId: string };
 type ReceiptReader = { updateIds: (ids: string[]) => void; stop: () => void };
@@ -104,27 +106,40 @@ function watchReplies({
     const read = Symbol();
     for (const id of ids) pending.set(id, read);
     const currentGeneration = AbortSignal.any([signal, generation.signal]);
-    const requestSignal = AbortSignal.any([currentGeneration, AbortSignal.timeout(15_000)]);
     try {
-      const response = await rpc.threads.groupPeerReplies(
-        { groupId, botId, messageIds: ids },
-        {
-          context,
-          signal: requestSignal,
-        },
-      );
-      if (requestSignal.aborted) return;
-      // A fresher receipt read can supersede part of a pending batch.
-      const currentIds = ids.filter((id) => pending.get(id) === read);
-      const current = new Set(currentIds);
-      const replies = new Map<string, Map<string, string>>();
-      for (const { messageId, peerBotId, repliedAt } of response) {
-        if (!current.has(messageId)) continue;
-        const times = replies.get(messageId);
-        if (times) times.set(peerBotId, repliedAt);
-        else replies.set(messageId, new Map([[peerBotId, repliedAt]]));
+      for (const delay of RECEIPT_RETRY_DELAYS_MS) {
+        if (delay) await abortableDelay(delay, currentGeneration);
+        if (currentGeneration.aborted) return;
+        const requestIds = ids.filter((id) => pending.get(id) === read);
+        if (requestIds.length === 0) return;
+        const requestSignal = AbortSignal.any([currentGeneration, AbortSignal.timeout(15_000)]);
+        let response: Awaited<ReturnType<typeof rpc.threads.groupPeerReplies>>;
+        try {
+          response = await rpc.threads.groupPeerReplies(
+            { groupId, botId, messageIds: requestIds },
+            {
+              context,
+              signal: requestSignal,
+            },
+          );
+          requestSignal.throwIfAborted();
+        } catch (error) {
+          if (currentGeneration.aborted || !isRecoverableReadError(error)) return;
+          continue;
+        }
+        // A fresher receipt read can supersede part of a pending batch.
+        const currentIds = requestIds.filter((id) => pending.get(id) === read);
+        const current = new Set(currentIds);
+        const replies = new Map<string, Map<string, string>>();
+        for (const { messageId, peerBotId, repliedAt } of response) {
+          if (!current.has(messageId)) continue;
+          const times = replies.get(messageId);
+          if (times) times.set(peerBotId, repliedAt);
+          else replies.set(messageId, new Map([[peerBotId, repliedAt]]));
+        }
+        publish(currentIds, replies, currentGeneration);
+        return;
       }
-      publish(currentIds, replies, currentGeneration);
     } finally {
       for (const id of ids) {
         if (pending.get(id) === read) pending.delete(id);

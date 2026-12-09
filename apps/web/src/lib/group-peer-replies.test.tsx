@@ -52,10 +52,84 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
+const unavailable = Object.assign(new Error("Temporarily unavailable"), { status: 503 });
+
+function receiptEvent(seq: number, replyToMessageId?: string): ProductEvent {
+  return {
+    id: `event-${seq}`,
+    spaceId: scope.spaceId,
+    threadId: "chief",
+    botId: "chief",
+    seq,
+    createdAt: time,
+    type: replyToMessageId ? "thread.message.created" : "thread.cleared",
+    payload: replyToMessageId ? { replyToMessageId } : {},
+  };
+}
+
 describe("group peer receipt lookups", () => {
+  it("retries a transient failure without waiting for the event stream to refresh", async () => {
+    vi.useFakeTimers();
+    groupPeerReplies.mockRejectedValueOnce(unavailable).mockResolvedValueOnce([reply("send-1")]);
+    await act(async () => root.render(<Probe messages={[groupSend("send-1", "chief")]} />));
+    expect(current.has("send-1")).toBe(false);
+    await act(async () => vi.runAllTimersAsync());
+    expect(groupPeerReplies).toHaveBeenCalledTimes(2);
+    expect(subscriptions).toHaveBeenCalledTimes(1);
+    expect(current.get("send-1")?.get("peer")).toBe(time);
+  });
+
+  it.each([
+    { status: 503, attempts: 3 },
+    { status: 403, attempts: 1 },
+  ])("limits retries for HTTP $status to $attempts attempts", async ({ status, attempts }) => {
+    vi.useFakeTimers();
+    groupPeerReplies.mockRejectedValue(Object.assign(new Error("Lookup failed"), { status }));
+    await act(async () => root.render(<Probe messages={[groupSend("send-1", "chief")]} />));
+    await act(async () => vi.runAllTimersAsync());
+    expect(groupPeerReplies).toHaveBeenCalledTimes(attempts);
+  });
+
+  it.each(["clear", "unmount"])("cancels a scheduled retry on %s", async (action) => {
+    vi.useFakeTimers();
+    groupPeerReplies.mockRejectedValue(unavailable);
+    await act(async () => root.render(<Probe messages={[groupSend("send-1", "chief")]} />));
+    expect(groupPeerReplies).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      if (action === "clear") subscriptions.mock.calls[0]![0].applyEvent(receiptEvent(1));
+      else root.render(null);
+    });
+    await act(async () => vi.runAllTimersAsync());
+    expect(groupPeerReplies).toHaveBeenCalledTimes(1);
+    expect(groupPeerReplies.mock.calls[0]?.[1].signal.aborted).toBe(true);
+  });
+
+  it("retries only receipts that a newer read has not superseded", async () => {
+    vi.useFakeTimers();
+    groupPeerReplies
+      .mockRejectedValueOnce(unavailable)
+      .mockResolvedValueOnce([reply("send-2")])
+      .mockResolvedValueOnce([reply("send-1")]);
+    await act(async () =>
+      root.render(
+        <Probe messages={[groupSend("send-1", "chief"), groupSend("send-2", "chief")]} />,
+      ),
+    );
+    await act(async () => subscriptions.mock.calls[0]![0].applyEvent(receiptEvent(1, "send-2")));
+    await act(async () => vi.runAllTimersAsync());
+    expect(groupPeerReplies.mock.calls.map(([input]) => input.messageIds)).toEqual([
+      ["send-1", "send-2"],
+      ["send-2"],
+      ["send-1"],
+    ]);
+    expect(current.get("send-2")?.get("peer")).toBe(time);
+    expect(current.get("send-1")?.get("peer")).toBe(time);
+  });
+
   it("publishes each sender independently and only reloads senders with changed receipt IDs", async () => {
     let resolveScout!: (result: ReturnType<typeof reply>[]) => void;
     groupPeerReplies.mockImplementation(async ({ botId, messageIds }) =>
@@ -117,38 +191,20 @@ describe("group peer receipt lookups", () => {
     );
     expect(current.get("send-1")?.get("peer")).toBe(time);
     const { applyEvent } = subscriptions.mock.calls[0]![0];
-    const event = {
-      id: "reply-event",
-      botId: "chief",
-      threadId: "chief",
-      spaceId: scope.spaceId,
-      seq: 1,
-      createdAt: time,
-    };
     let seq = 0;
-    const changed = (id: string) =>
-      applyEvent({
-        ...event,
-        seq: ++seq,
-        type: "thread.message.created",
-        payload: { replyToMessageId: id },
-      } as ProductEvent);
+    const changed = (id: string) => applyEvent(receiptEvent(++seq, id));
     await act(async () => changed("another-conversation"));
     expect(groupPeerReplies).toHaveBeenCalledTimes(1);
     await act(async () => changed("send-2"));
     expect(groupPeerReplies.mock.calls[1]?.[0].messageIds).toEqual(["send-2"]);
-    await act(async () =>
-      applyEvent({ ...event, seq: ++seq, type: "thread.cleared", payload: {} } as ProductEvent),
-    );
+    await act(async () => applyEvent(receiptEvent(++seq)));
     expect(groupPeerReplies.mock.calls[1]?.[1].signal.aborted).toBe(true);
     await act(async () => resolveLate([reply("send-2")]));
     expect(current.size).toBe(0);
     groupPeerReplies.mockResolvedValueOnce([reply("send-2")]);
     await act(async () => changed("send-2"));
     expect(current.get("send-2")?.get("peer")).toBe(time);
-    await act(async () =>
-      applyEvent({ ...event, seq: seq - 1, type: "thread.cleared", payload: {} } as ProductEvent),
-    );
+    await act(async () => applyEvent(receiptEvent(seq - 1)));
     expect(current.get("send-2")?.get("peer")).toBe(time);
   });
 });
