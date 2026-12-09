@@ -7429,6 +7429,64 @@ describe("connector read-only metadata and approval enforcement", () => {
       ]);
   });
 
+  it.each([
+    { readOtherChats: true, approvalReason: "cross_chat_history" },
+    { readOtherChats: false, approvalReason: "new_website" },
+  ])(
+    "explains a web confirmation as $approvalReason",
+    async ({ readOtherChats, approvalReason }) => {
+      const url = "https://docs.example.org/report";
+      const f = fixture({
+        name: "web_fetch",
+        builtin: true,
+        rules: readOtherChats
+          ? [{ effect: "always_allow", matchKind: "site", matchValue: "example.org" }]
+          : [],
+      });
+      if (readOtherChats) {
+        const sourceMessage = {
+          threadId: f.runRecord.threadId,
+          role: "user",
+          authorUserId: f.runRecord.userId,
+          blocks: [{ kind: "text", text: "Read the report" }],
+        };
+        Object.assign(f.runRecord, {
+          origin: "human",
+          sourceMessageId: "source-message",
+          historySourceReferences: {
+            search: [{ threadId: "other-chat", messageId: "other-message" }],
+            originals: [],
+          },
+        });
+        f.prisma.message.findUnique.mockResolvedValue(sourceMessage);
+        const grant = {
+          id: f.runRecord.id,
+          bot: { notifyOnFinish: true },
+          thread: { groupId: null },
+          origin: "human",
+          trigger: "user",
+          sourceMessage,
+        };
+        f.prisma.run.findFirst.mockResolvedValue(grant);
+      }
+      f.setCalls([{ args: { url }, executionId: "fetch-with-confirmation" }]);
+      await f.run();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+      const card = f.pauseRunForInput.mock.calls[0]![0].blocks[0];
+      expect(card).toMatchObject({
+        kind: "ask",
+        approvalReason,
+        detail: `url: ${url}`,
+        actions: [
+          { id: "allow", label: "Allow once" },
+          ...(readOtherChats ? [] : [{ id: "always", label: "Always allow example.org" }]),
+          { id: "deny", label: "Deny" },
+        ],
+      });
+      expect(JSON.stringify(card)).not.toContain("other-message");
+    },
+  );
+
   it.each(["site", "tool"] as const)(
     "requires an effect for a trusted web read with an explicit %s approval rule",
     async (matchKind) => {

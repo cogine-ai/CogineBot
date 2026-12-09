@@ -7728,6 +7728,14 @@ msgstr "This identity file has no supported fields."
 msgid "This Skill needs additional files."
 msgstr "This Skill needs additional files."
 
+#: src/components/AskCard.tsx
+msgid "This run read history from other chats, so this action still needs confirmation."
+msgstr "This run read history from other chats, so this action still needs confirmation."
+
+#: src/components/AskCard.tsx
+msgid "This website needs approval before it can be accessed."
+msgstr "This website needs approval before it can be accessed."
+
 #: src/components/BotPackageImport.tsx
 msgid "This runtime file is not used."
 msgstr "This runtime file is not used."
