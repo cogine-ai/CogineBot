@@ -5,7 +5,6 @@ import type {
   WorkPoolComment,
   WorkPoolCommentInput,
   WorkPoolItem,
-  WorkPoolPlacement,
   WorkPoolProvider,
   WorkPoolWriteGuard,
 } from "./work-pool-provider.js";
@@ -17,7 +16,6 @@ import {
   WorkPoolPlacementChanged,
   WorkPoolRequestError,
   workPoolCommentMarker,
-  workPoolPlacementFingerprint,
 } from "./work-pool-provider.js";
 
 const RECENT_COMMENTS = 5;
@@ -466,7 +464,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
     const reopen = issue?.timelineItems?.nodes.findLast(
       (event) => event?.actor?.__typename === "User",
     );
-    return this.redactItem({
+    return {
       id: node.id,
       title: content.title,
       body,
@@ -476,47 +474,13 @@ export class GitHubWorkPool implements WorkPoolProvider {
       reopenId: reopen?.id ?? null,
       comments,
       revisionComments: revisionComments.slice(-RECENT_COMMENTS),
-    });
-  }
-
-  private redactText(text: string) {
-    const redacted =
-      typeof this.#credential === "string" && this.#credential
-        ? text.replaceAll(this.#credential, "[redacted]")
-        : text;
-    return redacted.replace(INSTALLATION_TOKEN, "[redacted]");
-  }
-
-  private redactPlacement(placement: WorkPoolPlacement): WorkPoolPlacement {
-    const visible = {
-      stage: this.redactText(placement.stage),
-      stageVersion: this.redactText(placement.stageVersion),
-      owner: placement.owner && this.redactText(placement.owner),
-      ownerVersion: placement.ownerVersion && this.redactText(placement.ownerVersion),
     };
-    if (matchesWorkPoolPlacement(placement, visible)) return visible;
-    return { ...visible, placementFingerprint: workPoolPlacementFingerprint(placement) };
   }
 
-  private redactItem(item: WorkPoolItem): WorkPoolItem {
-    const redactComments = (comments: WorkPoolComment[]) =>
-      comments.map(({ id, author, body, at }) => ({
-        id: this.redactText(id),
-        author: this.redactText(author),
-        body: this.redactText(body),
-        at: this.redactText(at),
-      }));
-    return {
-      ...this.redactPlacement(item),
-      id: this.redactText(item.id),
-      title: this.redactText(item.title),
-      body: this.redactText(item.body),
-      url: this.redactText(item.url),
-      repository: item.repository && this.redactText(item.repository),
-      reopenId: item.reopenId && this.redactText(item.reopenId),
-      comments: redactComments(item.comments),
-      revisionComments: redactComments(item.revisionComments),
-    };
+  redactText(text: string) {
+    if (typeof this.#credential === "string")
+      return text.replaceAll(this.#credential, "[redacted]");
+    return text.replace(INSTALLATION_TOKEN, "[redacted]");
   }
 
   async read(itemId: string, signal: AbortSignal) {
@@ -560,7 +524,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
       node.owner === undefined
     )
       throw new WorkPoolRequestError("invalid_response");
-    return this.redactPlacement(placement(node));
+    return placement(node);
   }
 
   async setOwner(
@@ -736,8 +700,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
       signal,
       beforeSend,
     );
-    const url = addComment?.commentEdge?.node?.url;
-    return url && this.redactText(url);
+    return addComment?.commentEdge?.node?.url;
   }
 
   async comment(
@@ -764,7 +727,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
         (entry) => entry.body.endsWith(marker),
         signal,
       );
-      if (existing) return { url: this.redactText(existing.url) };
+      if (existing) return { url: existing.url };
       const url = await this.addComment(
         pullRequest.id,
         `${body}\n\n${marker}`,

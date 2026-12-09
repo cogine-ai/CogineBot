@@ -224,7 +224,9 @@ describe("GitHub App work pool transport", () => {
     try {
       const board = await appBoard(github.fetcher);
       const reads = await Promise.all([board.read("item", signal), board.read("item", signal)]);
-      expect(reads).toEqual([
+      expect(
+        reads.map((item) => item && { title: item.title, body: board.redactText(item.body) }),
+      ).toEqual([
         expect.objectContaining({ title: "Fixture issue", body: "echo [redacted]" }),
         expect.objectContaining({ body: "echo [redacted]" }),
       ]);
@@ -291,10 +293,11 @@ describe("GitHub App work pool transport", () => {
     const board = await appBoard(github.fetcher);
     const item = await board.read("item", signal);
     if (!item) throw new Error("Expected the draft card");
-    expect(item.body === "Original draft text with [redacted], [redacted], and [redacted].").toBe(
-      true,
-    );
-    expect(item.owner === "[redacted]").toBe(true);
+    expect(
+      board.redactText(item.body) ===
+        "Original draft text with [redacted], [redacted], and [redacted].",
+    ).toBe(true);
+    expect(board.redactText(item.owner ?? "") === "[redacted]").toBe(true);
     const comment = { key: "c".repeat(64), author: "Code", body: "Completed" };
     const guard = { expected: item, check: async () => {} };
     await board.comment("item", comment, guard, signal);

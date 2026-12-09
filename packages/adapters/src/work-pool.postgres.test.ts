@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { HOLDING_TRIGGER, WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { createDb } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
@@ -12,25 +12,31 @@ import { isWorkPoolTool } from "./work-pool-tools.js";
 const runPostgres = process.env.VERIFY_DATABASE === "1" && Boolean(process.env.DATABASE_URL);
 const describePostgres = describe.skipIf(!runPostgres);
 
-describePostgres("Shared GitHub Projects board", () => {
+describePostgres.each(["token", "app"])("GitHub Projects board (%s)", (mode) => {
   it("lets any Bot read and comment across stages and deduplicates repeated comments", async () => {
     const { prisma, pool } = createDb(process.env.DATABASE_URL!);
     const spaceId = randomUUID();
     const organizationId = randomUUID();
     const userId = randomUUID();
+    const credential = `ghs_${randomBytes(18).toString("hex")}`;
+    const repository = `fixture/ghs_${randomBytes(18).toString("hex")}`;
+    const checkoutDirectory = "/checkouts/fixture";
     const config = parseWorkPoolConfig({
       organization: `fixture-pool-${spaceId.slice(0, 8)}`,
       projectNumber: 7,
       spaceId,
       bots: { product: "Product", development: "Coding", review: "Review", testing: "Testing" },
-      repositories: { "fixture/repo": "/checkouts/fixture" },
+      repositories: { [repository]: checkoutDirectory },
       maxItemsPerBot: 1,
       intervalSeconds: 1,
       scanIntervalMinutes: 10,
       unclaimedFallbackMinutes: 30,
     });
     const { stages } = config;
-    const fakeToken = "placeholder-fixture-token";
+    const auth =
+      mode === "app"
+        ? async () => ({ accessToken: credential, expiresAt: new Date(Date.now() + 3_600_000) })
+        : credential;
     const project = {
       id: "project-pool",
       url: "https://github.com/orgs/fixture/projects/7",
@@ -56,9 +62,9 @@ describePostgres("Shared GitHub Projects board", () => {
         },
         id: `content-${id}`,
         title: `Card ${id}`,
-        body: `Body ${id}\nPR: https://github.com/fixture/repo/pull/${id}`,
-        url: `https://github.com/fixture/repo/issues/${id}`,
-        repository: { nameWithOwner: "fixture/repo" },
+        body: `Body ${id}\nPR: https://github.com/${repository}/pull/${id}\nCredential echo ${credential}`,
+        url: `https://github.com/${repository}/issues/${id}`,
+        repository: { nameWithOwner: repository },
         comments: {
           totalCount: 0,
           pageInfo: { hasPreviousPage: false, startCursor: null as string | null },
@@ -159,7 +165,7 @@ describePostgres("Shared GitHub Projects board", () => {
 
     const work = createWorkPoolTools({
       config,
-      provider: new GitHubWorkPool(config, fakeToken, fakeGitHub),
+      provider: new GitHubWorkPool(config, auth, fakeGitHub),
       prisma,
       events,
     });
@@ -175,7 +181,12 @@ describePostgres("Shared GitHub Projects board", () => {
         },
       });
       await prisma.organization.create({
-        data: { id: organizationId, name: "Fixture", slug: organizationId, createdAt: new Date() },
+        data: {
+          id: organizationId,
+          name: "Fixture",
+          slug: organizationId,
+          createdAt: new Date(),
+        },
       });
       await prisma.member.create({
         data: { id: randomUUID(), organizationId, userId, role: "owner", createdAt: new Date() },
@@ -272,6 +283,7 @@ describePostgres("Shared GitHub Projects board", () => {
         makeItem("102", stages.done),
         makeItem("103", stages.review),
       );
+      items[0]!.owner = { text: credential };
       const workPoolKey = { poolId, itemId: "101" };
       await prisma.workPoolDispatch.create({
         data: {
@@ -289,8 +301,13 @@ describePostgres("Shared GitHub Projects board", () => {
       expect(await work.tool(general, "work_pool_list", {})).toMatchObject({
         items: items.map(({ id, stage }) => ({ itemId: id, stage: stage.name })),
       });
+      const displayRepository = mode === "app" ? "fixture/[redacted]" : repository;
       expect(await work.tool(general, "work_pool_read", { itemId: "101" })).toMatchObject({
         stage: stages.testing,
+        owner: "[redacted]",
+        checkoutDirectory,
+        repository: displayRepository,
+        body: `Body 101\nPR: https://github.com/${displayRepository}/pull/101\nCredential echo [redacted]`,
       });
       const comment = { itemId: "101", body: "Checked it." };
       expect(await work.tool(coding, "work_pool_comment", comment)).toMatchObject({
@@ -329,7 +346,7 @@ describePostgres("Shared GitHub Projects board", () => {
       ).toHaveProperty("error");
       expect(await prisma.run.count({ where: { spaceId, trigger: WORK_POOL_TRIGGER } })).toBe(0);
       publicProject = true;
-      const publicProvider = new GitHubWorkPool(config, fakeToken, fakeGitHub);
+      const publicProvider = new GitHubWorkPool(config, auth, fakeGitHub);
       await expect(publicProvider.list(AbortSignal.timeout(1000))).rejects.toThrow(
         "requires a private GitHub Project",
       );
