@@ -705,6 +705,7 @@ export const appContract = {
         threadTarget.safeExtend({
           cursor: z.number().int().min(-1),
           includeRunActivity: z.boolean().optional(),
+          peerReceiptChangesOnly: z.boolean().optional(),
         }),
       )
       .output(eventIterator(ProductEventSchema)),

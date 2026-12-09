@@ -882,6 +882,71 @@ test("a group receipt retries an unavailable lookup while its event stream stays
   await captureScreenshot(page, testInfo, "group-reply-after-retry");
 });
 
+test("a slow receipt stream does not delay a stored reply in a reopened group", async ({
+  page,
+}, testInfo) => {
+  const fixture = await setupGroupReplyHistory(page, "slow-replay");
+  const { sendId } = await seedGroupReplyHistory({
+    ...fixture,
+    newerMessages: 100,
+    hasReply: false,
+  });
+  const release = Promise.withResolvers<void>();
+  const receiptStream = (request: Request) =>
+    request.url().endsWith("/rpc/threads/subscribeGroupPeerReplies");
+  await page.route("**/rpc/threads/subscribeGroupPeerReplies", async (route) => {
+    await release.promise;
+    await route.continue();
+  });
+  const opening = page.waitForRequest(receiptStream);
+  let acknowledged = false;
+  const response = page
+    .waitForResponse((candidate) => receiptStream(candidate.request()))
+    .then((value) => {
+      acknowledged = true;
+      return value;
+    });
+  const initial = page.waitForResponse(
+    (candidate) => candidate.url().endsWith("/rpc/threads/groupPeerReplies") && candidate.ok(),
+  );
+  try {
+    await page.clock.install();
+    await page.goto(`/app/g/${fixture.groupId}`);
+    await opening;
+    await initial;
+    const chip = groupReceipt(page, sendId);
+    await expect(chip).toHaveAccessibleName("Messaged Researcher. Done");
+    const { db, createThreadMessageInTransaction } = await openPeerFixtureDatabase();
+    try {
+      await db.prisma.$transaction((tx) =>
+        createThreadMessageInTransaction(tx, {
+          threadId: fixture.directThreadId,
+          role: "user",
+          replyToMessageId: sendId,
+          blocks: [
+            {
+              kind: "bot_message_received",
+              fromBotId: fixture.peerId,
+              fromBotName: "Researcher",
+              text: storedGroupReply,
+            },
+          ],
+        }),
+      );
+    } finally {
+      await db.prisma.$disconnect();
+      await db.pool.end();
+    }
+    await page.clock.fastForward(21_000);
+    await expect(chip).toHaveAccessibleName(/^Messaged Researcher\. Replied /);
+    expect(acknowledged).toBe(false);
+    await captureScreenshot(page, testInfo, "group-reply-before-slow-stream-connects");
+  } finally {
+    release.resolve();
+  }
+  expect((await response).ok()).toBe(true);
+});
+
 test("clearing a direct chat in another tab invalidates a pending group receipt lookup", async ({
   page,
   context,

@@ -84,7 +84,7 @@ describe("group peer receipt lookups", () => {
     groupPeerReplies.mockRejectedValueOnce(unavailable).mockResolvedValueOnce([reply("send-1")]);
     await act(async () => root.render(<Probe messages={[groupSend("send-1", "chief")]} />));
     expect(current.has("send-1")).toBe(false);
-    await act(async () => vi.runAllTimersAsync());
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
     expect(groupPeerReplies).toHaveBeenCalledTimes(2);
     expect(subscriptions).toHaveBeenCalledTimes(1);
     expect(current.get("send-1")?.get("peer")).toBe(time);
@@ -97,7 +97,7 @@ describe("group peer receipt lookups", () => {
     vi.useFakeTimers();
     groupPeerReplies.mockRejectedValue(Object.assign(new Error("Lookup failed"), { status }));
     await act(async () => root.render(<Probe messages={[groupSend("send-1", "chief")]} />));
-    await act(async () => vi.runAllTimersAsync());
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
     expect(groupPeerReplies).toHaveBeenCalledTimes(attempts);
   });
 
@@ -110,7 +110,7 @@ describe("group peer receipt lookups", () => {
       if (action === "clear") subscriptions.mock.calls[0]![0].onEvent(receiptEvent(1));
       else root.render(null);
     });
-    await act(async () => vi.runAllTimersAsync());
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
     expect(groupPeerReplies).toHaveBeenCalledTimes(1);
     expect(groupPeerReplies.mock.calls[0]?.[1].signal.aborted).toBe(true);
   });
@@ -127,7 +127,7 @@ describe("group peer receipt lookups", () => {
       ),
     );
     await act(async () => subscriptions.mock.calls[0]![0].onEvent(receiptEvent(1, "send-2")));
-    await act(async () => vi.runAllTimersAsync());
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
     expect(groupPeerReplies.mock.calls.map(([input]) => input.messageIds)).toEqual([
       ["send-1", "send-2"],
       ["send-2"],
@@ -202,6 +202,7 @@ describe("group peer receipt lookups", () => {
       messageIds.filter((id: string) => !cleared.has(id)).map(reply),
     );
     await act(async () => root.render(<Probe messages={messages} memberIds={members} />));
+    subscriptions.mock.calls[0]![0].onHeartbeat?.();
     const sources = (index: number) => subscribeGroupPeerReplies.mock.calls[index]![0].sources;
     expect(sources(0)).toHaveLength(20);
     expect(current.get("send-history-10")?.get("peer")).toBe(time);
@@ -220,12 +221,128 @@ describe("group peer receipt lookups", () => {
     );
     expect(current.has("send-history-10")).toBe(false);
     expect(current.get("send-member-0")?.get("peer")).toBe(time);
-    await act(async () => vi.advanceTimersByTimeAsync(40_000));
+    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    subscriptions.mock.calls[2]![0].onHeartbeat?.();
+    await act(async () => vi.advanceTimersByTimeAsync(20_000));
     expect(sources(3).at(-1)).toEqual({ botId: "history-10", cursor: 3 });
     expect(current.has("send-history-10")).toBe(false);
     await act(async () => root.render(null));
     await act(async () => vi.advanceTimersByTimeAsync(20_000));
     expect(subscribeGroupPeerReplies).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([21_000, null])(
+    "recovers a 21-sender group when the first frame is %s",
+    async (frameMs) => {
+      vi.useFakeTimers();
+      const members = Array.from({ length: 10 }, (_, index) => `member-${index}`);
+      const history = Array.from({ length: 11 }, (_, index) => `history-${index}`);
+      let received = false;
+      let inFlight = 0;
+      let peak = 0;
+      const connections: AbortSignal[] = [];
+      const stored = new Set(["send-member-0", "send-history-10"]);
+      const delivered: string[] = [];
+      subscribeGroupPeerReplies.mockImplementation((_request, { signal }) => {
+        expect(connections.every((connection) => connection.aborted)).toBe(true);
+        connections.push(signal);
+      });
+      groupPeerReplies.mockImplementation(async ({ messageIds }) => {
+        if (!received) return [];
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        inFlight--;
+        return messageIds.filter((id: string) => stored.has(id)).map(reply);
+      });
+      subscriptions.mockImplementation(async ({ loadInitial, subscribe, onEvent, signal }) => {
+        await loadInitial();
+        await subscribe();
+        const sources = subscribeGroupPeerReplies.mock.calls.at(-1)?.[0].sources;
+        if (frameMs === null) return;
+        setTimeout(() => {
+          if (signal.aborted) return;
+          for (const { botId } of sources) {
+            if (botId !== "member-0" && botId !== "history-10") continue;
+            delivered.push(botId);
+            onEvent({ ...receiptEvent(3, `send-${botId}`), botId, threadId: botId });
+          }
+        }, frameMs);
+      });
+      const messages = [...history, ...members].map((botId) => groupSend(`send-${botId}`, botId));
+      await act(async () => root.render(<Probe messages={messages} memberIds={members} />));
+      expect(current.size).toBe(0);
+      received = true;
+      await act(async () => vi.advanceTimersByTimeAsync(59_000));
+      expect(current.get("send-member-0")?.get("peer")).toBe(time);
+      expect(current.get("send-history-10")?.get("peer")).toBe(time);
+      expect(peak).toBeLessThanOrEqual(4);
+      const second = subscribeGroupPeerReplies.mock.calls[1]![0].sources;
+      expect(second).toContainEqual({ botId: "member-0", cursor: frameMs ? 3 : 0 });
+      expect(second).toContainEqual({ botId: "history-10", cursor: 0 });
+      expect(delivered).toEqual(frameMs ? ["member-0", "member-0", "history-10"] : []);
+      const readCount = groupPeerReplies.mock.calls.length;
+      await act(async () => root.render(null));
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(groupPeerReplies).toHaveBeenCalledTimes(readCount);
+      expect(connections.every((connection) => connection.aborted)).toBe(true);
+    },
+  );
+
+  it.each([400, 404])(
+    "does not retry a shared subscription rejected with HTTP %s",
+    async (status) => {
+      vi.useFakeTimers();
+      let signal: AbortSignal | undefined;
+      let stored = false;
+      groupPeerReplies.mockImplementation(async () => (stored ? [reply("send-1")] : []));
+      subscribeGroupPeerReplies.mockRejectedValue(
+        Object.assign(new Error("Unsupported"), { status }),
+      );
+      subscriptions.mockImplementation(async ({ loadInitial, subscribe, signal: lifetime }) => {
+        signal = lifetime;
+        await loadInitial();
+        await expect(subscribe()).rejects.toMatchObject({ status });
+      });
+      await act(async () => root.render(<Probe messages={[groupSend("send-1", "chief")]} />));
+      expect(signal?.aborted).toBe(true);
+      stored = true;
+      await act(async () => vi.advanceTimersByTimeAsync(59_000));
+      expect(subscribeGroupPeerReplies).toHaveBeenCalledTimes(1);
+      expect(current.get("send-1")?.get("peer")).toBe(time);
+    },
+  );
+
+  it("keeps delayed recovery snapshots from restoring a cleared receipt", async () => {
+    vi.useFakeTimers();
+    let resolveDelayed!: (replies: ReturnType<typeof reply>[]) => void;
+    const delayed = new Promise<ReturnType<typeof reply>[]>((resolve) => {
+      resolveDelayed = resolve;
+    });
+    groupPeerReplies.mockResolvedValueOnce([]).mockImplementationOnce(() => delayed);
+    await act(async () => root.render(<Probe messages={[groupSend("send-1", "chief")]} />));
+    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    expect(groupPeerReplies).toHaveBeenCalledTimes(2);
+    await act(async () => subscriptions.mock.calls[0]![0].onEvent(receiptEvent(7)));
+    expect(groupPeerReplies.mock.calls[1]![1].signal.aborted).toBe(true);
+    await act(async () => resolveDelayed([reply("send-1")]));
+    expect(current.has("send-1")).toBe(false);
+  });
+
+  it("checks one bounded batch at a time for a sender with multiple receipt pages", async () => {
+    vi.useFakeTimers();
+    const ids = Array.from({ length: 101 }, (_, index) => `send-${index}`);
+    await act(async () =>
+      root.render(<Probe messages={ids.map((id) => groupSend(id, "chief"))} />),
+    );
+    groupPeerReplies.mockImplementation(async ({ messageIds }) =>
+      messageIds.includes("send-100") ? [reply("send-100")] : [],
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(40_000));
+    expect(groupPeerReplies.mock.calls.slice(2).map(([input]) => input.messageIds.length)).toEqual([
+      100, 1,
+    ]);
+    expect(current.get("send-100")?.get("peer")).toBe(time);
   });
 
   it("bounds each request by receipt count and publishes other batches while one is delayed", async () => {

@@ -1448,9 +1448,12 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         listHistorySources(deps.prisma, context.actor, input.references),
       ),
       subscribe: authed.threads.subscribe.handler(async function* ({ context, input }) {
-        const target = await resolveThreadTarget(deps.prisma, context.actor, input);
+        const target = await resolveThreadTarget(deps.prisma, context.actor, input, {
+          includeArchived: input.peerReceiptChangesOnly,
+        });
         yield* followFrames(context, target, [{ target, cursor: input.cursor }], {
           includeRunActivity: input.includeRunActivity,
+          receiptChangesOnly: input.peerReceiptChangesOnly,
         });
       }),
       subscribeGroupPeerReplies: authed.threads.subscribeGroupPeerReplies.handler(async function* ({

@@ -1409,7 +1409,7 @@ describe("thread stream authorization", () => {
     const client = createRouterClient(createRouter(deps), {
       context: { actor, stillAuthorized },
     });
-    return { client, emit, follow, stillAuthorized };
+    return { client, emit, follow, stillAuthorized, findBot: prisma.bot.findFirst };
   }
 
   it("stops delivering a busy thread once the session is revoked", async () => {
@@ -1460,6 +1460,31 @@ describe("thread stream authorization", () => {
       await next;
       await stream.return?.(undefined);
     }
+  });
+
+  it("preserves the older Web receipt subscription and filters its direct conversation", async () => {
+    const { client, emit, findBot } = threadStream();
+    const stream = await client.threads.subscribe({
+      botId: "bot-1",
+      cursor: -1,
+      peerReceiptChangesOnly: true,
+    });
+    const next = stream.next();
+    emit(1, "ordinary direct conversation");
+    emit(2, "reply", {
+      payload: {
+        replyToMessageId: "group-send",
+        blocks: [{ kind: "bot_message_received", text: "Reply" }],
+      },
+    });
+    expect((await next).value).toMatchObject({ seq: 2, type: "thread.message.created" });
+    expect(findBot).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "bot-1", spaceId: "workspace-1", userId: "user-1" } }),
+    );
+    const cleared = stream.next();
+    emit(3, "clear", { type: "thread.cleared", payload: { cancelledRunIds: ["run-1"] } });
+    expect((await cleared).value?.payload).toEqual({});
+    await stream.return?.(undefined);
   });
 
   it("keeps one group receipt stream for two senders and projects only receipt changes", async () => {

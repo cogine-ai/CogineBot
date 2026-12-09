@@ -13,13 +13,16 @@ type ReplyTimes = ReadonlyMap<string, ReadonlyMap<string, string>>;
 const NO_REPLIES: ReplyTimes = new Map();
 const RECEIPT_RETRY_DELAYS_MS = [0, 250, 1_000];
 const RECEIPT_HISTORY_ROTATION_MS = 20_000;
+const RECEIPT_MAX_WINDOW_MS = 30_000;
+const RECEIPT_REPLAY_GRACE_MS = 5_000;
+const RECEIPT_RECOVERY_CONCURRENCY = 4;
 
 type GroupScope = { groupId: string; spaceId: string; sessionId: string };
 type PublishReplies = (ids: string[], replies: ReplyTimes, signal: AbortSignal) => void;
 type ReceiptReader = {
   cursor: () => number | undefined;
   applyEvent: (event: ProductEvent) => void;
-  refresh: () => Promise<void>;
+  recover: () => Promise<void>;
   updateIds: (ids: string[]) => void;
   stop: () => void;
 };
@@ -85,12 +88,36 @@ export function useGroupPeerReplies(
 function observeGroupReceipts(groupId: string, spaceId: string, publish: PublishReplies) {
   const readers = new Map<string, ReceiptReader>();
   let activeReaders = new Map<string, ReceiptReader>();
+  let activeRotating = false;
+  let streamAvailable = true;
+  const recoveryQueue = new Set<ReceiptReader>();
+  const recovering = new Set<ReceiptReader>();
   let currentMembers = new Set<string>();
   let historyPage = 0;
   let rotation: ReturnType<typeof setTimeout> | undefined;
   let stopSubscription: (() => void) | undefined;
   let scheduled = false;
   let stopped = false;
+  const drainRecovery = () => {
+    while (!stopped && recoveryQueue.size && recovering.size < RECEIPT_RECOVERY_CONCURRENCY) {
+      const reader = recoveryQueue.values().next().value!;
+      recoveryQueue.delete(reader);
+      recovering.add(reader);
+      void reader
+        .recover()
+        .catch(() => {})
+        .finally(() => {
+          recovering.delete(reader);
+          drainRecovery();
+        });
+    }
+  };
+  const recover = (sources: Iterable<ReceiptReader>) => {
+    for (const reader of sources) {
+      if (!recovering.has(reader)) recoveryQueue.add(reader);
+    }
+    drainRecovery();
+  };
   const syncSubscription = () => {
     if (scheduled || stopped) return;
     scheduled = true;
@@ -109,33 +136,80 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
         const pageSize = GROUP_PEER_REPLY_SOURCE_LIMIT - pinned.length;
         const offset = (historyPage % Math.ceil(history.length / pageSize)) * pageSize;
         sources = [...pinned, ...history.slice(offset, offset + pageSize)];
-        // Advance even when visible receipt events keep the stream busy between heartbeats.
-        rotation ??= setTimeout(() => {
-          rotation = undefined;
-          historyPage++;
-          syncSubscription();
-        }, RECEIPT_HISTORY_ROTATION_MS);
       } else {
-        clearTimeout(rotation);
-        rotation = undefined;
         historyPage = 0;
       }
       if (
+        rotating === activeRotating &&
         sources.length === activeReaders.size &&
         sources.every(([botId, reader]) => activeReaders.get(botId) === reader)
       )
         return;
       const previous = activeReaders;
+      clearTimeout(rotation);
       stopSubscription?.();
       activeReaders = new Map(sources);
-      stopSubscription = sources.length
-        ? subscribeToGroupReceipts(groupId, spaceId, activeReaders)
-        : undefined;
+      activeRotating = rotating;
+      stopSubscription = undefined;
+      if (!sources.length) return;
+      const current = activeReaders;
+      const startedAt = Date.now();
+      let firstFrameAt: number | undefined;
+      let recovered = false;
+      const nextRotation = () =>
+        Math.min(
+          startedAt + RECEIPT_MAX_WINDOW_MS,
+          firstFrameAt === undefined
+            ? Infinity
+            : Math.max(
+                startedAt + RECEIPT_HISTORY_ROTATION_MS,
+                firstFrameAt + RECEIPT_REPLAY_GRACE_MS,
+              ),
+        );
+      const schedule = (at: number) => {
+        clearTimeout(rotation);
+        rotation = setTimeout(onDeadline, Math.max(0, at - Date.now()));
+      };
+      const onDeadline = () => {
+        if (stopped || activeReaders !== current) return;
+        if (firstFrameAt === undefined && (!recovered || !rotating)) {
+          recovered = true;
+          recover(current.values());
+        }
+        if (!rotating) {
+          if (firstFrameAt === undefined) schedule(Date.now() + RECEIPT_HISTORY_ROTATION_MS);
+          return;
+        }
+        const at = nextRotation();
+        if (Date.now() < at) schedule(at);
+        else {
+          historyPage++;
+          syncSubscription();
+        }
+      };
+      schedule(startedAt + RECEIPT_HISTORY_ROTATION_MS);
+      if (streamAvailable) {
+        stopSubscription = subscribeToGroupReceipts(groupId, spaceId, current, {
+          onFrame: () => {
+            if (activeReaders !== current || firstFrameAt !== undefined) return;
+            firstFrameAt = Date.now();
+            if (rotating) schedule(nextRotation());
+            else clearTimeout(rotation);
+          },
+          onReconnect: () => recover(current.values()),
+          onUnsupported: () => {
+            streamAvailable = false;
+            recover(current.values());
+          },
+        });
+      }
       if (rotating && previous.size) {
         // Reconcile a returning historical sender even if its event replay is still catching up.
-        for (const [botId, reader] of sources) {
-          if (!currentMembers.has(botId) && !previous.has(botId)) void reader.refresh();
-        }
+        recover(
+          sources
+            .filter(([botId]) => !currentMembers.has(botId) && !previous.has(botId))
+            .map(([, reader]) => reader),
+        );
       }
     });
   };
@@ -144,6 +218,7 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
       currentMembers = members;
       for (const [botId, reader] of readers) {
         if (targets.has(botId)) continue;
+        recoveryQueue.delete(reader);
         reader.stop();
         readers.delete(botId);
       }
@@ -167,6 +242,7 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
     },
     stop: () => {
       stopped = true;
+      recoveryQueue.clear();
       clearTimeout(rotation);
       stopSubscription?.();
       for (const reader of readers.values()) reader.stop();
@@ -178,6 +254,7 @@ function subscribeToGroupReceipts(
   groupId: string,
   spaceId: string,
   readers: Map<string, ReceiptReader>,
+  callbacks: { onFrame: () => void; onReconnect: () => void; onUnsupported: () => void },
 ) {
   const abort = new AbortController();
   let connection: AbortController | undefined;
@@ -188,25 +265,39 @@ function subscribeToGroupReceipts(
     loadInitial: async () => anchor,
     loadHead: async () => anchor,
     currentSnapshot: () => anchor,
-    refresh: async () => {
-      for (const reader of readers.values()) void reader.refresh();
-    },
-    subscribe: () => {
+    refresh: async () => callbacks.onReconnect(),
+    subscribe: async () => {
       connection?.abort();
       connection = new AbortController();
-      return rpc.threads.subscribeGroupPeerReplies(
-        {
-          groupId,
-          sources: [...readers].map(([botId, reader]) => ({
-            botId,
-            cursor: reader.cursor() ?? -1,
-          })),
-        },
-        { context: { spaceId }, signal: AbortSignal.any([abort.signal, connection.signal]) },
-      );
+      try {
+        return await rpc.threads.subscribeGroupPeerReplies(
+          {
+            groupId,
+            sources: [...readers].map(([botId, reader]) => ({
+              botId,
+              cursor: reader.cursor() ?? -1,
+            })),
+          },
+          { context: { spaceId }, signal: AbortSignal.any([abort.signal, connection.signal]) },
+        );
+      } catch (error) {
+        const status = error instanceof Error ? (error as { status?: number }).status : undefined;
+        if (!abort.signal.aborted && (status === 400 || status === 404)) {
+          abort.abort();
+          callbacks.onUnsupported();
+        }
+        throw error;
+      }
     },
     applyEvent: () => {},
-    onEvent: (event) => readers.get(event.botId)?.applyEvent(event),
+    onHeartbeat: () => {
+      if (!abort.signal.aborted) callbacks.onFrame();
+    },
+    onEvent: (event) => {
+      if (abort.signal.aborted) return;
+      callbacks.onFrame();
+      readers.get(event.botId)?.applyEvent(event);
+    },
   });
   return () => abort.abort();
 }
@@ -234,6 +325,7 @@ function watchReplies({
   let head: Awaited<ReturnType<typeof rpc.threads.head>> | null = null;
   const pending = new Map<string, symbol>();
   let generation = new AbortController();
+  let recoveryOffset = 0;
 
   const readBatch = async (ids: string[]) => {
     const read = Symbol();
@@ -306,7 +398,16 @@ function watchReplies({
   })();
   return {
     cursor: () => head?.cursor,
-    refresh,
+    recover: async () => {
+      if (signal.aborted || matched.size === 0) return;
+      const ids = [...matched];
+      const offset = recoveryOffset % ids.length;
+      recoveryOffset =
+        offset + GROUP_PEER_REPLY_BATCH_SIZE >= ids.length
+          ? 0
+          : offset + GROUP_PEER_REPLY_BATCH_SIZE;
+      await readBatch(ids.slice(offset, offset + GROUP_PEER_REPLY_BATCH_SIZE));
+    },
     applyEvent: (event) => {
       if (signal.aborted || !head || event.threadId !== head.threadId || event.seq <= head.cursor)
         return;
