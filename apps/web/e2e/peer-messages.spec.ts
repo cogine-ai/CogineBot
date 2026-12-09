@@ -535,6 +535,7 @@ async function seedGroupReplyHistory({
   directThreadId,
   botId,
   peerId,
+  peerName = "Researcher",
   newerMessages,
   hasReply,
   hasOlderReply = false,
@@ -543,6 +544,7 @@ async function seedGroupReplyHistory({
   directThreadId: string;
   botId: string;
   peerId: string;
+  peerName?: string;
   newerMessages: number;
   hasReply: boolean;
   hasOlderReply?: boolean;
@@ -559,7 +561,7 @@ async function seedGroupReplyHistory({
             {
               kind: "bot_message_sent",
               toBotId: peerId,
-              toBotName: "Researcher",
+              toBotName: peerName,
               text,
               deliveryStatus: "completed",
             },
@@ -571,7 +573,7 @@ async function seedGroupReplyHistory({
           role: "user",
           replyToMessageId,
           blocks: [
-            { kind: "bot_message_received", fromBotId: peerId, fromBotName: "Researcher", text },
+            { kind: "bot_message_received", fromBotId: peerId, fromBotName: peerName, text },
           ],
         });
       if (hasOlderReply) {
@@ -768,6 +770,76 @@ test("a group receipt finds a linked reply behind 10,000 direct messages without
       messageIds: [sendId],
     }),
   ).toEqual([]);
+});
+
+test("two group receipt senders share one open stream and the direct chat keeps its subscription", async ({
+  page,
+}, testInfo) => {
+  const fixture = await setupGroupReplyHistory(page, "shared-stream");
+  const { threadId: peerThreadId } = await rpc<ThreadSnapshot>(page, "threads/get", {
+    botId: fixture.peerId,
+  });
+  const first = await seedGroupReplyHistory({ ...fixture, newerMessages: 1, hasReply: true });
+  const second = await seedGroupReplyHistory({
+    ...fixture,
+    botId: fixture.peerId,
+    peerId: fixture.botId,
+    peerName: "Chief",
+    directThreadId: peerThreadId,
+    newerMessages: 1,
+    hasReply: true,
+  });
+  const active = new Set<Request>();
+  const groupReceiptStream = (request: Request) =>
+    request.url().endsWith("/rpc/threads/subscribeGroupPeerReplies");
+  page.on("request", (request) => {
+    if (groupReceiptStream(request)) active.add(request);
+  });
+  page.on("requestfinished", (request) => active.delete(request));
+  page.on("requestfailed", (request) => active.delete(request));
+  const shared = page.waitForResponse((response) => {
+    const request = response.request();
+    if (!groupReceiptStream(request)) return false;
+    const botIds = request
+      .postDataJSON()
+      ?.json?.sources?.map(({ botId }: { botId: string }) => botId);
+    return (
+      botIds?.length === 2 && botIds.includes(fixture.botId) && botIds.includes(fixture.peerId)
+    );
+  });
+  await page.goto(`/app/g/${fixture.groupId}`);
+  await expect(groupReceipt(page, first.sendId)).toHaveAccessibleName(
+    /^Messaged Researcher\. Replied /,
+  );
+  await expect(groupReceipt(page, second.sendId)).toHaveAccessibleName(
+    /^Messaged Chief\. Replied /,
+  );
+  expect((await shared).ok()).toBe(true);
+  await expect.poll(() => active.size).toBe(1);
+  await captureScreenshot(page, testInfo, "group-receipts-share-one-stream");
+
+  const direct = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/rpc/threads/subscribe") &&
+      response.request().postDataJSON()?.json?.botId === fixture.botId,
+  );
+  await page.getByTestId("bots-sidebar").locator(`[data-roster-bot-id="${fixture.botId}"]`).click();
+  await expect(page).toHaveURL(fixture.directUrl);
+  expect((await direct).ok()).toBe(true);
+  await expect.poll(() => active.size).toBe(0);
+
+  const replacement = await rpc<{ id: string }>(page, "bots/create", { name: "Reviewer" });
+  await rpc(page, "groups/update", {
+    groupId: fixture.groupId,
+    botIds: [fixture.botId, replacement.id],
+    expectedBotIds: [fixture.botId, fixture.peerId],
+  });
+  await rpc(page, "bots/archive", { botId: fixture.peerId });
+  await page.goto(`/app/g/${fixture.groupId}`);
+  await expect(groupReceipt(page, second.sendId)).toHaveAccessibleName(
+    /^Messaged Chief\. Replied /,
+  );
+  await captureScreenshot(page, testInfo, "group-reply-from-an-archived-sender");
 });
 
 test("a group receipt retries an unavailable lookup while its event stream stays open", async ({

@@ -1,5 +1,9 @@
 import type { ProductEvent, ThreadMessage } from "@rakazo/contracts";
-import { GROUP_PEER_REPLY_BATCH_SIZE } from "@rakazo/contracts";
+import {
+  GROUP_MEMBER_MAX,
+  GROUP_PEER_REPLY_BATCH_SIZE,
+  GROUP_PEER_REPLY_SOURCE_LIMIT,
+} from "@rakazo/contracts";
 import { abortableDelay, runThreadSubscription } from "@rakazo/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isRecoverableReadError } from "./bootstrap";
@@ -8,6 +12,7 @@ import { rpc } from "./rpc";
 type ReplyTimes = ReadonlyMap<string, ReadonlyMap<string, string>>;
 const NO_REPLIES: ReplyTimes = new Map();
 const RECEIPT_RETRY_DELAYS_MS = [0, 250, 1_000];
+const RECEIPT_HISTORY_ROTATION_MS = 20_000;
 
 type GroupScope = { groupId: string; spaceId: string; sessionId: string };
 type PublishReplies = (ids: string[], replies: ReplyTimes, signal: AbortSignal) => void;
@@ -22,6 +27,7 @@ type ReceiptReader = {
 export function useGroupPeerReplies(
   group: GroupScope | undefined,
   messages: readonly ThreadMessage[],
+  memberIds?: readonly string[],
 ): ReplyTimes {
   const { groupId, spaceId, sessionId } = group ?? {};
   const scope =
@@ -38,6 +44,7 @@ export function useGroupPeerReplies(
     }
     return JSON.stringify([...byBot]);
   }, [messages, scope]);
+  const memberKey = JSON.stringify(memberIds ?? []);
   const [loaded, setLoaded] = useState<{ scope: string; replies: ReplyTimes }>();
   const observer = useRef<ReturnType<typeof observeGroupReceipts> | undefined>(undefined);
   useEffect(() => {
@@ -69,8 +76,8 @@ export function useGroupPeerReplies(
       const replies = new Map([...current.replies].filter(([id]) => visibleIds.has(id)));
       return replies.size === current.replies.size ? current : { scope, replies };
     });
-    observer.current?.updateTargets(targets);
-  }, [scope, key]);
+    observer.current?.updateTargets(targets, new Set(JSON.parse(memberKey) as string[]));
+  }, [scope, key, memberKey]);
 
   return scope && loaded?.scope === scope ? loaded.replies : NO_REPLIES;
 }
@@ -78,6 +85,9 @@ export function useGroupPeerReplies(
 function observeGroupReceipts(groupId: string, spaceId: string, publish: PublishReplies) {
   const readers = new Map<string, ReceiptReader>();
   let activeReaders = new Map<string, ReceiptReader>();
+  let currentMembers = new Set<string>();
+  let historyPage = 0;
+  let rotation: ReturnType<typeof setTimeout> | undefined;
   let stopSubscription: (() => void) | undefined;
   let scheduled = false;
   let stopped = false;
@@ -87,21 +97,51 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
     queueMicrotask(() => {
       scheduled = false;
       if (stopped) return;
-      const sources = [...readers].filter(([, reader]) => reader.cursor() !== undefined);
+      const ready = [...readers].filter(([, reader]) => reader.cursor() !== undefined);
+      let sources = ready;
+      const rotating = ready.length > GROUP_PEER_REPLY_SOURCE_LIMIT;
+      if (rotating) {
+        const pinned = ready
+          .filter(([botId]) => currentMembers.has(botId))
+          .slice(0, GROUP_MEMBER_MAX);
+        const pinnedIds = new Set(pinned.map(([botId]) => botId));
+        const history = ready.filter(([botId]) => !pinnedIds.has(botId));
+        const pageSize = GROUP_PEER_REPLY_SOURCE_LIMIT - pinned.length;
+        const offset = (historyPage % Math.ceil(history.length / pageSize)) * pageSize;
+        sources = [...pinned, ...history.slice(offset, offset + pageSize)];
+        // Advance even when visible receipt events keep the stream busy between heartbeats.
+        rotation ??= setTimeout(() => {
+          rotation = undefined;
+          historyPage++;
+          syncSubscription();
+        }, RECEIPT_HISTORY_ROTATION_MS);
+      } else {
+        clearTimeout(rotation);
+        rotation = undefined;
+        historyPage = 0;
+      }
       if (
         sources.length === activeReaders.size &&
         sources.every(([botId, reader]) => activeReaders.get(botId) === reader)
       )
         return;
+      const previous = activeReaders;
       stopSubscription?.();
       activeReaders = new Map(sources);
       stopSubscription = sources.length
         ? subscribeToGroupReceipts(groupId, spaceId, activeReaders)
         : undefined;
+      if (rotating && previous.size) {
+        // Reconcile a returning historical sender even if its event replay is still catching up.
+        for (const [botId, reader] of sources) {
+          if (!currentMembers.has(botId) && !previous.has(botId)) void reader.refresh();
+        }
+      }
     });
   };
   return {
-    updateTargets: (targets: Map<string, string[]>) => {
+    updateTargets: (targets: Map<string, string[]>, members: Set<string>) => {
+      currentMembers = members;
       for (const [botId, reader] of readers) {
         if (targets.has(botId)) continue;
         reader.stop();
@@ -127,6 +167,7 @@ function observeGroupReceipts(groupId: string, spaceId: string, publish: Publish
     },
     stop: () => {
       stopped = true;
+      clearTimeout(rotation);
       stopSubscription?.();
       for (const reader of readers.values()) reader.stop();
     },

@@ -3832,18 +3832,19 @@ export function ShellPage() {
       refreshDelegatedApprovals.current();
     }
   }, []);
+  const transcriptMembers = activeSnapshot?.members ?? activeGroup?.members;
   const groupReplyTimes = useGroupPeerReplies(
     inGroup && groupId && bootstrapMe?.spaceId && session.data?.session.id
       ? { groupId, spaceId: bootstrapMe.spaceId, sessionId: session.data.session.id }
       : undefined,
     transcriptMessages,
+    transcriptMembers?.map(({ botId }) => botId),
   );
   const pageProjection = useMemo(() => projectPageCards(transcriptMessages), [transcriptMessages]);
   const transcriptArtifactTarget = useMemo<ArtifactTarget>(
     () => (inGroup ? { groupId: groupId ?? "" } : { botId: active?.id ?? "" }),
     [active?.id, groupId, inGroup],
   );
-  const transcriptMembers = activeSnapshot?.members ?? activeGroup?.members;
   const canSpeakBot = (id?: string) =>
     Boolean(
       voiceStatus?.ready ||

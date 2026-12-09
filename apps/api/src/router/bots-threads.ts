@@ -131,6 +131,7 @@ import {
 } from "./shared.js";
 
 const THREAD_MESSAGE_PAGE_SIZE = 100;
+const GROUP_PEER_REPLY_LOOKUP_CONCURRENCY = 4;
 
 /** The card is closed by a marker; the run that follows finishes whatever the call left open. */
 /** Deterministic nonce for a call's marker message. The unique (threadId, clientNonce)
@@ -1456,27 +1457,38 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         context,
         input,
       }) {
+        if (context.signal?.aborted) return;
         const group = await resolveThreadTarget(deps.prisma, context.actor, {
           groupId: input.groupId,
         });
-        const cursors = new Map(input.sources.map(({ botId, cursor }) => [botId, cursor]));
-        const targets = await Promise.all(
-          [...cursors].map(async ([botId, cursor]) => {
-            try {
-              const target = await resolveThreadTarget(
-                deps.prisma,
-                context.actor,
-                { botId },
-                { includeArchived: true },
-              );
-              return [{ target, cursor }];
-            } catch (error) {
-              if (error instanceof IsolationError) return [];
-              throw error;
-            }
-          }),
-        );
-        yield* followFrames(context, group, targets.flat(), { receiptChangesOnly: true });
+        const targets: { target: ThreadTarget; cursor: number }[] = [];
+        for (
+          let offset = 0;
+          offset < input.sources.length;
+          offset += GROUP_PEER_REPLY_LOOKUP_CONCURRENCY
+        ) {
+          if (context.signal?.aborted) return;
+          const batch = input.sources.slice(offset, offset + GROUP_PEER_REPLY_LOOKUP_CONCURRENCY);
+          const resolved = await Promise.all(
+            batch.map(async ({ botId, cursor }) => {
+              try {
+                const target = await resolveThreadTarget(
+                  deps.prisma,
+                  context.actor,
+                  { botId },
+                  { includeArchived: true },
+                );
+                return { target, cursor };
+              } catch (error) {
+                if (error instanceof IsolationError) return undefined;
+                throw error;
+              }
+            }),
+          );
+          for (const target of resolved) if (target) targets.push(target);
+        }
+        if (context.signal?.aborted) return;
+        yield* followFrames(context, group, targets, { receiptChangesOnly: true });
       }),
       imageInput: authed.threads.imageInput.handler(async ({ context, input }) => {
         const { actor } = context;

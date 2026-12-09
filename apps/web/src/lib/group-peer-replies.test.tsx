@@ -41,8 +41,8 @@ const scope = { groupId: "group", spaceId: "space", sessionId: "session" };
 let root: Root;
 let current: ReturnType<typeof useGroupPeerReplies>;
 
-function Probe({ messages }: { messages: ThreadMessage[] }) {
-  current = useGroupPeerReplies(scope, messages);
+function Probe({ messages, memberIds }: { messages: ThreadMessage[]; memberIds?: string[] }) {
+  current = useGroupPeerReplies(scope, messages, memberIds);
   return null;
 }
 
@@ -190,6 +190,42 @@ describe("group peer receipt lookups", () => {
     const remainingSignal = subscribeGroupPeerReplies.mock.calls[1]?.[1].signal;
     await act(async () => root.render(null));
     expect(remainingSignal.aborted).toBe(true);
+  });
+
+  it("keeps current members and rotates older senders without losing their receipt or cursor", async () => {
+    vi.useFakeTimers();
+    const members = Array.from({ length: 10 }, (_, index) => `member-${index}`);
+    const history = Array.from({ length: 11 }, (_, index) => `history-${index}`);
+    const messages = [...history, ...members].map((botId) => groupSend(`send-${botId}`, botId));
+    const cleared = new Set<string>();
+    groupPeerReplies.mockImplementation(async ({ messageIds }) =>
+      messageIds.filter((id: string) => !cleared.has(id)).map(reply),
+    );
+    await act(async () => root.render(<Probe messages={messages} memberIds={members} />));
+    const sources = (index: number) => subscribeGroupPeerReplies.mock.calls[index]![0].sources;
+    expect(sources(0)).toHaveLength(20);
+    expect(current.get("send-history-10")?.get("peer")).toBe(time);
+    const initial = subscribeGroupPeerReplies.mock.calls[0]![1].signal;
+    cleared.add("send-history-10");
+    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    expect(initial.aborted).toBe(true);
+    expect(sources(1)).toEqual([
+      ...members.map((botId) => ({ botId, cursor: 0 })),
+      { botId: "history-10", cursor: 0 },
+    ]);
+    expect(current.has("send-history-10")).toBe(false);
+    const applyClear = subscriptions.mock.calls[1]![0].onEvent;
+    await act(async () =>
+      applyClear({ ...receiptEvent(3), botId: "history-10", threadId: "history-10" }),
+    );
+    expect(current.has("send-history-10")).toBe(false);
+    expect(current.get("send-member-0")?.get("peer")).toBe(time);
+    await act(async () => vi.advanceTimersByTimeAsync(40_000));
+    expect(sources(3).at(-1)).toEqual({ botId: "history-10", cursor: 3 });
+    expect(current.has("send-history-10")).toBe(false);
+    await act(async () => root.render(null));
+    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    expect(subscribeGroupPeerReplies).toHaveBeenCalledTimes(4);
   });
 
   it("bounds each request by receipt count and publishes other batches while one is delayed", async () => {

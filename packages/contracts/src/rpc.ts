@@ -111,6 +111,7 @@ import {
   DeploymentSettingsSchema,
   ExportManifestSchema,
   ExternalConversationPolicySchema,
+  GROUP_MEMBER_MAX,
   GroupDetailSchema,
   GroupSchema,
   HoldingActivitySchema,
@@ -368,6 +369,7 @@ import {
 } from "./voice-defaults.js";
 
 export const GROUP_PEER_REPLY_BATCH_SIZE = 100;
+export const GROUP_PEER_REPLY_SOURCE_LIMIT = GROUP_MEMBER_MAX * 2;
 
 export const appContract = {
   aiConsent: {
@@ -684,7 +686,14 @@ export const appContract = {
       .input(
         z.object({
           groupId: Id,
-          sources: z.array(z.object({ botId: Id, cursor: z.number().int().min(-1) })).min(1),
+          sources: z
+            .array(z.object({ botId: Id, cursor: z.number().int().min(-1) }))
+            .min(1)
+            .max(GROUP_PEER_REPLY_SOURCE_LIMIT)
+            .refine(
+              (sources) => new Set(sources.map(({ botId }) => botId)).size === sources.length,
+              "Use one cursor per Bot",
+            ),
         }),
       )
       .output(eventIterator(ProductEventSchema)),
