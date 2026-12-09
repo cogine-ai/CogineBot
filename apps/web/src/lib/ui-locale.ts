@@ -46,7 +46,11 @@ export function isUiLocale(value: string | null | undefined): value is UiLocale 
 
 /** Normalize BCP-47 tags (`de-DE`, `ko-KR`, `pt-BR`, `zh-CN`, `es-ES`) to a supported UI locale, else `en`. */
 export function normalizeUiLocale(raw: string | null | undefined): UiLocale {
-  if (!raw) return "en";
+  return matchUiLocale(raw) ?? "en";
+}
+
+function matchUiLocale(raw: string | null | undefined): UiLocale | undefined {
+  if (!raw) return undefined;
   const normalized = raw.trim().toLowerCase().replace(/_/g, "-");
   if (normalized === "pt" || normalized.startsWith("pt-")) return "pt-BR";
   if (normalized === "es" || normalized.startsWith("es-")) return "es";
@@ -62,30 +66,17 @@ export function normalizeUiLocale(raw: string | null | undefined): UiLocale {
     return "zh-CN";
   }
   const primary = normalized.split("-")[0] ?? "";
-  return isUiLocale(primary) ? primary : "en";
+  return isUiLocale(primary) ? primary : undefined;
 }
 
-function readStoredLocale(storage: Pick<Storage, "getItem"> | null | undefined): string | null {
-  if (!storage) return null;
+function readStoredLocale(storage: Pick<Storage, "getItem"> | null | undefined) {
   try {
-    return storage.getItem(UI_LOCALE_STORAGE_KEY);
+    return (storage === undefined ? globalThis.localStorage : storage)?.getItem(
+      UI_LOCALE_STORAGE_KEY,
+    );
   } catch {
-    return null;
+    return undefined;
   }
-}
-
-function readEnvDefault(env: { VITE_DEFAULT_UI_LOCALE?: string } | undefined): string | null {
-  const value = env?.VITE_DEFAULT_UI_LOCALE;
-  return typeof value === "string" && value.trim() ? value.trim() : null;
-}
-
-function readNavigatorLanguage(
-  nav: Pick<Navigator, "language" | "languages"> | null | undefined,
-): string | null {
-  if (!nav) return null;
-  if (typeof nav.language === "string" && nav.language) return nav.language;
-  const first = nav.languages?.[0];
-  return typeof first === "string" && first ? first : null;
 }
 
 export type ResolveUiLocaleOptions = {
@@ -97,52 +88,47 @@ export type ResolveUiLocaleOptions = {
   navigator?: Pick<Navigator, "language" | "languages"> | null;
 };
 
-function readUiLocaleChoice(options: ResolveUiLocaleOptions): string | null {
-  const stored =
-    options.stored !== undefined
-      ? options.stored
-      : readStoredLocale(
-          options.storage ?? (typeof localStorage !== "undefined" ? localStorage : null),
-        );
-  if (stored) return stored;
+function matchBrowserLocale(options: ResolveUiLocaleOptions): UiLocale | undefined {
+  if (options.navigatorLanguage !== undefined) return matchUiLocale(options.navigatorLanguage);
 
-  const envDefault =
-    options.envDefault !== undefined
-      ? options.envDefault
-      : readEnvDefault(
-          options.env ??
-            (typeof import.meta !== "undefined"
-              ? {
-                  VITE_DEFAULT_UI_LOCALE: (import.meta as ImportMeta).env?.VITE_DEFAULT_UI_LOCALE,
-                }
-              : undefined),
-        );
-  return envDefault || null;
+  const nav = options.navigator === undefined ? globalThis.navigator : options.navigator;
+  for (const language of nav?.languages ?? []) {
+    const locale = matchUiLocale(language);
+    if (locale) return locale;
+  }
+  return matchUiLocale(nav?.language);
+}
+
+/** Saved choice → supported browser language → deployment default → English. */
+function selectUiLocale(options: ResolveUiLocaleOptions): {
+  locale: UiLocale;
+  preference?: UiLocale;
+} {
+  const stored = matchUiLocale(
+    options.stored === undefined ? readStoredLocale(options.storage) : options.stored,
+  );
+  if (stored) return { locale: stored, preference: stored };
+
+  const browser = matchBrowserLocale(options);
+  if (browser) return { locale: browser };
+
+  const configured = matchUiLocale(
+    options.envDefault === undefined
+      ? (options.env ?? import.meta.env)?.VITE_DEFAULT_UI_LOCALE
+      : options.envDefault,
+  );
+  return configured ? { locale: configured, preference: configured } : { locale: "en" };
 }
 
 /** A supported saved/configured choice, distinct from an English display fallback. */
 export function resolveUiLocalePreference(
   options: ResolveUiLocaleOptions = {},
 ): UiLocale | undefined {
-  const choice = readUiLocaleChoice(options);
-  if (!choice) return undefined;
-  const locale = normalizeUiLocale(choice);
-  return locale !== "en" || /^en(?:[-_]|$)/i.test(choice.trim()) ? locale : undefined;
+  return selectUiLocale(options).preference;
 }
 
-/** Saved choice → configured default → browser language → English. */
 export function resolveUiLocale(options: ResolveUiLocaleOptions = {}): UiLocale {
-  const choice = readUiLocaleChoice(options);
-  if (choice) return normalizeUiLocale(choice);
-  const navigatorLanguage =
-    options.navigatorLanguage !== undefined
-      ? options.navigatorLanguage
-      : readNavigatorLanguage(
-          options.navigator ?? (typeof navigator !== "undefined" ? navigator : null),
-        );
-  if (navigatorLanguage) return normalizeUiLocale(navigatorLanguage);
-
-  return "en";
+  return selectUiLocale(options).locale;
 }
 
 export function persistUiLocale(

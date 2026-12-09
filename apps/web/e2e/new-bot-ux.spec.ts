@@ -11,16 +11,21 @@ import {
 test("create opens the existing form and sidebar keeps a compact avatar rail", async ({
   page,
 }, testInfo) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "language", { get: () => "en-GB" });
+    Object.defineProperty(navigator, "languages", { get: () => ["en-GB", "de-DE"] });
+  });
   const stamp = Date.now();
   await signup(page, `new-bot-ux-${stamp}@rakazo.test`, "password12", "New Bot UX");
   await completeOnboarding(page);
   await page.goto("/app");
   await page.waitForURL(/\/app\/[^/]+$/);
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
 
   await page.getByTestId("create-menu-trigger").click();
   const picker = page.getByTestId("create-menu");
   await expect(picker).toBeVisible();
-  await expect(picker.getByTestId("create-new-bot")).toBeVisible();
+  await expect(picker.getByRole("button", { name: "Create Bot", exact: true })).toBeVisible();
   await expect(picker.getByTestId("create-new-group")).toBeVisible();
   await expect(picker.getByTestId("create-new-space")).toHaveCount(0);
   await captureScreenshot(page, testInfo, "plus-picker-bots");
