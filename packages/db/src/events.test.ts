@@ -3922,7 +3922,7 @@ describe("claimSteering", () => {
 
   it("does not claim steering into a tool-free creation intro", async () => {
     const tx = {
-      $queryRaw: vi.fn(),
+      $queryRaw: vi.fn().mockResolvedValue([{ groupId: null }]),
       run: { findFirst: vi.fn().mockResolvedValue({ id: "intro-run", trigger: "created" }) },
       steeringMessage: {
         findMany: vi.fn(),
@@ -3951,7 +3951,7 @@ describe("claimSteering", () => {
     "leaves pending user messages alone during %s",
     async (trigger) => {
       const tx = {
-        $queryRaw: vi.fn(),
+        $queryRaw: vi.fn().mockResolvedValue([{ groupId: null }]),
         run: { findFirst: vi.fn().mockResolvedValue({ id: "run-routine", trigger }) },
         steeringMessage: {
           findMany: vi.fn().mockResolvedValue([]),
@@ -3983,7 +3983,7 @@ describe("claimSteering", () => {
 
   it("leaves channel and in-app pending rows for a direct-message run", async () => {
     const tx = {
-      $queryRaw: vi.fn(),
+      $queryRaw: vi.fn().mockResolvedValue([{ groupId: null }]),
       run: {
         findFirst: vi.fn().mockResolvedValue({
           id: "run-dm",
