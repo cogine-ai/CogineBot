@@ -356,7 +356,7 @@ describe.skipIf(!enabled).sequential("durable model limit wait (PostgreSQL)", ()
     });
   });
 
-  it("routes group follow-ups past hidden waits and prefers steerable work over visible waits", async () => {
+  it("routes group follow-ups past task waits and prefers steerable work over conversational waits", async () => {
     const { cookie, bot, run, until } = await parkChat();
     const peer = await rpc<Bot>(cookie, "bots/create", { name: "Group quota peer" });
     await handles.awaitIdle!();
@@ -393,15 +393,23 @@ describe.skipIf(!enabled).sequential("durable model limit wait (PostgreSQL)", ()
       });
     }
 
-    const foreground = await followUp("Start work in the group.");
-    expect(foreground.runId).not.toBe(wait.id);
-    expect(
-      await database.prisma.run.findUniqueOrThrow({ where: { id: foreground.runId! } }),
-    ).toMatchObject({ trigger: "follow_up", sourceMessageId: foreground.id, status: "completed" });
+    for (const trigger of ["tickets", "cloud_agent"] as const) {
+      await database.prisma.run.update({ where: { id: wait.id }, data: { trigger } });
+      const foreground = await followUp(`Start work in the group while ${trigger} is parked.`);
+      expect(foreground.runId).not.toBe(wait.id);
+      expect(
+        await database.prisma.run.findUniqueOrThrow({ where: { id: foreground.runId! } }),
+      ).toMatchObject({
+        trigger: "follow_up",
+        sourceMessageId: foreground.id,
+        status: "completed",
+      });
+    }
 
     await database.prisma.run.update({ where: { id: wait.id }, data: { trigger: "user" } });
     const pending = await followUp("Keep this input until the model is available.");
     expect(pending.runId).toBe(wait.id);
+    expect(await database.prisma.run.count({ where: { sourceMessageId: pending.id } })).toBe(0);
     expect(
       await database.prisma.steeringMessage.findFirstOrThrow({ where: { messageId: pending.id } }),
     ).toMatchObject({ runId: null, claimedAt: null });
