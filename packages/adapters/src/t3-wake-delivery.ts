@@ -46,6 +46,8 @@ type DeliveryBinding = {
   workPoolRunId: string | null;
   requestRunId?: string | null;
   ownerMessageIds?: string[];
+  /** The list item the thread works on; wakes for one item run one at a time. */
+  holdingId?: string | null;
 };
 
 /** The wake the binding is delivering, or nothing. */
@@ -131,6 +133,7 @@ export async function createT3WakeRun(
     trigger: binding.workPoolRunId ? WORK_POOL_TRIGGER : "cloud_agent",
     peerRequestRunId: binding.requestRunId,
     ownerMessageIds: binding.ownerMessageIds,
+    holdingId: binding.holdingId,
     ...(binding.workPoolRunId
       ? {
           origin: WORK_POOL_TRIGGER,

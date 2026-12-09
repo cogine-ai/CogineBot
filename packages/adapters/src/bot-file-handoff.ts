@@ -272,6 +272,9 @@ export async function messageBotWithFiles(ctx: BotFileContext, call: BotFileCall
     ...(stored.attachmentFingerprints
       ? { attachmentFingerprints: stored.attachmentFingerprints }
       : {}),
+    ...(typeof args.holdingId === "string" && args.holdingId.trim()
+      ? { holdingId: args.holdingId }
+      : {}),
   };
   if (ctx.workPoolSource || ctx.servedRequest) {
     return messageBot(deps, run, sender, input, {

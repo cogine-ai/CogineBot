@@ -463,6 +463,7 @@ import {
   selectCompactedHistory,
   shouldEnqueueCompaction,
 } from "./history-compaction.js";
+import { loadTaskItemRecord } from "./holding-context.js";
 import { processHoldingWake } from "./holding-reconciler.js";
 import type { HoldingNextInput } from "./holding-tools.js";
 import {
@@ -1733,13 +1734,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
         });
         return started.count === 1;
       };
+      // Runs about one list item start one at a time; a later one waits and sees the newer record.
+      const holdingBusy = async (tx: Prisma.TransactionClient, holdingId: string) => {
+        await tx.$queryRaw`SELECT id FROM scratchpad_items WHERE id = ${holdingId} FOR UPDATE`;
+        const competing = await tx.run.findFirst({
+          where: {
+            holdingId,
+            id: { not: runId },
+            status: { in: ["leased", "running"] },
+          },
+          select: { id: true },
+        });
+        return competing !== null;
+      };
       let setupFailure: { error: unknown } | undefined;
       let started: boolean;
       try {
         if (BOT_COLLABORATION_ORIGINS.some((origin) => origin === run.origin)) {
+          const holdingId = run.holdingId;
           const admission = await runAsSystem("admit an approved bot collaboration run", () =>
             withTransactionRetry(() =>
               deps.prisma.$transaction(async (tx) => {
+                if (holdingId && (await holdingBusy(tx, holdingId)))
+                  return { started: false, notices: [] };
                 const gate = await authorizeCollaborationRunStart(tx, runId);
                 if (!gate.allowed || admissionStopped())
                   return { started: false, notices: gate.notices };
@@ -1755,16 +1772,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           started = await runAsSystem("admit a holding-fenced run", () =>
             withTransactionRetry(() =>
               deps.prisma.$transaction(async (tx) => {
-                await tx.$queryRaw`SELECT id FROM scratchpad_items WHERE id = ${holdingId} FOR UPDATE`;
-                const competing = await tx.run.findFirst({
-                  where: {
-                    holdingId,
-                    id: { not: runId },
-                    status: { in: ["leased", "running"] },
-                  },
-                  select: { id: true },
-                });
-                if (competing) return false;
+                if (await holdingBusy(tx, holdingId)) return false;
                 return claimAndStart(tx);
               }),
             ),
@@ -2706,6 +2714,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           currentTurnImages,
           memoryDocuments,
           scratchpadContext,
+          taskItemRecord,
           ticketContext,
           recalled,
         ] = await Promise.all([
@@ -2714,16 +2723,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
           messagingChannelRun
             ? Promise.resolve([])
             : loadAgentMemoryDocuments(deps.memory, bot.id, context),
-          messagingChannelRun || (scopedTask && !taskHoldingId)
+          // A turn about one item opens with that item's record instead of the list.
+          messagingChannelRun || scopedTask || taskHoldingId
             ? Promise.resolve("")
             : userTimezonePromise.then((timeZone) =>
                 loadAgentScratchpadContext(deps, {
                   spaceId: run.spaceId,
                   botId: bot.id,
-                  holdingId: taskHoldingId,
                   timeZone: timeZone ?? undefined,
                 }),
               ),
+          messagingChannelRun || !taskHoldingId
+            ? Promise.resolve(undefined)
+            : loadTaskItemRecord(deps, {
+                spaceId: run.spaceId,
+                botId: bot.id,
+                holdingId: taskHoldingId,
+              }).catch(() => undefined),
           messagingChannelRun || !deps.ticketBoardEnabled
             ? Promise.resolve(undefined)
             : loadAgentTicketContext(deps, {
@@ -8007,6 +8023,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               threadId: thread.groupId ? null : thread.id,
               status: args.status !== undefined ? String(args.status) : undefined,
               next: args.next as HoldingNextInput | undefined,
+              t3ThreadIds: args.t3ThreadIds,
             });
             return finish(
               "item" in created
@@ -8027,6 +8044,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               replaceInNotes: args.replaceInNotes as { old: string; new: string } | undefined,
               next: args.next as HoldingNextInput | undefined,
               ownerMessageIds: taskOwnerMessageIds,
+              t3ThreadIds: args.t3ThreadIds,
             });
             return finish(
               "item" in updated
@@ -10177,6 +10195,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             : undefined;
         const userTimezone = await userTimezonePromise;
         const prompt = [
+          taskItemRecord ? redactSecrets(taskItemRecord, runSecrets) : undefined,
           pendingPageSource || (scripted && sourceReply?.includesPage)
             ? undefined
             : sourceReply?.text,

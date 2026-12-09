@@ -323,6 +323,8 @@ export async function messageBot(
     deliveryKey?: string;
     files?: Array<Extract<MessageBlock, { kind: "image" | "file" }>>;
     attachmentFingerprints?: string[];
+    /** The sender's list item a request is for; its result comes back about that item. */
+    holdingId?: string;
   },
   options?: {
     allowTerminalSource?: boolean;
@@ -400,6 +402,18 @@ export async function messageBot(
 
   const targetThreadId = target.thread.id;
   const files = input.files ?? [];
+  const requestHoldingId =
+    input.holdingId?.trim() && botMessageExpectsReply(intent, handoff) && !handoff
+      ? input.holdingId.trim()
+      : undefined;
+  if (
+    requestHoldingId &&
+    !(await deps.prisma.scratchpadItem.findFirst({
+      where: { id: requestHoldingId, spaceId: run.spaceId, userId: run.userId, botId: run.botId },
+      select: { id: true },
+    }))
+  )
+    return { ok: false as const, error: "holdingId is not an item on your list" };
 
   // A tool call can be re-executed after a lease expiry, so a delivery has to be
   // replayable: without this the recipient is messaged twice and woken twice.
@@ -436,6 +450,7 @@ export async function messageBot(
     ...((intent === "result" || intent === "status") && request?.returnToMessageId
       ? { requestReceiptId: request.returnToMessageId }
       : {}),
+    ...(requestHoldingId ? { holdingId: requestHoldingId } : {}),
     deliveryStatus: "waiting_peer",
   };
   let committed:
@@ -606,6 +621,15 @@ export async function messageBot(
           where: { id: run.id, spaceId: run.spaceId, userId: run.userId },
           select: { ownerMessageIds: true },
         });
+        const returnHoldingId = returnsToPeer
+          ? await requestedHoldingId(tx, {
+              spaceId: run.spaceId,
+              userId: run.userId,
+              botId: target.id,
+              threadId: targetThreadId,
+              messageId: sourceContext?.returnToMessageId,
+            })
+          : undefined;
         const nextRun = await tx.run.create({
           data: {
             ...scope,
@@ -615,6 +639,7 @@ export async function messageBot(
             trigger: "bot_message",
             sourceMessageId: inbound.id,
             ownerMessageIds: parent?.ownerMessageIds ?? [],
+            ...(returnHoldingId ? { holdingId: returnHoldingId } : {}),
             peerRequestRunId,
             workPoolMessageRootId,
             workPoolReportStatus,
@@ -715,6 +740,48 @@ export async function messageBot(
       ? `${target.name} received the task. Their replies go directly to the user.`
       : `Sent to ${target.name}. Delivery is asynchronous.`,
   };
+}
+
+/**
+ * The requester's list item a request was sent for: the one it named when sending, or else the
+ * item the sending turn was about. A result for the request wakes the requester about that item.
+ */
+async function requestedHoldingId(
+  tx: Prisma.TransactionClient,
+  requester: {
+    spaceId: string;
+    userId: string;
+    botId: string;
+    threadId: string;
+    messageId: string | undefined;
+  },
+): Promise<string | undefined> {
+  if (!requester.messageId) return undefined;
+  const scope = { spaceId: requester.spaceId, userId: requester.userId, botId: requester.botId };
+  const sent = await tx.message.findFirst({
+    where: { id: requester.messageId, threadId: requester.threadId, botId: requester.botId },
+    select: { blocks: true, runId: true },
+  });
+  if (!sent) return undefined;
+  const blocks = Array.isArray(sent.blocks) ? (sent.blocks as MessageBlock[]) : [];
+  const named = blocks.find(
+    (block): block is Extract<MessageBlock, { kind: "bot_message_sent" }> =>
+      block.kind === "bot_message_sent",
+  )?.holdingId;
+  const sendingRun =
+    named || !sent.runId
+      ? undefined
+      : await tx.run.findFirst({
+          where: { id: sent.runId, ...scope, threadId: requester.threadId },
+          select: { holdingId: true },
+        });
+  const holdingId = named ?? sendingRun?.holdingId ?? undefined;
+  if (!holdingId) return undefined;
+  const item = await tx.scratchpadItem.findFirst({
+    where: { id: holdingId, ...scope },
+    select: { id: true },
+  });
+  return item?.id;
 }
 
 async function isCancelledDelivery(

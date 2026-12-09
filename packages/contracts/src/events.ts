@@ -339,6 +339,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     intent: BotMessageIntent.optional(),
     handoff: z.boolean().optional(),
     requestReceiptId: Id.optional(),
+    /** The sender's list item a request was sent for; its result wakes the sender about it. */
+    holdingId: Id.optional(),
   }),
   z.object({
     /** Delivered into the receiving bot's own chat as the prompt that woke it. */

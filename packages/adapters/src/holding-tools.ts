@@ -21,6 +21,7 @@ export const MAX_WAKE_MINUTES = MAX_WAKE_HORIZON_DAYS * 24 * 60;
 export const WAKE_NOTE_MAX = 500;
 export const CLOSE_SUMMARY_MAX = 500;
 export const DEFAULT_STANDING_CADENCE_MINUTES = 60;
+export const LINKED_T3_THREADS_MAX = 20;
 const NOTES_EDIT_ATTEMPTS = 3;
 
 export type HoldingNextInput = {
@@ -193,6 +194,50 @@ export function formatHoldingCommitment(
 
 type HoldingDbClient = PrismaClient | Prisma.TransactionClient;
 
+/** The T3 thread ids a Bot names for an item: distinct, non-empty strings. */
+export function parseLinkedT3ThreadIds(
+  raw: unknown,
+): { ids: string[] } | { error: string } | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw) || raw.some((id) => typeof id !== "string")) {
+    return { error: "t3ThreadIds must be a list of T3 thread ids." };
+  }
+  const ids = [...new Set(raw.map((id: string) => id.trim()).filter(Boolean))];
+  if (ids.length > LINKED_T3_THREADS_MAX) {
+    return { error: `t3ThreadIds can name at most ${LINKED_T3_THREADS_MAX} T3 threads.` };
+  }
+  return { ids };
+}
+
+/**
+ * The bindings of T3 threads this Bot started or continued, for each id it named. A thread the
+ * Bot never started or continued is reported instead, and nothing is linked.
+ */
+async function ownT3Bindings(
+  db: HoldingDbClient,
+  scope: { spaceId: string; userId: string; botId: string },
+  ids: readonly string[],
+): Promise<{ bindingIds: string[] } | { error: string }> {
+  if (ids.length === 0) return { bindingIds: [] };
+  const rows = await db.t3ThreadBinding.findMany({
+    where: { ...scope, t3ThreadId: { in: [...ids] } },
+    select: { id: true, t3ThreadId: true },
+  });
+  const found = new Set(rows.map((row) => row.t3ThreadId));
+  const missing = ids.filter((id) => !found.has(id));
+  if (missing.length) {
+    return {
+      error: `No T3 thread you started or continued has the id ${missing.join(", ")}. Nothing was changed.`,
+    };
+  }
+  return { bindingIds: rows.map((row) => row.id) };
+}
+
+async function linkT3Bindings(db: HoldingDbClient, bindingIds: string[], holdingId: string) {
+  if (bindingIds.length === 0) return;
+  await db.t3ThreadBinding.updateMany({ where: { id: { in: bindingIds } }, data: { holdingId } });
+}
+
 async function inHoldingTransaction<T>(
   prisma: PrismaClient,
   fn: (tx: HoldingDbClient) => Promise<T>,
@@ -272,6 +317,8 @@ export async function addHoldingFromTool(
     status?: string;
     next?: HoldingNextInput;
     ownerMessageIds?: string[];
+    /** T3 threads the Bot already started or continued for this item. */
+    t3ThreadIds?: unknown;
   },
 ) {
   const title = input.title.trim();
@@ -293,26 +340,42 @@ export async function addHoldingFromTool(
     parsedNext = result.parsed;
   }
 
+  const linked = parseLinkedT3ThreadIds(input.t3ThreadIds);
+  if (linked && "error" in linked) return linked;
+
   const nextWakeAt = status === "open" ? (parsedNext?.nextWakeAt ?? null) : null;
-  const row = await deps.prisma.scratchpadItem.create({
-    data: {
-      spaceId: input.spaceId,
-      botId: input.botId,
-      userId: input.userId,
-      kind: "held",
-      title,
-      status,
-      notes,
-      forBotId: input.forBotId?.trim() || null,
-      threadId: input.threadId ?? null,
-      nextWakeAt,
-      cadenceMinutes: status === "open" ? (parsedNext?.cadenceMinutes ?? null) : null,
-      wakeNote: parsedNext?.note ?? "",
-      quietIfNothingNew: parsedNext?.quietIfNothingNew ?? false,
-      planRequired: false,
-      ownerMessageIds: input.ownerMessageIds ?? [],
-    },
-  });
+  const data = {
+    spaceId: input.spaceId,
+    botId: input.botId,
+    userId: input.userId,
+    kind: "held",
+    title,
+    status,
+    notes,
+    forBotId: input.forBotId?.trim() || null,
+    threadId: input.threadId ?? null,
+    nextWakeAt,
+    cadenceMinutes: status === "open" ? (parsedNext?.cadenceMinutes ?? null) : null,
+    wakeNote: parsedNext?.note ?? "",
+    quietIfNothingNew: parsedNext?.quietIfNothingNew ?? false,
+    planRequired: false,
+    ownerMessageIds: input.ownerMessageIds ?? [],
+  };
+  const created = linked?.ids.length
+    ? await inHoldingTransaction(deps.prisma, async (tx) => {
+        const bindings = await ownT3Bindings(
+          tx,
+          { spaceId: input.spaceId, userId: input.userId, botId: input.botId },
+          linked.ids,
+        );
+        if ("error" in bindings) return bindings;
+        const item = await tx.scratchpadItem.create({ data });
+        await linkT3Bindings(tx, bindings.bindingIds, item.id);
+        return { item };
+      })
+    : { item: await deps.prisma.scratchpadItem.create({ data }) };
+  if ("error" in created) return created;
+  const row = created.item;
 
   if (nextWakeAt) {
     await deps.onNextWakeScheduled?.(row.id, nextWakeAt);
@@ -336,6 +399,8 @@ export async function updateHoldingFromTool(
     next?: HoldingNextInput;
     /** Verified owner messages of the updating turn; they stay with the item for its later wakes. */
     ownerMessageIds?: string[];
+    /** T3 threads the Bot already started or continued for this item. */
+    t3ThreadIds?: unknown;
   } & ScratchpadNotesEdit,
 ) {
   const rawId = input.id.trim();
@@ -385,16 +450,21 @@ export async function updateHoldingFromTool(
     parsedNext = result.parsed;
   }
 
+  const linked = parseLinkedT3ThreadIds(input.t3ThreadIds);
+  if (linked && "error" in linked) return linked;
+
   const inPlace = editsNotesInPlace(input);
   if (
     input.title === undefined &&
     input.status === undefined &&
     input.notes === undefined &&
     !inPlace &&
-    parsedNext === undefined
+    parsedNext === undefined &&
+    !linked?.ids.length
   ) {
     return {
-      error: "Provide title, status, notes, appendNotes, replaceInNotes, and/or next to update.",
+      error:
+        "Provide title, status, notes, appendNotes, replaceInNotes, next, and/or t3ThreadIds to update.",
     };
   }
 
@@ -402,6 +472,12 @@ export async function updateHoldingFromTool(
     const txOutcome = await inHoldingTransaction(deps.prisma, async (tx) => {
       const existing = await tx.scratchpadItem.findFirst({ where: scope });
       if (!existing) return { error: "Holding item not found." } as const;
+      const bindings = await ownT3Bindings(
+        tx,
+        { spaceId: input.spaceId, userId: input.userId, botId: input.botId },
+        linked?.ids ?? [],
+      );
+      if ("error" in bindings) return bindings;
       if (parsedNext?.hasTimer && input.status === undefined && existing.status !== "open") {
         return {
           error: 'Item is parked; pass status: "open" to schedule a next wake.',
@@ -457,6 +533,7 @@ export async function updateHoldingFromTool(
         if (!inPlace) return { error: "Holding item not found." } as const;
         return { retry: true } as const;
       }
+      await linkT3Bindings(tx, bindings.bindingIds, updated.id);
 
       return { updated, parking } as const;
     });

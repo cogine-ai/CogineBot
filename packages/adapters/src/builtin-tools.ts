@@ -927,6 +927,13 @@ export const builtinAgentTools: ConnectorTool[] = [
           enum: ["open", "parked"],
           description: "Defaults to open.",
         },
+        t3ThreadIds: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 20,
+          description:
+            "T3 thread ids you already started or continued for this item. Their wakes then name this item.",
+        },
         next: {
           type: "object",
           description: "Optional wake time (at or afterMinutes).",
@@ -964,6 +971,13 @@ export const builtinAgentTools: ConnectorTool[] = [
         title: { type: "string" },
         status: { type: "string", enum: ["open", "parked"] },
         notes: { type: "string", description: "Replaces all of the notes." },
+        t3ThreadIds: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 20,
+          description:
+            "T3 thread ids you already started or continued for this item. Their wakes then name this item.",
+        },
         appendNotes: {
           type: "string",
           description: "Added after the current notes on a new line.",
@@ -1435,6 +1449,11 @@ export const builtinAgentTools: ConnectorTool[] = [
           type: "boolean",
           description:
             "With request intent, transfer the whole task to the teammate. Their replies go to the user in their own chat.",
+        },
+        holdingId: {
+          type: "string",
+          description:
+            "Optional id of the item on your list this request is for. Its result then wakes you about that item.",
         },
       },
       required: ["message"],
