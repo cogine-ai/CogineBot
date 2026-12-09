@@ -316,24 +316,24 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
   });
 
   it.each([false, true])(
-    "returns both independent T3 verdicts (concurrent: %s)",
+    "returns only the latest of three T3 reports once (concurrent: %s)",
     async (concurrent) => {
       const f = await fixture();
       const delivery = await f.start((await f.request()).id);
-      const bindings = await Promise.all([
-        f.binding(f.tester, { requestRunId: delivery.id }),
-        f.binding(f.tester, { requestRunId: delivery.id }),
-      ]);
+      const reports = ["The checks are queued.", "The checks are running.", "All checks passed."];
+      const bindings = await Promise.all(
+        reports.map(() => f.binding(f.tester, { requestRunId: delivery.id })),
+      );
       await f.finish(delivery.id);
       await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "Started the work.");
       expect(await f.coderInbox()).toHaveLength(0);
 
       const wakes = await Promise.all(
         bindings.map(async (binding, index) => {
-          const wake = await f.startRun(f.tester, { trigger: "cloud_agent" });
-          await prisma.run.update({
-            where: { id: wake.id },
-            data: { peerRequestRunId: delivery.id },
+          const wake = await f.startRun(f.tester, {
+            trigger: "cloud_agent",
+            peerRequestRunId: delivery.id,
+            createdAt: new Date(delivery.createdAt.getTime() + index + 1),
           });
           await prisma.t3ThreadBinding.update({
             where: { id: binding.id },
@@ -348,23 +348,24 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
           return f.finish(wake.id);
         }),
       );
-      const verdicts = ["The schema check failed. Do not publish.", "The interface check passed."];
       const report = (index: number) =>
         returnDeferredPeerOutcome(f.deps, wakes[index]!, f.tester.bot, {
           continuationBindingId: bindings[index]!.id,
-          outcome: { text: verdicts[index]!, intent: "result" },
+          outcome: { text: reports[index]!, intent: "result" },
         });
       if (concurrent) {
-        await Promise.all([report(0), report(1)]);
+        await Promise.all(reports.map((_, index) => report(index)));
       } else {
+        await report(2);
         await report(0);
         expect(await f.coderInbox()).toHaveLength(0);
         await report(1);
       }
       const inbox = await f.coderInbox();
       expect(inbox).toHaveLength(1);
-      expect(inbox[0]?.received).toMatchObject({ intent: "result" });
-      for (const verdict of verdicts) expect(inbox[0]?.received?.text).toContain(verdict);
+      expect(inbox[0]?.received).toMatchObject({ intent: "result", text: "All checks passed." });
+      await report(2);
+      expect(await f.coderInbox()).toHaveLength(1);
       expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
     },
   );
@@ -625,7 +626,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       expect.objectContaining({
         received: expect.objectContaining({
           intent: "result",
-          text: "T3 finished checking the changes.\n\nConfirmed that the fixture passed.",
+          text: "Confirmed that the fixture passed.",
         }),
       }),
     ]);
