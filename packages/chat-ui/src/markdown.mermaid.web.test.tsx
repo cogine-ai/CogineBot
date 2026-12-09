@@ -118,4 +118,53 @@ describe("web markdown diagrams", () => {
     expect(renderer.use).toHaveBeenCalledWith(source);
     await act(async () => root.unmount());
   });
+
+  it("uses caller-supplied block labels for both copy actions and their results", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error());
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    renderer.svg = SVG;
+    const code = "const result = 1;\n";
+    const diagram = "graph TD; A --> B\n";
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const button = (label: string) =>
+      host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+    try {
+      await act(async () =>
+        root.render(
+          <ChatMarkdown
+            blockLabels={{
+              copyCode: "复制代码",
+              copyDiagramSource: "复制图表源码",
+              copied: "已复制",
+              copyFailed: "复制失败",
+              showSource: "显示源码",
+              showDiagram: "显示图表",
+            }}
+          >
+            {`\`\`\`js\n${code}\`\`\`\n\n\`\`\`mermaid\n${diagram}\`\`\``}
+          </ChatMarkdown>,
+        ),
+      );
+      expect(button("复制代码")).not.toBeNull();
+      expect(button("复制图表源码")).not.toBeNull();
+      await act(async () => button("复制代码")?.click());
+      expect(writeText).toHaveBeenLastCalledWith(code);
+      expect(button("已复制")).not.toBeNull();
+      await act(async () => button("复制图表源码")?.click());
+      expect(writeText).toHaveBeenLastCalledWith(diagram);
+      expect(host.textContent).toContain("复制失败");
+      const toggle = [...host.querySelectorAll("button")].find(
+        (candidate) => candidate.textContent === "显示源码",
+      );
+      expect(toggle).toBeDefined();
+      await act(async () => toggle?.click());
+      expect(toggle?.textContent).toBe("显示图表");
+      expect(host.querySelector("pre code.language-mermaid")?.textContent).toBe(diagram);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });
