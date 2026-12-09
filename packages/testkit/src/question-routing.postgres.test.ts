@@ -421,6 +421,13 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
       role: "bot",
       blocks: [{ kind: "ask", text: "Which timezone?", status: "pending" }],
     });
+    await createThreadMessage(db.prisma, {
+      threadId: f.threadId,
+      botId: f.botId,
+      runId: f.run.id,
+      role: "bot",
+      blocks: [{ kind: "text", text: "Started the Q2 and Q20 sessions." }],
+    });
     const correction = "Hold Q2 until I confirm.";
     const message = await f.send(correction);
     expect(message.runId).not.toBe(waitingRun.id);
@@ -690,7 +697,7 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
     },
   );
 
-  it("leaves both questions pending until the owner names one", async () => {
+  it("answers only the latest pending question and carries its question with the answer", async () => {
     const f = await fixture();
     const identity = { spaceId: f.spaceId, userId: f.userId, botId: f.botId, threadId: f.threadId };
     const task = await db.prisma.task.create({
@@ -707,10 +714,7 @@ describe.skipIf(!enabled).sequential("question routing (PostgreSQL)", () => {
       role: "bot",
       blocks: [{ kind: "ask", text: question, status: "pending" }],
     });
-    const unrelated = await f.send("Prepare a report.");
-    expect(unrelated.runIds).not.toContain(other.id);
-    expect(unrelated.runIds).not.toContain(f.run.id);
-    expect((await f.send("Yes", undefined, undefined, nextCard.id)).runIds).toEqual([other.id]);
+    expect((await f.send("Yes")).runIds).toEqual([other.id]);
     expect((await db.prisma.run.findUniqueOrThrow({ where: { id: f.run.id } })).status).toBe(
       "waiting_input",
     );
