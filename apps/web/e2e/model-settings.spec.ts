@@ -955,6 +955,25 @@ test("model settings connect, replace, and cancel provider authentication", asyn
   await expect(page.getByTestId("model-provider-scripted")).toHaveCount(0);
 });
 
+test("Simplified Chinese Models opens the provider picker", async ({ page }, testInfo) => {
+  await signup(page, `models-zh-${Date.now()}@example.test`, "password12", "Models fixture");
+  await completeOnboarding(page);
+  const settings = await openUserSettings(page);
+  await settings.getByTestId("ui-locale-select").click();
+  await settings.getByRole("option", { name: "简体中文", exact: true }).click();
+  await settings.getByTestId("settings-nav-models").click();
+  const models = page.getByTestId("model-settings");
+  await expect(models.getByText("默认设置", { exact: true })).toBeVisible();
+  await models.getByRole("button", { name: "添加提供方", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "添加提供方", exact: true })).toBeVisible();
+  await expect(models.getByTestId("model-provider-openai-compatible")).toContainText(
+    "自定义服务器",
+  );
+  await models.getByRole("textbox", { name: "搜索提供方或模型" }).fill("OpenAI");
+  await expect(models.getByTestId("model-provider-openai")).toBeVisible();
+  await captureScreenshot(page, testInfo, "a1-model-providers-zh-cn");
+});
+
 test("a deployment default on server credentials says so and keeps an own key optional", async ({
   page,
 }, testInfo) => {

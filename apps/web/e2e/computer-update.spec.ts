@@ -10,6 +10,41 @@ import {
   signup,
 } from "./helpers";
 
+test("Simplified Chinese computer update progress reopens from the background", async ({
+  page,
+}, testInfo) => {
+  await signup(
+    page,
+    `computer-update-zh-${Date.now()}@example.test`,
+    "password12",
+    "Computer Update",
+  );
+  await completeOnboarding(page);
+  const update: ComputerUpdate = {
+    id: "update-zh-fixture",
+    botId: activeBotId(page),
+    name: "Chief",
+    mode: "team",
+    action: "update",
+    status: "running",
+    stage: "restoring",
+  };
+  await page.route("**/rpc/computer/updates", (route) =>
+    route.fulfill({ json: { json: [update] } }),
+  );
+  await page.evaluate(() => localStorage.setItem("rakazo.uiLocale", "zh-CN"));
+  await page.reload();
+  const badge = page.getByRole("button", { name: /正在更新团队电脑/ });
+  await badge.click();
+  const dialog = page.getByTestId("computer-update-dialog");
+  await expect(dialog.getByRole("list", { name: "更新进度" })).toBeVisible();
+  await expect(dialog.locator('[aria-current="step"]')).toHaveText("正在恢复工作区");
+  await captureScreenshot(page, testInfo, "computer-update-progress-zh-cn");
+  await dialog.getByRole("button", { name: "在后台继续" }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(badge).toBeVisible();
+});
+
 test("computer maintenance shows durable background progress and failure recovery", async ({
   page,
 }, testInfo) => {

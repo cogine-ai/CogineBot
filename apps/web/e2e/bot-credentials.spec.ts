@@ -7,6 +7,27 @@ const SENTINEL = "fake-bot-credential-values-never-leak";
 const REPLACEMENT = "fake-bot-credential-value-two";
 const CREDENTIAL_NAME = "example_api";
 
+test("Simplified Chinese Bot credentials form", async ({ page }, testInfo) => {
+  const stamp = Date.now();
+  await signup(page, `credentials-zh-${stamp}@example.test`, "password12", "Credential fixture");
+  await completeOnboarding(page);
+  const botName = "Credential fixture bot";
+  await createNamedBot(page, botName);
+  await page.evaluate(() => localStorage.setItem("rakazo.uiLocale", "zh-CN"));
+  await page.reload();
+  await page.locator("main").getByRole("button", { name: botName, exact: true }).click();
+  const settings = page.getByTestId("bot-settings");
+  await settings.getByRole("button", { name: "凭据", exact: true }).click();
+  const credentials = settings.getByTestId("bot-credentials");
+  await expect(credentials.getByText("此 Bot 暂无已保存的凭据。")).toBeVisible();
+  await credentials.getByRole("button", { name: "添加凭据", exact: true }).click();
+  const authType = credentials.getByRole("combobox", { name: "类型" });
+  await expect(authType).toBeVisible();
+  await expect(authType.locator("option:checked")).toHaveText("Bearer 令牌");
+  await expect(credentials.getByRole("button", { name: "保存凭据", exact: true })).toBeVisible();
+  await captureScreenshot(page, testInfo, "bot-credentials-add-zh-cn");
+});
+
 test("bot credentials list, add, replace and remove without leaking values", async ({
   page,
 }, testInfo) => {

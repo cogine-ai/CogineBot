@@ -185,13 +185,13 @@ msgstr "{0, plural, one {# 个工具} other {# 个工具}}"
 #: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/Onboarding.tsx
 msgid "{0, plural, one {Waiting for sign-in — the code expires in about # minute.} other {Waiting for sign-in — the code expires in about # minutes.}}"
-msgstr ""
+msgstr "{0, plural, other {正在等待登录。验证码将在约 # 分钟后失效。}}"
 
 #. placeholder {0}: Math.ceil(oauth.expiresInSeconds / 60)
 #: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/Onboarding.tsx
 msgid "{0, plural, one {Waiting for sign-in — the link expires in about # minute.} other {Waiting for sign-in — the link expires in about # minutes.}}"
-msgstr ""
+msgstr "{0, plural, other {正在等待登录。链接将在约 # 分钟后失效。}}"
 
 #. placeholder {0}: file.name
 #: src/pages/Shell.tsx
@@ -211,12 +211,12 @@ msgstr "{0} 连接"
 #. placeholder {0}: bot.name
 #: src/pages/ExternalConversationSettings.tsx
 msgid "{0} default"
-msgstr ""
+msgstr "{0} 的默认指引"
 
 #. placeholder {0}: sender.name
 #: src/pages/ExternalConversationSettings.tsx
 msgid "{0} handling"
-msgstr ""
+msgstr "{0} 的处理方式"
 
 #. placeholder {0}: format(size / 1024)
 #: src/components/ArtifactFileCard.tsx
@@ -241,7 +241,7 @@ msgstr "{0} 个待授权"
 #. placeholder {0}: sender.name
 #: src/pages/ExternalConversationSettings.tsx
 msgid "{0} rollup hours"
-msgstr ""
+msgstr "{0} 的汇总间隔（小时）"
 
 #. placeholder {0}: usage.runs
 #: src/pages/AccountSettingsOverlay.tsx
@@ -262,7 +262,7 @@ msgstr "{0} 个工具已共享到此空间"
 #. placeholder {0}: bot.name
 #: src/pages/ExternalConversationSettings.tsx
 msgid "{0} will still respond to direct mentions."
-msgstr ""
+msgstr "{0} 仍会回应直接提及。"
 
 #. placeholder {0}: active.name
 #: src/pages/Shell.tsx
@@ -392,7 +392,7 @@ msgstr "接收 Notion Webhook 需要可公开访问的 HTTPS 地址。"
 #: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/Onboarding.tsx
 msgid "A sign-in tab opened at <0>{0}</0>. Enter this code there — this window keeps waiting:"
-msgstr ""
+msgstr "已打开 <0>{0}</0> 登录页面。请在该页面输入此验证码，本窗口会继续等待："
 
 #: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/Onboarding.tsx
@@ -550,7 +550,7 @@ msgstr "添加已连接模型作为备用模型。"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Add credential"
-msgstr ""
+msgstr "添加凭据"
 
 #: src/pages/PluginsOverlay.tsx
 msgid "Add Executor"
@@ -641,7 +641,7 @@ msgstr "全部应用"
 
 #: src/pages/Artifacts.tsx
 msgid "All bots"
-msgstr ""
+msgstr "所有 Bot"
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "All providers"
@@ -653,7 +653,7 @@ msgstr ""
 
 #: src/pages/Artifacts.tsx
 msgid "All time"
-msgstr ""
+msgstr "不限时间"
 
 #: src/components/integrations/McpToolAccess.tsx
 msgid "All tools shared in this space"
@@ -704,7 +704,7 @@ msgstr "已有账户？"
 
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Always act"
-msgstr ""
+msgstr "始终处理"
 
 #: src/components/AskCard.tsx
 msgid "Always allow these actions"
@@ -954,11 +954,11 @@ msgstr "授权此服务器后，Agent 才能使用其工具。将打开弹窗。
 
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Automated senders"
-msgstr ""
+msgstr "自动发送者"
 
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Automated senders will appear after they post here."
-msgstr ""
+msgstr "自动发送者在此对话中发消息后会显示在这里。"
 
 #: src/pages/RoutineEditor.tsx
 msgid "Available after the routine is saved"
@@ -1006,17 +1006,17 @@ msgstr "Base URL"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Basic auth"
-msgstr ""
+msgstr "基本认证"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Basic auth ({username})"
-msgstr ""
+msgstr "基本认证（{username}）"
 
 #: src/pages/memory-providers/SerenitySettingsForm.tsx
 #: src/pages/PluginsOverlay.tsx
 #: src/pages/shell/bot-credentials.tsx
 msgid "Bearer token"
-msgstr "Bearer token"
+msgstr "Bearer 令牌"
 
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Before a Calendar event"
@@ -1081,7 +1081,7 @@ msgstr "要关联的 Bot"
 
 #: src/pages/Artifacts.tsx
 msgid "Bots"
-msgstr ""
+msgstr "Bot"
 
 #: src/pages/Shell.tsx
 msgid "Bots are working"
@@ -1181,7 +1181,7 @@ msgstr "已取消"
 
 #: src/pages/Artifacts.tsx
 msgid "Card view"
-msgstr ""
+msgstr "卡片视图"
 
 #: src/pages/AccountSettingsOverlay.tsx
 msgid "Change password"
@@ -1703,7 +1703,7 @@ msgstr "继续授权"
 
 #: src/components/ComputerUpdateProgress.tsx
 msgid "Continue in Background"
-msgstr ""
+msgstr "在后台继续"
 
 #. placeholder {0}: reset.sso.name
 #: src/pages/Auth.tsx
@@ -1720,7 +1720,7 @@ msgstr "使用邮箱继续"
 #: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/Onboarding.tsx
 msgid "Copied"
-msgstr ""
+msgstr "已复制"
 
 #: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/Onboarding.tsx
@@ -1774,7 +1774,7 @@ msgstr "无法清空对话"
 
 #: src/components/ComputerUpdateProgress.tsx
 msgid "Could not complete action"
-msgstr ""
+msgstr "无法完成操作"
 
 #: src/pages/McpOAuthCallback.tsx
 msgid "Could not complete OAuth"
@@ -1862,7 +1862,7 @@ msgstr ""
 
 #: src/pages/Artifacts.tsx
 msgid "Could not delete this artifact."
-msgstr ""
+msgstr "无法删除此制品。"
 
 #: src/pages/MemorySettingsOverlay.tsx
 msgid "Could not disconnect memory provider"
@@ -1874,7 +1874,7 @@ msgstr "无法断开 OAuth"
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Could not disconnect this provider"
-msgstr ""
+msgstr "无法断开与此提供方的连接"
 
 #: src/pages/VoiceSettingsOverlay.tsx
 msgid "Could not disconnect this voice provider"
@@ -1932,7 +1932,7 @@ msgstr "无法加载审批规则"
 
 #: src/pages/Artifacts.tsx
 msgid "Could not load artifacts."
-msgstr ""
+msgstr "无法加载制品。"
 
 #: src/pages/ModelBackupsSettings.tsx
 msgid "Could not load backup models"
@@ -1956,7 +1956,7 @@ msgstr "无法加载连接方式"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Could not load credentials."
-msgstr ""
+msgstr "无法加载凭据。"
 
 #: src/components/integrations/NativeNotionWebhookSetup.tsx
 msgid "Could not load event subscriptions"
@@ -1990,7 +1990,7 @@ msgstr "无法加载技能"
 
 #: src/pages/Artifacts.tsx
 msgid "Could not load this artifact."
-msgstr ""
+msgstr "无法加载此制品。"
 
 #: src/pages/PeerMessagesOverlay.tsx
 #: src/pages/Shell.tsx
@@ -2067,7 +2067,7 @@ msgstr "无法移除规则"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Could not remove the credential"
-msgstr ""
+msgstr "无法移除凭据"
 
 #: src/pages/PluginsOverlay.tsx
 msgid "Could not rename connection"
@@ -2147,7 +2147,7 @@ msgstr "无法保存该语音"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Could not save the credential"
-msgstr ""
+msgstr "无法保存凭据"
 
 #: src/pages/shell/message-cards.tsx
 msgid "Could not save this choice"
@@ -2321,7 +2321,7 @@ msgstr "当前密码"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Custom header"
-msgstr ""
+msgstr "自定义请求头"
 
 #: src/pages/shell/dialogs.tsx
 msgid "Customer support"
@@ -2369,7 +2369,7 @@ msgstr "默认"
 #. placeholder {0}: thinkingLevelLabel("medium")
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Default ({0})"
-msgstr ""
+msgstr "默认（{0}）"
 
 #. placeholder {0}: thinkingLevelLabel("medium")
 #. placeholder {0}: thinkingLevelLabel(defaultThinkingLevel)
@@ -2396,7 +2396,7 @@ msgstr "删除"
 #. placeholder {0}: pendingDelete.name
 #: src/pages/Artifacts.tsx
 msgid "Delete \"{0}\"?"
-msgstr ""
+msgstr "删除“{0}”？"
 
 #. placeholder {0}: artifact.name
 #. placeholder {0}: bot.name
@@ -2518,7 +2518,7 @@ msgstr "已断开"
 #. placeholder {0}: selected.providerName ?? selected.provider
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Disconnected {0}."
-msgstr ""
+msgstr "已断开与 {0} 的连接。"
 
 #. placeholder {0}: history.length
 #: src/pages/PluginsOverlay.tsx
@@ -2544,7 +2544,7 @@ msgstr "讨论 ID"
 #: src/components/teach/TeachComputerOverlay.tsx
 #: src/pages/shell/message-cards.tsx
 msgid "Dismiss"
-msgstr ""
+msgstr "关闭"
 
 #: src/pages/Shell.tsx
 msgid "Dismiss error"
@@ -2586,7 +2586,7 @@ msgstr ""
 #: src/components/computer/FilesApp.tsx
 #: src/pages/Artifacts.tsx
 msgid "Download"
-msgstr ""
+msgstr "下载"
 
 #. placeholder {0}: basename(entry.path)
 #. placeholder {0}: props.name
@@ -2686,7 +2686,7 @@ msgstr ""
 
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Engage when... Ignore..."
-msgstr ""
+msgstr "何时参与…何时忽略…"
 
 #: src/lib/user-error.ts
 msgid "Enter a password"
@@ -2694,7 +2694,7 @@ msgstr "请输入密码"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Enter a username and password"
-msgstr ""
+msgstr "请输入用户名和密码"
 
 #: src/components/integrations/NativeAccountConnect.tsx
 msgid "Enter a valid credential"
@@ -2804,7 +2804,7 @@ msgstr "从 CRM 导出本周名单并放到共享文件夹"
 #: src/pages/ExternalConversationSettings.tsx
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "External conversation"
-msgstr ""
+msgstr "外部对话"
 
 #: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/Onboarding.tsx
@@ -2848,11 +2848,11 @@ msgstr "文件"
 
 #: src/pages/Artifacts.tsx
 msgid "Filter by date"
-msgstr ""
+msgstr "按日期筛选"
 
 #: src/pages/Artifacts.tsx
 msgid "Filters"
-msgstr ""
+msgstr "筛选"
 
 #: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/Onboarding.tsx
@@ -2936,7 +2936,7 @@ msgstr "在此机器人完成或需要输入时收到通知"
 
 #: src/components/ComputerUpdateProgress.tsx
 msgid "Getting ready"
-msgstr ""
+msgstr "正在准备"
 
 #: src/pages/RoutineEditor.tsx
 msgid "Git event"
@@ -2957,7 +2957,7 @@ msgstr "群组设置"
 
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Group updates"
-msgstr ""
+msgstr "汇总更新"
 
 #: src/pages/shell/dialogs.tsx
 msgid "Groups"
@@ -2985,7 +2985,7 @@ msgstr "请求头"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Header \"{header}\""
-msgstr ""
+msgstr "请求头“{header}”"
 
 #: src/pages/McpServersOverlay.tsx
 #: src/pages/PluginsOverlay.tsx
@@ -3054,7 +3054,7 @@ msgstr "如果听到了，说明语音已就绪。"
 
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Ignore"
-msgstr ""
+msgstr "忽略"
 
 #: src/pages/shell/avatar-studio-popover.tsx
 msgid "Image upload area"
@@ -3143,7 +3143,7 @@ msgstr "隔离"
 
 #: src/pages/Artifacts.tsx
 msgid "Isolated preview — no access to your account"
-msgstr ""
+msgstr "隔离预览，无法访问你的账号"
 
 #: src/pages/shell/dialogs.tsx
 msgid "Its conversation, files, and routines will be permanently deleted. Bots it created stay in your list."
@@ -3221,15 +3221,15 @@ msgstr "查看日历列表"
 
 #: src/pages/Artifacts.tsx
 msgid "List view"
-msgstr ""
+msgstr "列表视图"
 
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Listen"
-msgstr ""
+msgstr "监听"
 
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Listening"
-msgstr ""
+msgstr "消息监听"
 
 #: src/pages/Shell.tsx
 msgid "Load earlier messages"
@@ -3336,7 +3336,7 @@ msgstr "低"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Lowercase letters, numbers, hyphens and underscores, starting with a letter."
-msgstr ""
+msgstr "以小写字母开头，仅限小写字母、数字、连字符和下划线。"
 
 #: src/components/integrations/NativeAccountConnect.tsx
 #: src/components/integrations/NativeApplicationSetup.tsx
@@ -3399,7 +3399,7 @@ msgstr "最大"
 
 #: src/pages/Artifacts.tsx
 msgid "Maximize"
-msgstr ""
+msgstr "最大化"
 
 #: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/Onboarding.tsx
@@ -3453,7 +3453,7 @@ msgstr "提及"
 
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Mentions only"
-msgstr ""
+msgstr "仅在被提及时回应"
 
 #: src/pages/Shell.tsx
 msgid "Message"
@@ -3707,7 +3707,7 @@ msgstr "没有匹配的应用。"
 
 #: src/pages/Artifacts.tsx
 msgid "No artifacts found."
-msgstr ""
+msgstr "暂无制品。"
 
 #: src/pages/PluginsOverlay.tsx
 msgid "no auth"
@@ -3753,7 +3753,7 @@ msgstr "尚未配置连接方式。"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "No credentials saved for this bot."
-msgstr ""
+msgstr "此 Bot 暂无已保存的凭据。"
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "No group chats yet."
@@ -3765,7 +3765,7 @@ msgstr "已停用"
 
 #: src/pages/Artifacts.tsx
 msgid "No matching artifacts on this page."
-msgstr ""
+msgstr "此页没有匹配的制品。"
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "No matching models"
@@ -3819,7 +3819,7 @@ msgstr "暂无技能"
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "No team conversations yet."
-msgstr ""
+msgstr "暂无团队对话。"
 
 #: src/pages/Board.tsx
 msgid "No tickets yet"
@@ -3960,13 +3960,13 @@ msgstr "打开 {displayTitle}"
 #: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/Onboarding.tsx
 msgid "Open <0>{0}</0> and enter this code:"
-msgstr ""
+msgstr "打开 <0>{0}</0> 并输入此验证码："
 
 #. placeholder {0}: new URL(oauth.verificationUri).hostname
 #: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/Onboarding.tsx
 msgid "Open <0>{0}</0> to finish signing in."
-msgstr ""
+msgstr "打开 <0>{0}</0> 完成登录。"
 
 #: src/components/ComputersUnavailableHint.tsx
 msgid "Open computer settings"
@@ -4170,7 +4170,7 @@ msgstr "预览 {0}"
 
 #: src/pages/Artifacts.tsx
 msgid "Preview isn't available for this file type — download it to view it."
-msgstr ""
+msgstr "此文件类型无法预览，请下载后查看。"
 
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Previous account"
@@ -4313,11 +4313,11 @@ msgstr "恢复电脑？"
 #. placeholder {0}: update.name
 #: src/components/ComputerUpdateProgress.tsx
 msgid "Recovering {0}’s Computer"
-msgstr ""
+msgstr "正在恢复 {0} 的电脑"
 
 #: src/components/ComputerUpdateProgress.tsx
 msgid "Recovering Team Computer"
-msgstr ""
+msgstr "正在恢复团队电脑"
 
 #: src/components/ComputerMaintenanceActions.tsx
 msgid "Recovering…"
@@ -4325,11 +4325,11 @@ msgstr "正在恢复…"
 
 #: src/components/ComputerUpdateProgress.tsx
 msgid "Recovery failed"
-msgstr ""
+msgstr "恢复失败"
 
 #: src/components/ComputerUpdateProgress.tsx
 msgid "Recovery is unavailable until the previous operation has stopped."
-msgstr ""
+msgstr "上一项操作停止后才能恢复。"
 
 #: src/components/ComputerMaintenanceActions.tsx
 #: src/components/ComputerUpdateProgress.tsx
@@ -4342,7 +4342,7 @@ msgstr "重建无法正常工作的电脑。"
 
 #: src/components/ComputerUpdateProgress.tsx
 msgid "Recreating the computer"
-msgstr ""
+msgstr "正在重建电脑"
 
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Recurring instance"
@@ -4382,11 +4382,11 @@ msgstr "注册已关闭"
 
 #: src/components/ComputerUpdateProgress.tsx
 msgid "Release computer"
-msgstr ""
+msgstr "释放电脑"
 
 #: src/components/ComputerUpdateProgress.tsx
 msgid "Release interrupted computer?"
-msgstr ""
+msgstr "释放操作已中断的电脑？"
 
 #: src/components/ApprovalRulesSettings.tsx
 #: src/pages/ModelBackupsSettings.tsx
@@ -4409,7 +4409,7 @@ msgstr "移除 {full}"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Remove {secretName}? This bot will no longer be able to use it."
-msgstr ""
+msgstr "移除 {secretName}？此 Bot 将无法再使用该凭据。"
 
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Remove application event"
@@ -4487,7 +4487,7 @@ msgstr "替换密钥"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Replace value"
-msgstr ""
+msgstr "替换值"
 
 #: src/pages/Shell.tsx
 msgid "Reply"
@@ -4557,7 +4557,7 @@ msgstr "还原上次保存的工作区。电脑上未保存的工作会丢失。
 
 #: src/components/ComputerUpdateProgress.tsx
 msgid "Restoring your workspace"
-msgstr ""
+msgstr "正在恢复工作区"
 
 #: src/components/AccountAccess.tsx
 #: src/pages/Auth.tsx
@@ -4603,7 +4603,7 @@ msgstr "角色"
 
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Room guidance"
-msgstr ""
+msgstr "对话指引"
 
 #: src/pages/RoutineEditor.tsx
 msgid "Rotate key"
@@ -4681,7 +4681,7 @@ msgstr "保存备用模型"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Save credential"
-msgstr ""
+msgstr "保存凭据"
 
 #: src/pages/RoutineEditor.tsx
 msgid "Save event changes"
@@ -4693,7 +4693,7 @@ msgstr ""
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Save new value"
-msgstr ""
+msgstr "保存新值"
 
 #: src/components/ComputerMaintenanceActions.tsx
 msgid "Save the workspace and install current software."
@@ -4723,11 +4723,11 @@ msgstr "已保存。轮换后可查看。"
 
 #: src/components/ComputerUpdateProgress.tsx
 msgid "Saving your workspace"
-msgstr ""
+msgstr "正在保存工作区"
 
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Saving..."
-msgstr ""
+msgstr "正在保存…"
 
 #: src/components/AskCard.tsx
 #: src/components/integrations/NativeApplicationSetup.tsx
@@ -4769,7 +4769,7 @@ msgstr "搜索应用"
 
 #: src/pages/Artifacts.tsx
 msgid "Search artifacts…"
-msgstr ""
+msgstr "搜索制品…"
 
 #: src/pages/shell/command-palette.tsx
 msgid "Search bots and switch conversations"
@@ -4970,7 +4970,7 @@ msgstr ""
 
 #: src/pages/Artifacts.tsx
 msgid "Show list"
-msgstr ""
+msgstr "显示列表"
 
 #: src/components/pages/PagesList.tsx
 #: src/pages/PluginsOverlay.tsx
@@ -5034,7 +5034,7 @@ msgstr "单个日程"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Site"
-msgstr ""
+msgstr "网站"
 
 #. placeholder {0}: skill.name
 #: src/pages/Shell.tsx
@@ -5264,7 +5264,7 @@ msgstr "团队电脑"
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Team conversations"
-msgstr ""
+msgstr "团队对话"
 
 #: src/pages/RoutineEditor.tsx
 msgid "Teams message"
@@ -5324,7 +5324,7 @@ msgstr "所选记忆提供方在此构建中不可用。"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "These saved settings can't be read. Remove it and add it again."
-msgstr ""
+msgstr "无法读取此凭据的设置。请移除后重新添加。"
 
 #: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/Onboarding.tsx
@@ -5347,7 +5347,7 @@ msgstr "此 Bot 运行在这台电脑上，而不是 Linux 桌面。Shell 和文
 
 #: src/pages/Artifacts.tsx
 msgid "This can't be undone."
-msgstr ""
+msgstr "此操作无法撤销。"
 
 #: src/pages/shell/dialogs.tsx
 msgid "This cannot be undone."
@@ -5360,11 +5360,11 @@ msgstr "这台电脑"
 #. placeholder {0}: pendingDelete.versionCount
 #: src/pages/Artifacts.tsx
 msgid "This deletes all {0} versions of this artifact. This can't be undone."
-msgstr ""
+msgstr "此操作会删除该制品的全部 {0} 个版本，且无法撤销。"
 
 #: src/components/ArtifactFileCard.tsx
 msgid "This file is not valid UTF-8 text."
-msgstr ""
+msgstr "此文件不是有效的 UTF-8 文本。"
 
 #: src/pages/HostComputerPrompt.tsx
 msgid "this Mac"
@@ -5372,7 +5372,7 @@ msgstr "这台 Mac"
 
 #: src/pages/Artifacts.tsx
 msgid "This month"
-msgstr ""
+msgstr "本月"
 
 #: src/components/AccountAccess.tsx
 msgid "This permanently deletes your account and data."
@@ -5420,7 +5420,7 @@ msgstr "此订阅登录在 CogineBot 中尚不可用。请使用部署凭据或�
 
 #: src/pages/Artifacts.tsx
 msgid "This week"
-msgstr ""
+msgstr "本周"
 
 #: src/pages/RoutineSchedule.tsx
 msgid "Time of day"
@@ -5480,7 +5480,7 @@ msgstr "文字记录"
 
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Treat like a person"
-msgstr ""
+msgstr "按普通用户处理"
 
 #: src/pages/PluginsOverlay.tsx
 msgid "Treg token"
@@ -5511,7 +5511,7 @@ msgstr "请重试测试。"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Type"
-msgstr ""
+msgstr "类型"
 
 #: src/components/teach/TeachRecordingChrome.tsx
 msgid "Type without recording"
@@ -5592,7 +5592,7 @@ msgstr "更新完成但有错误"
 
 #: src/components/ComputerUpdateProgress.tsx
 msgid "Update progress"
-msgstr ""
+msgstr "更新进度"
 
 #: src/components/SoftwareUpdateSection.tsx
 msgid "Updated"
@@ -5600,7 +5600,7 @@ msgstr "已更新"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Updated {updated}"
-msgstr ""
+msgstr "更新于 {updated}"
 
 #: src/pages/SettingsOverlay.tsx
 msgid "Updates"
@@ -5609,11 +5609,11 @@ msgstr "更新"
 #. placeholder {0}: update.name
 #: src/components/ComputerUpdateProgress.tsx
 msgid "Updating {0}’s Computer"
-msgstr ""
+msgstr "正在更新 {0} 的电脑"
 
 #: src/components/ComputerUpdateProgress.tsx
 msgid "Updating Team Computer"
-msgstr ""
+msgstr "正在更新团队电脑"
 
 #: src/components/ComputerMaintenanceActions.tsx
 #: src/components/SoftwareUpdateSection.tsx
@@ -5650,7 +5650,7 @@ msgstr "请使用“连接”验证密钥。"
 
 #: src/pages/ExternalConversationSettings.tsx
 msgid "Use default guidance"
-msgstr ""
+msgstr "使用默认指引"
 
 #: src/components/integrations/NativeNotionWebhookSetup.tsx
 msgid "Use ID from received event"
@@ -5671,7 +5671,7 @@ msgstr "使用自己的密钥"
 #: src/components/AskCard.tsx
 #: src/pages/shell/bot-credentials.tsx
 msgid "Username"
-msgstr ""
+msgstr "用户名"
 
 #: src/components/integrations/NativeAccountConnect.tsx
 msgid "Uses a machine identity restricted to the configured knowledge bases."
@@ -5683,7 +5683,7 @@ msgstr "使用此服务器自己的 {hostCredentialSource} 凭据访问 {selecte
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Value"
-msgstr ""
+msgstr "值"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Values are encrypted and never shown again."
@@ -5707,7 +5707,7 @@ msgstr "正在校验…"
 
 #: src/pages/Artifacts.tsx
 msgid "Version"
-msgstr ""
+msgstr "版本"
 
 #: src/pages/RoutineRunHistory.tsx
 msgid "View chat"
@@ -5792,7 +5792,7 @@ msgstr "Webhook"
 
 #: src/pages/shell/bot-credentials.tsx
 msgid "Website login"
-msgstr ""
+msgstr "网站登录"
 
 #: src/lib/billing.ts
 msgid "week"
@@ -8433,7 +8433,7 @@ msgstr "开发通过 T3 写代码"
 #: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/Onboarding.tsx
 msgid "Confirm this model for the current API key, or choose another."
-msgstr ""
+msgstr "请确认此模型适用于当前 API 密钥，或选择其他模型。"
 
 #: src/pages/first-run-demo.tsx
 msgid "Connect T3"
@@ -8957,3 +8957,19 @@ msgstr "T3 会话"
 msgctxt "computer takeover"
 msgid "Needs you"
 msgstr "需要你接管"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Confirmation is unavailable for this connection. Choose another model."
+msgstr "此连接无法确认模型，请选择其他模型。"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Continue with ChatGPT"
+msgstr "使用 ChatGPT 继续"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Custom server"
+msgstr "自定义服务器"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "This model is missing from the provider’s list. You can choose another model."
+msgstr "此模型不在提供方的列表中，你可以选择其他模型。"
