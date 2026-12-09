@@ -525,7 +525,9 @@ export async function claimSteering(
 ): Promise<ClaimedSteeringMessage[]> {
   const claim = () =>
     prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      await tx.$queryRaw`SELECT id FROM threads WHERE id = ${input.threadId} FOR UPDATE`;
+      const [thread] = await tx.$queryRaw<Array<{ groupId: string | null }>>`
+        SELECT "groupId" FROM threads WHERE id = ${input.threadId} FOR UPDATE
+      `;
       const run = await tx.run.findFirst({
         where: {
           id: input.runId,
@@ -558,7 +560,7 @@ export async function claimSteering(
         : channelId
           ? { runId: null }
           : { runId: null, originTrigger: null };
-      const steering = await tx.steeringMessage.findMany({
+      let steering = await tx.steeringMessage.findMany({
         where: {
           botId: input.botId,
           id: input.seenIds.length ? { notIn: input.seenIds } : undefined,
@@ -578,10 +580,42 @@ export async function claimSteering(
           },
         },
         include: {
-          message: { select: { blocks: true, role: true, authorUserId: true, clientNonce: true } },
+          message: {
+            select: {
+              blocks: true,
+              role: true,
+              authorUserId: true,
+              clientNonce: true,
+              runId: true,
+            },
+          },
         },
         orderBy: [{ message: { seq: "asc" } }, { id: "asc" }],
       });
+      const linkedRunIds = thread?.groupId
+        ? steering.flatMap(({ runId, message }) =>
+            runId === null && message.runId && message.runId !== input.runId ? [message.runId] : [],
+          )
+        : [];
+      if (linkedRunIds.length) {
+        // A group quota wait retains its held input until it resumes or ends.
+        const quotaRuns = await tx.run.findMany({
+          where: {
+            id: { in: linkedRunIds },
+            threadId: input.threadId,
+            botId: input.botId,
+            status: { in: [...ACTIVE_RUN_STATUSES] },
+            quotaWait: { not: Prisma.AnyNull },
+          },
+          select: { id: true, trigger: true },
+        });
+        const reserved = new Set(
+          quotaRuns.filter(({ trigger }) => isConversationalRun(trigger)).map(({ id }) => id),
+        );
+        steering = steering.filter(
+          ({ runId, message }) => runId !== null || !message.runId || !reserved.has(message.runId),
+        );
+      }
       if (steering.length === 0) return [];
       const claimed: ClaimedSteeringMessage[] = steering.map((item) => {
         const blocks = item.message.blocks as MessageBlock[];
