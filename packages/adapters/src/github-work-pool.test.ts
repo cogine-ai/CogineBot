@@ -1,4 +1,4 @@
-import { generateKeyPairSync, verify } from "node:crypto";
+import { generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -113,7 +113,8 @@ describe("GitHub work pool transport", () => {
 describe("GitHub App work pool transport", () => {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const signal = new AbortController().signal;
-  const issuedTokens = ["fixture-installation-1", "fixture-installation-2"];
+  const legacyToken = () => `ghs_${randomBytes(18).toString("hex")}`;
+  const issuedTokens = [legacyToken(), legacyToken()];
 
   async function appBoard(fetcher: typeof fetch) {
     const directory = await mkdtemp(join(tmpdir(), "work-pool-app-"));
@@ -262,8 +263,10 @@ describe("GitHub App work pool transport", () => {
     expect(graphql).toHaveBeenCalledOnce();
   });
 
-  it("redacts a credential echo on read and preserves the original draft when appending a comment", async () => {
-    const body = `Original draft text with ${issuedTokens[0]}`;
+  it("redacts other installation tokens on read and preserves the original draft on append", async () => {
+    const otherProcessToken = legacyToken();
+    const previousToken = `ghs_42_header.payload.${randomBytes(24).toString("base64url")}`;
+    const body = `Original draft text with ${issuedTokens[0]}, ${otherProcessToken}, and ${previousToken}.`;
     const stage = config.stages.development;
     const node = {
       id: "item",
@@ -286,9 +289,10 @@ describe("GitHub App work pool transport", () => {
       });
     });
     const board = await appBoard(github.fetcher);
-    await expect(board.read("item", signal)).resolves.toMatchObject({
-      body: "Original draft text with [redacted]",
-    });
+    const item = await board.read("item", signal);
+    expect(item?.body === "Original draft text with [redacted], [redacted], and [redacted].").toBe(
+      true,
+    );
     const comment = { key: "c".repeat(64), author: "Code", body: "Completed" };
     await board.comment(
       "item",
@@ -299,8 +303,10 @@ describe("GitHub App work pool transport", () => {
       },
       signal,
     );
-    expect(writes).toEqual([
-      `${body}\n\n${workPoolCommentMarker(comment.key)}\n**Code**\nCompleted\n<!-- /work-pool-comment -->`,
-    ]);
+    expect(writes).toHaveLength(1);
+    expect(
+      writes[0] ===
+        `${body}\n\n${workPoolCommentMarker(comment.key)}\n**Code**\nCompleted\n<!-- /work-pool-comment -->`,
+    ).toBe(true);
   });
 });
