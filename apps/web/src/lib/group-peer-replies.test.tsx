@@ -6,13 +6,16 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGroupPeerReplies } from "./group-peer-replies";
 
-const { head, groupPeerReplies, subscriptions } = vi.hoisted(() => ({
+const { head, groupPeerReplies, subscribeGroupPeerReplies, subscriptions } = vi.hoisted(() => ({
   head: vi.fn(),
   groupPeerReplies: vi.fn(),
+  subscribeGroupPeerReplies: vi.fn(),
   subscriptions: vi.fn(),
 }));
 
-vi.mock("./rpc", () => ({ rpc: { threads: { head, groupPeerReplies, subscribe: vi.fn() } } }));
+vi.mock("./rpc", () => ({
+  rpc: { threads: { head, groupPeerReplies, subscribeGroupPeerReplies } },
+}));
 vi.mock("@rakazo/core", async (original) => ({
   ...(await original<typeof import("@rakazo/core")>()),
   runThreadSubscription: subscriptions,
@@ -48,7 +51,11 @@ beforeEach(() => {
   root = createRoot(document.createElement("div"));
   head.mockReset().mockImplementation(async ({ botId }) => ({ threadId: botId, cursor: 0 }));
   groupPeerReplies.mockReset().mockResolvedValue([]);
-  subscriptions.mockReset().mockImplementation(({ loadInitial }) => loadInitial());
+  subscribeGroupPeerReplies.mockReset();
+  subscriptions.mockReset().mockImplementation(async ({ loadInitial, subscribe }) => {
+    await loadInitial();
+    await subscribe();
+  });
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -100,7 +107,7 @@ describe("group peer receipt lookups", () => {
     await act(async () => root.render(<Probe messages={[groupSend("send-1", "chief")]} />));
     expect(groupPeerReplies).toHaveBeenCalledTimes(1);
     await act(async () => {
-      if (action === "clear") subscriptions.mock.calls[0]![0].applyEvent(receiptEvent(1));
+      if (action === "clear") subscriptions.mock.calls[0]![0].onEvent(receiptEvent(1));
       else root.render(null);
     });
     await act(async () => vi.runAllTimersAsync());
@@ -119,7 +126,7 @@ describe("group peer receipt lookups", () => {
         <Probe messages={[groupSend("send-1", "chief"), groupSend("send-2", "chief")]} />,
       ),
     );
-    await act(async () => subscriptions.mock.calls[0]![0].applyEvent(receiptEvent(1, "send-2")));
+    await act(async () => subscriptions.mock.calls[0]![0].onEvent(receiptEvent(1, "send-2")));
     await act(async () => vi.runAllTimersAsync());
     expect(groupPeerReplies.mock.calls.map(([input]) => input.messageIds)).toEqual([
       ["send-1", "send-2"],
@@ -142,6 +149,14 @@ describe("group peer receipt lookups", () => {
     const chief = groupSend("chief-1", "chief");
     const scout = groupSend("scout-1", "scout");
     await act(async () => root.render(<Probe messages={[chief, scout]} />));
+    expect(subscriptions).toHaveBeenCalledTimes(1);
+    expect(subscribeGroupPeerReplies.mock.calls[0]?.[0]).toEqual({
+      groupId: scope.groupId,
+      sources: [
+        { botId: "chief", cursor: 0 },
+        { botId: "scout", cursor: 0 },
+      ],
+    });
     expect(current.get(chief.id)?.get("peer")).toBe(time);
     expect(current.has(scout.id)).toBe(false);
     await act(async () =>
@@ -156,8 +171,25 @@ describe("group peer receipt lookups", () => {
     ]);
     expect(current.get("chief-2")?.get("peer")).toBe(time);
     expect(head).toHaveBeenCalledTimes(2);
+    expect(subscribeGroupPeerReplies).toHaveBeenCalledTimes(1);
     await act(async () => resolveScout([reply(scout.id)]));
     expect(current.get(scout.id)?.get("peer")).toBe(time);
+  });
+
+  it("replaces a subscription when senders change and closes it when the group is left", async () => {
+    const chief = groupSend("chief-1", "chief");
+    const scout = groupSend("scout-1", "scout");
+    await act(async () => root.render(<Probe messages={[chief, scout]} />));
+    const initialSignal = subscribeGroupPeerReplies.mock.calls[0]?.[1].signal;
+    await act(async () => subscriptions.mock.calls[0]![0].onEvent(receiptEvent(4)));
+    await act(async () => root.render(<Probe messages={[chief]} />));
+    expect(initialSignal.aborted).toBe(true);
+    expect(subscribeGroupPeerReplies.mock.calls[1]?.[0].sources).toEqual([
+      { botId: "chief", cursor: 4 },
+    ]);
+    const remainingSignal = subscribeGroupPeerReplies.mock.calls[1]?.[1].signal;
+    await act(async () => root.render(null));
+    expect(remainingSignal.aborted).toBe(true);
   });
 
   it("bounds each request by receipt count and publishes other batches while one is delayed", async () => {
@@ -190,7 +222,7 @@ describe("group peer receipt lookups", () => {
       ),
     );
     expect(current.get("send-1")?.get("peer")).toBe(time);
-    const { applyEvent } = subscriptions.mock.calls[0]![0];
+    const { onEvent: applyEvent } = subscriptions.mock.calls[0]![0];
     let seq = 0;
     const changed = (id: string) => applyEvent(receiptEvent(++seq, id));
     await act(async () => changed("another-conversation"));

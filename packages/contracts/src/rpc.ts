@@ -680,6 +680,14 @@ export const appContract = {
         }),
       )
       .output(z.array(z.object({ messageId: Id, peerBotId: Id, repliedAt: z.string() }))),
+    subscribeGroupPeerReplies: oc
+      .input(
+        z.object({
+          groupId: Id,
+          sources: z.array(z.object({ botId: Id, cursor: z.number().int().min(-1) })).min(1),
+        }),
+      )
+      .output(eventIterator(ProductEventSchema)),
     historySources: oc
       .input(z.object({ references: HistorySourceReferencesSchema }))
       .output(z.array(HistorySourceSchema)),
@@ -688,7 +696,6 @@ export const appContract = {
         threadTarget.safeExtend({
           cursor: z.number().int().min(-1),
           includeRunActivity: z.boolean().optional(),
-          peerReceiptChangesOnly: z.boolean().optional(),
         }),
       )
       .output(eventIterator(ProductEventSchema)),

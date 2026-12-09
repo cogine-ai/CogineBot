@@ -22,7 +22,7 @@ import {
   summarizeBotHoldings,
   toComputerRef,
 } from "@rakazo/adapters";
-import type { Actor, Bot, ProductEvent } from "@rakazo/contracts";
+import type { Actor, Bot } from "@rakazo/contracts";
 import {
   BOT_CREATION_NOT_WRITTEN_REASON,
   BOT_INSTRUCTIONS_CONFLICT_REASON,
@@ -91,6 +91,7 @@ import { mapSpaceLifecycleError } from "../space-lifecycle-error.js";
 import { assertTeachingSendAllowed } from "../taught-skills.js";
 import { readThinkingCapabilities } from "../thinking-defaults.js";
 import { clearThreadConversation } from "../thread-clear.js";
+import { streamThreadFrames } from "../thread-frame-stream.js";
 import {
   loadGroupPeerReplies,
   loadMessagePage,
@@ -101,6 +102,7 @@ import {
   shouldForwardBackgroundThreadEvent,
   threadEventRunTrigger,
 } from "../thread-message-pages.js";
+import type { ThreadTarget } from "../thread-target.js";
 import {
   reactToThreadMessage,
   resolveThreadTarget,
@@ -112,7 +114,7 @@ import {
   threadSnapshot,
 } from "../thread-target.js";
 import { loadDefaultVoiceCredential, voiceContext } from "../voice.js";
-import type { RouterBindings } from "./context.js";
+import type { RouterBindings, RouterRequestContext } from "./context.js";
 import type { RouterDeps } from "./shared.js";
 import {
   assertPreparedModelAuth,
@@ -396,6 +398,102 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
     stopCancelledGroupRuns,
     procedures: { authed, newWork },
   } = bindings;
+
+  async function* followFrames(
+    context: Pick<
+      RouterRequestContext,
+      "signal" | "stillAuthorized" | "supportsWebsiteLoginCard"
+    > & { actor: Actor },
+    anchor: ThreadTarget,
+    targets: { target: ThreadTarget; cursor: number }[],
+    {
+      receiptChangesOnly,
+      includeRunActivity,
+    }: { receiptChangesOnly?: boolean; includeRunActivity?: boolean },
+  ) {
+    const abort = new AbortController();
+    const signal = AbortSignal.any(
+      context.signal ? [abort.signal, context.signal] : [abort.signal],
+    );
+    const runTriggerCache = new Map<string, Promise<string | undefined>>();
+    let authorizedAt = Date.now();
+    try {
+      yield* streamThreadFrames({
+        signal,
+        heartbeatMs: HEARTBEAT_MS,
+        sources: targets.map(({ target, cursor }) =>
+          deps.events.follow(
+            target.threadId,
+            cursor,
+            signal,
+            !receiptChangesOnly && target.kind === "bot"
+              ? { spaceId: context.actor.spaceId, botId: target.botId }
+              : undefined,
+          ),
+        ),
+        heartbeat: () => ({
+          id: "heartbeat",
+          spaceId: context.actor.spaceId,
+          threadId: anchor.threadId,
+          botId: anchor.kind === "bot" ? anchor.botId : anchor.threadId,
+          seq: 0,
+          type: "heartbeat",
+          createdAt: new Date().toISOString(),
+          payload: {},
+        }),
+        authorize: async () => {
+          if (!context.stillAuthorized || Date.now() - authorizedAt < SESSION_RECHECK_MS) return;
+          if (!(await context.stillAuthorized())) throw new ORPCError("UNAUTHORIZED");
+          authorizedAt = Date.now();
+        },
+        project: async (event) => {
+          if (
+            receiptChangesOnly &&
+            event.type !== "thread.cleared" &&
+            (event.type !== "thread.message.created" ||
+              typeof event.payload.replyToMessageId !== "string" ||
+              !Array.isArray(event.payload.blocks) ||
+              !event.payload.blocks.some((block) => block?.kind === "bot_message_received"))
+          )
+            return null;
+          if (event.type === "run.activity" && !includeRunActivity) return null;
+          let sourceRunId = event.runId;
+          if (
+            !sourceRunId &&
+            (event.type === "thread.message.created" || event.type === "thread.message.updated") &&
+            typeof event.payload.messageId === "string"
+          ) {
+            // Approval repaints can outlive their Run.
+            const source = await deps.prisma.message.findFirst({
+              where: { id: event.payload.messageId, threadId: event.threadId },
+              select: { runId: true },
+            });
+            sourceRunId = source?.runId ?? undefined;
+          }
+          const trigger = await threadEventRunTrigger(deps.prisma, sourceRunId, runTriggerCache);
+          const visible =
+            trigger === "bot_message"
+              ? projectPeerThreadEvent(event)
+              : trigger === WORK_POOL_TRIGGER
+                ? projectWorkPoolThreadEvent(event)
+                : isBackgroundRunTrigger(trigger) && !shouldForwardBackgroundThreadEvent(event)
+                  ? null
+                  : event;
+          if (!visible) return null;
+          if (!receiptChangesOnly)
+            return projectThreadEventPageFallback(visible, context.supportsWebsiteLoginCard);
+          const replyToMessageId = visible.payload.replyToMessageId;
+          return {
+            ...visible,
+            payload: typeof replyToMessageId === "string" ? { replyToMessageId } : {},
+          };
+        },
+      });
+    } finally {
+      abort.abort();
+    }
+  }
+
   return {
     bots: {
       list: authed.bots.list.handler(async ({ context }) => repos.listBots(context.actor)),
@@ -1349,109 +1447,36 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         listHistorySources(deps.prisma, context.actor, input.references),
       ),
       subscribe: authed.threads.subscribe.handler(async function* ({ context, input }) {
-        const target = await resolveThreadTarget(deps.prisma, context.actor, input, {
-          includeArchived: input.peerReceiptChangesOnly,
+        const target = await resolveThreadTarget(deps.prisma, context.actor, input);
+        yield* followFrames(context, target, [{ target, cursor: input.cursor }], {
+          includeRunActivity: input.includeRunActivity,
         });
-        const runTriggerCache = new Map<string, Promise<string | undefined>>();
-        const follow = deps.events.follow(
-          target.threadId,
-          input.cursor,
-          context.signal,
-          target.kind === "bot"
-            ? { spaceId: context.actor.spaceId, botId: target.botId }
-            : undefined,
+      }),
+      subscribeGroupPeerReplies: authed.threads.subscribeGroupPeerReplies.handler(async function* ({
+        context,
+        input,
+      }) {
+        const group = await resolveThreadTarget(deps.prisma, context.actor, {
+          groupId: input.groupId,
+        });
+        const cursors = new Map(input.sources.map(({ botId, cursor }) => [botId, cursor]));
+        const targets = await Promise.all(
+          [...cursors].map(async ([botId, cursor]) => {
+            try {
+              const target = await resolveThreadTarget(
+                deps.prisma,
+                context.actor,
+                { botId },
+                { includeArchived: true },
+              );
+              return [{ target, cursor }];
+            } catch (error) {
+              if (error instanceof IsolationError) return [];
+              throw error;
+            }
+          }),
         );
-        // A half-open stream looks identical to an idle one, so punctuate silence:
-        // the client treats any frame as liveness and reconnects once they stop.
-        let pending: Promise<IteratorResult<ProductEvent>> | undefined;
-        // Auth ran once when the stream opened. Re-check before delivering more, so a signed-out
-        // or revoked session stops within SESSION_RECHECK_MS, or at the next heartbeat when idle.
-        let authorizedAt = Date.now();
-        const assertStillAuthorized = async () => {
-          if (!context.stillAuthorized || Date.now() - authorizedAt < SESSION_RECHECK_MS) return;
-          if (!(await context.stillAuthorized())) throw new ORPCError("UNAUTHORIZED");
-          authorizedAt = Date.now();
-        };
-        try {
-          while (!context.signal?.aborted) {
-            pending ??= follow.next();
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            const next = await Promise.race([
-              pending,
-              new Promise<"silent">((resolve) => {
-                timer = setTimeout(() => resolve("silent"), HEARTBEAT_MS);
-              }),
-            ]).finally(() => clearTimeout(timer));
-            if (next === "silent") {
-              await assertStillAuthorized();
-              // Keep `pending` so the in-flight read stays the next event in order.
-              yield {
-                id: "heartbeat",
-                spaceId: context.actor.spaceId,
-                threadId: target.threadId,
-                // A bot thread's id is not the bot. Groups have no single bot, so the thread id stands in.
-                botId: target.kind === "bot" ? target.botId : target.threadId,
-                seq: 0,
-                type: "heartbeat",
-                createdAt: new Date().toISOString(),
-                payload: {},
-              };
-              continue;
-            }
-            pending = undefined;
-            if (next.done) return;
-            const event = next.value;
-            // Filtered peer events also restart the heartbeat, so check before skipping them.
-            await assertStillAuthorized();
-            if (
-              input.peerReceiptChangesOnly &&
-              event.type !== "thread.cleared" &&
-              (event.type !== "thread.message.created" ||
-                typeof event.payload.replyToMessageId !== "string" ||
-                !Array.isArray(event.payload.blocks) ||
-                !event.payload.blocks.some((block) => block?.kind === "bot_message_received"))
-            )
-              continue;
-            if (event.type === "run.activity" && !input.includeRunActivity) continue;
-            let sourceRunId = event.runId;
-            if (
-              !sourceRunId &&
-              (event.type === "thread.message.created" ||
-                event.type === "thread.message.updated") &&
-              typeof event.payload.messageId === "string"
-            ) {
-              // Approval repaints can outlive their Run; classify without reopening history writes.
-              const source = await deps.prisma.message.findFirst({
-                where: { id: event.payload.messageId, threadId: target.threadId },
-                select: { runId: true },
-              });
-              sourceRunId = source?.runId ?? undefined;
-            }
-            const trigger = await threadEventRunTrigger(deps.prisma, sourceRunId, runTriggerCache);
-            const visible =
-              trigger === "bot_message"
-                ? projectPeerThreadEvent(event)
-                : trigger === WORK_POOL_TRIGGER
-                  ? projectWorkPoolThreadEvent(event)
-                  : isBackgroundRunTrigger(trigger) && !shouldForwardBackgroundThreadEvent(event)
-                    ? null
-                    : event;
-            if (visible) {
-              if (input.peerReceiptChangesOnly) {
-                const replyToMessageId = visible.payload.replyToMessageId;
-                yield {
-                  ...visible,
-                  payload: typeof replyToMessageId === "string" ? { replyToMessageId } : {},
-                };
-              } else {
-                yield projectThreadEventPageFallback(visible, context.supportsWebsiteLoginCard);
-              }
-            }
-          }
-        } finally {
-          // Not awaited: closing can queue behind a read that the abort has not landed on yet.
-          void follow.return(undefined).catch(() => {});
-        }
+        yield* followFrames(context, group, targets.flat(), { receiptChangesOnly: true });
       }),
       imageInput: authed.threads.imageInput.handler(async ({ context, input }) => {
         const { actor } = context;

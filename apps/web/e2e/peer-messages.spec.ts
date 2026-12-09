@@ -782,10 +782,7 @@ test("a group receipt retries an unavailable lookup while its event stream stays
   const watchedRequests: Request[] = [];
   const lookups: number[] = [];
   page.on("request", (request) => {
-    if (
-      request.url().endsWith("/rpc/threads/subscribe") &&
-      request.postDataJSON()?.json?.peerReceiptChangesOnly
-    ) {
+    if (request.url().endsWith("/rpc/threads/subscribeGroupPeerReplies")) {
       watchedRequests.push(request);
     }
   });

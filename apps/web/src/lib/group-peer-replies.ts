@@ -1,4 +1,4 @@
-import type { ThreadMessage } from "@rakazo/contracts";
+import type { ProductEvent, ThreadMessage } from "@rakazo/contracts";
 import { GROUP_PEER_REPLY_BATCH_SIZE } from "@rakazo/contracts";
 import { abortableDelay, runThreadSubscription } from "@rakazo/core";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -10,7 +10,14 @@ const NO_REPLIES: ReplyTimes = new Map();
 const RECEIPT_RETRY_DELAYS_MS = [0, 250, 1_000];
 
 type GroupScope = { groupId: string; spaceId: string; sessionId: string };
-type ReceiptReader = { updateIds: (ids: string[]) => void; stop: () => void };
+type PublishReplies = (ids: string[], replies: ReplyTimes, signal: AbortSignal) => void;
+type ReceiptReader = {
+  cursor: () => number | undefined;
+  applyEvent: (event: ProductEvent) => void;
+  refresh: () => Promise<void>;
+  updateIds: (ids: string[]) => void;
+  stop: () => void;
+};
 
 export function useGroupPeerReplies(
   group: GroupScope | undefined,
@@ -32,19 +39,29 @@ export function useGroupPeerReplies(
     return JSON.stringify([...byBot]);
   }, [messages, scope]);
   const [loaded, setLoaded] = useState<{ scope: string; replies: ReplyTimes }>();
-  const readers = useRef(new Map<string, ReceiptReader>());
-
+  const observer = useRef<ReturnType<typeof observeGroupReceipts> | undefined>(undefined);
   useEffect(() => {
-    const active = readers.current;
     setLoaded(undefined);
+    if (!scope || !groupId || !spaceId) return;
+    const active = observeGroupReceipts(groupId, spaceId, (ids, replies, signal) => {
+      if (ids.length === 0) return;
+      setLoaded((current) => {
+        if (signal.aborted) return current;
+        const next = new Map(current?.scope === scope ? current.replies : []);
+        for (const id of ids) next.delete(id);
+        for (const [id, times] of replies) next.set(id, times);
+        return { scope, replies: next };
+      });
+    });
+    observer.current = active;
     return () => {
-      for (const reader of active.values()) reader.stop();
-      active.clear();
+      observer.current = undefined;
+      active.stop();
     };
-  }, [scope]);
+  }, [scope, groupId, spaceId]);
 
   useEffect(() => {
-    if (!scope || !groupId || !spaceId) return;
+    if (!scope) return;
     const targets = new Map(JSON.parse(key) as [string, string[]][]);
     const visibleIds = new Set([...targets.values()].flat());
     setLoaded((current) => {
@@ -52,32 +69,105 @@ export function useGroupPeerReplies(
       const replies = new Map([...current.replies].filter(([id]) => visibleIds.has(id)));
       return replies.size === current.replies.size ? current : { scope, replies };
     });
-    for (const [botId, reader] of readers.current) {
-      if (targets.has(botId)) continue;
-      reader.stop();
-      readers.current.delete(botId);
-    }
-    for (const [botId, messageIds] of targets) {
-      const existing = readers.current.get(botId);
-      if (existing) {
-        existing.updateIds(messageIds);
-        continue;
-      }
-      const publish = (ids: string[], replies: ReplyTimes, signal: AbortSignal) => {
-        if (ids.length === 0) return;
-        setLoaded((current) => {
-          if (signal.aborted) return current;
-          const next = new Map(current?.scope === scope ? current.replies : []);
-          for (const id of ids) next.delete(id);
-          for (const [id, times] of replies) next.set(id, times);
-          return { scope, replies: next };
-        });
-      };
-      readers.current.set(botId, watchReplies({ groupId, spaceId, botId, messageIds, publish }));
-    }
-  }, [scope, groupId, spaceId, key]);
+    observer.current?.updateTargets(targets);
+  }, [scope, key]);
 
   return scope && loaded?.scope === scope ? loaded.replies : NO_REPLIES;
+}
+
+function observeGroupReceipts(groupId: string, spaceId: string, publish: PublishReplies) {
+  const readers = new Map<string, ReceiptReader>();
+  let activeReaders = new Map<string, ReceiptReader>();
+  let stopSubscription: (() => void) | undefined;
+  let scheduled = false;
+  let stopped = false;
+  const syncSubscription = () => {
+    if (scheduled || stopped) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (stopped) return;
+      const sources = [...readers].filter(([, reader]) => reader.cursor() !== undefined);
+      if (
+        sources.length === activeReaders.size &&
+        sources.every(([botId, reader]) => activeReaders.get(botId) === reader)
+      )
+        return;
+      stopSubscription?.();
+      activeReaders = new Map(sources);
+      stopSubscription = sources.length
+        ? subscribeToGroupReceipts(groupId, spaceId, activeReaders)
+        : undefined;
+    });
+  };
+  return {
+    updateTargets: (targets: Map<string, string[]>) => {
+      for (const [botId, reader] of readers) {
+        if (targets.has(botId)) continue;
+        reader.stop();
+        readers.delete(botId);
+      }
+      for (const [botId, messageIds] of targets) {
+        const reader = readers.get(botId);
+        if (reader) reader.updateIds(messageIds);
+        else
+          readers.set(
+            botId,
+            watchReplies({
+              groupId,
+              spaceId,
+              botId,
+              messageIds,
+              publish,
+              onReady: syncSubscription,
+            }),
+          );
+      }
+      syncSubscription();
+    },
+    stop: () => {
+      stopped = true;
+      stopSubscription?.();
+      for (const reader of readers.values()) reader.stop();
+    },
+  };
+}
+
+function subscribeToGroupReceipts(
+  groupId: string,
+  spaceId: string,
+  readers: Map<string, ReceiptReader>,
+) {
+  const abort = new AbortController();
+  let connection: AbortController | undefined;
+  // The transport has no shared durable cursor. Each sender keeps its own consumed position.
+  const anchor = { threadId: groupId, cursor: -1 };
+  void runThreadSubscription({
+    signal: abort.signal,
+    loadInitial: async () => anchor,
+    loadHead: async () => anchor,
+    currentSnapshot: () => anchor,
+    refresh: async () => {
+      for (const reader of readers.values()) void reader.refresh();
+    },
+    subscribe: () => {
+      connection?.abort();
+      connection = new AbortController();
+      return rpc.threads.subscribeGroupPeerReplies(
+        {
+          groupId,
+          sources: [...readers].map(([botId, reader]) => ({
+            botId,
+            cursor: reader.cursor() ?? -1,
+          })),
+        },
+        { context: { spaceId }, signal: AbortSignal.any([abort.signal, connection.signal]) },
+      );
+    },
+    applyEvent: () => {},
+    onEvent: (event) => readers.get(event.botId)?.applyEvent(event),
+  });
+  return () => abort.abort();
 }
 
 function watchReplies({
@@ -86,12 +176,14 @@ function watchReplies({
   botId,
   messageIds,
   publish,
+  onReady,
 }: {
   groupId: string;
   spaceId: string;
   botId: string;
   messageIds: string[];
-  publish: (ids: string[], replies: ReplyTimes, signal: AbortSignal) => void;
+  publish: PublishReplies;
+  onReady: () => void;
 }): ReceiptReader {
   const abort = new AbortController();
   const { signal } = abort;
@@ -153,25 +245,30 @@ function watchReplies({
     }
     await Promise.allSettled(batches);
   };
-  const initialize = async () => {
-    head = await rpc.threads.head(target, {
-      context,
-      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-    });
-    if (!signal.aborted) void refresh();
-    return head;
-  };
-  void runThreadSubscription({
-    signal,
-    loadInitial: initialize,
-    loadHead: initialize,
-    currentSnapshot: () => head,
-    refresh: async () => {
-      void refresh();
-    },
-    subscribe: (cursor) => rpc.threads.subscribe({ ...target, cursor }, { context, signal }),
+  void (async () => {
+    let retryMs = 250;
+    while (!signal.aborted) {
+      try {
+        head = await rpc.threads.head(target, {
+          context,
+          signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+        });
+        if (signal.aborted) return;
+        onReady();
+        void refresh();
+        return;
+      } catch {
+        await abortableDelay(retryMs, signal);
+        retryMs = Math.min(retryMs * 2, 5_000);
+      }
+    }
+  })();
+  return {
+    cursor: () => head?.cursor,
+    refresh,
     applyEvent: (event) => {
-      if (!head || event.threadId !== head.threadId || event.seq <= head.cursor) return;
+      if (signal.aborted || !head || event.threadId !== head.threadId || event.seq <= head.cursor)
+        return;
       head = { threadId: head.threadId, cursor: event.seq };
       if (event.type === "thread.cleared") {
         // A clear deletes the direct rows without deleting the group sends.
@@ -184,9 +281,6 @@ function watchReplies({
         if (typeof id === "string" && matched.has(id)) void readBatch([id]).catch(() => {});
       }
     },
-    onEvent: () => {},
-  });
-  return {
     updateIds: (ids) => {
       const next = new Set(ids);
       const added = ids.filter((id) => !matched.has(id));
