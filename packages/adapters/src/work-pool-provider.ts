@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 export type WorkPoolComment = {
   id: string;
   author: string;
@@ -23,12 +25,32 @@ export class WorkPoolRequestError extends Error {
 
 export class WorkPoolPlacementChanged extends Error {}
 
-export type WorkPoolPlacement = Pick<
-  WorkPoolItem,
-  "stage" | "stageVersion" | "owner" | "ownerVersion"
->;
+export type WorkPoolPlacement = {
+  stage: string;
+  stageVersion: string;
+  owner: string | null;
+  ownerVersion: string | null;
+  /** Preserves the exact write precondition when display values had to be redacted. */
+  placementFingerprint?: string;
+};
+
+export function workPoolPlacementFingerprint({
+  stage,
+  stageVersion,
+  owner,
+  ownerVersion,
+}: WorkPoolPlacement) {
+  return createHash("sha256")
+    .update(JSON.stringify([stage, stageVersion, owner, ownerVersion]))
+    .digest("hex");
+}
 
 export function matchesWorkPoolPlacement(expected: WorkPoolPlacement, current: WorkPoolPlacement) {
+  if (expected.placementFingerprint !== undefined || current.placementFingerprint !== undefined)
+    return (
+      (expected.placementFingerprint ?? workPoolPlacementFingerprint(expected)) ===
+      (current.placementFingerprint ?? workPoolPlacementFingerprint(current))
+    );
   return (
     expected.stage === current.stage &&
     expected.stageVersion === current.stageVersion &&
@@ -62,16 +84,12 @@ export type WorkPoolCommentInput = {
   pullRequest?: string | number;
 };
 
-export type WorkPoolItem = {
+export type WorkPoolItem = WorkPoolPlacement & {
   id: string;
   title: string;
   body: string;
   repository: string | null;
   url: string;
-  stage: string;
-  stageVersion: string;
-  owner: string | null;
-  ownerVersion: string | null;
   reopenId: string | null;
   comments: WorkPoolComment[];
   revisionComments: WorkPoolComment[];

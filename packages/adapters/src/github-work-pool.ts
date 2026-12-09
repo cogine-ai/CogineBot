@@ -17,6 +17,7 @@ import {
   WorkPoolPlacementChanged,
   WorkPoolRequestError,
   workPoolCommentMarker,
+  workPoolPlacementFingerprint,
 } from "./work-pool-provider.js";
 
 const RECENT_COMMENTS = 5;
@@ -487,12 +488,14 @@ export class GitHubWorkPool implements WorkPoolProvider {
   }
 
   private redactPlacement(placement: WorkPoolPlacement): WorkPoolPlacement {
-    return {
+    const visible = {
       stage: this.redactText(placement.stage),
       stageVersion: this.redactText(placement.stageVersion),
       owner: placement.owner && this.redactText(placement.owner),
       ownerVersion: placement.ownerVersion && this.redactText(placement.ownerVersion),
     };
+    if (matchesWorkPoolPlacement(placement, visible)) return visible;
+    return { ...visible, placementFingerprint: workPoolPlacementFingerprint(placement) };
   }
 
   private redactItem(item: WorkPoolItem): WorkPoolItem {

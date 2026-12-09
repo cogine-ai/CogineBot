@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { GitHubWorkPool } from "./github-work-pool.js";
 import { loadWorkPoolConfig, parseWorkPoolConfig } from "./work-pool-config.js";
-import { workPoolCommentMarker } from "./work-pool-provider.js";
+import { WorkPoolPlacementChanged, workPoolCommentMarker } from "./work-pool-provider.js";
 
 const config = parseWorkPoolConfig({
   organization: "fixture",
@@ -273,7 +273,7 @@ describe("GitHub App work pool transport", () => {
       project,
       isArchived: false,
       stage: { id: "s1", name: stage, updatedAt: "fixture-time" },
-      owner: null,
+      owner: { id: "owner-field", text: otherProcessToken, updatedAt: "fixture-time" },
       content: { __typename: "DraftIssue", id: "draft", title: "Fixture draft", body },
     };
     const writes: string[] = [];
@@ -290,23 +290,24 @@ describe("GitHub App work pool transport", () => {
     });
     const board = await appBoard(github.fetcher);
     const item = await board.read("item", signal);
-    expect(item?.body === "Original draft text with [redacted], [redacted], and [redacted].").toBe(
+    if (!item) throw new Error("Expected the draft card");
+    expect(item.body === "Original draft text with [redacted], [redacted], and [redacted].").toBe(
       true,
     );
+    expect(item.owner === "[redacted]").toBe(true);
     const comment = { key: "c".repeat(64), author: "Code", body: "Completed" };
-    await board.comment(
-      "item",
-      comment,
-      {
-        expected: { stage, stageVersion: "s1:fixture-time", owner: null, ownerVersion: null },
-        check: async () => {},
-      },
-      signal,
-    );
+    const guard = { expected: item, check: async () => {} };
+    await board.comment("item", comment, guard, signal);
     expect(writes).toHaveLength(1);
     expect(
       writes[0] ===
         `${body}\n\n${workPoolCommentMarker(comment.key)}\n**Code**\nCompleted\n<!-- /work-pool-comment -->`,
     ).toBe(true);
+
+    node.owner.text = previousToken;
+    await expect(board.comment("item", comment, guard, signal)).rejects.toThrow(
+      WorkPoolPlacementChanged,
+    );
+    expect(writes).toHaveLength(1);
   });
 });
