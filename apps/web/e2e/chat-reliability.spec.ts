@@ -784,6 +784,104 @@ for (const target of ["peer", "group"] as const) {
   }
 }
 
+for (const [locale, reason, copy, denyLabel] of [
+  [
+    "en",
+    "cross_chat_history",
+    "This run read history from other chats, so this action still needs confirmation.",
+    "Deny",
+  ],
+  ["zh-CN", "cross_chat_history", "本次运行读取了其他聊天的历史，因此这项操作仍需确认", "拒绝"],
+  ["zh-CN", "new_website", "访问此网站前需要获得授权。", "拒绝"],
+] as const) {
+  test(`chat displays the ${reason} confirmation reason in ${locale}`, async ({
+    page,
+  }, testInfo) => {
+    const { state, errors } = await mockChat(page);
+    await controlledStream(page);
+    await page.addInitScript(({ key, locale }) => localStorage.setItem(key, locale), {
+      key: UI_LOCALE_STORAGE_KEY,
+      locale,
+    });
+    const run: NonNullable<ThreadSnapshot["run"]> = {
+      id: "run-review",
+      botId: "chief",
+      threadId: "thread-chief",
+      taskId: "task-review",
+      status: "waiting_input",
+      trigger: "user",
+      routineId: null,
+      modelProvider: null,
+      modelId: null,
+      error: null,
+      startedAt: stamp,
+      completedAt: null,
+      createdAt: stamp,
+    };
+    const approval: ThreadMessage = {
+      id: "web-approval",
+      role: "bot",
+      runId: run.id,
+      threadId: run.threadId,
+      seq: 2,
+      createdAt: stamp,
+      blocks: [
+        {
+          kind: "ask",
+          approvalEffectId: "effect-review",
+          approvalReason: reason,
+          text: "Review before web_fetch",
+          detail: "url: https://docs.example.org/report",
+          approvalDetails: 'Action: "web_fetch"',
+          site: "example.org",
+          status: "pending",
+          actions: [
+            { id: "allow", label: "Allow once" },
+            ...(reason === "new_website"
+              ? [{ id: "always", label: "Always allow example.org" }]
+              : []),
+            { id: "deny", label: "Deny" },
+          ],
+        },
+      ],
+    };
+    const withApproval = (data: ThreadSnapshot): ThreadSnapshot => ({
+      ...data,
+      run,
+      activeRuns: [run],
+      answerableApprovalMessageIds: [approval.id],
+      messages: [
+        {
+          id: "web-request",
+          role: "user",
+          runId: run.id,
+          threadId: run.threadId,
+          seq: 1,
+          createdAt: stamp,
+          blocks: [{ kind: "text", text: "Read the report" }],
+        },
+        approval,
+      ],
+    });
+    state.bootstrap = (route, data) => json(route, { ...data, thread: withApproval(data.thread!) });
+    state.thread = (route, data) => json(route, withApproval(data));
+    let decision: unknown;
+    await page.route("**/rpc/threads/answer", (route) => {
+      decision = route.request().postDataJSON().json;
+      return json(route, { ok: true });
+    });
+
+    await page.goto("/app/chief");
+    const card = page.locator('[data-message-id="web-approval"]');
+    await expect(card.getByText(copy, { exact: true })).toBeVisible();
+    await expect(card.getByTestId("action-approval-details")).not.toHaveAttribute("open", "");
+    await captureScreenshot(page, testInfo, `approval-reason-${reason}-${locale}`);
+    await card.getByRole("button", { name: denyLabel, exact: true }).click();
+    await expect.poll(() => decision).toMatchObject({ messageId: approval.id, answer: "deny" });
+    expect(errors).toEqual([]);
+  });
+}
+
 test("a voice-originated Page review stays actionable in chat after hanging up", async ({
   page,
 }, testInfo) => {

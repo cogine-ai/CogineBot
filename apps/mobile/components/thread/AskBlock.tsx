@@ -197,6 +197,15 @@ export function ChoiceAskCard({
           {ask.text}
         </Text>
       ) : null}
+      {ask.approvalReason ? (
+        <Text
+          style={{ color: tokens.mutedForeground, marginTop: 8, fontSize: 13.5, lineHeight: 20 }}
+        >
+          {ask.approvalReason === "cross_chat_history"
+            ? t("This run read history from other chats, so this action still needs confirmation.")
+            : t("This website needs approval before it can be accessed.")}
+        </Text>
+      ) : null}
       {ask.detail ? (
         <Text
           {...(ask.text ? {} : actionProps)}
