@@ -1,15 +1,20 @@
-import { createHash, createPrivateKey, sign } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { NativeAppConfig } from "@rakazo/db";
-import { asRecord, readBoundedText } from "../connector-http.js";
-import { combineSignals } from "../connector-safety.js";
+import { asRecord } from "../connector-http.js";
+import {
+  GH_HEADERS,
+  GITHUB_APP_ID,
+  mintGitHubAppInstallationToken,
+  parseGitHubAppPrivateKey,
+} from "../github-app-installation.js";
 import type { RemoteTransportDependencies, SafeRemoteFetch } from "../remote-mcp.js";
 import { NativeActionError } from "./action.js";
 import type { NativeAuthorization, NativeIdentity, NativeTokenMaterial } from "./authorities.js";
+import { requestAuthorizationJson } from "./authorization-http.js";
 import { NativeConfigSettingsSchema } from "./config.js";
-import { createNativeFetch, nativeAbortable } from "./network.js";
+import { createNativeFetch } from "./network.js";
 
 type Data = Record<string, unknown>;
-const GH_HEADERS = { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2026-03-10" };
 const IDENTITY_QUERY =
   "query ConnectorIdentity { viewer { id name app organization { id name } } }";
 function required(value: unknown, label: string): string {
@@ -461,8 +466,8 @@ export class CollaborationOAuthAuthorities {
     actor(config, ["installation"]);
     const settings = NativeConfigSettingsSchema.parse(config.config);
     if (
-      !/^[1-9][0-9]*$/.test(material.appId) ||
-      !/^[1-9][0-9]*$/.test(material.installationId) ||
+      !GITHUB_APP_ID.test(material.appId) ||
+      !GITHUB_APP_ID.test(material.installationId) ||
       (settings.githubAppId && settings.githubAppId !== material.appId) ||
       (settings.githubInstallationId && settings.githubInstallationId !== material.installationId)
     )
@@ -470,57 +475,14 @@ export class CollaborationOAuthAuthorities {
         "invalid_input",
         "The signing credentials do not match this configured app and installation.",
       );
-    let jwt: string;
-    try {
-      const key = createPrivateKey(material.privateKeyPem);
-      if (key.asymmetricKeyType !== "rsa" || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048)
-        throw Error("Unsupported key");
-      const now = Math.floor(Date.now() / 1000),
-        encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-      const message = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({ iss: material.appId, iat: now - 60, exp: now + 9 * 60 })}`;
-      jwt = `${message}.${sign("RSA-SHA256", Buffer.from(message), key).toString("base64url")}`;
-    } catch {
-      throw new NativeActionError(
-        "invalid_input",
-        "A valid RSA private key of at least 2048 bits is required.",
-      );
-    }
-    const headers = { ...GH_HEADERS, Authorization: `Bearer ${jwt}` };
-    const app = (await this.json("https://api.github.com/app", { headers }, signal)).body;
-    if (id(app.id) !== material.appId)
-      return mismatch("The private key belongs to another GitHub App.");
-    const install = (
-      await this.json(
-        `https://api.github.com/app/installations/${material.installationId}`,
-        { headers },
-        signal,
-      )
-    ).body;
-    if (
-      id(install.id) !== material.installationId ||
-      id(install.app_id) !== material.appId ||
-      install.suspended_at
-    )
-      return mismatch("The GitHub installation is unavailable or belongs to another app.");
-    const account = record(install.account, "the installation account");
-    const body = (
-      await this.json(
-        `https://api.github.com/app/installations/${material.installationId}/access_tokens`,
-        { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: "{}" },
-        signal,
-      )
-    ).body;
-    const permissions = record(body.permissions, "the installation token permissions");
+    const { accessToken, expiresAt, permissions, account } = await mintGitHubAppInstallationToken(
+      { ...material, key: parseGitHubAppPrivateKey(material.privateKeyPem) },
+      this.fetch,
+      signal,
+    );
     const allowed: Data = {};
     for (const [name, value] of Object.entries(permissions))
       if (["read", "write"].includes(String(value))) allowed[name] = value;
-    const expiresAt = new Date(required(body.expires_at, "the installation expiry"));
-    if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now())
-      throw new NativeActionError(
-        "incomplete_response",
-        "GitHub returned an invalid installation token expiry.",
-      );
-    const accessToken = required(body.token, "an installation access token");
     return {
       tokens: { accessToken, refreshToken: null, githubInstallation: { ...material } },
       scopes: [],
@@ -747,59 +709,7 @@ export class CollaborationOAuthAuthorities {
       signal,
     );
   }
-  private async json(
-    url: string,
-    init: RequestInit,
-    signal: AbortSignal,
-    tokenMutation = init.method === "POST",
-  ): Promise<{ body: Data; headers: Headers }> {
-    const bounded = combineSignals(signal, AbortSignal.timeout(20_000));
-    let response: Response;
-    try {
-      response = await this.fetch(url, { ...init, redirect: "manual", signal: bounded });
-    } catch {
-      throw new NativeActionError(
-        "temporarily_unavailable",
-        "The authorization service could not be reached.",
-        { uncertain: tokenMutation },
-      );
-    }
-    let body: Data | undefined;
-    try {
-      const read = await nativeAbortable(readBoundedText(response, 1_000_000), bounded);
-      if (!read.truncated) body = asRecord(JSON.parse(read.text));
-    } catch {
-      /* Never expose response text, credentials or upstream diagnostic payload. */
-    }
-    if (!response.ok || (body?.error !== undefined && !url.startsWith("https://slack.com/"))) {
-      const code = body?.error;
-      throw new NativeActionError(
-        code === "invalid_client" || code === "incorrect_client_credentials"
-          ? "not_configured"
-          : response.status === 401 ||
-              ["invalid_grant", "bad_refresh_token", "expired_token"].includes(String(code))
-            ? "authorization_expired"
-            : response.status === 429
-              ? "rate_limited"
-              : response.status >= 500
-                ? "temporarily_unavailable"
-                : "authorization_required",
-        "The authorization service rejected this request.",
-        {
-          uncertain:
-            tokenMutation &&
-            (response.status === 408 ||
-              response.status >= 500 ||
-              ["internal_error", "fatal_error", "service_unavailable"].includes(String(code))),
-        },
-      );
-    }
-    if (!body)
-      throw new NativeActionError(
-        "incomplete_response",
-        "The authorization response was incomplete.",
-        { uncertain: tokenMutation },
-      );
-    return { body, headers: response.headers };
+  private json(url: string, init: RequestInit, signal: AbortSignal, tokenMutation?: boolean) {
+    return requestAuthorizationJson(this.fetch, url, init, signal, tokenMutation);
   }
 }

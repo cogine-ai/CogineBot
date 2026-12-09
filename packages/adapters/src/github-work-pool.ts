@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { markdownLinks } from "@rakazo/core/markdown-links";
-import type { WorkPoolConfig } from "./work-pool-config.js";
+import type { WorkPoolConfig, WorkPoolGitHubCredential } from "./work-pool-config.js";
 import type {
   WorkPoolComment,
   WorkPoolCommentInput,
@@ -24,6 +24,8 @@ const DRAFT_COMMENT =
   /\n\n<!-- work-pool-comment:([a-f0-9]{64}) -->\n\*\*([^\n]+)\*\*\n([\s\S]*?)\n<!-- \/work-pool-comment -->/g;
 const PULL_REQUEST_URL =
   /^https:\/\/github\.com\/([a-z0-9-]+\/[a-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/(?:files|changes|commits|checks))?\/?(?:[?#][^\s]*)?$/i;
+// GitHub issues both opaque installation tokens and ghs_<app id>_<JWT> tokens.
+const INSTALLATION_TOKEN = /ghs_(?:\d+_[\w-]+\.[\w-]+\.[\w-]+|[A-Za-z0-9_]{32,})/g;
 
 const commentPageFields =
   "pageInfo { startCursor hasPreviousPage } nodes { id body url createdAt updatedAt author { login } }";
@@ -134,16 +136,16 @@ function pullRequestTarget(value: string | number) {
 }
 
 export class GitHubWorkPool implements WorkPoolProvider {
-  #token: string;
+  #credential: WorkPoolGitHubCredential;
   #fields?: BoundFields;
   #retryAt = 0;
 
   constructor(
     private readonly config: WorkPoolConfig,
-    token: string,
+    credential: WorkPoolGitHubCredential,
     private readonly fetcher: typeof fetch = fetch,
   ) {
-    this.#token = token;
+    this.#credential = credential;
   }
 
   private variables() {
@@ -166,10 +168,22 @@ export class GitHubWorkPool implements WorkPoolProvider {
       signal.throwIfAborted();
       const wait = this.#retryAt - Date.now();
       if (wait > 0) await sleep(wait, undefined, { signal });
-      await beforeSend?.();
-      signal.throwIfAborted();
       try {
-        return await this.requestOnce<T>(query, variables, signal);
+        const token =
+          typeof this.#credential === "string"
+            ? this.#credential
+            : await this.installationToken(this.#credential, signal);
+        // Refresh before checking the write guard so it still runs right before dispatch.
+        await beforeSend?.();
+        signal.throwIfAborted();
+        if (typeof token !== "string" && token.expiresAt.getTime() <= Date.now())
+          throw new WorkPoolRequestError("authorization", undefined, true);
+        return await this.requestOnce<T>(
+          query,
+          variables,
+          typeof token === "string" ? token : token.accessToken,
+          signal,
+        );
       } catch (error) {
         const retryable =
           error instanceof WorkPoolRequestError &&
@@ -183,21 +197,39 @@ export class GitHubWorkPool implements WorkPoolProvider {
     }
   }
 
-  private async requestOnce<T>(query: string, variables: object, signal: AbortSignal): Promise<T> {
+  private async installationToken(
+    getToken: Exclude<WorkPoolGitHubCredential, string>,
+    signal: AbortSignal,
+  ) {
+    try {
+      return await getToken(signal);
+    } catch {
+      signal.throwIfAborted();
+      // No Projects request has been sent when the credential exchange fails.
+      throw new WorkPoolRequestError("authorization", undefined, true);
+    }
+  }
+
+  private async requestOnce<T>(
+    query: string,
+    variables: object,
+    token: string,
+    signal: AbortSignal,
+  ): Promise<T> {
     let response: Response;
     const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(REQUEST_MS)]);
     try {
       response = await this.fetcher("https://api.github.com/graphql", {
         method: "POST",
         redirect: "error",
-        headers: { authorization: `Bearer ${this.#token}`, "content-type": "application/json" },
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ query, variables }),
         signal: requestSignal,
       });
     } catch {
       throw new WorkPoolRequestError("network");
     }
-    // Inspect only the classification. Response bodies and request objects may carry secrets.
+    // Keep raw data for write guards and draft updates. Tool results are redacted separately.
     const result =
       response.ok || response.status === 403
         ? ((await response.json().catch(() => null)) as {
@@ -432,7 +464,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
     const reopen = issue?.timelineItems?.nodes.findLast(
       (event) => event?.actor?.__typename === "User",
     );
-    return this.redact({
+    return {
       id: node.id,
       title: content.title,
       body,
@@ -442,29 +474,13 @@ export class GitHubWorkPool implements WorkPoolProvider {
       reopenId: reopen?.id ?? null,
       comments,
       revisionComments: revisionComments.slice(-RECENT_COMMENTS),
-    });
+    };
   }
 
-  private redact(item: WorkPoolItem) {
-    // Clone only normalized facts, stripping exact credential echoes from remote text.
-    const redact = (text: string) => text.replaceAll(this.#token, "[redacted]");
-    const redactComments = (comments: WorkPoolComment[]) =>
-      comments.map((comment) => ({
-        ...comment,
-        author: redact(comment.author),
-        body: redact(comment.body),
-      }));
-    return {
-      ...item,
-      title: redact(item.title),
-      body: redact(item.body),
-      stage: redact(item.stage),
-      owner: item.owner && redact(item.owner),
-      url: redact(item.url),
-      repository: item.repository && redact(item.repository),
-      comments: redactComments(item.comments),
-      revisionComments: redactComments(item.revisionComments),
-    };
+  redactText(text: string) {
+    if (typeof this.#credential === "string")
+      return text.replaceAll(this.#credential, "[redacted]");
+    return text.replace(INSTALLATION_TOKEN, "[redacted]");
   }
 
   async read(itemId: string, signal: AbortSignal) {
@@ -508,12 +524,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
       node.owner === undefined
     )
       throw new WorkPoolRequestError("invalid_response");
-    const receipt = placement(node);
-    return {
-      ...receipt,
-      stage: receipt.stage.replaceAll(this.#token, "[redacted]"),
-      owner: receipt.owner?.replaceAll(this.#token, "[redacted]") ?? null,
-    };
+    return placement(node);
   }
 
   async setOwner(
@@ -689,7 +700,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
       signal,
       beforeSend,
     );
-    return addComment?.commentEdge?.node?.url?.replaceAll(this.#token, "[redacted]");
+    return addComment?.commentEdge?.node?.url;
   }
 
   async comment(

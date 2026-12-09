@@ -262,7 +262,10 @@ async function buildApp(
     ...envOverrides
   } = overrides;
   const env = { ...loadEnv(process.env), ...envOverrides };
-  const workPoolConfig = await loadWorkPoolConfig(process.env);
+  const workPoolConfig = await loadWorkPoolConfig(process.env, {
+    mcpStdioEnabled: env.mcpStdioEnabled,
+  });
+  const allowDesktopHost = typeof workPoolConfig?.credential !== "function";
   const logger = loggerOverride ?? createServiceLogger({ service: SERVICE_NAMES.api });
   installLogger(logger);
   const created = prismaOverride
@@ -404,6 +407,7 @@ async function buildApp(
       boxApiKey: env.boxApiKey,
       boxApiUrl: env.boxApiUrl,
       dataDir: env.dataDir,
+      allowDesktopHost,
       prisma,
     });
   const mcpOAuth = new McpOAuthBroker(
@@ -546,7 +550,8 @@ async function buildApp(
     createWorkPoolTools({
       config: workPoolConfig.config,
       provider:
-        workPoolProviderOverride ?? new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+        workPoolProviderOverride ??
+        new GitHubWorkPool(workPoolConfig.config, workPoolConfig.credential),
       prisma,
       events,
     });
@@ -793,6 +798,7 @@ async function buildApp(
       privacyPolicyUrl: env.privacyPolicyUrl,
       screenProxySecret: env.screenProxySecret,
       sandboxProvider: env.sandboxProvider,
+      allowDesktopHost,
       gitSha: env.gitSha,
       updaterUrl: env.updaterUrl,
       updaterToken: env.updaterToken,

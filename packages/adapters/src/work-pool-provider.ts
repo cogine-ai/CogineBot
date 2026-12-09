@@ -7,7 +7,13 @@ export type WorkPoolComment = {
 
 export class WorkPoolRequestError extends Error {
   constructor(
-    readonly reason: "network" | "rate_limited" | "http" | "graphql" | "invalid_response",
+    readonly reason:
+      | "authorization"
+      | "network"
+      | "rate_limited"
+      | "http"
+      | "graphql"
+      | "invalid_response",
     readonly status?: number,
     readonly rejected = false,
   ) {
@@ -72,6 +78,8 @@ export type WorkPoolItem = {
 };
 
 export interface WorkPoolProvider {
+  /** Mask credentials in provider text before returning it to a Bot or storing it for display. */
+  redactText?(text: string): string;
   list(signal: AbortSignal): Promise<WorkPoolItem[]>;
   read(itemId: string, signal: AbortSignal): Promise<WorkPoolItem | null>;
   stages(signal: AbortSignal): Promise<readonly string[]>;

@@ -30,12 +30,15 @@ export function sandboxKindForBot(envKind: string, computerHost: string | null |
 
 export function createRunSandbox(
   kind: string,
-  opts: SandboxProviderOptions & { prisma?: PrismaClient },
+  opts: SandboxProviderOptions & { prisma?: PrismaClient; allowDesktopHost?: boolean },
 ): SandboxProvider {
+  const allowDesktopHost = opts.allowDesktopHost !== false;
+  if (!allowDesktopHost && kind === "desktop")
+    throw new Error("Work pool GitHub App authentication requires an isolated computer provider");
   const host = new DesktopSandboxProvider({ root: opts.dataDir, hostRoots: [homedir()] });
   const primary = kind === "desktop" ? host : createSandboxProvider(kind, opts);
   const sandbox =
-    kind === "docker" && opts.prisma
+    allowDesktopHost && kind === "docker" && opts.prisma
       ? new HostAwareSandbox(primary, host, async () => {
           const settings = await runAsSystem(
             "read deployment computer host for sandbox routing",
@@ -50,7 +53,7 @@ export function createRunSandbox(
       : primary;
   const activeKind = primary.describe().id.replace(/-emulator$/, "");
   const configured = new Map<string, SandboxProvider>([[activeKind, primary]]);
-  if (opts.dataDir) configured.set("desktop", host);
+  if (allowDesktopHost && opts.dataDir) configured.set("desktop", host);
   const enabled: Partial<Record<ComputerRef["kind"], boolean>> = {
     e2b: Boolean(opts.e2bApiKey?.trim()),
     daytona: Boolean(opts.daytonaApiKey?.trim()),
@@ -64,7 +67,7 @@ export function createRunSandbox(
     createos: [opts.createosApiKey?.trim(), opts.createosBaseUrl],
     box: [opts.boxApiKey?.trim(), opts.boxApiUrl],
     docker: [opts.supervisorToken?.trim(), opts.supervisorUrl ?? "http://127.0.0.1:7091"],
-    desktop: [opts.dataDir],
+    desktop: allowDesktopHost ? [opts.dataDir] : undefined,
     fake: [],
   };
   return Object.assign(sandbox, {

@@ -154,6 +154,7 @@ async function main() {
         ? resolveSupervisorToken(process.env)
         : process.env.SANDBOX_SUPERVISOR_TOKEN?.trim() || undefined,
     dataDir,
+    allowDesktopHost: typeof workPoolConfig?.credential !== "function",
     prisma,
   });
   const allowPrivateEndpoint = process.env.MCP_ALLOW_PRIVATE_ENDPOINT === "true";
@@ -246,7 +247,7 @@ async function main() {
     workPoolConfig &&
     createWorkPoolTools({
       config: workPoolConfig.config,
-      provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+      provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.credential),
       prisma,
       events,
     });

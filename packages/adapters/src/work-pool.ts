@@ -48,22 +48,23 @@ export type WorkPoolToolsDeps = {
 export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsDeps) {
   const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
   const logger = getLogger();
+  const redact = (text: string) => provider.redactText?.(text) ?? text;
   const checkoutFor = (item: WorkPoolItem) =>
     item.repository ? (config.repositories[item.repository.toLowerCase()] ?? null) : null;
 
   function facts(item: WorkPoolItem) {
     return {
-      itemId: item.id,
-      title: item.title.slice(0, 512),
-      body: item.body.slice(0, 16_000),
-      repository: item.repository,
-      url: item.url,
-      stage: item.stage,
-      owner: item.owner,
+      itemId: redact(item.id),
+      title: redact(item.title).slice(0, 512),
+      body: redact(item.body).slice(0, 16_000),
+      repository: item.repository && redact(item.repository),
+      url: redact(item.url),
+      stage: redact(item.stage),
+      owner: item.owner && redact(item.owner),
       comments: item.comments.map((comment) => ({
-        author: comment.author,
-        at: comment.at || null,
-        body: comment.body.replace(WORK_POOL_COMMENT_SUFFIX, "").slice(0, 3000),
+        author: redact(comment.author),
+        at: comment.at ? redact(comment.at) : null,
+        body: redact(comment.body.replace(WORK_POOL_COMMENT_SUFFIX, "")).slice(0, 3000),
       })),
       checkoutDirectory: checkoutFor(item),
     };
@@ -465,11 +466,11 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
         if (name === "work_pool_list") {
           return {
             items: (await provider.list(signal)).map(({ id, title, url, stage, owner }) => ({
-              itemId: id,
-              title: title.slice(0, 512),
-              url,
-              stage,
-              owner,
+              itemId: redact(id),
+              title: redact(title).slice(0, 512),
+              url: redact(url),
+              stage: redact(stage),
+              owner: owner && redact(owner),
             })),
           };
         }
@@ -552,7 +553,7 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             data: { workPoolResult: "commented" },
           });
         }
-        return { commented: true, ...(posted && { url: posted.url }) };
+        return { commented: true, ...(posted && { url: redact(posted.url) }) };
       });
       return result ?? { error: "The work pool is busy. Try again shortly", status: "busy" };
     } catch (error) {
@@ -609,10 +610,10 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             spaceId: run.spaceId,
             userId: run.userId,
             holdingId,
-            stage: item.stage,
-            stageVersion: item.stageVersion,
+            stage: redact(item.stage),
+            stageVersion: redact(item.stageVersion),
             revision: digest([item.stage, item.stageVersion]),
-            reopenId: item.reopenId,
+            reopenId: item.reopenId && redact(item.reopenId),
           };
           const existing = await tx.workPoolDispatch.findUnique({ where: { poolId_itemId: key } });
           await tx.workPoolDispatch.upsert({
