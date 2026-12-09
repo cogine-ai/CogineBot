@@ -2,7 +2,7 @@
 
 import { readFileSync } from "node:fs";
 import type { Bot } from "@rakazo/contracts";
-import { BOT_TEMPLATES } from "@rakazo/contracts";
+import { BOT_TEMPLATES, getBotTemplates } from "@rakazo/contracts";
 import type { ReactNode } from "react";
 import { act, createElement, createRef, useEffect } from "react";
 import type { Root } from "react-dom/client";
@@ -145,9 +145,14 @@ vi.mock("./native", () => ({
   useResolvedAppearance: () => "light",
   useThemedStyles: (createStyles: () => unknown) => createStyles(),
 }));
+let templateLocale = "zh-CN";
 vi.mock("./i18n", () => {
   const t = (text: string, values?: { name: string }) => text.replace("{name}", values?.name ?? "");
-  return { t, useI18n: () => ({ t }) };
+  return {
+    t,
+    getActiveUiLocale: () => templateLocale,
+    useI18n: () => ({ locale: templateLocale, t }),
+  };
 });
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
 vi.mock("../components/computer-mode-picker", () => ({
@@ -303,6 +308,7 @@ describe("native profile fields", () => {
   let root: Root;
   let container: HTMLDivElement;
   beforeEach(() => {
+    templateLocale = "zh-CN";
     vi.clearAllMocks();
     mocks.botId = "bot-fixture";
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -590,6 +596,32 @@ describe("native profile fields", () => {
         }),
       }),
     );
+  });
+
+  it("snapshots the selected language and preserves edits when the interface language changes", async () => {
+    templateLocale = "en";
+    await act(async () => root.render(<NewBot />));
+    await submit("Research");
+    const english = getBotTemplates("en")[0]!;
+    expect(field("Name this bot").value).toBe("Research");
+    expect(field("Instructions").value).toContain("Prefer primary sources");
+    await change(field("Instructions"), "My research instructions");
+    templateLocale = "zh-CN";
+    await act(async () => root.render(<NewBot />));
+    expect(field("Name this bot").value).toBe("Research");
+    expect(field("Instructions").value).toBe("My research instructions");
+    await submit("Create");
+    expect(mocks.rpc).toHaveBeenCalledWith(
+      "bots/create",
+      expect.objectContaining({
+        name: "Research",
+        title: english.title,
+        description: english.description,
+        instructions: "My research instructions",
+      }),
+      expect.anything(),
+    );
+    expect(readMobileBotExample("created-fixture")?.text).toBe(BOT_TEMPLATES[0]!.examplePrompt);
   });
 
   it.each(BOT_TEMPLATES)(

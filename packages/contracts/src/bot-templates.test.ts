@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { BOT_TEMPLATES, botTemplateDraft, getBotTemplate, isBotCreationSpawnKey } from "./index.js";
+import {
+  BOT_TEMPLATES,
+  botTemplateDraft,
+  getBotTemplate,
+  getBotTemplates,
+  isBotCreationSpawnKey,
+} from "./index.js";
 
 describe("built-in bot templates", () => {
   it("offers the exact editable Chinese v1 scenarios", () => {
@@ -159,5 +165,34 @@ describe("template creation drafts", () => {
       "prefix-bot-create:a",
     ])
       expect(isBotCreationSpawnKey(value)).toBe(false);
+  });
+});
+
+describe("localized built-in templates", () => {
+  it.each(["en", "de", "es", "fr", "hi", "ko", "pt-BR", "ru", "tr", "unknown"])(
+    "offers every built-in without Chinese text for %s",
+    (locale) => {
+      const entries = getBotTemplates(locale);
+      expect(entries.map((template) => template.templateId)).toEqual(
+        BOT_TEMPLATES.map((template) => template.templateId),
+      );
+      for (const template of entries) {
+        expect([
+          template.name,
+          template.title,
+          template.description,
+          template.examplePrompt,
+        ]).not.toContain("");
+        expect(JSON.stringify(template)).not.toMatch(/\p{Script=Han}/u);
+        expect(botTemplateDraft(template).instructions).toBe(template.instructions);
+      }
+    },
+  );
+
+  it("preserves Simplified Chinese and falls back to English for an unsupported locale", () => {
+    expect(getBotTemplates("zh-CN")).toEqual(BOT_TEMPLATES);
+    expect(getBotTemplates("unknown")).toEqual(getBotTemplates("en"));
+    expect(getBotTemplates("en")[0]?.name).toBe("Research");
+    expect(getBotTemplates("de")[0]?.name).toBe("Recherche");
   });
 });

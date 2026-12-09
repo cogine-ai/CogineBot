@@ -10,9 +10,9 @@ import {
   BOT_DESCRIPTION_MAX_LENGTH,
   BOT_INSTRUCTIONS_MAX_LENGTH,
   BOT_NAME_MAX_LENGTH,
-  BOT_TEMPLATES,
   BOT_TITLE_MAX_LENGTH,
   botTemplateDraft,
+  getBotTemplates,
 } from "@rakazo/contracts";
 import type { BotCreationReceipt, createBotCreation } from "@rakazo/core";
 import { BotCreationError } from "@rakazo/core";
@@ -26,9 +26,6 @@ import { errorText } from "../../lib/user-error";
 export { BotSettings } from "./bot-settings";
 
 const fieldLabelClass = "grid gap-1.5 text-sm text-foreground";
-const creationTemplates = BOT_TEMPLATES.filter(
-  (template): template is BotTemplate & { color: string } => typeof template.color === "string",
-);
 type CreationStep =
   | { kind: "start" }
   | { kind: "import" }
@@ -85,7 +82,10 @@ export function CreateBotForm({
   onCancel: () => void;
   packageImport?: Omit<ComponentProps<typeof BotPackageImport>, "onCancel">;
 }) {
-  const { t } = useLingui();
+  const { i18n, t } = useLingui();
+  const creationTemplates = getBotTemplates(i18n.locale).filter(
+    (template): template is BotTemplate & { color: string } => typeof template.color === "string",
+  );
   const ids = useId();
   const [draft, setDraft] = useState(() => botTemplateDraft(null));
   const draftRef = useRef(draft);

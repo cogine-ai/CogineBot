@@ -101,7 +101,7 @@ it("uses the real authenticated Space RPC and keeps the example after normal edi
   await render({ ...initial, enabled: false });
   expect(scope).toBe(savedScope);
   expect(scope.examples.read(scope.scopeKey, receipt.bot.id)?.text).toBe(
-    BOT_TEMPLATES[0]!.examplePrompt,
+    "Compare the features and limitations of these three options, cite sources, and list what still needs checking.",
   );
   expect(fetch).toHaveBeenCalledTimes(1);
 });
