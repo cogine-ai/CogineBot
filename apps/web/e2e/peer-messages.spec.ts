@@ -504,12 +504,7 @@ test("group peer sources combine stored group sends and live direct replies with
   expect(browserErrors).toEqual([]);
 });
 
-async function seedPanelHistory(
-  threadId: string,
-  botId: string,
-  peerId: string,
-  longExchanges = 0,
-) {
+async function openPeerFixtureDatabase() {
   const databaseUrl = process.env.DATABASE_URL;
   const databaseName = process.env.VERIFY_ISOLATED_DATABASE;
   if (!databaseUrl || !databaseName) throw new Error("Requires the isolated E2E database");
@@ -525,6 +520,156 @@ async function seedPanelHistory(
     "../../../packages/db/src/index"
   );
   const db = createDb(databaseUrl, { poolMax: 1 });
+  return { db, createThreadMessageInTransaction };
+}
+
+const storedGroupReply = "I checked the order and confirmed the total.";
+
+async function seedGroupReplyHistory({
+  groupThreadId,
+  directThreadId,
+  botId,
+  peerId,
+  newerMessages,
+  hasReply,
+}: {
+  groupThreadId: string;
+  directThreadId: string;
+  botId: string;
+  peerId: string;
+  newerMessages: number;
+  hasReply: boolean;
+}) {
+  const { db, createThreadMessageInTransaction } = await openPeerFixtureDatabase();
+  try {
+    return await db.prisma.$transaction(async (tx) => {
+      const add = (threadId: string, block: MessageBlock) =>
+        createThreadMessageInTransaction(tx, { threadId, botId, role: "bot", blocks: [block] });
+      await add(groupThreadId, {
+        kind: "bot_message_sent",
+        toBotId: peerId,
+        toBotName: "Researcher",
+        text: "Please check the order total.",
+        deliveryStatus: "completed",
+      });
+      const reply = hasReply
+        ? await add(directThreadId, {
+            kind: "bot_message_received",
+            fromBotId: peerId,
+            fromBotName: "Researcher",
+            text: storedGroupReply,
+          })
+        : undefined;
+      for (let index = 0; index < newerMessages; index += 1) {
+        await add(directThreadId, { kind: "text", text: `Unrelated note ${index + 1}.` });
+      }
+      return reply?.createdAt.toISOString();
+    });
+  } finally {
+    await db.prisma.$disconnect();
+    await db.pool.end();
+  }
+}
+
+for (const { label, newerMessages, hasReply } of [
+  { label: "first-page reply", newerMessages: 99, hasReply: true },
+  { label: "second-page reply", newerMessages: 100, hasReply: true },
+  { label: "no reply", newerMessages: 101, hasReply: false },
+]) {
+  test(`group peer receipt after reopening with ${label}`, async ({ page }, testInfo) => {
+    const browserErrors: string[] = [];
+    page.on("pageerror", (error) => browserErrors.push(error.message));
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await signup(
+      page,
+      `group-history-${newerMessages}-${Date.now()}@rakazo.test`,
+      "password12",
+      "Group History",
+    );
+    await completeOnboarding(page);
+    const botId = activeBotId(page);
+    const directUrl = page.url();
+    const peer = await rpc<{ id: string }>(page, "bots/create", { name: "Researcher" });
+    const group = await rpc<{ id: string }>(page, "groups/create", {
+      name: "Order review",
+      botIds: [botId, peer.id],
+    });
+    const { threadId: directThreadId } = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
+    const { threadId: groupThreadId } = await rpc<ThreadSnapshot>(page, "threads/get", {
+      groupId: group.id,
+    });
+    const repliedAt = await seedGroupReplyHistory({
+      groupThreadId,
+      directThreadId,
+      botId,
+      peerId: peer.id,
+      newerMessages,
+      hasReply,
+    });
+    const firstPage = await rpc<ThreadMessagePage>(page, "threads/messages", {
+      botId,
+      includePeerReceipts: true,
+    });
+    const containsReply = (history: ThreadMessagePage) =>
+      history.messages.some((message) =>
+        message.blocks.some(
+          (block) => block.kind === "bot_message_received" && block.fromBotId === peer.id,
+        ),
+      );
+    expect(containsReply(firstPage)).toBe(hasReply && newerMessages === 99);
+    if (newerMessages >= 100) {
+      expect(firstPage.olderCursor).not.toBeNull();
+      const secondPage = await rpc<ThreadMessagePage>(page, "threads/messages", {
+        botId,
+        before: firstPage.olderCursor,
+        includePeerReceipts: true,
+      });
+      expect(containsReply(secondPage)).toBe(hasReply);
+    }
+    const groupUrl = `/app/g/${group.id}`;
+    const chip = page.getByTestId("transcript").getByTestId("peer-receipt-chip");
+    const view = page.getByTestId("peer-conversation-view");
+    await page.goto(groupUrl);
+    await expect(chip).toBeVisible();
+    await page.goto(directUrl);
+    await page
+      .getByTestId("bots-sidebar")
+      .getByRole("link", { name: "Order review", exact: true })
+      .click();
+    await expect(page).toHaveURL(groupUrl);
+    await expect(view).toHaveCount(0);
+    const time =
+      repliedAt &&
+      (await page.evaluate(
+        (date) =>
+          new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" }).format(
+            new Date(date),
+          ),
+        repliedAt,
+      ));
+    const status = time ? `Replied ${time}` : "Done";
+    await expect(chip).toHaveAccessibleName(`Messaged Researcher. ${status}`);
+    await captureScreenshot(page, testInfo, `group-reopen-${newerMessages}-entry`);
+
+    await chip.click();
+    const transcript = view.getByTestId("peer-conversation-transcript");
+    await expect(transcript.getByText("Please check the order total.")).toBeVisible();
+    await expect(transcript.getByText(storedGroupReply, { exact: true })).toHaveCount(
+      hasReply ? 1 : 0,
+    );
+    await expect(chip).toHaveAccessibleName(`Messaged Researcher. ${status}`);
+    await captureScreenshot(page, testInfo, `group-reopen-${newerMessages}-panel`);
+    expect(browserErrors).toEqual([]);
+  });
+}
+
+async function seedPanelHistory(
+  threadId: string,
+  botId: string,
+  peerId: string,
+  longExchanges = 0,
+) {
+  const { db, createThreadMessageInTransaction } = await openPeerFixtureDatabase();
   const sent = (
     text: string,
     deliveryStatus: "waiting_peer" | "completed" = "completed",

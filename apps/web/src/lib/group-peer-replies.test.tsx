@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { ThreadMessage } from "@rakazo/contracts";
+import type { ThreadMessage, ThreadMessagePage } from "@rakazo/contracts";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
@@ -43,6 +43,10 @@ function directReply(id: string, createdAt: string): ThreadMessage {
   };
 }
 
+function page(messages: ThreadMessage[], olderCursor: number | null = null): ThreadMessagePage {
+  return { threadId: "direct-thread", messages, olderCursor };
+}
+
 let root: Root;
 let current: readonly ThreadMessage[] = [];
 
@@ -72,7 +76,7 @@ afterEach(() => {
 describe("group peer replies", () => {
   it("reads each sending Bot's direct replies and reads again when a receipt settles", async () => {
     const read = vi.fn(async (botId: string) =>
-      botId === "chief" ? [directReply("reply-1", "2026-10-11T09:05:00Z")] : [],
+      page(botId === "chief" ? [directReply("reply-1", "2026-10-11T09:05:00Z")] : []),
     );
     const waiting = [groupSend("send-1", "chief", "waiting_peer"), groupSend("send-2", "scout")];
     await act(async () => root.render(<Probe scope="group-1" messages={waiting} read={read} />));
@@ -83,12 +87,14 @@ describe("group peer replies", () => {
     expect(read).toHaveBeenCalledTimes(2);
 
     read.mockImplementation(async (botId: string) =>
-      botId === "chief"
-        ? [
-            directReply("reply-1", "2026-10-11T09:05:00Z"),
-            directReply("reply-2", "2026-10-11T09:20:00Z"),
-          ]
-        : [],
+      page(
+        botId === "chief"
+          ? [
+              directReply("reply-1", "2026-10-11T09:05:00Z"),
+              directReply("reply-2", "2026-10-11T09:20:00Z"),
+            ]
+          : [],
+      ),
     );
     const settled = [groupSend("send-1", "chief", "completed"), waiting[1]!];
     await act(async () => root.render(<Probe scope="group-1" messages={settled} read={read} />));
@@ -96,8 +102,36 @@ describe("group peer replies", () => {
     expect(current.map(({ id }) => id)).toEqual(["reply-1", "reply-2"]);
   });
 
+  it("collects replies in order across pages and deduplicates overlapping messages", async () => {
+    const older = directReply("older", "2026-10-11T09:05:00Z");
+    const newer = { ...directReply("newer", "2026-10-11T09:20:00Z"), seq: 5 };
+    const note: ThreadMessage = { ...newer, id: "note", blocks: [{ kind: "text", text: "Note" }] };
+    const read = vi.fn(async (_botId: string, before: number | undefined) => {
+      if (before === undefined) return page([note], 7);
+      if (before === 7) return page([newer], 5);
+      return page([older, newer]);
+    });
+    const messages = [groupSend("send-1", "chief", "completed")];
+    await act(async () => root.render(<Probe scope="group-1" messages={messages} read={read} />));
+    expect(current.map(({ id, botId }) => [id, botId])).toEqual([
+      ["older", "chief"],
+      ["newer", "chief"],
+    ]);
+  });
+
+  it("keeps an already loaded reply if an older page fails", async () => {
+    const reply = directReply("reply-1", "2026-10-11T09:05:00Z");
+    const read = vi.fn(async (_botId: string, before: number | undefined) => {
+      if (before !== undefined) throw new Error("offline");
+      return page([reply], 2);
+    });
+    const messages = [groupSend("send-1", "chief", "completed")];
+    await act(async () => root.render(<Probe scope="group-1" messages={messages} read={read} />));
+    expect(current.map(({ id }) => id)).toEqual([reply.id]);
+  });
+
   it("reads nothing without a group scope or a sending Bot", async () => {
-    const read = vi.fn(async () => [directReply("reply-1", "2026-10-11T09:05:00Z")]);
+    const read = vi.fn(async () => page([directReply("reply-1", "2026-10-11T09:05:00Z")]));
     await act(async () =>
       root.render(
         <Probe scope={undefined} messages={[groupSend("send-1", "chief")]} read={read} />,
@@ -111,7 +145,7 @@ describe("group peer replies", () => {
   it("keeps the replies that loaded when another Bot's read fails", async () => {
     const read = vi.fn(async (botId: string) => {
       if (botId === "scout") throw new Error("offline");
-      return [directReply("reply-1", "2026-10-11T09:05:00Z")];
+      return page([directReply("reply-1", "2026-10-11T09:05:00Z")]);
     });
     const messages = [groupSend("send-1", "chief"), groupSend("send-2", "scout")];
     await act(async () => root.render(<Probe scope="group-1" messages={messages} read={read} />));
@@ -119,11 +153,11 @@ describe("group peer replies", () => {
   });
 
   it("aborts a stale read and drops its replies when the group changes", async () => {
-    let release!: (messages: ThreadMessage[]) => void;
+    let release!: (result: ThreadMessagePage) => void;
     const signals: AbortSignal[] = [];
     const read = vi.fn(
-      (_botId: string, signal: AbortSignal) =>
-        new Promise<ThreadMessage[]>((resolve) => {
+      (_botId: string, _before: number | undefined, signal: AbortSignal) =>
+        new Promise<ThreadMessagePage>((resolve) => {
           signals.push(signal);
           release = resolve;
         }),
@@ -131,10 +165,10 @@ describe("group peer replies", () => {
     const messages = [groupSend("send-1", "chief")];
     await act(async () => root.render(<Probe scope="group-1" messages={messages} read={read} />));
     await act(async () =>
-      root.render(<Probe scope="group-2" messages={[]} read={vi.fn(async () => [])} />),
+      root.render(<Probe scope="group-2" messages={[]} read={vi.fn(async () => page([]))} />),
     );
     expect(signals[0]?.aborted).toBe(true);
-    await act(async () => release([directReply("late", "2026-10-11T09:05:00Z")]));
+    await act(async () => release(page([directReply("late", "2026-10-11T09:05:00Z")])));
     expect(current).toEqual([]);
   });
 });

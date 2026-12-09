@@ -3832,20 +3832,18 @@ export function ShellPage() {
       refreshDelegatedApprovals.current();
     }
   }, []);
-  const readGroupPeerReplies = useCallback(
-    async (botId: string, signal: AbortSignal) =>
-      (
-        await rpc.threads.messages(
-          { botId, includePeerReceipts: true },
-          { signal, context: { spaceId: bootstrapMe?.spaceId } },
-        )
-      ).messages,
+  const readGroupPeerReplyPage = useCallback(
+    (botId: string, before: number | undefined, signal: AbortSignal) =>
+      rpc.threads.messages(
+        { botId, before, includePeerReceipts: true },
+        { signal, context: { spaceId: bootstrapMe?.spaceId } },
+      ),
     [bootstrapMe?.spaceId],
   );
   const groupPeerReplies = useGroupPeerReplies(
     inGroup && groupId && bootstrapMe?.spaceId ? `${bootstrapMe.spaceId}:${groupId}` : undefined,
     transcriptMessages,
-    readGroupPeerReplies,
+    readGroupPeerReplyPage,
   );
   const pageProjection = useMemo(() => projectPageCards(transcriptMessages), [transcriptMessages]);
   const transcriptArtifactTarget = useMemo<ArtifactTarget>(

@@ -1,5 +1,6 @@
-import type { ThreadMessage } from "@rakazo/contracts";
+import type { ThreadMessage, ThreadMessagePage } from "@rakazo/contracts";
 import { useEffect, useMemo, useState } from "react";
+import { loadPeerHistory } from "./peer-history";
 import { isPeerBlock } from "./peer-messages";
 
 const NO_REPLIES: readonly ThreadMessage[] = [];
@@ -11,7 +12,11 @@ const NO_REPLIES: readonly ThreadMessage[] = [];
 export function useGroupPeerReplies(
   scope: string | undefined,
   messages: readonly ThreadMessage[],
-  read: (botId: string, signal: AbortSignal) => Promise<readonly ThreadMessage[]>,
+  readPage: (
+    botId: string,
+    before: number | undefined,
+    signal: AbortSignal,
+  ) => Promise<ThreadMessagePage>,
 ): readonly ThreadMessage[] {
   // A reply settles the receipt it answers, so a changed delivery status marks a new read.
   const key = useMemo(
@@ -38,12 +43,27 @@ export function useGroupPeerReplies(
     if (botIds.length === 0) return;
     const abort = new AbortController();
     void Promise.allSettled(
-      botIds.map(async (botId) =>
-        (await read(botId, abort.signal))
-          .filter((message) => message.blocks.some(isPeerBlock))
-          // The direct chat belongs to the Bot that sent from the group.
-          .map((message) => ({ ...message, botId })),
-      ),
+      botIds.map(async (botId) => {
+        let replies = NO_REPLIES;
+        await loadPeerHistory({
+          signal: abort.signal,
+          loadPage: async (before, signal) => {
+            const page = await readPage(botId, before, signal);
+            return {
+              ...page,
+              messages: page.messages.filter((message) => message.blocks.some(isPeerBlock)),
+            };
+          },
+          onPage: (_page, history) => {
+            replies = history;
+          },
+        }).catch(() => {
+          // Keep known reply status when an earlier page fails to load.
+          abort.signal.throwIfAborted();
+        });
+        // The direct chat belongs to the Bot that sent from the group.
+        return replies.map((message) => ({ ...message, botId }));
+      }),
     ).then((results) => {
       if (abort.signal.aborted) return;
       setLoaded({
@@ -52,6 +72,6 @@ export function useGroupPeerReplies(
       });
     });
     return () => abort.abort();
-  }, [scope, key, read]);
+  }, [scope, key, readPage]);
   return scope && loaded?.scope === scope ? loaded.replies : NO_REPLIES;
 }
