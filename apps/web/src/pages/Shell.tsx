@@ -504,8 +504,12 @@ export function ShellPage() {
   const peerReadingPosition = useRef<{
     viewport: HTMLDivElement;
     top: number;
+    restore: boolean;
     scope: string;
   } | null>(null);
+  const invalidatePeerReadingPosition = useCallback(() => {
+    if (peerReadingPosition.current) peerReadingPosition.current.restore = false;
+  }, []);
   const closePeerConversation = useCallback(() => {
     const trigger = peerTrigger.current;
     setPeerConversation(null);
@@ -2871,9 +2875,9 @@ export function ShellPage() {
 
   useLayoutEffect(() => {
     if (peerConversation || !peerReadingPosition.current) return;
-    const { viewport, top, scope } = peerReadingPosition.current;
+    const { viewport, top, scope, restore } = peerReadingPosition.current;
     peerReadingPosition.current = null;
-    if (viewport === messageScroll.current && scope === draftScopeKey) {
+    if (restore && viewport === messageScroll.current && scope === draftScopeKey) {
       viewport.scrollTop = top;
     }
   }, [peerConversation, draftScopeKey]);
@@ -7214,6 +7218,9 @@ export function ShellPage() {
               key={activeSnapshot?.threadId ?? cachedTranscript?.threadId}
               scrollRef={messageScroll}
               paused={peerFullPage}
+              onScrollIntent={
+                peerConversation && !peerFullPage ? invalidatePeerReadingPosition : undefined
+              }
               readOnly={Boolean(cachedTranscript)}
               loading={Boolean(
                 bootstrapMe && active && !activeSnapshot && !cachedTranscript && threadReadPending,
@@ -7279,6 +7286,7 @@ export function ShellPage() {
                     viewport,
                     top: viewport.scrollTop,
                     scope: draftScopeKey,
+                    restore: true,
                   };
                 }
                 peerTrigger.current = trigger;

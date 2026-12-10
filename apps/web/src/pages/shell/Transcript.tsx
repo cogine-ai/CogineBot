@@ -58,6 +58,7 @@ export const Transcript = memo(function Transcript({
   scrollRef,
   scrollRequest,
   onScrollRequestHandled,
+  onScrollIntent,
   sentMessageSeq,
   onSentMessageScrolled,
   artifactTarget,
@@ -110,6 +111,7 @@ export const Transcript = memo(function Transcript({
   scrollRef: RefObject<HTMLDivElement | null>;
   scrollRequest: { messageId: string; nonce: number } | null;
   onScrollRequestHandled: () => void;
+  onScrollIntent?: () => void;
   sentMessageSeq: number | null;
   onSentMessageScrolled: () => void;
   artifactTarget: ArtifactTarget;
@@ -338,6 +340,7 @@ export const Transcript = memo(function Transcript({
   const jumpToLatest = useCallback(() => {
     const element = scrollRef.current;
     if (!element) return;
+    onScrollIntent?.();
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     following.current = true;
     autoScrolling.current = !reducedMotion;
@@ -354,7 +357,7 @@ export const Transcript = memo(function Transcript({
       },
       reducedMotion ? 0 : 2_000,
     );
-  }, [scrollRef]);
+  }, [scrollRef, onScrollIntent]);
 
   const scrolledJump = useRef<number | null>(null);
   const jumpScrolling = useRef(false);
@@ -378,6 +381,7 @@ export const Transcript = memo(function Transcript({
     const row = element?.querySelector(`[data-message-id="${CSS.escape(visualId)}"]`);
     if (!element || !row) return;
     scrolledJump.current = scrollRequest.nonce;
+    onScrollIntent?.();
     following.current = false;
     autoScrolling.current = false;
     jumpScrolling.current = true;
@@ -398,7 +402,15 @@ export const Transcript = memo(function Transcript({
       { duration: 1200 },
     );
     onScrollRequestHandled();
-  }, [pageProjection, paused, scrollRequest, scrollRef, endJumpScroll, onScrollRequestHandled]);
+  }, [
+    pageProjection,
+    paused,
+    scrollRequest,
+    scrollRef,
+    endJumpScroll,
+    onScrollRequestHandled,
+    onScrollIntent,
+  ]);
 
   useLayoutEffect(() => {
     if (paused) {
@@ -446,6 +458,7 @@ export const Transcript = memo(function Transcript({
   }, [atEnd]);
 
   const loadOlder = useCallback(() => {
+    onScrollIntent?.();
     const wasFollowing = following.current;
     // Prepend must not race the messages-driven snap-to-end follow path.
     following.current = false;
@@ -466,7 +479,7 @@ export const Transcript = memo(function Transcript({
         throw error;
       },
     );
-  }, [onLoadOlder, scrollRef]);
+  }, [onLoadOlder, onScrollIntent, scrollRef]);
 
   useEffect(
     () => () => {
@@ -487,10 +500,15 @@ export const Transcript = memo(function Transcript({
           <Shimmer>{t`Loading…`}</Shimmer>
         </div>
       ) : null}
-      <div
+      <section
         ref={scrollRef}
+        aria-label={t`Messages`}
         data-testid="transcript"
         onPointerDown={(event) => {
+          const viewport = event.currentTarget;
+          const x = event.clientX - viewport.getBoundingClientRect().left;
+          if (x < viewport.clientLeft || x >= viewport.clientLeft + viewport.clientWidth)
+            onScrollIntent?.();
           lastScrollTop.current = event.currentTarget.scrollTop;
           autoScrolling.current = false;
         }}
@@ -498,7 +516,23 @@ export const Transcript = memo(function Transcript({
           lastScrollTop.current = event.currentTarget.scrollTop;
           autoScrolling.current = false;
         }}
+        onTouchMove={onScrollIntent}
+        onKeyDown={(event) => {
+          if (
+            event.defaultPrevented ||
+            !["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(event.key)
+          )
+            return;
+          if (
+            (event.target as HTMLElement).closest(
+              "input, textarea, [contenteditable], [role=menu], button, a",
+            )
+          )
+            return;
+          onScrollIntent?.();
+        }}
         onWheel={(event) => {
+          if (event.deltaY && !event.ctrlKey) onScrollIntent?.();
           if (event.deltaY < 0) {
             lastScrollTop.current = event.currentTarget.scrollTop;
             autoScrolling.current = false;
@@ -832,7 +866,7 @@ export const Transcript = memo(function Transcript({
             </div>
           ))}
         </div>
-      </div>
+      </section>
       {!paused && !readOnly && quoteDraft ? (
         <QuoteSelectionButton
           range={quoteDraft.range}

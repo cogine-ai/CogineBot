@@ -286,6 +286,18 @@ test("peer sources open a live exchange inside the same chat shell", async ({ pa
     .toBe(parentScrollTop);
   await expect(page.getByTestId("bots-sidebar")).toBeVisible();
   await captureScreenshot(page, testInfo, "peer-return-keeps-draft");
+  await chip.click();
+  await expect(view).toBeVisible();
+  await transcript.hover();
+  await page.mouse.wheel(0, 480);
+  await expect
+    .poll(() => transcript.evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(parentScrollTop + 100);
+  await view.getByRole("button", { name: "Close panel", exact: true }).click();
+  await expect(view).toHaveCount(0);
+  await expect
+    .poll(() => transcript.evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(parentScrollTop + 100);
   expect(browserErrors).toEqual([]);
 });
 

@@ -9,7 +9,7 @@ import {
 import type { BotT3Session, HoldingActivity } from "@rakazo/contracts";
 import { T3SessionRefSchema } from "@rakazo/contracts";
 import { THREAD_HIDDEN_RUN_TRIGGERS } from "@rakazo/core";
-import { IsolationError } from "@rakazo/db";
+import { IsolationError, Prisma } from "@rakazo/db";
 import type { RouterBindings } from "./context.js";
 
 const sessionFields = {
@@ -150,65 +150,63 @@ export function createHoldingRoutes({
           const cleared = await tx.event.findFirst({
             where: { threadId, type: "thread.cleared" },
             orderBy: { seq: "desc" },
-            select: { createdAt: true, seq: true },
+            select: { seq: true },
           });
           const clearEventSeq = cleared?.seq ?? -1;
           const before =
             requestedBefore?.clearEventSeq === clearEventSeq ? requestedBefore.id : undefined;
-          // Runs and the clear event can share a stored millisecond. For
-          // that tie, only keep runs with evidence in the post-clear event log.
-          const tiedRuns = cleared
-            ? await tx.$queryRaw<{ id: string }[]>`
-                SELECT r.id FROM runs r
-                WHERE r."threadId" = ${threadId} AND r."spaceId" = ${scope.spaceId}
-                  AND r."userId" = ${scope.userId} AND r."botId" = ${scope.botId}
-                  AND r."createdAt" = ${cleared.createdAt}
-                  AND EXISTS (SELECT 1 FROM events e
-                    WHERE e."threadId" = r."threadId" AND e."runId" = r.id AND e.seq > ${cleared.seq}
-                      AND (e.type IN ('run.queued', 'run.started')
-                        OR (e.type = 'thread.message.created'
-                          AND e.payload->>'messageId' = r."sourceMessageId")))
-              `
-            : [];
-          const conversationScope = {
-            ...scope,
-            threadId,
-            ...(cleared && {
-              OR: [
-                { createdAt: { gt: cleared.createdAt } },
-                { id: { in: tiedRuns.map(({ id }) => id) } },
-              ],
-            }),
-          };
-          const [runs, activeRun] = await Promise.all([
-            tx.run.findMany({
-              where: {
-                ...conversationScope,
-                AND: [
-                  {
-                    OR: [
-                      { holdingId: { not: null } },
-                      { status: "failed", trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] } },
-                    ],
-                  },
-                ],
-              },
-              ...(before && { cursor: { id: before }, skip: 1 }),
-              orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-              take: CONVERSATION_RUN_PAGE_SIZE + 1,
-              select: runFields,
-            }),
+          // Event sequence follows the thread lock. A transaction's creation
+          // timestamp can precede a clear even when the run was admitted after it.
+          const visibleRuns = Prisma.sql`
+            r."threadId" = ${threadId} AND r."spaceId" = ${scope.spaceId}
+            AND r."userId" = ${scope.userId} AND r."botId" = ${scope.botId}
+            AND (${clearEventSeq} = -1 OR EXISTS (
+              SELECT 1 FROM events e
+              WHERE e."threadId" = r."threadId" AND e."runId" = r.id AND e.seq > ${clearEventSeq}
+                AND (e.type IN ('run.queued', 'run.started', 'run.completed', 'run.failed')
+                  OR (e.type = 'thread.message.created'
+                    AND e.payload->>'messageId' = r."sourceMessageId"))
+            ))
+          `;
+          const [rows, active] = await Promise.all([
+            tx.$queryRaw<{ id: string }[]>`
+              SELECT r.id FROM runs r WHERE ${visibleRuns}
+                AND (r."holdingId" IS NOT NULL OR (
+                  r.status = 'failed' AND r.trigger NOT IN (${Prisma.join(THREAD_HIDDEN_RUN_TRIGGERS)})
+                ))
+                ${
+                  before
+                    ? Prisma.sql`AND (r."createdAt", r.id) < (
+                  SELECT cursor_run."createdAt", cursor_run.id FROM runs cursor_run
+                  WHERE cursor_run."threadId" = ${threadId} AND cursor_run.id = ${before}
+                )`
+                    : Prisma.empty
+                }
+              ORDER BY r."createdAt" DESC, r.id DESC
+              LIMIT ${CONVERSATION_RUN_PAGE_SIZE + 1}
+            `,
             activeRunId && !before
-              ? tx.run.findFirst({
-                  where: { ...conversationScope, id: activeRunId, holdingId: { not: null } },
-                  select: runFields,
-                })
-              : null,
+              ? tx.$queryRaw<{ id: string }[]>`
+                  SELECT r.id FROM runs r WHERE ${visibleRuns}
+                    AND r.id = ${activeRunId} AND r."holdingId" IS NOT NULL
+                `
+              : [],
           ]);
-          const page = runs.slice(0, CONVERSATION_RUN_PAGE_SIZE);
+          const pageIds = rows.slice(0, CONVERSATION_RUN_PAGE_SIZE).map(({ id }) => id);
           const olderRunCursor =
-            runs.length > CONVERSATION_RUN_PAGE_SIZE ? (page.at(-1)?.id ?? null) : null;
-          if (activeRun && !page.some(({ id }) => id === activeRun.id)) page.push(activeRun);
+            rows.length > CONVERSATION_RUN_PAGE_SIZE ? (pageIds.at(-1) ?? null) : null;
+          const ids = [...new Set([...pageIds, ...active.map(({ id }) => id)])];
+          const runs = ids.length
+            ? await tx.run.findMany({
+                where: { ...scope, threadId, id: { in: ids } },
+                select: runFields,
+              })
+            : [];
+          const byId = new Map(runs.map((run) => [run.id, run]));
+          const page = ids.flatMap((id) => {
+            const run = byId.get(id);
+            return run ? [run] : [];
+          });
           return {
             events: page.map(holdingRunActivity),
             sessions: [],

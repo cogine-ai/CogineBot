@@ -293,7 +293,7 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
       select: { createdAt: true },
     });
     const admitted = await db.prisma.$transaction(async (tx) => {
-      // Force both runs to share the clear event's stored timestamp.
+      // Reproduce timestamps that cannot distinguish admission order.
       await tx.run.update({
         where: { id: ordinaryFailure.id },
         data: { createdAt: marker.createdAt },
@@ -304,7 +304,7 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
           taskId: lastRun.taskId,
           trigger: "user",
           status: "failed",
-          createdAt: marker.createdAt,
+          createdAt: new Date(marker.createdAt.getTime() - 1),
           completedAt: marker.createdAt,
         },
       });
@@ -326,13 +326,22 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
       });
       return run;
     });
-    const reloadedTimeline = page.waitForResponse((response) => {
-      if (!response.url().endsWith("/rpc/holdings/timeline") || !response.ok()) return false;
-      const input = response.request().postDataJSON()?.json;
-      return input?.botId === botId && input.conversation !== undefined;
-    });
-    await page.reload();
-    const { json } = await (await reloadedTimeline).json();
+    const reopened = new URL(page.url());
+    reopened.searchParams.set("timeline-test", "after-clear");
+    const reloadedTimeline = page
+      .waitForResponse((response) => {
+        if (!response.url().endsWith("/rpc/holdings/timeline") || !response.ok()) return false;
+        const request = response.request();
+        const input = request.postDataJSON()?.json;
+        return (
+          request.headers().referer === reopened.href &&
+          input?.botId === botId &&
+          input.conversation !== undefined
+        );
+      })
+      .then((response) => response.json());
+    await page.goto(reopened.href);
+    const { json } = await reloadedTimeline;
     expect(json.clearEventSeq).toBe(clear.clearEventSeq);
     expect(json.events.map(({ id }: { id: string }) => id)).toEqual([admitted.id]);
     await expect(failures).toHaveCount(1);
