@@ -75,15 +75,7 @@ export function SessionStatus({ session }: { session: BotT3Session }) {
   );
 }
 
-export function HoldingActivityLine({
-  event,
-  title,
-  onOpen,
-}: {
-  event: HoldingActivity;
-  title?: string;
-  onOpen?: () => void;
-}) {
+function HoldingActivityLine({ event }: { event: HoldingActivity }) {
   const { t } = useLingui();
   const duration = formatToolActivityDuration(event.durationMs);
   const descriptions = {
@@ -103,15 +95,10 @@ export function HoldingActivityLine({
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
       <span>{descriptions[event.kind]}</span>
-      {title && onOpen ? (
-        <Button variant="outline" size="xs" className="h-6 max-w-full font-normal" onClick={onOpen}>
-          <span className="truncate">{title}</span>
-        </Button>
-      ) : null}
       {event.kind.startsWith("t3_") && event.label ? (
         <span className="truncate">{event.label}</span>
       ) : null}
-      {event.kind === "closed" && event.label && !onOpen ? (
+      {event.kind === "closed" && event.label ? (
         <span>{event.label.replace(/^\w+:\s*/, "")}</span>
       ) : null}
       <time className="ms-auto shrink-0 tabular-nums" dateTime={event.at}>

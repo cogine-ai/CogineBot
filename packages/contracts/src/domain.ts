@@ -655,6 +655,7 @@ export type HoldingListItem = z.infer<typeof HoldingListItemSchema>;
 export const HoldingActivitySchema = z.object({
   id: Id,
   itemId: Id,
+  runId: Id.optional(),
   kind: z.enum(["added", "paused", "closed", "looked", "wake", "run", "t3_started", "t3_ended"]),
   at: z.iso.datetime(),
   label: z.string().optional(),

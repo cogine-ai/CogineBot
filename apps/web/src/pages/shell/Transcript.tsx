@@ -17,12 +17,11 @@ import {
   isPeerReceiptBlocks,
   messageAttachmentLabels,
   projectMessageReactions,
-  timeSeparatorIds,
 } from "@rakazo/core";
 import type { GroupAvatarMember } from "@rakazo/ui-web";
-import { cn } from "@rakazo/ui-web";
+import { BotAvatar, Button, cn } from "@rakazo/ui-web";
 import { ArrowDown, TextQuote } from "lucide-react";
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import {
   Fragment,
   memo,
@@ -42,13 +41,13 @@ import type { ArtifactTarget } from "../../lib/artifact-open";
 import { botAccentStyle, botThreadAccentStyle } from "../../lib/bot-accent";
 import type { projectPageCards } from "../../lib/page-cards";
 import type { PeerReceiptTarget } from "../../lib/peer-messages";
-import { peerConversations, peerReplyStatus } from "../../lib/peer-messages";
+import { peerReceiptReplyTimes } from "../../lib/peer-messages";
 import { quoteDraftForSelection } from "../../lib/quote-selection";
 import { messageHasVisibleBlocks } from "../../lib/tool-activity-view";
 import { transcriptIsNearEnd, transcriptMovedDown } from "../../lib/transcript-scroll";
 import { TimeSeparator } from "./chat-context";
 import { MessageHoverActions, MessageView, MessagingDeliveryLabel } from "./MessageView";
-import { HoldingActivityLine } from "./on-hand";
+import { projectRunTimeline } from "./run-timeline";
 import { continuesSingleBotGroup } from "./single-bot-message-layout";
 
 export const Transcript = memo(function Transcript({
@@ -126,7 +125,13 @@ export const Transcript = memo(function Transcript({
   onOpenHolding?: (id: string) => void;
   answerableAskMessageId: string | null;
   answerableApprovalMessageIds: ReadonlySet<string>;
-  workingStatus?: { bot: GroupAvatarMember; label: string };
+  workingStatus?: {
+    bot: GroupAvatarMember;
+    label: string;
+    holding?: HoldingListItem;
+    startedAt: string;
+    runId: string;
+  };
   quotaWaits: { id: string; bot: GroupAvatarMember; label: string }[];
   onLoadOlder: () => Promise<unknown>;
   onOpenBot: (botId: string) => void;
@@ -161,28 +166,11 @@ export const Transcript = memo(function Transcript({
 }) {
   const { t } = useLingui();
   const artifactDescriptions = useMemo(() => messageAttachmentLabels(messages), [messages]);
-  const peerStatuses = useMemo(() => {
-    if (groupReplyTimes) return undefined;
-    const byOrigin = new Map<string | undefined, ThreadMessage[]>();
-    for (const message of messages) {
-      if (!isPeerReceiptBlocks(message.blocks)) continue;
-      const origin = message.botId ?? singleBot?.id;
-      const receipts = byOrigin.get(origin);
-      if (receipts) receipts.push(message);
-      else byOrigin.set(origin, [message]);
-    }
-    return new Map(
-      [...byOrigin].map(([origin, receipts]) => [
-        origin,
-        new Map(
-          peerConversations(receipts).map(({ peerBotId, messages }) => [
-            peerBotId,
-            peerReplyStatus(messages),
-          ]),
-        ),
-      ]),
-    );
-  }, [messages, groupReplyTimes, singleBot?.id]);
+  const singleBotId = singleBot?.id;
+  const peerReplyTimes = useMemo(
+    () => (singleBotId ? peerReceiptReplyTimes(messages, singleBotId) : undefined),
+    [messages, singleBotId],
+  );
   const [atEnd, setAtEnd] = useState(true);
   const following = useRef(true);
   const autoScrolling = useRef(false);
@@ -214,36 +202,36 @@ export const Transcript = memo(function Transcript({
       }),
     [pageProjection, reactionView.visibleMessages, showToolActivity],
   );
-  const separatorIds = timeSeparatorIds(
-    items
-      .flatMap((item) => (item.kind === "message" ? [item.message] : item.messages))
-      .filter((message) => messageHasVisibleBlocks(message.blocks, showToolActivity)),
+  const holdingRuns = useMemo(() => {
+    const runs = new Map<string, HoldingActivity>();
+    for (const event of holdingActivity ?? []) {
+      if (event.kind === "run" && event.runId) runs.set(event.runId, event);
+    }
+    return runs;
+  }, [holdingActivity]);
+  const holdingsById = useMemo(
+    () => new Map(holdingItems?.map((item) => [item.id, item])),
+    [holdingItems],
   );
-  const displayItems = useMemo(() => {
-    if (!holdingItems?.length || !holdingActivity?.length || !onOpenHolding) return items;
-    const titles = new Map(holdingItems.map((item) => [item.id, item.title]));
-    const eventRows = holdingActivity.slice(-24).flatMap((event) => {
-      const title = titles.get(event.itemId);
-      return title ? [{ kind: "holding" as const, event, title }] : [];
-    });
-    const eventTime = (item: (typeof items)[number] | (typeof eventRows)[number]) =>
-      item.kind === "holding"
-        ? item.event.at
-        : item.kind === "message"
-          ? item.message.createdAt
-          : (item.messages[0]?.createdAt ?? "");
-    // The transcript is sequenced by the server. Insert activity without sorting messages.
-    let index = 0;
-    return [
-      ...items.flatMap((item) => {
-        const start = index;
-        while (index < eventRows.length && eventRows[index]!.event.at <= eventTime(item))
-          index += 1;
-        return [...eventRows.slice(start, index), item];
-      }),
-      ...eventRows.slice(index),
-    ];
-  }, [holdingItems, holdingActivity, items, onOpenHolding]);
+  const displayItems = useMemo(
+    () => projectRunTimeline(items, holdingRuns, Boolean(singleBotId)),
+    [items, holdingRuns, singleBotId],
+  );
+  const lastRunId = displayItems.at(-1)?.runId;
+  const lastHoldingId = lastRunId ? holdingRuns.get(lastRunId)?.itemId : undefined;
+  const holdingLabel = (id?: string) => {
+    const holding = id ? holdingsById.get(id) : undefined;
+    return holding && onOpenHolding ? (
+      <Button
+        variant="secondary"
+        size="xs"
+        className="min-w-0 max-w-64 font-normal"
+        onClick={() => onOpenHolding(holding.id)}
+      >
+        <span className="truncate">{holding.title}</span>
+      </Button>
+    ) : null;
+  };
   const singleChat = Boolean(singleBot);
   const threadAccent = useMemo(
     () => (singleBot ? botThreadAccentStyle(singleBot.id, singleBot.color) : undefined),
@@ -431,7 +419,6 @@ export const Transcript = memo(function Transcript({
     }
   }, [
     messages,
-    holdingActivity,
     workingStatus?.label,
     snapToEnd,
     paused,
@@ -558,23 +545,33 @@ export const Transcript = memo(function Transcript({
           {displayItems.map((item, index) => {
             const hasPreviousRow = index > 0 || olderCursor != null;
             const separatedSpace = hasPreviousRow ? "mt-6" : undefined;
-            if (item.kind === "holding") {
+            if (item.kind === "failure") {
               return (
-                <div key={item.event.id} className="ms-10 mt-2.5">
-                  <HoldingActivityLine
-                    event={item.event}
-                    title={item.title}
-                    onOpen={() => onOpenHolding?.(item.event.itemId)}
-                  />
+                <div key={item.event.id} className={item.groupStart ? separatedSpace : "mt-2.5"}>
+                  {item.groupStart && singleBot && botName ? (
+                    <HoldingRunHeader
+                      bot={{ botId: singleBot.id, color: singleBot.color, name: botName }}
+                      at={item.event.at}
+                    >
+                      {holdingLabel(item.headingItemId)}
+                    </HoldingRunHeader>
+                  ) : null}
+                  <div className="ms-10 flex min-w-0 items-center gap-1.5 text-sm text-destructive">
+                    <span>
+                      <Trans>Run failed</Trans>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <RunTime at={item.event.at} />
+                  </div>
                 </div>
               );
             }
             if (item.kind === "voiceChat") {
               return (
                 <div key={item.key} className={separatedSpace}>
-                  {item.messages[0] && separatorIds.has(item.messages[0].id) ? (
+                  {item.separatorAt ? (
                     <TimeSeparator
-                      createdAt={item.messages[0].createdAt}
+                      createdAt={item.separatorAt}
                       locale={i18n.locale || "en"}
                       className="mt-0 mb-6"
                     />
@@ -588,36 +585,37 @@ export const Transcript = memo(function Transcript({
             const { message } = item;
             const previous = displayItems[index - 1];
             const next = displayItems[index + 1];
-            const continues =
-              !message.blocks.some((block) => block.kind === "text" && block.ownerNotice) &&
-              continuesSingleBotGroup(
-                previous?.kind === "message" ? previous.message : undefined,
-                message,
-                singleBot?.id,
-                separatorIds,
-              );
+            const continues = item.runId
+              ? !item.groupStart
+              : previous?.kind === "message" &&
+                !previous.runId &&
+                !item.separatorAt &&
+                !message.blocks.some((block) => block.kind === "text" && block.ownerNotice) &&
+                continuesSingleBotGroup(previous.message, message, singleBotId);
             const userContinues =
-              singleBot && message.role === "user" && next?.kind === "message"
-                ? continuesSingleBotGroup(message, next.message, singleBot.id, separatorIds)
+              singleBot && message.role === "user" && next?.kind === "message" && !next.separatorAt
+                ? continuesSingleBotGroup(message, next.message, singleBot.id)
                 : false;
-            const peerReceipt = isPeerReceiptBlocks(message.blocks);
+            const peerReceipt =
+              item.receiptPlacement === "footer" ||
+              (item.receiptPlacement !== "body" && isPeerReceiptBlocks(message.blocks));
             const alignedBot = message.role === "bot" && !peerReceipt;
-            const hasSeparator = separatorIds.has(message.id);
             const messageReactions = reactionView.reactions.get(message.id);
             return (
-              <Fragment key={message.id}>
-                {hasSeparator ? (
+              <Fragment key={item.duplicate ? `receipt:${message.id}` : message.id}>
+                {item.separatorAt ? (
                   <TimeSeparator
-                    createdAt={message.createdAt}
+                    createdAt={item.separatorAt}
                     locale={i18n.locale || "en"}
                     className={cn(hasPreviousRow ? "mt-6" : "mt-0", "mb-6")}
                   />
                 ) : null}
                 <div
-                  data-message-id={message.id}
+                  data-message-id={item.duplicate ? undefined : message.id}
                   className={cn(
                     peerReceipt ? "relative py-0.5" : "group/message relative hover:z-20",
-                    !hasSeparator && (continues ? "mt-2.5" : separatedSpace),
+                    !item.separatorAt &&
+                      (continues ? (peerReceipt ? "" : "mt-2.5") : separatedSpace),
                   )}
                 >
                   <div
@@ -652,7 +650,7 @@ export const Transcript = memo(function Transcript({
                         artifactTarget={artifactTarget}
                         message={message}
                         readOnly={readOnly}
-                        singleBot={peerReceipt ? undefined : singleBot}
+                        singleBot={item.runId || !peerReceipt ? singleBot : undefined}
                         hasBotThreadAccent={Boolean(threadAccent)}
                         userContinues={userContinues}
                         canAnswer={
@@ -665,12 +663,15 @@ export const Transcript = memo(function Transcript({
                         onOpenLink={onOpenLink}
                         onOpenPeerMessages={onOpenPeerMessages}
                         selectedPeerReceiptId={selectedPeerReceiptId}
-                        peerStatuses={peerStatuses?.get(message.botId ?? singleBot?.id)}
+                        peerReplyTimes={peerReplyTimes}
+                        receiptPlacement={item.receiptPlacement}
+                        holdingLabel={holdingLabel(item.headingItemId)}
                         groupReplyTimes={groupReplyTimes?.get(message.id)}
                         inGroup={groupReplyTimes !== undefined}
                         onAnswer={onAnswer}
+                        speakerAt={item.runId ? item.groupAt : undefined}
                         speakerName={
-                          peerReceipt || continues
+                          (peerReceipt && !item.runId) || continues
                             ? undefined
                             : message.role === "bot"
                               ? (memberName?.(message.botId) ??
@@ -715,24 +716,25 @@ export const Transcript = memo(function Transcript({
                           )
                         }
                       />
-                      {message.messagingDelivery ? (
+                      {!item.duplicate && message.messagingDelivery ? (
                         <MessagingDeliveryLabel
                           delivery={message.messagingDelivery}
                           singleChat={singleChat}
                         />
                       ) : null}
-                      {delegatedApprovals.get(message.id)?.map((approval) => (
-                        <div
-                          key={approval.effectId}
-                          className={alignedBot ? "ms-10 mt-2.5" : undefined}
-                        >
-                          <DelegatedApprovalCard
-                            approval={approval}
-                            onAnswer={onAnswerDelegated}
-                            onOpenBot={onOpenBot}
-                          />
-                        </div>
-                      ))}
+                      {!item.duplicate &&
+                        delegatedApprovals.get(message.id)?.map((approval) => (
+                          <div
+                            key={approval.effectId}
+                            className={alignedBot ? "ms-10 mt-2.5" : undefined}
+                          >
+                            <DelegatedApprovalCard
+                              approval={approval}
+                              onAnswer={onAnswerDelegated}
+                              onOpenBot={onOpenBot}
+                            />
+                          </div>
+                        ))}
                     </div>
                   </div>
                   {!peerReceipt && message.role !== "bot" && !message.id.startsWith("progress:") ? (
@@ -784,12 +786,31 @@ export const Transcript = memo(function Transcript({
           })}
           {workingStatus ? (
             <div className={singleChat && items.length ? "mt-[22px]" : undefined}>
-              <ActiveBotGlyph
-                bots={[workingStatus.bot]}
-                label={workingStatus.label}
-                narrationStatus={workingStatus.label}
-                testId="run-status"
-              />
+              {workingStatus.holding ? (
+                <>
+                  {workingStatus.runId !== lastRunId ? (
+                    <HoldingRunHeader bot={workingStatus.bot} at={workingStatus.startedAt}>
+                      {workingStatus.holding.id === lastHoldingId
+                        ? null
+                        : holdingLabel(workingStatus.holding.id)}
+                    </HoldingRunHeader>
+                  ) : null}
+                  <div
+                    role="status"
+                    data-testid="run-status"
+                    className="ms-10 truncate text-[15px] text-muted-foreground"
+                  >
+                    {workingStatus.label}
+                  </div>
+                </>
+              ) : (
+                <ActiveBotGlyph
+                  bots={[workingStatus.bot]}
+                  label={workingStatus.label}
+                  narrationStatus={workingStatus.label}
+                  testId="run-status"
+                />
+              )}
             </div>
           ) : null}
           {quotaWaits.map(({ id, bot, label }) => (
@@ -829,6 +850,40 @@ export const Transcript = memo(function Transcript({
     </div>
   );
 });
+
+function RunTime({ at }: { at: string }) {
+  return (
+    <time dateTime={at} className="shrink-0 font-normal tabular-nums">
+      {new Intl.DateTimeFormat(i18n.locale || "en", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }).format(new Date(at))}
+    </time>
+  );
+}
+
+function HoldingRunHeader({
+  bot,
+  at,
+  children,
+}: {
+  bot: GroupAvatarMember;
+  at: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      data-testid="message-speaker"
+      className="mb-1.5 flex min-w-0 items-center gap-3 text-[13px] font-medium text-muted-foreground"
+    >
+      <BotAvatar color={bot.color} identity={bot.botId} size={28} />
+      <span className="truncate text-bot dark:text-bot-thread-name-dark">{bot.name}</span>
+      <RunTime at={at} />
+      {children}
+    </div>
+  );
+}
 
 /**
  * Floating Quote action anchored to the selection's bounding rect. Measures

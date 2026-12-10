@@ -1200,10 +1200,14 @@ export function ShellPage() {
     scope: string;
     refreshCount?: number;
     items?: HoldingListItem[];
-    events?: HoldingActivity[];
     sessions?: BotT3Session[];
     failed?: boolean;
   }>();
+  const [holdingTimeline, setHoldingTimeline] = useState<{
+    scope: string;
+    events: HoldingActivity[];
+  }>();
+  const [holdingTimelineRevision, refreshHoldingTimeline] = useState(0);
   const currentOnHand = onHandData?.scope === panelStorageKey ? onHandData : undefined;
   const onHandCount = currentOnHand?.items
     ? currentOnHand.items.filter((item) => item.status === "open" && item.kind !== "standing")
@@ -1250,7 +1254,6 @@ export function ShellPage() {
           .list({ botId: id }, options)
           .then((items) => update({ items, failed: false }))
           .catch(() => update({ failed: true })),
-        rpc.holdings.timeline({ botId: id }, options).then(({ events }) => update({ events })),
         rpc.bots.t3Sessions({ botId: id }, options).then((sessions) => update({ sessions })),
       ]);
       pending = false;
@@ -2658,6 +2661,8 @@ export function ShellPage() {
           false,
         );
         if (event.type === "thread.cleared" && event.seq >= (snapshotRef.current?.cursor ?? -1)) {
+          setHoldingTimeline(undefined);
+          refreshHoldingTimeline((revision) => revision + 1);
           setPeerConversation(null);
         }
         if (event.type === "bot.archived") {
@@ -3867,12 +3872,78 @@ export function ShellPage() {
     currentThreadConnection?.status === "recovering" ||
       currentThreadConnection?.status === "failed",
   );
+  const timelineBotId = activeSnapshot?.botId;
+  const timelineThreadId = activeSnapshot?.threadId;
+  const timelineRunId = activeSnapshot?.run?.id;
+  const timelineRunStatus = activeSnapshot?.run?.status;
+  const timelineSince =
+    activeSnapshot?.olderCursor != null ? (activeSnapshot.messages[0]?.createdAt ?? null) : null;
+  useEffect(() => {
+    if (inGroup || !panelStorageKey || !timelineBotId || !timelineThreadId || !rpc.holdings) return;
+    const scope = panelStorageKey;
+    const id = timelineBotId;
+    const controller = new AbortController();
+    let pending = false;
+    async function load() {
+      if (pending) return;
+      pending = true;
+      try {
+        const { events } = await rpc.holdings.timeline(
+          { botId: id, conversationSince: timelineSince },
+          { signal: controller.signal },
+        );
+        if (!controller.signal.aborted) setHoldingTimeline({ scope, events });
+      } catch {
+        // Keep the last successful projection while the connection recovers.
+      } finally {
+        pending = false;
+      }
+    }
+    void load();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, 15_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [
+    inGroup,
+    panelStorageKey,
+    timelineBotId,
+    timelineThreadId,
+    timelineRunId,
+    timelineRunStatus,
+    timelineSince,
+    onHandRevision,
+    holdingTimelineRevision,
+  ]);
+  const holdingActivity =
+    holdingTimeline?.scope === panelStorageKey ? holdingTimeline.events : undefined;
   const statusLabel = useRunStatusLabel(status);
   const statusBot = status && resolveTranscriptBot(status.run.botId);
+  const workingItemId =
+    status && holdingActivity?.find(({ runId }) => runId === status.run.id)?.itemId;
+  const workingItem = workingItemId
+    ? currentOnHand?.items?.find(({ id }) => id === workingItemId)
+    : undefined;
+  const item = workingItem?.title;
+  const holdingReplyLanded =
+    workingItemId &&
+    transcriptMessages.some(
+      ({ role, id, runId, blocks }) =>
+        role === "bot" &&
+        runId === status?.run.id &&
+        !id.startsWith("progress:") &&
+        blocks.some((block) => block.kind === "text" && block.text.trim()),
+    );
   const workingStatus =
-    status && statusLabel
+    status && statusLabel && !holdingReplyLanded
       ? {
-          label: statusLabel,
+          runId: status.run.id,
+          startedAt: status.run.startedAt ?? status.run.createdAt,
+          label: item ? t`Working on ${item}` : statusLabel,
+          holding: workingItem,
           bot: {
             botId: status.run.botId,
             color: statusBot?.color ?? FALLBACK_BOT_COLOR,
@@ -7011,7 +7082,7 @@ export function ShellPage() {
               olderCursor={activeSnapshot?.olderCursor ?? null}
               loadingOlder={loadingOlder}
               holdingItems={currentOnHand?.items}
-              holdingActivity={currentOnHand?.events?.length ? currentOnHand.events : undefined}
+              holdingActivity={holdingActivity}
               onOpenHolding={requestOnHand}
               answerableAskMessageId={answerableAskMessageId}
               answerableApprovalMessageIds={answerableApprovalMessageIds}
@@ -8247,6 +8318,10 @@ export function ShellPage() {
                     ? activeBotId.current === clearTarget.chat.id
                     : activeGroupId.current === clearTarget.chat.id;
                 const sameOwner = owner === clearReceiptOwnerKey();
+                if (sameOwner && activeTarget && clearTarget.kind === "bot") {
+                  setHoldingTimeline(undefined);
+                  refreshHoldingTimeline((revision) => revision + 1);
+                }
                 if (
                   sameOwner &&
                   clearTarget.kind === "bot" &&

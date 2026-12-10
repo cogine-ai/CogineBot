@@ -60,7 +60,7 @@ import { copyableMessageText } from "../../lib/message-text";
 import { messageProviderLabel } from "../../lib/messaging";
 import type { PageBlock } from "../../lib/page-cards";
 import { useOpenPage } from "../../lib/pages";
-import type { PeerReceiptTarget, peerReplyStatus } from "../../lib/peer-messages";
+import type { PeerReceiptTarget } from "../../lib/peer-messages";
 import { peerReceiptId, peerSentDeliveryStatus } from "../../lib/peer-messages";
 import {
   isToolOnlyNarration,
@@ -311,10 +311,13 @@ export const MessageView = memo(function MessageView({
   onOpenBot,
   onOpenPeerMessages,
   selectedPeerReceiptId,
-  peerStatuses,
+  peerReplyTimes,
+  receiptPlacement,
+  holdingLabel,
   groupReplyTimes,
   inGroup,
   speakerName,
+  speakerAt,
   memberName,
   peerBot,
   mentionTargets,
@@ -353,10 +356,13 @@ export const MessageView = memo(function MessageView({
   onOpenBot: (botId: string) => void;
   onOpenPeerMessages: (peer: PeerReceiptTarget, trigger: HTMLButtonElement) => void;
   selectedPeerReceiptId?: string;
-  peerStatuses?: ReadonlyMap<string, ReturnType<typeof peerReplyStatus>>;
+  peerReplyTimes?: ReadonlyMap<string, string>;
+  receiptPlacement?: "body" | "footer";
+  holdingLabel?: ReactNode;
   groupReplyTimes?: ReadonlyMap<string, string>;
   inGroup?: boolean;
   speakerName?: string;
+  speakerAt?: string;
   memberName?: (botId: string | undefined) => string | undefined;
   peerBot: (botId: string) => { name?: string; color: string; status?: string } | undefined;
   mentionTargets: readonly ComposerMention[];
@@ -433,15 +439,17 @@ export const MessageView = memo(function MessageView({
       </span>
       {!isLive ? (
         <time
-          dateTime={message.createdAt}
+          dateTime={speakerAt ?? message.createdAt}
           className="shrink-0 text-xs font-normal text-muted-foreground"
         >
-          {new Date(message.createdAt).toLocaleTimeString(i18n.locale || "en", {
+          {new Date(speakerAt ?? message.createdAt).toLocaleTimeString(i18n.locale || "en", {
             hour: "2-digit",
             minute: "2-digit",
+            ...(speakerAt ? { hourCycle: "h23" } : {}),
           })}
         </time>
       ) : null}
+      {holdingLabel}
       {noticeLabel ? (
         <span
           className={cn(
@@ -487,6 +495,68 @@ export const MessageView = memo(function MessageView({
           </>
         )}
       </ChatLinkOpenerProvider>
+    );
+  }
+
+  function renderPeerReceipt(
+    block: Extract<MessageBlock, { kind: "bot_message_sent" | "bot_message_received" }>,
+    index: number,
+  ) {
+    const sent = block.kind === "bot_message_sent";
+    const peer = sent ? block.toBotName : block.fromBotName;
+    const peerBotId = sent ? block.toBotId : block.fromBotId;
+    const receiptId = peerReceiptId(message, index);
+    const repliedAt = sent
+      ? inGroup
+        ? groupReplyTimes?.get(peerBotId)
+        : peerReplyTimes?.get(receiptId)
+      : undefined;
+    let status: string | undefined;
+    if (sent) {
+      const delivery = peerSentDeliveryStatus(block);
+      if (block.deliveryStatus === "policy_disabled") {
+        status = t`Automatic collaboration stopped`;
+      } else if (repliedAt) {
+        const time = new Intl.DateTimeFormat(i18n.locale || "en", {
+          hour: inGroup ? "numeric" : "2-digit",
+          minute: "2-digit",
+          ...(inGroup ? {} : { hourCycle: "h23" }),
+        }).format(new Date(repliedAt));
+        status = t`Replied ${time}`;
+      } else if (delivery === "waiting_peer") {
+        status = t`Waiting for reply`;
+      } else if (delivery === "completed" || block.deliveryStatus === "waiting_peer") {
+        status = t`Done`;
+      }
+    }
+    return (
+      <CollaborationMarker
+        key={index}
+        ariaLabel={sent ? t`Messaged ${peer}` : t`Message from ${peer}`}
+        status={status}
+        selected={selectedPeerReceiptId === receiptId}
+        color={peerBot(peerBotId)?.color ?? FALLBACK_BOT_COLOR}
+        identity={peerBotId}
+        label={sent ? t`Messaged` : t`Message from`}
+        peerName={peer}
+        onClick={(event) =>
+          onOpenPeerMessages(
+            { receiptId, botId: message.botId, peerBotId, peerBotName: peer },
+            event.currentTarget,
+          )
+        }
+      />
+    );
+  }
+
+  if (receiptPlacement === "footer") {
+    return (
+      <>
+        {header}
+        {message.blocks.map((block, index) =>
+          block.kind === "bot_message_sent" ? renderPeerReceipt(block, index) : null,
+        )}
+      </>
     );
   }
 
@@ -621,56 +691,9 @@ export const MessageView = memo(function MessageView({
             );
           }
           if (block.kind === "bot_message_sent" || block.kind === "bot_message_received") {
-            const sent = block.kind === "bot_message_sent";
-            const peer = sent ? block.toBotName : block.fromBotName;
-            const peerBotId = sent ? block.toBotId : block.fromBotId;
-            const label = sent ? t`Messaged ${peer}` : t`Message from ${peer}`;
-            const receiptId = peerReceiptId(message, i);
-            const delivery = sent ? peerSentDeliveryStatus(block) : undefined;
-            const reply = inGroup
-              ? {
-                  delivery,
-                  waiting: delivery === "waiting_peer",
-                  repliedAt: groupReplyTimes?.get(peerBotId),
-                }
-              : peerStatuses?.get(peerBotId);
-            let status: string | undefined;
-            if (
-              (sent && block.deliveryStatus === "policy_disabled") ||
-              reply?.delivery === "policy_disabled"
-            ) {
-              status = t`Automatic collaboration stopped`;
-            } else if (reply?.repliedAt) {
-              const time = new Intl.DateTimeFormat(i18n.locale || "en", {
-                hour: "numeric",
-                minute: "2-digit",
-              }).format(new Date(reply.repliedAt));
-              status = reply.waiting
-                ? t`Replied ${time} · waiting for the next reply`
-                : t`Replied ${time}`;
-            } else if (reply?.waiting) {
-              status = t`Waiting for reply`;
-            } else if (reply?.delivery === "completed") {
-              status = t`Done`;
-            }
-            return (
-              <CollaborationMarker
-                key={i}
-                ariaLabel={label}
-                status={status}
-                selected={selectedPeerReceiptId === receiptId}
-                color={peerBot(peerBotId)?.color ?? FALLBACK_BOT_COLOR}
-                identity={peerBotId}
-                label={sent ? t`Messaged` : t`Message from`}
-                peerName={peer}
-                onClick={(event) =>
-                  onOpenPeerMessages(
-                    { receiptId, botId: message.botId, peerBotId, peerBotName: peer },
-                    event.currentTarget,
-                  )
-                }
-              />
-            );
+            return block.kind === "bot_message_sent" && receiptPlacement === "body"
+              ? null
+              : renderPeerReceipt(block, i);
           }
           if (block.kind === "channel_message") {
             return (

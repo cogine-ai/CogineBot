@@ -1114,7 +1114,7 @@ for (const theme of ["light", "dark"] as const) {
     const latest = peerTranscript.getByText("Thanks. Post the link once the build is green.");
     const older = peerTranscript.getByText("Earlier message from the first history page.");
     const receipt = conversation.getByRole("button", { name: /^Messaged Vera/ }).last();
-    await expect(receipt).toContainText(/Replied .*waiting for the next reply/);
+    await expect(receipt).toHaveAccessibleName("Messaged Vera. Waiting for reply");
     const sidebarWidth = (await page.getByTestId("bots-sidebar").boundingBox())!.width;
     const available = 1320 - sidebarWidth;
 

@@ -8658,3 +8658,9 @@ msgstr "Show diagram"
 msgctxt "ticket comment markdown"
 msgid "Show source"
 msgstr "Show source"
+
+msgid "Run failed"
+msgstr "Run failed"
+
+msgid "Working on {item}"
+msgstr "Working on {item}"

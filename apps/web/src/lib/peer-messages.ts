@@ -94,6 +94,24 @@ export function peerReplyStatus(messages: readonly PeerMessage[]) {
   };
 }
 
+/** A reply belongs to the most recent send to this Bot, in transcript order. */
+export function peerReceiptReplyTimes(
+  messages: readonly ThreadMessage[],
+  botId: string,
+): ReadonlyMap<string, string> {
+  const latestSend = new Map<string, string>();
+  const replies = new Map<string, string>();
+  for (const receipt of peerMessagesFrom(messages, botId)) {
+    if (receipt.direction === "sent") {
+      latestSend.set(receipt.peerBotId, receipt.id);
+    } else {
+      const send = latestSend.get(receipt.peerBotId);
+      if (send) replies.set(send, receipt.createdAt);
+    }
+  }
+  return replies;
+}
+
 /** One conversation per peer, most recently active first. */
 export function peerConversations(
   messages: readonly ThreadMessage[],

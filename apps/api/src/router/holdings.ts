@@ -23,6 +23,43 @@ const sessionFields = {
   pendingKey: true,
 } as const;
 
+const runFields = {
+  id: true,
+  holdingId: true,
+  trigger: true,
+  status: true,
+  createdAt: true,
+  startedAt: true,
+  completedAt: true,
+  clientNonce: true,
+} as const;
+
+function holdingRunActivity(run: {
+  id: string;
+  holdingId: string | null;
+  trigger: string;
+  status: string;
+  createdAt: Date;
+  startedAt: Date | null;
+  completedAt: Date | null;
+}): HoldingActivity[] {
+  if (!run.holdingId) return [];
+  return [
+    {
+      id: run.id,
+      itemId: run.holdingId,
+      runId: run.id,
+      kind: "run",
+      at: (run.completedAt ?? run.startedAt ?? run.createdAt).toISOString(),
+      status: run.status,
+      label: run.trigger,
+      ...(run.startedAt && run.completedAt
+        ? { durationMs: Math.max(0, run.completedAt.getTime() - run.startedAt.getTime()) }
+        : {}),
+    },
+  ];
+}
+
 function sessionDto(
   row: {
     id: string;
@@ -99,6 +136,37 @@ export function createHoldingRoutes({
     timeline: authed.holdings.timeline.handler(async ({ input, context: { actor } }) => {
       const bot = await repos.getBot(actor, input.botId);
       const scope = { spaceId: actor.spaceId, userId: actor.userId, botId: input.botId };
+      if (!input.itemId && input.conversationSince !== undefined) {
+        const threadId = bot.thread?.id;
+        if (!threadId) return { events: [], sessions: [], waitingRunId: null };
+        const cleared = await prisma.event.findFirst({
+          where: { threadId, type: "thread.cleared" },
+          orderBy: { seq: "desc" },
+          select: { createdAt: true },
+        });
+        const since = input.conversationSince ? new Date(input.conversationSince) : undefined;
+        const runs = await prisma.run.findMany({
+          where: {
+            ...scope,
+            threadId,
+            holdingId: { not: null },
+            ...(cleared && { createdAt: { gte: cleared.createdAt } }),
+            ...(since && {
+              OR: [
+                { createdAt: { gte: since } },
+                { completedAt: { gte: since } },
+                { completedAt: null },
+              ],
+            }),
+          },
+          select: runFields,
+        });
+        return {
+          events: runs.flatMap(holdingRunActivity).sort((a, b) => a.at.localeCompare(b.at)),
+          sessions: [],
+          waitingRunId: null,
+        };
+      }
       const rows = await prisma.scratchpadItem.findMany({
         where: {
           ...scope,
@@ -124,16 +192,7 @@ export function createHoldingRoutes({
         ? await Promise.all([
             prisma.run.findMany({
               where: { spaceId: scope.spaceId, userId: scope.userId, holdingId },
-              select: {
-                id: true,
-                holdingId: true,
-                trigger: true,
-                status: true,
-                createdAt: true,
-                startedAt: true,
-                completedAt: true,
-                clientNonce: true,
-              },
+              select: runFields,
               orderBy: { createdAt: "desc" },
               take: 60,
             }),
@@ -201,19 +260,7 @@ export function createHoldingRoutes({
             at: run.startedAt.toISOString(),
           });
         }
-        events.push({
-          id: run.id,
-          itemId: run.holdingId,
-          kind: "run",
-          at: (run.completedAt ?? run.startedAt ?? run.createdAt).toISOString(),
-          status: run.status,
-          label: run.trigger,
-          ...(run.startedAt && run.completedAt
-            ? {
-                durationMs: Math.max(0, run.completedAt.getTime() - run.startedAt.getTime()),
-              }
-            : {}),
-        });
+        events.push(...holdingRunActivity(run));
       }
       const waitingRun = input.itemId && runs.find((run) => run.status === "waiting_input");
       return {

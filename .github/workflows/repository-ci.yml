@@ -202,7 +202,7 @@ jobs:
           RAKAZO_AGENT_BROWSER: ${{ runner.temp }}/page-browser-engine/agent-browser
         run: |
           set -euo pipefail
-          xvfb-run -a pnpm test:e2e -- --sandbox=fake --runtime=scripted --shard="$CI_SHARD" '--spec=(pages|page-browser|failure-recovery-auth|failure-recovery|routine-execution|messaging-settings|bot-templates|account-profile|model-settings|chat-reliability|artifact-preview|artifacts-tab|chat-copy|markdown-table|markdown-diagram|peer-messages|spaces|space-settings|desktop-shell|computer-storage|computer-update|continuous-chat|composer-history|composer-paste|composer-send-failure|routine-crud|sidebar-account|sidebar-density|team-computer|teach-task|message-quote|message-hover-actions|mention-picker-keyboard|golden|run-failure|run-status|chat-progress-messages|group-chats|group-member-settings|group-chat-creation|avatar-studio|avatar-editor|avatar-motion|avatar-style|bot-crud|bot-credentials|login-card|secret-card|choice-card|activity-list|ui-appearance|bot-organization|collapsible-sidebar-sections|sidebar-reporting-tree|sidebar-roster-title|sidebar-work-status|on-hand|new-bot-ux|resizable-side-panel|consequential-approval|graphql-integrations|load-failure|mcp-oauth|onboarding-conversation|onboarding-design|onboarding-model-required|onboarding-model-auto-skip|onboarding-model-labels|auth-lifecycle|mcp-results|t3-session|stuck-work|connector-accounts|native-connectors|native-event-authoring|native-notion-webhook|native-batch2|native-remaining|mcp-approval-card|integration-setup|openapi-import|github-plugins|bot-packages|deployment-transfer|takeover-release|computer-needs-you-card|message-jump|billing-paywall|input-accessibility|knowledge-panel|single-bot-chat-layout|workspace-shell|conversation-cards|settings-shell)\.spec\.ts' 2>&1 | tee test-report/repository-ci/web-e2e.log
+          xvfb-run -a pnpm test:e2e -- --sandbox=fake --runtime=scripted --shard="$CI_SHARD" '--spec=(pages|page-browser|failure-recovery-auth|failure-recovery|routine-execution|messaging-settings|bot-templates|account-profile|model-settings|chat-reliability|artifact-preview|artifacts-tab|chat-copy|markdown-table|markdown-diagram|peer-messages|bot-timeline|spaces|space-settings|desktop-shell|computer-storage|computer-update|continuous-chat|composer-history|composer-paste|composer-send-failure|routine-crud|sidebar-account|sidebar-density|team-computer|teach-task|message-quote|message-hover-actions|mention-picker-keyboard|golden|run-failure|run-status|chat-progress-messages|group-chats|group-member-settings|group-chat-creation|avatar-studio|avatar-editor|avatar-motion|avatar-style|bot-crud|bot-credentials|login-card|secret-card|choice-card|activity-list|ui-appearance|bot-organization|collapsible-sidebar-sections|sidebar-reporting-tree|sidebar-roster-title|sidebar-work-status|on-hand|new-bot-ux|resizable-side-panel|consequential-approval|graphql-integrations|load-failure|mcp-oauth|onboarding-conversation|onboarding-design|onboarding-model-required|onboarding-model-auto-skip|onboarding-model-labels|auth-lifecycle|mcp-results|t3-session|stuck-work|connector-accounts|native-connectors|native-event-authoring|native-notion-webhook|native-batch2|native-remaining|mcp-approval-card|integration-setup|openapi-import|github-plugins|bot-packages|deployment-transfer|takeover-release|computer-needs-you-card|message-jump|billing-paywall|input-accessibility|knowledge-panel|single-bot-chat-layout|workspace-shell|conversation-cards|settings-shell)\.spec\.ts' 2>&1 | tee test-report/repository-ci/web-e2e.log
       - name: Verify board localization
         if: matrix.lane == 'web' && matrix.shard == '1/6'
         env:
@@ -356,6 +356,13 @@ jobs:
           path: |
             apps/web/test-results/single-bot-chat-layout-*/**/chat-layout-*.png
             apps/web/test-results/single-bot-chat-layout-*/**/avatar-colors-*.png
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain Bot timeline acceptance screenshots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bot-timeline-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
+          path: apps/web/test-results/bot-timeline-*/bot-timeline-*.png
           if-no-files-found: error
           retention-days: 7
       - name: Retain group and Space settings acceptance screenshots

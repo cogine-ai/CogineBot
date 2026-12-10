@@ -1,4 +1,5 @@
-import { BotAvatar, cn, GroupAvatar, type GroupAvatarMember } from "@rakazo/ui-web";
+import type { GroupAvatarMember } from "@rakazo/ui-web";
+import { BotAvatar, cn, GroupAvatar } from "@rakazo/ui-web";
 import { ChevronRight } from "lucide-react";
 import type { MouseEventHandler } from "react";
 import { LoadingState } from "./primitives";
@@ -32,24 +33,22 @@ export function CollaborationMarker({
         aria-expanded={selected}
         onClick={onClick}
         className={cn(
-          "grid min-h-8 w-fit max-w-full content-center gap-0.5 rounded-lg px-2.5 py-1.5 text-start text-xs text-muted-foreground transition-colors hover:bg-muted",
+          "flex min-h-8 w-fit max-w-full items-center gap-1.5 rounded-lg px-2.5 text-start text-xs text-muted-foreground transition-colors hover:bg-muted",
           selected && "bg-muted",
         )}
       >
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className="shrink-0">{label}</span>
-          <BotAvatar color={color} identity={identity} size={16} />
-          <span dir="auto" className="truncate font-medium text-foreground">
-            {peerName}
-          </span>
-          <ChevronRight
-            size={12}
-            strokeWidth={1.5}
-            className="shrink-0 rtl:rotate-180"
-            aria-hidden="true"
-          />
+        <span className="shrink-0 whitespace-nowrap">{label}</span>
+        <BotAvatar color={color} identity={identity} size={16} />
+        <span dir="auto" className="truncate font-medium text-foreground">
+          {peerName}
         </span>
-        {status ? <span>{status}</span> : null}
+        {status ? <span className="truncate">· {status}</span> : null}
+        <ChevronRight
+          size={12}
+          strokeWidth={1.5}
+          className="shrink-0 rtl:rotate-180"
+          aria-hidden="true"
+        />
       </button>
     </div>
   );

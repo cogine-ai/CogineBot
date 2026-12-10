@@ -982,13 +982,21 @@ export const appContract = {
   },
   holdings: {
     list: oc.input(z.object({ botId: Id })).output(z.array(HoldingListItemSchema)),
-    timeline: oc.input(z.object({ botId: Id, itemId: Id.optional() })).output(
-      z.object({
-        events: z.array(HoldingActivitySchema),
-        sessions: z.array(BotT3SessionSchema),
-        waitingRunId: Id.nullable(),
-      }),
-    ),
+    timeline: oc
+      .input(
+        z.object({
+          botId: Id,
+          itemId: Id.optional(),
+          conversationSince: IsoDate.nullable().optional(),
+        }),
+      )
+      .output(
+        z.object({
+          events: z.array(HoldingActivitySchema),
+          sessions: z.array(BotT3SessionSchema),
+          waitingRunId: Id.nullable(),
+        }),
+      ),
     reassign: oc
       .input(z.object({ botId: Id, itemId: Id, toBotId: Id }))
       .output(ScratchpadItemSchema),
