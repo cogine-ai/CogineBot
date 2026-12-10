@@ -2,6 +2,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { markdownLinks } from "@rakazo/core/markdown-links";
 import type { WorkPoolConfig } from "./work-pool-config.js";
 import type {
+  WorkPoolAssignmentCard,
+  WorkPoolAssignmentReader,
   WorkPoolComment,
   WorkPoolCommentInput,
   WorkPoolItem,
@@ -160,7 +162,7 @@ function placement(node: ProjectItem) {
   };
 }
 
-export class GitHubWorkPool implements WorkPoolProvider {
+export class GitHubWorkPool implements WorkPoolProvider, WorkPoolAssignmentReader {
   #token: string;
   #fields?: BoundFields;
   #retryAt = 0;
@@ -395,6 +397,87 @@ export class GitHubWorkPool implements WorkPoolProvider {
     return items;
   }
 
+  async listAssignments(signal: AbortSignal) {
+    type AssignmentItem = Pick<
+      ProjectItem,
+      "id" | "project" | "isArchived" | "fullDatabaseId" | "stage" | "owner"
+    > & {
+      content:
+        | { __typename: "Issue"; closed: boolean; url: string }
+        | { __typename: "DraftIssue" | "PullRequest" | "RedactedProjectV2Item" }
+        | null;
+    };
+    type AssignmentPage = {
+      organization: {
+        projectV2:
+          | (Project & {
+              items: {
+                nodes: (AssignmentItem | null)[];
+                pageInfo: { endCursor: string | null; hasNextPage: boolean };
+              };
+            })
+          | null;
+      } | null;
+    };
+    const assignments: WorkPoolAssignmentCard[] = [];
+    const cursors = new Set<string>();
+    let cursor: string | null = null;
+    let projectId: string | undefined;
+    do {
+      const result: AssignmentPage = await this.request(
+        `query WorkPoolAssignments(${configVariables}, $cursor: String) {
+          organization(login: $org) {
+            projectV2(number: $number) {
+              ${projectFields}
+              items(first: 100, after: $cursor) {
+                nodes {
+                  ${placementFields}
+                  fullDatabaseId
+                  content { __typename ... on Issue { closed url } }
+                }
+                pageInfo { endCursor hasNextPage }
+              }
+            }
+          }
+        }`,
+        { ...this.variables(), cursor },
+        signal,
+      );
+      const project = result.organization?.projectV2;
+      if (!project) throw new Error("GitHub Project is unavailable");
+      const fields = this.bind(project);
+      if (projectId && projectId !== fields.projectId)
+        throw new Error("GitHub Project changed during the assignment scan");
+      projectId = fields.projectId;
+      for (const item of project.items.nodes) {
+        if (!this.belongsToPool(item, fields) || item.stage?.name === this.config.stages.done)
+          continue;
+        const owner = item.owner?.text?.trim();
+        if (!owner || owner.includes(this.#token)) continue;
+        const content = item.content;
+        const url =
+          content?.__typename === "Issue" && content.closed === false
+            ? content.url
+            : content?.__typename === "DraftIssue" && item.fullDatabaseId
+              ? `${item.project.url}?pane=issue&itemId=${item.fullDatabaseId}`
+              : undefined;
+        if (
+          url?.startsWith("https://github.com/") &&
+          !/\s/.test(url) &&
+          !url.includes(this.#token)
+        ) {
+          assignments.push({ itemId: item.id, owner, url });
+        }
+      }
+      const { endCursor, hasNextPage } = project.items.pageInfo;
+      if (hasNextPage && (!endCursor || cursors.has(endCursor)))
+        throw new Error("GitHub Projects returned an invalid page cursor");
+      cursor = hasNextPage ? endCursor : null;
+      if (cursor) cursors.add(cursor);
+    } while (cursor);
+    return { projectId, assignments };
+  }
+
   private async node(itemId: string, signal: AbortSignal) {
     const { node } = await this.request<{ node: ProjectItem | null }>(
       `query WorkPoolItem($id: ID!, $stageField: String!, $ownerField: String!) {
@@ -441,7 +524,10 @@ export class GitHubWorkPool implements WorkPoolProvider {
     return undefined;
   }
 
-  private belongsToPool(node: ProjectItem | null, fields: BoundFields): node is ProjectItem {
+  private belongsToPool<T extends Pick<ProjectItem, "isArchived" | "project">>(
+    node: T | null,
+    fields: BoundFields,
+  ): node is T {
     return Boolean(
       node &&
         !node.isArchived &&

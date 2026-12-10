@@ -29,6 +29,104 @@ function listResponse() {
   });
 }
 
+describe("GitHub work pool assignment reads", () => {
+  it("rejects the full scan when a later page fails", async () => {
+    const firstPage = Response.json({
+      data: {
+        organization: {
+          projectV2: {
+            ...project,
+            items: {
+              nodes: [
+                {
+                  id: "first-card",
+                  isArchived: false,
+                  project,
+                  owner: { text: "Code" },
+                  content: {
+                    __typename: "Issue",
+                    closed: false,
+                    url: "https://github.com/fixture/repo/issues/1",
+                  },
+                },
+              ],
+              pageInfo: { hasNextPage: true, endCursor: "next" },
+            },
+          },
+        },
+      },
+    });
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce(Response.json({ errors: [{ type: "FORBIDDEN" }] }));
+    const board = new GitHubWorkPool(config, "fixture-token", fetcher);
+    await expect(board.listAssignments(AbortSignal.timeout(5_000))).rejects.toThrow();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads only assignment facts across pages and excludes closed, completed, and foreign cards", async () => {
+    const item = (id: string, options: Record<string, unknown> = {}) => ({
+      id,
+      isArchived: false,
+      project: { ...project, url: "https://github.com/orgs/fixture/projects/1" },
+      fullDatabaseId: 42,
+      stage: { name: config.stages.testing },
+      owner: { text: " Code " },
+      content: {
+        __typename: "Issue",
+        closed: false,
+        url: "https://github.com/fixture/repo/issues/1",
+      },
+      ...options,
+    });
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { query, variables } = JSON.parse(String(init?.body));
+      expect(query).toMatch(/^query /);
+      expect(query).not.toMatch(/comments|timelineItems|\bbody\b/);
+      const first = variables.cursor === null;
+      return Response.json({
+        data: {
+          organization: {
+            projectV2: {
+              ...project,
+              items: {
+                nodes: first
+                  ? [
+                      item("open"),
+                      item("closed", { content: { ...item("open").content, closed: true } }),
+                      item("finished", { stage: { name: config.stages.done } }),
+                      item("archived", { isArchived: true }),
+                      item("foreign", { project: { ...project, id: "other" } }),
+                      item("public", { project: { ...project, public: true } }),
+                      item("unassigned", { owner: { text: " " } }),
+                      item("pull", { content: { __typename: "PullRequest" } }),
+                    ]
+                  : [item("draft", { content: { __typename: "DraftIssue" } })],
+                pageInfo: { hasNextPage: first, endCursor: first ? "next" : null },
+              },
+            },
+          },
+        },
+      });
+    });
+    const board = new GitHubWorkPool(config, "fixture-token", fetcher);
+
+    await expect(board.listAssignments(AbortSignal.timeout(5_000))).resolves.toEqual({
+      projectId: project.id,
+      assignments: [
+        { itemId: "open", owner: "Code", url: "https://github.com/fixture/repo/issues/1" },
+        {
+          itemId: "draft",
+          owner: "Code",
+          url: "https://github.com/orgs/fixture/projects/1?pane=issue&itemId=42",
+        },
+      ],
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("GitHub work pool transport", () => {
   it("allows a request to take the normal 25-second response budget", async () => {
     const timeout = vi.spyOn(AbortSignal, "timeout");

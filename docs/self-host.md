@@ -39,7 +39,7 @@ authorize another Slack user to send messages to this Bot.
 Bots in one Space can use a private, organization-owned GitHub Projects v2
 board as a shared record. Create a single-select stage field and a text owner
 field. Bots can list, read, claim, comment on, and move cards across stages.
-Use a Bot request or message to start work on a card.
+A Bot request or message can start work on a card.
 
 In Graphile mode, configure the work pool on both the API and worker. With the
 memory queue, configure it on the API. Set `WORK_POOL_CONFIG_FILE` to a JSON file:
@@ -59,8 +59,24 @@ memory queue, configure it on the API. Set `WORK_POOL_CONFIG_FILE` to a JSON fil
 
 Repository keys are case-insensitive and checkout paths are absolute on the T3
 machine. Existing configuration may keep its `stages` labels. The previous
-`bots`, `intervalSeconds`, `scanIntervalMinutes`, `unclaimedFallbackMinutes`,
-and `maxItemsPerBot` settings are accepted for upgrade compatibility.
+`bots`, `scanIntervalMinutes`, `unclaimedFallbackMinutes`, and `maxItemsPerBot`
+settings are accepted for upgrade compatibility.
+
+Set `assignmentWakesEnabled` to `true` to have the execution process scan at
+startup and every `intervalSeconds` (default 300). An owner value must match a
+unique active Bot name in the configured space. Archived cards, closed issues,
+and cards in the configured completed column are skipped. The wake includes the
+card link and leaves the decision to act with the Bot. Each card can wake each
+Bot once, including across restarts. Assigning a card back to a Bot already
+woken for it does not queue another run. A change that disappears between
+scans can go unseen.
+
+Keep assignment wakes disabled until the board's initial scan scope and
+existing owners have been checked. The first successful scan can queue a wake
+for **every** eligible existing assignment. Start with a dedicated project and
+no preassigned eligible cards. Disabling assignment wakes stops new scans on
+restart. Use normal run cancellation for any wakes already queued. The Graphile
+worker needs `DB_POOL_MAX` of at least 7 with this feature enabled.
 
 Set either `WORK_POOL_GITHUB_TOKEN` or `WORK_POOL_GITHUB_TOKEN_FILE` on each of
 those services. A token file must be a regular file with mode `0600`, outside Bot

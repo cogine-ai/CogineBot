@@ -1,5 +1,9 @@
 import type { RunStatus } from "@rakazo/contracts";
-import { HOLDING_TRIGGER, WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import {
+  HOLDING_TRIGGER,
+  WORK_POOL_ASSIGNMENT_TRIGGER,
+  WORK_POOL_TRIGGER,
+} from "@rakazo/contracts";
 
 export const STEERING_CONTINUATION_PROMPT = "Respond to the user's steering context.";
 
@@ -29,6 +33,7 @@ const NON_CONVERSATIONAL_RUN_TRIGGERS = new Set([
   "created",
   "tickets",
   WORK_POOL_TRIGGER,
+  WORK_POOL_ASSIGNMENT_TRIGGER,
   HOLDING_TRIGGER,
   "bot_message",
 ]);

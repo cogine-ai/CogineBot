@@ -73,6 +73,7 @@ import {
   SpaceMemoryProviderResolver,
   sandboxProviderOptionsFromEnv,
   startT3PushWatcher,
+  startWorkPoolAssignmentPolling,
   withRunWorker,
   withSecretPersistence,
 } from "@rakazo/adapters";
@@ -102,8 +103,9 @@ async function main() {
   const poolMax = parsePositiveInteger(process.env.DB_POOL_MAX, 8);
   // Three queue listeners and reconciliation leadership hold connections. Leave
   // room for job queries and transactions instead of starting a stalled worker.
-  if (process.env.WAKEUP_DRIVER !== "memory" && poolMax < 6)
-    throw new Error("DB_POOL_MAX must be at least 6 for the Graphile worker");
+  const minimumPoolSize = workPoolConfig?.config.assignmentWakesEnabled ? 7 : 6;
+  if (process.env.WAKEUP_DRIVER !== "memory" && poolMax < minimumPoolSize)
+    throw new Error(`DB_POOL_MAX must be at least ${minimumPoolSize} for the Graphile worker`);
   // Prisma, queue publishing, the three queue listeners and reconciliation
   // leadership share one bounded pool rather than opening a pool per component.
   // A larger max competes for Postgres max_connections (53300).
@@ -242,11 +244,14 @@ async function main() {
   const notifications = new ExpoPushProvider(dataDir, (sessionId) =>
     pushSessionExpiresAt(prisma, sessionId),
   );
+  const workPoolProvider =
+    workPoolConfig && new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token);
   const workPool =
     workPoolConfig &&
+    workPoolProvider &&
     createWorkPoolTools({
       config: workPoolConfig.config,
-      provider: new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+      provider: workPoolProvider,
       prisma,
       events,
     });
@@ -395,6 +400,7 @@ async function main() {
     reconcileNativeEvents: () => nativeEvents.reconcile(),
     auditRetentionDays: auditEventRetentionDays(process.env.AUDIT_EVENT_RETENTION_DAYS),
   });
+  let stopAssignmentPolling: ReturnType<typeof startWorkPoolAssignmentPolling>;
   let stopping = false;
   let stopPromise: Promise<void> | undefined;
   const stop = (): Promise<void> => {
@@ -403,6 +409,7 @@ async function main() {
     shutdown.abort();
     stopPromise = (async () => {
       try {
+        await stopAssignmentPolling?.();
         await reconciler.stop();
         await t3Push.stop();
         await jobHost.stop();
@@ -476,6 +483,15 @@ async function main() {
   }
   if (stopping) return;
   reconciler.start();
+  if (!inMemoryJobs && workPoolConfig && workPoolProvider) {
+    stopAssignmentPolling = startWorkPoolAssignmentPolling({
+      config: workPoolConfig.config,
+      provider: workPoolProvider,
+      prisma,
+      jobs,
+      leadership: createPostgresReconciliationLeadership(pool, { lockId: 2 }),
+    });
+  }
 
   logger.info("worker ready", { degraded: secrets.describe().capabilities.degraded ?? false });
 }

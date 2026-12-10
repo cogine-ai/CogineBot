@@ -40,6 +40,7 @@ const workPoolConfigSchema = z.strictObject({
       testing: name,
     })
     .optional(),
+  assignmentWakesEnabled: z.boolean().default(false),
   intervalSeconds: z.number().int().min(1).max(86_400).optional(),
   scanIntervalMinutes: z.number().int().min(1).max(60).optional(),
   unclaimedFallbackMinutes: z.number().int().min(0).max(1440).optional(),

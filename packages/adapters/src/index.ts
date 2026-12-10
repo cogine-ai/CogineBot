@@ -224,4 +224,6 @@ export * from "./web-provider-factory.js";
 export * from "./web-ssrf.js";
 export * from "./web-tools.js";
 export * from "./work-pool.js";
+export * from "./work-pool-assignment-wakes.js";
 export * from "./work-pool-config.js";
+export type { WorkPoolAssignmentReader } from "./work-pool-provider.js";
