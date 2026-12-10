@@ -1003,6 +1003,7 @@ export const appContract = {
           waitingRunId: Id.nullable(),
           olderRunCursor: Id.nullable().optional(),
           clearEventSeq: z.number().int().min(-1).optional(),
+          clearGeneration: z.number().int().nonnegative().optional(),
           failureEventSeq: z.number().int().min(-1).optional(),
           moreFailures: z.boolean().optional(),
         }),

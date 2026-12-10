@@ -1239,6 +1239,7 @@ export const ThreadSnapshotSchema = z.object({
   memoryCleanupUnconfirmed: z.literal(true).optional(),
   memoryCleanupPending: z.boolean().optional(),
   memoryCleanupCursor: z.number().int().min(-1).optional(),
+  clearGeneration: z.number().int().nonnegative().optional(),
   cursor: z.number().int().min(-1),
   messages: z.array(ThreadMessageSchema),
   olderCursor: z.number().int().nonnegative().nullable(),

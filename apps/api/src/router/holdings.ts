@@ -143,23 +143,25 @@ export function createHoldingRoutes({
         const threadId = bot.thread?.id;
         if (!threadId) return { events: [], sessions: [], waitingRunId: null };
         const { before: requestedBefore, activeRunId, afterFailureSeq } = input.conversation;
-        return prisma.$transaction(async (tx) => {
-          // Clear takes the thread lock before replacing its events. Read the boundary
-          // and the retained runs together, as the transcript snapshot does.
-          const [thread] = await tx.$queryRaw<{ nextEventSeq: number }[]>`
-            SELECT "nextEventSeq" FROM threads WHERE id = ${threadId} FOR SHARE
-          `;
-          const cleared = await tx.event.findFirst({
-            where: { threadId, type: "thread.cleared" },
-            orderBy: { seq: "desc" },
-            select: { seq: true },
-          });
-          const clearEventSeq = cleared?.seq ?? -1;
-          const before =
-            requestedBefore?.clearEventSeq === clearEventSeq ? requestedBefore.id : undefined;
-          // Event sequence follows the thread lock. A transaction's creation
-          // timestamp can precede a clear even when the run was admitted after it.
-          const visibleRuns = Prisma.sql`
+        // Read the clear boundary and retained runs from one snapshot so timeline
+        // pagination does not take a lock that blocks conversation writes.
+        return prisma.$transaction(
+          async (tx) => {
+            const thread = await tx.thread.findUnique({
+              where: { id: threadId },
+              select: { nextEventSeq: true, historyCompactionGeneration: true },
+            });
+            const cleared = await tx.event.findFirst({
+              where: { threadId, type: "thread.cleared" },
+              orderBy: { seq: "desc" },
+              select: { seq: true },
+            });
+            const clearEventSeq = cleared?.seq ?? -1;
+            const before =
+              requestedBefore?.clearEventSeq === clearEventSeq ? requestedBefore.id : undefined;
+            // Event sequence follows the thread lock. A transaction's creation
+            // timestamp can precede a clear even when the run was admitted after it.
+            const visibleRuns = Prisma.sql`
             r."threadId" = ${threadId} AND r."spaceId" = ${scope.spaceId}
             AND r."userId" = ${scope.userId} AND r."botId" = ${scope.botId}
             AND (${clearEventSeq} = -1 OR EXISTS (
@@ -170,13 +172,13 @@ export function createHoldingRoutes({
                     AND e.payload->>'messageId' = r."sourceMessageId"))
             ))
           `;
-          const visibleFailures = Prisma.sql`
+            const visibleFailures = Prisma.sql`
             r.status = 'failed' AND (
               r."holdingId" IS NOT NULL OR r.trigger NOT IN (${Prisma.join(THREAD_HIDDEN_RUN_TRIGGERS)})
             )
           `;
-          const [rows, active, failures] = await Promise.all([
-            tx.$queryRaw<{ id: string }[]>`
+            const [rows, active, failures] = await Promise.all([
+              tx.$queryRaw<{ id: string }[]>`
               SELECT r.id FROM runs r WHERE ${visibleRuns}
                 AND (r."holdingId" IS NOT NULL OR (${visibleFailures}))
                 ${
@@ -190,14 +192,14 @@ export function createHoldingRoutes({
               ORDER BY r."createdAt" DESC, r.id DESC
               LIMIT ${CONVERSATION_RUN_PAGE_SIZE + 1}
             `,
-            activeRunId && !before
-              ? tx.$queryRaw<{ id: string }[]>`
+              activeRunId && !before
+                ? tx.$queryRaw<{ id: string }[]>`
                   SELECT r.id FROM runs r WHERE ${visibleRuns}
                     AND r.id = ${activeRunId} AND (r."holdingId" IS NOT NULL OR (${visibleFailures}))
                 `
-              : [],
-            !requestedBefore && afterFailureSeq !== undefined
-              ? tx.$queryRaw<{ id: string; seq: number }[]>`
+                : [],
+              !requestedBefore && afterFailureSeq !== undefined
+                ? tx.$queryRaw<{ id: string; seq: number }[]>`
                   SELECT r.id, e.seq FROM events e JOIN runs r ON r.id = e."runId"
                   WHERE e."threadId" = ${threadId} AND e.type = 'run.failed'
                     AND e.seq > ${Math.max(afterFailureSeq, clearEventSeq)}
@@ -205,45 +207,48 @@ export function createHoldingRoutes({
                   ORDER BY e.seq
                   LIMIT ${CONVERSATION_RUN_PAGE_SIZE + 1}
                 `
-              : [],
-          ]);
-          const pageIds = rows.slice(0, CONVERSATION_RUN_PAGE_SIZE).map(({ id }) => id);
-          const olderRunCursor =
-            rows.length > CONVERSATION_RUN_PAGE_SIZE ? (pageIds.at(-1) ?? null) : null;
-          // A failed run can appear behind a page the reader already loaded.
-          // Track live failures by event order, independently of run history.
-          const failurePage = failures.slice(0, CONVERSATION_RUN_PAGE_SIZE);
-          const moreFailures = failures.length > CONVERSATION_RUN_PAGE_SIZE;
-          const failureEventSeq = moreFailures
-            ? failurePage.at(-1)?.seq
-            : (thread?.nextEventSeq ?? 0) - 1;
-          const ids = [
-            ...new Set([
-              ...pageIds,
-              ...active.map(({ id }) => id),
-              ...failurePage.map(({ id }) => id),
-            ]),
-          ];
-          const runs = ids.length
-            ? await tx.run.findMany({
-                where: { ...scope, threadId, id: { in: ids } },
-                select: runFields,
-              })
-            : [];
-          const byId = new Map(runs.map((run) => [run.id, run]));
-          const page = ids.flatMap((id) => {
-            const run = byId.get(id);
-            return run ? [run] : [];
-          });
-          return {
-            events: page.map(holdingRunActivity),
-            sessions: [],
-            waitingRunId: null,
-            olderRunCursor,
-            clearEventSeq,
-            ...(!requestedBefore && { failureEventSeq, moreFailures }),
-          };
-        });
+                : [],
+            ]);
+            const pageIds = rows.slice(0, CONVERSATION_RUN_PAGE_SIZE).map(({ id }) => id);
+            const olderRunCursor =
+              rows.length > CONVERSATION_RUN_PAGE_SIZE ? (pageIds.at(-1) ?? null) : null;
+            // A failed run can appear behind a page the reader already loaded.
+            // Track live failures by event order, independently of run history.
+            const failurePage = failures.slice(0, CONVERSATION_RUN_PAGE_SIZE);
+            const moreFailures = failures.length > CONVERSATION_RUN_PAGE_SIZE;
+            const failureEventSeq = moreFailures
+              ? failurePage.at(-1)?.seq
+              : (thread?.nextEventSeq ?? 0) - 1;
+            const ids = [
+              ...new Set([
+                ...pageIds,
+                ...active.map(({ id }) => id),
+                ...failurePage.map(({ id }) => id),
+              ]),
+            ];
+            const runs = ids.length
+              ? await tx.run.findMany({
+                  where: { ...scope, threadId, id: { in: ids } },
+                  select: runFields,
+                })
+              : [];
+            const byId = new Map(runs.map((run) => [run.id, run]));
+            const page = ids.flatMap((id) => {
+              const run = byId.get(id);
+              return run ? [run] : [];
+            });
+            return {
+              events: page.map(holdingRunActivity),
+              sessions: [],
+              waitingRunId: null,
+              olderRunCursor,
+              clearEventSeq,
+              clearGeneration: thread?.historyCompactionGeneration ?? 0,
+              ...(!requestedBefore && { failureEventSeq, moreFailures }),
+            };
+          },
+          { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+        );
       }
       const rows = await prisma.scratchpadItem.findMany({
         where: {

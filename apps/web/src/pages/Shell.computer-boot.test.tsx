@@ -2584,6 +2584,57 @@ it.each([false, true])(
   },
 );
 
+it("hides old run failures when the transcript refresh learns about a clear first", async () => {
+  const before = jumpSnapshot("chief", 20, "Done");
+  const streamEnded = deferred<void>();
+  let server: ThreadSnapshot = before;
+  boundary.bootstrap.mockResolvedValue({ ...bootstrap(), thread: before });
+  const fallback = boundary.call.getMockImplementation()!;
+  boundary.call.mockImplementation(async (path, input, options) => {
+    if (path === "threads.get") return server;
+    if (path === "holdings.timeline") {
+      if (server !== before) throw new Error("Timeline refresh unavailable");
+      return {
+        events: [
+          {
+            id: "failed-run",
+            runId: "failed-run",
+            kind: "run",
+            status: "failed",
+            at: "2026-01-01T00:00:00Z",
+          },
+        ],
+        sessions: [],
+        waitingRunId: null,
+        clearGeneration: 0,
+      };
+    }
+    if (path === "threads.subscribe")
+      return {
+        [Symbol.asyncIterator]() {
+          return {
+            next: async () => {
+              await streamEnded.promise;
+              return { done: true, value: undefined };
+            },
+          };
+        },
+      };
+    return fallback(path, input, options);
+  });
+
+  await render();
+  expect(container.querySelector('[data-testid="transcript"]')?.textContent).toContain(
+    "Run failed",
+  );
+  server = { ...before, cursor: 21, clearGeneration: 1, messages: [] };
+  await act(async () => streamEnded.resolve());
+  expect(container.querySelector('[data-testid="computer-card"]')).toBeNull();
+  expect(container.querySelector('[data-testid="transcript"]')?.textContent ?? "").not.toContain(
+    "Run failed",
+  );
+});
+
 it.each(
   [
     "complete-refresh",

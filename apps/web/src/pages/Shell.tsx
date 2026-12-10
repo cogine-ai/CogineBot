@@ -1216,6 +1216,7 @@ export function ShellPage() {
     scope: string;
     events: HoldingActivity[];
     clearEventSeq: number;
+    clearGeneration: number;
     olderRunCursor: string | null;
   }>();
   const olderHoldingRequest = useRef<{ scope: string; controller: AbortController } | null>(null);
@@ -3924,6 +3925,7 @@ export function ShellPage() {
   const timelineThreadId = activeSnapshot?.threadId;
   const timelineRunId = activeSnapshot?.run?.id;
   const timelineRunStatus = activeSnapshot?.run?.status;
+  const timelineClearGeneration = activeSnapshot?.clearGeneration ?? 0;
   const readHoldingTimeline = useCallback(
     async (
       scope: string,
@@ -3942,6 +3944,7 @@ export function ShellPage() {
       const {
         events,
         clearEventSeq = -1,
+        clearGeneration = 0,
         olderRunCursor = null,
         failureEventSeq,
         moreFailures,
@@ -3981,6 +3984,7 @@ export function ShellPage() {
         return {
           scope,
           clearEventSeq,
+          clearGeneration,
           events: [...byId.values()],
           olderRunCursor: preserveCursor ? current.olderRunCursor : olderRunCursor,
         };
@@ -4048,11 +4052,15 @@ export function ShellPage() {
     timelineThreadId,
     timelineRunId,
     timelineRunStatus,
+    timelineClearGeneration,
     onHandRevision,
     holdingTimelineRevision,
   ]);
   const currentHoldingTimeline =
-    holdingTimeline?.scope === panelStorageKey ? holdingTimeline : undefined;
+    holdingTimeline?.scope === panelStorageKey &&
+    holdingTimeline.clearGeneration >= timelineClearGeneration
+      ? holdingTimeline
+      : undefined;
   const oldestLoadedMessage =
     activeSnapshot?.olderCursor != null ? activeSnapshot.messages[0]?.createdAt : undefined;
   const holdingActivity = useMemo(

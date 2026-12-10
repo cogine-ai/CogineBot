@@ -369,6 +369,9 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await page.goto(reopened.href);
     const { json } = await reloadedTimeline;
     expect(json.clearEventSeq).toBe(clear.clearEventSeq);
+    const snapshot = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
+    expect(snapshot.clearGeneration).toBeGreaterThan(0);
+    expect(json.clearGeneration).toBe(snapshot.clearGeneration);
     expect(json.events.map(({ id }: { id: string }) => id)).toEqual([admitted.id]);
     await expect(failures).toHaveCount(1);
   } finally {
