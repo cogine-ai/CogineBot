@@ -391,7 +391,7 @@ async function mockChat(page: Page) {
     const empty = [
       "groups/listArchived",
       "holdings/list",
-      "bots/t3Sessions",
+      "holdings/unattachedSessions",
       "agentSkills/catalog",
       "agentSkills/list",
       "routines/list",
@@ -713,6 +713,7 @@ for (const target of ["peer", "group"] as const) {
         "/app/artifacts/selected-report",
       );
       if (target === "peer") {
+        await page.getByRole("button", { name: "Bot messages", exact: true }).click();
         await expect(transcript.getByTestId("peer-receipt-chip")).toContainText("Research One");
         await expect(transcript).not.toContainText("Internal delivery instructions");
       } else {

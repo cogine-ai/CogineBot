@@ -382,8 +382,6 @@ function duplicateBotName(name: string) {
   return `${name.slice(0, 75)} copy`;
 }
 
-import { createBotT3SessionsRoute } from "./holdings.js";
-
 export function createBotAndThreadRoutes(bindings: RouterBindings) {
   const {
     agentSkills,
@@ -515,7 +513,6 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       listArchived: authed.bots.listArchived.handler(async ({ context }) =>
         repos.listBots(context.actor, { archived: true }),
       ),
-      t3Sessions: createBotT3SessionsRoute(bindings),
       holdingSummary: authed.bots.holdingSummary.handler(async ({ context }) =>
         summarizeBotHoldings(deps.prisma, context.actor),
       ),

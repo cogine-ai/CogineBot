@@ -21,6 +21,7 @@ import { ModelHeadersSchema } from "./model-headers.js";
 import { NativeRoutineTriggerSchema, NativeRoutineTriggersInputSchema } from "./native-events.js";
 import { RunActivitySchema } from "./run-activity.js";
 import { RunTriggerSchema } from "./runs.js";
+import { BotT3SessionSchema } from "./t3-session.js";
 
 export const ComputerModeSchema = z.enum(["team", "dedicated"]);
 export type ComputerMode = z.infer<typeof ComputerModeSchema>;
@@ -649,6 +650,7 @@ export type BotHoldingWaitKind = z.infer<typeof BotHoldingWaitKindSchema>;
 
 export const HoldingListItemSchema = ScratchpadItemSchema.extend({
   waitKinds: z.array(BotHoldingWaitKindSchema),
+  t3Session: BotT3SessionSchema.optional(),
 });
 export type HoldingListItem = z.infer<typeof HoldingListItemSchema>;
 

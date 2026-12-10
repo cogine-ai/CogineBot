@@ -399,9 +399,15 @@ test("sign-in, spawn, and stop work in the shell", async ({ page }, testInfo) =>
     if (message.type() === "error") browserErrors.push(message.text());
   });
   page.on("requestfailed", (request) => {
-    failedRequests.push(
-      `${request.method()} ${request.url()} ${request.failure()?.errorText ?? ""}`,
-    );
+    const error = request.failure()?.errorText ?? "";
+    const path = new URL(request.url()).pathname;
+    // Switching conversations cancels their pending On hand reads.
+    if (
+      error === "net::ERR_ABORTED" &&
+      (path === "/rpc/holdings/list" || path === "/rpc/holdings/unattachedSessions")
+    )
+      return;
+    failedRequests.push(`${request.method()} ${request.url()} ${error}`);
   });
   const stamp = Date.now();
   const email = `shell-${stamp}@rakazo.test`;

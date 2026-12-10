@@ -103,7 +103,7 @@ export function projectRunTimeline(
 
     // Keep owner follow-ups and other runs in sequence with the Bot's body.
     const hasSend = first.blocks.some((block) => block.kind === "bot_message_sent");
-    const hasBody = first.blocks.some((block) => block.kind !== "bot_message_sent");
+    const hasBody = !hasSend || first.blocks.some((block) => block.kind !== "bot_message_sent");
     if (hasBody) {
       append(
         {

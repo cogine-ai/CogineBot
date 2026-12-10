@@ -123,6 +123,35 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
         updatedAt: minutesAgo(5),
       },
     });
+    const unattachedTitle = "Earlier T3 review";
+    await db.prisma.t3ThreadBinding.createMany({
+      data: [
+        {
+          ...actor,
+          botId,
+          threadId,
+          serverId: "fixture-server",
+          environmentId: "fixture-env",
+          t3ThreadId: "fixture-unattached",
+          title: unattachedTitle,
+          status: "completed",
+          watching: false,
+          nextCheckAt: null,
+        },
+        {
+          ...actor,
+          botId: recipient.id,
+          threadId: recipient.threadId!,
+          serverId: "fixture-server",
+          environmentId: "fixture-env",
+          t3ThreadId: "fixture-unattached-other",
+          title: "A different Bot session",
+          status: "completed",
+          watching: false,
+          nextCheckAt: null,
+        },
+      ],
+    });
     await db.prisma.$transaction(async (tx) => {
       await createThreadMessageInTransaction(tx, {
         threadId,
@@ -164,14 +193,39 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
     await page.goto(`/app/${botId}`);
     const panel = page.getByTestId("side-panel");
     const tree = page.getByTestId("selected-bot-conversations");
+    await page.route(
+      "**/rpc/holdings/unattachedSessions",
+      (route) => route.fulfill({ status: 503, body: "Temporarily unavailable" }),
+      { times: 1 },
+    );
+    const firstSessionsRead = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/rpc/holdings/unattachedSessions") && response.status() === 503,
+    );
+    await page.getByRole("button", { name: /^On hand/ }).click();
+    await firstSessionsRead;
     await expect(panel).toHaveAttribute("data-panel", "on-hand");
-    await expect(tree.getByRole("button", { name: /checkout-tests.*7m/ })).toBeVisible();
+    await expect(tree.getByRole("button", { name: /checkout-tests/ })).toHaveCount(0);
+    await expect(tree.getByRole("button", { name: unattachedTitle })).toHaveCount(0);
     await expect(tree.getByRole("link", { name: "Launch room" })).toBeVisible();
     await expect(page.getByTestId("selected-bot-conversations")).toHaveCount(1);
-    await expect(panel.getByText(/Next .* · For Noah/)).toBeVisible();
+    await expect(
+      panel.getByTestId("holding-progress").getByRole("button", { name: "T3 done" }),
+    ).toBeVisible();
     await expect(panel.getByText("On standby", { exact: true })).toBeVisible();
     await expect(panel.getByText("Review release copy")).toHaveCount(0);
     await expect(page.getByText("Ready to check", { exact: true })).toBeVisible();
+    const sessionsSection = panel.getByText("T3 sessions", { exact: true });
+    await expect(sessionsSection).toHaveCount(0);
+    await page.clock.fastForward(15_000);
+    await expect(sessionsSection).toBeVisible();
+    const unattached = await rpc<BotT3Session[]>(page, "holdings/unattachedSessions", { botId });
+    expect(unattached.map(({ title }) => title)).toEqual([unattachedTitle]);
+    await sessionsSection.click();
+    await panel.getByRole("button", { name: unattachedTitle, exact: true }).click();
+    await expect(panel).toHaveAttribute("data-panel", "t3-session");
+    await panel.getByRole("button", { name: "Close panel", exact: true }).click();
+    await page.getByRole("button", { name: /^On hand/ }).click();
     await captureScreenshot(page, testInfo, "on-hand-list-light");
 
     await page.emulateMedia({ colorScheme: "dark" });
@@ -298,16 +352,16 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
       where: { id: binding.id },
       data: { status: "running", pendingKey: "fixture-pending-request" },
     });
-    expect(await rpc<BotT3Session[]>(page, "bots/t3Sessions", { botId })).toContainEqual(
-      expect.objectContaining({ title: "checkout-verification", status: "blocked" }),
-    );
-    await tree.getByRole("button", { name: /checkout-verification/ }).click();
+    await panel.getByRole("button", { name: /Review checkout tests/ }).click();
+    await panel.getByRole("button", { name: "checkout-verification", exact: true }).click();
     await expect(panel).toHaveAttribute("data-panel", "t3-session");
     await page.locator(`[data-roster-bot-id="${recipient.id}"]`).click();
+    await page.getByRole("button", { name: /^On hand/ }).click();
     await expect(panel).toHaveAttribute("data-panel", "on-hand");
     await expect(panel.getByRole("button", { name: /Update the rollout notes/ })).toBeVisible();
     await expect(tree.getByRole("button", { name: /checkout-verification/ })).toHaveCount(0);
 
+    await panel.getByRole("button", { name: "Close panel", exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(panel).toHaveAttribute("data-panel", "closed");
     await page.getByRole("button", { name: "Open navigation" }).click();

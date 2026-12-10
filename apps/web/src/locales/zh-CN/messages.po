@@ -13,6 +13,42 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/shell/holding-progress.tsx
+msgid "{botName} running"
+msgstr "{botName} 正在运行"
+
+#: src/pages/shell/holding-progress.tsx
+msgid "{n} more on hand"
+msgstr "还有 {n} 件手上的事"
+
+#: src/pages/Shell.tsx
+msgid "Bot messages"
+msgstr "Bot 往来"
+
+#: src/pages/shell/holding-progress.tsx
+msgid "Collapse"
+msgstr "收起"
+
+#: src/pages/shell/holding-progress.tsx
+msgid "T3 done"
+msgstr "T3 已完成"
+
+#: src/pages/shell/on-hand.tsx
+msgid "T3 sessions"
+msgstr "T3 会话"
+
+#: src/pages/shell/holding-progress.tsx
+msgid "T3 writing"
+msgstr "T3 正在编写"
+
+#: src/pages/shell/holding-progress.tsx
+msgid "Waiting on {name}"
+msgstr "正在等 {name}"
+
+#: src/pages/shell/holding-progress.tsx
+msgid "Waiting on you"
+msgstr "正在等你回答"
+
 #: src/lib/openapi-diagnostic.ts
 msgid "A reference could not be resolved."
 msgstr "无法解析某个引用。"

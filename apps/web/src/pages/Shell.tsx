@@ -14,7 +14,6 @@ import type {
   Connection,
   ConnectionCatalogItem,
   DelegatedApproval,
-  ExternalConversation,
   Group,
   HoldingActivity,
   HoldingListItem,
@@ -61,6 +60,7 @@ import {
   cronFromPreset,
   formatMessageTime,
   hasNewThreadWork,
+  holdingProgress,
   inferAttachmentMimeType,
   isActive,
   isApprovalAskBlock,
@@ -72,6 +72,7 @@ import {
   observeMemoryCleanup,
   parseModelOptionKey,
   parseRoutineDateTime,
+  peerReceiptReplyTimes,
   reconcileWebsiteLoginAnswer,
   reorderBotTo,
   resolveComposerSendPlan,
@@ -84,6 +85,7 @@ import {
   threadClearCancelledRunIds,
   userVisibleMessages,
   withLiveStreamingProgress,
+  withoutPeerReceipts,
 } from "@rakazo/core";
 import type { GroupAvatarMember } from "@rakazo/ui-web";
 import {
@@ -171,6 +173,7 @@ import { readActivityMode, writeActivityMode } from "../lib/activity-mode";
 import type { ArtifactTarget } from "../lib/artifact-open";
 import { authClient } from "../lib/auth";
 import { isRecoverableReadError, takeInitialBootstrap } from "../lib/bootstrap";
+import { readBotMessagesPreference, writeBotMessagesPreference } from "../lib/bot-chat-preferences";
 import { readBotsSidebarCollapsed, writeBotsSidebarCollapsed } from "../lib/bots-sidebar-pref";
 import {
   deliverBrowserNotification as deliverNativeBrowserNotification,
@@ -304,9 +307,10 @@ import {
   RenameSpaceDialog,
 } from "./shell/dialogs";
 import { GroupTitle } from "./shell/group-title";
+import { HoldingProgressCard, useHoldingProgressView } from "./shell/holding-progress";
 import { InlineSectionName } from "./shell/inline-section-name";
 import { FALLBACK_BOT_COLOR, previewMessageText } from "./shell/MessageView";
-import { OnHandPanel, SessionStatus } from "./shell/on-hand";
+import { OnHandPanel } from "./shell/on-hand";
 import { SidebarSectionHeader } from "./shell/sidebar-section-header";
 import {
   collapsedRosterParentsStorageKey,
@@ -364,6 +368,7 @@ function voiceStatusRefreshTimeout(): Promise<never> {
 
 export function ShellPage() {
   const { t } = useLingui();
+  const [showBotMessages, setShowBotMessages] = useState(readBotMessagesPreference);
   const { botId, groupId } = useParams();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -375,7 +380,6 @@ export function ShellPage() {
   const session = authClient.useSession();
   const userId = session.data?.user.id;
   const [groups, setGroups] = useState<Group[]>([]);
-  const [externalConversations, setExternalConversations] = useState<ExternalConversation[]>([]);
   const [bots, setBots] = useState<Bot[]>([]);
   const [holdingSummaries, setHoldingSummaries] = useState<Record<string, BotHoldingSummary>>({});
   const holdingSummaryEpochRef = useRef(0);
@@ -1141,6 +1145,9 @@ export function ShellPage() {
   computerOpenRef.current = computerOpen;
   computerBotIdRef.current = computerBotId ?? active?.id;
   const activeGroup = inNewChat ? undefined : groups.find((group) => group.id === groupId);
+  const activeBotGroups = active
+    ? groups.filter((group) => group.members.some((member) => member.botId === active.id))
+    : [];
   const draftScopeKey =
     userId && bootstrapMe?.spaceId && (inNewChat || groupId || active?.id)
       ? makeComposerDraftKey({
@@ -1211,7 +1218,6 @@ export function ShellPage() {
     scope: string;
     refreshCount?: number;
     items?: HoldingListItem[];
-    sessions?: BotT3Session[];
     failed?: boolean;
   }>();
   const [holdingTimeline, setHoldingTimeline] = useState<{
@@ -1272,7 +1278,7 @@ export function ShellPage() {
     [openChatLink],
   );
   useEffect(() => {
-    if (!panelStorageKey || !onHandBotId || !rpc.holdings || !rpc.bots.t3Sessions) return;
+    if (!panelStorageKey || !onHandBotId || !rpc.holdings) return;
     const scope = panelStorageKey;
     const id = onHandBotId;
     const controller = new AbortController();
@@ -1293,13 +1299,10 @@ export function ShellPage() {
           scope,
         }));
       }
-      await Promise.allSettled([
-        rpc.holdings
-          .list({ botId: id }, options)
-          .then((items) => update({ items, failed: false }))
-          .catch(() => update({ failed: true })),
-        rpc.bots.t3Sessions({ botId: id }, options).then((sessions) => update({ sessions })),
-      ]);
+      await rpc.holdings
+        .list({ botId: id }, options)
+        .then((items) => update({ items, failed: false }))
+        .catch(() => update({ failed: true }));
       pending = false;
     }
     void load();
@@ -1783,7 +1786,6 @@ export function ShellPage() {
         if (archivedFresh && archived) setArchivedBots(archived);
         if (archivedFresh && archivedGroupList) setArchivedGroups(archivedGroupList);
         if (!botsFresh) return;
-        setExternalConversations(navigation.current.externalConversations ?? []);
         if (
           botOrderEpoch === botOrderEpochRef.current &&
           (replaceBotOrder || (!preserveBotOrder && !savingBotOrderRef.current))
@@ -2705,6 +2707,14 @@ export function ShellPage() {
         replyEventObserver.current(event);
         if (event.type === "thread.message.updated") refreshDelegatedApprovals.current();
         if (event.type === "run.failed") refreshHoldingTimeline((revision) => revision + 1);
+        if (
+          event.type === "run.queued" ||
+          event.type === "run.started" ||
+          event.type === "run.waiting_input" ||
+          isRunTerminalEvent(event)
+        ) {
+          setOnHandRevision((revision) => revision + 1);
+        }
         const currentBot = botsRef.current.find((bot) => bot.id === active.id);
         notifyBrowserForEvent(
           event,
@@ -2733,6 +2743,13 @@ export function ShellPage() {
         }
         if (event.type === "thread.message.created") {
           const blocks = (event.payload.blocks as Array<{ kind?: string }>) ?? [];
+          if (
+            blocks.some(
+              ({ kind }) => kind === "bot_message_sent" || kind === "bot_message_received",
+            )
+          ) {
+            setOnHandRevision((revision) => revision + 1);
+          }
           if (blocks.some((block) => block.kind === "child_bot")) {
             void refreshBots().catch(() => undefined);
           }
@@ -3859,6 +3876,12 @@ export function ShellPage() {
       ),
     [visibleThreadMessages],
   );
+  const transcriptBotId = inGroup ? undefined : active?.id;
+  const peerReplyTimes = useMemo(
+    () =>
+      transcriptBotId ? peerReceiptReplyTimes(transcriptMessages, transcriptBotId) : undefined,
+    [transcriptBotId, transcriptMessages],
+  );
   const readDelegatedApprovals = useCallback(
     (dispatchMessageIds: string[], signal: AbortSignal) =>
       active?.id
@@ -3877,6 +3900,13 @@ export function ShellPage() {
       : undefined,
     transcriptMessages,
     readDelegatedApprovals,
+  );
+  const displayMessages = useMemo(
+    () =>
+      inGroup || showBotMessages
+        ? transcriptMessages
+        : withoutPeerReceipts(transcriptMessages, new Set(delegatedApprovals.keys())),
+    [delegatedApprovals, inGroup, showBotMessages, transcriptMessages],
   );
   useLayoutEffect(() => {
     refreshDelegatedApprovals.current = refreshDelegated;
@@ -3909,7 +3939,7 @@ export function ShellPage() {
     transcriptMessages,
     transcriptMembers?.map(({ botId }) => botId),
   );
-  const pageProjection = useMemo(() => projectPageCards(transcriptMessages), [transcriptMessages]);
+  const pageProjection = useMemo(() => projectPageCards(displayMessages), [displayMessages]);
   const transcriptArtifactTarget = useMemo<ArtifactTarget>(
     () => (inGroup ? { groupId: groupId ?? "" } : { botId: active?.id ?? "" }),
     [active?.id, groupId, inGroup],
@@ -4097,6 +4127,54 @@ export function ShellPage() {
       ),
     [currentHoldingTimeline, oldestLoadedMessage],
   );
+  const holdingItems = currentOnHand?.items;
+  const progressRows = useMemo(
+    () =>
+      holdingProgress(
+        holdingItems ?? [],
+        holdingActivity ?? [],
+        transcriptMessages,
+        peerReplyTimes,
+      ),
+    [holdingItems, holdingActivity, transcriptMessages, peerReplyTimes],
+  );
+  const floatingProgress = !inGroup && !inNewChat && !peerFullPage && layout.chatWidth >= 1100;
+  const progressView = useHoldingProgressView(panelStorageKey, progressRows, holdingItems);
+  const progressCard =
+    active && !inGroup && !inNewChat ? (
+      <HoldingProgressCard
+        key={active.id}
+        view={progressView}
+        botName={active.name}
+        className={
+          floatingProgress
+            ? "absolute end-6 top-[74px] z-10 max-h-[calc(100%_-_98px)] w-[316px] overflow-y-auto"
+            : undefined
+        }
+        onOpenItem={requestOnHand}
+        onOpenAsk={(itemId) => {
+          const message = transcriptMessages.find(({ id }) => id === answerableAskMessageId);
+          if (
+            message &&
+            holdingActivity?.some(
+              (event) => event.itemId === itemId && event.runId === message.runId,
+            )
+          ) {
+            setPanel(null);
+            void jumpToMessage({ botId: active.id, messageId: message.id }).catch(() => undefined);
+          } else requestOnHand(itemId);
+        }}
+        onOpenSession={openHoldingSession}
+        onOpenList={
+          floatingProgress
+            ? () => {
+                setOnHandSelection(undefined);
+                setPanel("on-hand");
+              }
+            : undefined
+        }
+      />
+    ) : null;
   const loadOlderHoldingRuns = useCallback(async () => {
     const before = currentHoldingTimeline?.olderRunCursor;
     if (
@@ -5034,8 +5112,12 @@ export function ShellPage() {
   }
   function openCreatedBot(bot: Bot) {
     if (!botCreationEditor?.isCurrent() || bot.spaceId !== creationSpaceId) return;
+    const destKey = userId ? rightPanelStorageKey(userId, bot.spaceId, "bot", bot.id) : null;
+    explicitPanelTarget.current = destKey;
+    pendingPanelRestore.current = null;
     navigate(`/app/${bot.id}`);
-    setPanel(null);
+    setPanelState("on-hand");
+    setRestoredPanelKey(destKey);
   }
 
   async function bootComputer({
@@ -5309,10 +5391,7 @@ export function ShellPage() {
         setRestoredPanelKey(null);
         return;
       }
-      pendingPanelRestore.current = readRightPanelState(
-        panelStorageKey,
-        inGroup ? null : "on-hand",
-      );
+      pendingPanelRestore.current = readRightPanelState(panelStorageKey);
     }
     const saved = pendingPanelRestore.current;
     if (!saved) return;
@@ -6591,7 +6670,11 @@ export function ShellPage() {
                                   )
                                 }
                               />
-                              {selected && item.kind === "bot" && !compactSidebar && active ? (
+                              {selected &&
+                              item.kind === "bot" &&
+                              !compactSidebar &&
+                              active &&
+                              activeBotGroups.length > 0 ? (
                                 <div
                                   className="ms-10 border-s border-border ps-2"
                                   data-testid="selected-bot-conversations"
@@ -6610,62 +6693,20 @@ export function ShellPage() {
                                       {formatRelativeTime(active.updatedAt)}
                                     </span>
                                   </Button>
-                                  <div className="ms-3">
-                                    {currentOnHand?.sessions?.map((session) => (
-                                      <Button
-                                        key={session.id}
-                                        variant="ghost"
-                                        size="xs"
-                                        className="w-full justify-between gap-2 px-2 font-normal"
-                                        disabled={!session.session}
-                                        title={session.title || t`T3 session`}
-                                        onClick={() => openHoldingSession(session)}
-                                      >
-                                        <span className="truncate">
-                                          {session.title || t`T3 session`}
-                                        </span>
-                                        <SessionStatus session={session} />
-                                      </Button>
-                                    ))}
-                                  </div>
-                                  {groups
-                                    .filter((group) =>
-                                      group.members.some((member) => member.botId === active.id),
-                                    )
-                                    .map((group) => (
-                                      <Link
-                                        key={group.id}
-                                        to={`/app/g/${group.id}`}
-                                        className={buttonVariants({
-                                          variant: "ghost",
-                                          size: "xs",
-                                          className:
-                                            "w-full justify-start gap-1.5 px-2 font-normal",
-                                        })}
-                                      >
-                                        <Users className="size-3.5 shrink-0 text-muted-foreground" />
-                                        <span className="truncate">{group.name}</span>
-                                      </Link>
-                                    ))}
-                                  {externalConversations
-                                    .filter((conversation) => conversation.botId === active.id)
-                                    .map((conversation) => (
-                                      <Button
-                                        key={conversation.id}
-                                        variant="ghost"
-                                        size="xs"
-                                        className="w-full justify-start gap-1.5 px-2 font-normal"
-                                        onClick={() => openSettings("messaging")}
-                                      >
-                                        <span className="text-muted-foreground">
-                                          {conversation.provider}
-                                        </span>
-                                        <span className="truncate">
-                                          {conversation.displayName ||
-                                            conversation.participantNames.join(", ")}
-                                        </span>
-                                      </Button>
-                                    ))}
+                                  {activeBotGroups.map((group) => (
+                                    <Link
+                                      key={group.id}
+                                      to={`/app/g/${group.id}`}
+                                      className={buttonVariants({
+                                        variant: "ghost",
+                                        size: "xs",
+                                        className: "w-full justify-start gap-1.5 px-2 font-normal",
+                                      })}
+                                    >
+                                      <Users className="size-3.5 shrink-0 text-muted-foreground" />
+                                      <span className="truncate">{group.name}</span>
+                                    </Link>
+                                  ))}
                                 </div>
                               ) : null}
                             </div>
@@ -6983,7 +7024,7 @@ export function ShellPage() {
             className="absolute bottom-20 start-0 top-16 z-20 w-8 touch-none md:hidden"
           />
         ) : null}
-        <div className="flex min-h-0 flex-1 flex-col">
+        <div className="conversation-with-progress relative flex min-h-0 flex-1 flex-col">
           <div
             className={cn(
               "app-drag workspace-header flex items-center justify-between gap-3 px-3 md:ps-[22px] md:pe-4",
@@ -7092,6 +7133,22 @@ export function ShellPage() {
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
+                  {!inGroup && active ? (
+                    <Button
+                      className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-pressed:bg-accent aria-pressed:text-foreground"
+                      variant="ghost"
+                      size="sm"
+                      aria-pressed={showBotMessages}
+                      onClick={() => {
+                        const enabled = !showBotMessages;
+                        if (!enabled && peerConversation) closePeerConversation();
+                        setShowBotMessages(enabled);
+                        writeBotMessagesPreference(enabled);
+                      }}
+                    >
+                      <Trans>Bot messages</Trans>
+                    </Button>
+                  ) : null}
                   {!inGroup && active ? (
                     <Button
                       className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
@@ -7285,7 +7342,8 @@ export function ShellPage() {
               }
               onSentMessageScrolled={clearSentMessageScroll}
               artifactTarget={transcriptArtifactTarget}
-              messages={transcriptMessages}
+              messages={displayMessages}
+              peerReplyTimes={peerReplyTimes}
               groupReplyTimes={inGroup ? groupReplyTimes : undefined}
               pageProjection={pageProjection}
               showToolActivity={showToolActivity}
@@ -7386,7 +7444,7 @@ export function ShellPage() {
               active={!peerFullPage}
               draftState={composerDraft}
               onDraftChange={updateComposerDraft}
-              historyMessages={transcriptMessages}
+              historyMessages={displayMessages}
               onLoadOlderHistory={activeSnapshot?.olderCursor == null ? undefined : loadOlder}
               activeName={
                 inNewChat
@@ -7488,6 +7546,7 @@ export function ShellPage() {
               }}
             />
           ) : null}
+          {floatingProgress ? progressCard : null}
         </div>
       </main>
 
@@ -7538,6 +7597,10 @@ export function ShellPage() {
         ) : null}
         {panel === "on-hand" && panelVisible && active ? (
           <OnHandPanel
+            progress={floatingProgress ? null : progressCard}
+            progressItemIds={
+              floatingProgress ? undefined : progressView.activeRows.map(({ item }) => item.id)
+            }
             key={panelStorageKey}
             bot={active}
             bots={bots}

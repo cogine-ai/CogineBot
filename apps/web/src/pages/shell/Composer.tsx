@@ -600,6 +600,7 @@ export const Composer = memo(function Composer({
   const content = (
     <fieldset
       aria-label={t`Message composer`}
+      data-conversation-body=""
       data-dragging={draggingFiles ? "files" : undefined}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}

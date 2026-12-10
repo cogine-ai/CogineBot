@@ -171,6 +171,22 @@ body,
   }
 }
 
+@utility conversation-with-progress {
+  &:has(> [data-holding-progress]) > [data-conversation-body] {
+    max-inline-size: calc(100% - 340px);
+  }
+}
+
+@keyframes holding-progress-finished {
+  0%,
+  88% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
 @keyframes rkPulse {
   0%,
   100% {

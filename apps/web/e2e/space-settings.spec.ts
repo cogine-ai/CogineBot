@@ -1106,6 +1106,7 @@ test("a stored stopped collaboration receipt remains readable without sending or
   const currentUrl = page.url();
   const composer = page.getByRole("combobox", { name: "Message Chief" });
   await composer.fill("Keep the human draft. 保留草稿。");
+  await page.getByRole("button", { name: "Bot messages", exact: true }).click();
   const chip = page
     .getByTestId("peer-receipt-chip")
     .filter({ hasText: "Automatic collaboration stopped" });
