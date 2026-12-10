@@ -2688,6 +2688,53 @@ describe("Run progress delivery", () => {
     }
   });
 
+  it.each([0, 2])(
+    "restores a legacy acknowledgement without counting it as progress (%s prior progress updates)",
+    async (priorUpdates) => {
+      const published = publication();
+      try {
+        const f = fixture({
+          builtin: true,
+          startedAt: new Date(Date.now() - (priorUpdates === 0 ? 0 : 120_000)),
+        });
+        f.runRecord.leaseFence = 1;
+        f.prisma.message.findMany.mockImplementation(async (query) =>
+          query?.select?.clientNonce
+            ? [
+                {
+                  blocks: [{ kind: "text", text: "I’ll check the draft." }],
+                  clientNonce: "user-progress:run-1:acknowledgement:tool:first",
+                  seq: 8,
+                },
+                ...Array.from({ length: priorUpdates }, (_, index) => ({
+                  blocks: [{ kind: "text", text: `Update ${index + 1}.` }],
+                  clientNonce: `user-progress:run-1:tool:previous-${index}`,
+                  seq: 9 + index,
+                })),
+              ]
+            : [],
+        );
+        f.runtimeRun.mockImplementation(async function* (request) {
+          f.results.push(
+            await request.executeTool!(
+              "message_user",
+              { purpose: "human_action", message: "Please grant access to the draft." },
+              "access",
+            ),
+          );
+          yield { type: "done", text: "I’m waiting for access." };
+        });
+        await f.run();
+        expect(f.results).toEqual([{ ok: true }]);
+        expect(published.mock.calls.map((call) => call[3])).toEqual([
+          [{ kind: "text", text: "Please grant access to the draft." }],
+        ]);
+      } finally {
+        published.mockRestore();
+      }
+    },
+  );
+
   it("fences a pending progress update once execution is stopped", async () => {
     const shutdown = new AbortController();
     const published = publication();

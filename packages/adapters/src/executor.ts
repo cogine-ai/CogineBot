@@ -3583,6 +3583,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
         let assistantTurnBreakPending = false;
         const midTurnUserTexts: string[] = [];
         const progressNonces = new Set<string>();
+        const legacyAcknowledgementPrefix = `${USER_PROGRESS_CLIENT_NONCE_PREFIX}${runId}:acknowledgement:`;
+        let restoredAcknowledgementCount = 0;
         const restoredProgressReset =
           !scripted && fence > 1 ? await loadRunProgressReset(deps.prisma, runId) : undefined;
         let progressStartedAt = restoredProgressReset?.startedAt ?? progressRunStartedAt;
@@ -3608,6 +3610,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (!text) continue;
             midTurnUserTexts.push(text);
             publishedMidTurnUserMessage = true;
+            // Keep persisted acknowledgements in the transcript without charging a progress update.
+            if (message.clientNonce.startsWith(legacyAcknowledgementPrefix)) {
+              restoredAcknowledgementCount += 1;
+              continue;
+            }
             if (restoredProgressReset && message.seq >= restoredProgressReset.startMessageSeq) {
               steeringReplyPending = false;
             } else if (restoredProgressReset) {
@@ -3717,7 +3724,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
           );
           return pending;
         };
-        const progressSinceBudgetStart = () => midTurnUserTexts.length - progressBudgetStart;
+        const progressMessageCount = () => midTurnUserTexts.length - restoredAcknowledgementCount;
+        const progressSinceBudgetStart = () => progressMessageCount() - progressBudgetStart;
         const canPublishProgress = (allowSteeringReply = true) =>
           (allowSteeringReply && steeringReplyPending) ||
           midTurnProgressBudgetAllows(
@@ -10865,7 +10873,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     if (!allowSilentPeerStatus) await showNarrationStatus(narration);
                   }
                   progressStartedAt = startedAt;
-                  progressBudgetStart = midTurnUserTexts.length;
+                  progressBudgetStart = progressMessageCount();
                   steeringReplyPending = true;
                 });
               }
