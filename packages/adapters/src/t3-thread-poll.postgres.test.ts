@@ -291,7 +291,10 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
       where: { id: settled.workPoolConclusionMessageId! },
     });
     expect(notice.blocks).toEqual([
-      { kind: "text", text: `Board task failed.\n${settled.workPoolItemUrl}` },
+      {
+        kind: "text",
+        text: `Work item could not finish.\n\n[Work item details](<${settled.workPoolItemUrl}>)`,
+      },
     ]);
   });
 
@@ -540,7 +543,10 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
           : [
               {
                 blocks: [
-                  { kind: "text", text: `Board task was cancelled.\n${run.workPoolItemUrl}` },
+                  {
+                    kind: "text",
+                    text: `Work item was cancelled.\n\n[Work item details](<${run.workPoolItemUrl}>)`,
+                  },
                 ],
               },
             ],
@@ -582,7 +588,10 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
           ? [
               {
                 blocks: [
-                  { kind: "text", text: `Board task was cancelled.\n${root.workPoolItemUrl}` },
+                  {
+                    kind: "text",
+                    text: `Work item was cancelled.\n\n[Work item details](<${root.workPoolItemUrl}>)`,
+                  },
                 ],
               },
             ]
@@ -642,7 +651,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
                 blocks: [
                   {
                     kind: "text",
-                    text: `${report}\n${root.workPoolItemUrl}`,
+                    text: `${report}\n\n[Work item details](<${root.workPoolItemUrl}>)`,
                   },
                 ],
               },

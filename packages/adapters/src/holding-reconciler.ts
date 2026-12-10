@@ -1,6 +1,8 @@
 import type { JobPublisher, NotificationProvider } from "@rakazo/adapter-kit";
 import { holdingWakeJob, runContinueJob } from "@rakazo/adapter-kit";
 import { HOLDING_TRIGGER } from "@rakazo/contracts";
+import type { WorkPoolReference } from "@rakazo/core";
+import { workPoolOwnerTitle } from "@rakazo/core";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { buildHoldingWakePrompt, decideHoldingWake, holdingWakeNonce } from "./holding-promise.js";
@@ -64,7 +66,7 @@ async function resolveTargetThreadId(
 
 async function sendStuckNotification(
   deps: Pick<HoldingReconcilerDeps, "notifications">,
-  target: { spaceId: string; userId: string; botId: string; threadId: string; botName: string },
+  target: { spaceId: string; userId: string; botId: string; threadId: string; title: string },
   body: string,
 ): Promise<void> {
   if (!deps.notifications) return;
@@ -72,7 +74,7 @@ async function sendStuckNotification(
     .send(
       {
         kind: "stuck",
-        title: target.botName,
+        title: target.title,
         body,
         botId: target.botId,
         threadId: target.threadId,
@@ -98,7 +100,7 @@ type ProcessOutcome = {
     userId: string;
     botId: string;
     threadId: string;
-    botName: string;
+    title: string;
     body: string;
   };
 };
@@ -183,6 +185,7 @@ export async function processHoldingWake(
               status: true,
               completedAt: true,
               updatedAt: true,
+              workPoolOwnerReferences: true,
               task: { select: { prompt: true } },
             },
           })
@@ -209,7 +212,22 @@ export async function processHoldingWake(
       }
 
       if (holding.wakeAttempts >= WAKE_MAX_ATTEMPTS) {
-        const noticeText = formatWakeStallNotice(holding.title, "an item on my list");
+        const references = carrier.workPoolOwnerReferences as WorkPoolReference[] | null;
+        const linked =
+          references?.length &&
+          (await tx.workPoolDispatch.findFirst({
+            where: {
+              holdingId,
+              spaceId: holding.spaceId,
+              userId: holding.userId,
+              botId: holding.botId,
+            },
+            select: { itemId: true },
+          }));
+        const title = linked && workPoolOwnerTitle(references?.[0]);
+        const noticeText = title
+          ? `${title} needs another look. The automatic check could not finish.`
+          : formatWakeStallNotice(holding.title, "an item on my list");
         const noticeSeq = await postStallNoticeInTransaction(tx, target, noticeText);
         await tx.scratchpadItem.update({
           where: { id: holding.id },
@@ -217,7 +235,7 @@ export async function processHoldingWake(
         });
         return {
           noticeSeq,
-          stuckNotification: { ...target, botName: holding.bot.name, body: noticeText },
+          stuckNotification: { ...target, title: title || holding.bot.name, body: noticeText },
         };
       }
 

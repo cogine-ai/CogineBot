@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { MessageBlock } from "@rakazo/contracts";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
-import { isMessagingChannelRun } from "@rakazo/core";
+import type { WorkPoolReference } from "@rakazo/core";
+import { githubWorkReference, isMessagingChannelRun, workPoolReferenceId } from "@rakazo/core";
+import { markdownLinks } from "@rakazo/core/markdown-links";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { Prisma, runAsSystem, runAsSystemInTransaction } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -837,11 +839,42 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
         },
       );
     },
-    async canReportMessage(run: WorkPoolRun) {
+    async describeMessageAssignment(run: WorkPoolRun) {
       return await runAsSystem(
         "read the work pool authorization for a direct Bot report",
-        async () => Boolean(await messageAssignment(prisma, run)),
+        async () => (await messageAssignment(prisma, run))?.entry.itemId,
       );
+    },
+    async ownerReferences(itemId: string, signal: AbortSignal) {
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(4_000)]);
+      const item = await provider.read(itemId, deadline).catch(() => null);
+      if (!item) return;
+      const root = githubWorkReference(item.url);
+      const repository = item.repository?.toLowerCase();
+      const references: WorkPoolReference[] = root ? [{ ...root, title: item.title }] : [];
+      const lookup = provider.readOwnerReference?.bind(provider);
+      if (lookup && repository) {
+        const linked = new Map<string, NonNullable<typeof root>>();
+        for (const source of [item.body, ...item.comments.map(({ body }) => body)]) {
+          for (const url of markdownLinks(source)) {
+            const reference = githubWorkReference(url);
+            if (
+              reference &&
+              (reference.repository === repository ||
+                Object.hasOwn(config.repositories, reference.repository))
+            )
+              linked.set(workPoolReferenceId(reference), reference);
+          }
+        }
+        if (root) linked.delete(workPoolReferenceId(root));
+        const related = await Promise.allSettled(
+          [...linked.values()].slice(0, 8).map((reference) => lookup(reference, deadline)),
+        );
+        for (const result of related) {
+          if (result.status === "fulfilled" && result.value) references.push(result.value);
+        }
+      }
+      return { root, repository, references, itemTitle: item.title };
     },
     async describeAssignment(run: WorkPoolRun, bindingId?: string) {
       if (run.spaceId !== config.spaceId) return undefined;
@@ -849,7 +882,7 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
         const actor = await authorizedBoardRun(prisma, run);
         if (!actor) return undefined;
         const entry = await assignment(prisma, run, bindingId, actor);
-        return { runId: entry?.runId ?? undefined };
+        return { runId: entry?.runId ?? undefined, itemId: entry?.itemId };
       }).catch((error: unknown) => {
         logger.warn("Could not load work pool access", {
           "run.id": run.id,

@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import type { WorkPoolReferenceKey } from "@rakazo/core";
 import { markdownLinks } from "@rakazo/core/markdown-links";
 import type { WorkPoolConfig } from "./work-pool-config.js";
 import type {
@@ -180,6 +181,32 @@ export class GitHubWorkPool implements WorkPoolProvider {
       stageField: this.config.stageField,
       ownerField: this.config.ownerField,
     };
+  }
+
+  async readOwnerReference(reference: WorkPoolReferenceKey, signal: AbortSignal) {
+    const { repository, type, number } = reference;
+    const [owner, name] = repository.split("/");
+    const field = type === "pull" ? "pullRequest" : "issue";
+    const data = await this.request<{
+      repository: {
+        nameWithOwner: string;
+        target: { number: number; title: string } | null;
+      } | null;
+    }>(
+      `query WorkPoolReference($owner: String!, $name: String!, $number: Int!) {
+        repository(owner: $owner, name: $name) {
+          nameWithOwner
+          target: ${field}(number: $number) { number title }
+        }
+      }`,
+      { owner, name, number },
+      signal,
+    );
+    const found = data.repository;
+    if (found?.nameWithOwner.toLowerCase() !== repository || found.target?.number !== number)
+      return;
+    const title = this.redactText(found.target.title).slice(0, 300).trim();
+    if (title) return { ...reference, title };
   }
 
   private async request<T>(
@@ -508,9 +535,13 @@ export class GitHubWorkPool implements WorkPoolProvider {
     });
   }
 
+  private redactText(text: string) {
+    return text.replaceAll(this.#token, "[redacted]");
+  }
+
   private redact(item: WorkPoolItem) {
     // Clone only normalized facts, stripping exact credential echoes from remote text.
-    const redact = (text: string) => text.replaceAll(this.#token, "[redacted]");
+    const redact = (text: string) => this.redactText(text);
     const redactComments = (comments: WorkPoolComment[]) =>
       comments.map((comment) => ({
         ...comment,

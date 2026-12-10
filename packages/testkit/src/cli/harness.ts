@@ -424,8 +424,22 @@ async function main() {
         ? (await import("../run-status-fixture.js")).runStatusFixture()
         : undefined;
     const t3Fixture = t3SessionFixture();
+    const ownerReplayFile = process.env.OWNER_MESSAGE_REPLAY_CASES;
+    if (
+      ownerReplayFile &&
+      (ci || container || sandboxProvider !== "fake" || process.env.E2E_POSTGRES !== "local")
+    ) {
+      throw new Error("Owner message replay requires the local offline harness");
+    }
+    const ownerReplay = ownerReplayFile
+      ? await (await import("../owner-message-replay.js")).ownerMessageReplay(
+          ownerReplayFile,
+          reportDir,
+        )
+      : undefined;
     const handles = await createApp({
       ...scriptedFixture,
+      ...ownerReplay?.overrides,
       mcpAllowPrivateEndpoint: true,
       localT3Probe: async () => true,
       databaseUrl,
@@ -449,7 +463,7 @@ async function main() {
         }
         activeRequests += 1;
         try {
-          return await handles.app.fetch(request);
+          return (await ownerReplay?.route(request, handles)) ?? (await handles.app.fetch(request));
         } finally {
           activeRequests -= 1;
           if (activeRequests === 0) {
@@ -520,6 +534,7 @@ async function main() {
         await new Promise<void>((resolve) => requestWaiters.add(resolve));
       }
       await handles.stop().catch((error) => cleanupErrors.push(error));
+      await ownerReplay?.stop().catch((error) => cleanupErrors.push(error));
       for (let index = 0; index < computers.length; index += 4) {
         const results = await Promise.allSettled(
           computers.slice(index, index + 4).map((computer) =>

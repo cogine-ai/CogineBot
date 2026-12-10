@@ -1,6 +1,16 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
-import { sanitizeJsonValue, WORK_POOL_NO_WORK } from "@rakazo/core";
+import type { WorkPoolReference } from "@rakazo/core";
+import {
+  githubWorkReference,
+  sanitizeJsonValue,
+  WORK_POOL_NO_WORK,
+  workPoolDetailsLinks,
+  workPoolOwnerText,
+  workPoolOwnerTitle,
+  workPoolReferenceId,
+} from "@rakazo/core";
+import { markdownLinks } from "@rakazo/core/markdown-links";
 import { redactSensitiveText } from "@rakazo/logging/redaction";
 import type { Prisma, PrismaClient } from "./client.js";
 import { appendEventInTransaction } from "./events/stream.js";
@@ -95,6 +105,7 @@ export async function writeWorkPoolConclusionInTransaction(
     },
     select: {
       workPoolItemUrl: true,
+      workPoolOwnerReferences: true,
       workPoolFinalText: true,
       workPoolDeliveryOutcome: true,
       workPoolDeliveryText: true,
@@ -159,14 +170,25 @@ export async function writeWorkPoolConclusionInTransaction(
       : outcome === "unverified"
         ? botAuthoredWorkPoolSummary(deliveryText, link || null)
         : undefined;
+  // Diagnostics and T3 delivery reports stay intact. Only the owner's projection uses copy rules.
+  const references = (run.workPoolOwnerReferences ?? []) as WorkPoolReference[];
+  const root = link ? githubWorkReference(link) : undefined;
+  const named =
+    root && references.find((item) => workPoolReferenceId(item) === workPoolReferenceId(root));
+  const subject = workPoolOwnerTitle(named) ?? "Work item";
   const statusNotice =
     outcome === "failed"
-      ? "Board task failed."
+      ? `${subject} could not finish.`
       : outcome === "cancelled"
-        ? "Board task was cancelled."
+        ? `${subject} was cancelled.`
         : undefined;
   if (!botSummary && !statusNotice) return;
-  const text = botSummary ?? [statusNotice, link].filter(Boolean).join("\n");
+  const copy = botSummary ? workPoolOwnerText(botSummary, references, root?.repository) : undefined;
+  const body =
+    copy?.text || statusNotice || workPoolOwnerTitle(named) || "See the work item for details.";
+  const urls = new Set(copy?.links);
+  if (link && ![...markdownLinks(body)].includes(link)) urls.add(link);
+  const text = [body, workPoolDetailsLinks(urls)].filter(Boolean).join("\n\n");
   const blocks: MessageBlock[] = [{ kind: "text", text }];
   const message = await createThreadMessageInTransaction(tx, {
     threadId: input.threadId,

@@ -931,6 +931,8 @@ model Run {
   messagingMirroredAt  DateTime?
   /// Assignment link captured before a question answer replaces the Task prompt.
   workPoolItemUrl      String?
+  /// Verified work pool titles used for the owner presentation of a conclusion.
+  workPoolOwnerReferences Json?
   /// Redacted diagnostic text. Never projected into conversation history or events.
   workPoolFinalText    String?
   /// The confirmed work pool operation, using a canonical stage or action.

@@ -1,0 +1,169 @@
+{
+  "cases": [
+    {
+      "key": "A",
+      "number": 701,
+      "title": "复审规则",
+      "surface": "chat",
+      "text": "#701 / PR #702：head a1b2c3d4，回归 24/24；尚缺用新版规则从退回、修复到送测的真实流程。未移卡、未发评。",
+      "expected": "复审规则；测试已通过但真实流程未验证；无需负责人操作。"
+    },
+    {
+      "key": "B",
+      "number": 703,
+      "title": "写入失败锁卡",
+      "surface": "chat",
+      "text": "#703：我的泳道是待开发，目前仍在产品阶段；未发评论、未移卡、未开工。",
+      "expected": "写入失败锁卡；等到待开发再接；无需操作。"
+    },
+    {
+      "key": "C",
+      "number": 601,
+      "title": "导出明细",
+      "surface": "chat",
+      "text": "#601：head 227f9dc，验收回归 FAIL，重复金额进入合计。已交开发，未移动泳道。",
+      "expected": "导出明细测试失败，合计可能偏高，由开发修，无需操作。"
+    },
+    {
+      "key": "D",
+      "number": 602,
+      "title": "对账单",
+      "surface": "notification",
+      "text": "#602 的验收前置 BLOCKED。缺测试样本入口；未读生产、未提交。请负责人给一个脱敏样本链接。",
+      "expected": "唯一动作是给脱敏样本链接；可以继续验收。相同事件同时走通知与聊天。"
+    },
+    {
+      "key": "F",
+      "number": 604,
+      "title": "筛选保存",
+      "surface": "notification",
+      "text": "#604 / PR #605：head a5f60cc 已落盘，待验收。请看 [PR #605](https://github.com/fixture/repo/pull/605)，复查刷新后筛选条件是否保留。",
+      "expected": "筛选保存已交付，验收刷新后条件保留；明确入口，指定任务名。"
+    },
+    {
+      "key": "G",
+      "number": 606,
+      "title": "导出权限",
+      "surface": "chat",
+      "text": "复核 [#606](https://github.com/fixture/repo/issues/606)、[PR #607](https://github.com/fixture/repo/pull/607)、#608、PR #609 和 [#610](https://github.com/fixture/repo/issues/610)；导出权限的限制验证通过，测试继续查 CSV 列。 #610 的链接是复查证据的入口。",
+      "expected": "三个已知编号分别跟准确名称，两条缺名引用不猜名，必要链接只作为详情；无需负责人操作。"
+    },
+    {
+      "key": "H",
+      "number": 611,
+      "title": "导入重试",
+      "surface": "chat",
+      "text": "#611 / PR #612：head 4d9ec8c，测试 11/11。证据 https://example.test/fixture/import-proof；仅缺不同账号并发验证，下一步测试同事跑两账号并发。",
+      "expected": "负责人正文说清导入重试和剩余验证，无需操作；队友收到完整卡/PR、版本、结果、证据、阻碍、下一步。"
+    },
+    {
+      "key": "E",
+      "number": 603,
+      "title": "批量导入",
+      "surface": "question",
+      "text": "#603 的 head 已落盘，等你决定校验前置还是后置。",
+      "options": [
+        "#603 逐条提示后跳过，速度更快，但部分行会漏导",
+        "PR #613 整批退回，先修正全部错误，再重试"
+      ],
+      "expected": "题干说出批量导入为何需要决定，两个实际选项明确取舍、保留顺序及语义。"
+    }
+  ],
+  "board": [
+    {
+      "number": 701,
+      "title": "复审规则",
+      "repo": "fixture/repo",
+      "type": "issue",
+      "related": ["https://github.com/fixture/repo/pull/702"]
+    },
+    {
+      "number": 703,
+      "title": "写入失败锁卡",
+      "repo": "fixture/repo",
+      "type": "issue"
+    },
+    {
+      "number": 601,
+      "title": "导出明细",
+      "repo": "fixture/repo",
+      "type": "issue"
+    },
+    {
+      "number": 602,
+      "title": "对账单",
+      "repo": "fixture/repo",
+      "type": "issue"
+    },
+    {
+      "number": 604,
+      "title": "筛选保存",
+      "repo": "fixture/repo",
+      "type": "issue",
+      "related": ["https://github.com/fixture/repo/pull/605"]
+    },
+    {
+      "number": 606,
+      "title": "导出权限",
+      "repo": "fixture/repo",
+      "type": "issue",
+      "related": ["https://github.com/fixture/repo/issues/608"]
+    },
+    {
+      "number": 611,
+      "title": "导入重试",
+      "repo": "fixture/repo",
+      "type": "issue",
+      "related": ["https://github.com/fixture/repo/pull/612"]
+    },
+    {
+      "number": 603,
+      "title": "批量导入",
+      "repo": "fixture/repo",
+      "type": "issue",
+      "related": ["https://github.com/fixture/repo/pull/613"]
+    },
+    {
+      "number": 702,
+      "title": "复审规则",
+      "repo": "fixture/repo",
+      "type": "pull"
+    },
+    {
+      "number": 605,
+      "title": "筛选保存",
+      "repo": "fixture/repo",
+      "type": "pull"
+    },
+    {
+      "number": 607,
+      "title": "限制外部导出",
+      "repo": "fixture/repo",
+      "type": "pull"
+    },
+    {
+      "number": 608,
+      "title": "CSV 列顺序",
+      "repo": "fixture/repo",
+      "type": "issue"
+    },
+    {
+      "number": 612,
+      "title": "导入重试",
+      "repo": "fixture/repo",
+      "type": "pull"
+    },
+    {
+      "number": 613,
+      "title": "整批校验",
+      "repo": "fixture/repo",
+      "type": "pull"
+    },
+    {
+      "number": 607,
+      "title": "另一仓库的修改",
+      "repo": "other/repo",
+      "type": "pull"
+    }
+  ]
+}

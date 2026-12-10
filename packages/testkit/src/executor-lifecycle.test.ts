@@ -173,7 +173,7 @@ describeIntegration("run executor lifecycle", () => {
           blocks: [
             {
               kind: "text",
-              text: `${ended.workPoolFinalText}\n${poolIssue}`,
+              text: `${ended.workPoolFinalText}\n\n[Work item details](<${poolIssue}>)`,
             },
           ],
         },
@@ -188,8 +188,8 @@ describeIntegration("run executor lifecycle", () => {
 
   it.each([
     { outcome: "completed", conclusion: "The requested update is ready." },
-    { outcome: "failed", conclusion: "Board task failed." },
-    { outcome: "cancelled", conclusion: "Board task was cancelled." },
+    { outcome: "failed", conclusion: "Work item could not finish." },
+    { outcome: "cancelled", conclusion: "Work item was cancelled." },
   ] as const)(
     "keeps one pool conclusion and private diagnostics on $outcome",
     async ({ outcome, conclusion }) => {
@@ -277,7 +277,7 @@ describeIntegration("run executor lifecycle", () => {
       ).toMatchObject([
         {
           id: ended.workPoolConclusionMessageId,
-          blocks: [{ kind: "text", text: expect.stringContaining("Board task was cancelled.") }],
+          blocks: [{ kind: "text", text: expect.stringContaining("Work item was cancelled.") }],
         },
       ]);
     } finally {

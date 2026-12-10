@@ -115,6 +115,8 @@ const AskMessageBlock = z.object({
   /** The pending card presents an exact list of connector actions. */
   approvalScope: z.literal("connector_batch").optional(),
   detail: z.string().optional(),
+  /** Related work links whose destinations are kept out of question and choice labels. */
+  workPoolLinks: z.array(z.url()).max(12).optional(),
   /** Full displayable arguments for this approval effect. The client reveals them on demand. */
   approvalDetails: z.string().optional(),
   /** This approval requires the full detail to be available on screen. */

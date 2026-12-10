@@ -18,6 +18,7 @@ import {
   resolveAskUserCardAnswer,
   selectedAskActionLabel,
   WebsiteLoginAnswerUnconfirmed,
+  workPoolDetailsLinks,
 } from "@rakazo/core";
 import { Button, Checkbox, Input, Switch } from "@rakazo/ui-web";
 import { ShieldCheck, Sparkles } from "lucide-react";
@@ -403,6 +404,11 @@ export function AskCard({
         <pre className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-[1.7] text-muted-foreground">
           {block.detail}
         </pre>
+      ) : null}
+      {block.workPoolLinks?.length ? (
+        <div className="mt-3 text-sm">
+          <ChatMarkdown>{workPoolDetailsLinks(block.workPoolLinks)}</ChatMarkdown>
+        </div>
       ) : null}
       {approvalActions && block.approvalDetails ? (
         <details

@@ -1,5 +1,6 @@
 import { Checkbox, Column, Host } from "@expo/ui";
 import { useAskUserBatch } from "@rakazo/chat-ui/ask-user-batch";
+import { ChatMarkdown } from "@rakazo/chat-ui/native";
 import type { MessageBlock, WebsiteLoginAnswer } from "@rakazo/contracts";
 import type { WebsiteLoginAnswerUnconfirmed } from "@rakazo/core";
 import {
@@ -9,6 +10,7 @@ import {
   isSecretAskBlock,
   multipleAskChoiceAnswer,
   selectedAskActionLabel,
+  workPoolDetailsLinks,
 } from "@rakazo/core";
 import { useRef, useState } from "react";
 import { Alert, StyleSheet, Text, TextInput, View } from "react-native";
@@ -173,6 +175,7 @@ export function ChoiceAskCard({
   actionProps?: MessageActionProps;
 }) {
   const tokens = useMobileTokens();
+  const colorScheme = useResolvedAppearance();
   const { t } = useI18n();
   const actions = ask.actions ?? [];
   const approval = isApprovalAskBlock(ask);
@@ -219,6 +222,13 @@ export function ChoiceAskCard({
         >
           {ask.detail}
         </Text>
+      ) : null}
+      {ask.workPoolLinks?.length ? (
+        <View style={{ marginTop: 8 }}>
+          <ChatMarkdown palette={tokens} colorScheme={colorScheme}>
+            {workPoolDetailsLinks(ask.workPoolLinks)}
+          </ChatMarkdown>
+        </View>
       ) : null}
       {approval && ask.approvalDetails ? <ApprovalDetails detail={ask.approvalDetails} /> : null}
       {ask.status === "answered" ? (

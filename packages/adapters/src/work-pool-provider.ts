@@ -1,3 +1,5 @@
+import type { WorkPoolReference, WorkPoolReferenceKey } from "@rakazo/core";
+
 export type WorkPoolComment = {
   id: string;
   author: string;
@@ -93,6 +95,11 @@ export type WorkPoolItem = {
 export interface WorkPoolProvider {
   list(signal: AbortSignal): Promise<WorkPoolItem[]>;
   read(itemId: string, signal: AbortSignal): Promise<WorkPoolItem | null>;
+  /** Read a reference already linked from the verified assigned item. */
+  readOwnerReference?(
+    reference: WorkPoolReferenceKey,
+    signal: AbortSignal,
+  ): Promise<WorkPoolReference | undefined>;
   stages(signal: AbortSignal): Promise<readonly string[]>;
   commentSubject(
     itemId: string,
