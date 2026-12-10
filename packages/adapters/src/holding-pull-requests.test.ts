@@ -5,7 +5,20 @@ import {
 } from "./holding-pull-requests.js";
 
 const url = "https://github.com/fixture-owner/fixture-repo/pull/42";
+const otherUrl = "https://github.com/fixture-owner/fixture-repo/pull/43";
+const space = "fixture-space";
+const otherSpace = "other-fixture-space";
 const sha = "a".repeat(40);
+
+function pull(number: number, { id = number, merged = false, headSha = sha } = {}) {
+  return Response.json({
+    id,
+    number,
+    state: merged ? "closed" : "open",
+    merged,
+    head: { sha: headSha },
+  });
+}
 
 it("normalizes a GitHub pull request and rejects unrelated destinations", () => {
   expect(normalizeHoldingPullRequestUrl(`${url}/checks?tab=all`)).toBe(url);
@@ -18,7 +31,7 @@ it("normalizes a GitHub pull request and rejects unrelated destinations", () => 
   ).toBeUndefined();
 });
 
-it("refreshes GitHub checks states and stops fetching after merge", async () => {
+it("refreshes GitHub check states and checks merged pull requests less often", async () => {
   let now = 0;
   let conclusion: string | null = null;
   let legacyStatus = "pending";
@@ -26,12 +39,7 @@ it("refreshes GitHub checks states and stops fetching after merge", async () => 
   const fetchImpl = vi.fn<typeof fetch>(async (input) => {
     const path = new URL(String(input)).pathname;
     if (path.endsWith("/pulls/42")) {
-      return Response.json({
-        number: 42,
-        state: merged ? "closed" : "open",
-        merged,
-        head: { sha },
-      });
+      return pull(42, { merged });
     }
     if (path.endsWith(`/commits/${sha}/check-runs`)) {
       return Response.json({
@@ -43,74 +51,108 @@ it("refreshes GitHub checks states and stops fetching after merge", async () => 
     return Response.json({ total_count: 1, state: legacyStatus });
   });
   const read = createHoldingPullRequestReader({ fetchImpl, now: () => now });
-  expect(read(url)).toEqual({ url, number: 42, status: undefined });
-  read(url);
+  expect(read(url, space)).toEqual({ url, number: 42, status: undefined });
+  read(url, space);
   expect(fetchImpl).toHaveBeenCalledTimes(1);
-  await vi.waitFor(() => expect(read(url)?.status).toBe("checks_running"));
+  await vi.waitFor(() => expect(read(url, space)?.status).toBe("checks_running"));
   expect(fetchImpl).toHaveBeenCalledTimes(3);
 
   now += 3 * 60_000;
   conclusion = "success";
   legacyStatus = "failure";
-  await vi.waitFor(() => expect(read(url)?.status).toBe("checks_failed"));
+  await vi.waitFor(() => expect(read(url, space)?.status).toBe("checks_failed"));
 
   now += 3 * 60_000;
   legacyStatus = "success";
-  await vi.waitFor(() => expect(read(url)?.status).toBe("checks_passed"));
+  await vi.waitFor(() => expect(read(url, space)?.status).toBe("checks_passed"));
 
   now += 3 * 60_000;
   merged = true;
-  await vi.waitFor(() => expect(read(url)?.status).toBe("merged"));
+  await vi.waitFor(() => expect(read(url, space)?.status).toBe("merged"));
   expect(fetchImpl).toHaveBeenCalledTimes(10);
-  now += 30 * 60_000;
-  expect(read(url)?.status).toBe("merged");
+  now += 14 * 60_000;
+  expect(read(url, space)?.status).toBe("merged");
   expect(fetchImpl).toHaveBeenCalledTimes(10);
 });
 
-it("backs off globally during rate limiting and keeps check status absent when no check ran", async () => {
+it("honors shared quota exhaustion and omits status when no checks ran", async () => {
   let now = 0;
   const fetchImpl = vi.fn<typeof fetch>();
   fetchImpl.mockResolvedValueOnce(
-    new Response(null, { status: 429, headers: { "retry-after": "240" } }),
+    new Response(null, {
+      status: 429,
+      headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "240" },
+    }),
   );
   const read = createHoldingPullRequestReader({ fetchImpl, now: () => now });
-  expect(read(url)?.status).toBeUndefined();
+  expect(read(url, space)?.status).toBeUndefined();
   await new Promise<void>((resolve) => setImmediate(resolve));
   now += 3 * 60_000;
-  const second = url.replace(/42$/, "43");
-  expect(read(second)?.status).toBeUndefined();
+  expect(read(otherUrl, otherSpace)?.status).toBeUndefined();
   expect(fetchImpl).toHaveBeenCalledTimes(1);
 
   fetchImpl
-    .mockResolvedValueOnce(
-      Response.json({ number: 43, state: "open", merged: false, head: { sha } }),
-    )
+    .mockResolvedValueOnce(pull(43))
     .mockResolvedValueOnce(Response.json({ total_count: 0, check_runs: [] }))
     .mockResolvedValueOnce(Response.json({ total_count: 0, state: "pending" }));
   now += 60_000;
-  expect(read(second)?.status).toBeUndefined();
+  expect(read(otherUrl, otherSpace)?.status).toBeUndefined();
   await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(4));
-  expect(read(second)?.status).toBeUndefined();
+  expect(read(otherUrl, otherSpace)?.status).toBeUndefined();
 });
 
 it("does not show a previous head's passed checks after discovering a new head", async () => {
   let now = 0;
   const fetchImpl = vi
     .fn<typeof fetch>()
-    .mockResolvedValueOnce(
-      Response.json({ number: 42, state: "open", merged: false, head: { sha } }),
-    )
+    .mockResolvedValueOnce(pull(42))
     .mockResolvedValueOnce(Response.json({ total_count: 0, check_runs: [] }))
     .mockResolvedValueOnce(Response.json({ total_count: 1, state: "success" }));
   const read = createHoldingPullRequestReader({ fetchImpl, now: () => now });
-  await vi.waitFor(() => expect(read(url)?.status).toBe("checks_passed"));
+  await vi.waitFor(() => expect(read(url, space)?.status).toBe("checks_passed"));
   fetchImpl
-    .mockResolvedValueOnce(
-      Response.json({ number: 42, state: "open", merged: false, head: { sha: "b".repeat(40) } }),
-    )
+    .mockResolvedValueOnce(pull(42, { headSha: "b".repeat(40) }))
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
     .mockResolvedValueOnce(new Response(null, { status: 503 }));
   now += 3 * 60_000;
-  await vi.waitFor(() => expect(read(url)?.status).toBeUndefined());
+  await vi.waitFor(() => expect(read(url, space)?.status).toBeUndefined());
   expect(fetchImpl).toHaveBeenCalledTimes(6);
+});
+
+it("keeps a slow or rate-limited space from occupying another space's refresh capacity", async () => {
+  let finishSlowRead: (response: Response) => void = () => undefined;
+  const slowRead = new Promise<Response>((resolve) => {
+    finishSlowRead = resolve;
+  });
+  const thirdUrl = "https://github.com/fixture-owner/fixture-repo/pull/44";
+  const fetchImpl = vi
+    .fn<typeof fetch>()
+    .mockReturnValueOnce(slowRead)
+    .mockResolvedValueOnce(pull(43, { merged: true }))
+    .mockResolvedValueOnce(pull(44, { merged: true }));
+  const read = createHoldingPullRequestReader({ fetchImpl, now: () => 0 });
+  read(url, space);
+  read(otherUrl, space);
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(read(otherUrl, otherSpace)?.status).toBe("merged"));
+  finishSlowRead(new Response(null, { status: 429, headers: { "retry-after": "240" } }));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(read(thirdUrl, space)?.status).toBeUndefined();
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(read(thirdUrl, otherSpace)?.status).toBe("merged"));
+});
+
+it("revalidates a merged link and drops its badge if the PR identity has changed", async () => {
+  let now = 0;
+  const fetchImpl = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(pull(42, { merged: true }))
+    .mockResolvedValueOnce(pull(42, { id: 100 }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }));
+  const read = createHoldingPullRequestReader({ fetchImpl, now: () => now });
+  await vi.waitFor(() => expect(read(url, space)?.status).toBe("merged"));
+  now += 15 * 60_000;
+  await vi.waitFor(() => expect(read(url, space)?.status).toBeUndefined());
+  expect(fetchImpl).toHaveBeenCalledTimes(4);
 });

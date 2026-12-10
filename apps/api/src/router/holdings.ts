@@ -146,7 +146,7 @@ export function createHoldingRoutes({
         t3Session: sessions.get(row.id),
         pullRequest:
           row.status === "open" && row.kind !== "standing" && row.pullRequestUrl
-            ? readHoldingPullRequest(row.pullRequestUrl)
+            ? readHoldingPullRequest(row.pullRequestUrl, actor.spaceId)
             : undefined,
       }));
     }),
