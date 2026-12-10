@@ -33,6 +33,10 @@ const MERGED_MAX_AGE_MS = 30 * 60_000;
 const MAX_BACKOFF_MS = 60 * 60_000;
 const MAX_ENTRIES = 256;
 const MAX_PENDING = 4;
+const REFRESH_BURST = 4;
+// A refresh uses at most three requests. Refill ten refresh slots per hour after the initial burst.
+const REFRESH_BUDGET_INTERVAL_MS = 6 * 60_000;
+const SHARED_GITHUB_QUOTA_RESERVE = 15;
 
 export type HoldingPullRequestReader = (
   urls: readonly string[],
@@ -76,6 +80,17 @@ export function createHoldingPullRequestReader({
   const refreshingSpaces = new Set<string>();
   const spaces = new Map<string, SpaceRefresh>();
   let quotaResetsAt = 0;
+  const maxBudgetMs = REFRESH_BURST * REFRESH_BUDGET_INTERVAL_MS;
+  let refreshBudgetMs = maxBudgetMs;
+  let budgetUpdatedAt = now();
+
+  function hasRefreshBudget(at: number) {
+    if (at > budgetUpdatedAt) {
+      refreshBudgetMs = Math.min(maxBudgetMs, refreshBudgetMs + (at - budgetUpdatedAt));
+      budgetUpdatedAt = at;
+    }
+    return refreshBudgetMs >= REFRESH_BUDGET_INTERVAL_MS;
+  }
 
   function blockedUntil(spaceId: string) {
     return Math.max(quotaResetsAt, spaces.get(spaceId)?.backoffUntil ?? 0);
@@ -89,22 +104,25 @@ export function createHoldingPullRequestReader({
   }
 
   async function get(path: string, spaceId: string, signal: AbortSignal): Promise<unknown> {
+    if (now() < blockedUntil(spaceId))
+      throw new Error("Public pull request status is rate-limited");
     const response = await fetchImpl(`https://api.github.com${path}`, {
       headers: { accept: "application/vnd.github+json" },
       redirect: "error",
       signal,
     });
     const at = now();
-    const quotaExhausted = response.headers.get("x-ratelimit-remaining") === "0";
-    // GitHub's primary quota for anonymous requests belongs to the server's IP.
-    if (quotaExhausted) {
+    const remaining = Number.parseInt(response.headers.get("x-ratelimit-remaining") ?? "", 10);
+    const reserveReached = remaining <= SHARED_GITHUB_QUOTA_RESERVE;
+    // Anonymous quota is shared by outbound IP. Leave capacity for interactive GitHub operations.
+    if (reserveReached) {
       const resetAt = Number(response.headers.get("x-ratelimit-reset")) * 1000;
       quotaResetsAt = Math.max(
         quotaResetsAt,
         Math.min(resetAt || at + REFRESH_MS, at + MAX_BACKOFF_MS),
       );
     }
-    if (!quotaExhausted && (response.status === 429 || response.status === 403)) {
+    if (!reserveReached && (response.status === 429 || response.status === 403)) {
       const retryMs = Number(response.headers.get("retry-after")) * 1000;
       const until = Math.max(
         spaces.get(spaceId)?.backoffUntil ?? 0,
@@ -130,8 +148,6 @@ export function createHoldingPullRequestReader({
     }
     if (pr.merged) return "merged";
     if (pr.state === "closed") return undefined;
-    if (now() < blockedUntil(spaceId))
-      throw new Error("Public pull request status is rate-limited");
     const commit = `${root}/commits/${pr.head.sha}`;
     const [checkRuns, commitStatus] = await Promise.allSettled([
       get(`${commit}/check-runs?per_page=100`, spaceId, signal).then((result) =>
@@ -170,7 +186,8 @@ export function createHoldingPullRequestReader({
     const canRefresh =
       at >= blockedUntil(spaceId) &&
       refreshingSpaces.size < MAX_PENDING &&
-      !refreshingSpaces.has(spaceId);
+      !refreshingSpaces.has(spaceId) &&
+      hasRefreshBudget(at);
     const after = spaces.get(spaceId)?.lastUrl ?? "";
     let first: Target | undefined;
     let next: Target | undefined;
@@ -208,6 +225,7 @@ export function createHoldingPullRequestReader({
     }
     const current = entry;
     current.pending = true;
+    refreshBudgetMs -= REFRESH_BUDGET_INTERVAL_MS;
     refreshingSpaces.add(spaceId);
     updateSpace(spaceId, { lastUrl: target.url });
     void load(target, current, spaceId)

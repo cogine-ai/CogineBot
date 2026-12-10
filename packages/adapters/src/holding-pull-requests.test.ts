@@ -184,9 +184,55 @@ it("rotates through all open pull requests even when earlier entries expire", as
   for (let index = 0; index < urls.length; index++) {
     read(index % 2 ? reversed : urls, space);
     await new Promise<void>((resolve) => setImmediate(resolve));
-    now += 15_000;
+    now += 6 * 60_000;
   }
   expect(requested).toEqual(numbers);
   const last = urls.at(-1)!;
   expect(read(urls, space).get(last)?.status).toBe("checks_passed");
+});
+
+it("paces cumulative GitHub reads across Spaces and refills the budget over time", async () => {
+  let now = 0;
+  const numbers = [42, 43, 44, 45, 46];
+  const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+    const path = new URL(String(input)).pathname;
+    const match = /\/pulls\/(\d+)$/.exec(path);
+    if (match) return pull(Number(match[1]));
+    return path.endsWith("/check-runs")
+      ? Response.json({ total_count: 0, check_runs: [] })
+      : Response.json({ total_count: 1, state: "success" });
+  });
+  const read = readOne({ fetchImpl, now: () => now });
+  for (const number of numbers) {
+    read(url.replace(/42$/, String(number)), `${space}-${number}`);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    now += 15_000;
+  }
+  expect(fetchImpl).toHaveBeenCalledTimes(12);
+  now = 6 * 60_000;
+  await vi.waitFor(() =>
+    expect(read(url.replace(/42$/, "46"), `${space}-46`)?.status).toBe("checks_passed"),
+  );
+  expect(fetchImpl).toHaveBeenCalledTimes(15);
+});
+
+it("leaves reported anonymous quota available for other GitHub workflows", async () => {
+  let now = 0;
+  const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+    new Response(
+      JSON.stringify({ id: 42, number: 42, state: "open", merged: false, head: { sha } }),
+      {
+        headers: { "x-ratelimit-remaining": "15", "x-ratelimit-reset": "240" },
+      },
+    ),
+  );
+  const read = readOne({ fetchImpl, now: () => now });
+  read(url, space);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(read(otherUrl, otherSpace)?.status).toBeUndefined();
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  now = 240_000;
+  fetchImpl.mockResolvedValueOnce(pull(43, { merged: true }));
+  await vi.waitFor(() => expect(read(otherUrl, otherSpace)?.status).toBe("merged"));
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
 });
