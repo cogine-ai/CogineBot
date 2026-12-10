@@ -1,4 +1,5 @@
 import type { BotHoldingSummary, BotHoldingWaitKind } from "@rakazo/contracts";
+import { HOLDING_STAGE_NOTE_MAX } from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { buildHandoffWakePrompt } from "./holding-promise.js";
@@ -313,6 +314,7 @@ export async function addHoldingFromTool(
     userId: string;
     title: string;
     notes?: string;
+    stageNote?: string;
     forBotId?: string;
     threadId?: string | null;
     status?: string;
@@ -328,6 +330,9 @@ export async function addHoldingFromTool(
   if (title.length > TITLE_MAX) return { error: `title must be at most ${TITLE_MAX} characters.` };
   const notes = (input.notes ?? "").trim();
   if (notes.length > NOTES_MAX) return { error: `notes must be at most ${NOTES_MAX} characters.` };
+  const stageNote = input.stageNote?.replace(/\s+/gu, " ").trim() || null;
+  if (stageNote && stageNote.length > HOLDING_STAGE_NOTE_MAX)
+    return { error: `stageNote must be at most ${HOLDING_STAGE_NOTE_MAX} characters.` };
 
   const status = input.status === undefined ? "open" : input.status.trim();
   if (status !== "open" && status !== "parked") {
@@ -356,6 +361,7 @@ export async function addHoldingFromTool(
     title,
     status,
     notes,
+    stageNote,
     forBotId: input.forBotId?.trim() || null,
     threadId: input.threadId ?? null,
     nextWakeAt,
@@ -401,6 +407,7 @@ export async function updateHoldingFromTool(
     id: string;
     title?: string;
     status?: string;
+    stageNote?: string;
     next?: HoldingNextInput;
     pullRequestUrl?: string;
     /** Verified owner messages of the updating turn; they stay with the item for its later wakes. */
@@ -448,6 +455,9 @@ export async function updateHoldingFromTool(
   if (input.notes !== undefined && input.notes.trim().length > NOTES_MAX) {
     return { error: `notes must be at most ${NOTES_MAX} characters.` };
   }
+  const stageNote = input.stageNote?.replace(/\s+/gu, " ").trim() || null;
+  if (stageNote && stageNote.length > HOLDING_STAGE_NOTE_MAX)
+    return { error: `stageNote must be at most ${HOLDING_STAGE_NOTE_MAX} characters.` };
 
   let parsedNext: ParsedHoldingNext | undefined;
   if (input.next !== undefined) {
@@ -466,6 +476,7 @@ export async function updateHoldingFromTool(
     input.title === undefined &&
     input.status === undefined &&
     input.notes === undefined &&
+    input.stageNote === undefined &&
     !inPlace &&
     parsedNext === undefined &&
     input.pullRequestUrl === undefined &&
@@ -473,7 +484,7 @@ export async function updateHoldingFromTool(
   ) {
     return {
       error:
-        "Provide title, status, notes, appendNotes, replaceInNotes, next, pullRequestUrl, and/or t3ThreadIds to update.",
+        "Provide title, status, notes, stageNote, appendNotes, replaceInNotes, next, pullRequestUrl, and/or t3ThreadIds to update.",
     };
   }
 
@@ -481,13 +492,16 @@ export async function updateHoldingFromTool(
     const txOutcome = await inHoldingTransaction(deps.prisma, async (tx) => {
       const existing = await tx.scratchpadItem.findFirst({ where: scope });
       if (!existing) return { error: "Holding item not found." } as const;
+      if (stageNote && existing.kind === "standing")
+        return { error: "Use a held item for an owner progress note." } as const;
       const bindings = await ownT3Bindings(
         tx,
         { spaceId: input.spaceId, userId: input.userId, botId: input.botId },
         linked?.ids ?? [],
       );
       if ("error" in bindings) return bindings;
-      if (parsedNext?.hasTimer && input.status === undefined && existing.status !== "open") {
+      const needsOpen = parsedNext?.hasTimer && input.status === undefined;
+      if (needsOpen && existing.status !== "open") {
         return {
           error: 'Item is parked; pass status: "open" to schedule a next wake.',
         } as const;
@@ -497,11 +511,14 @@ export async function updateHoldingFromTool(
 
       const nextStatus = input.status?.trim() ?? existing.status;
       const parking = nextStatus === "parked";
+      const reopening = input.status !== undefined && !parking && existing.status === "parked";
+      const checkStatus = needsOpen || reopening;
 
       const data: Record<string, unknown> = {};
       if (input.title !== undefined) data.title = input.title.trim();
       if (input.status !== undefined) data.status = nextStatus;
       if (input.notes !== undefined) data.notes = input.notes.trim();
+      if (input.stageNote !== undefined) data.stageNote = stageNote;
       const ownerMessageIds =
         existing.kind === "standing"
           ? []
@@ -513,7 +530,7 @@ export async function updateHoldingFromTool(
         data.notes = edited.notes;
       }
 
-      if ((input.status !== undefined && parking) || parsedNext?.clear) {
+      if ((input.status !== undefined && parking) || reopening || parsedNext?.clear) {
         data.nextWakeAt = null;
         data.cadenceMinutes = null;
         data.missedPlans = 0;
@@ -538,11 +555,15 @@ export async function updateHoldingFromTool(
       if (input.pullRequestUrl !== undefined) data.pullRequestUrl = pullRequestUrl;
 
       const [updated] = await tx.scratchpadItem.updateManyAndReturn({
-        where: inPlace ? { ...scope, notes: existing.notes } : scope,
+        where: {
+          ...scope,
+          ...(inPlace && { notes: existing.notes }),
+          ...(checkStatus && { status: existing.status }),
+        },
         data,
       });
       if (!updated) {
-        if (!inPlace) return { error: "Holding item not found." } as const;
+        if (!inPlace && !checkStatus) return { error: "Holding item not found." } as const;
         return { retry: true } as const;
       }
       await linkT3Bindings(tx, bindings.bindingIds, updated.id);

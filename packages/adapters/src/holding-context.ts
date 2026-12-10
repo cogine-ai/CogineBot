@@ -8,6 +8,7 @@ export type HoldingContextItem = {
   title: string;
   status: string;
   notes: string;
+  stageNote?: string | null;
   kind?: string;
   nextWakeAt?: Date | null;
   wakeNote?: string;
@@ -68,6 +69,7 @@ export function formatHoldingContext(
       waitParts.push(escapePromptData(extra));
     }
     const detailParts: string[] = [];
+    if (item.stageNote) detailParts.push(`owner progress: ${escapePromptData(item.stageNote)}`);
     if (item.attentionAt) detailParts.push("stuck");
     if (waitParts.length > 0) detailParts.push(`waits: ${waitParts.join(" · ")}`);
     if (item.nextWakeAt) {
@@ -181,6 +183,7 @@ export type TaskItemRecord = {
   status: string;
   kind?: string;
   notes: string;
+  stageNote?: string | null;
   nextWakeAt?: Date | null;
   wakeNote?: string;
   closedOutcome?: string | null;
@@ -219,6 +222,7 @@ export function formatTaskItemRecord(
     "<task_item>",
     `Status: ${status}${item.attentionAt ? ", stuck" : ""}`,
   ];
+  if (item.stageNote) lines.push(`Owner progress: ${escapePromptData(item.stageNote)}`);
   if (item.nextWakeAt) {
     const wakeNote = item.wakeNote?.trim()
       ? ` (note: ${escapePromptData(item.wakeNote.trim())})`

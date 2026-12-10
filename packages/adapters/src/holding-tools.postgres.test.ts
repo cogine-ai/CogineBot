@@ -111,11 +111,13 @@ describePostgres("Holdings persistence, standing uniqueness, and handoffs (Postg
       botId: scope.botAId,
       userId: scope.userId,
       title: "Ship PR #42",
+      stageNote: "  Preparing the release.\n  ",
       next: { afterMinutes: 15, note: "check CI" },
     });
     expect("item" in added).toBe(true);
     if (!("item" in added)) return;
     expect(added.item.nextWakeAt).toBe("2026-12-06T12:15:00.000Z");
+    expect(added.item.stageNote).toBe("Preparing the release.");
 
     const retimed = await updateHoldingFromTool(deps, {
       spaceId: scope.spaceId,
@@ -127,6 +129,16 @@ describePostgres("Holdings persistence, standing uniqueness, and handoffs (Postg
     expect("item" in retimed).toBe(true);
     if (!("item" in retimed)) return;
     expect(retimed.item.nextWakeAt).toBe("2026-12-06T12:30:00.000Z");
+    expect(retimed.item.stageNote).toBe("Preparing the release.");
+
+    const cleared = await updateHoldingFromTool(deps, {
+      spaceId: scope.spaceId,
+      botId: scope.botAId,
+      userId: scope.userId,
+      id: added.item.id,
+      stageNote: "",
+    });
+    expect(cleared).toMatchObject({ item: { stageNote: null } });
 
     const closed = await closeHoldingFromTool(deps, {
       spaceId: scope.spaceId,

@@ -37,7 +37,14 @@ export function holdingProgress(
     const waitingOnPeer =
       item.waitKinds.includes("teammate") &&
       (!itemsWithPeerReceipts.has(item.id) || waitingPeers.has(item.id));
-    if (!running && !waitingOnOwner && !waitingOnPeer && !item.t3Session && !item.pullRequest)
+    if (
+      !running &&
+      !waitingOnOwner &&
+      !waitingOnPeer &&
+      !item.t3Session &&
+      !item.stageNote &&
+      !item.pullRequest
+    )
       return [];
     return [
       {
