@@ -30,6 +30,9 @@ vi.mock("@expo/ui", () => ({
     />
   ),
 }));
+vi.mock("@rakazo/chat-ui/native", () => ({
+  ChatMarkdown: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}));
 vi.mock("react-native", () => ({
   Alert: { alert: vi.fn() },
   StyleSheet: { create: (styles: object) => styles },

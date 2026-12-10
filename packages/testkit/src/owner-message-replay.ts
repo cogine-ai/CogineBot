@@ -10,6 +10,7 @@ import { runContinueJob } from "@rakazo/adapter-kit";
 import {
   createWorkPoolTools,
   deletePushToken,
+  dispatcherFetch,
   GitHubWorkPool,
   messageBot,
   PiAgentRuntime,
@@ -82,8 +83,8 @@ export async function ownerMessageReplay(file: string, reportDir: string) {
     string,
     { runId: string; promptHash?: string; boardTools?: string[] }
   >();
-  const modelRequests: Array<{ model: string; promptHash: string }> = [];
-  const pushes: Array<{ title: string; body: string }> = [];
+  const modelRequests: Array<{ model: string; promptHash: string; status?: number }> = [];
+  const pushes: Array<{ title: string; body: string; threadId: string }> = [];
   const configFile = `${reportDir}/owner-message-pool.json`;
   await writeFile(
     configFile,
@@ -161,8 +162,12 @@ export async function ownerMessageReplay(file: string, reportDir: string) {
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.origin === "https://exp.host" && url.pathname === "/--/api/v2/push/send") {
-      const { title, body } = JSON.parse(String(init?.body)) as { title: string; body: string };
-      pushes.push({ title, body });
+      const { title, body, tag } = JSON.parse(String(init?.body)) as {
+        title: string;
+        body: string;
+        tag: string;
+      };
+      pushes.push({ title, body, threadId: tag });
       return Response.json({ data: { status: "ok", id: "fixture-ticket" } });
     }
     if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))
@@ -177,18 +182,21 @@ export async function ownerMessageReplay(file: string, reportDir: string) {
             throw new Error("Model is outside the isolated replay endpoint");
           if (url.pathname === endpoint.pathname && typeof init?.body === "string") {
             const payload = JSON.parse(init.body);
-            modelRequests.push({
+            const request: (typeof modelRequests)[number] = {
               model: payload.model,
               promptHash: createHash("sha256")
                 .update(JSON.stringify(payload.messages))
                 .digest("hex"),
-            });
-            return originalFetch(input, {
+            };
+            modelRequests.push(request);
+            const response = await dispatcherFetch(input, {
               ...init,
               body: JSON.stringify({ ...payload, temperature: 0, seed: 7813 }),
             });
+            request.status = response.status;
+            return response;
           }
-          return originalFetch(input, init);
+          return dispatcherFetch(input, init);
         },
       })
     : new (class extends ScriptedAgentRuntime {
@@ -246,7 +254,7 @@ export async function ownerMessageReplay(file: string, reportDir: string) {
           yield* super.run({ ...request, script }, context);
         }
       })();
-  let botId: string;
+  const testers = new Map<string, { botId: string; threadId: string }>();
   let reviewerThreadId: string;
   let dispatcherId: string;
   let fixtureUserId: string | undefined;
@@ -295,14 +303,17 @@ export async function ownerMessageReplay(file: string, reportDir: string) {
               },
               include: { thread: true },
             });
-          botId = (await createBot("Testing", "testing")).id;
+          for (const sample of cases) {
+            const tester = await createBot("Testing", "testing");
+            testers.set(sample.key, { botId: tester.id, threadId: tester.thread!.id });
+          }
           dispatcherId = (await createBot("Dispatcher", "review")).id;
           reviewerThreadId = (await createBot("Reviewer", "review")).thread!.id;
           const ordinaryBotId = (await createBot("Ordinary", "testing")).id;
           await savePushToken(process.env.DATA_DIR!, user.id, "ExponentPushToken[fixture-only]");
           fixtureUserId = user.id;
           pushes.length = 0;
-          return Response.json({ spaceId, botId, ordinaryBotId });
+          return Response.json({ spaceId, testers: Object.fromEntries(testers), ordinaryBotId });
         }
         if (route.endsWith("/evidence")) {
           const delivered = await db.message.findMany({ where: { threadId: reviewerThreadId } });
@@ -322,10 +333,12 @@ export async function ownerMessageReplay(file: string, reportDir: string) {
               origin: true,
               modelId: true,
               modelProvider: true,
+              error: true,
             },
           });
           return Response.json({
             observations: Object.fromEntries(observations),
+            testers: Object.fromEntries(testers),
             pushes,
             peer,
             events,
@@ -338,6 +351,7 @@ export async function ownerMessageReplay(file: string, reportDir: string) {
         const key = route.split("/").at(-1);
         const sample = cases.find((entry) => entry.key === key);
         if (!sample || request.method !== "POST") return new Response(null, { status: 404 });
+        const { botId } = testers.get(sample.key)!;
         const peer = peerCases.has(sample.key);
         const bot = await db.bot.findUniqueOrThrow({
           where: { id: peer ? dispatcherId : botId },

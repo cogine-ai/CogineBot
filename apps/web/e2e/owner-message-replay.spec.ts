@@ -18,6 +18,9 @@ test("captures owner chat, notification payloads, choices and peer delivery", as
   const endpoint = (path: string) => new URL(`/__e2e/owner-message/${path}`, api).href;
   await page.setViewportSize({ width: 1440, height: 900 });
   await signup(page, "owner-message-replay@example.test", "fixture-password-12", "Fixture Owner");
+  let modelSelection:
+    | { provider: string; modelId: string; modelCredentialId: string; expectedRevision: number }
+    | undefined;
   if (process.env.OWNER_MESSAGE_REPLAY_MODEL) {
     await page.waitForURL(/\/(onboarding|app)/);
     const connection = await rpc<{ id: string; connectionRevision: number }>(
@@ -31,17 +34,25 @@ test("captures owner chat, notification payloads, choices and peer delivery", as
         apiKey: "fixture-only",
       },
     );
-    await rpc(page, "models/setDefault", {
+    modelSelection = {
       provider: "openai-compatible",
       modelId: "owner-replay",
       modelCredentialId: connection.id,
       expectedRevision: connection.connectionRevision,
-    });
+    };
+    await rpc(page, "models/setDefault", modelSelection);
   }
   await completeOnboarding(page);
   const setup = await page.request.post(endpoint("setup"));
   expect(setup.ok()).toBe(true);
-  const { spaceId, botId, ordinaryBotId } = await setup.json();
+  const { spaceId, testers, ordinaryBotId } = await setup.json();
+  if (modelSelection) {
+    const selected = await page.request.post("/rpc/models/setDefault", {
+      headers: { "x-rakazo-space-id": spaceId },
+      data: { json: modelSelection },
+    });
+    expect(selected.ok()).toBe(true);
+  }
   await page.evaluate((id) => localStorage.setItem("rakazo:space-id", id), spaceId);
   if (!process.env.OWNER_MESSAGE_REPLAY_MODEL) {
     await page.goto(`/app/${ordinaryBotId}`);
@@ -51,23 +62,25 @@ test("captures owner chat, notification payloads, choices and peer delivery", as
     const raw = cases.find(({ key }) => key === "D")!.text;
     await expect(page.getByTestId("message-bot-bubble").filter({ hasText: raw })).toBeVisible();
   }
-  await page.goto(`/app/${botId}`);
   const chat = page.getByTestId("transcript");
-  await expect(chat).toBeVisible();
-  const visible: Record<string, { body: string; options: string[]; links: string[] }> = {};
+  const visible: Record<
+    string,
+    { body: string; options: string[]; links: string[]; surface: "question" | "chat" }
+  > = {};
   const failures: string[] = [];
   for (const sample of cases) {
     try {
-      const messages = chat.getByTestId("message-bot-bubble");
-      const before = await messages.count();
+      await page.goto(`/app/${testers[sample.key].botId}`);
+      await expect(chat).toBeVisible();
       const triggered = await page.request.post(endpoint(sample.key));
       expect(triggered.ok()).toBe(true);
-      const card =
-        sample.surface === "question" ? chat.getByTestId("message-ask-card") : messages.nth(before);
-      if (!(await card.isVisible())) {
+      const question = chat.getByTestId("message-ask-card").first();
+      const message = chat.getByTestId("message-bot-bubble").first();
+      const anyCard = question.or(message).first();
+      if (!(await anyCard.isVisible())) {
         await expect(async () => {
           await page.reload({ waitUntil: "domcontentloaded" });
-          await expect(card).toBeVisible({ timeout: 1_500 });
+          await expect(anyCard).toBeVisible({ timeout: 1_500 });
         })
           .toPass({
             timeout: process.env.OWNER_MESSAGE_REPLAY_MODEL ? 65_000 : 12_000,
@@ -82,19 +95,23 @@ test("captures owner chat, notification payloads, choices and peer delivery", as
             throw error;
           });
       }
-      const body = sample.surface === "question" ? card.locator("[data-question-body]") : card;
+      const isQuestion = await question.isVisible();
+      const card = isQuestion ? question : message;
+      const body = isQuestion ? card.locator("[data-question-body]") : card;
       visible[sample.key] = {
         body: await body.innerText(),
-        options:
-          sample.surface === "question"
-            ? await card.getByTestId("ask-options").getByRole("button").allInnerTexts()
-            : [],
+        options: isQuestion
+          ? await card.getByTestId("ask-options").getByRole("button").allInnerTexts()
+          : [],
         links: await body
           .getByRole("link")
           .evaluateAll((links) => links.map((link) => link.textContent ?? "")),
+        surface: isQuestion ? "question" : "chat",
       };
       await card.scrollIntoViewIfNeeded();
       await captureScreenshot(page, info, sample.key);
+      if (isQuestion !== (sample.surface === "question"))
+        failures.push(`${sample.key}: model output had a different visible surface`);
     } catch (error) {
       failures.push(
         `${sample.key}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`,
