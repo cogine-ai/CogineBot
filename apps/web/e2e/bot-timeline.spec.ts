@@ -608,6 +608,57 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await page.clock.fastForward(5_001);
     await expect(progress.getByRole("button", { name: "Follow-up 1", exact: true })).toBeVisible();
     await expect(displaced).toHaveCount(1);
+
+    // Two finishing notes may leave one active slot. The owner question keeps that slot.
+    const { noteIds, taskId } = await db.prisma.$transaction(async (tx) => {
+      await tx.scratchpadItem.updateMany({
+        where: { id: { in: followUps.map(({ id }) => id) } },
+        data: { status: "parked" },
+      });
+      const waiting = await tx.scratchpadItem.create({
+        data: { ...scope, title: "Choose the rollout window", updatedAt: at(68) },
+      });
+      const task = await tx.task.create({
+        data: { ...scope, prompt: waiting.title, status: "running" },
+      });
+      await tx.run.create({
+        data: {
+          ...scope,
+          taskId: task.id,
+          holdingId: waiting.id,
+          status: "waiting_input",
+          trigger: "user",
+        },
+      });
+      const notes = await tx.scratchpadItem.createManyAndReturn({
+        data: [1, 2].map((number) => ({
+          ...scope,
+          title: `Review note ${number}`,
+          stageNote: `Checking follow-up ${number}.`,
+          updatedAt: at(68 + number),
+        })),
+      });
+      return { noteIds: notes.map(({ id }) => id), taskId: task.id };
+    });
+    await page.clock.fastForward(15_001);
+    const ownerQuestion = progress.getByRole("button", { name: "Waiting on you", exact: true });
+    await expect(ownerQuestion).toBeVisible();
+    await expect(progress.getByRole("button", { name: /^Review note/ })).toHaveCount(2);
+    await db.prisma.$transaction(async (tx) => {
+      await tx.scratchpadItem.updateMany({
+        where: { id: { in: noteIds } },
+        data: { status: "done" },
+      });
+      const running = await tx.scratchpadItem.create({
+        data: { ...scope, title: "Prepare the rollout", updatedAt: at(71) },
+      });
+      await tx.run.create({
+        data: { ...scope, taskId, holdingId: running.id, status: "running", trigger: "user" },
+      });
+    });
+    await page.clock.fastForward(15_001);
+    await expect(progress.getByText("Done", { exact: true })).toHaveCount(2);
+    await expect(ownerQuestion).toBeVisible();
   } finally {
     await realtime.close();
     await db.prisma.$disconnect();

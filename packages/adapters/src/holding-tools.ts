@@ -491,7 +491,8 @@ export async function updateHoldingFromTool(
         linked?.ids ?? [],
       );
       if ("error" in bindings) return bindings;
-      if (parsedNext?.hasTimer && input.status === undefined && existing.status !== "open") {
+      const needsOpen = parsedNext?.hasTimer && input.status === undefined;
+      if (needsOpen && existing.status !== "open") {
         return {
           error: 'Item is parked; pass status: "open" to schedule a next wake.',
         } as const;
@@ -499,6 +500,8 @@ export async function updateHoldingFromTool(
 
       const nextStatus = input.status?.trim() ?? existing.status;
       const parking = nextStatus === "parked";
+      const reopening = input.status !== undefined && !parking && existing.status === "parked";
+      const checkStatus = needsOpen || reopening;
 
       const data: Record<string, unknown> = {};
       if (input.title !== undefined) data.title = input.title.trim();
@@ -516,7 +519,7 @@ export async function updateHoldingFromTool(
         data.notes = edited.notes;
       }
 
-      if ((input.status !== undefined && parking) || parsedNext?.clear) {
+      if ((input.status !== undefined && parking) || reopening || parsedNext?.clear) {
         data.nextWakeAt = null;
         data.cadenceMinutes = null;
         data.missedPlans = 0;
@@ -540,11 +543,15 @@ export async function updateHoldingFromTool(
       }
 
       const [updated] = await tx.scratchpadItem.updateManyAndReturn({
-        where: inPlace ? { ...scope, notes: existing.notes } : scope,
+        where: {
+          ...scope,
+          ...(inPlace && { notes: existing.notes }),
+          ...(checkStatus && { status: existing.status }),
+        },
         data,
       });
       if (!updated) {
-        if (!inPlace) return { error: "Holding item not found." } as const;
+        if (!inPlace && !checkStatus) return { error: "Holding item not found." } as const;
         return { retry: true } as const;
       }
       await linkT3Bindings(tx, bindings.bindingIds, updated.id);

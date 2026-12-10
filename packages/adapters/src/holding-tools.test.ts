@@ -153,4 +153,28 @@ describe("holding tools parsing and policy", () => {
     );
     expect(result).toMatchObject({ item: { stageNote, nextWakeAt: nextWakeAt.toISOString() } });
   });
+
+  it("does not install a timer after another update parks the holding", async () => {
+    const item = { id: "h-1", kind: "held", notes: "", ownerMessageIds: [] };
+    const findFirst = vi
+      .fn()
+      .mockResolvedValueOnce({ ...item, status: "open" })
+      .mockResolvedValueOnce({ ...item, status: "parked" });
+    const updateManyAndReturn = vi.fn().mockResolvedValueOnce([]);
+    const prisma = { scratchpadItem: { findFirst, updateManyAndReturn } } as unknown as Parameters<
+      typeof updateHoldingFromTool
+    >[0]["prisma"];
+    const result = await updateHoldingFromTool(
+      { prisma, now: () => now },
+      { spaceId: "s-1", botId: "b-1", userId: "u-1", id: item.id, next: { afterMinutes: 30 } },
+    );
+    expect(updateManyAndReturn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        where: { id: item.id, spaceId: "s-1", botId: "b-1", userId: "u-1", status: "open" },
+      }),
+    );
+    expect(result).toEqual({
+      error: 'Item is parked; pass status: "open" to schedule a next wake.',
+    });
+  });
 });
