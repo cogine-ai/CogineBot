@@ -3234,10 +3234,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           run.trigger === "user" || run.trigger === "follow_up"
             ? (sourceMessage?.clientNonce ?? null)
             : null;
-        const ownerStartedRun = isOwnerStartedRun(
-          run.trigger,
-          sourceMessage?.role === "user" && sourceMessage.authorUserId === run.userId,
-        );
+        const sourceIsOwner =
+          sourceMessage?.role === "user" && sourceMessage.authorUserId === run.userId;
+        const ownerStartedRun = isOwnerStartedRun(run.trigger, sourceIsOwner);
         const directHistorySource = historyMyChatsAllowed(
           run,
           sourceMessage,
@@ -3247,6 +3246,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const callEndRun = run.trigger === "call_end";
         const callClientNonceForRun = callEndRun ? run.clientNonce : sourceClientNonce;
         const voiceCall = callEndRun || isCallClientNonce(sourceClientNonce);
+        const canAcknowledgeOwnerWork = ownerStartedRun && sourceIsOwner && !voiceCall;
         const directOwnedChat =
           !voiceCall &&
           !messagingChannelRun &&
@@ -3256,8 +3256,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           thread.userId === run.userId &&
           thread.botId === bot.id &&
           (run.trigger === "user" || run.trigger === "follow_up") &&
-          sourceMessage?.role === "user" &&
-          sourceMessage.authorUserId === run.userId;
+          sourceIsOwner;
         const appConnectionsEnabled = directOwnedChat && Boolean(deps.connectors?.managedProviders);
         const graphicalToolsAllowed = graphical && acceptsImages && !heldForTakeover;
         const pageBrowserAllowed =
@@ -9543,11 +9542,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   }
                 : { ok: true };
               if (replay) return finish(result);
+              const acknowledgement = args.purpose === "acknowledgement";
+              if (acknowledgement && (!canAcknowledgeOwnerWork || midTurnUserTexts.length > 0)) {
+                return finish({
+                  ok: true,
+                  sent: false,
+                  note: "Acknowledgements are only for the first update to the owner's request.",
+                });
+              }
               const initialHandoff =
                 args.purpose === "human_action" &&
                 (run.trigger === "user" || run.trigger === "follow_up") &&
                 progressSinceBudgetStart() === 0;
-              if (!initialHandoff && !canPublishProgress()) {
+              if (!acknowledgement && !initialHandoff && !canPublishProgress()) {
                 return finish({
                   ok: true,
                   sent: false,
@@ -10454,7 +10461,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       )}.`,
                     ].join("\n")
                   : undefined,
-                replyGuidance: runReplyGuidance(run.trigger),
+                replyGuidance: runReplyGuidance(
+                  run.trigger,
+                  canAcknowledgeOwnerWork && tools.some(({ name }) => name === "message_user"),
+                ),
                 disabledBuiltinTools,
               })
                 .filter((instruction): instruction is string => Boolean(instruction))

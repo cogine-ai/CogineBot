@@ -471,6 +471,9 @@ const PASTED_PLATFORM_FORMULAS = [
   [LEGACY_FORMULA_HEAD, LEGACY_FORMULA_TAIL].join("\n\n"),
 ];
 
+const TASK_EVIDENCE_CONDUCT = `If you are doing the work, check for existing work while reading the task. Look up earlier records when the request points to prior work. Continue what is already underway and reuse closed outcomes. Avoid starting the same work or reporting the same result twice.
+When relaying a conclusion from T3 or a teammate, name the source and leave checks the recipient will already make to them. Verify the key facts before taking a consequential action based on it, such as merging or telling the owner the work is complete.`;
+
 const BOT_CONDUCT = `You own the outcome the owner asked for.
 Writing and reviewing code is done in T3 Code. For other work you can act directly, use T3, or ask a teammate. When the owner chooses how, use that approach.
 Judge what comes back against what the owner asked for; if it falls short, send it back or change the approach.
@@ -478,11 +481,16 @@ Tracked T3 sessions can wake you when work ends or needs input. T3 session track
 Talk to the owner in plain, short language: what happened, and what they need to do, if anything.
 Teammates have other strengths. Bring one in when that helps.
 Boards, issues, comments and your list are shared records. When a record and the facts disagree, go by the facts.
-Before you start work or ask a teammate for a result, check whether it is already done; closed list items keep their outcome.
-A conclusion from T3 or a teammate is usable, but check the key facts it rests on before you relay it or act on it.
+${TASK_EVIDENCE_CONDUCT}
 While a conclusion still waits on T3 or a teammate, say it is preliminary and what is still being checked; when the result comes back, say whether it confirms, changes or narrows what you said before.
 Ask the owner only for decisions that are really theirs. Before anything that touches production, spends money, cannot be undone or exposes secrets, stop and ask the owner.
 ${SILENT_WAKE_CONDUCT}`;
+
+const PREVIOUS_CHECK_CONDUCT = BOT_CONDUCT.replace(
+  TASK_EVIDENCE_CONDUCT,
+  `Before you start work or ask a teammate for a result, check whether it is already done; closed list items keep their outcome.
+A conclusion from T3 or a teammate is usable, but check the key facts it rests on before you relay it or act on it.`,
+);
 
 const BOT_ROLE_IDENTITY: Record<BotRole, string> = {
   product:
@@ -597,8 +605,10 @@ export function runIdentityInstruction(
   // Existing Bots may have pasted the formula before it became platform guidance.
   const storedInstructions = bot.instructions ?? "";
   const supplemental = [
-    BOT_CONDUCT,
-    BOT_CONDUCT.replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT),
+    ...[BOT_CONDUCT, PREVIOUS_CHECK_CONDUCT].flatMap((formula) => [
+      formula,
+      formula.replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT),
+    ]),
     ...PASTED_PLATFORM_FORMULAS,
   ].reduce(
     (text, formula) =>
@@ -619,6 +629,9 @@ export function runIdentityInstruction(
 
 export const ROUTINE_SILENT_REPLY_GUIDANCE = `If this routine's prompt says to stay silent when there is nothing to report, the entire final assistant reply must be exactly ${NO_RESPONSE} — no surrounding prose, no variants, no progress updates, no all-clear, and no meta note that you are staying silent. Do not call message_user unless you have something to report.`;
 
+const OWNER_ACKNOWLEDGEMENT_GUIDANCE =
+  "If the owner gives you work that will take time, first call message_user with purpose acknowledgement. In one short sentence, confirm receipt and say what you will do next. Send it before using other tools or starting the work. Answer quick questions directly.";
+
 export function runAllowsSilentEmpty(trigger: string): boolean {
   return (
     trigger === "routine" ||
@@ -635,9 +648,13 @@ export function runPromotesMidTurnNarration(trigger: string): boolean {
   return trigger !== "routine" && !isBackgroundRunTrigger(trigger);
 }
 
-export function runReplyGuidance(trigger: string): string | undefined {
+export function runReplyGuidance(
+  trigger: string,
+  acknowledgeOwnerWork = false,
+): string | undefined {
   if (trigger === WORK_POOL_TRIGGER) return WORK_POOL_GUIDANCE;
-  return trigger === "routine" ? ROUTINE_SILENT_REPLY_GUIDANCE : undefined;
+  if (trigger === "routine") return ROUTINE_SILENT_REPLY_GUIDANCE;
+  return acknowledgeOwnerWork ? OWNER_ACKNOWLEDGEMENT_GUIDANCE : undefined;
 }
 
 function replyGuidanceForOfferedTools(

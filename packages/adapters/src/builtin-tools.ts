@@ -406,11 +406,11 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "message_user",
     description:
-      "Send up to 500 characters to the user in this chat during a turn. Updates are rate-limited. In an owner turn, the first human_action update can be sent immediately.",
+      "Send up to 500 characters to the user in this chat during a turn. Updates are rate-limited. In an owner turn, the first acknowledgement or human_action update can be sent immediately.",
     inputSchema: {
       type: "object",
       properties: {
-        purpose: { type: "string", enum: ["progress", "human_action"] },
+        purpose: { type: "string", enum: ["progress", "human_action", "acknowledgement"] },
         message: {
           type: "string",
           maxLength: 500,

@@ -707,6 +707,44 @@ describe("real Pi built-in discovery and execution", () => {
     ]);
   });
 
+  it("delivers an acknowledgement before starting later tools in the same batch", async () => {
+    provider.stream
+      .mockImplementationOnce(() =>
+        response([
+          call("ack", "message_user", {
+            purpose: "acknowledgement",
+            message: "I’ll read the draft.",
+          }),
+          call("draft", "read_file", { path: "draft.txt" }),
+        ]),
+      )
+      .mockImplementation(() => response());
+    const started = barrier();
+    const delivered = barrier();
+    const trace: string[] = [];
+    const work = consume(
+      request([builtin("message_user"), builtin("read_file")], {
+        executeTool: async (name) => {
+          if (name === "message_user") {
+            started.resolve();
+            await delivered.promise;
+          }
+          trace.push(name);
+          return { ok: true };
+        },
+      }),
+    );
+    try {
+      await Promise.race([started.promise, work]);
+      await nextMacrotask();
+      expect(trace).toEqual([]);
+    } finally {
+      delivered.resolve();
+      await work;
+    }
+    expect(trace).toEqual(["message_user", "read_file"]);
+  });
+
   it("keeps ordinary direct reads parallel in a batch", async () => {
     provider.stream
       .mockImplementationOnce(() =>
