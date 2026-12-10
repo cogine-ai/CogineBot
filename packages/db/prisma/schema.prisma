@@ -826,6 +826,7 @@ model Event {
   @@index([spaceId, createdAt])
   @@index([threadId, seq])
   @@index([runId, type, seq])
+  // The partial events_conversation_timeline_idx is maintained in SQL migrations.
   @@map("events")
   @@schema("public")
 }
@@ -976,6 +977,7 @@ model Run {
   @@index([parentRunId])
   @@index([peerRequestRunId])
   @@index([threadId, status, createdAt])
+  // The partial runs_conversation_timeline_idx is maintained in SQL migrations.
   @@index([routineId])
   @@index([routineRetryAt, id])
   @@index([holdingId, status])

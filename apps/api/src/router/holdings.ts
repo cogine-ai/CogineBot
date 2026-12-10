@@ -151,11 +151,11 @@ export function createHoldingRoutes({
               where: { id: threadId },
               select: { nextEventSeq: true, historyCompactionGeneration: true },
             });
-            const cleared = await tx.event.findFirst({
-              where: { threadId, type: "thread.cleared" },
-              orderBy: { seq: "desc" },
-              select: { seq: true },
-            });
+            // Keep the event type literal so a prepared plan can use the partial index.
+            const [cleared] = await tx.$queryRaw<{ seq: number }[]>`
+              SELECT seq FROM events WHERE "threadId" = ${threadId} AND type = 'thread.cleared'
+              ORDER BY seq DESC LIMIT 1
+            `;
             const clearEventSeq = cleared?.seq ?? -1;
             const before =
               requestedBefore?.clearEventSeq === clearEventSeq ? requestedBefore.id : undefined;
@@ -172,15 +172,14 @@ export function createHoldingRoutes({
                     AND e.payload->>'messageId' = r."sourceMessageId"))
             ))
           `;
-            const visibleFailures = Prisma.sql`
-            r.status = 'failed' AND (
-              r."holdingId" IS NOT NULL OR r.trigger NOT IN (${Prisma.join(THREAD_HIDDEN_RUN_TRIGGERS)})
-            )
+            const visibleCandidates = Prisma.sql`
+              (r."holdingId" IS NOT NULL OR r.status = 'failed')
+              AND (r."holdingId" IS NOT NULL OR r.trigger NOT IN (${Prisma.join(THREAD_HIDDEN_RUN_TRIGGERS)}))
           `;
             const [rows, active, failures] = await Promise.all([
               tx.$queryRaw<{ id: string }[]>`
               SELECT r.id FROM runs r WHERE ${visibleRuns}
-                AND (r."holdingId" IS NOT NULL OR (${visibleFailures}))
+                AND ${visibleCandidates}
                 ${
                   before
                     ? Prisma.sql`AND (r."createdAt", r.id) < (
@@ -195,7 +194,7 @@ export function createHoldingRoutes({
               activeRunId && !before
                 ? tx.$queryRaw<{ id: string }[]>`
                   SELECT r.id FROM runs r WHERE ${visibleRuns}
-                    AND r.id = ${activeRunId} AND (r."holdingId" IS NOT NULL OR (${visibleFailures}))
+                    AND r.id = ${activeRunId} AND ${visibleCandidates}
                 `
                 : [],
               !requestedBefore && afterFailureSeq !== undefined
@@ -203,7 +202,7 @@ export function createHoldingRoutes({
                   SELECT r.id, e.seq FROM events e JOIN runs r ON r.id = e."runId"
                   WHERE e."threadId" = ${threadId} AND e.type = 'run.failed'
                     AND e.seq > ${Math.max(afterFailureSeq, clearEventSeq)}
-                    AND ${visibleRuns} AND ${visibleFailures}
+                    AND ${visibleRuns} AND ${visibleCandidates} AND r.status = 'failed'
                   ORDER BY e.seq
                   LIMIT ${CONVERSATION_RUN_PAGE_SIZE + 1}
                 `

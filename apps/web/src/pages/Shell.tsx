@@ -447,7 +447,10 @@ export function ShellPage() {
   const snapshotRef = useRef<ThreadSnapshot | null>(null);
   const botTranscriptCache = useRef<{
     owner: string;
-    threads: Map<string, Pick<ThreadSnapshot, "threadId" | "messages"> | { invalidated: true }>;
+    threads: Map<
+      string,
+      Pick<ThreadSnapshot, "threadId" | "messages" | "clearGeneration"> | { invalidated: true }
+    >;
   } | null>(null);
   const streamResponses = useSyncExternalStore(
     subscribeResponseStreaming,
@@ -684,7 +687,11 @@ export function ShellPage() {
       const cached = threads.get(target);
       if (!cached || !("invalidated" in cached)) {
         threads.delete(target);
-        threads.set(target, { threadId: next.threadId, messages: next.messages.slice(-50) });
+        threads.set(target, {
+          threadId: next.threadId,
+          messages: next.messages.slice(-50),
+          clearGeneration: next.clearGeneration,
+        });
         if (threads.size > 20) {
           const oldest = threads.keys().next().value;
           if (oldest !== undefined) threads.delete(oldest);
@@ -3925,7 +3932,8 @@ export function ShellPage() {
   const timelineThreadId = activeSnapshot?.threadId;
   const timelineRunId = activeSnapshot?.run?.id;
   const timelineRunStatus = activeSnapshot?.run?.status;
-  const timelineClearGeneration = activeSnapshot?.clearGeneration ?? 0;
+  const timelineClearGeneration =
+    activeSnapshot?.clearGeneration ?? cachedTranscript?.clearGeneration ?? 0;
   const readHoldingTimeline = useCallback(
     async (
       scope: string,
@@ -4057,6 +4065,7 @@ export function ShellPage() {
     holdingTimelineRevision,
   ]);
   const currentHoldingTimeline =
+    (activeSnapshot || cachedTranscript) &&
     holdingTimeline?.scope === panelStorageKey &&
     holdingTimeline.clearGeneration >= timelineClearGeneration
       ? holdingTimeline

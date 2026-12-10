@@ -2584,14 +2584,19 @@ it.each([false, true])(
   },
 );
 
-it("hides old run failures when the transcript refresh learns about a clear first", async () => {
+it("hides old run failures in fresh and cached transcripts after a clear", async () => {
   const before = jumpSnapshot("chief", 20, "Done");
   const streamEnded = deferred<void>();
+  const reopened = deferred<ThreadSnapshot>();
+  let firstSubscription = true;
+  let reopening = false;
   let server: ThreadSnapshot = before;
   boundary.bootstrap.mockResolvedValue({ ...bootstrap(), thread: before });
   const fallback = boundary.call.getMockImplementation()!;
   boundary.call.mockImplementation(async (path, input, options) => {
-    if (path === "threads.get") return server;
+    if (path === "threads.get" && input?.botId === "chief") {
+      return reopening ? reopened.promise : server;
+    }
     if (path === "holdings.timeline") {
       if (server !== before) throw new Error("Timeline refresh unavailable");
       return {
@@ -2609,7 +2614,8 @@ it("hides old run failures when the transcript refresh learns about a clear firs
         clearGeneration: 0,
       };
     }
-    if (path === "threads.subscribe")
+    if (path === "threads.subscribe" && firstSubscription) {
+      firstSubscription = false;
       return {
         [Symbol.asyncIterator]() {
           return {
@@ -2620,6 +2626,7 @@ it("hides old run failures when the transcript refresh learns about a clear firs
           };
         },
       };
+    }
     return fallback(path, input, options);
   });
 
@@ -2627,12 +2634,30 @@ it("hides old run failures when the transcript refresh learns about a clear firs
   expect(container.querySelector('[data-testid="transcript"]')?.textContent).toContain(
     "Run failed",
   );
-  server = { ...before, cursor: 21, clearGeneration: 1, messages: [] };
+  server = {
+    ...before,
+    cursor: 22,
+    clearGeneration: 1,
+    messages: [
+      {
+        ...before.messages[0]!,
+        id: "new-message",
+        blocks: [{ kind: "text", text: "After clearing" }],
+      },
+    ],
+  };
   await act(async () => streamEnded.resolve());
   expect(container.querySelector('[data-testid="computer-card"]')).toBeNull();
   expect(container.querySelector('[data-testid="transcript"]')?.textContent ?? "").not.toContain(
     "Run failed",
   );
+  await act(async () => navigate("/app/g/ops"));
+  reopening = true;
+  await act(async () => navigate("/app/chief"));
+  const cached = container.querySelector('[data-testid="transcript"]');
+  expect(cached?.textContent).toContain("After clearing");
+  expect(cached?.textContent).not.toContain("Run failed");
+  await act(async () => reopened.resolve(server));
 });
 
 it.each(
