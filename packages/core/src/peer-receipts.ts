@@ -1,5 +1,5 @@
 import type { MessageBlock, ThreadMessage } from "@rakazo/contracts";
-import { botMessageExpectsReply } from "@rakazo/core";
+import { botMessageExpectsReply } from "./bot-messages.js";
 
 type PeerBlock = Extract<MessageBlock, { kind: "bot_message_sent" | "bot_message_received" }>;
 type SentBlock = Extract<PeerBlock, { kind: "bot_message_sent" }>;
@@ -34,7 +34,7 @@ export function peerReceiptId(message: ThreadMessage, blockIndex: number): strin
   return `${message.threadId}:${message.id}:${blockIndex}`;
 }
 
-export function isPeerBlock(block: MessageBlock): block is PeerBlock {
+function isPeerBlock(block: MessageBlock): block is PeerBlock {
   return block.kind === "bot_message_sent" || block.kind === "bot_message_received";
 }
 

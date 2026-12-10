@@ -9,14 +9,16 @@ import type {
   ThreadMessage,
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
-import type { ComposerMention } from "@rakazo/core";
+import type { ComposerMention, PeerReceiptTarget } from "@rakazo/core";
 import {
   formatMessageTime,
   groupVoiceChats,
   isApprovalAskBlock,
   isPeerReceiptBlocks,
   messageAttachmentLabels,
+  peerReceiptReplyTimes,
   projectMessageReactions,
+  projectRunTimeline,
 } from "@rakazo/core";
 import type { GroupAvatarMember } from "@rakazo/ui-web";
 import { BotAvatar, Button, cn } from "@rakazo/ui-web";
@@ -40,14 +42,11 @@ import { DelegatedApprovalCard } from "../../components/DelegatedApprovalCard";
 import type { ArtifactTarget } from "../../lib/artifact-open";
 import { botAccentStyle, botThreadAccentStyle } from "../../lib/bot-accent";
 import type { projectPageCards } from "../../lib/page-cards";
-import type { PeerReceiptTarget } from "../../lib/peer-messages";
-import { peerReceiptReplyTimes } from "../../lib/peer-messages";
 import { quoteDraftForSelection } from "../../lib/quote-selection";
 import { messageHasVisibleBlocks } from "../../lib/tool-activity-view";
 import { transcriptIsNearEnd, transcriptMovedDown } from "../../lib/transcript-scroll";
 import { TimeSeparator } from "./chat-context";
 import { MessageHoverActions, MessageView, MessagingDeliveryLabel } from "./MessageView";
-import { projectRunTimeline } from "./run-timeline";
 import { continuesSingleBotGroup } from "./single-bot-message-layout";
 
 export const Transcript = memo(function Transcript({

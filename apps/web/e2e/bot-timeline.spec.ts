@@ -142,7 +142,7 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
       const lastText = await add(
         34,
         "bot",
-        [{ kind: "text", text: "The checkout retry is ready for review." }],
+        [{ kind: "text", text: "The checkout retry is ready for review.", ownerNotice: "ready" }],
         firstRun.id,
       );
       const secondRun = await run(36, "completed", 38);
@@ -184,6 +184,7 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await expect(chip(thirdSend.id)).toHaveAccessibleName("Messaged Chief. Done");
     await expect(row(firstText.id).getByTestId("message-speaker")).toHaveCount(1);
     await expect(row(lastText.id).getByTestId("message-speaker")).toHaveCount(0);
+    await expect(row(lastText.id).getByText("Ready to check", { exact: true })).toBeVisible();
     await expect(
       transcript.locator(
         `[data-message-id="${firstText.id}"] ~ [data-message-id="${followUp.id}"] ~ [data-message-id="${lastText.id}"] + [data-message-id="${firstSend.id}"]`,

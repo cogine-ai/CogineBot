@@ -10,13 +10,15 @@ import type {
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
 import { canReactToThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
-import type { ComposerMention } from "@rakazo/core";
+import type { ComposerMention, PeerReceiptTarget } from "@rakazo/core";
 import {
   askUserBatchQuestions,
   isPeerReceiptBlocks,
   isToolActivityBlock,
   messageBlocksForQuestionCards,
   modelConnectionPrompt,
+  peerReceiptId,
+  peerSentDeliveryStatus,
   plainTextFromMarkdown,
   replyAttachment,
   TAKEOVER_COMPUTER_PENDING_STATE,
@@ -60,8 +62,6 @@ import { copyableMessageText } from "../../lib/message-text";
 import { messageProviderLabel } from "../../lib/messaging";
 import type { PageBlock } from "../../lib/page-cards";
 import { useOpenPage } from "../../lib/pages";
-import type { PeerReceiptTarget } from "../../lib/peer-messages";
-import { peerReceiptId, peerSentDeliveryStatus } from "../../lib/peer-messages";
 import {
   isToolOnlyNarration,
   renderableMessageBlocks,
@@ -397,7 +397,8 @@ export const MessageView = memo(function MessageView({
 
   const singleChat = Boolean(singleBot);
   const coloredUserBubble = singleChat && hasBotThreadAccent;
-  const alignedBot = message.role === "bot" && !isPeerReceiptBlocks(message.blocks);
+  const alignedBot =
+    message.role === "bot" && (receiptPlacement === "body" || !isPeerReceiptBlocks(message.blocks));
   const cardClass = singleChat ? singleBotCardClass : undefined;
   const botTextClass =
     "min-w-0 max-w-full text-[15px] leading-[1.65] text-foreground has-[.rk-table-card]:w-full";
@@ -407,11 +408,11 @@ export const MessageView = memo(function MessageView({
   const currentBot = singleBot && speakerId === singleBot.id;
   const avatarColor = speakerBot?.color ?? (currentBot ? singleBot.color : FALLBACK_BOT_COLOR);
   const speakerColor = useBotIdentityTextColor(speakerBot?.color);
-  const notice =
+  const noticeBlock =
     message.role === "bot"
       ? message.blocks.find((block) => block.kind === "text" && block.ownerNotice)
       : undefined;
-  const noticeKind = notice?.kind === "text" ? notice.ownerNotice : undefined;
+  const noticeKind = noticeBlock?.kind === "text" ? noticeBlock.ownerNotice : undefined;
   const noticeLabel = noticeKind
     ? {
         decide: t`Needs you`,
@@ -420,6 +421,18 @@ export const MessageView = memo(function MessageView({
         proposal: t`Proposal`,
       }[noticeKind]
     : null;
+  const notice = noticeLabel ? (
+    <span
+      className={cn(
+        "shrink-0 text-xs text-muted-foreground",
+        speakerName && "ms-auto",
+        noticeKind === "ready" && "text-success",
+        (noticeKind === "decide" || noticeKind === "stuck") && "text-warning",
+      )}
+    >
+      {noticeLabel}
+    </span>
+  ) : null;
   const header = speakerName ? (
     <div
       data-testid="message-speaker"
@@ -450,17 +463,7 @@ export const MessageView = memo(function MessageView({
         </time>
       ) : null}
       {holdingLabel}
-      {noticeLabel ? (
-        <span
-          className={cn(
-            "ms-auto shrink-0 text-xs text-muted-foreground",
-            noticeKind === "ready" && "text-success",
-            (noticeKind === "decide" || noticeKind === "stuck") && "text-warning",
-          )}
-        >
-          {noticeLabel}
-        </span>
-      ) : null}
+      {notice}
     </div>
   ) : null;
   const reply = (
@@ -485,11 +488,13 @@ export const MessageView = memo(function MessageView({
         {header}
         {alignedBot ? (
           <div data-testid="bot-message-column" className="ms-10 flex min-w-0 flex-col gap-2.5">
+            {!header && notice}
             {reply}
             {content}
           </div>
         ) : (
           <>
+            {!header && notice}
             {reply}
             {content}
           </>

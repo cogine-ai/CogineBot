@@ -50,6 +50,7 @@ import type {
   BotCreationReceipt,
   ComposerMention,
   MemoryCleanupObservation,
+  PeerReceiptTarget,
 } from "@rakazo/core";
 import {
   applyThreadClearReceipt,
@@ -215,7 +216,6 @@ import { groupCreationIntent, newChatDraft } from "../lib/new-chat";
 import { projectPageCards } from "../lib/page-cards";
 import type { PageSession } from "../lib/pages";
 import { PAGE_PARAM, PagesProvider, usePagesForChat } from "../lib/pages";
-import type { PeerReceiptTarget } from "../lib/peer-messages";
 import { readFileAsBase64, revokePendingAttachmentPreviews } from "../lib/pending-attachments";
 import { markAfterPaint, markOnce } from "../lib/performance";
 import {

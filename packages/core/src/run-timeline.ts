@@ -1,6 +1,6 @@
 import type { HoldingActivity, ThreadMessage } from "@rakazo/contracts";
-import type { ThreadItem } from "@rakazo/core";
-import { timeSeparatorIds } from "@rakazo/core";
+import { timeSeparatorIds } from "./time-separators.js";
+import type { ThreadItem } from "./voice-chat-groups.js";
 
 type MessageRow = {
   kind: "message";
