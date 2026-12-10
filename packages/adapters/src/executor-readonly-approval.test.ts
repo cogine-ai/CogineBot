@@ -2737,6 +2737,53 @@ describe("Run progress delivery", () => {
     }
   });
 
+  it.each([false, true])(
+    "preserves the immediate human-action update after an acknowledgement (resumed=%s)",
+    async (resumed) => {
+      const published = publication();
+      try {
+        const f = fixture({ builtin: true, startedAt: new Date() });
+        Object.assign(f.runRecord, { sourceMessageId: "source-message" });
+        f.prisma.message.findUnique.mockResolvedValue({
+          role: "user",
+          authorUserId: f.runRecord.userId,
+          blocks: [{ kind: "text", text: "Please check the draft." }],
+        });
+        const receipt = { kind: "text", text: "I’ll check the draft." };
+        if (resumed) {
+          f.runRecord.leaseFence = 1;
+          f.prisma.message.findMany.mockImplementation(async (query) =>
+            query?.select?.clientNonce
+              ? [
+                  {
+                    blocks: [receipt],
+                    clientNonce: "user-progress:run-1:acknowledgement:tool:first",
+                    seq: 8,
+                  },
+                ]
+              : [],
+          );
+        }
+        f.runtimeRun.mockImplementation(async function* (request) {
+          const send = (purpose: string, message: string, id: string) =>
+            request.executeTool!("message_user", { purpose, message }, id);
+          if (!resumed) await send("acknowledgement", receipt.text, "first");
+          f.results.push(await send("human_action", "Please grant access to the draft.", "access"));
+          f.results.push(await send("human_action", "Please grant access again.", "repeat"));
+          yield { type: "done", text: "I’m waiting for access." };
+        });
+        await f.run();
+        expect(f.results).toMatchObject([{ ok: true }, { sent: false }]);
+        expect(published.mock.calls.map((call) => call[3])).toEqual([
+          ...(resumed ? [] : [[receipt]]),
+          [{ kind: "text", text: "Please grant access to the draft." }],
+        ]);
+      } finally {
+        published.mockRestore();
+      }
+    },
+  );
+
   it("fences a pending progress update once execution is stopped", async () => {
     const shutdown = new AbortController();
     const published = publication();
