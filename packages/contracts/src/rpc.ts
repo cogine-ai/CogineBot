@@ -991,6 +991,7 @@ export const appContract = {
             .object({
               before: z.object({ id: Id, clearEventSeq: z.number().int().min(-1) }).optional(),
               activeRunId: Id.optional(),
+              afterFailureSeq: z.number().int().min(-1).optional(),
             })
             .optional(),
         }),
@@ -1002,6 +1003,8 @@ export const appContract = {
           waitingRunId: Id.nullable(),
           olderRunCursor: Id.nullable().optional(),
           clearEventSeq: z.number().int().min(-1).optional(),
+          failureEventSeq: z.number().int().min(-1).optional(),
+          moreFailures: z.boolean().optional(),
         }),
       ),
     reassign: oc

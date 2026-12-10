@@ -1221,6 +1221,7 @@ export function ShellPage() {
   const olderHoldingRequest = useRef<{ scope: string; controller: AbortController } | null>(null);
   const [loadingHoldingScope, setLoadingHoldingScope] = useState<string | null>(null);
   const holdingTimelineGeneration = useRef(0);
+  const holdingFailureCursor = useRef<{ scope: string; seq: number }>(undefined);
   const [holdingTimelineRevision, refreshHoldingTimeline] = useState(0);
   const cancelOlderHoldingRuns = useCallback((scope: string) => {
     const request = olderHoldingRequest.current;
@@ -2688,6 +2689,7 @@ export function ShellPage() {
         if (!reader.ownsReader()) return;
         replyEventObserver.current(event);
         if (event.type === "thread.message.updated") refreshDelegatedApprovals.current();
+        if (event.type === "run.failed") refreshHoldingTimeline((revision) => revision + 1);
         const currentBot = botsRef.current.find((bot) => bot.id === active.id);
         notifyBrowserForEvent(
           event,
@@ -3934,17 +3936,28 @@ export function ShellPage() {
     ) => {
       const generation = holdingTimelineGeneration.current;
       const { signal, ...conversation } = options;
+      const failureCursor = holdingFailureCursor.current;
+      const afterFailureSeq =
+        !options.before && failureCursor?.scope === scope ? failureCursor.seq : undefined;
       const {
         events,
         clearEventSeq = -1,
         olderRunCursor = null,
-      } = await rpc.holdings.timeline({ botId: id, conversation }, { signal });
+        failureEventSeq,
+        moreFailures,
+      } = await rpc.holdings.timeline(
+        { botId: id, conversation: { ...conversation, afterFailureSeq } },
+        { signal },
+      );
       if (
         signal?.aborted ||
         panelStorageKeyRef.current !== scope ||
         holdingTimelineGeneration.current !== generation
       )
         return;
+      if (!options.before && failureEventSeq !== undefined) {
+        holdingFailureCursor.current = { scope, seq: failureEventSeq };
+      }
       setHoldingTimeline((previous) => {
         const current = previous?.scope === scope ? previous : undefined;
         if (current && current.clearEventSeq > clearEventSeq) return current;
@@ -3972,7 +3985,7 @@ export function ShellPage() {
           olderRunCursor: preserveCursor ? current.olderRunCursor : olderRunCursor,
         };
       });
-      return events;
+      return { events, moreFailures };
     },
     [],
   );
@@ -3991,7 +4004,11 @@ export function ShellPage() {
       do {
         queued = false;
         try {
-          await readHoldingTimeline(scope, id, { activeRunId, signal: controller.signal });
+          const result = await readHoldingTimeline(scope, id, {
+            activeRunId,
+            signal: controller.signal,
+          });
+          queued ||= Boolean(result?.moreFailures);
         } catch {
           // Keep the last successful projection while the connection recovers.
         }
@@ -4060,12 +4077,12 @@ export function ShellPage() {
     olderHoldingRequest.current = request;
     setLoadingHoldingScope(panelStorageKey);
     try {
-      const events = await readHoldingTimeline(panelStorageKey, timelineBotId, {
+      const result = await readHoldingTimeline(panelStorageKey, timelineBotId, {
         before: { id: before, clearEventSeq: currentHoldingTimeline.clearEventSeq },
         signal: request.controller.signal,
       });
       const loaded = new Set(currentHoldingTimeline.events.map(({ id }) => id));
-      return events?.some(({ id }) => !loaded.has(id)) ?? false;
+      return result?.events.some(({ id }) => !loaded.has(id)) ?? false;
     } catch {
       // Leave the current page visible so an interrupted read can be retried.
       return false;

@@ -65,6 +65,7 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
       lastText,
       failure,
       ordinaryFailure,
+      lateFailure,
       secondSend,
       thirdSend,
     } = await db.prisma.$transaction(async (tx) => {
@@ -155,6 +156,7 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
       );
       const failure = await run(39, "failed", 40);
       const ordinaryFailure = await run(-1440, "failed", -1439, null);
+      const lateFailure = await run(-1441, "running", undefined, null);
       const updateRun = await run(41, "completed", 42);
       const thirdSend = await add(41, "bot", [sent("fyi")], updateRun.id);
       const lastRun = await run(43, "running");
@@ -167,6 +169,7 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
         lastText,
         failure,
         ordinaryFailure,
+        lateFailure,
         secondSend,
         thirdSend,
       };
@@ -285,6 +288,29 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await expect(olderFailed).toHaveCount(0);
     await loadEarlier.click();
     await expect(olderFailed).toBeVisible();
+    await expect(loadEarlier).toHaveCount(0);
+
+    // This run was missing from both history pages while it was still active.
+    const lateFailureAt = new Date();
+    const lateFailureEventSeq = await db.prisma.$transaction(async (tx) => {
+      await tx.run.update({
+        where: { id: lateFailure.id },
+        data: { status: "failed", completedAt: lateFailureAt },
+      });
+      return (
+        await appendEventInTransaction(tx, {
+          spaceId: scope.spaceId,
+          threadId,
+          botId,
+          runId: lateFailure.id,
+          type: "run.failed",
+          payload: { error: "Fixture failure after history was loaded" },
+        })
+      ).seq;
+    });
+    await events.notify(threadId, lateFailureEventSeq);
+    await expect(failureTime(lateFailureAt)).toBeVisible();
+    await expect(loadEarlier).toHaveCount(0);
 
     const clear = await rpc<{ clearEventSeq: number }>(page, "threads/clear", { botId });
     await expect(failures).toHaveCount(0);

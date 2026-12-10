@@ -142,11 +142,13 @@ export function createHoldingRoutes({
       if (!input.itemId && input.conversation) {
         const threadId = bot.thread?.id;
         if (!threadId) return { events: [], sessions: [], waitingRunId: null };
-        const { before: requestedBefore, activeRunId } = input.conversation;
+        const { before: requestedBefore, activeRunId, afterFailureSeq } = input.conversation;
         return prisma.$transaction(async (tx) => {
           // Clear takes the thread lock before replacing its events. Read the boundary
           // and the retained runs together, as the transcript snapshot does.
-          await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} FOR SHARE`;
+          const [thread] = await tx.$queryRaw<{ nextEventSeq: number }[]>`
+            SELECT "nextEventSeq" FROM threads WHERE id = ${threadId} FOR SHARE
+          `;
           const cleared = await tx.event.findFirst({
             where: { threadId, type: "thread.cleared" },
             orderBy: { seq: "desc" },
@@ -168,12 +170,15 @@ export function createHoldingRoutes({
                     AND e.payload->>'messageId' = r."sourceMessageId"))
             ))
           `;
-          const [rows, active] = await Promise.all([
+          const visibleFailures = Prisma.sql`
+            r.status = 'failed' AND (
+              r."holdingId" IS NOT NULL OR r.trigger NOT IN (${Prisma.join(THREAD_HIDDEN_RUN_TRIGGERS)})
+            )
+          `;
+          const [rows, active, failures] = await Promise.all([
             tx.$queryRaw<{ id: string }[]>`
               SELECT r.id FROM runs r WHERE ${visibleRuns}
-                AND (r."holdingId" IS NOT NULL OR (
-                  r.status = 'failed' AND r.trigger NOT IN (${Prisma.join(THREAD_HIDDEN_RUN_TRIGGERS)})
-                ))
+                AND (r."holdingId" IS NOT NULL OR (${visibleFailures}))
                 ${
                   before
                     ? Prisma.sql`AND (r."createdAt", r.id) < (
@@ -188,14 +193,37 @@ export function createHoldingRoutes({
             activeRunId && !before
               ? tx.$queryRaw<{ id: string }[]>`
                   SELECT r.id FROM runs r WHERE ${visibleRuns}
-                    AND r.id = ${activeRunId} AND r."holdingId" IS NOT NULL
+                    AND r.id = ${activeRunId} AND (r."holdingId" IS NOT NULL OR (${visibleFailures}))
+                `
+              : [],
+            !requestedBefore && afterFailureSeq !== undefined
+              ? tx.$queryRaw<{ id: string; seq: number }[]>`
+                  SELECT r.id, e.seq FROM events e JOIN runs r ON r.id = e."runId"
+                  WHERE e."threadId" = ${threadId} AND e.type = 'run.failed'
+                    AND e.seq > ${Math.max(afterFailureSeq, clearEventSeq)}
+                    AND ${visibleRuns} AND ${visibleFailures}
+                  ORDER BY e.seq
+                  LIMIT ${CONVERSATION_RUN_PAGE_SIZE + 1}
                 `
               : [],
           ]);
           const pageIds = rows.slice(0, CONVERSATION_RUN_PAGE_SIZE).map(({ id }) => id);
           const olderRunCursor =
             rows.length > CONVERSATION_RUN_PAGE_SIZE ? (pageIds.at(-1) ?? null) : null;
-          const ids = [...new Set([...pageIds, ...active.map(({ id }) => id)])];
+          // A failed run can appear behind a page the reader already loaded.
+          // Track live failures by event order, independently of run history.
+          const failurePage = failures.slice(0, CONVERSATION_RUN_PAGE_SIZE);
+          const moreFailures = failures.length > CONVERSATION_RUN_PAGE_SIZE;
+          const failureEventSeq = moreFailures
+            ? failurePage.at(-1)?.seq
+            : (thread?.nextEventSeq ?? 0) - 1;
+          const ids = [
+            ...new Set([
+              ...pageIds,
+              ...active.map(({ id }) => id),
+              ...failurePage.map(({ id }) => id),
+            ]),
+          ];
           const runs = ids.length
             ? await tx.run.findMany({
                 where: { ...scope, threadId, id: { in: ids } },
@@ -213,6 +241,7 @@ export function createHoldingRoutes({
             waitingRunId: null,
             olderRunCursor,
             clearEventSeq,
+            ...(!requestedBefore && { failureEventSeq, moreFailures }),
           };
         });
       }
