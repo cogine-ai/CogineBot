@@ -127,6 +127,131 @@ describe("GitHub work pool assignment reads", () => {
   });
 });
 
+it("lists only summary fields across pages and reads recent human comments on demand", async () => {
+  const boardProject = { ...project, url: "https://github.com/orgs/fixture/projects/1" };
+  const comment = (body: string) => ({
+    id: body,
+    author: { login: "fixture-author" },
+    createdAt: "2025-01-01T00:00:00Z",
+    body,
+  });
+  const latestHuman = comment("Latest human comment");
+  const recent = {
+    nodes: [
+      latestHuman,
+      ...Array.from({ length: 4 }, (_, index) =>
+        comment(`Bot update ${index}\n\n${workPoolCommentMarker("a".repeat(64))}`),
+      ),
+    ],
+    pageInfo: { hasPreviousPage: true, startCursor: "recent" },
+  };
+  const earlierHuman = Array.from({ length: 5 }, (_, index) => comment(`Earlier ${index}`));
+  const issue = {
+    id: "issue-item",
+    isArchived: false,
+    project: boardProject,
+    stage: { name: config.stages.development },
+    owner: { text: "  fixture-owner  " },
+    content: {
+      __typename: "Issue",
+      id: "issue",
+      title: "Issue title",
+      body: "Issue details",
+      url: "https://github.com/fixture/repo/issues/1",
+      repository: { nameWithOwner: "fixture/repo" },
+      comments: recent,
+    },
+  };
+  const draft = {
+    id: "draft-item",
+    fullDatabaseId: "42",
+    isArchived: false,
+    project: boardProject,
+    stage: null,
+    owner: { text: "   " },
+    content: { __typename: "DraftIssue", title: "Draft title", body: "Draft details" },
+  };
+  const requests: { operation: string; query: string; variables: Record<string, unknown> }[] = [];
+  const respond = (data: object) => Response.json({ data });
+  const board = new GitHubWorkPool(config, "fixture-token", async (_url, request) => {
+    const { query, variables } = JSON.parse(String(request?.body));
+    const operation = query.split(/[ (]/)[1];
+    requests.push({ operation, query, variables });
+    switch (operation) {
+      case "WorkPoolItems": {
+        const firstPage = variables.cursor === null;
+        const { body, comments, ...issueSummary } = issue.content;
+        const issueNode = /\bcomments\s*\(/.test(query)
+          ? { ...issue, content: { ...issueSummary, body, comments } }
+          : { ...issue, content: issueSummary };
+        const nodes = firstPage
+          ? [
+              issueNode,
+              { ...issueNode, id: "archived", isArchived: true },
+              { ...issueNode, id: "wrong-project", project: { ...boardProject, id: "other" } },
+              { ...issueNode, id: "public-project", project: { ...boardProject, public: true } },
+              { ...issueNode, id: "pull-request", content: { __typename: "PullRequest" } },
+              { ...issueNode, id: "empty", content: null },
+              null,
+            ]
+          : [draft];
+        const pageInfo = { hasNextPage: firstPage, endCursor: firstPage ? "next" : null };
+        return respond({ organization: { projectV2: { ...project, items: { nodes, pageInfo } } } });
+      }
+      case "WorkPoolItem":
+        return respond({ node: issue });
+      case "WorkPoolEarlierComments":
+        return respond({ node: { comments: { nodes: earlierHuman } } });
+      default:
+        return Response.json({ errors: [{ message: "Unexpected operation" }] });
+    }
+  });
+  const { signal } = new AbortController();
+
+  const items = await board.list(signal);
+  expect(requests.map(({ operation, variables }) => [operation, variables.cursor])).toEqual([
+    ["WorkPoolItems", null],
+    ["WorkPoolItems", "next"],
+  ]);
+  for (const { query } of requests) {
+    expect(query).toContain("items(first: 30, after: $cursor)");
+    expect(query).not.toMatch(/\b(body|comments|timelineItems|repository|updatedAt)\b/);
+  }
+  expect(items).toEqual([
+    {
+      id: "issue-item",
+      title: "Issue title",
+      url: "https://github.com/fixture/repo/issues/1",
+      stage: config.stages.development,
+      owner: "fixture-owner",
+    },
+    {
+      id: "draft-item",
+      title: "Draft title",
+      url: `${boardProject.url}?pane=issue&itemId=42`,
+      stage: "",
+      owner: null,
+    },
+  ]);
+
+  const item = await board.read("issue-item", signal);
+  expect(requests.slice(2)).toMatchObject([
+    { operation: "WorkPoolItem", variables: { id: "issue-item" } },
+    { operation: "WorkPoolEarlierComments", variables: { id: "issue", before: "recent" } },
+  ]);
+  expect(requests[2]?.query).toMatch(/\bbody\b/);
+  expect(requests[2]?.query).toContain("comments(last: 5)");
+  expect(item?.body).toBe("Issue details");
+  expect(item?.comments.map(({ body }) => body)).toEqual(recent.nodes.map(({ body }) => body));
+  expect(item?.revisionComments.map(({ body }) => body)).toEqual([
+    "Earlier 1",
+    "Earlier 2",
+    "Earlier 3",
+    "Earlier 4",
+    "Latest human comment",
+  ]);
+});
+
 describe("GitHub work pool transport", () => {
   it("allows a request to take the normal 25-second response budget", async () => {
     const timeout = vi.spyOn(AbortSignal, "timeout");
