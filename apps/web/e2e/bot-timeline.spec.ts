@@ -35,9 +35,11 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
   const [
     { appendEventInTransaction, createDb, createThreadEvents, createThreadMessageInTransaction },
     { PostgresRealtimeFanout },
+    { updateHoldingFromTool },
   ] = await Promise.all([
     import("../../../packages/db/src/index"),
     import("../../../packages/adapters/src/realtime"),
+    import("../../../packages/adapters/src/holding-tools"),
   ]);
   const db = createDb(connection.toString(), {
     poolMax: 1,
@@ -57,6 +59,8 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     const base = new Date("2025-01-15T13:00:00.000Z");
     const at = (minutes: number) => new Date(base.getTime() + minutes * 60_000);
     const title = "Review checkout retry";
+    const initialStage = "I’m checking the checkout retry with a clean cart.";
+    const nextStage = "The retry is ready for a second review.";
     await page.clock.install({ time: at(44) });
     const {
       item,
@@ -75,7 +79,7 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     } = await db.prisma.$transaction(async (tx) => {
       await tx.message.updateMany({ where: { threadId }, data: { createdAt: at(-17) } });
       const item = await tx.scratchpadItem.create({
-        data: { ...scope, title, createdAt: at(0), planRequired: false },
+        data: { ...scope, title, stageNote: initialStage, createdAt: at(0), planRequired: false },
       });
       const followUpItem = await tx.scratchpadItem.create({
         data: { ...scope, title: "Verify rollout", createdAt: at(1), planRequired: false },
@@ -223,6 +227,8 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await expect(progress).toBeVisible();
     expect((await progress.boundingBox())?.width).toBe(316);
     await expect(progress.getByText("Vera running", { exact: true })).toBeVisible();
+    await expect(progress.getByText(initialStage, { exact: true })).toBeVisible();
+    await expect(transcript.getByText(initialStage, { exact: true })).toHaveCount(0);
     await expect(progress.getByText("Waiting on Chief", { exact: true })).toBeVisible();
     const writing = progress.getByRole("button", { name: "T3 writing" });
     await expect(writing).toBeVisible();
@@ -238,20 +244,30 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await expect(progress).toHaveCount(0);
     await page.getByRole("button", { name: /^On hand/ }).click();
     await expect(panel.getByTestId("holding-progress").getByText("Vera running")).toBeVisible();
+    await expect(panel.getByText(initialStage, { exact: true })).toBeVisible();
     await captureScreenshot(page, testInfo, "bot-timeline-progress-narrow");
     await panel.getByRole("button", { name: "Close panel", exact: true }).click();
     await page.setViewportSize({ width: 1560, height: 900 });
     const runningItem = progress.getByTestId("holding-progress-item").filter({ hasText: title });
     await runningItem.getByRole("button", { name: "Collapse", exact: true }).click();
     await expect(runningItem.getByText("T3 writing")).toHaveCount(0);
+    await expect(runningItem.getByText(initialStage, { exact: true })).toHaveCount(0);
     await page.reload();
     await runningItem.getByRole("button", { name: "Expand", exact: true }).click();
     await db.prisma.t3ThreadBinding.update({
       where: { id: binding.id },
       data: { status: "completed" },
     });
+    await expect(
+      updateHoldingFromTool(
+        { prisma: db.prisma },
+        { spaceId: bot.spaceId, botId, userId, id: item.id, stageNote: nextStage },
+      ),
+    ).resolves.toMatchObject({ item: { stageNote: nextStage } });
     await page.clock.fastForward(15_001);
     await expect(progress.getByRole("button", { name: "T3 done" })).toBeVisible();
+    await expect(progress.getByText(nextStage, { exact: true })).toBeVisible();
+    await expect(progress.getByText(initialStage, { exact: true })).toHaveCount(0);
     await toggle.click();
     await expect(chip(secondSend.id)).toBeVisible();
 

@@ -6,6 +6,7 @@ import {
   botSecretDestinationSchema,
   GenerateSecretInput,
   HISTORY_QUERIES_MAX_BYTES,
+  HOLDING_STAGE_NOTE_MAX,
   LoginFieldLabel,
   LoginFieldLabels,
   MAX_HISTORY_SEARCH_OFFSET,
@@ -913,6 +914,11 @@ export const builtinAgentTools: ConnectorTool[] = [
       properties: {
         title: { type: "string", description: "Short title for the item." },
         notes: { type: "string", description: "Optional notes (at most 4000 characters)." },
+        stageNote: {
+          type: "string",
+          maxLength: HOLDING_STAGE_NOTE_MAX,
+          description: "One plain-language sentence for the owner about the current stage.",
+        },
         forBotId: {
           type: "string",
           description: "Teammate bot ID when you hold this on their behalf.",
@@ -958,7 +964,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "holding_update",
     description:
-      'Change an item: title, notes, status (open or parked) or its next wake. Use id "standing" for your standing duties: the owner\'s goals, the sources and channels you serve, and anything you noticed earlier. Change notes with the smallest edit that works: appendNotes adds a line, replaceInNotes swaps one exact substring, and notes replaces all notes.',
+      'Change an item: title, notes, stage note, status (open or parked) or its next wake. Use id "standing" for your standing duties: the owner\'s goals, the sources and channels you serve, and anything you noticed earlier. Change notes with the smallest edit that works: appendNotes adds a line, replaceInNotes swaps one exact substring, and notes replaces all notes.',
     inputSchema: {
       type: "object",
       properties: {
@@ -971,6 +977,12 @@ export const builtinAgentTools: ConnectorTool[] = [
         title: { type: "string" },
         status: { type: "string", enum: ["open", "parked"] },
         notes: { type: "string", description: "Replaces all of the notes." },
+        stageNote: {
+          type: "string",
+          maxLength: HOLDING_STAGE_NOTE_MAX,
+          description:
+            "Replace the owner's progress sentence when this item changes stage. An empty string clears it.",
+        },
         t3ThreadIds: {
           type: "array",
           items: { type: "string" },

@@ -164,6 +164,11 @@ export function HoldingProgressCard({
             </div>
             {expanded ? (
               <div className="ms-6 space-y-1.5 py-1 text-xs text-muted-foreground">
+                {item.stageNote ? (
+                  <p className="truncate text-foreground" title={item.stageNote}>
+                    {item.stageNote}
+                  </p>
+                ) : null}
                 {running ? (
                   <div className="flex items-center justify-between gap-2">
                     <span>{t`${botName} running`}</span>

@@ -18,6 +18,7 @@ export type ScratchpadRow = {
   title: string;
   status: string;
   notes: string;
+  stageNote?: string | null;
   createdAt: Date;
   updatedAt: Date;
   kind?: string;
@@ -42,6 +43,7 @@ export function mapScratchpadItem(row: ScratchpadRow) {
     title: row.title,
     status: coerceScratchpadStatus(row.status),
     notes: row.notes,
+    ...(row.stageNote !== undefined ? { stageNote: row.stageNote } : {}),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     ...(row.kind !== undefined
