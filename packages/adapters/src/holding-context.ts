@@ -183,6 +183,7 @@ export type TaskItemRecord = {
   status: string;
   kind?: string;
   notes: string;
+  stageNote?: string | null;
   nextWakeAt?: Date | null;
   wakeNote?: string;
   closedOutcome?: string | null;
@@ -221,6 +222,7 @@ export function formatTaskItemRecord(
     "<task_item>",
     `Status: ${status}${item.attentionAt ? ", stuck" : ""}`,
   ];
+  if (item.stageNote) lines.push(`Owner progress: ${escapePromptData(item.stageNote)}`);
   if (item.nextWakeAt) {
     const wakeNote = item.wakeNote?.trim()
       ? ` (note: ${escapePromptData(item.wakeNote.trim())})`

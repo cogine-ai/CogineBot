@@ -4,7 +4,7 @@ import {
   toolResultTaintsRun,
   unattendedTriggerToolRequiresApproval,
 } from "@rakazo/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   formatHoldingCommitment,
   MAX_WAKE_MINUTES,
@@ -122,5 +122,35 @@ describe("holding tools parsing and policy", () => {
     expect(result).toEqual({
       error: 'Item is parked; pass status: "open" to schedule a next wake.',
     });
+  });
+
+  it("keeps a concurrently reopened holding's timer when writing its stage note", async () => {
+    const parked = {
+      id: "h-parked",
+      title: "Check delivery",
+      botId: "b-1",
+      kind: "held",
+      status: "parked",
+      notes: "",
+      ownerMessageIds: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    const nextWakeAt = new Date(now.getTime() + 30 * 60_000);
+    const updateManyAndReturn = vi.fn(async ({ data }: { data: Record<string, unknown> }) => [
+      { ...parked, status: "open", nextWakeAt, ...data },
+    ]);
+    const prisma = {
+      scratchpadItem: { findFirst: async () => parked, updateManyAndReturn },
+    } as unknown as Parameters<typeof updateHoldingFromTool>[0]["prisma"];
+    const stageNote = "The delivery is ready for review.";
+    const result = await updateHoldingFromTool(
+      { prisma, now: () => now },
+      { spaceId: "s-1", botId: "b-1", userId: "u-1", id: parked.id, stageNote },
+    );
+    expect(updateManyAndReturn).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { stageNote } }),
+    );
+    expect(result).toMatchObject({ item: { stageNote, nextWakeAt: nextWakeAt.toISOString() } });
   });
 });

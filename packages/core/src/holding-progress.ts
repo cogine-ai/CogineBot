@@ -30,7 +30,7 @@ export function holdingProgress(
       waitingPeers.set(itemId, peers);
     }
   }
-  return items.flatMap((item) => {
+  const rows = items.flatMap((item) => {
     if (item.status !== "open" || item.kind === "standing") return [];
     const running = item.waitKinds.includes("running");
     const waitingOnOwner = item.waitKinds.includes("owner");
@@ -50,6 +50,11 @@ export function holdingProgress(
       },
     ];
   });
+  const hasPlatformActivity = (row: (typeof rows)[number]) =>
+    row.running || row.waitingOnOwner || row.waitingOnPeer || Boolean(row.item.t3Session);
+  return rows.sort(
+    (left, right) => Number(hasPlatformActivity(right)) - Number(hasPlatformActivity(left)),
+  );
 }
 
 export type HoldingProgress = ReturnType<typeof holdingProgress>[number];
