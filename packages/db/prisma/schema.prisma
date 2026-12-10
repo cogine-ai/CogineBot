@@ -1301,6 +1301,7 @@ model ScratchpadItem {
   title             String
   status            String         @default("open")
   notes             String         @default("")
+  stageNote         String?
   kind              String         @default("held")
   forBotId          String?
   threadId          String?

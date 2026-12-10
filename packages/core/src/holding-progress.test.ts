@@ -61,3 +61,22 @@ it("keeps the Bot's body and resolves a holding wait from the individual receipt
   ).toEqual([]);
   expect(holdingProgress([{ ...work, status: "parked" }], [], [send], new Map())).toEqual([]);
 });
+
+it("shows a stage note for open work before platform facts are available", () => {
+  const item = { ...work, stageNote: "Checking the checkout.", waitKinds: [] };
+  expect(holdingProgress([item], [], [], undefined)).toMatchObject([{ item }]);
+  expect(holdingProgress([{ ...item, status: "parked" }], [], [], undefined)).toEqual([]);
+});
+
+it("keeps owner input in the progress card ahead of three newer note-only items", () => {
+  const owner: HoldingListItem = { ...work, id: "owner", waitKinds: ["owner"] };
+  const notes = [1, 2, 3].map((number) => ({
+    ...work,
+    id: `note-${number}`,
+    stageNote: `Checking attempt ${number}.`,
+    waitKinds: [],
+  }));
+  const rows = holdingProgress([...notes, owner], [], [], undefined);
+  expect(rows.map(({ item }) => item.id)).toEqual([owner.id, "note-1", "note-2", "note-3"]);
+  expect(rows[0]?.waitingOnOwner).toBe(true);
+});

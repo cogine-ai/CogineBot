@@ -621,6 +621,7 @@ export type ScratchpadItemStatus = z.infer<typeof ScratchpadItemStatusSchema>;
 
 export const HoldingKindSchema = z.enum(["held", "standing"]);
 export type HoldingKind = z.infer<typeof HoldingKindSchema>;
+export const HOLDING_STAGE_NOTE_MAX = 180;
 
 export const ScratchpadItemSchema = z.object({
   id: Id,
@@ -628,6 +629,7 @@ export const ScratchpadItemSchema = z.object({
   title: z.string(),
   status: ScratchpadItemStatusSchema,
   notes: z.string(),
+  stageNote: z.string().max(HOLDING_STAGE_NOTE_MAX).nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   kind: HoldingKindSchema.optional(),

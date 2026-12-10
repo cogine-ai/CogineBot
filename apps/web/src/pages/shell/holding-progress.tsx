@@ -20,6 +20,21 @@ import { formatHoldingNextTime } from "../../lib/holding-summary";
 import { formatToolActivityDuration } from "../../lib/tool-activity-view";
 
 const FINISHED_VISIBLE_MS = 5000;
+const PROGRESS_CARD_LIMIT = 3;
+
+type FinishedHolding = { item: HoldingListItem; until: number };
+
+function allocateProgressRows(rows: readonly HoldingProgress[], finished: FinishedHolding[]) {
+  const waitingOnOwner = rows.filter((row) => row.waitingOnOwner);
+  const finishingRows = finished
+    .filter(({ item }) => !rows.some((row) => row.item.id === item.id))
+    .slice(0, Math.max(0, PROGRESS_CARD_LIMIT - waitingOnOwner.length));
+  const activeRows = [...waitingOnOwner, ...rows.filter((row) => !row.waitingOnOwner)].slice(
+    0,
+    PROGRESS_CARD_LIMIT - finishingRows.length,
+  );
+  return { activeRows, finishingRows, remaining: rows.length - activeRows.length };
+}
 
 export function useHoldingProgressView(
   scope: string | null,
@@ -27,17 +42,14 @@ export function useHoldingProgressView(
   items: readonly HoldingListItem[] | undefined,
 ) {
   const [previous, setPrevious] = useState({ scope, rows });
-  const [finished, setFinished] = useState<Array<{ item: HoldingListItem; until: number }>>([]);
+  const [finished, setFinished] = useState<FinishedHolding[]>([]);
   if (previous.scope !== scope || previous.rows !== rows) {
     setPrevious({ scope, rows });
     if (previous.scope !== scope) {
       setFinished([]);
     } else {
-      const previousFinishingCount = Math.min(
-        3,
-        finished.filter(({ item }) => !previous.rows.some((row) => row.item.id === item.id)).length,
-      );
-      const closed = previous.rows.slice(0, 3 - previousFinishingCount).flatMap(({ item }) => {
+      const { activeRows } = allocateProgressRows(previous.rows, finished);
+      const closed = activeRows.flatMap(({ item }) => {
         const current = items?.find(({ id }) => id === item.id);
         return current?.status === "done"
           ? [{ item: current, until: Date.now() + FINISHED_VISIBLE_MS }]
@@ -60,11 +72,7 @@ export function useHoldingProgressView(
     );
     return () => window.clearTimeout(timer);
   }, [finished]);
-  const finishingRows = finished
-    .filter(({ item }) => !rows.some((row) => row.item.id === item.id))
-    .slice(0, 3);
-  const activeRows = rows.slice(0, 3 - finishingRows.length);
-  return { activeRows, finishingRows, remaining: rows.length - activeRows.length };
+  return allocateProgressRows(rows, finished);
 }
 
 export function HoldingProgressCard({
@@ -164,6 +172,11 @@ export function HoldingProgressCard({
             </div>
             {expanded ? (
               <div className="ms-6 space-y-1.5 py-1 text-xs text-muted-foreground">
+                {item.stageNote ? (
+                  <p className="truncate text-foreground" title={item.stageNote}>
+                    {item.stageNote}
+                  </p>
+                ) : null}
                 {running ? (
                   <div className="flex items-center justify-between gap-2">
                     <span>{t`${botName} running`}</span>
