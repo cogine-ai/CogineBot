@@ -3021,6 +3021,8 @@ describe("Shell clear receipt snapshot commits", () => {
       },
       activeBotId: { current: group ? undefined : "bot-B" },
       activeGroupId: { current: group ? "group-B" : undefined },
+      setHoldingTimeline: vi.fn(),
+      refreshHoldingTimeline: vi.fn(),
       setPendingMemoryCleanupClears: (update: (value: Set<string>) => Set<string>) => {
         pending = update(pending);
       },
