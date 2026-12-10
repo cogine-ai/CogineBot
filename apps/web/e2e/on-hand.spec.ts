@@ -193,7 +193,17 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
     await page.goto(`/app/${botId}`);
     const panel = page.getByTestId("side-panel");
     const tree = page.getByTestId("selected-bot-conversations");
+    await page.route(
+      "**/rpc/holdings/unattachedSessions",
+      (route) => route.fulfill({ status: 503, body: "Temporarily unavailable" }),
+      { times: 1 },
+    );
+    const firstSessionsRead = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/rpc/holdings/unattachedSessions") && response.status() === 503,
+    );
     await page.getByRole("button", { name: /^On hand/ }).click();
+    await firstSessionsRead;
     await expect(panel).toHaveAttribute("data-panel", "on-hand");
     await expect(tree.getByRole("button", { name: /checkout-tests/ })).toHaveCount(0);
     await expect(tree.getByRole("button", { name: unattachedTitle })).toHaveCount(0);
@@ -205,9 +215,13 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
     await expect(panel.getByText("On standby", { exact: true })).toBeVisible();
     await expect(panel.getByText("Review release copy")).toHaveCount(0);
     await expect(page.getByText("Ready to check", { exact: true })).toBeVisible();
+    const sessionsSection = panel.getByText("T3 sessions", { exact: true });
+    await expect(sessionsSection).toHaveCount(0);
+    await page.clock.fastForward(15_000);
+    await expect(sessionsSection).toBeVisible();
     const unattached = await rpc<BotT3Session[]>(page, "holdings/unattachedSessions", { botId });
     expect(unattached.map(({ title }) => title)).toEqual([unattachedTitle]);
-    await panel.getByText("T3 sessions", { exact: true }).click();
+    await sessionsSection.click();
     await panel.getByRole("button", { name: unattachedTitle, exact: true }).click();
     await expect(panel).toHaveAttribute("data-panel", "t3-session");
     await panel.getByRole("button", { name: "Close panel", exact: true }).click();

@@ -149,7 +149,7 @@ export function OnHandPanel({
       })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [bot.id, selectedId]);
+  }, [activityRevision, bot.id, selectedId]);
   useEffect(() => {
     if (!itemId) return;
     const controller = new AbortController();
