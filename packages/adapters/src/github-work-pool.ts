@@ -163,7 +163,9 @@ type ProjectItem = {
   owner: { text?: string; id?: string; updatedAt?: string } | null;
   content: Issue | Draft | UnsupportedContent | null;
 };
-type ListContent = Pick<Issue, "__typename" | "title" | "url"> | Pick<Draft, "__typename" | "title">;
+type ListContent =
+  | Pick<Issue, "__typename" | "title" | "url">
+  | Pick<Draft, "__typename" | "title">;
 type ProjectListItem = Omit<ProjectItem, "content"> & {
   content: ListContent | UnsupportedContent | null;
 };
