@@ -20,7 +20,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { approvalPausedToolResult, takeoverPausedToolResult } from "./approval-effect.js";
 import { FIND_TOOL, USE_TOOL } from "./builtin-tool-bridge.js";
 import { builtinAgentTools } from "./builtin-tools.js";
-import { selectBuiltinToolsForRun } from "./executor/model-request.js";
 import { modelsForRequest, PiAgentRuntime } from "./pi-runtime.js";
 import type { LoopGuardStreak } from "./tool-loop.js";
 import { advanceToolCallLoopGuard, toolResultFingerprint } from "./tool-loop.js";
@@ -706,52 +705,6 @@ describe("real Pi built-in discovery and execution", () => {
       "ticket_create:start",
       "ticket_create:end",
     ]);
-  });
-
-  it("delivers an acknowledgement before starting later tools in the same batch", async () => {
-    provider.stream
-      .mockImplementationOnce(() =>
-        response([
-          call("ack", "message_user", {
-            purpose: "acknowledgement",
-            message: "I’ll read the draft.",
-          }),
-          call("draft", "read_file", { path: "draft.txt" }),
-        ]),
-      )
-      .mockImplementation(() => response());
-    const started = barrier();
-    const delivered = barrier();
-    const trace: string[] = [];
-    const messageUser = selectBuiltinToolsForRun({
-      trigger: "user",
-      groupId: null,
-      graphicalToolsAllowed: false,
-      semanticMemoryEnabled: false,
-      messagingChannelRun: false,
-      allowOwnerAcknowledgement: true,
-    }).find((tool) => tool.name === "message_user")!;
-    const work = consume(
-      request([messageUser, builtin("read_file")], {
-        executeTool: async (name) => {
-          if (name === "message_user") {
-            started.resolve();
-            await delivered.promise;
-          }
-          trace.push(name);
-          return { ok: true };
-        },
-      }),
-    );
-    try {
-      await Promise.race([started.promise, work]);
-      await nextMacrotask();
-      expect(trace).toEqual([]);
-    } finally {
-      delivered.resolve();
-      await work;
-    }
-    expect(trace).toEqual(["message_user", "read_file"]);
   });
 
   it("keeps ordinary direct reads parallel in a batch", async () => {

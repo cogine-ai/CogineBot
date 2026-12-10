@@ -2654,59 +2654,6 @@ describe("Run progress delivery", () => {
     }
   });
 
-  it.each([
-    { trigger: "user", author: "owner", sent: true },
-    { trigger: "follow_up", author: "owner", sent: true },
-    { trigger: "user", author: "participant", sent: false },
-    { trigger: "bot_message", author: "peer", sent: false },
-  ])(
-    "only acknowledges a verified owner request once ($trigger, $author)",
-    async ({ trigger, author, sent }) => {
-      const published = publication();
-      const text = "I’ll update the checklist.";
-      try {
-        const f = fixture({
-          builtin: true,
-          trigger,
-          startedAt: new Date(Date.now() - (sent ? 0 : 120_000)),
-        });
-        Object.assign(f.runRecord, { sourceMessageId: "source-message" });
-        f.prisma.message.findUnique.mockResolvedValue({
-          role: "user",
-          authorUserId: author === "owner" ? f.runRecord.userId : "other",
-          blocks: [{ kind: "text", text: "Update the checklist." }],
-        });
-        f.runtimeRun.mockImplementation(async function* (request) {
-          const acknowledge = (message: string, id: string) =>
-            request.executeTool!("message_user", { purpose: "acknowledgement", message }, id);
-          await acknowledge(text, "first");
-          expect(published).toHaveBeenCalledTimes(sent ? 1 : 0);
-          await acknowledge(text, "first");
-          await acknowledge("I’ll get started.", "repeat");
-          yield { type: "text", text: "The checklist is ready." };
-          yield { type: "done", text: "The checklist is ready." };
-        });
-        await f.run();
-        const { instructions, tools } = f.runtimeRun.mock.calls[0]![0];
-        const messageUser = tools?.find((tool) => tool.name === "message_user");
-        expect(JSON.stringify(messageUser?.inputSchema ?? {}).includes('"acknowledgement"')).toBe(
-          sent,
-        );
-        expect(instructions.includes("first call message_user with purpose acknowledgement")).toBe(
-          sent,
-        );
-        expect(published.mock.calls.map((call) => call[3])).toEqual(
-          sent ? [[{ kind: "text", text }]] : [],
-        );
-        expect(f.finalizeRun).toHaveBeenCalledWith(
-          expect.objectContaining({ blocks: [{ kind: "text", text: "The checklist is ready." }] }),
-        );
-      } finally {
-        published.mockRestore();
-      }
-    },
-  );
-
   it("publishes one early handoff with the human prerequisites before continuing local work", async () => {
     const published = publication();
     try {
@@ -2741,45 +2688,45 @@ describe("Run progress delivery", () => {
     }
   });
 
-  it.each([false, true])(
-    "preserves the immediate human-action update after an acknowledgement (resumed=%s)",
-    async (resumed) => {
+  it.each([0, 2])(
+    "restores a legacy acknowledgement without counting it as progress (%s prior progress updates)",
+    async (priorUpdates) => {
       const published = publication();
       try {
-        const f = fixture({ builtin: true, startedAt: new Date() });
-        Object.assign(f.runRecord, { sourceMessageId: "source-message" });
-        f.prisma.message.findUnique.mockResolvedValue({
-          role: "user",
-          authorUserId: f.runRecord.userId,
-          blocks: [{ kind: "text", text: "Please check the draft." }],
+        const f = fixture({
+          builtin: true,
+          startedAt: new Date(Date.now() - (priorUpdates === 0 ? 0 : 120_000)),
         });
-        const receipt = { kind: "text", text: "I’ll check the draft." };
-        if (resumed) {
-          f.runRecord.leaseFence = 1;
-          f.prisma.message.findMany.mockImplementation(async (query) =>
-            query?.select?.clientNonce
-              ? [
-                  {
-                    blocks: [receipt],
-                    clientNonce: "user-progress:run-1:acknowledgement:tool:first",
-                    seq: 8,
-                  },
-                ]
-              : [],
-          );
-        }
+        f.runRecord.leaseFence = 1;
+        f.prisma.message.findMany.mockImplementation(async (query) =>
+          query?.select?.clientNonce
+            ? [
+                {
+                  blocks: [{ kind: "text", text: "I’ll check the draft." }],
+                  clientNonce: "user-progress:run-1:acknowledgement:tool:first",
+                  seq: 8,
+                },
+                ...Array.from({ length: priorUpdates }, (_, index) => ({
+                  blocks: [{ kind: "text", text: `Update ${index + 1}.` }],
+                  clientNonce: `user-progress:run-1:tool:previous-${index}`,
+                  seq: 9 + index,
+                })),
+              ]
+            : [],
+        );
         f.runtimeRun.mockImplementation(async function* (request) {
-          const send = (purpose: string, message: string, id: string) =>
-            request.executeTool!("message_user", { purpose, message }, id);
-          if (!resumed) await send("acknowledgement", receipt.text, "first");
-          f.results.push(await send("human_action", "Please grant access to the draft.", "access"));
-          f.results.push(await send("human_action", "Please grant access again.", "repeat"));
+          f.results.push(
+            await request.executeTool!(
+              "message_user",
+              { purpose: "human_action", message: "Please grant access to the draft." },
+              "access",
+            ),
+          );
           yield { type: "done", text: "I’m waiting for access." };
         });
         await f.run();
-        expect(f.results).toMatchObject([{ ok: true }, { sent: false }]);
+        expect(f.results).toEqual([{ ok: true }]);
         expect(published.mock.calls.map((call) => call[3])).toEqual([
-          ...(resumed ? [] : [[receipt]]),
           [{ kind: "text", text: "Please grant access to the draft." }],
         ]);
       } finally {

@@ -3234,9 +3234,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           run.trigger === "user" || run.trigger === "follow_up"
             ? (sourceMessage?.clientNonce ?? null)
             : null;
-        const sourceIsOwner =
-          sourceMessage?.role === "user" && sourceMessage.authorUserId === run.userId;
-        const ownerStartedRun = isOwnerStartedRun(run.trigger, sourceIsOwner);
+        const ownerStartedRun = isOwnerStartedRun(
+          run.trigger,
+          sourceMessage?.role === "user" && sourceMessage.authorUserId === run.userId,
+        );
         const directHistorySource = historyMyChatsAllowed(
           run,
           sourceMessage,
@@ -3246,7 +3247,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const callEndRun = run.trigger === "call_end";
         const callClientNonceForRun = callEndRun ? run.clientNonce : sourceClientNonce;
         const voiceCall = callEndRun || isCallClientNonce(sourceClientNonce);
-        const canAcknowledgeOwnerWork = ownerStartedRun && sourceIsOwner && !voiceCall;
         const directOwnedChat =
           !voiceCall &&
           !messagingChannelRun &&
@@ -3256,7 +3256,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
           thread.userId === run.userId &&
           thread.botId === bot.id &&
           (run.trigger === "user" || run.trigger === "follow_up") &&
-          sourceIsOwner;
+          sourceMessage?.role === "user" &&
+          sourceMessage.authorUserId === run.userId;
         const appConnectionsEnabled = directOwnedChat && Boolean(deps.connectors?.managedProviders);
         const graphicalToolsAllowed = graphical && acceptsImages && !heldForTakeover;
         const pageBrowserAllowed =
@@ -3290,7 +3291,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const builtins = [
           ...selectBuiltinToolsForRun({
             allowSchedulePrompts,
-            allowOwnerAcknowledgement: canAcknowledgeOwnerWork,
             workPoolEnabled: Boolean(workPoolAssignment),
             workPoolMessageReport,
             ticketBoardEnabled: deps.ticketBoardEnabled,
@@ -3583,9 +3583,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
         let assistantTurnBreakPending = false;
         const midTurnUserTexts: string[] = [];
         const progressNonces = new Set<string>();
-        const progressNoncePrefix = `${USER_PROGRESS_CLIENT_NONCE_PREFIX}${runId}:`;
-        const acknowledgementNoncePrefix = `${progressNoncePrefix}acknowledgement:`;
-        let progressUpdateCount = 0;
+        const legacyAcknowledgementPrefix = `${USER_PROGRESS_CLIENT_NONCE_PREFIX}${runId}:acknowledgement:`;
+        let restoredAcknowledgementCount = 0;
         const restoredProgressReset =
           !scripted && fence > 1 ? await loadRunProgressReset(deps.prisma, runId) : undefined;
         let progressStartedAt = restoredProgressReset?.startedAt ?? progressRunStartedAt;
@@ -3611,8 +3610,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (!text) continue;
             midTurnUserTexts.push(text);
             publishedMidTurnUserMessage = true;
-            if (message.clientNonce.startsWith(acknowledgementNoncePrefix)) continue;
-            progressUpdateCount += 1;
+            // Keep persisted acknowledgements in the transcript without charging a progress update.
+            if (message.clientNonce.startsWith(legacyAcknowledgementPrefix)) {
+              restoredAcknowledgementCount += 1;
+              continue;
+            }
             if (restoredProgressReset && message.seq >= restoredProgressReset.startMessageSeq) {
               steeringReplyPending = false;
             } else if (restoredProgressReset) {
@@ -3722,23 +3724,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
           );
           return pending;
         };
-        const progressSinceBudgetStart = () => progressUpdateCount - progressBudgetStart;
+        const progressMessageCount = () => midTurnUserTexts.length - restoredAcknowledgementCount;
+        const progressSinceBudgetStart = () => progressMessageCount() - progressBudgetStart;
         const canPublishProgress = (allowSteeringReply = true) =>
           (allowSteeringReply && steeringReplyPending) ||
           midTurnProgressBudgetAllows(
             progressSinceBudgetStart(),
             Date.now() - progressStartedAt.getTime(),
           );
-        const recordPublishedProgress = (text: string, nonce?: string, acknowledgement = false) => {
+        const recordPublishedProgress = (text: string, nonce?: string) => {
           if (nonce) progressNonces.add(nonce);
           midTurnUserTexts.push(text);
-          if (!acknowledgement) {
-            progressUpdateCount += 1;
-            steeringReplyPending = false;
-          }
           publishedProgressTail = progressContextTail(publishedProgressTail + text);
           progressRedactor = startProgressRedactor();
           publishedMidTurnUserMessage = true;
+          steeringReplyPending = false;
           narrationStatusShowing = false;
         };
         const flushProgress = async () => {
@@ -4122,9 +4122,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (!isSteeringContinuation || !lastScriptedState) throw new ScriptedStateInvalidError();
           blocks = redactScriptedDeliveryBlocks(blocks, runSecrets);
           // Cursor and delivery kind are stable when fresh steering is appended to the script.
-          const noncePrefix =
-            kind === "acknowledgement" ? acknowledgementNoncePrefix : progressNoncePrefix;
-          const nonce = `${noncePrefix}scripted:${scriptedStateDigest({ cursor: lastScriptedState.state.cursor, kind })}`;
+          const nonce = `${USER_PROGRESS_CLIENT_NONCE_PREFIX}${runId}:scripted:${scriptedStateDigest({ cursor: lastScriptedState.state.cursor, kind })}`;
           const { digest: _digest, pause: _pause, ...body } = lastScriptedState;
           const stored = sealScriptedState({
             ...body,
@@ -9534,11 +9532,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const rawMessage = String(args.message ?? "").trim();
             if (!rawMessage) return finish({ error: "message is required" });
             return serializeProgress(async () => {
-              const acknowledgement = args.purpose === "acknowledgement";
-              const noncePrefix = acknowledgement
-                ? acknowledgementNoncePrefix
-                : progressNoncePrefix;
-              const nonce = `${noncePrefix}tool:${createHash("sha256").update(executionId).digest("hex")}`;
+              const nonce = `${USER_PROGRESS_CLIENT_NONCE_PREFIX}${runId}:tool:${createHash("sha256").update(executionId).digest("hex")}`;
               const replay = progressNonces.has(nonce);
               if (!replay) {
                 context.signal.throwIfAborted();
@@ -9559,18 +9553,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   }
                 : { ok: true };
               if (replay) return finish(result);
-              if (acknowledgement && (!canAcknowledgeOwnerWork || midTurnUserTexts.length > 0)) {
-                return finish({
-                  ok: true,
-                  sent: false,
-                  note: "Acknowledgements are only for the first update to the owner's request.",
-                });
-              }
               const initialHandoff =
                 args.purpose === "human_action" &&
                 (run.trigger === "user" || run.trigger === "follow_up") &&
                 progressSinceBudgetStart() === 0;
-              if (!acknowledgement && !initialHandoff && !canPublishProgress()) {
+              if (!initialHandoff && !canPublishProgress()) {
                 return finish({
                   ok: true,
                   sent: false,
@@ -9584,17 +9571,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 published = await publishDurableScriptedOutput(
                   [{ kind: "text", text }],
                   true,
-                  acknowledgement ? "acknowledgement" : "message_user",
+                  "message_user",
                   snapshotScriptedOutput(),
                 );
-                if (published) recordPublishedProgress(text, undefined, acknowledgement);
+                if (published) recordPublishedProgress(text);
               } else {
                 published = Boolean(
                   await publishMessage(deps, run, "bot", [{ kind: "text", text }], true, nonce, {
                     allowBackgroundText: run.trigger === "tickets",
                   }),
                 );
-                if (published) recordPublishedProgress(text, nonce, acknowledgement);
+                if (published) recordPublishedProgress(text, nonce);
               }
               if (published && !isConversationalRun(run.trigger)) {
                 const preview = completionNotificationPreview(text);
@@ -10477,10 +10464,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       )}.`,
                     ].join("\n")
                   : undefined,
-                replyGuidance: runReplyGuidance(
-                  run.trigger,
-                  canAcknowledgeOwnerWork && tools.some(({ name }) => name === "message_user"),
-                ),
+                replyGuidance: runReplyGuidance(run.trigger),
                 disabledBuiltinTools,
               })
                 .filter((instruction): instruction is string => Boolean(instruction))
@@ -10891,7 +10875,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     if (!allowSilentPeerStatus) await showNarrationStatus(narration);
                   }
                   progressStartedAt = startedAt;
-                  progressBudgetStart = progressUpdateCount;
+                  progressBudgetStart = progressMessageCount();
                   steeringReplyPending = true;
                 });
               }

@@ -124,7 +124,6 @@ export function selectBuiltinToolsForRun(options: {
   messagingChannelRun: boolean;
   /** Hanging up is only offered to a turn the caller spoke on a live call. */
   voiceCall?: boolean;
-  allowOwnerAcknowledgement?: boolean;
   appConnectionsEnabled?: boolean;
   t3ConnectionEnabled?: boolean;
   /** Built-in names this bot turned off. Unknown names are ignored. */
@@ -202,20 +201,6 @@ export function selectBuiltinToolsForRun(options: {
           !tool.name.startsWith("ticket_"))),
   );
   return selected.map((tool) => {
-    if (options.allowOwnerAcknowledgement && tool.name === "message_user") {
-      const properties = tool.inputSchema.properties as Record<string, unknown>;
-      return {
-        ...tool,
-        description: `${tool.description} The first acknowledgement can also be sent immediately.`,
-        inputSchema: {
-          ...tool.inputSchema,
-          properties: {
-            ...properties,
-            purpose: { type: "string", enum: ["progress", "human_action", "acknowledgement"] },
-          },
-        },
-      };
-    }
     if (options.workPoolMessageReport && tool.name === "work_pool_comment") {
       return {
         ...tool,
@@ -643,9 +628,6 @@ export function runIdentityInstruction(
 
 export const ROUTINE_SILENT_REPLY_GUIDANCE = `If this routine's prompt says to stay silent when there is nothing to report, the entire final assistant reply must be exactly ${NO_RESPONSE} — no surrounding prose, no variants, no progress updates, no all-clear, and no meta note that you are staying silent. Do not call message_user unless you have something to report.`;
 
-const OWNER_ACKNOWLEDGEMENT_GUIDANCE =
-  "If the owner gives you work that will take time, first call message_user with purpose acknowledgement. In one short sentence, confirm receipt and say what you will do next. Send it before using other tools or starting the work. Answer quick questions directly.";
-
 export function runAllowsSilentEmpty(trigger: string): boolean {
   return (
     trigger === "routine" ||
@@ -663,13 +645,9 @@ export function runPromotesMidTurnNarration(trigger: string): boolean {
   return trigger !== "routine" && !isBackgroundRunTrigger(trigger);
 }
 
-export function runReplyGuidance(
-  trigger: string,
-  acknowledgeOwnerWork = false,
-): string | undefined {
+export function runReplyGuidance(trigger: string): string | undefined {
   if (trigger === WORK_POOL_TRIGGER) return WORK_POOL_GUIDANCE;
-  if (trigger === "routine") return ROUTINE_SILENT_REPLY_GUIDANCE;
-  return acknowledgeOwnerWork ? OWNER_ACKNOWLEDGEMENT_GUIDANCE : undefined;
+  return trigger === "routine" ? ROUTINE_SILENT_REPLY_GUIDANCE : undefined;
 }
 
 function replyGuidanceForOfferedTools(
