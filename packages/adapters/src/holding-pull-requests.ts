@@ -54,10 +54,14 @@ export function createHoldingPullRequestReader({
   now?: () => number;
 } = {}): HoldingPullRequestReader {
   type Status = HoldingPullRequest["status"];
-  const cache = new Map<
-    string,
-    { status?: Status; updatedAt?: number; refreshAt: number; pending?: boolean }
-  >();
+  type Entry = {
+    headSha?: string;
+    status?: Status;
+    updatedAt?: number;
+    refreshAt: number;
+    pending?: boolean;
+  };
+  const cache = new Map<string, Entry>();
   let pending = 0;
   let resumeAt = 0;
 
@@ -79,11 +83,18 @@ export function createHoldingPullRequestReader({
     return response.json();
   }
 
-  async function load(target: NonNullable<ReturnType<typeof publicPullRequest>>): Promise<Status> {
+  async function load(
+    target: NonNullable<ReturnType<typeof publicPullRequest>>,
+    entry: Entry,
+  ): Promise<Status> {
     const root = `/repos/${target.repository}`;
     const signal = AbortSignal.timeout(5_000);
     const pr = GithubPullRequest.parse(await get(`${root}/pulls/${target.number}`, signal));
     if (pr.number !== target.number) throw new Error("Pull request identity changed");
+    if (pr.head.sha !== entry.headSha) {
+      entry.headSha = pr.head.sha;
+      entry.status = undefined;
+    }
     if (pr.merged) return "merged";
     if (pr.state === "closed") return undefined;
     if (now() < resumeAt) throw new Error("Public pull request status is rate-limited");
@@ -132,7 +143,7 @@ export function createHoldingPullRequestReader({
       const current = entry;
       current.pending = true;
       pending++;
-      void load(target)
+      void load(target, current)
         .then((status) => {
           current.status = status;
           current.updatedAt = now();

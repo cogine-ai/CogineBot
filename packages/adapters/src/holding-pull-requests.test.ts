@@ -92,3 +92,25 @@ it("backs off globally during rate limiting and keeps check status absent when n
   await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(4));
   expect(read(second)?.status).toBeUndefined();
 });
+
+it("does not show a previous head's passed checks after discovering a new head", async () => {
+  let now = 0;
+  const fetchImpl = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      Response.json({ number: 42, state: "open", merged: false, head: { sha } }),
+    )
+    .mockResolvedValueOnce(Response.json({ total_count: 0, check_runs: [] }))
+    .mockResolvedValueOnce(Response.json({ total_count: 1, state: "success" }));
+  const read = createHoldingPullRequestReader({ fetchImpl, now: () => now });
+  await vi.waitFor(() => expect(read(url)?.status).toBe("checks_passed"));
+  fetchImpl
+    .mockResolvedValueOnce(
+      Response.json({ number: 42, state: "open", merged: false, head: { sha: "b".repeat(40) } }),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }));
+  now += 3 * 60_000;
+  await vi.waitFor(() => expect(read(url)?.status).toBeUndefined());
+  expect(fetchImpl).toHaveBeenCalledTimes(6);
+});

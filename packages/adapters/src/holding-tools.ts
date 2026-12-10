@@ -513,7 +513,7 @@ export async function updateHoldingFromTool(
         data.notes = edited.notes;
       }
 
-      if (parking || parsedNext?.clear) {
+      if ((input.status !== undefined && parking) || parsedNext?.clear) {
         data.nextWakeAt = null;
         data.cadenceMinutes = null;
         data.missedPlans = 0;
