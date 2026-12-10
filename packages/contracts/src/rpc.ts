@@ -981,6 +981,7 @@ export const appContract = {
   },
   holdings: {
     list: oc.input(z.object({ botId: Id })).output(z.array(HoldingListItemSchema)),
+    unattachedSessions: oc.input(z.object({ botId: Id })).output(z.array(BotT3SessionSchema)),
     timeline: oc
       .input(
         z.object({

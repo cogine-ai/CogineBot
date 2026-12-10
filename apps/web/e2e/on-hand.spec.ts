@@ -1,6 +1,6 @@
 import type { Route } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import type { Bot, ScratchpadItem, ThreadSnapshot } from "@rakazo/contracts";
+import type { Bot, BotT3Session, ScratchpadItem, ThreadSnapshot } from "@rakazo/contracts";
 import { activeBotId, captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
 
 test("On hand opens with Bot work and applies owner actions", async ({ page }, testInfo) => {
@@ -123,6 +123,35 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
         updatedAt: minutesAgo(5),
       },
     });
+    const unattachedTitle = "Earlier T3 review";
+    await db.prisma.t3ThreadBinding.createMany({
+      data: [
+        {
+          ...actor,
+          botId,
+          threadId,
+          serverId: "fixture-server",
+          environmentId: "fixture-env",
+          t3ThreadId: "fixture-unattached",
+          title: unattachedTitle,
+          status: "completed",
+          watching: false,
+          nextCheckAt: null,
+        },
+        {
+          ...actor,
+          botId: recipient.id,
+          threadId: recipient.threadId!,
+          serverId: "fixture-server",
+          environmentId: "fixture-env",
+          t3ThreadId: "fixture-unattached-other",
+          title: "A different Bot session",
+          status: "completed",
+          watching: false,
+          nextCheckAt: null,
+        },
+      ],
+    });
     await db.prisma.$transaction(async (tx) => {
       await createThreadMessageInTransaction(tx, {
         threadId,
@@ -167,6 +196,7 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
     await page.getByRole("button", { name: /^On hand/ }).click();
     await expect(panel).toHaveAttribute("data-panel", "on-hand");
     await expect(tree.getByRole("button", { name: /checkout-tests/ })).toHaveCount(0);
+    await expect(tree.getByRole("button", { name: unattachedTitle })).toHaveCount(0);
     await expect(tree.getByRole("link", { name: "Launch room" })).toBeVisible();
     await expect(page.getByTestId("selected-bot-conversations")).toHaveCount(1);
     await expect(
@@ -175,6 +205,13 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
     await expect(panel.getByText("On standby", { exact: true })).toBeVisible();
     await expect(panel.getByText("Review release copy")).toHaveCount(0);
     await expect(page.getByText("Ready to check", { exact: true })).toBeVisible();
+    const unattached = await rpc<BotT3Session[]>(page, "holdings/unattachedSessions", { botId });
+    expect(unattached.map(({ title }) => title)).toEqual([unattachedTitle]);
+    await panel.getByText("T3 sessions", { exact: true }).click();
+    await panel.getByRole("button", { name: unattachedTitle, exact: true }).click();
+    await expect(panel).toHaveAttribute("data-panel", "t3-session");
+    await panel.getByRole("button", { name: "Close panel", exact: true }).click();
+    await page.getByRole("button", { name: /^On hand/ }).click();
     await captureScreenshot(page, testInfo, "on-hand-list-light");
 
     await page.emulateMedia({ colorScheme: "dark" });

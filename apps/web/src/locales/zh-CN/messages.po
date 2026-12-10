@@ -33,6 +33,10 @@ msgstr "收起"
 msgid "T3 done"
 msgstr "T3 已完成"
 
+#: src/pages/shell/on-hand.tsx
+msgid "T3 sessions"
+msgstr "T3 会话"
+
 #: src/pages/shell/holding-progress.tsx
 msgid "T3 writing"
 msgstr "T3 正在编写"

@@ -391,6 +391,7 @@ async function mockChat(page: Page) {
     const empty = [
       "groups/listArchived",
       "holdings/list",
+      "holdings/unattachedSessions",
       "agentSkills/catalog",
       "agentSkills/list",
       "routines/list",

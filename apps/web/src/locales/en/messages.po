@@ -33,6 +33,10 @@ msgstr ""
 msgid "T3 done"
 msgstr ""
 
+#: src/pages/shell/on-hand.tsx
+msgid "T3 sessions"
+msgstr ""
+
 #: src/pages/shell/holding-progress.tsx
 msgid "T3 writing"
 msgstr ""

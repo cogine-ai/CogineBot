@@ -35,6 +35,11 @@ test("the dispatch chat approves the executing Bot's original action", async ({
   });
   const card = page.getByTestId("delegated-approval");
   await expect(card.getByRole("button", { name: "Allow once" })).toBeVisible({ timeout: 35_000 });
+  await expect(page.getByRole("button", { name: "Bot messages", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+  await expect(page.getByTestId("transcript").getByTestId("peer-receipt-chip")).toHaveCount(0);
   await expect(card.getByText("Reviewer", { exact: true })).toBeVisible();
   const dispatch = card.locator("xpath=ancestor::*[@data-message-id][1]");
   const dispatchMessageId = (await dispatch.getAttribute("data-message-id"))!;

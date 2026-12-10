@@ -3876,11 +3876,6 @@ export function ShellPage() {
       ),
     [visibleThreadMessages],
   );
-  const displayMessages = useMemo(
-    () =>
-      inGroup || showBotMessages ? transcriptMessages : withoutPeerReceipts(transcriptMessages),
-    [inGroup, showBotMessages, transcriptMessages],
-  );
   const transcriptBotId = inGroup ? undefined : active?.id;
   const peerReplyTimes = useMemo(
     () =>
@@ -3905,6 +3900,13 @@ export function ShellPage() {
       : undefined,
     transcriptMessages,
     readDelegatedApprovals,
+  );
+  const displayMessages = useMemo(
+    () =>
+      inGroup || showBotMessages
+        ? transcriptMessages
+        : withoutPeerReceipts(transcriptMessages, new Set(delegatedApprovals.keys())),
+    [delegatedApprovals, inGroup, showBotMessages, transcriptMessages],
   );
   useLayoutEffect(() => {
     refreshDelegatedApprovals.current = refreshDelegated;

@@ -127,6 +127,7 @@ export function OnHandPanel({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const [unattachedSessions, setUnattachedSessions] = useState<BotT3Session[]>([]);
   const [timeline, setTimeline] = useState<{
     itemId: string;
     events: HoldingActivity[];
@@ -138,6 +139,17 @@ export function OnHandPanel({
   const itemId = item?.id;
   const itemVersion = item?.updatedAt;
   const refreshTimeline = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (selectedId) return;
+    const controller = new AbortController();
+    void rpc.holdings
+      .unattachedSessions({ botId: bot.id }, { signal: controller.signal })
+      .then((sessions) => {
+        if (!controller.signal.aborted) setUnattachedSessions(sessions);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [bot.id, selectedId]);
   useEffect(() => {
     if (!itemId) return;
     const controller = new AbortController();
@@ -628,6 +640,24 @@ export function OnHandPanel({
                 </button>
                 {closedOpen ? closed.map(renderRow) : null}
               </section>
+            ) : null}
+            {unattachedSessions.length ? (
+              <details className="px-2">
+                <summary className="cursor-pointer rounded-md py-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-ring">
+                  <Trans>T3 sessions</Trans>
+                </summary>
+                {unattachedSessions.map((session) => (
+                  <Button
+                    key={session.id}
+                    size="xs"
+                    variant="ghost"
+                    className="w-full justify-start"
+                    onClick={() => onOpenSession(session)}
+                  >
+                    <span className="truncate">{session.title || t`T3 session`}</span>
+                  </Button>
+                ))}
+              </details>
             ) : null}
           </div>
         )}

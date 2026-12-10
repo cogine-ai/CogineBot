@@ -194,11 +194,12 @@ export const Transcript = memo(function Transcript({
         const message = folded.length
           ? { ...item.message, blocks: [...item.message.blocks, ...folded] }
           : item.message;
-        return messageHasVisibleBlocks(message.blocks, showToolActivity)
+        return messageHasVisibleBlocks(message.blocks, showToolActivity) ||
+          delegatedApprovals.has(message.id)
           ? [{ kind: "message" as const, message }]
           : [];
       }),
-    [pageProjection, reactionView.visibleMessages, showToolActivity],
+    [delegatedApprovals, pageProjection, reactionView.visibleMessages, showToolActivity],
   );
   const holdingRuns = useMemo(() => {
     const runs = new Map<string, HoldingActivity>();
@@ -746,7 +747,7 @@ export const Transcript = memo(function Transcript({
                         onOpenComputer={onOpenComputer}
                         showToolActivity={showToolActivity}
                         hoverActions={
-                          peerReceipt || readOnly ? undefined : (
+                          peerReceipt || readOnly || message.blocks.length === 0 ? undefined : (
                             <MessageHoverActions
                               message={message}
                               compact={singleChat}

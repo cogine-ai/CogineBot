@@ -10,6 +10,7 @@ import type { BotT3Session, HoldingActivity } from "@rakazo/contracts";
 import { T3SessionRefSchema } from "@rakazo/contracts";
 import { THREAD_HIDDEN_RUN_TRIGGERS } from "@rakazo/core";
 import { IsolationError, Prisma } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
 import type { RouterBindings } from "./context.js";
 
 const sessionFields = {
@@ -130,7 +131,10 @@ export function createHoldingRoutes({
           ) t ON TRUE
           WHERE i."spaceId" = ${scope.spaceId} AND i."userId" = ${scope.userId}
             AND i."botId" = ${scope.botId} AND i.status = 'open' AND i.kind <> 'standing'
-        `,
+        `.catch((error) => {
+          getLogger().warn("Could not load holding T3 sessions", error);
+          return [];
+        }),
       ]);
       const now = Date.now();
       const sessions = new Map(bindings.map((row) => [row.holdingId, sessionDto(row, now)]));
@@ -140,6 +144,26 @@ export function createHoldingRoutes({
         t3Session: sessions.get(row.id),
       }));
     }),
+    unattachedSessions: authed.holdings.unattachedSessions.handler(
+      async ({ input, context: { actor } }) => {
+        await repos.getBot(actor, input.botId);
+        const rows = await prisma.$queryRaw<Array<Parameters<typeof sessionDto>[0]>>`
+        SELECT t.id, t.title, t.status, t."t3ThreadId", t."environmentId",
+          t."createdAt", t."updatedAt", t."stoppedAt", t."pendingKey"
+        FROM t3_thread_bindings t
+        WHERE t."spaceId" = ${actor.spaceId} AND t."userId" = ${actor.userId}
+          AND t."botId" = ${input.botId} AND t."environmentId" IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM scratchpad_items i
+            WHERE i.id = t."holdingId" AND i."spaceId" = t."spaceId"
+              AND i."userId" = t."userId" AND i."botId" = t."botId"
+          )
+        ORDER BY t."createdAt" DESC, t.id DESC LIMIT 50
+      `;
+        const now = Date.now();
+        return rows.map((row) => sessionDto(row, now)).filter(({ session }) => session !== null);
+      },
+    ),
     timeline: authed.holdings.timeline.handler(async ({ input, context: { actor } }) => {
       const bot = await repos.getBot(actor, input.botId);
       const scope = { spaceId: actor.spaceId, userId: actor.userId, botId: input.botId };

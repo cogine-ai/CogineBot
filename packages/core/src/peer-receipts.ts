@@ -39,12 +39,13 @@ function isPeerBlock(block: MessageBlock): block is PeerBlock {
   return block.kind === "bot_message_sent" || block.kind === "bot_message_received";
 }
 
-export function withoutPeerReceipts<T extends Pick<ThreadMessage, "blocks">>(
+export function withoutPeerReceipts<T extends Pick<ThreadMessage, "id" | "blocks">>(
   messages: readonly T[],
+  retain?: ReadonlySet<string>,
 ): T[] {
   return messages.flatMap((message) => {
     const blocks = message.blocks.filter((block) => !isPeerBlock(block));
-    if (blocks.length === 0) return [];
+    if (blocks.length === 0 && !retain?.has(message.id)) return [];
     return [blocks.length === message.blocks.length ? message : { ...message, blocks }];
   });
 }

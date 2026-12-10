@@ -315,6 +315,7 @@ beforeEach(() => {
       if (path === "me") return bootstrap().me;
       if (path === "memory.providerConfig" || path === "voice.status") return null;
       if (path === "holdings.timeline") return { events: [], sessions: [], waitingRunId: null };
+      if (path === "holdings.unattachedSessions") return [];
       if (path === "messaging.status") return { enabled: false, providers: [] };
       if (path === "usage.summary") return { runs: 0, inputTokens: 0, outputTokens: 0 };
       if (path === "spaces.list")
