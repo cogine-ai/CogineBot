@@ -56,14 +56,10 @@ const DELIVERY_OUTCOMES = ["no_work", "completed", "unverified", "cancelled", "f
 
 const MAX_WORK_POOL_CONCLUSION_CHARS = 1_000;
 
-function botAuthoredWorkPoolSummary(
-  text: string | null | undefined,
-  link: string | null,
-): string | undefined {
+function botAuthoredWorkPoolSummary(text: string | null | undefined): string | undefined {
   if (!text) return undefined;
   const cleaned = workPoolDiagnostic(text).slice(0, MAX_WORK_POOL_CONCLUSION_CHARS).trim();
   if (!cleaned || cleaned === WORK_POOL_NO_WORK || cleaned === "NO_RESPONSE") return undefined;
-  if (link && !cleaned.includes(link)) return `${cleaned}\n${link}`;
   return cleaned;
 }
 
@@ -116,7 +112,7 @@ export async function writeWorkPoolConclusionInTransaction(
   );
   const incomingReport =
     delivered === deliveryOutcome && (delivered === "completed" || delivered === "unverified")
-      ? botAuthoredWorkPoolSummary(delivery?.finalText, null)
+      ? botAuthoredWorkPoolSummary(delivery?.finalText)
       : undefined;
   const outcomeChanged = (deliveryOutcome ?? null) !== run.workPoolDeliveryOutcome;
   const deliveryText = incomingReport ?? (outcomeChanged ? null : run.workPoolDeliveryText);
@@ -152,12 +148,9 @@ export async function writeWorkPoolConclusionInTransaction(
       : run.status;
   const botSummary =
     outcome === "completed"
-      ? botAuthoredWorkPoolSummary(
-          deliveryText ?? delivery?.finalText ?? run.workPoolFinalText,
-          link || null,
-        )
+      ? botAuthoredWorkPoolSummary(deliveryText ?? delivery?.finalText ?? run.workPoolFinalText)
       : outcome === "unverified"
-        ? botAuthoredWorkPoolSummary(deliveryText, link || null)
+        ? botAuthoredWorkPoolSummary(deliveryText)
         : undefined;
   const statusNotice =
     outcome === "failed"
@@ -165,8 +158,10 @@ export async function writeWorkPoolConclusionInTransaction(
       : outcome === "cancelled"
         ? "Board task was cancelled."
         : undefined;
-  if (!botSummary && !statusNotice) return;
-  const text = botSummary ?? [statusNotice, link].filter(Boolean).join("\n");
+  const summary = botSummary ?? statusNotice;
+  if (!summary) return;
+  const text =
+    link && !summary.includes(link) ? `${summary}\n\n[Work item details](${link})` : summary;
   const blocks: MessageBlock[] = [{ kind: "text", text }];
   const message = await createThreadMessageInTransaction(tx, {
     threadId: input.threadId,

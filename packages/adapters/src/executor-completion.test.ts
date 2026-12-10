@@ -409,6 +409,19 @@ describe("stripNoResponseReply", () => {
 });
 
 describe("runReplyGuidance", () => {
+  it("gives owner copy guidance only to proactive turns assigned to a work pool item", () => {
+    for (const trigger of ["work_pool", "holding"]) {
+      const guidance = runReplyGuidance(trigger, true);
+      expect(guidance).toContain("start with the work item name");
+      expect(guidance).toContain("every visible option");
+      expect(guidance).toContain("Keep the full handoff");
+      expect(runReplyGuidance(trigger, false) ?? "").not.toContain("every visible option");
+    }
+    for (const trigger of ["user", "follow_up", "bot_message", "routine", "messaging", "tickets"]) {
+      expect(runReplyGuidance(trigger, true)).toBe(runReplyGuidance(trigger, false));
+    }
+  });
+
   it("does not ask routine runs for message_user progress", () => {
     expect(runPromotesMidTurnNarration("routine")).toBe(false);
     expect(runReplyGuidance("routine")).toBe(ROUTINE_SILENT_REPLY_GUIDANCE);

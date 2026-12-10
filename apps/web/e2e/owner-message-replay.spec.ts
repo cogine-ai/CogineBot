@@ -1,0 +1,75 @@
+import { readFile, writeFile } from "node:fs/promises";
+import { expect, test } from "@playwright/test";
+import type { OwnerMessageCase } from "../../../packages/testkit/src/owner-message-replay";
+import { captureScreenshot, completeOnboarding, signup } from "./helpers";
+
+const casesFile = process.env.OWNER_MESSAGE_REPLAY_CASES;
+
+test.skip(!casesFile, "Requires the isolated offline owner message replay");
+
+test("captures owner chat, notification payloads, choices and peer delivery", async ({
+  page,
+}, info) => {
+  test.setTimeout(180_000);
+  const cases = JSON.parse(await readFile(casesFile!, "utf8")) as OwnerMessageCase[];
+  const api = new URL(process.env.API_URL!);
+  expect(api.hostname).toBe("127.0.0.1");
+  expect(process.env.VERIFY_ISOLATED_DATABASE).toMatch(/^rakazo_e2e_/);
+  const endpoint = (path: string) => new URL(`/__e2e/owner-message/${path}`, api).href;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signup(page, "owner-message-replay@example.test", "fixture-password-12", "Fixture Owner");
+  await completeOnboarding(page);
+  const setup = await page.request.post(endpoint("setup"));
+  expect(setup.ok()).toBe(true);
+  const { spaceId, botId } = await setup.json();
+  await page.evaluate((id) => localStorage.setItem("rakazo:space-id", id), spaceId);
+  await page.goto(`/app/${botId}`);
+  const chat = page.getByTestId("transcript");
+  await expect(chat).toBeVisible();
+  const visible: Record<string, { body: string; options: string[]; links: string[] }> = {};
+  for (const sample of cases) {
+    const messages = chat.getByTestId("message-bot-bubble");
+    const before = await messages.count();
+    const triggered = await page.request.post(endpoint(sample.key));
+    expect(triggered.ok()).toBe(true);
+    const card =
+      sample.surface === "question" ? chat.getByTestId("message-ask-card") : messages.nth(before);
+    if (!(await card.isVisible())) {
+      await expect(async () => {
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await expect(card).toBeVisible({ timeout: 1_500 });
+      })
+        .toPass({ timeout: 7_000, intervals: [500, 1_000] })
+        .catch(async (error) => {
+          const evidence = await (await page.request.get(endpoint("evidence"))).json();
+          await writeFile(
+            info.outputPath("partial.json"),
+            JSON.stringify({ visible, ...evidence }, null, 2),
+          );
+          throw error;
+        });
+    }
+    const body = sample.surface === "question" ? card.locator("[data-question-body]") : card;
+    visible[sample.key] = {
+      body: await body.innerText(),
+      options:
+        sample.surface === "question"
+          ? await card.getByTestId("ask-options").getByRole("button").allInnerTexts()
+          : [],
+      links: await body
+        .getByRole("link")
+        .evaluateAll((links) => links.map((link) => link.textContent ?? "")),
+    };
+    await card.scrollIntoViewIfNeeded();
+    await captureScreenshot(page, info, sample.key);
+  }
+  const response = await page.request.get(endpoint("evidence"));
+  expect(response.ok()).toBe(true);
+  const evidence = await response.json();
+  await writeFile(
+    info.outputPath("observed.json"),
+    JSON.stringify({ visible, ...evidence }, null, 2),
+  );
+  expect(evidence.pushes.length).toBeGreaterThanOrEqual(3);
+  expect(evidence.peer).toContain(cases.find(({ key }) => key === "H")!.text);
+});

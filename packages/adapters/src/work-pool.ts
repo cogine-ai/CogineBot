@@ -849,7 +849,7 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
         const actor = await authorizedBoardRun(prisma, run);
         if (!actor) return undefined;
         const entry = await assignment(prisma, run, bindingId, actor);
-        return { runId: entry?.runId ?? undefined };
+        return { runId: entry?.runId ?? undefined, itemId: entry?.itemId };
       }).catch((error: unknown) => {
         logger.warn("Could not load work pool access", {
           "run.id": run.id,

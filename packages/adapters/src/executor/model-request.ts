@@ -75,7 +75,7 @@ import { modelMessageBlocksText } from "../reply-context.js";
 import { filterBuiltinToolsForRun, filterBuiltinToolsForThread } from "../schedule-tools.js";
 import { NO_RESPONSE } from "../silent-reply.js";
 import { DESKTOP_HELD_FOR_TAKEOVER_MESSAGE } from "../takeover-resume.js";
-import { isWorkPoolTool, WORK_POOL_GUIDANCE } from "../work-pool-tools.js";
+import { isWorkPoolTool, WORK_POOL_GUIDANCE, WORK_POOL_OWNER_COPY } from "../work-pool-tools.js";
 
 export const MAX_MODEL_FILE_BYTES = 250_000;
 
@@ -635,8 +635,11 @@ export function runPromotesMidTurnNarration(trigger: string): boolean {
   return trigger !== "routine" && !isBackgroundRunTrigger(trigger);
 }
 
-export function runReplyGuidance(trigger: string): string | undefined {
-  if (trigger === WORK_POOL_TRIGGER) return WORK_POOL_GUIDANCE;
+export function runReplyGuidance(trigger: string, hasWorkPoolItem = false): string | undefined {
+  if (trigger === WORK_POOL_TRIGGER) {
+    return hasWorkPoolItem ? `${WORK_POOL_GUIDANCE}\n${WORK_POOL_OWNER_COPY}` : WORK_POOL_GUIDANCE;
+  }
+  if (trigger === HOLDING_TRIGGER && hasWorkPoolItem) return WORK_POOL_OWNER_COPY;
   return trigger === "routine" ? ROUTINE_SILENT_REPLY_GUIDANCE : undefined;
 }
 

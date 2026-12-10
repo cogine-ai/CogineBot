@@ -10454,7 +10454,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       )}.`,
                     ].join("\n")
                   : undefined,
-                replyGuidance: runReplyGuidance(run.trigger),
+                replyGuidance: runReplyGuidance(run.trigger, Boolean(workPoolAssignment?.itemId)),
                 disabledBuiltinTools,
               })
                 .filter((instruction): instruction is string => Boolean(instruction))
