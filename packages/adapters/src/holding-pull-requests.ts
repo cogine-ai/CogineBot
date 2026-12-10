@@ -35,9 +35,9 @@ const MAX_ENTRIES = 256;
 const MAX_PENDING = 4;
 
 export type HoldingPullRequestReader = (
-  url: string,
+  urls: readonly string[],
   spaceId: string,
-) => HoldingPullRequest | undefined;
+) => ReadonlyMap<string, HoldingPullRequest>;
 
 function publicPullRequest(value: string) {
   if (value.length > 512) return undefined;
@@ -46,6 +46,8 @@ function publicPullRequest(value: string) {
   const { repository, number } = target;
   return { repository, number, url: `https://github.com/${repository}/pull/${number}` };
 }
+
+type Target = NonNullable<ReturnType<typeof publicPullRequest>>;
 
 export function normalizeHoldingPullRequestUrl(value: string) {
   const trimmed = value.trim();
@@ -69,13 +71,21 @@ export function createHoldingPullRequestReader({
     refreshAt: number;
     pending?: boolean;
   };
+  type SpaceRefresh = { lastUrl?: string; backoffUntil?: number };
   const cache = new Map<string, Entry>();
   const refreshingSpaces = new Set<string>();
-  const spaceBackoff = new Map<string, number>();
+  const spaces = new Map<string, SpaceRefresh>();
   let quotaResetsAt = 0;
 
   function blockedUntil(spaceId: string) {
-    return Math.max(quotaResetsAt, spaceBackoff.get(spaceId) ?? 0);
+    return Math.max(quotaResetsAt, spaces.get(spaceId)?.backoffUntil ?? 0);
+  }
+
+  function updateSpace(spaceId: string, changes: SpaceRefresh) {
+    const space = { ...spaces.get(spaceId), ...changes };
+    spaces.delete(spaceId);
+    if (spaces.size >= MAX_ENTRIES) spaces.delete(spaces.keys().next().value!);
+    spaces.set(spaceId, space);
   }
 
   async function get(path: string, spaceId: string, signal: AbortSignal): Promise<unknown> {
@@ -97,22 +107,16 @@ export function createHoldingPullRequestReader({
     if (!quotaExhausted && (response.status === 429 || response.status === 403)) {
       const retryMs = Number(response.headers.get("retry-after")) * 1000;
       const until = Math.max(
-        spaceBackoff.get(spaceId) ?? 0,
+        spaces.get(spaceId)?.backoffUntil ?? 0,
         at + Math.min(retryMs > 0 ? retryMs : REFRESH_MS, MAX_BACKOFF_MS),
       );
-      spaceBackoff.delete(spaceId);
-      if (spaceBackoff.size >= MAX_ENTRIES) spaceBackoff.delete(spaceBackoff.keys().next().value!);
-      spaceBackoff.set(spaceId, until);
+      updateSpace(spaceId, { backoffUntil: until });
     }
     if (!response.ok) throw new Error("Could not read public pull request status");
     return response.json();
   }
 
-  async function load(
-    target: NonNullable<ReturnType<typeof publicPullRequest>>,
-    entry: Entry,
-    spaceId: string,
-  ): Promise<Status> {
+  async function load(target: Target, entry: Entry, spaceId: string): Promise<Status> {
     const root = `/repos/${target.repository}`;
     const signal = AbortSignal.timeout(5_000);
     const pr = GithubPullRequest.parse(
@@ -161,48 +165,62 @@ export function createHoldingPullRequestReader({
     return undefined;
   }
 
-  return (value, spaceId) => {
-    const target = publicPullRequest(value);
-    if (!target) return undefined;
-    const { url, number } = target;
+  return (values, spaceId) => {
     const at = now();
-    let entry = cache.get(url);
-    if (
-      !entry?.pending &&
-      at >= Math.max(blockedUntil(spaceId), entry?.refreshAt ?? 0) &&
+    const canRefresh =
+      at >= blockedUntil(spaceId) &&
       refreshingSpaces.size < MAX_PENDING &&
-      !refreshingSpaces.has(spaceId)
-    ) {
-      if (!entry) {
-        if (cache.size >= MAX_ENTRIES) {
-          for (const [key, cached] of cache) {
-            if (cached.pending) continue;
-            cache.delete(key);
-            break;
-          }
-        }
-        entry = { refreshAt: at };
-        cache.set(url, entry);
-      }
-      const current = entry;
-      current.pending = true;
-      refreshingSpaces.add(spaceId);
-      void load(target, current, spaceId)
-        .then((status) => {
-          current.status = status;
-          current.updatedAt = now();
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          current.pending = false;
-          current.refreshAt =
-            now() + (current.status === "merged" ? MERGED_REFRESH_MS : REFRESH_MS);
-          refreshingSpaces.delete(spaceId);
-        });
+      !refreshingSpaces.has(spaceId);
+    const after = spaces.get(spaceId)?.lastUrl ?? "";
+    let first: Target | undefined;
+    let next: Target | undefined;
+    const results = new Map<string, HoldingPullRequest>();
+    for (const value of values) {
+      if (results.has(value)) continue;
+      const target = publicPullRequest(value);
+      if (!target) continue;
+      const { url, number } = target;
+      const entry = cache.get(url);
+      const maxAge = entry?.status === "merged" ? MERGED_MAX_AGE_MS : MAX_AGE_MS;
+      const status =
+        entry?.updatedAt !== undefined && at - entry.updatedAt < maxAge ? entry.status : undefined;
+      results.set(value, { url, number, status });
+
+      if (!canRefresh || entry?.pending || at < (entry?.refreshAt ?? 0)) continue;
+      // Walk the URLs cyclically so list reordering and cache eviction do not restart the scan.
+      if (!first || url < first.url) first = target;
+      if (url > after && (!next || url < next.url)) next = target;
     }
-    const maxAge = entry?.status === "merged" ? MERGED_MAX_AGE_MS : MAX_AGE_MS;
-    const status =
-      entry?.updatedAt !== undefined && at - entry.updatedAt < maxAge ? entry.status : undefined;
-    return { url, number, status };
+    const target = next ?? first;
+    if (!target) return results;
+
+    let entry = cache.get(target.url);
+    if (!entry) {
+      if (cache.size >= MAX_ENTRIES) {
+        for (const [key, cached] of cache) {
+          if (cached.pending) continue;
+          cache.delete(key);
+          break;
+        }
+      }
+      entry = { refreshAt: at };
+      cache.set(target.url, entry);
+    }
+    const current = entry;
+    current.pending = true;
+    refreshingSpaces.add(spaceId);
+    updateSpace(spaceId, { lastUrl: target.url });
+    void load(target, current, spaceId)
+      .then((status) => {
+        current.status = status;
+        current.updatedAt = now();
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        current.pending = false;
+        current.refreshAt = now() + (current.status === "merged" ? MERGED_REFRESH_MS : REFRESH_MS);
+        refreshingSpaces.delete(spaceId);
+      });
+    return results;
   };
 }

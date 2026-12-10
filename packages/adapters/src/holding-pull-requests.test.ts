@@ -20,6 +20,11 @@ function pull(number: number, { id = number, merged = false, headSha = sha } = {
   });
 }
 
+function readOne(options: Parameters<typeof createHoldingPullRequestReader>[0]) {
+  const read = createHoldingPullRequestReader(options);
+  return (url: string, spaceId: string) => read([url], spaceId).get(url);
+}
+
 it("normalizes a GitHub pull request and rejects unrelated destinations", () => {
   expect(normalizeHoldingPullRequestUrl(`${url}/checks?tab=all`)).toBe(url);
   expect(normalizeHoldingPullRequestUrl(" ")).toBeNull();
@@ -50,7 +55,7 @@ it("refreshes GitHub check states and checks merged pull requests less often", a
     expect(path).toMatch(new RegExp(`/commits/${sha}/status$`));
     return Response.json({ total_count: 1, state: legacyStatus });
   });
-  const read = createHoldingPullRequestReader({ fetchImpl, now: () => now });
+  const read = readOne({ fetchImpl, now: () => now });
   expect(read(url, space)).toEqual({ url, number: 42, status: undefined });
   read(url, space);
   expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -84,7 +89,7 @@ it("honors shared quota exhaustion and omits status when no checks ran", async (
       headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "240" },
     }),
   );
-  const read = createHoldingPullRequestReader({ fetchImpl, now: () => now });
+  const read = readOne({ fetchImpl, now: () => now });
   expect(read(url, space)?.status).toBeUndefined();
   await new Promise<void>((resolve) => setImmediate(resolve));
   now += 3 * 60_000;
@@ -108,7 +113,7 @@ it("does not show a previous head's passed checks after discovering a new head",
     .mockResolvedValueOnce(pull(42))
     .mockResolvedValueOnce(Response.json({ total_count: 0, check_runs: [] }))
     .mockResolvedValueOnce(Response.json({ total_count: 1, state: "success" }));
-  const read = createHoldingPullRequestReader({ fetchImpl, now: () => now });
+  const read = readOne({ fetchImpl, now: () => now });
   await vi.waitFor(() => expect(read(url, space)?.status).toBe("checks_passed"));
   fetchImpl
     .mockResolvedValueOnce(pull(42, { headSha: "b".repeat(40) }))
@@ -130,7 +135,7 @@ it("keeps a slow or rate-limited space from occupying another space's refresh ca
     .mockReturnValueOnce(slowRead)
     .mockResolvedValueOnce(pull(43, { merged: true }))
     .mockResolvedValueOnce(pull(44, { merged: true }));
-  const read = createHoldingPullRequestReader({ fetchImpl, now: () => 0 });
+  const read = readOne({ fetchImpl, now: () => 0 });
   read(url, space);
   read(otherUrl, space);
   expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -150,9 +155,38 @@ it("revalidates a merged link and drops its badge if the PR identity has changed
     .mockResolvedValueOnce(pull(42, { id: 100 }))
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
     .mockResolvedValueOnce(new Response(null, { status: 503 }));
-  const read = createHoldingPullRequestReader({ fetchImpl, now: () => now });
+  const read = readOne({ fetchImpl, now: () => now });
   await vi.waitFor(() => expect(read(url, space)?.status).toBe("merged"));
   now += 15 * 60_000;
   await vi.waitFor(() => expect(read(url, space)?.status).toBeUndefined());
   expect(fetchImpl).toHaveBeenCalledTimes(4);
+});
+
+it("rotates through all open pull requests even when earlier entries expire", async () => {
+  let now = 0;
+  const numbers = Array.from({ length: 260 }, (_, index) => 1000 + index);
+  const urls = numbers.map((number) => url.replace(/42$/, String(number)));
+  const reversed = [...urls].reverse();
+  const requested: number[] = [];
+  const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+    const pathname = new URL(String(input)).pathname;
+    const match = /\/pulls\/(\d+)$/.exec(pathname);
+    if (match) {
+      const number = Number(match[1]);
+      requested.push(number);
+      return pull(number);
+    }
+    return pathname.endsWith("/check-runs")
+      ? Response.json({ total_count: 0, check_runs: [] })
+      : Response.json({ total_count: 1, state: "success" });
+  });
+  const read = createHoldingPullRequestReader({ fetchImpl, now: () => now });
+  for (let index = 0; index < urls.length; index++) {
+    read(index % 2 ? reversed : urls, space);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    now += 15_000;
+  }
+  expect(requested).toEqual(numbers);
+  const last = urls.at(-1)!;
+  expect(read(urls, space).get(last)?.status).toBe("checks_passed");
 });
