@@ -307,7 +307,7 @@ import {
   RenameSpaceDialog,
 } from "./shell/dialogs";
 import { GroupTitle } from "./shell/group-title";
-import { HoldingProgressCard } from "./shell/holding-progress";
+import { HoldingProgressCard, useHoldingProgressView } from "./shell/holding-progress";
 import { InlineSectionName } from "./shell/inline-section-name";
 import { FALLBACK_BOT_COLOR, previewMessageText } from "./shell/MessageView";
 import { OnHandPanel } from "./shell/on-hand";
@@ -4137,12 +4137,12 @@ export function ShellPage() {
     [holdingItems, holdingActivity, transcriptMessages, peerReplyTimes],
   );
   const floatingProgress = !inGroup && !inNewChat && !peerFullPage && layout.chatWidth >= 1100;
+  const progressView = useHoldingProgressView(panelStorageKey, progressRows, holdingItems);
   const progressCard =
     active && !inGroup && !inNewChat ? (
       <HoldingProgressCard
         key={active.id}
-        rows={progressRows}
-        items={holdingItems ?? []}
+        view={progressView}
         botName={active.name}
         className={
           floatingProgress
@@ -7597,7 +7597,7 @@ export function ShellPage() {
           <OnHandPanel
             progress={floatingProgress ? null : progressCard}
             progressItemIds={
-              floatingProgress ? undefined : progressRows.slice(0, 3).map(({ item }) => item.id)
+              floatingProgress ? undefined : progressView.activeRows.map(({ item }) => item.id)
             }
             key={panelStorageKey}
             bot={active}

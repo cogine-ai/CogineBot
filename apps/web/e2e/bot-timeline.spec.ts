@@ -551,6 +551,47 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await expect(progress.getByText("Done", { exact: true })).toHaveCount(2);
     await page.clock.fastForward(5_001);
     await expect(progress).toHaveCount(0);
+
+    // A completion reserves a card slot until it fades. The displaced work
+    // must still be available in the narrow On hand list.
+    const followUps = await db.prisma.scratchpadItem.createManyAndReturn({
+      data: Array.from({ length: 4 }, (_, index) => ({
+        ...scope,
+        title: `Follow-up ${index + 1}`,
+        updatedAt: at(55 + index),
+      })),
+    });
+    await db.prisma.t3ThreadBinding.createMany({
+      data: followUps.map(({ id }) => ({
+        ...scope,
+        holdingId: id,
+        serverId: "fixture-server",
+        environmentId: "fixture-environment",
+        t3ThreadId: `fixture-${id}`,
+        title: "Fixture review",
+        status: "completed",
+        watching: false,
+        nextCheckAt: null,
+      })),
+    });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const onHand = page.getByRole("button", { name: /^On hand/ });
+    if ((await onHand.getAttribute("aria-expanded")) !== "true") await onHand.click();
+    await page.clock.fastForward(15_001);
+    await expect(progress.getByRole("button", { name: "Follow-up 4", exact: true })).toBeVisible();
+    const displaced = panel.getByRole("button", { name: /^Follow-up 1\b/ });
+    await expect(displaced).toBeVisible();
+    await db.prisma.scratchpadItem.update({
+      where: { id: followUps.find(({ title }) => title === "Follow-up 4")!.id },
+      data: { status: "done" },
+    });
+    await page.clock.fastForward(15_001);
+    await expect(progress.getByText("Done", { exact: true })).toBeVisible();
+    await expect(progress.getByRole("button", { name: "Follow-up 1", exact: true })).toHaveCount(0);
+    await expect(displaced).toBeVisible();
+    await page.clock.fastForward(5_001);
+    await expect(progress.getByRole("button", { name: "Follow-up 1", exact: true })).toBeVisible();
+    await expect(displaced).toHaveCount(1);
   } finally {
     await realtime.close();
     await db.prisma.$disconnect();

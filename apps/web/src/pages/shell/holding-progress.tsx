@@ -21,40 +21,32 @@ import { formatToolActivityDuration } from "../../lib/tool-activity-view";
 
 const FINISHED_VISIBLE_MS = 5000;
 
-export function HoldingProgressCard({
-  rows,
-  items,
-  botName,
-  className,
-  onOpenItem,
-  onOpenAsk,
-  onOpenSession,
-  onOpenList,
-}: {
-  rows: readonly HoldingProgress[];
-  items: readonly HoldingListItem[];
-  botName: string;
-  className?: string;
-  onOpenItem: (itemId: string) => void;
-  onOpenAsk: (itemId: string) => void;
-  onOpenSession: (session: BotT3Session) => void;
-  onOpenList?: () => void;
-}) {
-  const { t } = useLingui();
-  const [collapsed, setCollapsed] = useState(readCollapsedHoldingProgress);
-  const [previousRows, setPreviousRows] = useState(rows);
+export function useHoldingProgressView(
+  scope: string | null,
+  rows: readonly HoldingProgress[],
+  items: readonly HoldingListItem[] | undefined,
+) {
+  const [previous, setPrevious] = useState({ scope, rows });
   const [finished, setFinished] = useState<Array<{ item: HoldingListItem; until: number }>>([]);
-  if (previousRows !== rows) {
-    setPreviousRows(rows);
-    const closed = previousRows.slice(0, 3).flatMap(({ item }) => {
-      const current = items.find(({ id }) => id === item.id);
-      return current?.status === "done"
-        ? [{ item: current, until: Date.now() + FINISHED_VISIBLE_MS }]
-        : [];
-    });
-    if (closed.length) {
-      const closedIds = new Set(closed.map(({ item }) => item.id));
-      setFinished([...finished.filter(({ item }) => !closedIds.has(item.id)), ...closed]);
+  if (previous.scope !== scope || previous.rows !== rows) {
+    setPrevious({ scope, rows });
+    if (previous.scope !== scope) {
+      setFinished([]);
+    } else {
+      const previousFinishingCount = Math.min(
+        3,
+        finished.filter(({ item }) => !previous.rows.some((row) => row.item.id === item.id)).length,
+      );
+      const closed = previous.rows.slice(0, 3 - previousFinishingCount).flatMap(({ item }) => {
+        const current = items?.find(({ id }) => id === item.id);
+        return current?.status === "done"
+          ? [{ item: current, until: Date.now() + FINISHED_VISIBLE_MS }]
+          : [];
+      });
+      if (closed.length) {
+        const closedIds = new Set(closed.map(({ item }) => item.id));
+        setFinished([...finished.filter(({ item }) => !closedIds.has(item.id)), ...closed]);
+      }
     }
   }
   useEffect(() => {
@@ -68,13 +60,34 @@ export function HoldingProgressCard({
     );
     return () => window.clearTimeout(timer);
   }, [finished]);
-
-  if (!rows.length && !finished.length) return null;
   const finishingRows = finished
     .filter(({ item }) => !rows.some((row) => row.item.id === item.id))
     .slice(0, 3);
   const activeRows = rows.slice(0, 3 - finishingRows.length);
-  const n = rows.length - activeRows.length;
+  return { activeRows, finishingRows, remaining: rows.length - activeRows.length };
+}
+
+export function HoldingProgressCard({
+  view,
+  botName,
+  className,
+  onOpenItem,
+  onOpenAsk,
+  onOpenSession,
+  onOpenList,
+}: {
+  view: ReturnType<typeof useHoldingProgressView>;
+  botName: string;
+  className?: string;
+  onOpenItem: (itemId: string) => void;
+  onOpenAsk: (itemId: string) => void;
+  onOpenSession: (session: BotT3Session) => void;
+  onOpenList?: () => void;
+}) {
+  const { t } = useLingui();
+  const [collapsed, setCollapsed] = useState(readCollapsedHoldingProgress);
+  const { activeRows, finishingRows, remaining: n } = view;
+  if (!activeRows.length && !finishingRows.length) return null;
   function toggle(itemId: string) {
     const next = new Set(collapsed);
     if (next.has(itemId)) next.delete(itemId);
