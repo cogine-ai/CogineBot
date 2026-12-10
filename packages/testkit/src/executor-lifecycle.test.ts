@@ -173,7 +173,7 @@ describeIntegration("run executor lifecycle", () => {
           blocks: [
             {
               kind: "text",
-              text: `${ended.workPoolFinalText}\n${poolIssue}`,
+              text: `${ended.workPoolFinalText}\n\n[Work item details](${poolIssue})`,
             },
           ],
         },
