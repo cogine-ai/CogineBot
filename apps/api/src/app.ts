@@ -26,6 +26,7 @@ import type {
   EmulatorCloudAgentProvider,
   PluginRead,
   RemoteConnectorDependencies,
+  WorkPoolAssignmentReader,
   WorkPoolProvider,
 } from "@rakazo/adapters";
 import {
@@ -93,6 +94,7 @@ import {
   StripeBillingProvider,
   sandboxProviderOptionsFromEnv,
   startT3ModelCatalog,
+  startWorkPoolAssignmentPolling,
   stripeBillingConfigFromEnv,
   toTeamChatInbound,
   withAbort,
@@ -232,7 +234,7 @@ async function buildApp(
     openApiNow?: () => number;
     pluginRead?: PluginRead;
     deploymentTransferPeer?: DeploymentTransferPeer;
-    workPoolProvider?: WorkPoolProvider;
+    workPoolProvider?: WorkPoolProvider & Partial<WorkPoolAssignmentReader>;
   } = {},
 ): Promise<AppHandles> {
   const {
@@ -541,12 +543,15 @@ async function buildApp(
   const notifications = new ExpoPushProvider(env.dataDir, (sessionId) =>
     pushSessionExpiresAt(prisma, sessionId),
   );
+  const workPoolProvider =
+    workPoolConfig &&
+    (workPoolProviderOverride ?? new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token));
   const workPool =
     workPoolConfig &&
+    workPoolProvider &&
     createWorkPoolTools({
       config: workPoolConfig.config,
-      provider:
-        workPoolProviderOverride ?? new GitHubWorkPool(workPoolConfig.config, workPoolConfig.token),
+      provider: workPoolProvider,
       prisma,
       events,
     });
@@ -724,6 +729,15 @@ async function buildApp(
       })
     : undefined;
   reconciler?.start();
+  const stopAssignmentPolling =
+    inMemoryJobs && workPoolConfig && workPoolProvider?.listAssignments
+      ? startWorkPoolAssignmentPolling({
+          config: workPoolConfig.config,
+          provider: { listAssignments: workPoolProvider.listAssignments.bind(workPoolProvider) },
+          prisma,
+          jobs,
+        })
+      : undefined;
 
   const deploymentTransfer = createDeploymentTransferService({
     prisma,
@@ -1310,6 +1324,7 @@ async function buildApp(
         shutdown.abort();
         // Hand runs back while the database and realtime publisher are still open.
         const runsStopped = runs?.stop();
+        const assignmentPollingStopped = stopAssignmentPolling?.();
         await readiness?.close().catch(() => undefined);
         await oauthLogins.stop();
         messagingStopped = true;
@@ -1329,6 +1344,7 @@ async function buildApp(
         await messaging?.shutdown?.();
         await teamChatBridge?.stop();
         await email?.drain?.();
+        await assignmentPollingStopped;
         await reconciler?.stop();
         await runsStopped;
         await executor.closeRemoteMcpSessions();

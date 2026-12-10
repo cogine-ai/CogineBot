@@ -281,6 +281,7 @@ model Space {
   board                       Board?
   tickets                     Ticket[]
   ticketComments              TicketComment[]
+  workPoolAssignmentWakes     WorkPoolAssignmentWake[]
 
   pages Page[]
 
@@ -1196,6 +1197,18 @@ model WorkPoolDispatch {
 
   @@id([poolId, itemId])
   @@map("work_pool_dispatches")
+  @@schema("public")
+}
+
+model WorkPoolAssignmentWake {
+  spaceId   String
+  space     Space  @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  projectId String
+  itemId    String
+  botId     String
+
+  @@id([spaceId, projectId, itemId, botId])
+  @@map("work_pool_assignment_wakes")
   @@schema("public")
 }
 

@@ -15,6 +15,7 @@ import {
   HOLDING_TRIGGER,
   isAttachmentImageMimeType,
   OPENAI_COMPATIBLE_PROVIDER_ID,
+  WORK_POOL_ASSIGNMENT_TRIGGER,
   WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import {
@@ -626,6 +627,7 @@ export function runAllowsSilentEmpty(trigger: string): boolean {
     trigger === "webhook" ||
     // A woken Bot with nothing to tell the owner ends with the silent token.
     trigger === "cloud_agent" ||
+    trigger === WORK_POOL_ASSIGNMENT_TRIGGER ||
     trigger === HOLDING_TRIGGER ||
     isBackgroundRunTrigger(trigger)
   );

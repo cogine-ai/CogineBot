@@ -93,6 +93,14 @@ export type WorkPoolItem = WorkPoolListItem & {
   revisionComments: WorkPoolComment[];
 };
 
+export type WorkPoolAssignmentCard = { itemId: string; owner: string; url: string };
+
+export interface WorkPoolAssignmentReader {
+  listAssignments(
+    signal: AbortSignal,
+  ): Promise<{ projectId: string; assignments: WorkPoolAssignmentCard[] }>;
+}
+
 export interface WorkPoolProvider {
   list(signal: AbortSignal): Promise<WorkPoolListItem[]>;
   read(itemId: string, signal: AbortSignal): Promise<WorkPoolItem | null>;
