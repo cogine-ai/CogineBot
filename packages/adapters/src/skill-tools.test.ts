@@ -308,6 +308,15 @@ describe("skill tools", () => {
     expect(skill).toMatchObject({ name, source: "builtin", readOnly: true });
   });
 
+  it("lets a Bot discover and read the PR closeout skill", async () => {
+    const name = "PR 收尾规矩";
+    const description = "交付 PR、给出审查或测试结论、决定能否合并之前读。";
+    const records = await listAgentSkillRecords(prisma as never, owner);
+    expect(formatSkillsCatalogInstruction(records)).toContain(`- ${name}: ${description}`);
+    const skill = await skillReadFromTool(prisma as never, owner, { name });
+    expect(skill).toMatchObject({ name, description, source: "builtin", readOnly: true });
+  });
+
   it("omits the retired review skill from the catalog and tool", async () => {
     const name = "Code review workflow";
     const records = await listAgentSkillRecords(prisma as never, owner);

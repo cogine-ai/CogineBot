@@ -1241,7 +1241,25 @@ describe("userTurnInstructions", () => {
       expect(formula).toContain(
         "Before anything that touches production, spends money, cannot be undone or exposes secrets, stop and ask the owner.",
       );
+      expect(formula).toContain(
+        "A routine release triggered automatically by an authorized pull request merge needs no separate owner approval.",
+      );
       expect(formula).not.toMatch(/next wake|thinking effort/);
+    });
+
+    it("strips a pasted platform formula predating the automatic release exception", () => {
+      const formula = userTurnInstructions(quiet)[0]!;
+      const pasted = formula.replace(
+        " A routine release triggered automatically by an authorized pull request merge needs no separate owner approval.",
+        "",
+      );
+      const bot = {
+        name: "Ada",
+        title: "",
+        description: "",
+        instructions: `${pasted}\n\nKeep project-specific rules.`,
+      };
+      expect(runIdentityInstruction(bot, "user")).toBe("Keep project-specific rules.");
     });
 
     it("names the silent reply once, as a usage fact", () => {

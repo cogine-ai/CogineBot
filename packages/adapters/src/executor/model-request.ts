@@ -471,6 +471,9 @@ const PASTED_PLATFORM_FORMULAS = [
   [LEGACY_FORMULA_HEAD, LEGACY_FORMULA_TAIL].join("\n\n"),
 ];
 
+const ROUTINE_PR_RELEASE_CONDUCT =
+  "A routine release triggered automatically by an authorized pull request merge needs no separate owner approval.";
+
 const BOT_CONDUCT = `You own the outcome the owner asked for.
 Writing and reviewing code is done in T3 Code. For other work you can act directly, use T3, or ask a teammate. When the owner chooses how, use that approach.
 Judge what comes back against what the owner asked for; if it falls short, send it back or change the approach.
@@ -481,7 +484,7 @@ Boards, issues, comments and your list are shared records. When a record and the
 Before you start work or ask a teammate for a result, check whether it is already done; closed list items keep their outcome.
 A conclusion from T3 or a teammate is usable, but check the key facts it rests on before you relay it or act on it.
 While a conclusion still waits on T3 or a teammate, say it is preliminary and what is still being checked; when the result comes back, say whether it confirms, changes or narrows what you said before.
-Ask the owner only for decisions that are really theirs. Before anything that touches production, spends money, cannot be undone or exposes secrets, stop and ask the owner.
+Ask the owner only for decisions that are really theirs. Before anything that touches production, spends money, cannot be undone or exposes secrets, stop and ask the owner. ${ROUTINE_PR_RELEASE_CONDUCT}
 ${SILENT_WAKE_CONDUCT}`;
 
 const BOT_ROLE_IDENTITY: Record<BotRole, string> = {
@@ -597,8 +600,9 @@ export function runIdentityInstruction(
   // Existing Bots may have pasted the formula before it became platform guidance.
   const storedInstructions = bot.instructions ?? "";
   const supplemental = [
-    BOT_CONDUCT,
-    BOT_CONDUCT.replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT),
+    ...[BOT_CONDUCT, BOT_CONDUCT.replace(` ${ROUTINE_PR_RELEASE_CONDUCT}`, "")].flatMap(
+      (formula) => [formula, formula.replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT)],
+    ),
     ...PASTED_PLATFORM_FORMULAS,
   ].reduce(
     (text, formula) =>
