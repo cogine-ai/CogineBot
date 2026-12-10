@@ -25,6 +25,21 @@ function readOne(options: Parameters<typeof createHoldingPullRequestReader>[0]) 
   return (url: string, spaceId: string) => read([url], spaceId).get(url);
 }
 
+function serveOpenPullRequests(requested: number[] = []) {
+  return vi.fn<typeof fetch>(async (input) => {
+    const path = new URL(String(input)).pathname;
+    const match = /\/pulls\/(\d+)$/.exec(path);
+    if (match) {
+      const number = Number(match[1]);
+      requested.push(number);
+      return pull(number);
+    }
+    return path.endsWith("/check-runs")
+      ? Response.json({ total_count: 0, check_runs: [] })
+      : Response.json({ total_count: 1, state: "success" });
+  });
+}
+
 it("normalizes a GitHub pull request and rejects unrelated destinations", () => {
   expect(normalizeHoldingPullRequestUrl(`${url}/checks?tab=all`)).toBe(url);
   expect(normalizeHoldingPullRequestUrl(" ")).toBeNull();
@@ -168,18 +183,7 @@ it("rotates through all open pull requests even when earlier entries expire", as
   const urls = numbers.map((number) => url.replace(/42$/, String(number)));
   const reversed = [...urls].reverse();
   const requested: number[] = [];
-  const fetchImpl = vi.fn<typeof fetch>(async (input) => {
-    const pathname = new URL(String(input)).pathname;
-    const match = /\/pulls\/(\d+)$/.exec(pathname);
-    if (match) {
-      const number = Number(match[1]);
-      requested.push(number);
-      return pull(number);
-    }
-    return pathname.endsWith("/check-runs")
-      ? Response.json({ total_count: 0, check_runs: [] })
-      : Response.json({ total_count: 1, state: "success" });
-  });
+  const fetchImpl = serveOpenPullRequests(requested);
   const read = createHoldingPullRequestReader({ fetchImpl, now: () => now });
   for (let index = 0; index < urls.length; index++) {
     read(index % 2 ? reversed : urls, space);
@@ -194,14 +198,7 @@ it("rotates through all open pull requests even when earlier entries expire", as
 it("paces cumulative GitHub reads across Spaces and refills the budget over time", async () => {
   let now = 0;
   const numbers = [42, 43, 44, 45, 46];
-  const fetchImpl = vi.fn<typeof fetch>(async (input) => {
-    const path = new URL(String(input)).pathname;
-    const match = /\/pulls\/(\d+)$/.exec(path);
-    if (match) return pull(Number(match[1]));
-    return path.endsWith("/check-runs")
-      ? Response.json({ total_count: 0, check_runs: [] })
-      : Response.json({ total_count: 1, state: "success" });
-  });
+  const fetchImpl = serveOpenPullRequests();
   const read = readOne({ fetchImpl, now: () => now });
   for (const number of numbers) {
     read(url.replace(/42$/, String(number)), `${space}-${number}`);
@@ -235,4 +232,45 @@ it("leaves reported anonymous quota available for other GitHub workflows", async
   fetchImpl.mockResolvedValueOnce(pull(43, { merged: true }));
   await vi.waitFor(() => expect(read(otherUrl, otherSpace)?.status).toBe("merged"));
   expect(fetchImpl).toHaveBeenCalledTimes(2);
+});
+
+it("rotates refilled slots between Spaces even when one always polls first", async () => {
+  let now = 0;
+  const requested: number[] = [];
+  const fetchImpl = serveOpenPullRequests(requested);
+  const read = readOne({ fetchImpl, now: () => now });
+  for (; now <= 60 * 60_000; now += 15_000) {
+    read(url, space);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    read(otherUrl, otherSpace);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  const first = requested.filter((number) => number === 42).length;
+  const second = requested.length - first;
+  expect(first).toBeGreaterThanOrEqual(6);
+  expect(second).toBeGreaterThanOrEqual(6);
+  expect(Math.abs(first - second)).toBeLessThanOrEqual(1);
+});
+
+it("lets an active Space use a slot after the first waiting Space stops polling", async () => {
+  let now = 0;
+  const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+    const number = Number(new URL(String(input)).pathname.split("/").at(-1));
+    return pull(number, { merged: true });
+  });
+  const read = readOne({ fetchImpl, now: () => now });
+  for (const number of [44, 45, 46, 47]) {
+    const target = url.replace(/42$/, String(number));
+    await vi.waitFor(() => expect(read(target, space)?.status).toBe("merged"));
+  }
+  now = 6 * 60_000 - 45_000;
+  read(url, space);
+  now += 15_000;
+  read(otherUrl, otherSpace);
+  expect(fetchImpl).toHaveBeenCalledTimes(4);
+  now = 6 * 60_000;
+  await vi.waitFor(() => expect(read(otherUrl, otherSpace)?.status).toBe("merged"));
+  expect(
+    fetchImpl.mock.calls.map(([input]) => new URL(String(input)).pathname.split("/").at(-1)),
+  ).toEqual(["44", "45", "46", "47", "43"]);
 });

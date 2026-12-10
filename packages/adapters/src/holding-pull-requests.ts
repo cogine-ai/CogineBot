@@ -37,6 +37,7 @@ const REFRESH_BURST = 4;
 // A refresh uses at most three requests. Refill ten refresh slots per hour after the initial burst.
 const REFRESH_BUDGET_INTERVAL_MS = 6 * 60_000;
 const SHARED_GITHUB_QUOTA_RESERVE = 15;
+const WAITING_SPACE_IDLE_MS = 45_000;
 
 export type HoldingPullRequestReader = (
   urls: readonly string[],
@@ -78,6 +79,7 @@ export function createHoldingPullRequestReader({
   type SpaceRefresh = { lastUrl?: string; backoffUntil?: number };
   const cache = new Map<string, Entry>();
   const refreshingSpaces = new Set<string>();
+  const waitingSpaces = new Map<string, number>();
   const spaces = new Map<string, SpaceRefresh>();
   let quotaResetsAt = 0;
   const maxBudgetMs = REFRESH_BURST * REFRESH_BUDGET_INTERVAL_MS;
@@ -94,6 +96,27 @@ export function createHoldingPullRequestReader({
 
   function blockedUntil(spaceId: string) {
     return Math.max(quotaResetsAt, spaces.get(spaceId)?.backoffUntil ?? 0);
+  }
+
+  function takeRefreshSlot(spaceId: string, at: number) {
+    if (refreshingSpaces.has(spaceId) || at < (spaces.get(spaceId)?.backoffUntil ?? 0))
+      return false;
+    for (const [waiting, until] of waitingSpaces) {
+      if (until <= at) waitingSpaces.delete(waiting);
+    }
+    if (!waitingSpaces.has(spaceId) && waitingSpaces.size >= MAX_ENTRIES) return false;
+    // Refresh the caller's expiry without moving it to the back of the queue.
+    waitingSpaces.set(spaceId, at + WAITING_SPACE_IDLE_MS);
+    if (
+      waitingSpaces.keys().next().value !== spaceId ||
+      at < quotaResetsAt ||
+      refreshingSpaces.size >= MAX_PENDING ||
+      !hasRefreshBudget(at)
+    )
+      return false;
+    waitingSpaces.delete(spaceId);
+    refreshBudgetMs -= REFRESH_BUDGET_INTERVAL_MS;
+    return true;
   }
 
   function updateSpace(spaceId: string, changes: SpaceRefresh) {
@@ -183,11 +206,6 @@ export function createHoldingPullRequestReader({
 
   return (values, spaceId) => {
     const at = now();
-    const canRefresh =
-      at >= blockedUntil(spaceId) &&
-      refreshingSpaces.size < MAX_PENDING &&
-      !refreshingSpaces.has(spaceId) &&
-      hasRefreshBudget(at);
     const after = spaces.get(spaceId)?.lastUrl ?? "";
     let first: Target | undefined;
     let next: Target | undefined;
@@ -203,13 +221,13 @@ export function createHoldingPullRequestReader({
         entry?.updatedAt !== undefined && at - entry.updatedAt < maxAge ? entry.status : undefined;
       results.set(value, { url, number, status });
 
-      if (!canRefresh || entry?.pending || at < (entry?.refreshAt ?? 0)) continue;
+      if (entry?.pending || at < (entry?.refreshAt ?? 0)) continue;
       // Walk the URLs cyclically so list reordering and cache eviction do not restart the scan.
       if (!first || url < first.url) first = target;
       if (url > after && (!next || url < next.url)) next = target;
     }
     const target = next ?? first;
-    if (!target) return results;
+    if (!target || !takeRefreshSlot(spaceId, at)) return results;
 
     let entry = cache.get(target.url);
     if (!entry) {
@@ -225,7 +243,6 @@ export function createHoldingPullRequestReader({
     }
     const current = entry;
     current.pending = true;
-    refreshBudgetMs -= REFRESH_BUDGET_INTERVAL_MS;
     refreshingSpaces.add(spaceId);
     updateSpace(spaceId, { lastUrl: target.url });
     void load(target, current, spaceId)
