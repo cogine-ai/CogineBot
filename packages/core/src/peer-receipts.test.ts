@@ -1,6 +1,6 @@
 import type { ThreadMessage } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
-import { peerConversations, peerMessagesFrom } from "./peer-messages.js";
+import { peerConversations, peerMessagesFrom, peerReceiptReplyTimes } from "./peer-receipts.js";
 
 function message(id: string, createdAt: string, blocks: ThreadMessage["blocks"]): ThreadMessage {
   return { id, threadId: "t_1", seq: 1, role: "bot", blocks, createdAt };
@@ -65,4 +65,28 @@ describe("peer conversations", () => {
     );
     expect(peerMessagesFrom([other], "origin")).toEqual([]);
   });
+});
+
+it("attributes each reply only to the send immediately before it to that peer", () => {
+  const nextSend = { ...sentToAnalyst, id: "next" };
+  const receivedBeforeAnySend = { ...replyFromAnalyst, id: "older" };
+  const otherBotSend = { ...sentToAnalyst, id: "other", botId: "another-bot" };
+  const laterSend = { ...sentToAnalyst, id: "later" };
+  expect([
+    ...peerReceiptReplyTimes(
+      [receivedBeforeAnySend, sentToAnalyst, nextSend, otherBotSend, replyFromAnalyst, laterSend],
+      "origin",
+    ),
+  ]).toEqual([["t_1:next:0", replyFromAnalyst.createdAt]]);
+});
+
+it("does not attribute a reply addressed to an earlier send to a later request", () => {
+  const nextSend = { ...sentToAnalyst, id: "next" };
+  const lateReply = { ...replyFromAnalyst, replyToMessageId: sentToAnalyst.id };
+  const matchingReply = { ...replyFromAnalyst, id: "matching", replyToMessageId: nextSend.id };
+
+  expect(peerReceiptReplyTimes([sentToAnalyst, nextSend, lateReply], "origin")).toEqual(new Map());
+  expect(
+    peerReceiptReplyTimes([sentToAnalyst, nextSend, lateReply, matchingReply], "origin"),
+  ).toEqual(new Map([["t_1:next:0", matchingReply.createdAt]]));
 });

@@ -540,6 +540,7 @@ export async function threadSnapshot(
           return {
             messagePage,
             last,
+            clearGeneration: cleanupState?.historyCompactionGeneration ?? 0,
             run: currentRun,
             supplementalRuns: [...concurrentRuns, ...quotaRuns, ...poolRuns],
             liveRun,
@@ -566,6 +567,7 @@ export async function threadSnapshot(
       threadId: target.threadId,
       ...(core.cleanupUnconfirmed ? { memoryCleanupUnconfirmed: true as const } : {}),
       memoryCleanupPending: core.cleanupPending,
+      clearGeneration: core.clearGeneration,
       cursor: core.last?.seq ?? -1,
       messages: messagesWithLiveEvents(core.messagePage.messages, core.liveEvents),
       olderCursor: core.messagePage.olderCursor,

@@ -654,7 +654,9 @@ export type HoldingListItem = z.infer<typeof HoldingListItemSchema>;
 
 export const HoldingActivitySchema = z.object({
   id: Id,
-  itemId: Id,
+  itemId: Id.optional(),
+  runId: Id.optional(),
+  updatedAt: z.iso.datetime().optional(),
   kind: z.enum(["added", "paused", "closed", "looked", "wake", "run", "t3_started", "t3_ended"]),
   at: z.iso.datetime(),
   label: z.string().optional(),
@@ -1237,6 +1239,7 @@ export const ThreadSnapshotSchema = z.object({
   memoryCleanupUnconfirmed: z.literal(true).optional(),
   memoryCleanupPending: z.boolean().optional(),
   memoryCleanupCursor: z.number().int().min(-1).optional(),
+  clearGeneration: z.number().int().nonnegative().optional(),
   cursor: z.number().int().min(-1),
   messages: z.array(ThreadMessageSchema),
   olderCursor: z.number().int().nonnegative().nullable(),

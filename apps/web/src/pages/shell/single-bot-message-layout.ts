@@ -7,14 +7,14 @@ export function continuesSingleBotGroup(
   previous: ThreadMessage | undefined,
   message: ThreadMessage | undefined,
   botId: string | undefined,
-  separators: ReadonlySet<string>,
+  separators?: ReadonlySet<string>,
 ): boolean {
   if (
     !previous ||
     !message ||
     (message.role !== "user" && message.role !== "bot") ||
     previous.role !== message.role ||
-    separators.has(message.id) ||
+    separators?.has(message.id) ||
     isPeerReceiptBlocks(previous.blocks) ||
     isPeerReceiptBlocks(message.blocks)
   ) {

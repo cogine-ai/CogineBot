@@ -1,14 +1,19 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import type { ThreadMessage, ThreadSnapshot } from "@rakazo/contracts";
-import { formatMessageTime, runThreadSubscription, timeSeparatorIds } from "@rakazo/core";
+import {
+  formatMessageTime,
+  peerConversations,
+  peerReplyStatus,
+  runThreadSubscription,
+  timeSeparatorIds,
+} from "@rakazo/core";
 import { BotAvatar, Button } from "@rakazo/ui-web";
 import { ArrowDown, ArrowRight, ChevronLeft, ExternalLink, TriangleAlert, X } from "lucide-react";
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoadingState } from "../components/ai/primitives";
 import { botThreadAccentStyle } from "../lib/bot-accent";
 import { loadPeerHistory, mergePeerHistory } from "../lib/peer-history";
-import { peerConversations, peerReplyStatus } from "../lib/peer-messages";
 import { rpc, selectedSpaceId } from "../lib/rpc";
 import { mergeThreadSnapshot, reduceThreadSnapshot } from "../lib/thread-events";
 import { TimeSeparator } from "./shell/chat-context";

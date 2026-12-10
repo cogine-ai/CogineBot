@@ -982,13 +982,39 @@ export const appContract = {
   },
   holdings: {
     list: oc.input(z.object({ botId: Id })).output(z.array(HoldingListItemSchema)),
-    timeline: oc.input(z.object({ botId: Id, itemId: Id.optional() })).output(
-      z.object({
-        events: z.array(HoldingActivitySchema),
-        sessions: z.array(BotT3SessionSchema),
-        waitingRunId: Id.nullable(),
-      }),
-    ),
+    timeline: oc
+      .input(
+        z.object({
+          botId: Id,
+          itemId: Id.optional(),
+          conversation: z
+            .object({
+              before: z
+                .object({
+                  cursor: z.union([Id, z.number().int().nonnegative()]),
+                  clearEventSeq: z.number().int().min(-1),
+                })
+                .optional(),
+              activeRunId: Id.optional(),
+              afterFailureSeq: z.number().int().min(-1).optional(),
+            })
+            .optional(),
+        }),
+      )
+      .output(
+        z.object({
+          events: z.array(HoldingActivitySchema),
+          sessions: z.array(BotT3SessionSchema),
+          waitingRunId: Id.nullable(),
+          olderRunCursor: z.union([Id, z.number().int().nonnegative()]).nullable().optional(),
+          clearEventSeq: z.number().int().min(-1).optional(),
+          clearGeneration: z.number().int().nonnegative().optional(),
+          latestHistoryEventSeq: z.number().int().min(-1).optional(),
+          latestHistoryRunIds: z.array(Id).optional(),
+          failureEventSeq: z.number().int().min(-1).optional(),
+          moreFailures: z.boolean().optional(),
+        }),
+      ),
     reassign: oc
       .input(z.object({ botId: Id, itemId: Id, toBotId: Id }))
       .output(ScratchpadItemSchema),

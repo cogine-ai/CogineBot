@@ -8,7 +8,8 @@ import {
 } from "@rakazo/adapters";
 import type { BotT3Session, HoldingActivity } from "@rakazo/contracts";
 import { T3SessionRefSchema } from "@rakazo/contracts";
-import { IsolationError } from "@rakazo/db";
+import { THREAD_HIDDEN_RUN_TRIGGERS } from "@rakazo/core";
+import { IsolationError, Prisma } from "@rakazo/db";
 import type { RouterBindings } from "./context.js";
 
 const sessionFields = {
@@ -22,6 +23,45 @@ const sessionFields = {
   stoppedAt: true,
   pendingKey: true,
 } as const;
+
+const CONVERSATION_RUN_PAGE_SIZE = 60;
+
+const runFields = {
+  id: true,
+  holdingId: true,
+  trigger: true,
+  status: true,
+  createdAt: true,
+  startedAt: true,
+  completedAt: true,
+  updatedAt: true,
+  clientNonce: true,
+} as const;
+
+function holdingRunActivity(run: {
+  id: string;
+  holdingId: string | null;
+  trigger: string;
+  status: string;
+  createdAt: Date;
+  startedAt: Date | null;
+  completedAt: Date | null;
+  updatedAt: Date;
+}): HoldingActivity {
+  return {
+    id: run.id,
+    ...(run.holdingId ? { itemId: run.holdingId } : {}),
+    runId: run.id,
+    kind: "run",
+    at: (run.completedAt ?? run.startedAt ?? run.createdAt).toISOString(),
+    status: run.status,
+    updatedAt: run.updatedAt.toISOString(),
+    label: run.trigger,
+    ...(run.startedAt && run.completedAt
+      ? { durationMs: Math.max(0, run.completedAt.getTime() - run.startedAt.getTime()) }
+      : {}),
+  };
+}
 
 function sessionDto(
   row: {
@@ -99,6 +139,164 @@ export function createHoldingRoutes({
     timeline: authed.holdings.timeline.handler(async ({ input, context: { actor } }) => {
       const bot = await repos.getBot(actor, input.botId);
       const scope = { spaceId: actor.spaceId, userId: actor.userId, botId: input.botId };
+      if (!input.itemId && input.conversation) {
+        const threadId = bot.thread?.id;
+        if (!threadId) return { events: [], sessions: [], waitingRunId: null };
+        const { before: requestedBefore, activeRunId, afterFailureSeq } = input.conversation;
+        // Read the clear boundary and retained runs from one snapshot so timeline
+        // pagination does not take a lock that blocks conversation writes.
+        return prisma.$transaction(
+          async (tx) => {
+            const thread = await tx.thread.findUnique({
+              where: { id: threadId },
+              select: { nextEventSeq: true, historyCompactionGeneration: true },
+            });
+            // Keep the event type literal so a prepared plan can use the partial index.
+            const [cleared] = await tx.$queryRaw<{ seq: number }[]>`
+              SELECT seq FROM events WHERE "threadId" = ${threadId} AND type = 'thread.cleared'
+              ORDER BY seq DESC LIMIT 1
+            `;
+            const clearEventSeq = cleared?.seq ?? -1;
+            const cursor = requestedBefore?.cursor;
+            const before =
+              requestedBefore?.clearEventSeq === clearEventSeq &&
+              (cleared ? typeof cursor === "number" : typeof cursor === "string")
+                ? cursor
+                : undefined;
+            const scopedRuns = Prisma.sql`
+              r."threadId" = ${threadId} AND r."spaceId" = ${scope.spaceId}
+              AND r."userId" = ${scope.userId} AND r."botId" = ${scope.botId}
+            `;
+            const candidateRun = Prisma.sql`(r."holdingId" IS NOT NULL OR r.status = 'failed')`;
+            const visibleTrigger = Prisma.sql`
+              (r."holdingId" IS NOT NULL OR r.trigger NOT IN (${Prisma.join(THREAD_HIDDEN_RUN_TRIGGERS)}))
+            `;
+            // A run admitted after a clear can have a creation timestamp from
+            // before it. Use subsequent events to exclude retained old runs.
+            const postClearEvents = Prisma.sql`
+              e."threadId" = ${threadId} AND e.seq > ${clearEventSeq}
+              AND e.type IN ('run.queued', 'run.started', 'run.completed', 'run.failed', 'thread.message.created')
+            `;
+            const matchesRun = Prisma.sql`
+              e.type <> 'thread.message.created' OR e.payload->>'messageId' = r."sourceMessageId"
+            `;
+            // Page the surviving event range before joining it to runs. A page
+            // can have repeat events or no visible runs and still advance.
+            const history = cleared
+              ? tx.$queryRaw<{ id: string | null; cursor: number }[]>`
+                  WITH event_page AS MATERIALIZED (
+                    SELECT e."runId", e.type, e.payload, e.seq FROM events e
+                    WHERE ${postClearEvents} AND e."runId" IS NOT NULL
+                      ${typeof before === "number" ? Prisma.sql`AND e.seq < ${before}` : Prisma.empty}
+                    ORDER BY e.seq DESC
+                    LIMIT ${CONVERSATION_RUN_PAGE_SIZE + 1}
+                  )
+                  SELECT r.id, e.seq AS cursor FROM event_page e LEFT JOIN runs r
+                    ON r.id = e."runId" AND (${matchesRun})
+                      AND ${scopedRuns} AND ${candidateRun} AND ${visibleTrigger}
+                  ORDER BY e.seq DESC
+                `
+              : tx.$queryRaw<{ id: string | null; cursor: string }[]>`
+                  WITH run_page AS MATERIALIZED (
+                    SELECT r.id, r."createdAt", r."holdingId", r.trigger FROM runs r
+                    WHERE ${scopedRuns} AND ${candidateRun}
+                      ${
+                        typeof before === "string"
+                          ? Prisma.sql`AND (r."createdAt", r.id) < (
+                              SELECT cursor_run."createdAt", cursor_run.id FROM runs cursor_run
+                              WHERE cursor_run."threadId" = ${threadId} AND cursor_run.id = ${before}
+                            )`
+                          : Prisma.empty
+                      }
+                    ORDER BY r."createdAt" DESC, r.id DESC
+                    LIMIT ${CONVERSATION_RUN_PAGE_SIZE + 1}
+                  )
+                  SELECT CASE WHEN ${visibleTrigger} THEN r.id END AS id, r.id AS cursor
+                  FROM run_page r ORDER BY r."createdAt" DESC, r.id DESC
+                `;
+            const [rows, active, failures] = await Promise.all([
+              history,
+              activeRunId && before === undefined
+                ? tx.$queryRaw<{ id: string }[]>`
+                  SELECT r.id FROM runs r WHERE ${scopedRuns}
+                    AND r.id = ${activeRunId} AND ${candidateRun} AND ${visibleTrigger}
+                    ${
+                      cleared
+                        ? Prisma.sql`AND EXISTS (
+                      SELECT 1 FROM events e WHERE ${postClearEvents}
+                        AND e."runId" = r.id AND (${matchesRun})
+                    )`
+                        : Prisma.empty
+                    }
+                `
+                : [],
+              !requestedBefore && afterFailureSeq !== undefined
+                ? tx.$queryRaw<{ id: string | null; seq: number }[]>`
+                    WITH failure_page AS MATERIALIZED (
+                      SELECT e."runId", e.seq FROM events e
+                      WHERE e."threadId" = ${threadId} AND e.type = 'run.failed'
+                        AND e.seq > ${Math.max(afterFailureSeq, clearEventSeq)}
+                      ORDER BY e.seq
+                      LIMIT ${CONVERSATION_RUN_PAGE_SIZE + 1}
+                    )
+                    SELECT r.id, e.seq FROM failure_page e LEFT JOIN runs r
+                      ON r.id = e."runId" AND ${scopedRuns} AND ${visibleTrigger} AND r.status = 'failed'
+                    ORDER BY e.seq
+                  `
+                : [],
+            ]);
+            const historyPage = rows.slice(0, CONVERSATION_RUN_PAGE_SIZE);
+            const pageIds = historyPage.flatMap(({ id }) => (id ? [id] : []));
+            const olderRunCursor =
+              rows.length > CONVERSATION_RUN_PAGE_SIZE
+                ? (historyPage.at(-1)?.cursor ?? null)
+                : null;
+            // A failed run can appear behind a page the reader already loaded.
+            // Track live failures by event order, independently of run history.
+            const failurePage = failures.slice(0, CONVERSATION_RUN_PAGE_SIZE);
+            const moreFailures = failures.length > CONVERSATION_RUN_PAGE_SIZE;
+            const failureEventSeq = moreFailures
+              ? failurePage.at(-1)?.seq
+              : (thread?.nextEventSeq ?? 0) - 1;
+            const ids = [
+              ...new Set([
+                ...pageIds,
+                ...active.map(({ id }) => id),
+                ...failurePage.flatMap(({ id }) => (id ? [id] : [])),
+              ]),
+            ];
+            const runs = ids.length
+              ? await tx.run.findMany({
+                  where: { ...scope, threadId, id: { in: ids } },
+                  select: runFields,
+                })
+              : [];
+            const byId = new Map(runs.map((run) => [run.id, run]));
+            const page = ids.flatMap((id) => {
+              const run = byId.get(id);
+              return run ? [run] : [];
+            });
+            return {
+              events: page.map(holdingRunActivity),
+              sessions: [],
+              waitingRunId: null,
+              olderRunCursor,
+              clearEventSeq,
+              clearGeneration: thread?.historyCompactionGeneration ?? 0,
+              ...(before === undefined && {
+                latestHistoryEventSeq: (thread?.nextEventSeq ?? 0) - 1,
+                ...(!cleared && {
+                  latestHistoryRunIds: historyPage.flatMap(({ cursor }) =>
+                    typeof cursor === "string" ? [cursor] : [],
+                  ),
+                }),
+              }),
+              ...(!requestedBefore && { failureEventSeq, moreFailures }),
+            };
+          },
+          { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+        );
+      }
       const rows = await prisma.scratchpadItem.findMany({
         where: {
           ...scope,
@@ -124,16 +322,7 @@ export function createHoldingRoutes({
         ? await Promise.all([
             prisma.run.findMany({
               where: { spaceId: scope.spaceId, userId: scope.userId, holdingId },
-              select: {
-                id: true,
-                holdingId: true,
-                trigger: true,
-                status: true,
-                createdAt: true,
-                startedAt: true,
-                completedAt: true,
-                clientNonce: true,
-              },
+              select: runFields,
               orderBy: { createdAt: "desc" },
               take: 60,
             }),
@@ -201,19 +390,7 @@ export function createHoldingRoutes({
             at: run.startedAt.toISOString(),
           });
         }
-        events.push({
-          id: run.id,
-          itemId: run.holdingId,
-          kind: "run",
-          at: (run.completedAt ?? run.startedAt ?? run.createdAt).toISOString(),
-          status: run.status,
-          label: run.trigger,
-          ...(run.startedAt && run.completedAt
-            ? {
-                durationMs: Math.max(0, run.completedAt.getTime() - run.startedAt.getTime()),
-              }
-            : {}),
-        });
+        events.push(holdingRunActivity(run));
       }
       const waitingRun = input.itemId && runs.find((run) => run.status === "waiting_input");
       return {

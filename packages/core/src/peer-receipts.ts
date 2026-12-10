@@ -1,5 +1,5 @@
 import type { MessageBlock, ThreadMessage } from "@rakazo/contracts";
-import { botMessageExpectsReply } from "@rakazo/core";
+import { botMessageExpectsReply } from "./bot-messages.js";
 
 type PeerBlock = Extract<MessageBlock, { kind: "bot_message_sent" | "bot_message_received" }>;
 type SentBlock = Extract<PeerBlock, { kind: "bot_message_sent" }>;
@@ -12,6 +12,7 @@ export interface PeerMessage {
   peerBotName: string;
   text: string;
   createdAt: string;
+  replyToMessageId?: string;
   replyDeliveryStatus?: SentBlock["deliveryStatus"];
 }
 
@@ -34,7 +35,7 @@ export function peerReceiptId(message: ThreadMessage, blockIndex: number): strin
   return `${message.threadId}:${message.id}:${blockIndex}`;
 }
 
-export function isPeerBlock(block: MessageBlock): block is PeerBlock {
+function isPeerBlock(block: MessageBlock): block is PeerBlock {
   return block.kind === "bot_message_sent" || block.kind === "bot_message_received";
 }
 
@@ -77,6 +78,7 @@ export function peerMessagesFrom(
               peerBotName: block.fromBotName,
               text: block.text,
               createdAt: message.createdAt,
+              ...(message.replyToMessageId && { replyToMessageId: message.replyToMessageId }),
             },
       );
     }
@@ -92,6 +94,26 @@ export function peerReplyStatus(messages: readonly PeerMessage[]) {
     waiting: latest?.replyDeliveryStatus === "waiting_peer",
     delivery: latest?.replyDeliveryStatus,
   };
+}
+
+/** Match replies within each send's window, using an explicit target when present. */
+export function peerReceiptReplyTimes(
+  messages: readonly ThreadMessage[],
+  botId: string,
+): ReadonlyMap<string, string> {
+  const latestSend = new Map<string, PeerMessage>();
+  const replies = new Map<string, string>();
+  for (const receipt of peerMessagesFrom(messages, botId)) {
+    if (receipt.direction === "sent") {
+      latestSend.set(receipt.peerBotId, receipt);
+    } else {
+      const send = latestSend.get(receipt.peerBotId);
+      if (send && (!receipt.replyToMessageId || receipt.replyToMessageId === send.messageId)) {
+        replies.set(send.id, receipt.createdAt);
+      }
+    }
+  }
+  return replies;
 }
 
 /** One conversation per peer, most recently active first. */

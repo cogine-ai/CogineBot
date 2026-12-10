@@ -1,0 +1,478 @@
+import { expect, test } from "@playwright/test";
+import type { Bot, MessageBlock, ThreadSnapshot } from "@rakazo/contracts";
+import {
+  activeBotId,
+  captureScreenshot,
+  completeOnboarding,
+  createNamedBot,
+  rpc,
+  signup,
+} from "./helpers";
+
+test.use({ timezoneId: "UTC" });
+
+test("a Bot conversation groups runs, scopes receipts, and keeps failures", async ({
+  page,
+}, testInfo) => {
+  const databaseUrl = process.env.DATABASE_URL;
+  const isolatedDatabase = process.env.VERIFY_ISOLATED_DATABASE;
+  if (!databaseUrl || !isolatedDatabase || process.env.SANDBOX_PROVIDER !== "fake") {
+    throw new Error("Requires the isolated verification database");
+  }
+  const connection = new URL(databaseUrl);
+  expect(["127.0.0.1", "localhost", "[::1]"]).toContain(connection.hostname);
+  expect(connection.pathname).toBe(`/${isolatedDatabase}`);
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await signup(page, `timeline-${Date.now()}@example.test`, "password12", "Timeline Review");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const bot = await rpc<Bot>(page, "bots/update", { botId, name: "Vera", title: "Engineering" });
+  const peerId = await createNamedBot(page, "Chief");
+  const { threadId } = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
+  const [
+    { appendEventInTransaction, createDb, createThreadEvents, createThreadMessageInTransaction },
+    { PostgresRealtimeFanout },
+  ] = await Promise.all([
+    import("../../../packages/db/src/index"),
+    import("../../../packages/adapters/src/realtime"),
+  ]);
+  const db = createDb(connection.toString(), {
+    poolMax: 1,
+    applicationName: "bot-timeline-fixture",
+  });
+  const realtime = new PostgresRealtimeFanout({
+    connectionString: connection.href,
+    publisher: db.pool,
+  });
+  const events = createThreadEvents(db.prisma, realtime);
+  try {
+    const { userId } = await db.prisma.bot.findUniqueOrThrow({
+      where: { id: botId },
+      select: { userId: true },
+    });
+    const scope = { spaceId: bot.spaceId, userId, threadId, botId };
+    const base = new Date("2025-01-15T13:00:00.000Z");
+    const at = (minutes: number) => new Date(base.getTime() + minutes * 60_000);
+    const title = "Review checkout retry";
+    const {
+      item,
+      lastRun,
+      firstSend,
+      firstText,
+      followUp,
+      lastText,
+      failure,
+      ordinaryFailure,
+      lateFailure,
+      secondSend,
+      thirdSend,
+    } = await db.prisma.$transaction(async (tx) => {
+      await tx.message.updateMany({ where: { threadId }, data: { createdAt: at(-17) } });
+      const item = await tx.scratchpadItem.create({
+        data: { ...scope, title, createdAt: at(0), planRequired: false },
+      });
+      const task = await tx.task.create({
+        data: { ...scope, prompt: title, status: "running" },
+      });
+      const run = (
+        start: number,
+        status: string,
+        end?: number,
+        holdingId: string | null = item.id,
+      ) =>
+        tx.run.create({
+          data: {
+            ...scope,
+            taskId: task.id,
+            holdingId,
+            status,
+            trigger: "user",
+            createdAt: at(start),
+            startedAt: at(start),
+            completedAt: end === undefined ? null : at(end),
+            ...(start === 1 && { clientNonce: `holding:${item.id}:timer:fixture` }),
+          },
+        });
+      const add = async (
+        minutes: number,
+        role: "bot" | "user",
+        blocks: MessageBlock[],
+        runId?: string,
+      ) => {
+        const row = await createThreadMessageInTransaction(tx, {
+          threadId,
+          role,
+          botId: role === "bot" ? botId : undefined,
+          runId,
+          blocks,
+        });
+        return tx.message.update({ where: { id: row.id }, data: { createdAt: at(minutes) } });
+      };
+      const sent = (intent: "request" | "fyi"): MessageBlock => ({
+        kind: "bot_message_sent",
+        toBotId: peerId,
+        toBotName: "Chief",
+        text: "Private exchange body in the side panel.",
+        intent,
+        deliveryStatus: "waiting_peer",
+      });
+      const firstRun = await run(1, "completed", 35);
+      const firstSend = await add(1, "bot", [sent("request")], firstRun.id);
+      const firstText = await add(
+        2,
+        "bot",
+        [{ kind: "text", text: "I checked the checkout retry." }],
+        firstRun.id,
+      );
+      const followUp = await add(
+        3,
+        "user",
+        [{ kind: "text", text: "Check the next attempt too." }],
+        firstRun.id,
+      );
+      await add(18, "user", [
+        {
+          kind: "bot_message_received",
+          fromBotId: peerId,
+          fromBotName: "Chief",
+          text: "The retry now stops after checkout completes.",
+        },
+      ]);
+      const lastText = await add(
+        34,
+        "bot",
+        [{ kind: "text", text: "The checkout retry is ready for review.", ownerNotice: "ready" }],
+        firstRun.id,
+      );
+      const secondRun = await run(36, "completed", 38);
+      const secondSend = await add(36, "bot", [sent("request")], secondRun.id);
+      await add(
+        37,
+        "bot",
+        [{ kind: "text", text: "I asked Chief to watch the next run." }],
+        secondRun.id,
+      );
+      const failure = await run(39, "failed", 40);
+      const ordinaryFailure = await run(-1440, "failed", -1439, null);
+      const lateFailure = await run(-1441, "running", undefined, null);
+      const updateRun = await run(41, "completed", 42);
+      const thirdSend = await add(41, "bot", [sent("fyi")], updateRun.id);
+      const lastRun = await run(43, "running");
+      return {
+        item,
+        lastRun,
+        firstSend,
+        firstText,
+        followUp,
+        lastText,
+        failure,
+        ordinaryFailure,
+        lateFailure,
+        secondSend,
+        thirdSend,
+      };
+    });
+
+    await page.goto(`/app/${botId}`);
+    const transcript = page.getByTestId("transcript");
+    const row = (id: string) => transcript.locator(`[data-message-id="${id}"]`);
+    const chip = (id: string) => row(id).getByTestId("peer-receipt-chip");
+    await expect(row(lastText.id)).toBeVisible();
+    await expect(chip(secondSend.id)).toBeVisible();
+
+    await expect(chip(firstSend.id)).toHaveAccessibleName("Messaged Chief. Replied 13:18");
+    await expect(chip(secondSend.id)).toHaveAccessibleName("Messaged Chief. Waiting for reply");
+    await expect(chip(thirdSend.id)).toHaveAccessibleName("Messaged Chief. Done");
+    await expect(row(firstText.id).getByTestId("message-speaker")).toHaveCount(1);
+    await expect(row(lastText.id).getByTestId("message-speaker")).toHaveCount(0);
+    await expect(row(lastText.id).getByText("Ready to check", { exact: true })).toBeVisible();
+    await expect(
+      transcript.locator(
+        `[data-message-id="${firstText.id}"] ~ [data-message-id="${followUp.id}"] ~ [data-message-id="${lastText.id}"] + [data-message-id="${firstSend.id}"]`,
+      ),
+    ).toHaveCount(1);
+    await expect(
+      transcript.locator(`[data-testid="time-separator"] + [data-message-id="${firstText.id}"]`),
+    ).toHaveCount(1);
+    await expect(transcript.getByRole("button", { name: title, exact: true })).toHaveCount(1);
+    await expect(transcript.getByText(`Working on ${title}`, { exact: true })).toBeVisible();
+    const failures = transcript.getByText("Run failed", { exact: true });
+    const failureTime = (at: Date) =>
+      transcript
+        .locator(`div:has(> time[datetime="${at.toISOString()}"])`)
+        .filter({ has: page.getByText("Run failed", { exact: true }) });
+    const failed = failureTime(failure.completedAt!);
+    const olderFailed = failureTime(ordinaryFailure.completedAt!);
+    await expect(failed).toBeVisible();
+    await expect(olderFailed.locator("time")).toContainText("Jan 14");
+    await expect(transcript.getByText(/Worked for|Woke as planned/)).toHaveCount(0);
+    await expect(transcript.getByText("Private exchange body in the side panel.")).toHaveCount(0);
+    await captureScreenshot(page, testInfo, "bot-timeline-working");
+
+    await chip(secondSend.id).click();
+    await expect(page.getByTestId("peer-conversation-view")).toBeVisible();
+    await captureScreenshot(page, testInfo, "bot-timeline-peer-panel");
+    await chip(secondSend.id).click();
+
+    await transcript.getByRole("button", { name: title, exact: true }).click();
+    const panel = page.getByTestId("side-panel");
+    await expect(panel.getByText("Activity", { exact: true })).toBeVisible();
+    await expect(panel.getByText("Woke as planned", { exact: true })).toBeVisible();
+    const activity = await rpc<{ events: { id: string; runId?: string }[] }>(
+      page,
+      "holdings/timeline",
+      {
+        botId,
+        itemId: item.id,
+      },
+    );
+    expect(activity.events).toContainEqual(
+      expect.objectContaining({ id: failure.id, runId: failure.id }),
+    );
+
+    const replyText = "The new retry completed successfully.";
+    const replySeq = await db.prisma.$transaction(async (tx) => {
+      const reply = await createThreadMessageInTransaction(tx, {
+        threadId,
+        botId,
+        runId: lastRun.id,
+        role: "bot",
+        blocks: [{ kind: "text", text: replyText }],
+      });
+      return (
+        await appendEventInTransaction(tx, {
+          spaceId: scope.spaceId,
+          threadId,
+          botId,
+          runId: lastRun.id,
+          type: "thread.message.created",
+          payload: {
+            messageId: reply.id,
+            messageSeq: reply.seq,
+            role: "bot",
+            blocks: reply.blocks,
+          },
+        })
+      ).seq;
+    });
+    await events.notify(threadId, replySeq);
+    await expect(transcript.getByText(replyText, { exact: true })).toBeVisible();
+    await expect(transcript.getByText(`Working on ${title}`, { exact: true })).toHaveCount(0);
+    await expect(failed).toBeVisible();
+    await db.prisma.run.update({
+      where: { id: lastRun.id },
+      data: { status: "completed", completedAt: new Date() },
+    });
+    await page.reload();
+    await expect(transcript.getByText(replyText, { exact: true })).toBeVisible();
+    await expect(failed).toBeVisible();
+    await captureScreenshot(page, testInfo, "bot-timeline-replied");
+
+    // Old failure rows remain reachable outside the first activity page.
+    await db.prisma.run.createMany({
+      data: Array.from({ length: 60 }, (_, index) => ({
+        ...scope,
+        taskId: lastRun.taskId,
+        holdingId: item.id,
+        status: "completed",
+        trigger: "user",
+        createdAt: at(-100 - index),
+        completedAt: at(-99 - index),
+      })),
+    });
+    await page.reload();
+    const loadEarlier = transcript.getByRole("button", { name: "Load earlier messages" });
+    await expect(loadEarlier).toBeVisible();
+    await expect(olderFailed).toHaveCount(0);
+    await loadEarlier.click();
+    await expect(olderFailed).toBeVisible();
+    await expect(loadEarlier).toHaveCount(0);
+
+    // This run was missing from both history pages while it was still active.
+    const lateFailureAt = new Date();
+    const lateFailureEventSeq = await db.prisma.$transaction(async (tx) => {
+      await tx.run.update({
+        where: { id: lateFailure.id },
+        data: { status: "failed", completedAt: lateFailureAt },
+      });
+      return (
+        await appendEventInTransaction(tx, {
+          spaceId: scope.spaceId,
+          threadId,
+          botId,
+          runId: lateFailure.id,
+          type: "run.failed",
+          payload: { error: "Fixture failure after history was loaded" },
+        })
+      ).seq;
+    });
+    await events.notify(threadId, lateFailureEventSeq);
+    await expect(failureTime(lateFailureAt)).toBeVisible();
+    await expect(loadEarlier).toHaveCount(0);
+
+    const failureWatermark = await db.prisma.$transaction(async (tx) => {
+      const thread = await tx.thread.findUniqueOrThrow({ where: { id: threadId } });
+      const runs = await tx.run.createManyAndReturn({
+        data: Array.from({ length: 61 }, () => ({
+          ...scope,
+          taskId: lastRun.taskId,
+          trigger: "bot_message",
+          status: "failed",
+          completedAt: new Date(),
+        })),
+        select: { id: true },
+      });
+      for (const { id } of runs) {
+        await appendEventInTransaction(tx, {
+          spaceId: scope.spaceId,
+          threadId,
+          botId,
+          runId: id,
+          type: "run.failed",
+          payload: { error: "Fixture background failure" },
+        });
+      }
+      return thread.nextEventSeq - 1;
+    });
+    type FailurePage = {
+      events: { id: string }[];
+      olderRunCursor: string | null;
+      moreFailures: boolean;
+      failureEventSeq: number;
+    };
+    const hiddenPage = await rpc<FailurePage>(page, "holdings/timeline", {
+      botId,
+      conversation: { afterFailureSeq: failureWatermark },
+    });
+    expect(hiddenPage.events).toHaveLength(0);
+    expect(hiddenPage.olderRunCursor).toEqual(expect.any(String));
+    expect(hiddenPage.moreFailures).toBe(true);
+    expect(hiddenPage.failureEventSeq).toBe(failureWatermark + 60);
+    const nextFailurePage = await rpc<FailurePage>(page, "holdings/timeline", {
+      botId,
+      conversation: { afterFailureSeq: hiddenPage.failureEventSeq },
+    });
+    expect(nextFailurePage.events).toHaveLength(0);
+    expect(nextFailurePage.moreFailures).toBe(false);
+    expect(nextFailurePage.failureEventSeq).toBe(failureWatermark + 61);
+    const nextRunPage = await rpc<FailurePage>(page, "holdings/timeline", {
+      botId,
+      conversation: { before: { cursor: hiddenPage.olderRunCursor, clearEventSeq: -1 } },
+    });
+    expect(nextRunPage.events.length).toBeGreaterThan(0);
+
+    const clear = await rpc<{ clearEventSeq: number }>(page, "threads/clear", { botId });
+    await expect(failures).toHaveCount(0);
+    const marker = await db.prisma.event.findUniqueOrThrow({
+      where: { threadId_seq: { threadId, seq: clear.clearEventSeq } },
+      select: { createdAt: true },
+    });
+    const admitted = await db.prisma.$transaction(async (tx) => {
+      // Reproduce timestamps that cannot distinguish admission order.
+      await tx.run.update({
+        where: { id: ordinaryFailure.id },
+        data: { createdAt: marker.createdAt },
+      });
+      const run = await tx.run.create({
+        data: {
+          ...scope,
+          taskId: lastRun.taskId,
+          trigger: "user",
+          status: "failed",
+          createdAt: new Date(marker.createdAt.getTime() - 1),
+          completedAt: marker.createdAt,
+        },
+      });
+      await appendEventInTransaction(tx, {
+        spaceId: scope.spaceId,
+        threadId,
+        botId,
+        runId: run.id,
+        type: "run.started",
+        payload: { trigger: "user" },
+      });
+      await appendEventInTransaction(tx, {
+        spaceId: scope.spaceId,
+        threadId,
+        botId,
+        runId: run.id,
+        type: "run.failed",
+        payload: { error: "Fixture failure after clearing the chat" },
+      });
+      return run;
+    });
+    const reopened = new URL(page.url());
+    reopened.searchParams.set("timeline-test", "after-clear");
+    const reloadedTimeline = page
+      .waitForResponse((response) => {
+        if (!response.url().endsWith("/rpc/holdings/timeline") || !response.ok()) return false;
+        const request = response.request();
+        const input = request.postDataJSON()?.json;
+        return (
+          request.headers().referer === reopened.href &&
+          input?.botId === botId &&
+          input.conversation !== undefined
+        );
+      })
+      .then((response) => response.json());
+    await page.goto(reopened.href);
+    const { json } = await reloadedTimeline;
+    expect(json.clearEventSeq).toBe(clear.clearEventSeq);
+    const snapshot = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
+    expect(snapshot.clearGeneration).toBeGreaterThan(0);
+    expect(json.clearGeneration).toBe(snapshot.clearGeneration);
+    expect(json.events.map(({ id }: { id: string }) => id)).toEqual([admitted.id]);
+    await expect(failures).toHaveCount(1);
+
+    // An event page with only ordinary successful runs must still advance.
+    await db.prisma.$transaction(async (tx) => {
+      const runs = await tx.run.createManyAndReturn({
+        data: Array.from({ length: 61 }, () => ({
+          ...scope,
+          taskId: lastRun.taskId,
+          trigger: "user",
+          status: "completed",
+          completedAt: new Date(),
+        })),
+        select: { id: true },
+      });
+      for (const { id } of runs) {
+        await appendEventInTransaction(tx, {
+          spaceId: scope.spaceId,
+          threadId,
+          botId,
+          runId: id,
+          type: "run.completed",
+          payload: {},
+        });
+      }
+    });
+    type HistoryPage = { events: { id: string }[]; olderRunCursor: number | null };
+    const firstPage = await rpc<HistoryPage>(page, "holdings/timeline", {
+      botId,
+      conversation: {},
+    });
+    expect(firstPage.events).toHaveLength(0);
+    expect(firstPage.olderRunCursor).toBeGreaterThan(clear.clearEventSeq);
+    const earlierPage = await rpc<HistoryPage>(page, "holdings/timeline", {
+      botId,
+      conversation: {
+        before: { cursor: firstPage.olderRunCursor, clearEventSeq: clear.clearEventSeq },
+      },
+    });
+    expect(earlierPage.olderRunCursor).toBeNull();
+    expect(earlierPage.events.map(({ id }) => id)).toEqual([admitted.id]);
+    await page.reload();
+    await expect(loadEarlier).toBeVisible();
+    await expect(failures).toHaveCount(0);
+    await loadEarlier.click();
+    await expect(failures).toHaveCount(1);
+    await expect(loadEarlier).toHaveCount(0);
+  } finally {
+    await realtime.close();
+    await db.prisma.$disconnect();
+    await db.pool.end();
+  }
+});

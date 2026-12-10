@@ -9038,3 +9038,9 @@ msgstr "自定义服务器"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "This model is missing from the provider’s list. You can choose another model."
 msgstr "此模型不在提供方的列表中，你可以选择其他模型。"
+
+msgid "Run failed"
+msgstr "运行失败"
+
+msgid "Working on {item}"
+msgstr "正在处理 {item}"

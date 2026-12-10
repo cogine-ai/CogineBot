@@ -314,6 +314,7 @@ beforeEach(() => {
       }
       if (path === "me") return bootstrap().me;
       if (path === "memory.providerConfig" || path === "voice.status") return null;
+      if (path === "holdings.timeline") return { events: [], sessions: [], waitingRunId: null };
       if (path === "messaging.status") return { enabled: false, providers: [] };
       if (path === "usage.summary") return { runs: 0, inputTokens: 0, outputTokens: 0 };
       if (path === "spaces.list")
@@ -2580,6 +2581,92 @@ it.each([false, true])(
     expect(scrolled.includes("card")).toBe(!deleted);
     expect(container.querySelector('[data-testid="computer-card"]') !== null).toBe(!deleted);
     expect(container.textContent).not.toContain("Load earlier messages");
+  },
+);
+
+it.each(["snapshot", "cache", "retained snapshot"])(
+  "hides old run failures after a clear in the %s view",
+  async (view) => {
+    const before = jumpSnapshot("chief", 20, "Done");
+    const streamEnded = deferred<void>();
+    const reopened = deferred<ThreadSnapshot>();
+    const otherSnapshot = deferred<ThreadSnapshot>();
+    let firstSubscription = true;
+    let reopening = false;
+    let server: ThreadSnapshot = before;
+    boundary.bootstrap.mockResolvedValue({ ...bootstrap(), thread: before });
+    const fallback = boundary.call.getMockImplementation()!;
+    boundary.call.mockImplementation(async (path, input, options) => {
+      if (path === "threads.get" && input?.botId === "chief") {
+        return reopening ? reopened.promise : server;
+      }
+      if (path === "threads.get" && input?.botId === "worker") return otherSnapshot.promise;
+      if (path === "holdings.timeline") {
+        if (server !== before) throw new Error("Timeline refresh unavailable");
+        return {
+          events: [
+            {
+              id: "failed-run",
+              runId: "failed-run",
+              kind: "run",
+              status: "failed",
+              at: "2026-01-01T00:00:00Z",
+            },
+          ],
+          sessions: [],
+          waitingRunId: null,
+          clearGeneration: 0,
+        };
+      }
+      if (path === "threads.subscribe" && firstSubscription) {
+        firstSubscription = false;
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              next: async () => {
+                await streamEnded.promise;
+                return { done: true, value: undefined };
+              },
+            };
+          },
+        };
+      }
+      return fallback(path, input, options);
+    });
+
+    await render();
+    expect(container.querySelector('[data-testid="transcript"]')?.textContent).toContain(
+      "Run failed",
+    );
+    server = {
+      ...before,
+      cursor: 22,
+      clearGeneration: 1,
+      messages: [
+        {
+          ...before.messages[0]!,
+          id: "new-message",
+          blocks: [{ kind: "text", text: "After clearing" }],
+        },
+      ],
+    };
+    if (view === "snapshot") await act(async () => streamEnded.resolve());
+    await act(async () => navigate(view === "retained snapshot" ? "/app/worker" : "/app/g/ops"));
+    if (view !== "snapshot") await act(async () => streamEnded.resolve());
+    reopening = true;
+    await act(async () => navigate("/app/chief"));
+    const cached = container.querySelector('[data-testid="transcript"]');
+    if (view === "snapshot") expect(cached?.textContent).toContain("After clearing");
+    else expect(cached?.querySelector('[data-testid="computer-card"]')).toBeTruthy();
+    expect(cached?.textContent).not.toContain("Run failed");
+    await act(async () => reopened.resolve(server));
+    expect(container.querySelector('[data-testid="transcript"]')?.textContent).toContain(
+      "After clearing",
+    );
+    expect(container.querySelector('[data-testid="transcript"]')?.textContent).not.toContain(
+      "Run failed",
+    );
+    await act(async () => otherSnapshot.resolve(jumpSnapshot("worker", 20, "Done")));
   },
 );
 
