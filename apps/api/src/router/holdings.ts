@@ -159,26 +159,37 @@ export function createHoldingRoutes({
             const clearEventSeq = cleared?.seq ?? -1;
             const before =
               requestedBefore?.clearEventSeq === clearEventSeq ? requestedBefore.id : undefined;
-            // Event sequence follows the thread lock. A transaction's creation
-            // timestamp can precede a clear even when the run was admitted after it.
-            const visibleRuns = Prisma.sql`
-            r."threadId" = ${threadId} AND r."spaceId" = ${scope.spaceId}
-            AND r."userId" = ${scope.userId} AND r."botId" = ${scope.botId}
-            AND (${clearEventSeq} = -1 OR EXISTS (
-              SELECT 1 FROM events e
-              WHERE e."threadId" = r."threadId" AND e."runId" = r.id AND e.seq > ${clearEventSeq}
-                AND (e.type IN ('run.queued', 'run.started', 'run.completed', 'run.failed')
-                  OR (e.type = 'thread.message.created'
-                    AND e.payload->>'messageId' = r."sourceMessageId"))
-            ))
-          `;
+            const scopedRuns = Prisma.sql`
+              r."threadId" = ${threadId} AND r."spaceId" = ${scope.spaceId}
+              AND r."userId" = ${scope.userId} AND r."botId" = ${scope.botId}
+            `;
             const visibleCandidates = Prisma.sql`
               (r."holdingId" IS NOT NULL OR r.status = 'failed')
               AND (r."holdingId" IS NOT NULL OR r.trigger NOT IN (${Prisma.join(THREAD_HIDDEN_RUN_TRIGGERS)}))
-          `;
+            `;
+            // A run admitted after a clear can have a creation timestamp from
+            // before it. Use subsequent events to exclude retained old runs.
+            const postClearEvents = Prisma.sql`
+              e."threadId" = ${threadId} AND e.seq > ${clearEventSeq}
+              AND e.type IN ('run.queued', 'run.started', 'run.completed', 'run.failed', 'thread.message.created')
+            `;
+            const matchesRun = Prisma.sql`
+              e.type <> 'thread.message.created' OR e.payload->>'messageId' = r."sourceMessageId"
+            `;
+            const history = cleared
+              ? Prisma.sql`
+                  WITH retained_events AS MATERIALIZED (
+                    SELECT e."runId", e.type, e.payload FROM events e
+                    WHERE ${postClearEvents} AND e."runId" IS NOT NULL
+                  )
+                  SELECT DISTINCT r.id, r."createdAt" FROM retained_events e JOIN runs r
+                    ON r.id = e."runId" AND (${matchesRun})
+                  WHERE ${scopedRuns}
+                `
+              : Prisma.sql`SELECT r.id FROM runs r WHERE ${scopedRuns}`;
             const [rows, active, failures] = await Promise.all([
               tx.$queryRaw<{ id: string }[]>`
-              SELECT r.id FROM runs r WHERE ${visibleRuns}
+                ${history}
                 AND ${visibleCandidates}
                 ${
                   before
@@ -193,8 +204,16 @@ export function createHoldingRoutes({
             `,
               activeRunId && !before
                 ? tx.$queryRaw<{ id: string }[]>`
-                  SELECT r.id FROM runs r WHERE ${visibleRuns}
+                  SELECT r.id FROM runs r WHERE ${scopedRuns}
                     AND r.id = ${activeRunId} AND ${visibleCandidates}
+                    ${
+                      cleared
+                        ? Prisma.sql`AND EXISTS (
+                      SELECT 1 FROM events e WHERE ${postClearEvents}
+                        AND e."runId" = r.id AND (${matchesRun})
+                    )`
+                        : Prisma.empty
+                    }
                 `
                 : [],
               !requestedBefore && afterFailureSeq !== undefined
@@ -202,7 +221,7 @@ export function createHoldingRoutes({
                   SELECT r.id, e.seq FROM events e JOIN runs r ON r.id = e."runId"
                   WHERE e."threadId" = ${threadId} AND e.type = 'run.failed'
                     AND e.seq > ${Math.max(afterFailureSeq, clearEventSeq)}
-                    AND ${visibleRuns} AND ${visibleCandidates} AND r.status = 'failed'
+                    AND ${scopedRuns} AND ${visibleCandidates} AND r.status = 'failed'
                   ORDER BY e.seq
                   LIMIT ${CONVERSATION_RUN_PAGE_SIZE + 1}
                 `
