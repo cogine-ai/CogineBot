@@ -23,13 +23,14 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
   expect(["127.0.0.1", "localhost", "[::1]"]).toContain(connection.hostname);
   expect(connection.pathname).toBe(`/${isolatedDatabase}`);
 
-  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.setViewportSize({ width: 1560, height: 900 });
   await page.emulateMedia({ colorScheme: "light" });
   await signup(page, `timeline-${Date.now()}@example.test`, "password12", "Timeline Review");
   await completeOnboarding(page);
   const botId = activeBotId(page);
   const bot = await rpc<Bot>(page, "bots/update", { botId, name: "Vera", title: "Engineering" });
   const peerId = await createNamedBot(page, "Chief");
+  await rpc(page, "groups/create", { name: "Rollout room", botIds: [botId, peerId] });
   const { threadId } = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
   const [
     { appendEventInTransaction, createDb, createThreadEvents, createThreadMessageInTransaction },
@@ -56,8 +57,11 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     const base = new Date("2025-01-15T13:00:00.000Z");
     const at = (minutes: number) => new Date(base.getTime() + minutes * 60_000);
     const title = "Review checkout retry";
+    await page.clock.install({ time: at(44) });
     const {
       item,
+      followUpItem,
+      binding,
       lastRun,
       firstSend,
       firstText,
@@ -72,6 +76,22 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
       await tx.message.updateMany({ where: { threadId }, data: { createdAt: at(-17) } });
       const item = await tx.scratchpadItem.create({
         data: { ...scope, title, createdAt: at(0), planRequired: false },
+      });
+      const followUpItem = await tx.scratchpadItem.create({
+        data: { ...scope, title: "Verify rollout", createdAt: at(1), planRequired: false },
+      });
+      const binding = await tx.t3ThreadBinding.create({
+        data: {
+          ...scope,
+          holdingId: item.id,
+          serverId: "fixture-server",
+          environmentId: "fixture-environment",
+          t3ThreadId: "fixture-thread",
+          title: "Checkout retry review",
+          status: "running",
+          watching: false,
+          nextCheckAt: null,
+        },
       });
       const task = await tx.task.create({
         data: { ...scope, prompt: title, status: "running" },
@@ -110,12 +130,13 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
         });
         return tx.message.update({ where: { id: row.id }, data: { createdAt: at(minutes) } });
       };
-      const sent = (intent: "request" | "fyi"): MessageBlock => ({
+      const sent = (intent: "request" | "fyi", holdingId?: string): MessageBlock => ({
         kind: "bot_message_sent",
         toBotId: peerId,
         toBotName: "Chief",
         text: "Private exchange body in the side panel.",
         intent,
+        ...(holdingId && { holdingId }),
         deliveryStatus: "waiting_peer",
       });
       const firstRun = await run(1, "completed", 35);
@@ -147,7 +168,19 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
         firstRun.id,
       );
       const secondRun = await run(36, "completed", 38);
-      const secondSend = await add(36, "bot", [sent("request")], secondRun.id);
+      const secondSend = await add(36, "bot", [sent("request", followUpItem.id)], secondRun.id);
+      await tx.run.create({
+        data: {
+          ...scope,
+          taskId: task.id,
+          holdingId: followUpItem.id,
+          trigger: "bot_message",
+          status: "completed",
+          collaborationStatus: "waiting_peer",
+          createdAt: at(36),
+          completedAt: at(36),
+        },
+      });
       await add(
         37,
         "bot",
@@ -162,6 +195,8 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
       const lastRun = await run(43, "running");
       return {
         item,
+        followUpItem,
+        binding,
         lastRun,
         firstSend,
         firstText,
@@ -177,9 +212,47 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
 
     await page.goto(`/app/${botId}`);
     const transcript = page.getByTestId("transcript");
+    const progress = page.getByTestId("holding-progress");
+    const toggle = page.getByRole("button", { name: "Bot messages", exact: true });
     const row = (id: string) => transcript.locator(`[data-message-id="${id}"]`);
     const chip = (id: string) => row(id).getByTestId("peer-receipt-chip");
     await expect(row(lastText.id)).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect(transcript.getByTestId("peer-receipt-chip")).toHaveCount(0);
+    await expect(row(thirdSend.id)).toHaveCount(0);
+    await expect(progress).toBeVisible();
+    expect((await progress.boundingBox())?.width).toBe(316);
+    await expect(progress.getByText("Vera running", { exact: true })).toBeVisible();
+    await expect(progress.getByText("Waiting on Chief", { exact: true })).toBeVisible();
+    const writing = progress.getByRole("button", { name: "T3 writing" });
+    await expect(writing).toBeVisible();
+    const tree = page.getByTestId("selected-bot-conversations");
+    await expect(tree.getByRole("link", { name: "Rollout room" })).toBeVisible();
+    await expect(tree.getByText("Checkout retry review")).toHaveCount(0);
+    await captureScreenshot(page, testInfo, "bot-timeline-progress-wide");
+    await writing.click();
+    const panel = page.getByTestId("side-panel");
+    await expect(panel).toHaveAttribute("data-panel", "t3-session");
+    await panel.getByRole("button", { name: "Close panel", exact: true }).click();
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect(progress).toHaveCount(0);
+    await page.getByRole("button", { name: /^On hand/ }).click();
+    await expect(panel.getByTestId("holding-progress").getByText("Vera running")).toBeVisible();
+    await captureScreenshot(page, testInfo, "bot-timeline-progress-narrow");
+    await panel.getByRole("button", { name: "Close panel", exact: true }).click();
+    await page.setViewportSize({ width: 1560, height: 900 });
+    const runningItem = progress.getByTestId("holding-progress-item").filter({ hasText: title });
+    await runningItem.getByRole("button", { name: "Collapse", exact: true }).click();
+    await expect(runningItem.getByText("T3 writing")).toHaveCount(0);
+    await page.reload();
+    await runningItem.getByRole("button", { name: "Expand", exact: true }).click();
+    await db.prisma.t3ThreadBinding.update({
+      where: { id: binding.id },
+      data: { status: "completed" },
+    });
+    await page.clock.fastForward(15_001);
+    await expect(progress.getByRole("button", { name: "T3 done" })).toBeVisible();
+    await toggle.click();
     await expect(chip(secondSend.id)).toBeVisible();
 
     await expect(chip(firstSend.id)).toHaveAccessibleName("Messaged Chief. Replied 13:18");
@@ -217,7 +290,6 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await chip(secondSend.id).click();
 
     await transcript.getByRole("button", { name: title, exact: true }).click();
-    const panel = page.getByTestId("side-panel");
     await expect(panel.getByText("Activity", { exact: true })).toBeVisible();
     await expect(panel.getByText("Woke as planned", { exact: true })).toBeVisible();
     const activity = await rpc<{ events: { id: string; runId?: string }[] }>(
@@ -266,6 +338,7 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
       data: { status: "completed", completedAt: new Date() },
     });
     await page.reload();
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
     await expect(transcript.getByText(replyText, { exact: true })).toBeVisible();
     await expect(failed).toBeVisible();
     await captureScreenshot(page, testInfo, "bot-timeline-replied");
@@ -470,6 +543,14 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await loadEarlier.click();
     await expect(failures).toHaveCount(1);
     await expect(loadEarlier).toHaveCount(0);
+    await db.prisma.scratchpadItem.updateMany({
+      where: { id: { in: [item.id, followUpItem.id] } },
+      data: { status: "done" },
+    });
+    await page.clock.fastForward(15_001);
+    await expect(progress.getByText("Done", { exact: true })).toHaveCount(2);
+    await page.clock.fastForward(5_001);
+    await expect(progress).toHaveCount(0);
   } finally {
     await realtime.close();
     await db.prisma.$disconnect();

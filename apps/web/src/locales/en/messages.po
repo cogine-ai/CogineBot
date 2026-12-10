@@ -13,6 +13,38 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/shell/holding-progress.tsx
+msgid "{botName} running"
+msgstr ""
+
+#: src/pages/shell/holding-progress.tsx
+msgid "{n} more on hand"
+msgstr ""
+
+#: src/pages/Shell.tsx
+msgid "Bot messages"
+msgstr ""
+
+#: src/pages/shell/holding-progress.tsx
+msgid "Collapse"
+msgstr ""
+
+#: src/pages/shell/holding-progress.tsx
+msgid "T3 done"
+msgstr ""
+
+#: src/pages/shell/holding-progress.tsx
+msgid "T3 writing"
+msgstr ""
+
+#: src/pages/shell/holding-progress.tsx
+msgid "Waiting on {name}"
+msgstr ""
+
+#: src/pages/shell/holding-progress.tsx
+msgid "Waiting on you"
+msgstr ""
+
 #: src/lib/openapi-diagnostic.ts
 msgid "A reference could not be resolved."
 msgstr "A reference could not be resolved."

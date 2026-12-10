@@ -1,6 +1,6 @@
 import type { Route } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import type { Bot, BotT3Session, ScratchpadItem, ThreadSnapshot } from "@rakazo/contracts";
+import type { Bot, ScratchpadItem, ThreadSnapshot } from "@rakazo/contracts";
 import { activeBotId, captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
 
 test("On hand opens with Bot work and applies owner actions", async ({ page }, testInfo) => {
@@ -164,11 +164,14 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
     await page.goto(`/app/${botId}`);
     const panel = page.getByTestId("side-panel");
     const tree = page.getByTestId("selected-bot-conversations");
+    await page.getByRole("button", { name: /^On hand/ }).click();
     await expect(panel).toHaveAttribute("data-panel", "on-hand");
-    await expect(tree.getByRole("button", { name: /checkout-tests.*7m/ })).toBeVisible();
+    await expect(tree.getByRole("button", { name: /checkout-tests/ })).toHaveCount(0);
     await expect(tree.getByRole("link", { name: "Launch room" })).toBeVisible();
     await expect(page.getByTestId("selected-bot-conversations")).toHaveCount(1);
-    await expect(panel.getByText(/Next .* · For Noah/)).toBeVisible();
+    await expect(
+      panel.getByTestId("holding-progress").getByRole("button", { name: "T3 done" }),
+    ).toBeVisible();
     await expect(panel.getByText("On standby", { exact: true })).toBeVisible();
     await expect(panel.getByText("Review release copy")).toHaveCount(0);
     await expect(page.getByText("Ready to check", { exact: true })).toBeVisible();
@@ -298,16 +301,16 @@ test("On hand opens with Bot work and applies owner actions", async ({ page }, t
       where: { id: binding.id },
       data: { status: "running", pendingKey: "fixture-pending-request" },
     });
-    expect(await rpc<BotT3Session[]>(page, "bots/t3Sessions", { botId })).toContainEqual(
-      expect.objectContaining({ title: "checkout-verification", status: "blocked" }),
-    );
-    await tree.getByRole("button", { name: /checkout-verification/ }).click();
+    await panel.getByRole("button", { name: /Review checkout tests/ }).click();
+    await panel.getByRole("button", { name: "checkout-verification", exact: true }).click();
     await expect(panel).toHaveAttribute("data-panel", "t3-session");
     await page.locator(`[data-roster-bot-id="${recipient.id}"]`).click();
+    await page.getByRole("button", { name: /^On hand/ }).click();
     await expect(panel).toHaveAttribute("data-panel", "on-hand");
     await expect(panel.getByRole("button", { name: /Update the rollout notes/ })).toBeVisible();
     await expect(tree.getByRole("button", { name: /checkout-verification/ })).toHaveCount(0);
 
+    await panel.getByRole("button", { name: "Close panel", exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(panel).toHaveAttribute("data-panel", "closed");
     await page.getByRole("button", { name: "Open navigation" }).click();

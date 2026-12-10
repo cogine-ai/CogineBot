@@ -39,6 +39,16 @@ function isPeerBlock(block: MessageBlock): block is PeerBlock {
   return block.kind === "bot_message_sent" || block.kind === "bot_message_received";
 }
 
+export function withoutPeerReceipts<T extends Pick<ThreadMessage, "blocks">>(
+  messages: readonly T[],
+): T[] {
+  return messages.flatMap((message) => {
+    const blocks = message.blocks.filter((block) => !isPeerBlock(block));
+    if (blocks.length === 0) return [];
+    return [blocks.length === message.blocks.length ? message : { ...message, blocks }];
+  });
+}
+
 export function peerSentDeliveryStatus(block: SentBlock): SentBlock["deliveryStatus"] {
   return block.deliveryStatus === "waiting_peer" &&
     !botMessageExpectsReply(block.intent, block.handoff)

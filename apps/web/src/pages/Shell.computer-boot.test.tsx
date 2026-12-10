@@ -2437,6 +2437,7 @@ it.each([false, true])(
         };
       return fallback(path, input, options);
     });
+    window.localStorage.setItem("rakazo.showBotMessages", "on");
     await render("/app/chief?m=receipt");
     await act(async () => get.resolve(target));
     expect(container.querySelector('[data-message-id="receipt"]') !== null).toBe(!deleted);
@@ -2854,6 +2855,7 @@ for (const kind of ["bot_message_sent", "handoff", "child_bot"] as const) {
         return fallback(path, input, options);
       });
       await render();
+      if (kind === "bot_message_sent") await click(button("Bot messages"));
       const row = container.querySelector<HTMLElement>('[data-message-id="delivery-receipt"]');
       expect(row).not.toBeNull();
       if (label) expect(row?.textContent).toContain(label);

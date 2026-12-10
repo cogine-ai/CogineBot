@@ -16,7 +16,6 @@ import {
   isApprovalAskBlock,
   isPeerReceiptBlocks,
   messageAttachmentLabels,
-  peerReceiptReplyTimes,
   projectMessageReactions,
   projectRunTimeline,
 } from "@rakazo/core";
@@ -63,6 +62,7 @@ export const Transcript = memo(function Transcript({
   onSentMessageScrolled,
   artifactTarget,
   messages,
+  peerReplyTimes,
   groupReplyTimes,
   pageProjection,
   showToolActivity,
@@ -116,6 +116,7 @@ export const Transcript = memo(function Transcript({
   onSentMessageScrolled: () => void;
   artifactTarget: ArtifactTarget;
   messages: ThreadMessage[];
+  peerReplyTimes?: ReadonlyMap<string, string>;
   groupReplyTimes?: ReadonlyMap<string, ReadonlyMap<string, string>>;
   pageProjection: ReturnType<typeof projectPageCards<ThreadMessage>>;
   showToolActivity: boolean;
@@ -168,10 +169,6 @@ export const Transcript = memo(function Transcript({
   const { t } = useLingui();
   const artifactDescriptions = useMemo(() => messageAttachmentLabels(messages), [messages]);
   const singleBotId = singleBot?.id;
-  const peerReplyTimes = useMemo(
-    () => (singleBotId ? peerReceiptReplyTimes(messages, singleBotId) : undefined),
-    [messages, singleBotId],
-  );
   const [atEnd, setAtEnd] = useState(true);
   const following = useRef(true);
   const autoScrolling = useRef(false);
@@ -490,7 +487,7 @@ export const Transcript = memo(function Transcript({
   );
 
   return (
-    <div className="relative flex min-h-0 flex-1">
+    <div data-conversation-body="" className="relative flex min-h-0 flex-1">
       {loading ? (
         <div
           role="status"

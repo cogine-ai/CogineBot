@@ -602,7 +602,6 @@ export const appContract = {
     list: oc.output(z.array(BotSchema)),
     listArchived: oc.output(z.array(BotSchema)),
     holdingSummary: oc.output(z.array(BotHoldingSummarySchema)),
-    t3Sessions: oc.input(z.object({ botId: Id })).output(z.array(BotT3SessionSchema)),
     get: oc.input(botId).output(BotSchema),
     create: oc.input(CreateBotInput).output(BotSchema),
     duplicate: oc.input(botId).output(BotSchema),

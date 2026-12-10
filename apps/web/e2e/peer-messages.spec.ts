@@ -140,6 +140,7 @@ test("peer sources open a live exchange inside the same chat shell", async ({ pa
     .toBe(true);
 
   await expect(page.getByRole("button", { name: "Send" })).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Bot messages", exact: true }).click();
 
   const transcript = page.getByTestId("transcript");
   const chip = transcript
@@ -1117,6 +1118,7 @@ for (const theme of ["light", "dark"] as const) {
     await seedPanelHistory(threadId, botId, vera.id);
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.getByRole("button", { name: "Bot messages", exact: true }).click();
 
     const conversation = page.locator("main");
     const composer = page.getByRole("combobox", { name: "Message Noah" });
@@ -1280,6 +1282,7 @@ test("the peer panel keeps the reading position through the full-page layout", a
   const { threadId } = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
   await seedPanelHistory(threadId, botId, vera.id, 8);
   await page.reload();
+  await page.getByRole("button", { name: "Bot messages", exact: true }).click();
 
   const sidebarWidth = (await page.getByTestId("bots-sidebar").boundingBox())!.width;
   await page.setViewportSize({ width: sidebarWidth + 768, height: 740 });

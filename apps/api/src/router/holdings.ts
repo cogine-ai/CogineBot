@@ -101,20 +101,6 @@ function sessionDto(
   };
 }
 
-export function createBotT3SessionsRoute({ deps, repos, procedures: { authed } }: RouterBindings) {
-  return authed.bots.t3Sessions.handler(async ({ input, context: { actor } }) => {
-    await repos.getBot(actor, input.botId);
-    const rows = await deps.prisma.t3ThreadBinding.findMany({
-      where: { spaceId: actor.spaceId, userId: actor.userId, botId: input.botId },
-      select: sessionFields,
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 50,
-    });
-    const now = Date.now();
-    return rows.map((row) => sessionDto(row, now));
-  });
-}
-
 export function createHoldingRoutes({
   deps,
   repos,
@@ -130,10 +116,28 @@ export function createHoldingRoutes({
         orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
       });
       const holdingIds = rows.filter((row) => row.status === "open").map((row) => row.id);
-      const waits = await loadHoldingWaitKinds(prisma, actor, holdingIds);
+      const [waits, bindings] = await Promise.all([
+        loadHoldingWaitKinds(prisma, actor, holdingIds),
+        prisma.$queryRaw<Array<Parameters<typeof sessionDto>[0] & { holdingId: string }>>`
+          SELECT t.id, i.id AS "holdingId", t.title, t.status, t."t3ThreadId", t."environmentId",
+            t."createdAt", t."updatedAt", t."stoppedAt", t."pendingKey"
+          FROM scratchpad_items i
+          JOIN LATERAL (
+            SELECT t.* FROM t3_thread_bindings t
+            WHERE t."holdingId" = i.id AND t."spaceId" = i."spaceId"
+              AND t."userId" = i."userId" AND t."botId" = i."botId"
+            ORDER BY t."createdAt" DESC, t.id DESC LIMIT 1
+          ) t ON TRUE
+          WHERE i."spaceId" = ${scope.spaceId} AND i."userId" = ${scope.userId}
+            AND i."botId" = ${scope.botId} AND i.status = 'open' AND i.kind <> 'standing'
+        `,
+      ]);
+      const now = Date.now();
+      const sessions = new Map(bindings.map((row) => [row.holdingId, sessionDto(row, now)]));
       return rows.map((row) => ({
         ...mapScratchpadItem(row),
         waitKinds: [...(waits.get(row.id) ?? [])],
+        t3Session: sessions.get(row.id),
       }));
     }),
     timeline: authed.holdings.timeline.handler(async ({ input, context: { actor } }) => {

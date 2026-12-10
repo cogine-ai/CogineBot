@@ -39,41 +39,15 @@ import {
   Circle,
   CirclePause,
   Clock3,
-  LoaderCircle,
   X,
 } from "lucide-react";
+import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { AskBatchCard, AskCard } from "../../components/AskCard";
 import { formatHoldingNextTime } from "../../lib/holding-summary";
 import { formatRelativeTime } from "../../lib/relative-time";
 import { rpc } from "../../lib/rpc";
 import { formatToolActivityDuration } from "../../lib/tool-activity-view";
-
-export function SessionStatus({ session }: { session: BotT3Session }) {
-  const { t } = useLingui();
-  const { status } = session;
-  const Icon =
-    status === "completed"
-      ? Check
-      : status === "failed"
-        ? X
-        : status === "blocked"
-          ? CirclePause
-          : LoaderCircle;
-  return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <Icon
-        className={cn(
-          "size-3.5",
-          status === "running" && "motion-safe:animate-spin",
-          status === "completed" && "text-success",
-          status === "failed" && "text-destructive",
-        )}
-      />
-      {status === "failed" ? t`Failed` : formatToolActivityDuration(session.durationMs)}
-    </span>
-  );
-}
 
 function HoldingActivityLine({ event }: { event: HoldingActivity }) {
   const { t } = useLingui();
@@ -123,6 +97,8 @@ export function OnHandPanel({
   askMessage,
   onAnswer,
   activityRevision,
+  progress,
+  progressItemIds,
 }: {
   bot: Bot;
   bots: readonly Bot[];
@@ -143,6 +119,8 @@ export function OnHandPanel({
     login?: WebsiteLoginAnswer,
   ) => Promise<void>;
   activityRevision: number;
+  progress?: ReactNode;
+  progressItemIds?: readonly string[];
 }) {
   const { t } = useLingui();
   const [closedOpen, setClosedOpen] = useState(false);
@@ -198,7 +176,10 @@ export function OnHandPanel({
     try {
       const updated = await operation();
       onMutate(updated, item.id);
-      if (!updated) select(null);
+      if (!updated) {
+        setDeleteOpen(false);
+        select(null);
+      }
     } catch {
       setError(true);
     } finally {
@@ -303,6 +284,7 @@ export function OnHandPanel({
   const held = items?.filter((row) => row.kind !== "standing") ?? [];
   const open = held.filter((row) => row.status === "open");
   const attention = open.filter((row) => row.attentionAt || row.waitKinds.includes("owner"));
+  const otherOpen = open.filter(({ id }) => !progressItemIds?.includes(id));
   const paused = held.filter((row) => row.status === "parked");
   const closed = held.filter((row) => row.status === "done");
   const scheduled = routines.filter((routine) => routine.crons.length > 0 && !routine.groupScoped);
@@ -570,7 +552,8 @@ export function OnHandPanel({
           </div>
         ) : (
           <div className="space-y-4">
-            {open.length ? (
+            {progress}
+            {otherOpen.length ? (
               <p className="px-2 text-xs text-muted-foreground">
                 {[
                   t`${open.length} open`,
@@ -591,10 +574,13 @@ export function OnHandPanel({
                 <Trans>Nothing on hand</Trans>
               </p>
             ) : null}
-            {section(t`Needs you`, attention)}
+            {section(
+              t`Needs you`,
+              otherOpen.filter((row) => attention.includes(row)),
+            )}
             {section(
               t`In progress`,
-              open.filter((row) => !attention.includes(row)),
+              otherOpen.filter((row) => !attention.includes(row)),
             )}
             {section(t`Paused`, paused)}
             {standing.length || scheduled.length ? (

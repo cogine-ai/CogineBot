@@ -39,6 +39,7 @@ export * from "./format-file-size.js";
 export * from "./gaze-avatar.js";
 export * from "./group-mentions.js";
 export * from "./group-settings-save.js";
+export * from "./holding-progress.js";
 export * from "./http-response.js";
 export * from "./load-failure.js";
 export * from "./markdown-plain.js";
