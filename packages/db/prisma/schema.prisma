@@ -1317,6 +1317,7 @@ model ScratchpadItem {
   missedPlans       Int            @default(0)
   attentionAt       DateTime?
   closedOutcome     String?
+  pullRequestUrl    String?
   handoffBotId      String?
   handoffBotName    String?
   planRequired      Boolean        @default(true)

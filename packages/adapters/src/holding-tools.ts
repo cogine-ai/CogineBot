@@ -2,6 +2,7 @@ import type { BotHoldingSummary, BotHoldingWaitKind } from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { buildHandoffWakePrompt } from "./holding-promise.js";
+import { normalizeHoldingPullRequestUrl } from "./holding-pull-requests.js";
 import type { ScratchpadNotesEdit } from "./scratchpad-tools.js";
 import {
   applyNotesEdit,
@@ -316,6 +317,7 @@ export async function addHoldingFromTool(
     threadId?: string | null;
     status?: string;
     next?: HoldingNextInput;
+    pullRequestUrl?: string;
     ownerMessageIds?: string[];
     /** T3 threads the Bot already started or continued for this item. */
     t3ThreadIds?: unknown;
@@ -342,6 +344,8 @@ export async function addHoldingFromTool(
 
   const linked = parseLinkedT3ThreadIds(input.t3ThreadIds);
   if (linked && "error" in linked) return linked;
+  const pullRequestUrl = normalizeHoldingPullRequestUrl(input.pullRequestUrl ?? "");
+  if (pullRequestUrl === undefined) return { error: "Use a public GitHub pull request URL." };
 
   const nextWakeAt = status === "open" ? (parsedNext?.nextWakeAt ?? null) : null;
   const data = {
@@ -360,6 +364,7 @@ export async function addHoldingFromTool(
     quietIfNothingNew: parsedNext?.quietIfNothingNew ?? false,
     planRequired: false,
     ownerMessageIds: input.ownerMessageIds ?? [],
+    pullRequestUrl,
   };
   const created = linked?.ids.length
     ? await inHoldingTransaction(deps.prisma, async (tx) => {
@@ -397,6 +402,7 @@ export async function updateHoldingFromTool(
     title?: string;
     status?: string;
     next?: HoldingNextInput;
+    pullRequestUrl?: string;
     /** Verified owner messages of the updating turn; they stay with the item for its later wakes. */
     ownerMessageIds?: string[];
     /** T3 threads the Bot already started or continued for this item. */
@@ -452,6 +458,8 @@ export async function updateHoldingFromTool(
 
   const linked = parseLinkedT3ThreadIds(input.t3ThreadIds);
   if (linked && "error" in linked) return linked;
+  const pullRequestUrl = normalizeHoldingPullRequestUrl(input.pullRequestUrl ?? "");
+  if (pullRequestUrl === undefined) return { error: "Use a public GitHub pull request URL." };
 
   const inPlace = editsNotesInPlace(input);
   if (
@@ -460,11 +468,12 @@ export async function updateHoldingFromTool(
     input.notes === undefined &&
     !inPlace &&
     parsedNext === undefined &&
+    input.pullRequestUrl === undefined &&
     !linked?.ids.length
   ) {
     return {
       error:
-        "Provide title, status, notes, appendNotes, replaceInNotes, next, and/or t3ThreadIds to update.",
+        "Provide title, status, notes, appendNotes, replaceInNotes, next, pullRequestUrl, and/or t3ThreadIds to update.",
     };
   }
 
@@ -483,6 +492,8 @@ export async function updateHoldingFromTool(
           error: 'Item is parked; pass status: "open" to schedule a next wake.',
         } as const;
       }
+      if (pullRequestUrl && existing.kind === "standing")
+        return { error: "Link the pull request to a held item." } as const;
 
       const nextStatus = input.status?.trim() ?? existing.status;
       const parking = nextStatus === "parked";
@@ -524,6 +535,7 @@ export async function updateHoldingFromTool(
           data.attentionAt = null;
         }
       }
+      if (input.pullRequestUrl !== undefined) data.pullRequestUrl = pullRequestUrl;
 
       const [updated] = await tx.scratchpadItem.updateManyAndReturn({
         where: inPlace ? { ...scope, notes: existing.notes } : scope,

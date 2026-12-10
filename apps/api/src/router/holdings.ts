@@ -1,6 +1,7 @@
 import { ORPCError } from "@orpc/server";
 import {
   closeHoldingFromTool,
+  createHoldingPullRequestReader,
   isT3TerminalStatus,
   loadHoldingWaitKinds,
   mapScratchpadItem,
@@ -108,6 +109,7 @@ export function createHoldingRoutes({
   procedures: { authed, newWork },
 }: RouterBindings) {
   const { prisma } = deps;
+  const readHoldingPullRequest = createHoldingPullRequestReader();
   return {
     list: authed.holdings.list.handler(async ({ input, context: { actor } }) => {
       await repos.getBot(actor, input.botId);
@@ -142,6 +144,10 @@ export function createHoldingRoutes({
         ...mapScratchpadItem(row),
         waitKinds: [...(waits.get(row.id) ?? [])],
         t3Session: sessions.get(row.id),
+        pullRequest:
+          row.status === "open" && row.kind !== "standing" && row.pullRequestUrl
+            ? readHoldingPullRequest(row.pullRequestUrl)
+            : undefined,
       }));
     }),
     unattachedSessions: authed.holdings.unattachedSessions.handler(

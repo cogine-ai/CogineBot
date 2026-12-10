@@ -1,5 +1,11 @@
 import { expect, test } from "@playwright/test";
-import type { Bot, MessageBlock, ThreadSnapshot } from "@rakazo/contracts";
+import type {
+  Bot,
+  HoldingListItem,
+  HoldingPullRequest,
+  MessageBlock,
+  ThreadSnapshot,
+} from "@rakazo/contracts";
 import {
   activeBotId,
   captureScreenshot,
@@ -543,6 +549,34 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await loadEarlier.click();
     await expect(failures).toHaveCount(1);
     await expect(loadEarlier).toHaveCount(0);
+
+    // The external provider's status updates arrive with the regular holding refresh.
+    const url = "https://github.com/fixture-owner/fixture-repo/pull/42";
+    let pullRequest: HoldingPullRequest = { url, number: 42, status: "checks_running" };
+    const prLink = progress.getByRole("link", { name: /^PR #42/ });
+    await expect(prLink).toHaveCount(0);
+    await page.route("**/rpc/holdings/list", async (route) => {
+      const response = await route.fetch();
+      const { json } = (await response.json()) as { json: HoldingListItem[] };
+      const items = json.map((row) => (row.id === item.id ? { ...row, pullRequest } : row));
+      await route.fulfill({ response, json: { json: items } });
+    });
+    for (const [status, label] of [
+      ["checks_running", "checks running"],
+      ["checks_failed", "checks failed"],
+      ["checks_passed", "checks passed"],
+      ["merged", "merged"],
+    ] as const) {
+      pullRequest = { ...pullRequest, status };
+      await page.clock.fastForward(15_001);
+      await expect(prLink).toHaveAttribute("href", url);
+      await expect(prLink.getByText(label, { exact: true })).toBeVisible();
+      if (status === "checks_failed") {
+        await captureScreenshot(page, testInfo, "bot-timeline-progress-pr-failed");
+      }
+    }
+    await captureScreenshot(page, testInfo, "bot-timeline-progress-pr-merged");
+    await page.unroute("**/rpc/holdings/list");
     await db.prisma.scratchpadItem.updateMany({
       where: { id: { in: [item.id, followUpItem.id] } },
       data: { status: "done" },

@@ -97,6 +97,7 @@ export * from "./group-handoff.js";
 export * from "./group-run-teardown.js";
 export * from "./holding-context.js";
 export * from "./holding-promise.js";
+export * from "./holding-pull-requests.js";
 export * from "./holding-reconciler.js";
 export * from "./holding-tools.js";
 export * from "./home.js";
