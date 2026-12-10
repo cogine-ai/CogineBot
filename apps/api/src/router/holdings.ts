@@ -157,8 +157,12 @@ export function createHoldingRoutes({
               ORDER BY seq DESC LIMIT 1
             `;
             const clearEventSeq = cleared?.seq ?? -1;
+            const cursor = requestedBefore?.cursor;
             const before =
-              requestedBefore?.clearEventSeq === clearEventSeq ? requestedBefore.id : undefined;
+              requestedBefore?.clearEventSeq === clearEventSeq &&
+              (cleared ? typeof cursor === "number" : typeof cursor === "string")
+                ? cursor
+                : undefined;
             const scopedRuns = Prisma.sql`
               r."threadId" = ${threadId} AND r."spaceId" = ${scope.spaceId}
               AND r."userId" = ${scope.userId} AND r."botId" = ${scope.botId}
@@ -176,23 +180,26 @@ export function createHoldingRoutes({
             const matchesRun = Prisma.sql`
               e.type <> 'thread.message.created' OR e.payload->>'messageId' = r."sourceMessageId"
             `;
+            // Page the surviving event range before joining it to runs. A page
+            // can have repeat events or no visible runs and still advance.
             const history = cleared
-              ? Prisma.sql`
-                  WITH retained_events AS MATERIALIZED (
-                    SELECT e."runId", e.type, e.payload FROM events e
+              ? tx.$queryRaw<{ id: string | null; cursor: number }[]>`
+                  WITH event_page AS MATERIALIZED (
+                    SELECT e."runId", e.type, e.payload, e.seq FROM events e
                     WHERE ${postClearEvents} AND e."runId" IS NOT NULL
+                      ${typeof before === "number" ? Prisma.sql`AND e.seq < ${before}` : Prisma.empty}
+                    ORDER BY e.seq DESC
+                    LIMIT ${CONVERSATION_RUN_PAGE_SIZE + 1}
                   )
-                  SELECT DISTINCT r.id, r."createdAt" FROM retained_events e JOIN runs r
+                  SELECT r.id, e.seq AS cursor FROM event_page e LEFT JOIN runs r
                     ON r.id = e."runId" AND (${matchesRun})
-                  WHERE ${scopedRuns}
+                      AND ${scopedRuns} AND ${visibleCandidates}
+                  ORDER BY e.seq DESC
                 `
-              : Prisma.sql`SELECT r.id FROM runs r WHERE ${scopedRuns}`;
-            const [rows, active, failures] = await Promise.all([
-              tx.$queryRaw<{ id: string }[]>`
-                ${history}
-                AND ${visibleCandidates}
+              : tx.$queryRaw<{ id: string; cursor: string }[]>`
+                SELECT r.id, r.id AS cursor FROM runs r WHERE ${scopedRuns} AND ${visibleCandidates}
                 ${
-                  before
+                  typeof before === "string"
                     ? Prisma.sql`AND (r."createdAt", r.id) < (
                   SELECT cursor_run."createdAt", cursor_run.id FROM runs cursor_run
                   WHERE cursor_run."threadId" = ${threadId} AND cursor_run.id = ${before}
@@ -201,8 +208,10 @@ export function createHoldingRoutes({
                 }
               ORDER BY r."createdAt" DESC, r.id DESC
               LIMIT ${CONVERSATION_RUN_PAGE_SIZE + 1}
-            `,
-              activeRunId && !before
+            `;
+            const [rows, active, failures] = await Promise.all([
+              history,
+              activeRunId && before === undefined
                 ? tx.$queryRaw<{ id: string }[]>`
                   SELECT r.id FROM runs r WHERE ${scopedRuns}
                     AND r.id = ${activeRunId} AND ${visibleCandidates}
@@ -227,9 +236,12 @@ export function createHoldingRoutes({
                 `
                 : [],
             ]);
-            const pageIds = rows.slice(0, CONVERSATION_RUN_PAGE_SIZE).map(({ id }) => id);
+            const historyPage = rows.slice(0, CONVERSATION_RUN_PAGE_SIZE);
+            const pageIds = historyPage.flatMap(({ id }) => (id ? [id] : []));
             const olderRunCursor =
-              rows.length > CONVERSATION_RUN_PAGE_SIZE ? (pageIds.at(-1) ?? null) : null;
+              rows.length > CONVERSATION_RUN_PAGE_SIZE
+                ? (historyPage.at(-1)?.cursor ?? null)
+                : null;
             // A failed run can appear behind a page the reader already loaded.
             // Track live failures by event order, independently of run history.
             const failurePage = failures.slice(0, CONVERSATION_RUN_PAGE_SIZE);
@@ -262,6 +274,9 @@ export function createHoldingRoutes({
               olderRunCursor,
               clearEventSeq,
               clearGeneration: thread?.historyCompactionGeneration ?? 0,
+              ...(before === undefined && {
+                latestHistoryEventSeq: (thread?.nextEventSeq ?? 0) - 1,
+              }),
               ...(!requestedBefore && { failureEventSeq, moreFailures }),
             };
           },

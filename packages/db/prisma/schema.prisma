@@ -826,7 +826,7 @@ model Event {
   @@index([spaceId, createdAt])
   @@index([threadId, seq])
   @@index([runId, type, seq])
-  // The partial events_conversation_timeline_idx is maintained in SQL migrations.
+  // The partial conversation timeline indexes are maintained in SQL migrations.
   @@map("events")
   @@schema("public")
 }

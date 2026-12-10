@@ -374,6 +374,51 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     expect(json.clearGeneration).toBe(snapshot.clearGeneration);
     expect(json.events.map(({ id }: { id: string }) => id)).toEqual([admitted.id]);
     await expect(failures).toHaveCount(1);
+
+    // An event page with only ordinary successful runs must still advance.
+    await db.prisma.$transaction(async (tx) => {
+      const runs = await tx.run.createManyAndReturn({
+        data: Array.from({ length: 61 }, () => ({
+          ...scope,
+          taskId: lastRun.taskId,
+          trigger: "user",
+          status: "completed",
+          completedAt: new Date(),
+        })),
+        select: { id: true },
+      });
+      for (const { id } of runs) {
+        await appendEventInTransaction(tx, {
+          spaceId: scope.spaceId,
+          threadId,
+          botId,
+          runId: id,
+          type: "run.completed",
+          payload: {},
+        });
+      }
+    });
+    type HistoryPage = { events: { id: string }[]; olderRunCursor: number | null };
+    const firstPage = await rpc<HistoryPage>(page, "holdings/timeline", {
+      botId,
+      conversation: {},
+    });
+    expect(firstPage.events).toHaveLength(0);
+    expect(firstPage.olderRunCursor).toBeGreaterThan(clear.clearEventSeq);
+    const earlierPage = await rpc<HistoryPage>(page, "holdings/timeline", {
+      botId,
+      conversation: {
+        before: { cursor: firstPage.olderRunCursor, clearEventSeq: clear.clearEventSeq },
+      },
+    });
+    expect(earlierPage.olderRunCursor).toBeNull();
+    expect(earlierPage.events.map(({ id }) => id)).toEqual([admitted.id]);
+    await page.reload();
+    await expect(loadEarlier).toBeVisible();
+    await expect(failures).toHaveCount(0);
+    await loadEarlier.click();
+    await expect(failures).toHaveCount(1);
+    await expect(loadEarlier).toHaveCount(0);
   } finally {
     await realtime.close();
     await db.prisma.$disconnect();

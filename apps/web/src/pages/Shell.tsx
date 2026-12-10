@@ -1150,6 +1150,8 @@ export function ShellPage() {
           targetId: inNewChat ? pendingChat.id : inGroup ? groupId! : active!.id,
         })
       : null;
+  const botActivation = useMemo(() => Symbol(draftScopeKey ?? undefined), [draftScopeKey]);
+  const [validatedTimelineActivation, setValidatedTimelineActivation] = useState<symbol>();
   const peerConversation = !panel && peerSelection?.scope === draftScopeKey ? peerSelection : null;
   const responsiveOnHand = panel === "on-hand" && restoredOnHand;
   const { layout, resizePanel, isDesktop, panelVisible, peerFullPage } = useDesktopWorkspaceLayout({
@@ -1217,7 +1219,8 @@ export function ShellPage() {
     events: HoldingActivity[];
     clearEventSeq: number;
     clearGeneration: number;
-    olderRunCursor: string | null;
+    olderRunCursor: string | number | null;
+    latestHistoryEventSeq: number;
   }>();
   const olderHoldingRequest = useRef<{ scope: string; controller: AbortController } | null>(null);
   const [loadingHoldingScope, setLoadingHoldingScope] = useState<string | null>(null);
@@ -2173,6 +2176,7 @@ export function ShellPage() {
       !revalidatesClear && expandedHistoryThread.current === snap.threadId,
     );
     commitSnapshot(reconciled.snapshot);
+    setValidatedTimelineActivation(botActivation);
     commitComputer(reconciled.computer);
     cacheComputerFor(id, { computer: reconciled.computer });
     if (
@@ -2654,7 +2658,7 @@ export function ShellPage() {
         const primed = bootstrappedThread.current;
         bootstrappedThread.current = null;
         // Pending search jumps load the around-page separately; avoid replacing it with latest.
-        return reader.read(
+        const initial = await reader.read(
           primed?.botId === active.id
             ? Promise.resolve(primed)
             : pendingJump
@@ -2663,6 +2667,15 @@ export function ShellPage() {
                 )
               : readThreadSnapshot(abort.signal, (signal) => refreshThread(active.id, signal)),
         );
+        const committed = snapshotRef.current;
+        if (
+          reader.ownsReader() &&
+          committed?.threadId === initial.threadId &&
+          (committed.clearGeneration ?? 0) >= (initial.clearGeneration ?? 0)
+        ) {
+          setValidatedTimelineActivation(botActivation);
+        }
+        return initial;
       },
       loadHead: () =>
         readThreadSnapshot(abort.signal, (signal) =>
@@ -2757,6 +2770,7 @@ export function ShellPage() {
     notifyBrowserForEvent,
     observeThreadConnection,
     draftScopeKey,
+    botActivation,
     threadRetry,
   ]);
 
@@ -3931,7 +3945,7 @@ export function ShellPage() {
       scope: string,
       id: string,
       options: {
-        before?: { id: string; clearEventSeq: number };
+        before?: { cursor: string | number; clearEventSeq: number };
         activeRunId?: string;
         signal?: AbortSignal;
       },
@@ -3946,6 +3960,7 @@ export function ShellPage() {
         clearEventSeq = -1,
         clearGeneration = 0,
         olderRunCursor = null,
+        latestHistoryEventSeq,
         failureEventSeq,
         moreFailures,
       } = await rpc.holdings.timeline(
@@ -3966,7 +3981,11 @@ export function ShellPage() {
         if (current && current.clearEventSeq > clearEventSeq) return current;
         const sameHistory = current?.clearEventSeq === clearEventSeq;
         const byId = new Map((sameHistory ? current.events : []).map((event) => [event.id, event]));
-        const joinsHistory = olderRunCursor === null || byId.has(olderRunCursor);
+        const joinsHistory =
+          olderRunCursor === null ||
+          (typeof olderRunCursor === "number"
+            ? olderRunCursor <= (current?.latestHistoryEventSeq ?? -1)
+            : byId.has(olderRunCursor));
         for (const event of events) {
           const known = byId.get(event.id);
           const freshness = (event.updatedAt ?? "").localeCompare(known?.updatedAt ?? "");
@@ -3980,13 +3999,14 @@ export function ShellPage() {
         }
         const preserveCursor =
           sameHistory &&
-          (options.before ? options.before.id !== current.olderRunCursor : joinsHistory);
+          (options.before ? options.before.cursor !== current.olderRunCursor : joinsHistory);
         return {
           scope,
           clearEventSeq,
           clearGeneration,
           events: [...byId.values()],
           olderRunCursor: preserveCursor ? current.olderRunCursor : olderRunCursor,
+          latestHistoryEventSeq: latestHistoryEventSeq ?? current?.latestHistoryEventSeq ?? -1,
         };
       });
       return { events, moreFailures };
@@ -4058,6 +4078,7 @@ export function ShellPage() {
   ]);
   const currentHoldingTimeline =
     activeSnapshot &&
+    validatedTimelineActivation === botActivation &&
     holdingTimeline?.scope === panelStorageKey &&
     holdingTimeline.clearGeneration >= timelineClearGeneration
       ? holdingTimeline
@@ -4078,7 +4099,7 @@ export function ShellPage() {
       !panelStorageKey ||
       !timelineBotId ||
       !currentHoldingTimeline ||
-      !before ||
+      before == null ||
       olderHoldingRequest.current
     )
       return false;
@@ -4087,7 +4108,7 @@ export function ShellPage() {
     setLoadingHoldingScope(panelStorageKey);
     try {
       const result = await readHoldingTimeline(panelStorageKey, timelineBotId, {
-        before: { id: before, clearEventSeq: currentHoldingTimeline.clearEventSeq },
+        before: { cursor: before, clearEventSeq: currentHoldingTimeline.clearEventSeq },
         signal: request.controller.signal,
       });
       const loaded = new Set(currentHoldingTimeline.events.map(({ id }) => id));
@@ -7266,7 +7287,7 @@ export function ShellPage() {
               showToolActivity={showToolActivity}
               hasOlder={
                 activeSnapshot?.olderCursor != null ||
-                Boolean(currentHoldingTimeline?.olderRunCursor)
+                currentHoldingTimeline?.olderRunCursor != null
               }
               loadingOlder={
                 loadingOlder ||

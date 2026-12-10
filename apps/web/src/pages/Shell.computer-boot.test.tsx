@@ -2584,12 +2584,13 @@ it.each([false, true])(
   },
 );
 
-it.each(["snapshot", "cache"])(
+it.each(["snapshot", "cache", "retained snapshot"])(
   "hides old run failures after a clear in the %s view",
   async (view) => {
     const before = jumpSnapshot("chief", 20, "Done");
     const streamEnded = deferred<void>();
     const reopened = deferred<ThreadSnapshot>();
+    const otherSnapshot = deferred<ThreadSnapshot>();
     let firstSubscription = true;
     let reopening = false;
     let server: ThreadSnapshot = before;
@@ -2599,6 +2600,7 @@ it.each(["snapshot", "cache"])(
       if (path === "threads.get" && input?.botId === "chief") {
         return reopening ? reopened.promise : server;
       }
+      if (path === "threads.get" && input?.botId === "worker") return otherSnapshot.promise;
       if (path === "holdings.timeline") {
         if (server !== before) throw new Error("Timeline refresh unavailable");
         return {
@@ -2649,8 +2651,8 @@ it.each(["snapshot", "cache"])(
       ],
     };
     if (view === "snapshot") await act(async () => streamEnded.resolve());
-    await act(async () => navigate("/app/g/ops"));
-    if (view === "cache") await act(async () => streamEnded.resolve());
+    await act(async () => navigate(view === "retained snapshot" ? "/app/worker" : "/app/g/ops"));
+    if (view !== "snapshot") await act(async () => streamEnded.resolve());
     reopening = true;
     await act(async () => navigate("/app/chief"));
     const cached = container.querySelector('[data-testid="transcript"]');
@@ -2664,6 +2666,7 @@ it.each(["snapshot", "cache"])(
     expect(container.querySelector('[data-testid="transcript"]')?.textContent).not.toContain(
       "Run failed",
     );
+    await act(async () => otherSnapshot.resolve(jumpSnapshot("worker", 20, "Done")));
   },
 );
 
