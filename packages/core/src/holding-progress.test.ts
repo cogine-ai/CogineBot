@@ -61,3 +61,9 @@ it("keeps the Bot's body and resolves a holding wait from the individual receipt
   ).toEqual([]);
   expect(holdingProgress([{ ...work, status: "parked" }], [], [send], new Map())).toEqual([]);
 });
+
+it("shows a stage note for open work before platform facts are available", () => {
+  const item = { ...work, stageNote: "Checking the checkout.", waitKinds: [] };
+  expect(holdingProgress([item], [], [], undefined)).toMatchObject([{ item }]);
+  expect(holdingProgress([{ ...item, status: "parked" }], [], [], undefined)).toEqual([]);
+});
