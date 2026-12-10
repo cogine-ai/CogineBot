@@ -5,6 +5,7 @@ import type {
   WorkPoolComment,
   WorkPoolCommentInput,
   WorkPoolItem,
+  WorkPoolListItem,
   WorkPoolProvider,
   WorkPoolRejection,
   WorkPoolWriteGuard,
@@ -73,6 +74,21 @@ const itemFields = `
     }
   }
 `;
+const listItemFields = `
+  id isArchived fullDatabaseId
+  project { id url public }
+  stage: fieldValueByName(name: $stageField) {
+    ... on ProjectV2ItemFieldSingleSelectValue { name }
+  }
+  owner: fieldValueByName(name: $ownerField) {
+    ... on ProjectV2ItemFieldTextValue { text }
+  }
+  content {
+    __typename
+    ... on DraftIssue { title }
+    ... on Issue { title url }
+  }
+`;
 const projectFields = `
   id public
   stage: field(name: $stageField) {
@@ -137,6 +153,7 @@ function parseGitHubResponse<T>(raw: string | undefined): GitHubResponse<T> | un
   }
 }
 type Draft = { __typename: "DraftIssue"; id: string; title: string; body: string };
+type UnsupportedContent = { __typename: "PullRequest" | "RedactedProjectV2Item" };
 type ProjectItem = {
   id: string;
   fullDatabaseId: string | number;
@@ -144,20 +161,31 @@ type ProjectItem = {
   project: { id: string; url: string; public: boolean };
   stage: { id?: string; name?: string; updatedAt?: string } | null;
   owner: { text?: string; id?: string; updatedAt?: string } | null;
-  content: Issue | Draft | { __typename: "PullRequest" | "RedactedProjectV2Item" } | null;
+  content: Issue | Draft | UnsupportedContent | null;
+};
+type ListContent =
+  | Pick<Issue, "__typename" | "title" | "url">
+  | Pick<Draft, "__typename" | "title">;
+type ProjectListItem = Omit<ProjectItem, "content"> & {
+  content: ListContent | UnsupportedContent | null;
 };
 
 function fieldVersion(field: { id?: string; updatedAt?: string } | null | undefined) {
   return field?.id ? `${field.id}:${field.updatedAt}` : null;
 }
 
-function placement(node: ProjectItem) {
+function placement(node: Pick<ProjectItem, "stage" | "owner">) {
   return {
     stage: node.stage?.name ?? "",
     stageVersion: fieldVersion(node.stage) ?? "",
     owner: node.owner?.text?.trim() || null,
     ownerVersion: fieldVersion(node.owner),
   };
+}
+
+function itemUrl(node: ProjectListItem, content: ListContent) {
+  const issueUrl = content.__typename === "Issue" ? content.url : undefined;
+  return issueUrl ?? `${node.project.url}?pane=issue&itemId=${node.fullDatabaseId}`;
 }
 
 export class GitHubWorkPool implements WorkPoolProvider {
@@ -350,8 +378,8 @@ export class GitHubWorkPool implements WorkPoolProvider {
     return Object.values(this.config.stages).filter((stage) => fields.stages.has(stage));
   }
 
-  async list(signal: AbortSignal): Promise<WorkPoolItem[]> {
-    const items: WorkPoolItem[] = [];
+  async list(signal: AbortSignal): Promise<WorkPoolListItem[]> {
+    const items: WorkPoolListItem[] = [];
     let cursor: string | null = null;
     do {
       const result: {
@@ -359,7 +387,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
           projectV2:
             | (Project & {
                 items: {
-                  nodes: (ProjectItem | null)[];
+                  nodes: (ProjectListItem | null)[];
                   pageInfo: { endCursor: string | null; hasNextPage: boolean };
                 };
               })
@@ -371,7 +399,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
             projectV2(number: $number) {
               ${projectFields}
               items(first: 30, after: $cursor) {
-                nodes { ${itemFields} }
+                nodes { ${listItemFields} }
                 pageInfo { endCursor hasNextPage }
               }
             }
@@ -381,11 +409,23 @@ export class GitHubWorkPool implements WorkPoolProvider {
         signal,
       );
       const project = result.organization?.projectV2;
-      this.#fields = this.bind(project);
+      const fields = this.bind(project);
+      this.#fields = fields;
       if (!project) throw new Error("GitHub Project is unavailable");
       for (const node of project.items.nodes) {
-        const item = await this.normalize(node, this.#fields, signal);
-        if (item) items.push(item);
+        if (!this.belongsToPool(node, fields)) continue;
+        const { content } = node;
+        if (content?.__typename !== "Issue" && content?.__typename !== "DraftIssue") continue;
+        const { stage, owner } = placement(node);
+        items.push(
+          this.redactSummary({
+            id: node.id,
+            title: content.title,
+            url: itemUrl(node, content),
+            stage,
+            owner,
+          }),
+        );
       }
       const { endCursor, hasNextPage } = project.items.pageInfo;
       if (hasNextPage && (!endCursor || cursor === endCursor))
@@ -441,7 +481,10 @@ export class GitHubWorkPool implements WorkPoolProvider {
     return undefined;
   }
 
-  private belongsToPool(node: ProjectItem | null, fields: BoundFields): node is ProjectItem {
+  private belongsToPool<T extends Pick<ProjectItem, "isArchived" | "project">>(
+    node: T | null,
+    fields: BoundFields,
+  ): node is T {
     return Boolean(
       node &&
         !node.isArchived &&
@@ -500,7 +543,7 @@ export class GitHubWorkPool implements WorkPoolProvider {
       title: content.title,
       body,
       repository: issue?.repository.nameWithOwner ?? null,
-      url: issue?.url ?? `${node.project.url}?pane=issue&itemId=${node.fullDatabaseId}`,
+      url: itemUrl(node, content),
       ...placement(node),
       reopenId: reopen?.id ?? null,
       comments,
@@ -508,23 +551,32 @@ export class GitHubWorkPool implements WorkPoolProvider {
     });
   }
 
+  private redactText(text: string) {
+    return text.replaceAll(this.#token, "[redacted]");
+  }
+
+  private redactSummary({ id, title, url, stage, owner }: WorkPoolListItem): WorkPoolListItem {
+    return {
+      id,
+      title: this.redactText(title),
+      url: this.redactText(url),
+      stage: this.redactText(stage),
+      owner: owner && this.redactText(owner),
+    };
+  }
+
   private redact(item: WorkPoolItem) {
-    // Clone only normalized facts, stripping exact credential echoes from remote text.
-    const redact = (text: string) => text.replaceAll(this.#token, "[redacted]");
     const redactComments = (comments: WorkPoolComment[]) =>
       comments.map((comment) => ({
         ...comment,
-        author: redact(comment.author),
-        body: redact(comment.body),
+        author: this.redactText(comment.author),
+        body: this.redactText(comment.body),
       }));
     return {
       ...item,
-      title: redact(item.title),
-      body: redact(item.body),
-      stage: redact(item.stage),
-      owner: item.owner && redact(item.owner),
-      url: redact(item.url),
-      repository: item.repository && redact(item.repository),
+      ...this.redactSummary(item),
+      body: this.redactText(item.body),
+      repository: item.repository && this.redactText(item.repository),
       comments: redactComments(item.comments),
       revisionComments: redactComments(item.revisionComments),
     };

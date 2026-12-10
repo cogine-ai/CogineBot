@@ -75,15 +75,18 @@ export type WorkPoolCommentInput = {
   subjectId?: string;
 };
 
-export type WorkPoolItem = {
+export type WorkPoolListItem = {
   id: string;
   title: string;
-  body: string;
-  repository: string | null;
   url: string;
   stage: string;
-  stageVersion: string;
   owner: string | null;
+};
+
+export type WorkPoolItem = WorkPoolListItem & {
+  body: string;
+  repository: string | null;
+  stageVersion: string;
   ownerVersion: string | null;
   reopenId: string | null;
   comments: WorkPoolComment[];
@@ -91,7 +94,7 @@ export type WorkPoolItem = {
 };
 
 export interface WorkPoolProvider {
-  list(signal: AbortSignal): Promise<WorkPoolItem[]>;
+  list(signal: AbortSignal): Promise<WorkPoolListItem[]>;
   read(itemId: string, signal: AbortSignal): Promise<WorkPoolItem | null>;
   stages(signal: AbortSignal): Promise<readonly string[]>;
   commentSubject(
