@@ -928,6 +928,10 @@ export const builtinAgentTools: ConnectorTool[] = [
           description:
             "Work pool item ID from work_pool_list when this holding tracks follow-up work on a board item.",
         },
+        pullRequestUrl: {
+          type: "string",
+          description: "Link the public GitHub pull request you are tracking for this item.",
+        },
         status: {
           type: "string",
           enum: ["open", "parked"],
@@ -973,6 +977,11 @@ export const builtinAgentTools: ConnectorTool[] = [
           type: "string",
           description:
             "Work pool item ID from work_pool_list when linking this holding to a board item.",
+        },
+        pullRequestUrl: {
+          type: "string",
+          description:
+            "Set or replace the public GitHub pull request for this item. Empty unlinks it.",
         },
         title: { type: "string" },
         status: { type: "string", enum: ["open", "parked"] },

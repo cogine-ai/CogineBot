@@ -93,6 +93,12 @@ export function HoldingProgressCard({
   onOpenList?: () => void;
 }) {
   const { t } = useLingui();
+  const pullRequestLabels = {
+    checks_running: t`checks running`,
+    checks_passed: t`checks passed`,
+    checks_failed: t`checks failed`,
+    merged: t`merged`,
+  };
   const [collapsed, setCollapsed] = useState(readCollapsedHoldingProgress);
   const { activeRows, finishingRows, remaining: n } = view;
   if (!activeRows.length && !finishingRows.length) return null;
@@ -118,6 +124,7 @@ export function HoldingProgressCard({
         const expanded = !collapsed.has(item.id);
         const Status = waitingOnOwner ? AlertCircle : running ? LoaderCircle : Clock3;
         const session = item.t3Session;
+        const prNumber = item.pullRequest?.number;
         const duration = runningSince
           ? formatToolActivityDuration(Date.now() - Date.parse(runningSince))
           : null;
@@ -239,6 +246,28 @@ export function HoldingProgressCard({
                       ),
                     )
                   : null}
+                {item.pullRequest ? (
+                  <a
+                    className="flex min-w-0 items-center gap-1 rounded-sm hover:text-foreground focus-visible:outline-ring"
+                    href={item.pullRequest.url}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <span>{t`PR #${prNumber}`}</span>
+                    {item.pullRequest.status ? (
+                      <span
+                        className={cn(
+                          "ms-auto truncate",
+                          item.pullRequest.status === "checks_failed" && "text-destructive",
+                          item.pullRequest.status === "merged" && "text-success",
+                        )}
+                      >
+                        {pullRequestLabels[item.pullRequest.status]}
+                      </span>
+                    ) : null}
+                    <ArrowUpRight aria-hidden="true" className="size-3 shrink-0" />
+                  </a>
+                ) : null}
               </div>
             ) : null}
           </article>

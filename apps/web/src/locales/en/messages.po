@@ -30,6 +30,26 @@ msgid "Collapse"
 msgstr ""
 
 #: src/pages/shell/holding-progress.tsx
+msgid "PR #{prNumber}"
+msgstr ""
+
+#: src/pages/shell/holding-progress.tsx
+msgid "checks running"
+msgstr ""
+
+#: src/pages/shell/holding-progress.tsx
+msgid "checks passed"
+msgstr ""
+
+#: src/pages/shell/holding-progress.tsx
+msgid "checks failed"
+msgstr ""
+
+#: src/pages/shell/holding-progress.tsx
+msgid "merged"
+msgstr ""
+
+#: src/pages/shell/holding-progress.tsx
 msgid "T3 done"
 msgstr ""
 

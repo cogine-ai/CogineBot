@@ -8041,6 +8041,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               status: args.status !== undefined ? String(args.status) : undefined,
               next: args.next as HoldingNextInput | undefined,
               t3ThreadIds: args.t3ThreadIds,
+              pullRequestUrl:
+                typeof args.pullRequestUrl === "string" ? args.pullRequestUrl : undefined,
             });
             return finish(
               "item" in created
@@ -8063,6 +8065,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               next: args.next as HoldingNextInput | undefined,
               ownerMessageIds: taskOwnerMessageIds,
               t3ThreadIds: args.t3ThreadIds,
+              pullRequestUrl:
+                typeof args.pullRequestUrl === "string" ? args.pullRequestUrl : undefined,
             });
             return finish(
               "item" in updated

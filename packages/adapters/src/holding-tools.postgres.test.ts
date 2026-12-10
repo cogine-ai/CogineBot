@@ -72,6 +72,27 @@ describePostgres("Holdings persistence, standing uniqueness, and handoffs (Postg
     return { userId, orgId, spaceId, botAId: botA.id, botBId: botB.id };
   }
 
+  it("links and unlinks a public pull request on the scoped holding", async () => {
+    const { spaceId, userId, botAId: botId, botBId } = await createScope();
+    const deps = { prisma };
+    const url = "https://github.com/fixture-owner/fixture-repo/pull/42";
+    const scope = { spaceId, userId, botId };
+    const added = await addHoldingFromTool(deps, {
+      ...scope,
+      title: "Delivery checks",
+      pullRequestUrl: `${url}/checks`,
+    });
+    if (!("item" in added)) throw new Error(added.error);
+    expect(added.item.pullRequestUrl).toBe(url);
+    const id = added.item.id;
+    await expect(
+      updateHoldingFromTool(deps, { ...scope, id, botId: botBId, pullRequestUrl: "" }),
+    ).resolves.toEqual({ error: "Holding item not found." });
+    await expect(
+      updateHoldingFromTool(deps, { ...scope, id, pullRequestUrl: "" }),
+    ).resolves.toMatchObject({ item: { pullRequestUrl: null } });
+  });
+
   it("allows open items without a timer, updates timers, and clears wake fields on close", async () => {
     const scope = await createScope();
     const now = new Date("2026-12-06T12:00:00.000Z");

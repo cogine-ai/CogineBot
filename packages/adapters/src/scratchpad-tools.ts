@@ -31,6 +31,7 @@ export type ScratchpadRow = {
   lastLookAt?: Date | null;
   attentionAt?: Date | null;
   closedOutcome?: string | null;
+  pullRequestUrl?: string | null;
   handoffBotId?: string | null;
   handoffBotName?: string | null;
   planRequired?: boolean;
@@ -67,6 +68,7 @@ export function mapScratchpadItem(row: ScratchpadRow) {
       ? { handoffRecipient: { botId: row.handoffBotId, name: row.handoffBotName } }
       : {}),
     ...(row.closedOutcome !== undefined ? { closedOutcome: row.closedOutcome } : {}),
+    ...(row.pullRequestUrl !== undefined ? { pullRequestUrl: row.pullRequestUrl } : {}),
     ...(row.planRequired !== undefined ? { planRequired: row.planRequired } : {}),
   };
 }

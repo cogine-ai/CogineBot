@@ -15,6 +15,19 @@ const work: HoldingListItem = {
   waitKinds: ["teammate"],
 };
 
+it("keeps an owner question visible ahead of holdings with only pull request data", () => {
+  const prs = [1, 2, 3].map((number) => ({
+    ...work,
+    id: `pr-${number}`,
+    waitKinds: [],
+    pullRequest: { url: `https://github.com/fixture-owner/fixture-repo/pull/${number}`, number },
+  }));
+  const question: HoldingListItem = { ...work, id: "question", waitKinds: ["owner"] };
+  expect(holdingProgress([...prs, question], [], [], undefined).map(({ item }) => item.id)).toEqual(
+    [question.id, "pr-1", "pr-2", "pr-3"],
+  );
+});
+
 it("keeps the Bot's body and resolves a holding wait from the individual receipt", () => {
   const send: ThreadMessage = {
     id: "send",

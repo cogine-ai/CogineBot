@@ -642,6 +642,7 @@ export const ScratchpadItemSchema = z.object({
   lastLookAt: z.string().nullable().optional(),
   attentionAt: z.string().nullable().optional(),
   closedOutcome: z.string().nullable().optional(),
+  pullRequestUrl: z.url().nullable().optional(),
   handoffRecipient: z.object({ botId: Id, name: z.string() }).optional(),
   planRequired: z.boolean().optional(),
 });
@@ -650,9 +651,17 @@ export type ScratchpadItem = z.infer<typeof ScratchpadItemSchema>;
 export const BotHoldingWaitKindSchema = z.enum(["t3_thread", "owner", "running", "teammate"]);
 export type BotHoldingWaitKind = z.infer<typeof BotHoldingWaitKindSchema>;
 
+export const HoldingPullRequestSchema = z.object({
+  url: z.url(),
+  number: z.number().int().positive(),
+  status: z.enum(["checks_running", "checks_passed", "checks_failed", "merged"]).optional(),
+});
+export type HoldingPullRequest = z.infer<typeof HoldingPullRequestSchema>;
+
 export const HoldingListItemSchema = ScratchpadItemSchema.extend({
   waitKinds: z.array(BotHoldingWaitKindSchema),
   t3Session: BotT3SessionSchema.optional(),
+  pullRequest: HoldingPullRequestSchema.optional(),
 });
 export type HoldingListItem = z.infer<typeof HoldingListItemSchema>;
 
