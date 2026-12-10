@@ -354,12 +354,8 @@ function toAgentTool(
     label: tool.name,
     description: tool.description,
     // One sequential tool makes Pi execute the whole batch in call order,
-    // including acknowledgements that must arrive before the work starts.
+    // including reads that must see a preceding memory or schedule write.
     ...(SCHEDULE_TOOL_NAMES.has(tool.name) ||
-    (tool.name === "message_user" &&
-      (
-        tool.inputSchema.properties as { purpose?: { enum?: string[] } } | undefined
-      )?.purpose?.enum?.includes("acknowledgement")) ||
     tool.name === "remember" ||
     tool.name === "search_history" ||
     tool.name === "read_history" ||
