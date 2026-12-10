@@ -1201,11 +1201,16 @@ model WorkPoolDispatch {
 }
 
 model WorkPoolAssignmentWake {
-  spaceId   String
-  space     Space  @relation(fields: [spaceId], references: [id], onDelete: Cascade)
-  projectId String
-  itemId    String
-  botId     String
+  spaceId     String
+  space       Space     @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  projectId   String
+  itemId      String
+  botId       String
+  /// Retain the associated ID if the run is later deleted.
+  runId       String?   @unique
+  observedAt  DateTime?
+  publishedAt DateTime?
+  receivedAt  DateTime?
 
   @@id([spaceId, projectId, itemId, botId])
   @@map("work_pool_assignment_wakes")

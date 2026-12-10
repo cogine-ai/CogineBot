@@ -82,6 +82,7 @@ import {
   ThinkingLevelSchema,
   TimeZoneSchema,
   UNAVAILABLE_PERSONAL_MODEL,
+  WORK_POOL_ASSIGNMENT_TRIGGER,
   WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import type {
@@ -784,6 +785,7 @@ import { createWebProvider } from "./web-provider-factory.js";
 import { withAbort } from "./web-ssrf.js";
 import { webFetchFromTool, webSearchFromTool } from "./web-tools.js";
 import type { WorkPoolToolCapability } from "./work-pool.js";
+import { claimWorkPoolAssignmentWake } from "./work-pool-assignment-delivery.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
 
 export {
@@ -1657,6 +1659,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
 
       const fence = nextFence(run.leaseFence);
       const now = new Date();
+      const assignmentWake = run.trigger === WORK_POOL_ASSIGNMENT_TRIGGER;
       const admissionStopped = () => deps.stoppingSignal?.aborted || deps.shutdownSignal?.aborted;
       const claimAndStart = async (db: Pick<PrismaClient, "run">): Promise<boolean> => {
         if (admissionStopped()) return false;
@@ -1664,6 +1667,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
           where: {
             id: runId,
             ...continueRunClaimFence(run),
+            ...(assignmentWake && {
+              trigger: WORK_POOL_ASSIGNMENT_TRIGGER,
+              spaceId: run.spaceId,
+              botId: run.botId,
+              threadId: run.threadId,
+              userId: run.userId,
+              taskId: run.taskId,
+              thread: {
+                botId: run.botId,
+                spaceId: run.spaceId,
+                userId: run.userId,
+                groupId: null,
+                externalConversationId: null,
+              },
+              task: {
+                botId: run.botId,
+                threadId: run.threadId,
+                spaceId: run.spaceId,
+                userId: run.userId,
+              },
+              bot: { id: run.botId, spaceId: run.spaceId, userId: run.userId, archivedAt: null },
+              space: { deletingAt: null, memberships: { some: { userId: run.userId } } },
+            }),
             ...(isDirectPeerRun(run) ? { sourceMessageId: run.sourceMessageId } : {}),
             leaseFence: run.leaseFence,
             ...(quotaWait ? { quotaWait: { equals: quotaWait } } : {}),
@@ -1732,6 +1758,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
           },
           data: { status: "running" },
         });
+        if (assignmentWake && started.count !== 1)
+          throw new Error("Could not transition the assignment wake to running");
         return started.count === 1;
       };
       // Runs about one list item start one at a time; a later one waits and sees the newer record.
@@ -1750,7 +1778,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
       let setupFailure: { error: unknown } | undefined;
       let started: boolean;
       try {
-        if (BOT_COLLABORATION_ORIGINS.some((origin) => origin === run.origin)) {
+        if (assignmentWake) {
+          started = await claimWorkPoolAssignmentWake(deps.prisma, run, claimAndStart);
+        } else if (BOT_COLLABORATION_ORIGINS.some((origin) => origin === run.origin)) {
           const holdingId = run.holdingId;
           const admission = await runAsSystem("admit an approved bot collaboration run", () =>
             withTransactionRetry(() =>
