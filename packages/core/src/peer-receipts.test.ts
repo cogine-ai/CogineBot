@@ -79,3 +79,14 @@ it("attributes each reply only to the send immediately before it to that peer", 
     ),
   ]).toEqual([["t_1:next:0", replyFromAnalyst.createdAt]]);
 });
+
+it("does not attribute a reply addressed to an earlier send to a later request", () => {
+  const nextSend = { ...sentToAnalyst, id: "next" };
+  const lateReply = { ...replyFromAnalyst, replyToMessageId: sentToAnalyst.id };
+  const matchingReply = { ...replyFromAnalyst, id: "matching", replyToMessageId: nextSend.id };
+
+  expect(peerReceiptReplyTimes([sentToAnalyst, nextSend, lateReply], "origin")).toEqual(new Map());
+  expect(
+    peerReceiptReplyTimes([sentToAnalyst, nextSend, lateReply, matchingReply], "origin"),
+  ).toEqual(new Map([["t_1:next:0", matchingReply.createdAt]]));
+});

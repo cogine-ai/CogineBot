@@ -12,6 +12,7 @@ export interface PeerMessage {
   peerBotName: string;
   text: string;
   createdAt: string;
+  replyToMessageId?: string;
   replyDeliveryStatus?: SentBlock["deliveryStatus"];
 }
 
@@ -77,6 +78,7 @@ export function peerMessagesFrom(
               peerBotName: block.fromBotName,
               text: block.text,
               createdAt: message.createdAt,
+              ...(message.replyToMessageId && { replyToMessageId: message.replyToMessageId }),
             },
       );
     }
@@ -94,19 +96,21 @@ export function peerReplyStatus(messages: readonly PeerMessage[]) {
   };
 }
 
-/** A reply belongs to the most recent send to this Bot, in transcript order. */
+/** Match replies within each send's window, using an explicit target when present. */
 export function peerReceiptReplyTimes(
   messages: readonly ThreadMessage[],
   botId: string,
 ): ReadonlyMap<string, string> {
-  const latestSend = new Map<string, string>();
+  const latestSend = new Map<string, PeerMessage>();
   const replies = new Map<string, string>();
   for (const receipt of peerMessagesFrom(messages, botId)) {
     if (receipt.direction === "sent") {
-      latestSend.set(receipt.peerBotId, receipt.id);
+      latestSend.set(receipt.peerBotId, receipt);
     } else {
       const send = latestSend.get(receipt.peerBotId);
-      if (send) replies.set(send, receipt.createdAt);
+      if (send && (!receipt.replyToMessageId || receipt.replyToMessageId === send.messageId)) {
+        replies.set(send.id, receipt.createdAt);
+      }
     }
   }
   return replies;
