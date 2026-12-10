@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { JobPublisher } from "@rakazo/adapter-kit";
+import { runContinueJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_ASSIGNMENT_TRIGGER } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { runAsSystem } from "@rakazo/db";
@@ -7,7 +8,6 @@ import { getLogger } from "@rakazo/logging";
 import type { ReconciliationLeadership } from "./job-reconciler.js";
 import type { WakeDeliveryTarget } from "./wake-outbox.js";
 import { createOutboxWakeRun, lockReachableWakeTarget } from "./wake-outbox.js";
-import { publishWorkPoolAssignmentWake } from "./work-pool-assignment-delivery.js";
 import type { WorkPoolConfig } from "./work-pool-config.js";
 import type { WorkPoolAssignmentReader } from "./work-pool-provider.js";
 
@@ -29,7 +29,6 @@ export async function reconcileWorkPoolAssignments(
   );
   signal.throwIfAborted();
   if (!assignments.length) return;
-  const observedAt = new Date();
 
   await runAsSystem("queue work pool assignment wakes in the configured space", async () => {
     const { spaceId } = config;
@@ -72,25 +71,19 @@ export async function reconcileWorkPoolAssignments(
             signal.throwIfAborted();
 
             const observed = await tx.workPoolAssignmentWake.createMany({
-              data: [{ ...key, observedAt }],
+              data: [key],
               skipDuplicates: true,
             });
             if (observed.count === 0) return;
             const nonce = createHash("sha256")
               .update(JSON.stringify([projectId, itemId, target.botId]))
               .digest("hex");
-            const runId = await createOutboxWakeRun(tx, {
+            return createOutboxWakeRun(tx, {
               ...target,
               clientNonce: `work-pool-assignment:${nonce}`,
               trigger: WORK_POOL_ASSIGNMENT_TRIGGER,
               prompt: `The work pool lists you as the assignee for this card: ${url}\nCard ID: ${JSON.stringify(itemId)}\nCheck the card's current state and decide whether to take it on.`,
             });
-            if (!runId) throw new Error("Assignment wake run already exists without its receipt");
-            await tx.workPoolAssignmentWake.update({
-              where: { spaceId_projectId_itemId_botId: key },
-              data: { runId },
-            });
-            return runId;
           });
         } catch {
           if (signal.aborted) return;
@@ -101,13 +94,9 @@ export async function reconcileWorkPoolAssignments(
         if (!runId) continue;
         // The queued run is durable. The normal job reconciler republishes it if this process stops
         // or publication fails after commit.
-        await publishWorkPoolAssignmentWake(prisma, jobs, runId, { keepExisting: true }).catch(
-          () => {
-            logger.warn("Could not publish a queued work pool assignment wake", {
-              "run.id": runId,
-            });
-          },
-        );
+        await jobs.enqueue({ ...runContinueJob(runId), keepExisting: true }).catch(() => {
+          logger.warn("Could not publish a queued work pool assignment wake", { "run.id": runId });
+        });
       }
     }
   });

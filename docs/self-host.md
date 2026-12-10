@@ -84,26 +84,6 @@ any wakes, and an in-progress pass skips overlapping ticks. The
 ticks. GitHub latency, a large initial scan, worker capacity, quotas, and failures
 can extend delivery beyond the configured interval.
 
-For diagnosis, join `work_pool_assignment_wakes` to `runs` on `runId` within
-the configured Space and Project. The assignment record distinguishes:
-
-- `observedAt` marks completion of the first successful snapshot that queued
-  the assignment. Use GitHub evidence for the actual reassignment time.
-- The linked run and its `createdAt` are durable with the assignment record.
-  `publishedAt` records the first successfully recorded dispatch hint.
-  A run can be recovered directly from the database even without that timestamp.
-- `receivedAt` records the first successful durable admission by the executor
-  running in the target Bot's scope. It commits with the run's lease and
-  `running` transition. Later leases can resume the same run while preserving the
-  original timestamp. A receipt establishes the claim boundary only. Actual model
-  execution, user notification, and task completion have their own outcomes.
-
-An old observation with no receipt exposes an unreceived wake. The joined run
-status separates a pending wake from a terminal outcome and shows whether a
-failure happened before or after receipt. Earlier records without telemetry
-may have unknown timestamps. Terminal failures keep the existing run behavior
-and repeated scans never create a replacement run for the same card and Bot.
-
 Set either `WORK_POOL_GITHUB_TOKEN` or `WORK_POOL_GITHUB_TOKEN_FILE` on each of
 those services. A token file must be a regular file with mode `0600`, outside Bot
 workspaces. Use organization Projects read/write permissions and issue read/write

@@ -8,7 +8,7 @@ import {
   runQuotaResumeJob,
 } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
-import { runQuotaWaitStateSchema, WORK_POOL_ASSIGNMENT_TRIGGER } from "@rakazo/contracts";
+import { runQuotaWaitStateSchema } from "@rakazo/contracts";
 import { normalizeRunError, stuckWorkStatusMessages } from "@rakazo/core";
 import type { Pool, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { AUDIT_PRUNE_BATCH_SIZE, BOT_COLLABORATION_ORIGINS, pruneAuditEvents } from "@rakazo/db";
@@ -23,7 +23,6 @@ import { findRunRecoveryBlockers } from "./run-recovery.js";
 import { reconcileStuckWork } from "./stuck-work.js";
 import { T3_WAKE_MAX_ATTEMPTS } from "./t3-thread-wake.js";
 import { isUserProgressClientNonce } from "./user-progress.js";
-import { publishWorkPoolAssignmentWake } from "./work-pool-assignment-delivery.js";
 
 const DEFAULT_INTERVAL_MS = 30_000;
 const DEFAULT_BATCH_SIZE = 100;
@@ -301,7 +300,6 @@ export function createJobReconciler(
             id: true,
             status: true,
             updatedAt: true,
-            trigger: true,
             wakeAt: true,
             quotaWait: true,
             startedAt: true,
@@ -532,14 +530,12 @@ export function createJobReconciler(
                 }),
               ];
             }
-            const options = {
-              keepExisting: true,
-              replaceLockedBefore: run.status === "queued" ? abandonedQueuedLockAt : now,
-            };
             return [
-              run.trigger === WORK_POOL_ASSIGNMENT_TRIGGER
-                ? publishWorkPoolAssignmentWake(deps.prisma, deps.jobs, run.id, options)
-                : deps.jobs.enqueue({ ...runContinueJob(run.id), ...options }),
+              deps.jobs.enqueue({
+                ...runContinueJob(run.id),
+                keepExisting: true,
+                replaceLockedBefore: run.status === "queued" ? abandonedQueuedLockAt : now,
+              }),
             ];
           }),
         ...(dueOutbound ? [deps.jobs.enqueue(messagingDeliverJob())] : []),
