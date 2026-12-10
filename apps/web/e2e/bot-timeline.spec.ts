@@ -68,7 +68,7 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
       secondSend,
       thirdSend,
     } = await db.prisma.$transaction(async (tx) => {
-      await tx.message.updateMany({ where: { threadId }, data: { createdAt: at(-2) } });
+      await tx.message.updateMany({ where: { threadId }, data: { createdAt: at(-17) } });
       const item = await tx.scratchpadItem.create({
         data: { ...scope, title, createdAt: at(0), planRequired: false },
       });
@@ -286,11 +286,56 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await loadEarlier.click();
     await expect(olderFailed).toBeVisible();
 
-    await rpc(page, "threads/clear", { botId });
+    const clear = await rpc<{ clearEventSeq: number }>(page, "threads/clear", { botId });
     await expect(failures).toHaveCount(0);
+    const marker = await db.prisma.event.findUniqueOrThrow({
+      where: { threadId_seq: { threadId, seq: clear.clearEventSeq } },
+      select: { createdAt: true },
+    });
+    const admitted = await db.prisma.$transaction(async (tx) => {
+      // Force both runs to share the clear event's stored timestamp.
+      await tx.run.update({
+        where: { id: ordinaryFailure.id },
+        data: { createdAt: marker.createdAt },
+      });
+      const run = await tx.run.create({
+        data: {
+          ...scope,
+          taskId: lastRun.taskId,
+          trigger: "user",
+          status: "failed",
+          createdAt: marker.createdAt,
+          completedAt: marker.createdAt,
+        },
+      });
+      await appendEventInTransaction(tx, {
+        spaceId: scope.spaceId,
+        threadId,
+        botId,
+        runId: run.id,
+        type: "run.started",
+        payload: { trigger: "user" },
+      });
+      await appendEventInTransaction(tx, {
+        spaceId: scope.spaceId,
+        threadId,
+        botId,
+        runId: run.id,
+        type: "run.failed",
+        payload: { error: "Fixture failure after clearing the chat" },
+      });
+      return run;
+    });
+    const reloadedTimeline = page.waitForResponse((response) => {
+      if (!response.url().endsWith("/rpc/holdings/timeline") || !response.ok()) return false;
+      const input = response.request().postDataJSON()?.json;
+      return input?.botId === botId && input.conversation !== undefined;
+    });
     await page.reload();
-    await expect(page.getByRole("combobox", { name: "Message Vera" })).toBeEditable();
-    await expect(failures).toHaveCount(0);
+    const { json } = await (await reloadedTimeline).json();
+    expect(json.clearEventSeq).toBe(clear.clearEventSeq);
+    expect(json.events.map(({ id }: { id: string }) => id)).toEqual([admitted.id]);
+    await expect(failures).toHaveCount(1);
   } finally {
     await realtime.close();
     await db.prisma.$disconnect();

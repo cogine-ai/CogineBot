@@ -40,18 +40,17 @@ export function projectRunTimeline(
       group = {
         at: createdAt,
         lastIndex: index,
-        showSeparator: false,
+        showSeparator: separators.has(id),
         receipts: [],
         started: false,
       };
       groups.set(runId, group);
     }
     group.lastIndex = index;
-    if (separators.has(id)) group.showSeparator = true;
   }
 
   const failures = [...holdingRuns.entries()]
-    .filter(([runId, event]) => event.status === "failed" && !groups.has(runId))
+    .filter(([, event]) => event.status === "failed")
     .sort(([, a], [, b]) => a.at.localeCompare(b.at));
   const timeline: (TimelineRow & {
     runId?: string;
@@ -84,8 +83,8 @@ export function projectRunTimeline(
   function appendFailures(before?: string) {
     while (failureIndex < failures.length) {
       const [runId, event] = failures[failureIndex]!;
-      if (before && event.at > before) break;
-      append({ kind: "failure", event }, event.at, false, runId);
+      if (before && event.at >= before) break;
+      append({ kind: "failure", event }, groups.get(runId)?.at ?? event.at, false, runId);
       failureIndex++;
     }
   }
@@ -127,10 +126,6 @@ export function projectRunTimeline(
     }
     if (index === group.lastIndex) {
       for (const receipt of group.receipts) append(receipt, group.at, group.showSeparator, runId);
-      const failure = holdingRuns.get(runId);
-      if (failure?.status === "failed") {
-        append({ kind: "failure", event: failure }, group.at, group.showSeparator, runId);
-      }
     }
   }
   appendFailures();

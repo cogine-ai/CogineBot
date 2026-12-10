@@ -527,7 +527,10 @@ export const MessageView = memo(function MessageView({
           minute: "2-digit",
           ...(inGroup ? {} : { hourCycle: "h23" }),
         }).format(new Date(repliedAt));
-        status = t`Replied ${time}`;
+        status =
+          inGroup && delivery === "waiting_peer"
+            ? t`Replied ${time} · waiting for the next reply`
+            : t`Replied ${time}`;
       } else if (delivery === "waiting_peer") {
         status = t`Waiting for reply`;
       } else if (delivery === "completed" || block.deliveryStatus === "waiting_peer") {

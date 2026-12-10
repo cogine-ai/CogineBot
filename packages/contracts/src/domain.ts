@@ -656,6 +656,7 @@ export const HoldingActivitySchema = z.object({
   id: Id,
   itemId: Id.optional(),
   runId: Id.optional(),
+  updatedAt: z.iso.datetime().optional(),
   kind: z.enum(["added", "paused", "closed", "looked", "wake", "run", "t3_started", "t3_ended"]),
   at: z.iso.datetime(),
   label: z.string().optional(),

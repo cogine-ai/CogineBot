@@ -132,7 +132,7 @@ export const Transcript = memo(function Transcript({
     runId: string;
   };
   quotaWaits: { id: string; bot: GroupAvatarMember; label: string }[];
-  onLoadOlder: () => Promise<unknown>;
+  onLoadOlder: () => Promise<boolean>;
   onOpenBot: (botId: string) => void;
   onAnswer: (
     message: ThreadMessage,
@@ -450,14 +450,22 @@ export const Transcript = memo(function Transcript({
     // Prepend must not race the messages-driven snap-to-end follow path.
     following.current = false;
     autoScrolling.current = false;
-    return onLoadOlder().catch((error) => {
+    const restoreFollowing = () => {
       const element = scrollRef.current;
       if (wasFollowing && element && transcriptIsNearEnd(element)) {
         following.current = true;
         setAtEnd(true);
       }
-      throw error;
-    });
+    };
+    return onLoadOlder().then(
+      (prepended) => {
+        if (!prepended) restoreFollowing();
+      },
+      (error) => {
+        restoreFollowing();
+        throw error;
+      },
+    );
   }, [onLoadOlder, scrollRef]);
 
   useEffect(
@@ -560,7 +568,10 @@ export const Transcript = memo(function Transcript({
                       <Trans>Run failed</Trans>
                     </span>
                     <span aria-hidden="true">·</span>
-                    <RunTime at={item.event.at} dateContext={item.groupStart} />
+                    <RunTime
+                      at={item.event.at}
+                      dateContext={item.groupStart ? new Date() : new Date(item.groupAt)}
+                    />
                   </div>
                 </div>
               );
@@ -850,12 +861,12 @@ export const Transcript = memo(function Transcript({
   );
 });
 
-function RunTime({ at, dateContext }: { at: string; dateContext?: boolean }) {
+function RunTime({ at, dateContext }: { at: string; dateContext?: Date }) {
   const locale = i18n.locale || "en";
   return (
     <time dateTime={at} className="shrink-0 font-normal tabular-nums">
-      {dateContext && new Date(at).toDateString() !== new Date().toDateString()
-        ? formatMessageTime(at, locale)
+      {dateContext && new Date(at).toDateString() !== dateContext.toDateString()
+        ? formatMessageTime(at, locale, dateContext)
         : new Intl.DateTimeFormat(locale, {
             hour: "2-digit",
             minute: "2-digit",

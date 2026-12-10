@@ -34,6 +34,7 @@ const runFields = {
   createdAt: true,
   startedAt: true,
   completedAt: true,
+  updatedAt: true,
   clientNonce: true,
 } as const;
 
@@ -45,6 +46,7 @@ function holdingRunActivity(run: {
   createdAt: Date;
   startedAt: Date | null;
   completedAt: Date | null;
+  updatedAt: Date;
 }): HoldingActivity {
   return {
     id: run.id,
@@ -53,6 +55,7 @@ function holdingRunActivity(run: {
     kind: "run",
     at: (run.completedAt ?? run.startedAt ?? run.createdAt).toISOString(),
     status: run.status,
+    updatedAt: run.updatedAt.toISOString(),
     label: run.trigger,
     ...(run.startedAt && run.completedAt
       ? { durationMs: Math.max(0, run.completedAt.getTime() - run.startedAt.getTime()) }
@@ -152,18 +155,42 @@ export function createHoldingRoutes({
           const clearEventSeq = cleared?.seq ?? -1;
           const before =
             requestedBefore?.clearEventSeq === clearEventSeq ? requestedBefore.id : undefined;
+          // Runs and the clear event can share a stored millisecond. For
+          // that tie, only keep runs with evidence in the post-clear event log.
+          const tiedRuns = cleared
+            ? await tx.$queryRaw<{ id: string }[]>`
+                SELECT r.id FROM runs r
+                WHERE r."threadId" = ${threadId} AND r."spaceId" = ${scope.spaceId}
+                  AND r."userId" = ${scope.userId} AND r."botId" = ${scope.botId}
+                  AND r."createdAt" = ${cleared.createdAt}
+                  AND EXISTS (SELECT 1 FROM events e
+                    WHERE e."threadId" = r."threadId" AND e."runId" = r.id AND e.seq > ${cleared.seq}
+                      AND (e.type IN ('run.queued', 'run.started')
+                        OR (e.type = 'thread.message.created'
+                          AND e.payload->>'messageId' = r."sourceMessageId")))
+              `
+            : [];
           const conversationScope = {
             ...scope,
             threadId,
-            ...(cleared && { createdAt: { gte: cleared.createdAt } }),
+            ...(cleared && {
+              OR: [
+                { createdAt: { gt: cleared.createdAt } },
+                { id: { in: tiedRuns.map(({ id }) => id) } },
+              ],
+            }),
           };
           const [runs, activeRun] = await Promise.all([
             tx.run.findMany({
               where: {
                 ...conversationScope,
-                OR: [
-                  { holdingId: { not: null } },
-                  { status: "failed", trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] } },
+                AND: [
+                  {
+                    OR: [
+                      { holdingId: { not: null } },
+                      { status: "failed", trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] } },
+                    ],
+                  },
                 ],
               },
               ...(before && { cursor: { id: before }, skip: 1 }),
