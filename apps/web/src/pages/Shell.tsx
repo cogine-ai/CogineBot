@@ -3927,34 +3927,46 @@ export function ShellPage() {
     },
     [],
   );
+  const refreshHoldingTimelinePage = useRef<((activeRunId?: string) => void) | null>(null);
   useEffect(() => {
     if (inGroup || !panelStorageKey || !timelineBotId || !timelineThreadId || !rpc.holdings) return;
     const scope = panelStorageKey;
     const id = timelineBotId;
     const controller = new AbortController();
+    let activeRunId: string | undefined;
     let pending = false;
+    let queued = false;
     async function load() {
-      if (pending) return;
+      if (pending || controller.signal.aborted) return;
       pending = true;
-      try {
-        await readHoldingTimeline(scope, id, {
-          activeRunId: timelineRunId,
-          signal: controller.signal,
-        });
-      } catch {
-        // Keep the last successful projection while the connection recovers.
-      } finally {
-        pending = false;
-      }
+      do {
+        queued = false;
+        try {
+          await readHoldingTimeline(scope, id, { activeRunId, signal: controller.signal });
+        } catch {
+          // Keep the last successful projection while the connection recovers.
+        }
+      } while (queued && !controller.signal.aborted);
+      pending = false;
     }
-    void load();
+    refreshHoldingTimelinePage.current = (runId) => {
+      activeRunId = runId;
+      // A run can start or finish while a read is in flight. Read the latest
+      // state once that request settles, keeping the chat's request alive.
+      queued = true;
+      void load();
+    };
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void load();
     }, 15_000);
     return () => {
+      refreshHoldingTimelinePage.current = null;
       controller.abort();
       window.clearInterval(timer);
     };
+  }, [inGroup, panelStorageKey, timelineBotId, timelineThreadId, readHoldingTimeline]);
+  useEffect(() => {
+    refreshHoldingTimelinePage.current?.(timelineRunId);
   }, [
     inGroup,
     panelStorageKey,
@@ -3964,7 +3976,6 @@ export function ShellPage() {
     timelineRunStatus,
     onHandRevision,
     holdingTimelineRevision,
-    readHoldingTimeline,
   ]);
   const currentHoldingTimeline =
     holdingTimeline?.scope === panelStorageKey ? holdingTimeline : undefined;
