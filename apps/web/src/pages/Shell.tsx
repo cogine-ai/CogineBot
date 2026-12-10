@@ -1221,6 +1221,7 @@ export function ShellPage() {
     clearGeneration: number;
     olderRunCursor: string | number | null;
     latestHistoryEventSeq: number;
+    latestHistoryRunIds: string[];
   }>();
   const olderHoldingRequest = useRef<{ scope: string; controller: AbortController } | null>(null);
   const [loadingHoldingScope, setLoadingHoldingScope] = useState<string | null>(null);
@@ -3961,6 +3962,7 @@ export function ShellPage() {
         clearGeneration = 0,
         olderRunCursor = null,
         latestHistoryEventSeq,
+        latestHistoryRunIds,
         failureEventSeq,
         moreFailures,
       } = await rpc.holdings.timeline(
@@ -3985,7 +3987,8 @@ export function ShellPage() {
           olderRunCursor === null ||
           (typeof olderRunCursor === "number"
             ? olderRunCursor <= (current?.latestHistoryEventSeq ?? -1)
-            : byId.has(olderRunCursor));
+            : (latestHistoryRunIds?.some((id) => current?.latestHistoryRunIds.includes(id)) ??
+              byId.has(olderRunCursor)));
         for (const event of events) {
           const known = byId.get(event.id);
           const freshness = (event.updatedAt ?? "").localeCompare(known?.updatedAt ?? "");
@@ -4007,6 +4010,7 @@ export function ShellPage() {
           events: [...byId.values()],
           olderRunCursor: preserveCursor ? current.olderRunCursor : olderRunCursor,
           latestHistoryEventSeq: latestHistoryEventSeq ?? current?.latestHistoryEventSeq ?? -1,
+          latestHistoryRunIds: latestHistoryRunIds ?? current?.latestHistoryRunIds ?? [],
         };
       });
       return { events, moreFailures };

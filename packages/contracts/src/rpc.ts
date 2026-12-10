@@ -1010,6 +1010,7 @@ export const appContract = {
           clearEventSeq: z.number().int().min(-1).optional(),
           clearGeneration: z.number().int().nonnegative().optional(),
           latestHistoryEventSeq: z.number().int().min(-1).optional(),
+          latestHistoryRunIds: z.array(Id).optional(),
           failureEventSeq: z.number().int().min(-1).optional(),
           moreFailures: z.boolean().optional(),
         }),

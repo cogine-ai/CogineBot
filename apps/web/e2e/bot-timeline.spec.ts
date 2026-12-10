@@ -312,6 +312,57 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await expect(failureTime(lateFailureAt)).toBeVisible();
     await expect(loadEarlier).toHaveCount(0);
 
+    const failureWatermark = await db.prisma.$transaction(async (tx) => {
+      const thread = await tx.thread.findUniqueOrThrow({ where: { id: threadId } });
+      const runs = await tx.run.createManyAndReturn({
+        data: Array.from({ length: 61 }, () => ({
+          ...scope,
+          taskId: lastRun.taskId,
+          trigger: "bot_message",
+          status: "failed",
+          completedAt: new Date(),
+        })),
+        select: { id: true },
+      });
+      for (const { id } of runs) {
+        await appendEventInTransaction(tx, {
+          spaceId: scope.spaceId,
+          threadId,
+          botId,
+          runId: id,
+          type: "run.failed",
+          payload: { error: "Fixture background failure" },
+        });
+      }
+      return thread.nextEventSeq - 1;
+    });
+    type FailurePage = {
+      events: { id: string }[];
+      olderRunCursor: string | null;
+      moreFailures: boolean;
+      failureEventSeq: number;
+    };
+    const hiddenPage = await rpc<FailurePage>(page, "holdings/timeline", {
+      botId,
+      conversation: { afterFailureSeq: failureWatermark },
+    });
+    expect(hiddenPage.events).toHaveLength(0);
+    expect(hiddenPage.olderRunCursor).toEqual(expect.any(String));
+    expect(hiddenPage.moreFailures).toBe(true);
+    expect(hiddenPage.failureEventSeq).toBe(failureWatermark + 60);
+    const nextFailurePage = await rpc<FailurePage>(page, "holdings/timeline", {
+      botId,
+      conversation: { afterFailureSeq: hiddenPage.failureEventSeq },
+    });
+    expect(nextFailurePage.events).toHaveLength(0);
+    expect(nextFailurePage.moreFailures).toBe(false);
+    expect(nextFailurePage.failureEventSeq).toBe(failureWatermark + 61);
+    const nextRunPage = await rpc<FailurePage>(page, "holdings/timeline", {
+      botId,
+      conversation: { before: { cursor: hiddenPage.olderRunCursor, clearEventSeq: -1 } },
+    });
+    expect(nextRunPage.events.length).toBeGreaterThan(0);
+
     const clear = await rpc<{ clearEventSeq: number }>(page, "threads/clear", { botId });
     await expect(failures).toHaveCount(0);
     const marker = await db.prisma.event.findUniqueOrThrow({

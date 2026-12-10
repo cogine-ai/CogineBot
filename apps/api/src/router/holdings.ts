@@ -167,9 +167,9 @@ export function createHoldingRoutes({
               r."threadId" = ${threadId} AND r."spaceId" = ${scope.spaceId}
               AND r."userId" = ${scope.userId} AND r."botId" = ${scope.botId}
             `;
-            const visibleCandidates = Prisma.sql`
-              (r."holdingId" IS NOT NULL OR r.status = 'failed')
-              AND (r."holdingId" IS NOT NULL OR r.trigger NOT IN (${Prisma.join(THREAD_HIDDEN_RUN_TRIGGERS)}))
+            const candidateRun = Prisma.sql`(r."holdingId" IS NOT NULL OR r.status = 'failed')`;
+            const visibleTrigger = Prisma.sql`
+              (r."holdingId" IS NOT NULL OR r.trigger NOT IN (${Prisma.join(THREAD_HIDDEN_RUN_TRIGGERS)}))
             `;
             // A run admitted after a clear can have a creation timestamp from
             // before it. Use subsequent events to exclude retained old runs.
@@ -193,28 +193,33 @@ export function createHoldingRoutes({
                   )
                   SELECT r.id, e.seq AS cursor FROM event_page e LEFT JOIN runs r
                     ON r.id = e."runId" AND (${matchesRun})
-                      AND ${scopedRuns} AND ${visibleCandidates}
+                      AND ${scopedRuns} AND ${candidateRun} AND ${visibleTrigger}
                   ORDER BY e.seq DESC
                 `
-              : tx.$queryRaw<{ id: string; cursor: string }[]>`
-                SELECT r.id, r.id AS cursor FROM runs r WHERE ${scopedRuns} AND ${visibleCandidates}
-                ${
-                  typeof before === "string"
-                    ? Prisma.sql`AND (r."createdAt", r.id) < (
-                  SELECT cursor_run."createdAt", cursor_run.id FROM runs cursor_run
-                  WHERE cursor_run."threadId" = ${threadId} AND cursor_run.id = ${before}
-                )`
-                    : Prisma.empty
-                }
-              ORDER BY r."createdAt" DESC, r.id DESC
-              LIMIT ${CONVERSATION_RUN_PAGE_SIZE + 1}
-            `;
+              : tx.$queryRaw<{ id: string | null; cursor: string }[]>`
+                  WITH run_page AS MATERIALIZED (
+                    SELECT r.id, r."createdAt", r."holdingId", r.trigger FROM runs r
+                    WHERE ${scopedRuns} AND ${candidateRun}
+                      ${
+                        typeof before === "string"
+                          ? Prisma.sql`AND (r."createdAt", r.id) < (
+                              SELECT cursor_run."createdAt", cursor_run.id FROM runs cursor_run
+                              WHERE cursor_run."threadId" = ${threadId} AND cursor_run.id = ${before}
+                            )`
+                          : Prisma.empty
+                      }
+                    ORDER BY r."createdAt" DESC, r.id DESC
+                    LIMIT ${CONVERSATION_RUN_PAGE_SIZE + 1}
+                  )
+                  SELECT CASE WHEN ${visibleTrigger} THEN r.id END AS id, r.id AS cursor
+                  FROM run_page r ORDER BY r."createdAt" DESC, r.id DESC
+                `;
             const [rows, active, failures] = await Promise.all([
               history,
               activeRunId && before === undefined
                 ? tx.$queryRaw<{ id: string }[]>`
                   SELECT r.id FROM runs r WHERE ${scopedRuns}
-                    AND r.id = ${activeRunId} AND ${visibleCandidates}
+                    AND r.id = ${activeRunId} AND ${candidateRun} AND ${visibleTrigger}
                     ${
                       cleared
                         ? Prisma.sql`AND EXISTS (
@@ -226,14 +231,18 @@ export function createHoldingRoutes({
                 `
                 : [],
               !requestedBefore && afterFailureSeq !== undefined
-                ? tx.$queryRaw<{ id: string; seq: number }[]>`
-                  SELECT r.id, e.seq FROM events e JOIN runs r ON r.id = e."runId"
-                  WHERE e."threadId" = ${threadId} AND e.type = 'run.failed'
-                    AND e.seq > ${Math.max(afterFailureSeq, clearEventSeq)}
-                    AND ${scopedRuns} AND ${visibleCandidates} AND r.status = 'failed'
-                  ORDER BY e.seq
-                  LIMIT ${CONVERSATION_RUN_PAGE_SIZE + 1}
-                `
+                ? tx.$queryRaw<{ id: string | null; seq: number }[]>`
+                    WITH failure_page AS MATERIALIZED (
+                      SELECT e."runId", e.seq FROM events e
+                      WHERE e."threadId" = ${threadId} AND e.type = 'run.failed'
+                        AND e.seq > ${Math.max(afterFailureSeq, clearEventSeq)}
+                      ORDER BY e.seq
+                      LIMIT ${CONVERSATION_RUN_PAGE_SIZE + 1}
+                    )
+                    SELECT r.id, e.seq FROM failure_page e LEFT JOIN runs r
+                      ON r.id = e."runId" AND ${scopedRuns} AND ${visibleTrigger} AND r.status = 'failed'
+                    ORDER BY e.seq
+                  `
                 : [],
             ]);
             const historyPage = rows.slice(0, CONVERSATION_RUN_PAGE_SIZE);
@@ -253,7 +262,7 @@ export function createHoldingRoutes({
               ...new Set([
                 ...pageIds,
                 ...active.map(({ id }) => id),
-                ...failurePage.map(({ id }) => id),
+                ...failurePage.flatMap(({ id }) => (id ? [id] : [])),
               ]),
             ];
             const runs = ids.length
@@ -276,6 +285,11 @@ export function createHoldingRoutes({
               clearGeneration: thread?.historyCompactionGeneration ?? 0,
               ...(before === undefined && {
                 latestHistoryEventSeq: (thread?.nextEventSeq ?? 0) - 1,
+                ...(!cleared && {
+                  latestHistoryRunIds: historyPage.flatMap(({ cursor }) =>
+                    typeof cursor === "string" ? [cursor] : [],
+                  ),
+                }),
               }),
               ...(!requestedBefore && { failureEventSeq, moreFailures }),
             };
