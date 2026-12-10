@@ -13,97 +13,126 @@ type TimelineRow =
   | Extract<ThreadItem<ThreadMessage>, { kind: "voiceChat" }>
   | { kind: "failure"; event: HoldingActivity };
 
+interface RunGroup {
+  at: string;
+  lastIndex: number;
+  showSeparator: boolean;
+  receipts: MessageRow[];
+  started: boolean;
+}
+
 export function projectRunTimeline(
   items: ThreadItem<ThreadMessage>[],
   holdingRuns: ReadonlyMap<string, HoldingActivity>,
   direct: boolean,
 ) {
-  const groups: {
-    at: string;
-    runId?: string;
-    rows: (MessageRow | Extract<ThreadItem<ThreadMessage>, { kind: "voiceChat" }>)[];
-    receipts?: MessageRow[];
-    failure?: HoldingActivity;
-  }[] = [];
-  const byRun = new Map<string, (typeof groups)[number]>();
-  // Compute gaps in message order, before moving the send receipts to the run footer.
+  // Calculate gaps in message order before moving sends to their run footer.
   const separators = timeSeparatorIds(
     items.flatMap((item) => (item.kind === "message" ? [item.message] : item.messages)),
   );
-  for (const item of items) {
+  const groups = new Map<string, RunGroup>();
+  for (const [index, item] of items.entries()) {
+    if (!direct || item.kind !== "message" || item.message.role !== "bot" || !item.message.runId)
+      continue;
+    const { id, runId, createdAt } = item.message;
+    let group = groups.get(runId);
+    if (!group) {
+      group = {
+        at: createdAt,
+        lastIndex: index,
+        showSeparator: false,
+        receipts: [],
+        started: false,
+      };
+      groups.set(runId, group);
+    }
+    group.lastIndex = index;
+    if (separators.has(id)) group.showSeparator = true;
+  }
+
+  const failures = [...holdingRuns.entries()]
+    .filter(([runId, event]) => event.status === "failed" && !groups.has(runId))
+    .sort(([, a], [, b]) => a.at.localeCompare(b.at));
+  const timeline: (TimelineRow & {
+    runId?: string;
+    groupStart: boolean;
+    headingItemId?: string;
+    separatorAt?: string;
+    groupAt: string;
+  })[] = [];
+  let previousItemId: string | undefined;
+  function append(row: TimelineRow, at: string, showSeparator: boolean, runId?: string) {
+    const group = runId ? groups.get(runId) : undefined;
+    const groupStart = !group?.started;
+    const itemId = runId ? holdingRuns.get(runId)?.itemId : undefined;
+    const headingItemId = groupStart && itemId !== previousItemId ? itemId : undefined;
+    if (groupStart && (runId || (row.kind === "message" && row.message.role === "bot"))) {
+      previousItemId = itemId;
+    }
+    if (group) group.started = true;
+    timeline.push({
+      ...row,
+      runId,
+      groupStart,
+      headingItemId,
+      separatorAt: groupStart && showSeparator ? at : undefined,
+      groupAt: at,
+    });
+  }
+
+  let failureIndex = 0;
+  function appendFailures(before?: string) {
+    while (failureIndex < failures.length) {
+      const [runId, event] = failures[failureIndex]!;
+      if (before && event.at > before) break;
+      append({ kind: "failure", event }, event.at, false, runId);
+      failureIndex++;
+    }
+  }
+
+  for (const [index, item] of items.entries()) {
     const first = item.kind === "message" ? item.message : item.messages[0];
     if (!first) continue;
+    appendFailures(first.createdAt);
     const runId =
       direct && item.kind === "message" && first.role === "bot" ? first.runId : undefined;
-    if (!runId) {
-      groups.push({ at: first.createdAt, rows: [item] });
+    const group = runId ? groups.get(runId) : undefined;
+    if (!group || !runId) {
+      append(item, first.createdAt, separators.has(first.id));
       continue;
     }
-    let group = byRun.get(runId);
-    if (!group) {
-      group = { at: first.createdAt, runId, rows: [], receipts: [] };
-      byRun.set(runId, group);
-      groups.push(group);
-    }
+
+    // Keep owner follow-ups and other runs in sequence with the Bot's body.
     const hasSend = first.blocks.some((block) => block.kind === "bot_message_sent");
     const hasBody = first.blocks.some((block) => block.kind !== "bot_message_sent");
     if (hasBody) {
-      group.rows.push({
-        kind: "message",
-        message: first,
-        ...(hasSend && { receiptPlacement: "body" }),
-      });
+      append(
+        {
+          kind: "message",
+          message: first,
+          ...(hasSend && { receiptPlacement: "body" }),
+        },
+        group.at,
+        group.showSeparator,
+        runId,
+      );
     }
     if (hasSend) {
-      group.receipts?.push({
+      group.receipts.push({
         kind: "message",
         message: first,
         receiptPlacement: "footer",
         duplicate: hasBody,
       });
     }
-  }
-
-  const failures: (typeof groups)[number][] = [];
-  for (const [runId, event] of holdingRuns) {
-    if (event.status !== "failed") continue;
-    const group = byRun.get(runId);
-    if (group) group.failure = event;
-    else failures.push({ at: event.at, runId, rows: [], failure: event });
-  }
-  failures.sort((a, b) => a.at.localeCompare(b.at));
-
-  let failureIndex = 0;
-  const timeline = groups.flatMap((group) => {
-    const start = failureIndex;
-    while (failures[failureIndex] && failures[failureIndex]!.at <= group.at) failureIndex++;
-    return [...failures.slice(start, failureIndex), group];
-  });
-  timeline.push(...failures.slice(failureIndex));
-
-  let previousItemId: string | undefined;
-  return timeline.flatMap(({ rows, receipts, runId, at, failure }) => {
-    const itemId = runId ? holdingRuns.get(runId)?.itemId : undefined;
-    const headingItemId = itemId === previousItemId ? undefined : itemId;
-    if (runId || rows.some((row) => row.kind === "message" && row.message.role === "bot")) {
-      previousItemId = itemId;
+    if (index === group.lastIndex) {
+      for (const receipt of group.receipts) append(receipt, group.at, group.showSeparator, runId);
+      const failure = holdingRuns.get(runId);
+      if (failure?.status === "failed") {
+        append({ kind: "failure", event: failure }, group.at, group.showSeparator, runId);
+      }
     }
-    const messages = [...rows, ...(receipts ?? [])];
-    const separatorAt = messages.some((row) =>
-      row.kind === "message" ? separators.has(row.message.id) : separators.has(row.messages[0]!.id),
-    )
-      ? at
-      : undefined;
-    const ordered: TimelineRow[] = failure
-      ? [...messages, { kind: "failure", event: failure }]
-      : messages;
-    return ordered.map((row, index) => ({
-      ...row,
-      runId,
-      groupStart: index === 0,
-      headingItemId: index === 0 ? headingItemId : undefined,
-      separatorAt: index === 0 ? separatorAt : undefined,
-      groupAt: at,
-    }));
-  });
+  }
+  appendFailures();
+  return timeline;
 }

@@ -1206,8 +1206,18 @@ export function ShellPage() {
   const [holdingTimeline, setHoldingTimeline] = useState<{
     scope: string;
     events: HoldingActivity[];
+    clearEventSeq: number;
+    olderRunCursor: string | null;
+    loadedOlder: boolean;
   }>();
+  const [loadingOlderHoldingRuns, setLoadingOlderHoldingRuns] = useState(false);
+  const holdingTimelineGeneration = useRef(0);
   const [holdingTimelineRevision, refreshHoldingTimeline] = useState(0);
+  const resetHoldingTimeline = useCallback(() => {
+    holdingTimelineGeneration.current++;
+    setHoldingTimeline(undefined);
+    refreshHoldingTimeline((revision) => revision + 1);
+  }, []);
   const currentOnHand = onHandData?.scope === panelStorageKey ? onHandData : undefined;
   const onHandCount = currentOnHand?.items
     ? currentOnHand.items.filter((item) => item.status === "open" && item.kind !== "standing")
@@ -2661,8 +2671,7 @@ export function ShellPage() {
           false,
         );
         if (event.type === "thread.cleared" && event.seq >= (snapshotRef.current?.cursor ?? -1)) {
-          setHoldingTimeline(undefined);
-          refreshHoldingTimeline((revision) => revision + 1);
+          resetHoldingTimeline();
           setPeerConversation(null);
         }
         if (event.type === "bot.archived") {
@@ -3876,8 +3885,48 @@ export function ShellPage() {
   const timelineThreadId = activeSnapshot?.threadId;
   const timelineRunId = activeSnapshot?.run?.id;
   const timelineRunStatus = activeSnapshot?.run?.status;
-  const timelineSince =
-    activeSnapshot?.olderCursor != null ? (activeSnapshot.messages[0]?.createdAt ?? null) : null;
+  const readHoldingTimeline = useCallback(
+    async (
+      scope: string,
+      id: string,
+      options: {
+        before?: { id: string; clearEventSeq: number };
+        activeRunId?: string;
+        signal?: AbortSignal;
+      },
+    ) => {
+      const generation = holdingTimelineGeneration.current;
+      const { signal, ...conversation } = options;
+      const {
+        events,
+        clearEventSeq = -1,
+        olderRunCursor = null,
+      } = await rpc.holdings.timeline({ botId: id, conversation }, { signal });
+      if (
+        signal?.aborted ||
+        panelStorageKeyRef.current !== scope ||
+        holdingTimelineGeneration.current !== generation
+      )
+        return;
+      setHoldingTimeline((previous) => {
+        const current = previous?.scope === scope ? previous : undefined;
+        if (current && current.clearEventSeq > clearEventSeq) return current;
+        const sameHistory = current?.clearEventSeq === clearEventSeq;
+        const retained = sameHistory ? current.events : [];
+        const byId = new Map(retained.map((event) => [event.id, event]));
+        for (const event of events) byId.set(event.id, event);
+        const loadedOlder = sameHistory && (current.loadedOlder || Boolean(options.before));
+        return {
+          scope,
+          clearEventSeq,
+          events: [...byId.values()],
+          olderRunCursor: loadedOlder && !options.before ? current.olderRunCursor : olderRunCursor,
+          loadedOlder,
+        };
+      });
+    },
+    [],
+  );
   useEffect(() => {
     if (inGroup || !panelStorageKey || !timelineBotId || !timelineThreadId || !rpc.holdings) return;
     const scope = panelStorageKey;
@@ -3888,11 +3937,10 @@ export function ShellPage() {
       if (pending) return;
       pending = true;
       try {
-        const { events } = await rpc.holdings.timeline(
-          { botId: id, conversationSince: timelineSince },
-          { signal: controller.signal },
-        );
-        if (!controller.signal.aborted) setHoldingTimeline({ scope, events });
+        await readHoldingTimeline(scope, id, {
+          activeRunId: timelineRunId,
+          signal: controller.signal,
+        });
       } catch {
         // Keep the last successful projection while the connection recovers.
       } finally {
@@ -3914,12 +3962,49 @@ export function ShellPage() {
     timelineThreadId,
     timelineRunId,
     timelineRunStatus,
-    timelineSince,
     onHandRevision,
     holdingTimelineRevision,
+    readHoldingTimeline,
   ]);
-  const holdingActivity =
-    holdingTimeline?.scope === panelStorageKey ? holdingTimeline.events : undefined;
+  const currentHoldingTimeline =
+    holdingTimeline?.scope === panelStorageKey ? holdingTimeline : undefined;
+  const oldestLoadedMessage =
+    activeSnapshot?.olderCursor != null ? activeSnapshot.messages[0]?.createdAt : undefined;
+  const holdingActivity = useMemo(
+    () =>
+      currentHoldingTimeline?.events.filter(
+        (event) =>
+          !oldestLoadedMessage || event.status !== "failed" || event.at >= oldestLoadedMessage,
+      ),
+    [currentHoldingTimeline, oldestLoadedMessage],
+  );
+  const loadOlderHoldingRuns = useCallback(async () => {
+    const before = currentHoldingTimeline?.olderRunCursor;
+    if (
+      !panelStorageKey ||
+      !timelineBotId ||
+      !currentHoldingTimeline ||
+      !before ||
+      loadingOlderHoldingRuns
+    )
+      return;
+    setLoadingOlderHoldingRuns(true);
+    try {
+      await readHoldingTimeline(panelStorageKey, timelineBotId, {
+        before: { id: before, clearEventSeq: currentHoldingTimeline.clearEventSeq },
+      });
+    } catch {
+      // Leave the current page visible so an interrupted read can be retried.
+    } finally {
+      setLoadingOlderHoldingRuns(false);
+    }
+  }, [
+    currentHoldingTimeline,
+    panelStorageKey,
+    timelineBotId,
+    loadingOlderHoldingRuns,
+    readHoldingTimeline,
+  ]);
   const statusLabel = useRunStatusLabel(status);
   const statusBot = status && resolveTranscriptBot(status.run.botId);
   const workingItemId =
@@ -7079,8 +7164,11 @@ export function ShellPage() {
               groupReplyTimes={inGroup ? groupReplyTimes : undefined}
               pageProjection={pageProjection}
               showToolActivity={showToolActivity}
-              olderCursor={activeSnapshot?.olderCursor ?? null}
-              loadingOlder={loadingOlder}
+              hasOlder={
+                activeSnapshot?.olderCursor != null ||
+                Boolean(currentHoldingTimeline?.olderRunCursor)
+              }
+              loadingOlder={loadingOlder || loadingOlderHoldingRuns}
               holdingItems={currentOnHand?.items}
               holdingActivity={holdingActivity}
               onOpenHolding={requestOnHand}
@@ -7088,7 +7176,7 @@ export function ShellPage() {
               answerableApprovalMessageIds={answerableApprovalMessageIds}
               workingStatus={workingStatus}
               quotaWaits={quotaWaits}
-              onLoadOlder={loadOlder}
+              onLoadOlder={async () => Promise.all([loadOlder(), loadOlderHoldingRuns()])}
               onOpenBot={openBot}
               onOpenLink={openChatLink}
               onAnswer={answerMessage}
@@ -8318,10 +8406,7 @@ export function ShellPage() {
                     ? activeBotId.current === clearTarget.chat.id
                     : activeGroupId.current === clearTarget.chat.id;
                 const sameOwner = owner === clearReceiptOwnerKey();
-                if (sameOwner && activeTarget && clearTarget.kind === "bot") {
-                  setHoldingTimeline(undefined);
-                  refreshHoldingTimeline((revision) => revision + 1);
-                }
+                if (sameOwner && activeTarget && clearTarget.kind === "bot") resetHoldingTimeline();
                 if (
                   sameOwner &&
                   clearTarget.kind === "bot" &&

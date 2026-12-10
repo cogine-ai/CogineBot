@@ -53,91 +53,124 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
       select: { userId: true },
     });
     const scope = { spaceId: bot.spaceId, userId, threadId, botId };
-    const base = new Date();
-    base.setUTCHours(13, 0, 0, 0);
+    const base = new Date("2025-01-15T13:00:00.000Z");
     const at = (minutes: number) => new Date(base.getTime() + minutes * 60_000);
     const title = "Review checkout retry";
-    const { item, lastRun, firstSend, firstText, lastText, failure, secondSend, thirdSend } =
-      await db.prisma.$transaction(async (tx) => {
-        const item = await tx.scratchpadItem.create({
-          data: { ...scope, title, createdAt: at(0), planRequired: false },
-        });
-        const task = await tx.task.create({
-          data: { ...scope, prompt: title, status: "running" },
-        });
-        const run = (start: number, status: string, end?: number) =>
-          tx.run.create({
-            data: {
-              ...scope,
-              taskId: task.id,
-              holdingId: item.id,
-              status,
-              trigger: "user",
-              createdAt: at(start),
-              startedAt: at(start),
-              completedAt: end === undefined ? null : at(end),
-              ...(start === 1 && { clientNonce: `holding:${item.id}:timer:fixture` }),
-            },
-          });
-        const add = async (
-          minutes: number,
-          role: "bot" | "user",
-          blocks: MessageBlock[],
-          runId?: string,
-        ) => {
-          const row = await createThreadMessageInTransaction(tx, {
-            threadId,
-            role,
-            botId: role === "bot" ? botId : undefined,
-            runId,
-            blocks,
-          });
-          return tx.message.update({ where: { id: row.id }, data: { createdAt: at(minutes) } });
-        };
-        const sent = (intent: "request" | "fyi"): MessageBlock => ({
-          kind: "bot_message_sent",
-          toBotId: peerId,
-          toBotName: "Chief",
-          text: "Private exchange body in the side panel.",
-          intent,
-          deliveryStatus: "waiting_peer",
-        });
-        const firstRun = await run(1, "completed", 20);
-        const firstSend = await add(1, "bot", [sent("request")], firstRun.id);
-        const firstText = await add(
-          2,
-          "bot",
-          [{ kind: "text", text: "I checked the checkout retry." }],
-          firstRun.id,
-        );
-        await add(18, "user", [
-          {
-            kind: "bot_message_received",
-            fromBotId: peerId,
-            fromBotName: "Chief",
-            text: "The retry now stops after checkout completes.",
-          },
-        ]);
-        const lastText = await add(
-          19,
-          "bot",
-          [{ kind: "text", text: "The checkout retry is ready for review." }],
-          firstRun.id,
-        );
-        const secondRun = await run(22, "completed", 24);
-        const secondSend = await add(22, "bot", [sent("request")], secondRun.id);
-        await add(
-          23,
-          "bot",
-          [{ kind: "text", text: "I asked Chief to watch the next run." }],
-          secondRun.id,
-        );
-        const failure = await run(25, "failed", 26);
-        const updateRun = await run(27, "completed", 28);
-        const thirdSend = await add(27, "bot", [sent("fyi")], updateRun.id);
-        const lastRun = await run(29, "running");
-        return { item, lastRun, firstSend, firstText, lastText, failure, secondSend, thirdSend };
+    const {
+      item,
+      lastRun,
+      firstSend,
+      firstText,
+      followUp,
+      lastText,
+      failure,
+      ordinaryFailure,
+      secondSend,
+      thirdSend,
+    } = await db.prisma.$transaction(async (tx) => {
+      await tx.message.updateMany({ where: { threadId }, data: { createdAt: at(-2) } });
+      const item = await tx.scratchpadItem.create({
+        data: { ...scope, title, createdAt: at(0), planRequired: false },
       });
+      const task = await tx.task.create({
+        data: { ...scope, prompt: title, status: "running" },
+      });
+      const run = (
+        start: number,
+        status: string,
+        end?: number,
+        holdingId: string | null = item.id,
+      ) =>
+        tx.run.create({
+          data: {
+            ...scope,
+            taskId: task.id,
+            holdingId,
+            status,
+            trigger: "user",
+            createdAt: at(start),
+            startedAt: at(start),
+            completedAt: end === undefined ? null : at(end),
+            ...(start === 1 && { clientNonce: `holding:${item.id}:timer:fixture` }),
+          },
+        });
+      const add = async (
+        minutes: number,
+        role: "bot" | "user",
+        blocks: MessageBlock[],
+        runId?: string,
+      ) => {
+        const row = await createThreadMessageInTransaction(tx, {
+          threadId,
+          role,
+          botId: role === "bot" ? botId : undefined,
+          runId,
+          blocks,
+        });
+        return tx.message.update({ where: { id: row.id }, data: { createdAt: at(minutes) } });
+      };
+      const sent = (intent: "request" | "fyi"): MessageBlock => ({
+        kind: "bot_message_sent",
+        toBotId: peerId,
+        toBotName: "Chief",
+        text: "Private exchange body in the side panel.",
+        intent,
+        deliveryStatus: "waiting_peer",
+      });
+      const firstRun = await run(1, "completed", 35);
+      const firstSend = await add(1, "bot", [sent("request")], firstRun.id);
+      const firstText = await add(
+        2,
+        "bot",
+        [{ kind: "text", text: "I checked the checkout retry." }],
+        firstRun.id,
+      );
+      const followUp = await add(
+        3,
+        "user",
+        [{ kind: "text", text: "Check the next attempt too." }],
+        firstRun.id,
+      );
+      await add(18, "user", [
+        {
+          kind: "bot_message_received",
+          fromBotId: peerId,
+          fromBotName: "Chief",
+          text: "The retry now stops after checkout completes.",
+        },
+      ]);
+      const lastText = await add(
+        34,
+        "bot",
+        [{ kind: "text", text: "The checkout retry is ready for review." }],
+        firstRun.id,
+      );
+      const secondRun = await run(36, "completed", 38);
+      const secondSend = await add(36, "bot", [sent("request")], secondRun.id);
+      await add(
+        37,
+        "bot",
+        [{ kind: "text", text: "I asked Chief to watch the next run." }],
+        secondRun.id,
+      );
+      const failure = await run(39, "failed", 40);
+      const ordinaryFailure = await run(-1440, "failed", -1439, null);
+      const updateRun = await run(41, "completed", 42);
+      const thirdSend = await add(41, "bot", [sent("fyi")], updateRun.id);
+      const lastRun = await run(43, "running");
+      return {
+        item,
+        lastRun,
+        firstSend,
+        firstText,
+        followUp,
+        lastText,
+        failure,
+        ordinaryFailure,
+        secondSend,
+        thirdSend,
+      };
+    });
 
     await page.goto(`/app/${botId}`);
     const transcript = page.getByTestId("transcript");
@@ -153,7 +186,7 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await expect(row(lastText.id).getByTestId("message-speaker")).toHaveCount(0);
     await expect(
       transcript.locator(
-        `[data-message-id="${firstText.id}"] + [data-message-id="${lastText.id}"] + [data-message-id="${firstSend.id}"]`,
+        `[data-message-id="${firstText.id}"] ~ [data-message-id="${followUp.id}"] ~ [data-message-id="${lastText.id}"] + [data-message-id="${firstSend.id}"]`,
       ),
     ).toHaveCount(1);
     await expect(
@@ -161,12 +194,15 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     ).toHaveCount(1);
     await expect(transcript.getByRole("button", { name: title, exact: true })).toHaveCount(1);
     await expect(transcript.getByText(`Working on ${title}`, { exact: true })).toBeVisible();
-    const failed = transcript.getByText("Run failed", { exact: true });
+    const failures = transcript.getByText("Run failed", { exact: true });
+    const failureTime = (at: Date) =>
+      transcript
+        .locator(`div:has(> time[datetime="${at.toISOString()}"])`)
+        .filter({ has: page.getByText("Run failed", { exact: true }) });
+    const failed = failureTime(failure.completedAt!);
+    const olderFailed = failureTime(ordinaryFailure.completedAt!);
     await expect(failed).toBeVisible();
-    await expect(failed.locator("..").locator("time")).toHaveAttribute(
-      "datetime",
-      failure.completedAt!.toISOString(),
-    );
+    await expect(olderFailed.locator("time")).toContainText("Jan 14");
     await expect(transcript.getByText(/Worked for|Woke as planned/)).toHaveCount(0);
     await expect(transcript.getByText("Private exchange body in the side panel.")).toHaveCount(0);
     await captureScreenshot(page, testInfo, "bot-timeline-working");
@@ -229,6 +265,31 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await expect(transcript.getByText(replyText, { exact: true })).toBeVisible();
     await expect(failed).toBeVisible();
     await captureScreenshot(page, testInfo, "bot-timeline-replied");
+
+    // Old failure rows remain reachable outside the first activity page.
+    await db.prisma.run.createMany({
+      data: Array.from({ length: 60 }, (_, index) => ({
+        ...scope,
+        taskId: lastRun.taskId,
+        holdingId: item.id,
+        status: "completed",
+        trigger: "user",
+        createdAt: at(-100 - index),
+        completedAt: at(-99 - index),
+      })),
+    });
+    await page.reload();
+    const loadEarlier = transcript.getByRole("button", { name: "Load earlier messages" });
+    await expect(loadEarlier).toBeVisible();
+    await expect(olderFailed).toHaveCount(0);
+    await loadEarlier.click();
+    await expect(olderFailed).toBeVisible();
+
+    await rpc(page, "threads/clear", { botId });
+    await expect(failures).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole("combobox", { name: "Message Vera" })).toBeEditable();
+    await expect(failures).toHaveCount(0);
   } finally {
     await realtime.close();
     await db.prisma.$disconnect();

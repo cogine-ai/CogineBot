@@ -66,7 +66,7 @@ export const Transcript = memo(function Transcript({
   groupReplyTimes,
   pageProjection,
   showToolActivity,
-  olderCursor,
+  hasOlder,
   loadingOlder,
   holdingItems,
   holdingActivity,
@@ -118,7 +118,7 @@ export const Transcript = memo(function Transcript({
   groupReplyTimes?: ReadonlyMap<string, ReadonlyMap<string, string>>;
   pageProjection: ReturnType<typeof projectPageCards<ThreadMessage>>;
   showToolActivity: boolean;
-  olderCursor: number | null;
+  hasOlder: boolean;
   loadingOlder: boolean;
   holdingItems?: HoldingListItem[];
   holdingActivity?: HoldingActivity[];
@@ -532,7 +532,7 @@ export const Transcript = memo(function Transcript({
           }
           className="conversation-column flex flex-col"
         >
-          {olderCursor != null ? (
+          {hasOlder ? (
             <button
               type="button"
               disabled={loadingOlder}
@@ -543,7 +543,7 @@ export const Transcript = memo(function Transcript({
             </button>
           ) : null}
           {displayItems.map((item, index) => {
-            const hasPreviousRow = index > 0 || olderCursor != null;
+            const hasPreviousRow = index > 0 || hasOlder;
             const separatedSpace = hasPreviousRow ? "mt-6" : undefined;
             if (item.kind === "failure") {
               return (
@@ -561,7 +561,7 @@ export const Transcript = memo(function Transcript({
                       <Trans>Run failed</Trans>
                     </span>
                     <span aria-hidden="true">·</span>
-                    <RunTime at={item.event.at} />
+                    <RunTime at={item.event.at} dateContext={item.groupStart} />
                   </div>
                 </div>
               );
@@ -851,14 +851,17 @@ export const Transcript = memo(function Transcript({
   );
 });
 
-function RunTime({ at }: { at: string }) {
+function RunTime({ at, dateContext }: { at: string; dateContext?: boolean }) {
+  const locale = i18n.locale || "en";
   return (
     <time dateTime={at} className="shrink-0 font-normal tabular-nums">
-      {new Intl.DateTimeFormat(i18n.locale || "en", {
-        hour: "2-digit",
-        minute: "2-digit",
-        hourCycle: "h23",
-      }).format(new Date(at))}
+      {dateContext && new Date(at).toDateString() !== new Date().toDateString()
+        ? formatMessageTime(at, locale)
+        : new Intl.DateTimeFormat(locale, {
+            hour: "2-digit",
+            minute: "2-digit",
+            hourCycle: "h23",
+          }).format(new Date(at))}
     </time>
   );
 }

@@ -8,6 +8,7 @@ import {
 } from "@rakazo/adapters";
 import type { BotT3Session, HoldingActivity } from "@rakazo/contracts";
 import { T3SessionRefSchema } from "@rakazo/contracts";
+import { THREAD_HIDDEN_RUN_TRIGGERS } from "@rakazo/core";
 import { IsolationError } from "@rakazo/db";
 import type { RouterBindings } from "./context.js";
 
@@ -22,6 +23,8 @@ const sessionFields = {
   stoppedAt: true,
   pendingKey: true,
 } as const;
+
+const CONVERSATION_RUN_PAGE_SIZE = 60;
 
 const runFields = {
   id: true,
@@ -42,22 +45,19 @@ function holdingRunActivity(run: {
   createdAt: Date;
   startedAt: Date | null;
   completedAt: Date | null;
-}): HoldingActivity[] {
-  if (!run.holdingId) return [];
-  return [
-    {
-      id: run.id,
-      itemId: run.holdingId,
-      runId: run.id,
-      kind: "run",
-      at: (run.completedAt ?? run.startedAt ?? run.createdAt).toISOString(),
-      status: run.status,
-      label: run.trigger,
-      ...(run.startedAt && run.completedAt
-        ? { durationMs: Math.max(0, run.completedAt.getTime() - run.startedAt.getTime()) }
-        : {}),
-    },
-  ];
+}): HoldingActivity {
+  return {
+    id: run.id,
+    ...(run.holdingId ? { itemId: run.holdingId } : {}),
+    runId: run.id,
+    kind: "run",
+    at: (run.completedAt ?? run.startedAt ?? run.createdAt).toISOString(),
+    status: run.status,
+    label: run.trigger,
+    ...(run.startedAt && run.completedAt
+      ? { durationMs: Math.max(0, run.completedAt.getTime() - run.startedAt.getTime()) }
+      : {}),
+  };
 }
 
 function sessionDto(
@@ -136,36 +136,60 @@ export function createHoldingRoutes({
     timeline: authed.holdings.timeline.handler(async ({ input, context: { actor } }) => {
       const bot = await repos.getBot(actor, input.botId);
       const scope = { spaceId: actor.spaceId, userId: actor.userId, botId: input.botId };
-      if (!input.itemId && input.conversationSince !== undefined) {
+      if (!input.itemId && input.conversation) {
         const threadId = bot.thread?.id;
         if (!threadId) return { events: [], sessions: [], waitingRunId: null };
-        const cleared = await prisma.event.findFirst({
-          where: { threadId, type: "thread.cleared" },
-          orderBy: { seq: "desc" },
-          select: { createdAt: true },
-        });
-        const since = input.conversationSince ? new Date(input.conversationSince) : undefined;
-        const runs = await prisma.run.findMany({
-          where: {
+        const { before: requestedBefore, activeRunId } = input.conversation;
+        return prisma.$transaction(async (tx) => {
+          // Clear takes the thread lock before replacing its events. Read the boundary
+          // and the retained runs together, as the transcript snapshot does.
+          await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} FOR SHARE`;
+          const cleared = await tx.event.findFirst({
+            where: { threadId, type: "thread.cleared" },
+            orderBy: { seq: "desc" },
+            select: { createdAt: true, seq: true },
+          });
+          const clearEventSeq = cleared?.seq ?? -1;
+          const before =
+            requestedBefore?.clearEventSeq === clearEventSeq ? requestedBefore.id : undefined;
+          const conversationScope = {
             ...scope,
             threadId,
-            holdingId: { not: null },
             ...(cleared && { createdAt: { gte: cleared.createdAt } }),
-            ...(since && {
-              OR: [
-                { createdAt: { gte: since } },
-                { completedAt: { gte: since } },
-                { completedAt: null },
-              ],
+          };
+          const [runs, activeRun] = await Promise.all([
+            tx.run.findMany({
+              where: {
+                ...conversationScope,
+                OR: [
+                  { holdingId: { not: null } },
+                  { status: "failed", trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] } },
+                ],
+              },
+              ...(before && { cursor: { id: before }, skip: 1 }),
+              orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+              take: CONVERSATION_RUN_PAGE_SIZE + 1,
+              select: runFields,
             }),
-          },
-          select: runFields,
+            activeRunId && !before
+              ? tx.run.findFirst({
+                  where: { ...conversationScope, id: activeRunId, holdingId: { not: null } },
+                  select: runFields,
+                })
+              : null,
+          ]);
+          const page = runs.slice(0, CONVERSATION_RUN_PAGE_SIZE);
+          const olderRunCursor =
+            runs.length > CONVERSATION_RUN_PAGE_SIZE ? (page.at(-1)?.id ?? null) : null;
+          if (activeRun && !page.some(({ id }) => id === activeRun.id)) page.push(activeRun);
+          return {
+            events: page.map(holdingRunActivity),
+            sessions: [],
+            waitingRunId: null,
+            olderRunCursor,
+            clearEventSeq,
+          };
         });
-        return {
-          events: runs.flatMap(holdingRunActivity).sort((a, b) => a.at.localeCompare(b.at)),
-          sessions: [],
-          waitingRunId: null,
-        };
       }
       const rows = await prisma.scratchpadItem.findMany({
         where: {
@@ -260,7 +284,7 @@ export function createHoldingRoutes({
             at: run.startedAt.toISOString(),
           });
         }
-        events.push(...holdingRunActivity(run));
+        events.push(holdingRunActivity(run));
       }
       const waitingRun = input.itemId && runs.find((run) => run.status === "waiting_input");
       return {

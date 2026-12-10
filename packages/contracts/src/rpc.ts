@@ -987,7 +987,12 @@ export const appContract = {
         z.object({
           botId: Id,
           itemId: Id.optional(),
-          conversationSince: IsoDate.nullable().optional(),
+          conversation: z
+            .object({
+              before: z.object({ id: Id, clearEventSeq: z.number().int().min(-1) }).optional(),
+              activeRunId: Id.optional(),
+            })
+            .optional(),
         }),
       )
       .output(
@@ -995,6 +1000,8 @@ export const appContract = {
           events: z.array(HoldingActivitySchema),
           sessions: z.array(BotT3SessionSchema),
           waitingRunId: Id.nullable(),
+          olderRunCursor: Id.nullable().optional(),
+          clearEventSeq: z.number().int().min(-1).optional(),
         }),
       ),
     reassign: oc
