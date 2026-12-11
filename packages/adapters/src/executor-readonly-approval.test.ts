@@ -83,6 +83,7 @@ import { readConnectionApprovalCheckpoint } from "./run-turn-state.js";
 import { routineSiteApprovalRequest } from "./schedule-tools.js";
 import { ScriptedAgentRuntime } from "./scripted-runtime.js";
 import { EncryptedSecretStore } from "./secrets.js";
+import type { T3AttachmentSource } from "./t3-attachment-source.js";
 import * as T3Binding from "./t3-thread-binding.js";
 import type { TurnCheckpoint } from "./turn-checkpoint.js";
 import { restoreTurnCheckpoint } from "./turn-checkpoint.js";
@@ -183,8 +184,10 @@ function fixture({
   reportToolCompletion = false,
   cloudAgent,
   startedAt = null,
+  t3Attachments,
 }: {
   builtin?: boolean;
+  t3Attachments?: T3AttachmentSource;
   disabledBuiltinTools?: string[];
   existingSharedMemory?: string;
   existingBotMemory?: string;
@@ -707,6 +710,7 @@ function fixture({
     secretHttp,
     ...(messagingIdentity ? { messaging: { hasIdentity: async () => true } } : {}),
     shutdownSignal,
+    t3Attachments,
   } as unknown as Parameters<typeof createRunExecutor>[0]);
   return {
     tool,
@@ -752,6 +756,43 @@ function fixture({
     },
   };
 }
+
+describe("attaching T3 session files", () => {
+  it("lists attachments directly through attach_file without reading the Bot workspace", async () => {
+    const attachments = [
+      { id: "preview-id", name: "preview.png", size: 100, mimeType: "image/png" as const },
+    ];
+    const t3Attachments = vi.fn(async () => ({ attachments, hasMore: false }));
+    const readFile = vi.fn();
+    const f = fixture({
+      name: "attach_file",
+      builtin: true,
+      t3Attachments,
+      sandboxProvider: {
+        describe: () => ({
+          id: "fixture",
+          contractVersion: "1",
+          adapterVersion: "1",
+          capabilities: {
+            graphical: false,
+            pty: false,
+            snapshots: false,
+            takeover: false,
+            persistentHome: false,
+          },
+        }),
+        readFile,
+      },
+    });
+    f.setCalls([{ args: { t3ThreadId: "t3-1" }, executionId: "list-1" }]);
+    await f.run();
+    expect(f.results).toEqual([{ attachments, hasMore: false }]);
+    expect(t3Attachments).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ threadId: "thread-1", t3ThreadId: "t3-1" }),
+    );
+    expect(readFile).not.toHaveBeenCalled();
+  });
+});
 
 describe("cloud agent automatic review admission", () => {
   it.each([true, false])("passes provenance only for automatic review (%s)", async (reviewed) => {

@@ -6,7 +6,7 @@ import type {
   ComputerRef,
   SandboxProvider,
 } from "@rakazo/adapter-kit";
-import type { ComputerMode, MessageBlock } from "@rakazo/contracts";
+import type { AttachmentMimeType, ComputerMode, MessageBlock } from "@rakazo/contracts";
 import {
   ARTIFACT_DESCRIPTION_MAX_LENGTH,
   ARTIFACT_NAME_MAX_LENGTH,
@@ -72,13 +72,14 @@ export async function attachWorkspaceFileToThread(
     runId: string;
     filePath: string;
     bytes: Uint8Array;
+    mimeType?: AttachmentMimeType;
     operationId: string;
     name?: string;
     description?: string;
   },
 ): Promise<{ artifactId: string; block: Extract<MessageBlock, { kind: "image" | "file" }> }> {
   const fileName = path.basename(input.filePath) || input.filePath;
-  const mimeType = inferAttachmentMimeType(fileName);
+  const mimeType = input.mimeType ?? inferAttachmentMimeType(fileName);
   if (!mimeType) {
     throw new Error(`Unsupported attachment type for ${fileName}`);
   }

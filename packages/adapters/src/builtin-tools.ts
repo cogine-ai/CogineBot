@@ -373,15 +373,16 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "attach_file",
     description:
-      "Attach a workspace file from this bot's home to the chat thread as an image or common file. The file stays in place; users can open it from the message and from the Artifacts tab. For a self-contained HTML page, document, or anything else meant to be opened and viewed on its own (not just downloaded) — give it name and description: a short human-readable title and a one-line summary of what it is. Skip them for an ordinary attachment like a log file or export. To UPDATE something you already made, call this again with the exact same name — it becomes a new version of that same artifact (visible in a version switcher) instead of a separate one; a different name always starts a new artifact.",
+      "Attach a file to the current chat as an image or file. For a workspace file, pass path. For a T3 session linked to this chat, pass t3ThreadId to list available attachments or pass t3ThreadId and t3AttachmentId to send one. Users can open attachments from the message and the Artifacts tab. For a self-contained HTML page, document, or anything else meant to be opened and viewed on its own, give it a short name and one-line description. Attaching again with the same name creates a new version of the artifact.",
     inputSchema: {
       type: "object",
       properties: {
         path: { type: "string" },
+        t3ThreadId: { type: "string" },
+        t3AttachmentId: { type: "string" },
         name: { type: "string" },
         description: { type: "string" },
       },
-      required: ["path"],
     },
   },
   {

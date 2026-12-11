@@ -706,6 +706,7 @@ import {
   skillReadFromTool,
   skillUpdateFromTool,
 } from "./skill-tools.js";
+import type { T3AttachmentSource } from "./t3-attachment-source.js";
 import {
   T3_LAUNCH_TOOL,
   T3_SEND_TOOL,
@@ -955,6 +956,7 @@ export interface ExecutorDeps {
   artifacts?: ArtifactStore;
   connector?: ConnectorProvider;
   t3ModelContext?(context: AdapterContext): string | undefined;
+  t3Attachments?: T3AttachmentSource;
   connectors?: {
     managed(id: string): ManagedConnectorProvider | undefined;
     managedProviders?(): ManagedConnectorProvider[];
@@ -7288,21 +7290,56 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           }
           if (name === "attach_file") {
+            const fromT3 = args.t3ThreadId !== undefined || args.t3AttachmentId !== undefined;
             const filePath = String(args.path ?? "");
+            const readAttachment = async () => {
+              if (!fromT3) {
+                if (!filePath)
+                  return { error: "Provide the path of the workspace file to attach." };
+                const workspace = await readWorkspaceFile(deps, {
+                  context,
+                  computer: () => runComputer.get(),
+                  computerMode,
+                  botId: bot.id,
+                  filePath,
+                });
+                return { ...workspace, attachment: undefined };
+              }
+              if (args.path !== undefined || args.t3ThreadId === undefined) {
+                return { error: "Pass path for a workspace file, or t3ThreadId for T3." };
+              }
+              if (!deps.t3Attachments) return { error: "T3 attachment access is not configured." };
+              const artifacts = deps.artifacts;
+              if (
+                args.t3AttachmentId !== undefined &&
+                (isBackgroundRunTrigger(run.trigger) || !artifacts)
+              ) {
+                return { error: "Attachments cannot be sent in this run." };
+              }
+              const result = await deps.t3Attachments({
+                spaceId: run.spaceId,
+                userId: run.userId,
+                botId: bot.id,
+                threadId: run.threadId,
+                t3ThreadId: args.t3ThreadId,
+                t3AttachmentId: args.t3AttachmentId,
+                signal: context.signal,
+              });
+              if (!("bytes" in result)) return result;
+              if (!artifacts) return { error: "Artifact storage is unavailable." };
+              return { ...result, artifacts };
+            };
             const failAttach = async (error: string) => {
+              if (fromT3) return finish({ error });
               await recordComputerAction("attach_file", filePath, { error });
               return finish({ error, path: filePath });
             };
-            const read = await readWorkspaceFile(deps, {
-              context,
-              computer: () => runComputer.get(),
-              computerMode,
-              botId: bot.id,
-              filePath,
-            });
-            if ("error" in read) return failAttach(read.error);
-            const bytes = read.bytes;
             try {
+              const read = await readAttachment();
+              if ("error" in read && read.error) return failAttach(read.error);
+              if (!("bytes" in read) || !read.bytes) return finish(read);
+              const source = read.attachment;
+              if (fromT3) context.signal.throwIfAborted();
               const attached = await attachWorkspaceFileToThread(
                 { prisma: deps.prisma, artifacts: read.artifacts },
                 {
@@ -7311,18 +7348,28 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   botId: bot.id,
                   groupId: thread.groupId ?? undefined,
                   runId: run.id,
-                  filePath,
-                  bytes,
+                  filePath: source?.name ?? filePath,
+                  mimeType: source?.mimeType,
+                  bytes: read.bytes,
                   operationId: executionId,
                   name: typeof args.name === "string" ? args.name : undefined,
                   description: typeof args.description === "string" ? args.description : undefined,
                 },
               );
               await publishMessage(deps, run, "bot", [attached.block]);
+              if (source) {
+                return finish({ ok: true, artifactId: attached.artifactId, name: source.name });
+              }
               await recordComputerAction("attach_file", filePath);
               return finish({ ok: true, artifactId: attached.artifactId, path: filePath });
             } catch (error) {
-              return failAttach(error instanceof Error ? error.message : "could not attach file");
+              return failAttach(
+                fromT3
+                  ? "Could not attach the T3 file to this chat. Retry the attachment."
+                  : error instanceof Error
+                    ? error.message
+                    : "could not attach file",
+              );
             }
           }
           if (name === "shell") {
@@ -10155,7 +10202,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
               (args.bot_id === undefined ||
                 args.bot_id === null ||
                 String(args.bot_id).trim() === "");
-            if (toolResultTaintsRun(name) && !ownProfile) trust.state.tainted = true;
+            const t3Attachment = name === "attach_file" && args.t3ThreadId !== undefined;
+            if ((toolResultTaintsRun(name) && !ownProfile) || t3Attachment)
+              trust.state.tainted = true;
           }
         };
 

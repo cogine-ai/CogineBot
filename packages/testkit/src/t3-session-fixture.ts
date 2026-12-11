@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { AgentRunRequest, ScriptedTurn } from "@rakazo/adapter-kit";
 import { parseT3SessionLink, t3SessionLink } from "@rakazo/contracts";
+import {
+  t3FixtureAssetPath,
+  t3FixtureAttachmentId,
+  t3FixtureAttachmentName,
+  t3FixtureToken,
+} from "./t3-attachment-fixture.js";
 
 const host = "t3-session.example.test";
 const environmentId = "00000000-0000-4000-8000-000000000001";
@@ -14,6 +21,24 @@ function fixtureThreadId(projectId: string): string {
 }
 
 export function t3SessionScript(request: AgentRunRequest): ScriptedTurn[] | undefined {
+  const attachmentLink = /^Post the preview from (\S+)/.exec(request.prompt)?.[1];
+  const attachmentSession = attachmentLink ? parseT3SessionLink(attachmentLink) : undefined;
+  if (attachmentSession) {
+    return [
+      {
+        toolCalls: [
+          {
+            name: "attach_file",
+            args: {
+              t3ThreadId: attachmentSession.threadId,
+              t3AttachmentId: t3FixtureAttachmentId,
+            },
+          },
+        ],
+        complete: true,
+      },
+    ];
+  }
   const sharedLink = /Show this session (\S+)/.exec(request.prompt)?.[1];
   if (sharedLink && parseT3SessionLink(sharedLink)) {
     return [{ assistant: `Here is the [T3 session](${sharedLink}).`, complete: true }];
@@ -39,7 +64,8 @@ export function t3SessionScript(request: AgentRunRequest): ScriptedTurn[] | unde
   ];
 }
 
-export function t3SessionFixture() {
+export function t3SessionFixture(attachmentOrigin?: string) {
+  const preview = attachmentOrigin ? readFileSync("apps/web/public/t3-code.png") : undefined;
   const sessions = new Map<
     string,
     {
@@ -62,7 +88,39 @@ export function t3SessionFixture() {
 
   return (input: RequestInfo | URL, init?: RequestInit): Response | undefined => {
     const url = new URL(input instanceof Request ? input.url : input);
-    if (url.hostname !== host && new Headers(init?.headers).get("host") !== host) return undefined;
+    const headers = new Headers(init?.headers);
+    if (preview && url.origin === attachmentOrigin && init?.method === "GET") {
+      if (url.pathname === "/.well-known/t3/environment") return Response.json({ environmentId });
+      if (url.pathname === t3FixtureAssetPath) return new Response(new Uint8Array(preview));
+      const transcript = /^\/api\/orchestration\/threads\/([^/]+)\/transcript$/.exec(url.pathname);
+      if (transcript && headers.get("authorization") === `Bearer ${t3FixtureToken}`) {
+        const threadId = decodeURIComponent(transcript[1]!);
+        if (sessions.has(threadId)) {
+          return Response.json({
+            threadId,
+            items: [
+              {
+                sourceThreadId: threadId,
+                visibility: "local",
+                item: {
+                  type: "assistant_message",
+                  attachments: [
+                    {
+                      id: t3FixtureAttachmentId,
+                      name: t3FixtureAttachmentName,
+                      mimeType: "image/png",
+                      sizeBytes: preview.byteLength,
+                    },
+                  ],
+                },
+              },
+            ],
+          });
+        }
+      }
+    }
+    if (url.origin !== attachmentOrigin && url.hostname !== host && headers.get("host") !== host)
+      return undefined;
     const body = init?.body;
     if (init?.method === "GET" || init?.method === "DELETE")
       return new Response(null, { status: 405 });

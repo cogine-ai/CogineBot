@@ -169,6 +169,18 @@ T3 config changes. Set `T3_EVENTS_TOKEN_FILE` and `T3_EVENTS_ORIGIN` in both
 processes to provide the catalog to API runs and to worker runs before there are
 any watched threads. `T3_DEFAULT_THINKING_EFFORT` defaults to `high`.
 
+### Chat attachments
+
+A Bot can use `attach_file` with a bound `t3ThreadId` to list recent native
+attachments, then add `t3AttachmentId` to post a file in the same chat. The
+server checks the Bot and chat binding and rechecks the enabled MCP grant
+with `t3_thread_read` before retrieving metadata or file contents.
+
+Both API and worker use `T3_EVENTS_ORIGIN` and `T3_EVENTS_TOKEN_FILE` for
+the T3 environment's read-only transcript and signed attachment APIs. The
+origin must match the MCP registration and serve the session locally.
+The file uses the standard chat attachment types and 10 MiB limit.
+
 ### Check timers
 
 Checks are a fallback for long executor silence; the end of a run and blocking

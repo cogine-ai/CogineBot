@@ -205,6 +205,7 @@ export * from "./smtp-email.js";
 export * from "./standing-precheck.js";
 export * from "./stripe-billing.js";
 export { SupermemoryMemoryProvider } from "./supermemory-memory-provider.js";
+export * from "./t3-attachment-source.js";
 export * from "./t3-session.js";
 export * from "./t3-shell-stream.js";
 export * from "./t3-thread-binding.js";

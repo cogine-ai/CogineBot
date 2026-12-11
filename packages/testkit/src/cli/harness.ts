@@ -5,6 +5,7 @@ import path from "node:path";
 import { loadRootEnv } from "@rakazo/core/node/load-root-env";
 import type { runAsSystem as RunAsSystem } from "@rakazo/db";
 import type { createApp } from "../../../../apps/api/src/app.ts";
+import { startT3AttachmentFixture } from "../t3-attachment-fixture.js";
 import { t3SessionFixture } from "../t3-session-fixture.js";
 import { startHarnessDatabase } from "./harness-database.js";
 import { runProcess } from "./process.js";
@@ -218,6 +219,7 @@ async function main() {
     process.on("SIGTERM", onTerminate);
   }
   let database: Awaited<ReturnType<typeof startHarnessDatabase>> | undefined;
+  let t3Attachments: Awaited<ReturnType<typeof startT3AttachmentFixture>> | undefined;
   try {
     database = await startHarnessDatabase(e2e, ci, process.env, signal);
     signal?.throwIfAborted();
@@ -424,7 +426,12 @@ async function main() {
       sandboxProvider === "fake" && agentRuntime === "scripted"
         ? (await import("../run-status-fixture.js")).runStatusFixture()
         : undefined;
-    const t3Fixture = t3SessionFixture();
+    if (scriptedFixture && (!e2eSpec || new RegExp(e2eSpec).test("t3-session.spec.ts"))) {
+      t3Attachments = await startT3AttachmentFixture();
+      process.env.T3_EVENTS_ORIGIN = t3Attachments.origin;
+      process.env.T3_EVENTS_TOKEN_FILE = t3Attachments.tokenFile;
+    }
+    const t3Fixture = t3SessionFixture(t3Attachments?.origin);
     const handles = await createApp({
       ...scriptedFixture,
       mcpAllowPrivateEndpoint: true,
@@ -482,6 +489,7 @@ async function main() {
           VERIFY_ISOLATED_DATABASE: database.name,
           // Pin English so e2e selectors match source messages regardless of runner locale.
           VITE_DEFAULT_UI_LOCALE: "en",
+          E2E_T3_ATTACHMENT_ORIGIN: t3Attachments?.origin,
         };
         if (container) {
           await runProcess(
@@ -576,10 +584,14 @@ async function main() {
     });
   } finally {
     try {
-      await database?.stop();
+      await t3Attachments?.stop();
     } finally {
-      process.off("SIGINT", onInterrupt);
-      process.off("SIGTERM", onTerminate);
+      try {
+        await database?.stop();
+      } finally {
+        process.off("SIGINT", onInterrupt);
+        process.off("SIGTERM", onTerminate);
+      }
     }
   }
 }

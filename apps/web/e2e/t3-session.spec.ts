@@ -2,6 +2,44 @@ import { expect, test } from "@playwright/test";
 import type { McpServer } from "@rakazo/contracts";
 import { activeBotId, captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
 
+test("posts a T3 session's native image directly into the Bot chat", async ({ page }, testInfo) => {
+  const origin = process.env.E2E_T3_ATTACHMENT_ORIGIN;
+  test.skip(!origin, "Requires the scripted T3 attachment fixture");
+  await signup(page, `t3-attachment-${Date.now()}@rakazo.test`, "password12", "Demo");
+  await completeOnboarding(page);
+  await rpc(page, "bots/update", { botId: activeBotId(page), name: "Developer" });
+  const server = await rpc<McpServer>(page, "mcp/servers/create", {
+    slug: "t3-fixture",
+    name: "T3 fixture",
+    transport: "streamable_http",
+    endpoint: `${origin}/mcp`,
+  });
+  await rpc(page, "mcp/servers/setTools", {
+    id: server.id,
+    revision: server.revision,
+    allowAllTools: false,
+    allowedTools: ["t3_thread_launch", "t3_thread_read"],
+  });
+  await page.reload();
+  const composer = page.getByRole("combobox", { name: "Message Developer" });
+  await composer.fill("Run the import report fixture.");
+  await composer.press("Enter");
+  const link = page.getByRole("link", { name: /View the T3 session/ });
+  await expect(link).toBeVisible();
+  const href = await link.getAttribute("href");
+  await composer.fill(`Post the preview from ${href}`);
+  await composer.press("Enter");
+  const image = page.getByRole("img", { name: "preview.png" });
+  await expect(image).toBeVisible();
+  await expect
+    .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth))
+    .toBeGreaterThan(0);
+  await expect(page.getByText("Post the preview from", { exact: false })).toBeVisible();
+  await captureScreenshot(page, testInfo, "t3-session-attachment");
+  await page.reload();
+  await expect(page.getByRole("img", { name: "preview.png" })).toBeVisible();
+});
+
 for (const { colorScheme, idFormat, prompt, threadSegment } of [
   {
     colorScheme: "light",
