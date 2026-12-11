@@ -1,5 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { SpaceMemoryConfig, UsageSummary } from "@rakazo/contracts";
+import type { SpaceMemoryConfig } from "@rakazo/contracts";
 import { Button, Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
 import {
   Brain,
@@ -31,7 +31,6 @@ import {
   ComputerSettingsPanel,
   GeneralSettingsPanels,
   UpdatesSettingsPanel,
-  UsageSettingsPanel,
 } from "./AccountSettingsOverlay";
 import { BillingSettingsPanel } from "./BillingSettingsPanel";
 import { MemorySettingsOverlay } from "./MemorySettingsOverlay";
@@ -41,6 +40,7 @@ import { ModelSettingsTitle } from "./ModelSettingsTitle";
 import type { IntegrationView } from "./PluginsOverlay";
 import { PluginsOverlay } from "./PluginsOverlay";
 import { BotCredentialsSection } from "./shell/bot-credentials";
+import { UsageSettingsPanel } from "./UsageSettingsPanel";
 import { VoiceSettingsOverlay } from "./VoiceSettingsOverlay";
 
 export type SettingsSection =
@@ -75,8 +75,6 @@ export function SettingsOverlay({
   name,
   timezone,
   onTimezoneChange,
-  usage,
-  onUsageOpen,
   initialSection = "general",
   onSectionChange,
   isDeploymentOwner = false,
@@ -105,8 +103,6 @@ export function SettingsOverlay({
   name: string;
   timezone?: string | null;
   onTimezoneChange?: (timezone: string) => Promise<void>;
-  usage?: UsageSummary | null;
-  onUsageOpen: () => void;
   initialSection?: SettingsSection;
   onSectionChange?: (section: SettingsSection) => void;
   isDeploymentOwner?: boolean;
@@ -207,11 +203,8 @@ export function SettingsOverlay({
   useEffect(() => () => window.clearTimeout(recoveryHoldTimer.current), []);
 
   useEffect(() => {
-    if (section === "usage") {
-      onUsageOpen();
-      usageRef.current?.focus();
-    }
-  }, [section, onUsageOpen]);
+    if (section === "usage") usageRef.current?.focus();
+  }, [section]);
 
   const navItems: NavItem[] = [
     { id: "general", label: t`General`, icon: Settings },
@@ -419,7 +412,7 @@ export function SettingsOverlay({
                 />
               ) : null}
               {section === "usage" ? (
-                <UsageSettingsPanel usage={usage} panelRef={usageRef} />
+                <UsageSettingsPanel key={ownerKey} timezone={timezone} panelRef={usageRef} />
               ) : null}
               {section === "computer" && showComputer ? (
                 <ComputerSettingsPanel

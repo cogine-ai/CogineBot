@@ -3294,6 +3294,7 @@ msgstr "आवाज़ प्रोवाइडर्स लोड हो र�
 #: src/pages/PeerMessagesOverlay.tsx
 #: src/pages/RoutineRunHistory.tsx
 #: src/pages/Shell.tsx
+#: src/pages/UsageSettingsPanel.tsx
 msgid "Loading…"
 msgstr "लोड हो रहा है…"
 
@@ -3562,10 +3563,6 @@ msgstr "मॉडल की सीमा पूरी हो गई है। {t
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Model options"
 msgstr "मॉडल विकल्प"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Model spend uses your provider keys."
-msgstr "मॉडल का खर्च आपकी प्रोवाइडर कुंजियों से होता है।"
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Model updated."
@@ -4573,6 +4570,7 @@ msgstr ""
 #: src/pages/Auth.tsx
 #: src/pages/ModelBackupsSettings.tsx
 #: src/pages/Shell.tsx
+#: src/pages/UsageSettingsPanel.tsx
 msgid "Retry"
 msgstr "फिर कोशिश करें"
 
@@ -5463,10 +5461,6 @@ msgstr "प्रति:"
 #: src/pages/shell/chat-context.tsx
 msgid "Today"
 msgstr "आज"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Token totals missing for {missing} of {calls} model calls"
-msgstr "{calls} में से {missing} मॉडल कॉल के कुल टोकन दर्ज नहीं हैं"
 
 #: src/components/integrations/McpToolAccess.tsx
 msgid "Tool access"
@@ -8240,14 +8234,6 @@ msgstr "{failures, plural, other {# विफल}}"
 msgid "Theme"
 msgstr "थीम"
 
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Runs"
-msgstr "रन"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Tokens"
-msgstr "टोकन"
-
 #: src/pages/BillingSettingsPanel.tsx
 msgid "Price"
 msgstr "मूल्य"
@@ -8267,3 +8253,31 @@ msgstr "हेडर"
 msgctxt "computer takeover"
 msgid "Needs you"
 msgstr "Needs you"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Could not load usage records"
+msgstr "उपयोग रिकॉर्ड लोड नहीं हो सके"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Load earlier"
+msgstr "पुराने रिकॉर्ड लोड करें"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "No usage records"
+msgstr "कोई उपयोग रिकॉर्ड नहीं"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Not recorded"
+msgstr "दर्ज नहीं है"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Target model"
+msgstr "लक्षित मॉडल"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Time"
+msgstr "समय"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Total tokens"
+msgstr "कुल टोकन"

@@ -3294,6 +3294,7 @@ msgstr "Ses sağlayıcıları yükleniyor…"
 #: src/pages/PeerMessagesOverlay.tsx
 #: src/pages/RoutineRunHistory.tsx
 #: src/pages/Shell.tsx
+#: src/pages/UsageSettingsPanel.tsx
 msgid "Loading…"
 msgstr "Yükleniyor…"
 
@@ -3562,10 +3563,6 @@ msgstr "Model sınırına ulaşıldı. {time} saatinde devam edilecek."
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Model options"
 msgstr "Model seçenekleri"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Model spend uses your provider keys."
-msgstr "Model harcaması senin sağlayıcı anahtarlarını kullanır."
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Model updated."
@@ -4573,6 +4570,7 @@ msgstr ""
 #: src/pages/Auth.tsx
 #: src/pages/ModelBackupsSettings.tsx
 #: src/pages/Shell.tsx
+#: src/pages/UsageSettingsPanel.tsx
 msgid "Retry"
 msgstr "Yeniden dene"
 
@@ -5463,10 +5461,6 @@ msgstr "Kime:"
 #: src/pages/shell/chat-context.tsx
 msgid "Today"
 msgstr "Bugün"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Token totals missing for {missing} of {calls} model calls"
-msgstr "{calls} model çağrısının {missing} tanesinde toplam token sayısı yok"
 
 #: src/components/integrations/McpToolAccess.tsx
 msgid "Tool access"
@@ -8240,14 +8234,6 @@ msgstr "{failures, plural, other {# başarısız}}"
 msgid "Theme"
 msgstr "Tema"
 
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Runs"
-msgstr "Çalıştırmalar"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Tokens"
-msgstr "Belirteçler"
-
 #: src/pages/BillingSettingsPanel.tsx
 msgid "Price"
 msgstr "Fiyat"
@@ -8267,3 +8253,31 @@ msgstr "Başlık"
 msgctxt "computer takeover"
 msgid "Needs you"
 msgstr "Needs you"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Could not load usage records"
+msgstr "Kullanım kayıtları yüklenemedi"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Load earlier"
+msgstr "Öncekileri yükle"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "No usage records"
+msgstr "Kullanım kaydı yok"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Not recorded"
+msgstr "Kaydedilmedi"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Target model"
+msgstr "Hedef model"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Time"
+msgstr "Zaman"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Total tokens"
+msgstr "Toplam token"

@@ -386,7 +386,6 @@ it("keeps a pending memory save scoped while allowing navigation", async () => {
         currentSpaceId="space-a"
         ownerKey="account-a/session-1"
         onSpaceChange={() => undefined}
-        onUsageOpen={() => undefined}
         onMemoryConfigChange={() => undefined}
         onClose={() => undefined}
         initialSection="memory"
@@ -424,7 +423,6 @@ it("refreshes the reopened Memory pane after a detached save settles", async () 
         space={{ id: "space-a", name: "Alpha" }}
         currentSpaceId="space-a"
         ownerKey="account-a/session-1"
-        onUsageOpen={() => undefined}
         memoryReloadRevision={revision}
         onMemoryConfigChange={saved}
         onDetachedMemorySaveSettled={() => setRevision((value) => value + 1)}

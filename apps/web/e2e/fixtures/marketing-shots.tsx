@@ -523,7 +523,6 @@ function SubscriptionShot() {
         onAvatarStyleChange={async () => undefined}
         memoryConfig={null}
         onMemoryConfigChange={() => undefined}
-        onUsageOpen={() => undefined}
         onClose={() => undefined}
       />
     </main>

@@ -1076,6 +1076,21 @@ export const UsageRecordSchema = z.object({
   createdAt: z.string(),
 });
 
+const UsageListRecordSchema = UsageRecordSchema.pick({
+  id: true,
+  provider: true,
+  model: true,
+}).extend({
+  createdAt: z.iso.datetime({ precision: 3 }),
+  totalTokens: z.number().int().nullable(),
+});
+export const UsageRecordsCursorSchema = UsageListRecordSchema.pick({ createdAt: true, id: true });
+export const UsageRecordsPageSchema = z.object({
+  records: z.array(UsageListRecordSchema),
+  nextCursor: UsageRecordsCursorSchema.nullable(),
+});
+export type UsageRecordsPage = z.infer<typeof UsageRecordsPageSchema>;
+
 export const UsageSummarySchema = z.object({
   inputTokens: z.number().nullable(),
   outputTokens: z.number().nullable(),

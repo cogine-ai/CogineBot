@@ -1833,6 +1833,40 @@ export function createRouter(deps: RouterDeps) {
           createdAt: row.createdAt.toISOString(),
         }));
       }),
+      records: authed.usage.records.handler(async ({ context, input }) => {
+        const before = input.cursor && {
+          createdAt: new Date(input.cursor.createdAt),
+          id: input.cursor.id,
+        };
+        const pageSize = 50;
+        const rows = await deps.prisma.usageRecord.findMany({
+          where: {
+            spaceId: context.actor.spaceId,
+            userId: context.actor.userId,
+            ...(before
+              ? {
+                  OR: [
+                    { createdAt: { lt: before.createdAt } },
+                    { createdAt: before.createdAt, id: { lt: before.id } },
+                  ],
+                }
+              : {}),
+          },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: pageSize + 1,
+          select: { id: true, model: true, provider: true, createdAt: true, totalTokens: true },
+        });
+        const records = rows.slice(0, pageSize).map((row) => ({
+          ...row,
+          createdAt: row.createdAt.toISOString(),
+        }));
+        const last = records.at(-1);
+        return {
+          records,
+          nextCursor:
+            rows.length > pageSize && last ? { createdAt: last.createdAt, id: last.id } : null,
+        };
+      }),
       summary: authed.usage.summary.handler(async ({ context }) => {
         const [result, runGroups] = await Promise.all([
           deps.prisma.usageRecord.aggregate({

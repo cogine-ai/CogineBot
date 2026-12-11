@@ -3294,6 +3294,7 @@ msgstr "음성 서비스를 불러오는 중…"
 #: src/pages/PeerMessagesOverlay.tsx
 #: src/pages/RoutineRunHistory.tsx
 #: src/pages/Shell.tsx
+#: src/pages/UsageSettingsPanel.tsx
 msgid "Loading…"
 msgstr "불러오는 중…"
 
@@ -3562,10 +3563,6 @@ msgstr "모델 한도에 도달했습니다. {time}에 다시 시작합니다."
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Model options"
 msgstr "모델 선택지"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Model spend uses your provider keys."
-msgstr "모델 사용 비용은 연결한 서비스의 API 키로 청구됩니다."
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Model updated."
@@ -4573,6 +4570,7 @@ msgstr ""
 #: src/pages/Auth.tsx
 #: src/pages/ModelBackupsSettings.tsx
 #: src/pages/Shell.tsx
+#: src/pages/UsageSettingsPanel.tsx
 msgid "Retry"
 msgstr "다시 시도"
 
@@ -5463,10 +5461,6 @@ msgstr "받는 사람:"
 #: src/pages/shell/chat-context.tsx
 msgid "Today"
 msgstr "오늘"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Token totals missing for {missing} of {calls} model calls"
-msgstr "모델 호출 {calls}건 중 {missing}건에 전체 토큰 수가 없습니다"
 
 #: src/components/integrations/McpToolAccess.tsx
 msgid "Tool access"
@@ -8240,14 +8234,6 @@ msgstr "{failures, plural, other {#개 실패}}"
 msgid "Theme"
 msgstr "테마"
 
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Runs"
-msgstr "실행"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Tokens"
-msgstr "토큰"
-
 #: src/pages/BillingSettingsPanel.tsx
 msgid "Price"
 msgstr "가격"
@@ -8267,3 +8253,31 @@ msgstr "헤더"
 msgctxt "computer takeover"
 msgid "Needs you"
 msgstr "Needs you"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Could not load usage records"
+msgstr "사용량 기록을 불러올 수 없습니다"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Load earlier"
+msgstr "이전 기록 불러오기"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "No usage records"
+msgstr "사용량 기록이 없습니다"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Not recorded"
+msgstr "기록되지 않음"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Target model"
+msgstr "대상 모델"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Time"
+msgstr "시간"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Total tokens"
+msgstr "총 토큰"

@@ -1,6 +1,6 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import type { McpServer } from "@rakazo/contracts";
+import type { McpServer, UsageRecordsPage } from "@rakazo/contracts";
 import {
   activeBotId,
   captureScreenshot,
@@ -10,32 +10,84 @@ import {
   signup,
 } from "./helpers";
 
-for (const totalTokens of [201, null]) {
-  test(`usage shows ${totalTokens === null ? "unknown" : "complete"} token totals`, async ({
-    page,
-  }, testInfo) => {
-    await page.route("**/rpc/usage/summary", (route) =>
-      route.fulfill({
-        json: { json: { runs: 2, inputTokens: 10, outputTokens: 1, totalTokens } },
-      }),
-    );
-    const stamp = Date.now();
-    await signup(page, `usage-total-${stamp}@rakazo.test`, "password12", "Usage totals");
-    await completeOnboarding(page);
-    await openUserSettings(page, "usage");
-    const usage = page.getByTestId("usage-settings");
-    await expect(usage.getByText("Runs", { exact: true })).toBeVisible();
-    await expect(usage.getByText("2", { exact: true })).toBeVisible();
-    if (totalTokens === null)
-      await expect(usage.getByText("Tokens", { exact: true })).toHaveCount(0);
-    else await expect(usage.getByText(String(totalTokens), { exact: true })).toBeVisible();
-    await captureScreenshot(
-      page,
-      testInfo,
-      totalTokens === null ? "usage-unknown-total" : "usage-complete-total",
-    );
+test("usage retries failed pages and discards a pending page on Space change", async ({ page }) => {
+  await signup(page, `usage-states-${Date.now()}@rakazo.test`, "password12", "Usage states");
+  await completeOnboarding(page);
+  const second = await rpc<{ id: string }>(page, "spaces/create", { name: "Empty usage space" });
+  const initial = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<void>();
+  const oldResponse = Promise.withResolvers<void>();
+  const oldResponseSent = Promise.withResolvers<void>();
+  const date = "2026-04-03T13:20:00.000Z";
+  const newest = {
+    id: "latest",
+    createdAt: date,
+    provider: "Example provider",
+    model: "Latest model",
+    totalTokens: 31,
+  };
+  const earlier = { ...newest, id: "earlier", model: "Earlier model" };
+  let attempts = 0;
+  await page.route("**/rpc/usage/records", async (route) => {
+    const send = (json: UsageRecordsPage) => route.fulfill({ json: { json } });
+    const unavailable = () => route.fulfill({ status: 503, body: "" });
+    if (route.request().headers()["x-rakazo-space-id"] === second.id) {
+      expect(route.request().postDataJSON().json).toEqual({});
+      return send({ records: [], nextCursor: null });
+    }
+    attempts++;
+    const cursor = route.request().postDataJSON().json.cursor;
+    if (attempts === 1) {
+      await initial.promise;
+      return unavailable();
+    }
+    if (attempts === 2) {
+      expect(cursor).toBeUndefined();
+      return send({ records: [newest], nextCursor: { id: newest.id, createdAt: date } });
+    }
+    if (attempts === 3 || attempts === 4) {
+      expect(cursor).toEqual({ id: newest.id, createdAt: date });
+      if (attempts === 3) return unavailable();
+      return send({ records: [earlier], nextCursor: { id: earlier.id, createdAt: date } });
+    }
+    expect(cursor).toEqual({ id: earlier.id, createdAt: date });
+    pending.resolve();
+    await oldResponse.promise;
+    await send({ records: [{ ...earlier, id: "stale", model: "Stale model" }], nextCursor: null });
+    oldResponseSent.resolve();
   });
-}
+
+  await openUserSettings(page, "usage");
+  const usage = page.getByTestId("usage-settings");
+  await expect(usage.getByRole("status")).toHaveText("Loading…");
+  initial.resolve();
+  await expect(usage.getByRole("alert")).toHaveText("Could not load usage records");
+  await usage.getByRole("button", { name: "Retry" }).click();
+  await expect(usage.getByText(newest.model)).toBeVisible();
+
+  await usage.getByRole("button", { name: "Load earlier" }).click();
+  await expect(usage.getByRole("alert")).toBeVisible();
+  await expect(usage.getByText(newest.model)).toBeVisible();
+  await usage.getByRole("button", { name: "Retry" }).click();
+  await expect(usage.getByText(earlier.model)).toBeVisible();
+  await expect(usage.getByRole("alert")).toHaveCount(0);
+
+  await usage.getByRole("button", { name: "Load earlier" }).click();
+  await pending.promise;
+  // Simulate the storage notification sent to an open Settings window by another tab.
+  await page.evaluate((spaceId) => {
+    const key = "rakazo:space-id";
+    const oldValue = localStorage.getItem(key);
+    localStorage.setItem(key, spaceId);
+    window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue: spaceId }));
+  }, second.id);
+  await expect(usage.getByText("No usage records")).toBeVisible();
+  await expect(usage.getByRole("table")).toHaveCount(0);
+  oldResponse.resolve();
+  await oldResponseSent.promise;
+  await expect(usage.getByText("Stale model")).toHaveCount(0);
+  await expect(usage.getByText("No usage records")).toBeVisible();
+});
 
 test("settings shell is two-pane and deep-links Models Memory Voice Usage", async ({
   page,
@@ -179,11 +231,17 @@ for (const theme of ["light", "dark"] as const) {
       cancelAtPeriodEnd: false,
       hasCustomer: true,
     });
-    await fixture("usage/summary", {
-      runs: 42,
-      inputTokens: 120000,
-      outputTokens: 63920,
-      totalTokens: 183920,
+    await fixture("usage/records", {
+      records: [
+        {
+          id: "sample-usage",
+          provider: "Example provider",
+          model: "Example model",
+          createdAt: date,
+          totalTokens: 183920,
+        },
+      ],
+      nextCursor: null,
     });
     await fixture("messaging/status", {
       enabled: true,

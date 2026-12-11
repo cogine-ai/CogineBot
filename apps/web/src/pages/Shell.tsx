@@ -30,7 +30,6 @@ import type {
   TaughtSkill,
   ThreadMessage,
   ThreadSnapshot,
-  UsageSummary,
   VoiceStatus,
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
@@ -1069,13 +1068,6 @@ export function ShellPage() {
       cancelled = true;
     };
   }, [session.data?.user]);
-  const [usage, setUsage] = useState<UsageSummary | null>(null);
-  const refreshUsage = useCallback(() => {
-    void rpc.usage
-      .summary()
-      .then(setUsage)
-      .catch(() => undefined);
-  }, []);
   const autoBooted = useRef<string | null>(null);
   const routineSavePending = useRef(false);
   const webhookSecretProvisionRef = useRef(new Map<string, Promise<string>>());
@@ -8779,8 +8771,6 @@ export function ShellPage() {
             email={session.data?.user.email}
             timezone={bootstrapMe?.timezone}
             onTimezoneChange={bootstrapMe?.timezone !== undefined ? saveAccountTimezone : undefined}
-            usage={usage}
-            onUsageOpen={refreshUsage}
             initialSection={settingsSection}
             onSectionChange={setSettingsSection}
             isDeploymentOwner={bootstrapMe?.isDeploymentOwner === true}
