@@ -2172,22 +2172,17 @@ describe("Run progress delivery", () => {
     }
   });
 
-  it("shares the minute boundary and three-message budget across narration and parallel tools", async () => {
-    const startedAt = new Date("2026-01-01T00:00:00Z");
-    let now = startedAt.getTime() + 59_999;
-    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  it("publishes immediately and caps narration and parallel updates together", async () => {
     const published = publication();
     try {
-      const f = fixture({ builtin: true, startedAt });
+      const f = fixture({ builtin: true, startedAt: new Date() });
       f.runtimeRun.mockImplementation(async function* (request) {
         const send = (id: string) =>
           request.executeTool!("message_user", { message: `Update ${id}` }, id);
-        f.results.push(await send("too-soon"));
-        yield { type: "text", text: "A".repeat(80) };
-        yield { type: "tool", name: "list_files", args: {}, executionId: "list-early" };
-        now += 1;
+        f.results.push(await send("opening"));
+        expect(published).toHaveBeenCalledOnce();
         yield { type: "text", text: "Found the input." };
-        yield { type: "tool", name: "list_files", args: {}, executionId: "list-late" };
+        yield { type: "tool", name: "list_files", args: {}, executionId: "list" };
         f.results.push(...(await Promise.all([send("one"), send("two"), send("three")])));
         f.results.push(await send("one"));
         yield { type: "text", text: "Here is the complete result." };
@@ -2196,29 +2191,17 @@ describe("Run progress delivery", () => {
       await f.run();
 
       expect(f.results).toMatchObject([
+        { ok: true },
+        { ok: true },
         { sent: false },
-        { ok: true },
-        { ok: true },
         { sent: false },
         { ok: true },
       ]);
       expect(published.mock.calls.map((call) => call[3])).toEqual([
+        [{ kind: "text", text: "Update opening" }],
         [{ kind: "text", text: "Found the input." }],
         [{ kind: "text", text: "Update one" }],
-        [{ kind: "text", text: "Update two" }],
       ]);
-      expect(f.append).toHaveBeenCalledWith(
-        expect.objectContaining({
-          lease: { owner: "worker-1", fence: 1 },
-          type: "thread.progress",
-          payload: {
-            reset: true,
-            text: `${"A".repeat(59)}…`,
-            activity: true,
-            narrationStatus: true,
-          },
-        }),
-      );
       expect(f.finalizeRun).toHaveBeenCalledWith(
         expect.objectContaining({
           outcome: "completed",
@@ -2227,32 +2210,96 @@ describe("Run progress delivery", () => {
       );
     } finally {
       published.mockRestore();
-      clock.mockRestore();
     }
   });
 
-  it("reserves an immediate answer for granted steering and does not reset for ordinary steering", async () => {
+  it("publishes one durable update when narration accompanies message_user", async () => {
+    const published = publication();
+    const opening = "I'll check the source.";
+    try {
+      const f = fixture({ builtin: true, startedAt: new Date() });
+      f.runtimeRun.mockImplementation(async function* (request) {
+        yield { type: "text", text: opening };
+        f.results.push(await request.executeTool!("message_user", { message: opening }, "opening"));
+        yield { type: "done", text: "The source is current." };
+      });
+      await f.run();
+      expect(f.results).toEqual([{ ok: true }]);
+      expect(published.mock.calls.map((call) => call[3])).toEqual([
+        [{ kind: "text", text: opening }],
+      ]);
+    } finally {
+      published.mockRestore();
+    }
+  });
+
+  it("keeps a terminal-only reply after an explicit progress message", async () => {
     const published = publication();
     try {
       const f = fixture({ builtin: true, startedAt: new Date() });
       f.runtimeRun.mockImplementation(async function* (request) {
-        yield { type: "steered" };
-        f.results.push(await request.executeTool!("message_user", { message: "Blocked" }, "other"));
+        await request.executeTool!(
+          "message_user",
+          { message: "I will run the checks." },
+          "opening",
+        );
+        yield { type: "done", text: "The checks passed." };
+      });
+      await f.run();
+      expect(published).toHaveBeenCalledOnce();
+      expect(f.finalizeRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          outcome: "completed",
+          blocks: expect.arrayContaining([{ kind: "text", text: "The checks passed." }]),
+        }),
+      );
+    } finally {
+      published.mockRestore();
+    }
+  });
+
+  it("redacts a protected value split by a line break in an explicit update", async () => {
+    const published = publication();
+    try {
+      const f = fixture({ builtin: true, startedAt: new Date(), secrets: ["synthetic secret"] });
+      f.runtimeRun.mockImplementation(async function* (request) {
+        await request.executeTool!(
+          "message_user",
+          { message: "Checking synthetic\nsecret." },
+          "opening",
+        );
+        yield { type: "done", text: "" };
+      });
+      await f.run();
+      expect(published.mock.calls.map((call) => call[3])).toEqual([
+        [{ kind: "text", text: "Checking [redacted]." }],
+      ]);
+    } finally {
+      published.mockRestore();
+    }
+  });
+
+  it("does not grant extra progress messages when the owner steers a run", async () => {
+    const published = publication();
+    try {
+      const f = fixture({ builtin: true, startedAt: new Date() });
+      f.runtimeRun.mockImplementation(async function* (request) {
+        const send = (message: string) =>
+          request.executeTool!("message_user", { message }, message);
+        f.results.push(await send("I started the work."));
+        f.results.push(await send("The first check passed."));
         yield { type: "text", text: "The previous work is still in progress." };
         yield { type: "steered", progressResetAt: new Date() };
-        yield { type: "text", text: "Checking your new instruction." };
-        f.results.push(
-          await request.executeTool!("message_user", { message: "Yes, I will adjust." }, "owner"),
-        );
-        f.results.push(
-          await request.executeTool!("message_user", { message: "Too soon again" }, "next"),
-        );
+        f.results.push(await send("Yes, I will adjust."));
+        f.results.push(await send("I have another update."));
         yield { type: "text", text: "Adjusted result." };
         yield { type: "done", text: "Adjusted result." };
       });
       await f.run();
-      expect(f.results).toMatchObject([{ sent: false }, { ok: true }, { sent: false }]);
+      expect(f.results).toMatchObject([{ ok: true }, { ok: true }, { ok: true }, { sent: false }]);
       expect(published.mock.calls.map((call) => call[3])).toEqual([
+        [{ kind: "text", text: "I started the work." }],
+        [{ kind: "text", text: "The first check passed." }],
         [{ kind: "text", text: "Yes, I will adjust." }],
       ]);
     } finally {
@@ -2261,7 +2308,7 @@ describe("Run progress delivery", () => {
   });
 
   it.each([false, true])(
-    "restores the owner reply allowance after a pause (already used=%s)",
+    "retains the run-wide progress budget after a pause (exhausted=%s)",
     async (used) => {
       const published = publication();
       try {
@@ -2280,13 +2327,11 @@ describe("Run progress delivery", () => {
         if (used) {
           f.prisma.message.findMany.mockImplementation(async (query) =>
             query?.select?.clientNonce
-              ? [
-                  {
-                    blocks: [{ kind: "text", text: "Already sent." }],
-                    clientNonce: "user-progress:run-1:prior",
-                    seq: 8,
-                  },
-                ]
+              ? [6, 7, 8].map((seq) => ({
+                  blocks: [{ kind: "text", text: "Already sent." }],
+                  clientNonce: `user-progress:run-1:prior-${seq}`,
+                  seq,
+                }))
               : [],
           );
         }
@@ -2311,9 +2356,10 @@ describe("Run progress delivery", () => {
     { assign: false, succeeds: true, credential: true },
     { assign: true, succeeds: false, credential: true },
     { assign: true, succeeds: true, credential: false },
+    { assign: true, succeeds: true, credential: false, exhausted: true },
   ])(
-    "exempts a preamble with a committed card and audits a committed credential ($assign/$succeeds/$credential)",
-    async ({ assign, succeeds, credential }) => {
+    "publishes connection cards while budgeting their narration ($assign/$succeeds/$credential/$exhausted)",
+    async ({ assign, succeeds, credential, exhausted }) => {
       const published = publication();
       const persisted = vi.spyOn(RunMessagesModule, "persistMessageInTransaction");
       const narration = "Please approve the connection to continue.";
@@ -2343,6 +2389,21 @@ describe("Run progress delivery", () => {
             resolveHostname: async () => [{ address: "203.0.113.10", family: 4 }],
           },
         });
+        if (exhausted) {
+          f.append.mockImplementation(async (event) => {
+            if (event.type === "thread.progress" && event.payload?.narrationStatus)
+              throw new Error("Synthetic narration status outage");
+          });
+          f.prisma.message.findMany.mockImplementation(async (query) =>
+            query?.select?.clientNonce
+              ? [1, 2, 3].map((seq) => ({
+                  blocks: [{ kind: "text", text: "Earlier progress" }],
+                  clientNonce: `user-progress:run-1:prior-${seq}`,
+                  seq,
+                }))
+              : [],
+          );
+        }
         const create = vi.fn(async () => {
           if (!succeeds) {
             throw new DbModule.Prisma.PrismaClientKnownRequestError("Duplicate", {
@@ -2388,7 +2449,9 @@ describe("Run progress delivery", () => {
         }
         expect(create).toHaveBeenCalledOnce();
         expect(put).toHaveBeenCalledTimes(credential ? 1 : 0);
-        expect(published).not.toHaveBeenCalled();
+        expect(published.mock.calls.map((call) => call[3])).toEqual(
+          assign && succeeds ? [] : [[{ kind: "text", text: narration }]],
+        );
         if (succeeds && credential) {
           expect(f.prisma.auditEvent.createMany).toHaveBeenCalledExactlyOnceWith({
             skipDuplicates: true,
@@ -2413,7 +2476,13 @@ describe("Run progress delivery", () => {
         } else {
           expect(f.prisma.auditEvent.createMany).not.toHaveBeenCalled();
         }
-        if (assign && succeeds) {
+        if (exhausted) {
+          expect(f.notify).toHaveBeenCalledWith(f.runRecord.threadId, 1, undefined);
+          expect(f.results).toEqual([expect.objectContaining({ server_id: "server-1" })]);
+          expect(calls).toMatchObject([
+            [{ kind: "mcp_approval", status: "pending", serverId: "server-1" }],
+          ]);
+        } else if (assign && succeeds) {
           expect(calls).toMatchObject([
             [{ kind: "text", text: narration }],
             [{ kind: "mcp_approval", status: "pending", serverId: "server-1" }],
@@ -2466,51 +2535,56 @@ describe("Run progress delivery", () => {
     }
   });
 
-  it("keeps working notes out of an empty terminal response", async () => {
-    const f = fixture({ builtin: true, startedAt: new Date() });
-    const note = "Looking up the source now.";
-    f.runtimeRun.mockImplementation(async function* () {
-      yield { type: "text", text: note };
-      yield { type: "tool", name: "list_files", args: {}, executionId: "listed" };
-      yield { type: "done", text: note };
-    });
-    await f.executor.continueRun(f.runRecord.id, "worker-1");
-    expect(f.append).toHaveBeenCalledWith(
-      expect.objectContaining({
-        payload: expect.objectContaining({ narrationStatus: true, text: note }),
-      }),
-    );
-    expect(f.finalizeRun).toHaveBeenCalled();
-    expect(JSON.stringify(f.finalizeRun.mock.calls)).not.toContain(note);
+  it("does not repeat an opening narration in an empty terminal response", async () => {
+    const published = publication();
+    try {
+      const f = fixture({ builtin: true, startedAt: new Date() });
+      const note = "Looking up the source now.";
+      f.runtimeRun.mockImplementation(async function* () {
+        yield { type: "text", text: note };
+        yield { type: "tool", name: "list_files", args: {}, executionId: "listed" };
+        yield { type: "done", text: note };
+      });
+      await f.run();
+      expect(published.mock.calls.map((call) => call[3])).toEqual([[{ kind: "text", text: note }]]);
+      expect(f.finalizeRun).toHaveBeenCalled();
+      expect(JSON.stringify(f.finalizeRun.mock.calls)).not.toContain(note);
+    } finally {
+      published.mockRestore();
+    }
   });
 
-  it("keeps folded and split secrets out of progress status and the final reply", async () => {
-    const f = fixture({
-      builtin: true,
-      startedAt: new Date(),
-      secrets: ["synthetic secret", "fixture-secret-123"],
-    });
-    f.runtimeRun.mockImplementation(async function* () {
-      yield { type: "text", text: "Looking up synthetic\nsecret." };
-      yield { type: "tool", name: "list_files", args: {}, executionId: "list" };
-      yield { type: "text", text: "A partial fixture-se" };
-      yield { type: "tool", name: "read_file", args: {}, executionId: "read" };
-      yield { type: "text", text: "cret-123 was omitted." };
-      yield { type: "done", text: "cret-123 was omitted." };
-    });
-    await f.run();
-    const progress = f.append.mock.calls.map(([event]) => event.payload);
-    expect(progress).toContainEqual(
-      expect.objectContaining({ narrationStatus: true, text: "Looking up [redacted]." }),
-    );
-    expect(JSON.stringify(progress)).not.toContain("synthetic secret");
-    expect(f.finalizeRun).toHaveBeenCalledWith(
-      expect.objectContaining({
-        outcome: "completed",
-        blocks: expect.arrayContaining([{ kind: "text", text: "[redacted] was omitted." }]),
-      }),
-    );
-    expect(JSON.stringify(f.finalizeRun.mock.calls)).not.toContain("cret-123");
+  it("keeps folded and split secrets out of early narration and the final reply", async () => {
+    const published = publication();
+    try {
+      const f = fixture({
+        builtin: true,
+        startedAt: new Date(),
+        secrets: ["synthetic secret", "fixture-secret-123"],
+      });
+      f.runtimeRun.mockImplementation(async function* () {
+        yield { type: "text", text: "Looking up synthetic\nsecret." };
+        yield { type: "tool", name: "list_files", args: {}, executionId: "list" };
+        yield { type: "text", text: "A partial fixture-se" };
+        yield { type: "tool", name: "read_file", args: {}, executionId: "read" };
+        yield { type: "text", text: "cret-123 was omitted." };
+        yield { type: "done", text: "cret-123 was omitted." };
+      });
+      await f.run();
+      const messages = published.mock.calls.map((call) => call[3]);
+      expect(messages[0]).toEqual([{ kind: "text", text: "Looking up [redacted]." }]);
+      const progress = f.append.mock.calls.map(([event]) => event.payload);
+      expect(JSON.stringify([messages, progress])).not.toContain("synthetic secret");
+      expect(f.finalizeRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          outcome: "completed",
+          blocks: expect.arrayContaining([{ kind: "text", text: "[redacted] was omitted." }]),
+        }),
+      );
+      expect(JSON.stringify(f.finalizeRun.mock.calls)).not.toContain("cret-123");
+    } finally {
+      published.mockRestore();
+    }
   });
 
   it.each([false, true])(
@@ -2619,17 +2693,12 @@ describe("Run progress delivery", () => {
     },
   );
 
-  it("keeps the short status boundary after a separate durable update", async () => {
-    const startedAt = new Date("2026-01-01T00:00:00Z");
-    let now = startedAt.getTime() + 59_999;
-    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  it("redacts a split secret after narration accompanying an explicit update", async () => {
     const published = publication();
     try {
-      const f = fixture({ builtin: true, startedAt, secrets: ["fixture-secret-123"] });
+      const f = fixture({ builtin: true, startedAt: new Date(), secrets: ["fixture-secret-123"] });
       f.runtimeRun.mockImplementation(async function* (request) {
         yield { type: "text", text: "Checking fixture-se" };
-        yield { type: "tool", name: "list_files", args: {}, executionId: "list" };
-        now += 1;
         await request.executeTool!("message_user", { message: "Still working." }, "update");
         yield { type: "text", text: "cret-123 was omitted." };
         yield { type: "done", text: "cret-123 was omitted." };
@@ -2638,44 +2707,34 @@ describe("Run progress delivery", () => {
       expect(published.mock.calls.map((call) => call[3])).toEqual([
         [{ kind: "text", text: "Still working." }],
       ]);
-      const progress = f.append.mock.calls.map(([event]) => event.payload);
-      expect(progress).toContainEqual(
-        expect.objectContaining({ narrationStatus: true, text: "Checking fixture-se" }),
-      );
-      const liveText = progress
-        .map((payload) => String(payload?.text ?? payload?.delta ?? ""))
+      const liveText = f.append.mock.calls
+        .map(([event]) => String(event.payload?.text ?? event.payload?.delta ?? ""))
         .join("");
       expect(liveText).toContain("[redacted] was omitted.");
       expect(liveText).not.toContain("cret-123");
       expect(JSON.stringify(f.finalizeRun.mock.calls)).not.toContain("cret-123");
     } finally {
       published.mockRestore();
-      clock.mockRestore();
     }
   });
 
-  it("publishes one early handoff with the human prerequisites before continuing local work", async () => {
+  it("can publish a human prerequisite after the opening update without re-sending on replay", async () => {
     const published = publication();
     try {
       const f = fixture({ builtin: true, startedAt: new Date() });
       f.runtimeRun.mockImplementation(async function* (request) {
-        await request.executeTool!(
-          "message_user",
-          {
-            purpose: "human_action",
-            message: "Connect the repository and approve the site. I will prepare the files now.",
-          },
-          "handoff",
-        );
-        await request.executeTool!(
-          "message_user",
-          { purpose: "human_action", message: "Duplicate reminder" },
-          "repeat",
-        );
+        await request.executeTool!("message_user", { message: "I'll set up the site." }, "opening");
+        const handoff = {
+          purpose: "human_action",
+          message: "Connect the repository and approve the site. I will prepare the files now.",
+        };
+        await request.executeTool!("message_user", handoff, "handoff");
+        await request.executeTool!("message_user", handoff, "handoff");
         yield { type: "done", text: "The local files are ready." };
       });
       await f.run();
       expect(published.mock.calls.map((call) => call[3])).toEqual([
+        [{ kind: "text", text: "I'll set up the site." }],
         [
           {
             kind: "text",

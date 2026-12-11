@@ -1,6 +1,6 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import { isToolActivityBlock } from "@rakazo/core";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   botMessageOutcomeFromMidTurn,
   clampUserProgressMessage,
@@ -10,8 +10,8 @@ import {
   isUserProgressClientNonce,
   midTaskMessagePrompt,
   midTurnProgressBudgetAllows,
-  midTurnProgressBudgetUsed,
   narrationStatusLine,
+  redactProgressWhitespace,
   USER_PROGRESS_MESSAGE_MAX_LENGTH,
   userProgressClientNonce,
 } from "./user-progress.js";
@@ -43,23 +43,21 @@ describe("isProgressMessageTruncated", () => {
 });
 
 describe("mid-turn progress budget", () => {
-  it("opens at 60 seconds and permits at most three messages", () => {
-    const startedAt = Date.parse("2026-11-08T12:00:00Z");
-    vi.useFakeTimers({ toFake: ["Date"], now: startedAt });
-    try {
-      vi.setSystemTime(startedAt + 59_999);
-      expect(midTurnProgressBudgetAllows(0, Date.now() - startedAt)).toBe(false);
+  it("permits up to three updates", () => {
+    expect(midTurnProgressBudgetAllows(0)).toBe(true);
+    expect(midTurnProgressBudgetAllows(2)).toBe(true);
+    expect(midTurnProgressBudgetAllows(3)).toBe(false);
+    expect(midTurnProgressBudgetAllows(4)).toBe(false);
+  });
+});
 
-      vi.setSystemTime(startedAt + 60_000);
-      expect(midTurnProgressBudgetAllows(0, Date.now() - startedAt)).toBe(true);
-      expect(midTurnProgressBudgetAllows(2, Date.now() - startedAt)).toBe(true);
-      expect(midTurnProgressBudgetAllows(3, Date.now() - startedAt)).toBe(false);
-      expect(midTurnProgressBudgetUsed(2)).toBe(false);
-      expect(midTurnProgressBudgetUsed(3)).toBe(true);
-      expect(midTurnProgressBudgetUsed(4)).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
+describe("redactProgressWhitespace", () => {
+  it("masks only the wrapped secret and preserves the rest of the message formatting", () => {
+    const content = "Example:\n  const status = 1;\n\nToken: sample.*\r\n  [key]\nEnd.";
+    expect(redactProgressWhitespace(content, ["sample.* [key]"])).toBe(
+      "Example:\n  const status = 1;\n\nToken: [redacted]\nEnd.",
+    );
+    expect(redactProgressWhitespace(content, ["sample [key]"])).toBe(content);
   });
 });
 

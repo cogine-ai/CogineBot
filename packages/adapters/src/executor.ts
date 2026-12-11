@@ -181,7 +181,6 @@ import {
   isDatabaseUnavailable,
   isDirectPeerRun,
   loadRunHistoryMessages,
-  loadRunProgressReset,
   loadRunTurnCheckpoint,
   lockActiveRoutineGroup,
   lockInheritedApprovalConnection,
@@ -774,8 +773,8 @@ import {
   isProgressMessageTruncated,
   isUserProgressClientNonce,
   midTurnProgressBudgetAllows,
-  midTurnProgressBudgetUsed,
   narrationStatusLine,
+  redactProgressWhitespace,
   redactReplyAfterProgress,
   USER_PROGRESS_CLIENT_NONCE_PREFIX,
   USER_PROGRESS_MESSAGE_MAX_LENGTH,
@@ -3615,16 +3614,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const progressNonces = new Set<string>();
         const legacyAcknowledgementPrefix = `${USER_PROGRESS_CLIENT_NONCE_PREFIX}${runId}:acknowledgement:`;
         let restoredAcknowledgementCount = 0;
-        const restoredProgressReset =
-          !scripted && fence > 1 ? await loadRunProgressReset(deps.prisma, runId) : undefined;
-        let progressStartedAt = restoredProgressReset?.startedAt ?? progressRunStartedAt;
-        let progressBudgetStart = 0;
-        let steeringReplyPending = restoredProgressReset !== undefined;
         {
           const priorProgress = await deps.prisma.message.findMany({
             where: { runId: run.id, role: "bot" },
             orderBy: { seq: "asc" },
-            select: { blocks: true, clientNonce: true, seq: true },
+            select: { blocks: true, clientNonce: true },
           });
           for (const message of priorProgress) {
             if (!message.clientNonce || !isUserProgressClientNonce(message.clientNonce)) continue;
@@ -3641,15 +3635,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             midTurnUserTexts.push(text);
             publishedMidTurnUserMessage = true;
             // Keep persisted acknowledgements in the transcript without charging a progress update.
-            if (message.clientNonce.startsWith(legacyAcknowledgementPrefix)) {
+            if (message.clientNonce.startsWith(legacyAcknowledgementPrefix))
               restoredAcknowledgementCount += 1;
-              continue;
-            }
-            if (restoredProgressReset && message.seq >= restoredProgressReset.startMessageSeq) {
-              steeringReplyPending = false;
-            } else if (restoredProgressReset) {
-              progressBudgetStart += 1;
-            }
           }
         }
         // Tool calls that land mid-sentence wait here until the narration catches up to a
@@ -3754,21 +3741,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
           );
           return pending;
         };
-        const progressMessageCount = () => midTurnUserTexts.length - restoredAcknowledgementCount;
-        const progressSinceBudgetStart = () => progressMessageCount() - progressBudgetStart;
-        const canPublishProgress = (allowSteeringReply = true) =>
-          (allowSteeringReply && steeringReplyPending) ||
-          midTurnProgressBudgetAllows(
-            progressSinceBudgetStart(),
-            Date.now() - progressStartedAt.getTime(),
-          );
+        const canPublishProgress = () =>
+          midTurnProgressBudgetAllows(midTurnUserTexts.length - restoredAcknowledgementCount);
         const recordPublishedProgress = (text: string, nonce?: string) => {
           if (nonce) progressNonces.add(nonce);
           midTurnUserTexts.push(text);
           publishedProgressTail = progressContextTail(publishedProgressTail + text);
           progressRedactor = startProgressRedactor();
           publishedMidTurnUserMessage = true;
-          steeringReplyPending = false;
           narrationStatusShowing = false;
         };
         const flushProgress = async () => {
@@ -3802,7 +3782,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const extracted = extractNarrationText(messageSegments, currentTextSegment);
           const raw = extracted.text || assembled;
           const redactor = startProgressRedactor();
-          const text = (redactor.push(raw) + redactor.finish()).trim();
+          const text = redactProgressWhitespace(
+            redactor.push(raw) + redactor.finish(),
+            runSecrets,
+          ).trim();
           narrationPrefix = progressContextTail(narrationPrefix + raw);
           messageSegments = extracted.remaining;
           currentTextSegment = "";
@@ -3832,10 +3815,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           });
           narrationStatusShowing = true;
         };
-        const publishTakenNarration = async (
-          text: string,
-          { allowSteeringReply = true, beforeHumanInput = false } = {},
-        ) => {
+        const publishTakenNarration = async (text: string, { beforeHumanInput = false } = {}) => {
           const pausedPeerStatus = allowSilentPeerStatus && beforeHumanInput;
           if (
             historyEvidence !== undefined ||
@@ -3846,9 +3826,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
           )
             return;
           if (
-            !pausedPeerStatus &&
-            (text.length > USER_PROGRESS_MESSAGE_MAX_LENGTH ||
-              !canPublishProgress(allowSteeringReply))
+            !canPublishProgress() ||
+            (!pausedPeerStatus && text.length > USER_PROGRESS_MESSAGE_MAX_LENGTH)
           ) {
             await showNarrationStatus(text);
             return;
@@ -3859,10 +3838,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             recordPublishedProgress(text, nonce);
           }
         };
-        const publishMidTurnNarration = async (options?: {
-          allowSteeringReply?: boolean;
-          beforeHumanInput?: boolean;
-        }) => {
+        const publishMidTurnNarration = async (options?: { beforeHumanInput?: boolean }) => {
           if (
             scripted ||
             historyEvidence !== undefined ||
@@ -8518,10 +8494,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   });
                   if (!parsed.assignToSelf) return { server };
                   const nonce =
-                    narration && narration.length <= USER_PROGRESS_MESSAGE_MAX_LENGTH
+                    narration &&
+                    canPublishProgress() &&
+                    narration.length <= USER_PROGRESS_MESSAGE_MAX_LENGTH
                       ? userProgressClientNonce(run.id, midTurnUserTexts.length)
                       : undefined;
-                  // Only a committed connection card makes its preamble exempt from the budget.
+                  // Publish the preamble and approval card together when progress budget remains.
                   const preamble =
                     nonce && narration
                       ? await persistMessageInTransaction(
@@ -8580,11 +8558,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 ? await serializeProgress(async () => {
                     const result = await create();
                     pendingConnectionNarration.delete(executionId);
-                    if (result.nonce) {
-                      recordPublishedProgress(narration, result.nonce);
-                    } else {
-                      await showNarrationStatus(narration);
-                    }
+                    // The committed approval card is sufficient without an optional preamble.
+                    if (result.nonce) recordPublishedProgress(narration, result.nonce);
                     return result;
                   })
                 : await create();
@@ -9571,14 +9546,22 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return serializeProgress(async () => {
               const nonce = `${USER_PROGRESS_CLIENT_NONCE_PREFIX}${runId}:tool:${createHash("sha256").update(executionId).digest("hex")}`;
               const replay = progressNonces.has(nonce);
+              let narration = "";
               if (!replay) {
                 context.signal.throwIfAborted();
                 await flushProgress();
-                // Keep the immediate owner reply available for the explicit answer.
-                await publishMidTurnNarration({ allowSteeringReply: false });
+                // The explicit message is the durable update for this response.
+                if (!scripted && historyEvidence === undefined && !allowSilentPeerStatus)
+                  narration = takeMidTurnNarration();
               }
-              const safeMessage = redactSecrets(
-                redactReplyAfterProgress(rawMessage, [], precedingProgress(), runSecrets).text,
+              const boundarySafeMessage = redactReplyAfterProgress(
+                rawMessage,
+                [],
+                precedingProgress(),
+                runSecrets,
+              ).text;
+              const safeMessage = redactProgressWhitespace(
+                redactSecrets(boundarySafeMessage, runSecrets),
                 runSecrets,
               );
               const text = clampUserProgressMessage(safeMessage);
@@ -9590,17 +9573,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   }
                 : { ok: true };
               if (replay) return finish(result);
-              const initialHandoff =
-                args.purpose === "human_action" &&
-                (run.trigger === "user" || run.trigger === "follow_up") &&
-                progressSinceBudgetStart() === 0;
-              if (!initialHandoff && !canPublishProgress()) {
+              if (!canPublishProgress()) {
+                if (runPromotesMidTurnNarration(run.trigger)) await showNarrationStatus(narration);
                 return finish({
                   ok: true,
                   sent: false,
-                  note: midTurnProgressBudgetUsed(progressSinceBudgetStart())
-                    ? "The progress budget is used."
-                    : "This update was too early to send.",
+                  note: "The progress budget is used. Include outstanding news in your final reply if you can still send one.",
                 });
               }
               let published = false;
@@ -10904,16 +10882,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
             } else if (event.type === "steered") {
               assistantTurnBreakPending = true;
               if (!scripted && event.progressResetAt) {
-                const startedAt = event.progressResetAt;
                 await serializeProgress(async () => {
-                  // Take the prior narration out of the reply before the new window starts.
+                  // Keep narration about the previous request out of the reply to the owner.
                   if (historyEvidence === undefined) {
                     const narration = takeMidTurnNarration();
                     if (!allowSilentPeerStatus) await showNarrationStatus(narration);
                   }
-                  progressStartedAt = startedAt;
-                  progressBudgetStart = progressMessageCount();
-                  steeringReplyPending = true;
                 });
               }
             } else if (event.type === "progress") {
@@ -11198,15 +11172,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 operationId: runId,
               });
             } else if (event.type === "done") {
-              if (!assembled && event.text) {
-                if (publishedMidTurnUserMessage || discardedMidTurnNarration) {
-                  // Mid-turn narration was already published or discarded (routines).
-                  // Post-tool finals are streamed into assembled; do not restore
-                  // cumulative done.text (clamp/redaction make substring stripping brittle).
-                } else {
-                  assembled = event.text;
-                  currentTextSegment += event.text;
-                }
+              // A durable explicit update does not consume the terminal reply.
+              // Discarded narration can still be part of cumulative done.text.
+              if (
+                !assembled &&
+                event.text &&
+                !discardedMidTurnNarration &&
+                !midTurnUserTexts.includes(event.text.trim())
+              ) {
+                assembled = redactProgressWhitespace(event.text, runSecrets);
+                currentTextSegment += assembled;
               }
             }
           }

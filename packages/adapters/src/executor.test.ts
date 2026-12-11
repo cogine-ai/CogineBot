@@ -1248,6 +1248,22 @@ describe("userTurnInstructions", () => {
       expect(formula).not.toMatch(/next wake|thinking effort/);
     });
 
+    it("strips a pasted platform formula from before opening updates were recommended", () => {
+      const formula = userTurnInstructions(quiet)[0]!;
+      const lines = formula.split("\n");
+      const opening = lines.find((line) =>
+        line.includes("tell them what you will do before starting"),
+      );
+      expect(opening).toContain("reporting a handoff to T3 or a teammate before updating records");
+      const bot = {
+        name: "Ada",
+        title: "",
+        description: "",
+        instructions: `${lines.filter((line) => line !== opening).join("\n")}\n\nKeep project-specific rules.`,
+      };
+      expect(runIdentityInstruction(bot, "user")).toBe("Keep project-specific rules.");
+    });
+
     it("strips a pasted platform formula predating the automatic release exception", () => {
       const formula = userTurnInstructions(quiet)[0]!;
       const pasted = formula.replace(

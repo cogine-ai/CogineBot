@@ -3,19 +3,12 @@ import { isToolActivityBlock, protectedContinuationLength, redactSecrets } from 
 
 /** Keep mid-turn progress beats short; prefer a few high-signal updates. */
 export const USER_PROGRESS_MESSAGE_MAX_LENGTH = 500;
-export const MID_TURN_PROGRESS_MIN_TURN_AGE_MS = 60_000;
 export const MID_TURN_PROGRESS_MAX_PER_RUN = 3;
 export const NARRATION_STATUS_MAX_LENGTH = 60;
 
-/** Ordinary durable progress shares one budget across tools and narration. */
-export function midTurnProgressBudgetAllows(publishedCount: number, turnAgeMs: number): boolean {
-  return (
-    !midTurnProgressBudgetUsed(publishedCount) && turnAgeMs >= MID_TURN_PROGRESS_MIN_TURN_AGE_MS
-  );
-}
-
-export function midTurnProgressBudgetUsed(publishedCount: number): boolean {
-  return publishedCount >= MID_TURN_PROGRESS_MAX_PER_RUN;
+/** Durable updates share one run-wide budget across tools and narration. */
+export function midTurnProgressBudgetAllows(publishedCount: number): boolean {
+  return publishedCount < MID_TURN_PROGRESS_MAX_PER_RUN;
 }
 
 function shortenProgressText(text: string, limit: number): string {
@@ -25,6 +18,19 @@ function shortenProgressText(text: string, limit: number): string {
   const completePrefix =
     lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff ? prefix.slice(0, -1) : prefix;
   return `${completePrefix.trimEnd()}…`;
+}
+
+/** A line break inside a protected value must not become a durable copy of that value. */
+export function redactProgressWhitespace(text: string, secrets: string[]): string {
+  let safe = text;
+  for (const secret of secrets) {
+    if (!secret.trim() || !/\s/.test(secret)) continue;
+    const pattern = secret.replace(/(\s+)|[.*+?^${}()|[\]\\]/g, (match, whitespace) =>
+      whitespace ? "\\s+" : `\\${match}`,
+    );
+    safe = safe.replace(new RegExp(pattern, "g"), "[redacted]");
+  }
+  return safe;
 }
 
 /** Collapse narration to one line, with the ellipsis inside the cap. */
