@@ -2233,6 +2233,52 @@ describe("Run progress delivery", () => {
     }
   });
 
+  it("keeps a terminal-only reply after an explicit progress message", async () => {
+    const published = publication();
+    try {
+      const f = fixture({ builtin: true, startedAt: new Date() });
+      f.runtimeRun.mockImplementation(async function* (request) {
+        await request.executeTool!(
+          "message_user",
+          { message: "I will run the checks." },
+          "opening",
+        );
+        yield { type: "done", text: "The checks passed." };
+      });
+      await f.run();
+      expect(published).toHaveBeenCalledOnce();
+      expect(f.finalizeRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          outcome: "completed",
+          blocks: expect.arrayContaining([{ kind: "text", text: "The checks passed." }]),
+        }),
+      );
+    } finally {
+      published.mockRestore();
+    }
+  });
+
+  it("redacts a protected value split by a line break in an explicit update", async () => {
+    const published = publication();
+    try {
+      const f = fixture({ builtin: true, startedAt: new Date(), secrets: ["synthetic secret"] });
+      f.runtimeRun.mockImplementation(async function* (request) {
+        await request.executeTool!(
+          "message_user",
+          { message: "Checking synthetic\nsecret." },
+          "opening",
+        );
+        yield { type: "done", text: "" };
+      });
+      await f.run();
+      expect(published.mock.calls.map((call) => call[3])).toEqual([
+        [{ kind: "text", text: "Checking [redacted]." }],
+      ]);
+    } finally {
+      published.mockRestore();
+    }
+  });
+
   it("does not grant extra progress messages when the owner steers a run", async () => {
     const published = publication();
     try {

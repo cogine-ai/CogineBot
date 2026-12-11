@@ -22,6 +22,7 @@ function shortenProgressText(text: string, limit: number): string {
 
 /** A line break inside a protected value must not become a durable copy of that value. */
 export function redactProgressWhitespace(text: string, secrets: string[]): string {
+  if (secrets.length === 0) return text;
   const folded = text.replace(/\s+/g, " ");
   const redacted = redactSecrets(
     folded,

@@ -2420,6 +2420,13 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
         expect(requests).toBe(31);
         expect(executions).toHaveLength(30);
         expect(stops).toEqual([]);
+        expect(
+          messages.filter(({ clientNonce }) => clientNonce?.startsWith("user-progress:")),
+        ).toHaveLength(3);
+        expect(blocks).toContainEqual({
+          kind: "text",
+          text: expect.stringMatching(/Completed narrated checks\.$/),
+        });
         expect(steps.reduce((n, step) => n + (step.outcomes?.succeeded ?? 0), 0)).toBe(30);
       } else if (scenario.startsWith("productive-batch")) {
         expect(requests).toBe(31);

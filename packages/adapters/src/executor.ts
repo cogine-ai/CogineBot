@@ -9554,8 +9554,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 if (!scripted && historyEvidence === undefined && !allowSilentPeerStatus)
                   narration = takeMidTurnNarration();
               }
-              const safeMessage = redactSecrets(
-                redactReplyAfterProgress(rawMessage, [], precedingProgress(), runSecrets).text,
+              const boundarySafeMessage = redactReplyAfterProgress(
+                rawMessage,
+                [],
+                precedingProgress(),
+                runSecrets,
+              ).text;
+              const safeMessage = redactProgressWhitespace(
+                redactSecrets(boundarySafeMessage, runSecrets),
                 runSecrets,
               );
               const text = clampUserProgressMessage(safeMessage);
@@ -11166,15 +11172,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 operationId: runId,
               });
             } else if (event.type === "done") {
-              if (!assembled && event.text) {
-                if (publishedMidTurnUserMessage || discardedMidTurnNarration) {
-                  // Mid-turn narration was already published or discarded (routines).
-                  // Post-tool finals are streamed into assembled; do not restore
-                  // cumulative done.text (clamp/redaction make substring stripping brittle).
-                } else {
-                  assembled = event.text;
-                  currentTextSegment += event.text;
-                }
+              // A durable explicit update does not consume the terminal reply.
+              // Discarded narration can still be part of cumulative done.text.
+              if (
+                !assembled &&
+                event.text &&
+                !discardedMidTurnNarration &&
+                !midTurnUserTexts.includes(event.text.trim())
+              ) {
+                assembled = redactProgressWhitespace(event.text, runSecrets);
+                currentTextSegment += assembled;
               }
             }
           }
