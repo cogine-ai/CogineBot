@@ -1254,9 +1254,7 @@ describe("userTurnInstructions", () => {
       const opening = lines.find((line) =>
         line.includes("tell them what you will do before starting"),
       );
-      expect(opening).toContain(
-        "saving an update to report a handoff to T3 or a teammate before updating records",
-      );
+      expect(opening).toContain("reporting a handoff to T3 or a teammate before updating records");
       const bot = {
         name: "Ada",
         title: "",
