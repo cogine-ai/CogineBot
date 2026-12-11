@@ -707,6 +707,41 @@ describe("real Pi built-in discovery and execution", () => {
     ]);
   });
 
+  it("reports malformed history attempts to the loop guard without executing them", async () => {
+    provider.stream
+      .mockImplementationOnce(() =>
+        response([call("mixed", "search_history", { query: "x", queries: ["y"] })]),
+      )
+      .mockImplementationOnce((_model, context: TranscriptContext) => {
+        expect(result(context, "mixed")).toMatchObject({ isError: true });
+        expect(JSON.stringify(result(context, "mixed").content)).toContain(
+          "Keep queries and remove query",
+        );
+        return response([
+          call("corrected", "search_history", {
+            queries: ["y"],
+            before: "",
+            after: null,
+            botId: "",
+            kinds: [],
+          }),
+        ]);
+      })
+      .mockImplementationOnce(() => response());
+    const executeTool = vi.fn<NonNullable<AgentRunRequest["executeTool"]>>(async () => ({
+      messages: [],
+    }));
+    const events = await consume(request([builtin("search_history")], { executeTool }));
+    expect(events.filter((event) => event.type === "tool").map((event) => event.name)).toEqual([
+      "search_history",
+      "search_history",
+    ]);
+    expect(executeTool).toHaveBeenCalledOnce();
+    expect(executeTool.mock.calls[0]).toMatchObject(
+      expect.arrayContaining(["search_history", { queries: ["y"] }]),
+    );
+  });
+
   it("keeps ordinary direct reads parallel in a batch", async () => {
     provider.stream
       .mockImplementationOnce(() =>

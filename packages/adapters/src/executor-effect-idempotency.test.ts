@@ -640,12 +640,9 @@ describe("history context capabilities", () => {
       { untrusted: true, error: "Use toolResultId to read a stored connector result." },
       { untrusted: true, error: "Use toolResultId to read a stored connector result." },
     ]);
-    expect(f.results[2]).toHaveProperty("error", expect.stringContaining("Provide either"));
-    expect(f.results[3]).toHaveProperty(
-      "error",
-      expect.stringContaining("Tool results support only textOffset pagination"),
-    );
-    expect(f.results[4]).toHaveProperty("error", expect.stringContaining("Provide either"));
+    for (const result of f.results.slice(2)) {
+      expect(result).toHaveProperty("error", expect.stringContaining("Choose one source"));
+    }
     expect(f.prisma.$queryRaw).not.toHaveBeenCalled();
   });
 

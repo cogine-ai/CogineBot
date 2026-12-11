@@ -25,6 +25,7 @@ import { askUserParameters, askUserQuestions } from "./ask-user.js";
 import { automated } from "./automated-messages.js";
 import { connectionIdArgument, credentialArgument } from "./bot-secrets.js";
 import { FIND_TOOL, findTools, partitionTools, USE_TOOL } from "./builtin-tool-bridge.js";
+import { compactBuiltinModelInput, prepareBuiltinToolInput } from "./builtin-tool-inputs.js";
 import { DELEGATION_TOOL_NAMES } from "./builtin-tools.js";
 import { withCloudflareGatewayAuth } from "./cloudflare-ai-gateway.js";
 import {
@@ -146,6 +147,20 @@ export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost)
                 response: host.modelResponses,
               });
               throw new Error(`${name} is not available. Use a name find_tool lists.`);
+            }
+            const supplied =
+              args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+            const input = prepareBuiltinToolInput(name, supplied);
+            if ("error" in input) {
+              host.queue.push({
+                type: "tool",
+                name,
+                args: supplied,
+                executionId: JSON.stringify(["pi-tool", host.agentNamespace ?? "main", toolCallId]),
+                response: host.modelResponses,
+                viaUseTool: true,
+              });
+              throw new Error(input.error);
             }
             const prepared = inner.prepareArguments?.(args ?? {}) ?? args ?? {};
             const validated = validateToolArguments(inner, {
@@ -364,7 +379,37 @@ function toAgentTool(
       : {}),
     parameters: parametersFor(tool),
     prepareArguments: (args: unknown) => {
-      const raw = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+      const supplied = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+      const builtin = !tool.route || tool.route.connectorId === "builtin";
+      const raw = builtin ? compactBuiltinModelInput(tool.name, supplied) : supplied;
+      if (builtin) {
+        const validated = prepareBuiltinToolInput(tool.name, raw);
+        if ("error" in validated) throw new Error(validated.error);
+        // Calls restored from an older checkpoint can still use the old flat shape.
+        if (tool.name === "search_history" && typeof raw.query === "string") {
+          const { query, ...rest } = raw;
+          return { ...rest, queries: [query] };
+        }
+        const properties = tool.inputSchema.properties as Record<string, unknown> | undefined;
+        if (tool.name === "read_history" && properties?.source && raw.source === undefined) {
+          return { source: validated.args };
+        }
+        if (tool.name === "schedule_create" && properties?.timing && raw.timing === undefined) {
+          const { name, prompt, timezone, t3ThreadId, ...timing } = raw;
+          return { name, prompt, timezone, t3ThreadId, timing };
+        }
+        if (tool.name === "schedule_update" && properties?.timing && raw.timing === undefined) {
+          const { id, name, prompt, timezone, active, ...timing } = raw;
+          return {
+            id,
+            name,
+            prompt,
+            timezone,
+            active,
+            ...(Object.keys(timing).length ? { timing } : {}),
+          };
+        }
+      }
       if (tool.name === "skill_read" && (!tool.route || tool.route.connectorId === "builtin")) {
         // Responses represents omitted optional fields as null on strict tool calls.
         const prepared = { ...raw };

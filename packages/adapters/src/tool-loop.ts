@@ -55,6 +55,7 @@ const MAX_CONSECUTIVE_IDENTICAL_TOOL_CALLS = 6;
 // and one tool that keeps getting the same answer whatever its input.
 const MAX_CONSECUTIVE_SIMILAR_TOOL_CALLS = 25;
 const FAILED_RESULT = "failed:";
+const MAX_REPEATED_INPUT_ERRORS = 3;
 
 /** The longer of the two runs, for the stop message. */
 export function toolCallStreakLength(streak: ToolCallStreak): number {
@@ -75,6 +76,8 @@ export type LoopGuardStreak = ToolCallStreak & {
   failures?: number;
   sameResult?: string;
   sameResultCount?: number;
+  inputError?: string;
+  inputErrorCount?: number;
 };
 
 /**
@@ -116,14 +119,26 @@ export function advanceToolCallLoopGuard(
   previousResult?: string,
   response?: number,
   previousResponseResults?: readonly (string | undefined)[],
+  inputError?: string,
 ): { streak: LoopGuardStreak; stuck: boolean; stop?: LoopGuardStop } {
   // Preserve JSON's optional-field handling, then compare objects independently of field order.
   const serialized = JSON.stringify(args);
   const canonicalArgs =
     serialized === undefined ? undefined : JSON.parse(stableJsonValue(JSON.parse(serialized)));
   let next = trackToolCallStreak(streak, name, canonicalArgs);
-  if (response !== undefined && response === streak.response && next.shape === streak.shape)
+  const sameResponse = response !== undefined && response === streak.response;
+  if (sameResponse && next.shape === streak.shape && inputError === streak.inputError)
     return { streak, stuck: false };
+  // Compare validated error categories as well as arguments. A valid correction
+  // clears the streak even when it follows several other malformed variants.
+  const repeatsInputError =
+    inputError !== undefined && name === streak.name && inputError === streak.inputError;
+  const inputErrorCount =
+    inputError === undefined
+      ? 0
+      : repeatsInputError
+        ? (streak.inputErrorCount ?? 0) + (sameResponse ? 0 : 1)
+        : 1;
   const same = next.key === streak.key;
   const seen = (same && streak.results) || [];
   const fresh = previousResult !== undefined && !seen.includes(previousResult);
@@ -154,9 +169,14 @@ export function advanceToolCallLoopGuard(
     response,
     ...(same ? { results, failures } : {}),
     ...sameResult,
+    inputError,
+    inputErrorCount,
   };
   // The first call has no answer yet, so six identical failing calls have five failures.
-  const stop = loopGuardStop(updated);
+  const stop =
+    inputErrorCount >= MAX_REPEATED_INPUT_ERRORS
+      ? { kind: "same_result" as const, count: inputErrorCount }
+      : loopGuardStop(updated);
   return { streak: updated, stuck: stop !== undefined, stop };
 }
 

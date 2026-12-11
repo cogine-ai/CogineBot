@@ -44,13 +44,15 @@ describe("connector-only history parameters", () => {
     )!;
     expect(tool).toBe(original);
     const wire = JSON.parse(JSON.stringify(parametersFor(tool)));
-    expect(wire.properties).toHaveProperty("messageId");
-    expect(wire.properties).toHaveProperty("linkedRunId");
-    expect(wire.properties).toHaveProperty("direction");
-    expect(parseConnectorToolArgs(wire, { messageId: "earlier", direction: "older" })).toEqual({
-      messageId: "earlier",
-      direction: "older",
-    });
+    expect(wire.required).toEqual(["source"]);
+    expect(
+      parseConnectorToolArgs(wire, { source: { messageId: "earlier", direction: "older" } }),
+    ).toEqual({ source: { messageId: "earlier", direction: "older" } });
+    expect(() =>
+      parseConnectorToolArgs(wire, {
+        source: { messageId: "earlier", toolResultId: "stored" },
+      }),
+    ).toThrow();
   });
 });
 
@@ -363,5 +365,65 @@ describe("untyped connector fields", () => {
     const asObject = { modelSelection: { model: "m", options: { reasoningEffort: "high" } } };
     expect(parseConnectorToolArgs(wire, asArray)).toEqual(asArray);
     expect(parseConnectorToolArgs(wire, asObject)).toEqual(asObject);
+  });
+});
+
+describe("model-facing exclusive tool inputs", () => {
+  const wire = (name: string) =>
+    JSON.parse(
+      JSON.stringify(parametersFor(builtinAgentTools.find((tool) => tool.name === name)!)),
+    );
+
+  it("uses one history query field for one or several terms", () => {
+    const schema = wire("search_history");
+    expect(schema.required).toEqual(["queries"]);
+    expect(schema.properties).not.toHaveProperty("query");
+    expect(parseConnectorToolArgs(schema, { queries: ["roadmap"] })).toEqual({
+      queries: ["roadmap"],
+    });
+  });
+
+  it("keeps each note edit and wake method mutually exclusive after adapter normalization", () => {
+    const schema = wire("holding_update");
+    expect(schema.properties).not.toHaveProperty("appendNotes");
+    expect(
+      parseConnectorToolArgs(schema, {
+        id: "held",
+        noteEdit: { mode: "append", text: "new" },
+        next: { afterMinutes: 5 },
+      }),
+    ).toEqual({
+      id: "held",
+      noteEdit: { mode: "append", text: "new" },
+      next: { afterMinutes: 5 },
+    });
+    expect(() =>
+      parseConnectorToolArgs(schema, {
+        id: "held",
+        noteEdit: { mode: "append", text: "new", old: "old" },
+      }),
+    ).toThrow();
+    expect(() =>
+      parseConnectorToolArgs(schema, {
+        id: "held",
+        next: { at: "2027-01-01T00:00:00Z", afterMinutes: 5 },
+      }),
+    ).toThrow();
+  });
+
+  it.each(["schedule_create", "schedule_update"])("keeps timing exclusive for %s", (name) => {
+    const schema = wire(name);
+    const fields =
+      name === "schedule_create" ? { name: "Check", prompt: "Check results" } : { id: "routine" };
+    expect(parseConnectorToolArgs(schema, { ...fields, timing: { delayMinutes: 5 } })).toEqual({
+      ...fields,
+      timing: { delayMinutes: 5 },
+    });
+    expect(() =>
+      parseConnectorToolArgs(schema, {
+        ...fields,
+        timing: { delayMinutes: 5, cron: "0 12 * * *" },
+      }),
+    ).toThrow();
   });
 });

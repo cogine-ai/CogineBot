@@ -645,3 +645,51 @@ describe("advanceToolCallLoopGuard", () => {
     );
   });
 });
+
+it("stops the same validation failure across changed arguments and allows a correction", () => {
+  const seed = { key: undefined, count: 0 };
+  const error = "Keep queries and remove query.";
+  const first = advanceToolCallLoopGuard(
+    seed,
+    "search_history",
+    { query: "a", queries: ["b"] },
+    undefined,
+    1,
+    undefined,
+    error,
+  );
+  const duplicateInBatch = advanceToolCallLoopGuard(
+    first.streak,
+    "search_history",
+    { query: "c", queries: ["d"] },
+    undefined,
+    1,
+    undefined,
+    error,
+  );
+  const second = advanceToolCallLoopGuard(
+    duplicateInBatch.streak,
+    "search_history",
+    { query: "e", queries: ["f"] },
+    undefined,
+    2,
+    undefined,
+    error,
+  );
+  expect(second.stuck).toBe(false);
+  expect(
+    advanceToolCallLoopGuard(second.streak, "search_history", { queries: ["f"] }, undefined, 3)
+      .stuck,
+  ).toBe(false);
+  expect(
+    advanceToolCallLoopGuard(
+      second.streak,
+      "search_history",
+      { query: "g", queries: ["h"] },
+      undefined,
+      3,
+      undefined,
+      error,
+    ).stop,
+  ).toEqual({ kind: "same_result", count: 3 });
+});

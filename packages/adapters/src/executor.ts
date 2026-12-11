@@ -315,6 +315,7 @@ import {
   redactBrowserResult,
 } from "./browser-tools.js";
 import { USE_TOOL } from "./builtin-tool-bridge.js";
+import { prepareBuiltinToolInput } from "./builtin-tool-inputs.js";
 import {
   agentConnectionTools,
   BUILTIN_AGENT_TOOL_NAMES,
@@ -4412,6 +4413,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ) {
             return { error: "This tool is disabled for this bot." };
           }
+          const preparedInput = prepareBuiltinToolInput(name, args);
+          if ("error" in preparedInput) return preparedInput;
+          args = preparedInput.args;
           if (
             historyEvidence !== undefined &&
             ["remember", "save_shared_memory", "save_memory", "forget_memory"].includes(name)
@@ -11036,6 +11040,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 event.response !== undefined && responseCalls?.response !== event.response
                   ? (responseCalls?.executionIds.map((id) => toolResults.get(id)) ?? [])
                   : undefined;
+              const toolInput = prepareBuiltinToolInput(event.name, event.args);
               const loopGuard = advanceToolCallLoopGuard(
                 streak,
                 event.name,
@@ -11043,6 +11048,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 previousResult,
                 event.response,
                 previousResponseResults,
+                "error" in toolInput ? toolInput.error : undefined,
               );
               if (loopGuard.streak !== streak) {
                 if (streak.executionId && event.response === undefined)
