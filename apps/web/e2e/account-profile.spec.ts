@@ -224,7 +224,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     await captureScreenshot(
       page,
       testInfo,
-      `usage-records-${colorScheme === "dark" ? "narrow" : "desktop"}`,
+      `a5-usage-records-${colorScheme === "dark" ? "narrow" : "desktop"}`,
     );
 
     const summary = await rpc<UsageSummary>(page, "usage/summary", {});
