@@ -1285,12 +1285,28 @@ describe("userTurnInstructions", () => {
       expect(formula.match(/NO_RESPONSE/g)).toHaveLength(1);
     });
 
-    it("always answers a turn the user is waiting on unless it only acknowledges", () => {
+    it("requires a reply even to a brief direct acknowledgement", () => {
       const formula = userTurnInstructions({ ...quiet, silentReplyAllowed: false })[0]!;
-      expect(formula).not.toContain("If a wake needs nothing from you");
-      expect(formula).toContain(
+      expect(formula).not.toContain("NO_RESPONSE");
+      expect(formula).toContain("Answer every direct message, including brief acknowledgements");
+    });
+
+    it("strips the previously shipped acknowledgement exception from pasted conduct", () => {
+      const previous = userTurnInstructions(quiet)[0]!.replace(
+        "If a wake needs nothing from you, reply exactly NO_RESPONSE.",
         'Always answer the owner\'s message; only when it is a bare acknowledgement such as "OK" that needs no answer, reply exactly NO_RESPONSE.',
       );
+      expect(
+        runIdentityInstruction(
+          {
+            name: "Design",
+            title: "",
+            description: "",
+            instructions: `${previous}\n\nKeep project notes.`,
+          },
+          "user",
+        ),
+      ).toBe("Keep project notes.");
     });
 
     it.each([

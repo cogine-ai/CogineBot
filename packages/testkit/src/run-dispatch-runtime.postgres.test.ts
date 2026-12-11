@@ -239,6 +239,120 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
     await migrateJobQueue(process.env.DATABASE_URL!);
   });
 
+  it.each(["streamed token", "tool interruption", "terminal token", "empty"] as const)(
+    "replies to a direct message with %s while a quiet routine stays silent",
+    async (output) => {
+      const approval = "Please proceed with the preview.";
+      const routinePrompt = "Check the sample inbox and stay silent if it is empty.";
+      const runtime = new ScriptedAgentRuntime();
+      const scriptedRun = runtime.run.bind(runtime);
+      // Stub model output while exercising the executor's normal streaming path.
+      vi.spyOn(runtime, "describe").mockReturnValue(new PiAgentRuntime().describe());
+      vi.spyOn(runtime, "run").mockImplementation(async function* (request, context) {
+        if (request.prompt.startsWith(routinePrompt)) {
+          yield { type: "done", text: "NO_RESPONSE" };
+          return;
+        }
+        if (request.prompt.startsWith(approval)) {
+          if (output === "streamed token") {
+            yield { type: "text", text: "NO_RES" };
+            yield { type: "text", text: "PONSENO_RES" };
+            yield { type: "text", text: "PONSE" };
+          } else if (output === "tool interruption") {
+            yield { type: "text", text: "NO_RES" };
+            yield { type: "tool", name: "schedule_list", args: {}, executionId: "test-tool" };
+          }
+          yield { type: "done", ...(output === "terminal token" ? { text: "NO_RESPONSE" } : {}) };
+          return;
+        }
+        yield* scriptedRun(request, context);
+      });
+      vi.stubEnv("ANTHROPIC_API_KEY", "synthetic-quiet-reply-fixture-key");
+      const f = await openApp(runtime, {
+        agentRuntime: "pi",
+        defaultProvider: "anthropic",
+        defaultModel: "claude-sonnet-4-6",
+        deploymentModelConfigured: true,
+      });
+      try {
+        const { prisma, executor } = f.handles;
+        const { run, cookie, ...identity } = await seed(f.handles, "silent reply");
+        const routine = await prisma.routine.create({
+          data: {
+            ...identity,
+            name: "Quiet inbox check",
+            prompt: routinePrompt,
+            active: false,
+            crons: ["0 * * * *"],
+          },
+        });
+        await prisma.task.update({ where: { id: run.taskId }, data: { prompt: routinePrompt } });
+        await prisma.run.update({
+          where: { id: run.id },
+          data: { trigger: "routine", routineId: routine.id },
+        });
+        await executor.continueRun(run.id, "quiet-routine-fixture");
+        await wait(async () =>
+          expect(await prisma.run.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
+            status: "completed",
+            firstResponseAt: null,
+          }),
+        );
+        expect(await prisma.message.count({ where: { runId: run.id, role: "bot" } })).toBe(0);
+
+        const { runId } = await rpc<{ runId: string }>(f.handles, cookie, "threads/send", {
+          botId: identity.botId,
+          text: approval,
+          clientNonce: randomUUID(),
+        });
+        await wait(async () =>
+          expect(await prisma.run.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({
+            status: "completed",
+          }),
+        );
+        const messages = await prisma.message.findMany({ where: { runId, role: "bot" } });
+        const text = messages
+          .flatMap(({ blocks }) => MessageBlockSchema.array().parse(blocks))
+          .flatMap((block) => (block.kind === "text" ? [block.text] : []));
+        expect(text).toEqual(["I received your message. I don’t have a next step to share."]);
+        const progress = await prisma.event.findMany({ where: { runId, type: "thread.progress" } });
+        expect(JSON.stringify(progress.map(({ payload }) => payload))).not.toContain("NO_RES");
+
+        if (output === "terminal token") {
+          await rpc(f.handles, cookie, "threads/followUp", {
+            botId: identity.botId,
+            text: approval,
+            clientNonce: randomUUID(),
+          });
+          await wait(async () => {
+            const followUp = await prisma.run.findFirstOrThrow({
+              where: { botId: identity.botId, trigger: "follow_up" },
+            });
+            expect(followUp.status).toBe("completed");
+            const replies = await prisma.message.findMany({
+              where: { runId: followUp.id, role: "bot" },
+            });
+            expect(replies).toHaveLength(1);
+            expect(replies[0]?.blocks).toEqual(
+              expect.arrayContaining([
+                {
+                  kind: "text",
+                  text: "I received your message. I don’t have a next step to share.",
+                },
+              ]),
+            );
+          });
+        }
+      } finally {
+        try {
+          await f.close();
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      }
+    },
+  );
+
   it.each(["removed connection", "platform policy denial"])(
     "rechecks a repeating routine on the fifth model setup outcome (%s)",
     async (outcome) => {

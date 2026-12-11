@@ -120,6 +120,7 @@ import {
   isOneShotRoutineCrons,
   isOwnerStartedRun,
   isTerminal,
+  isToolActivityBlock,
   memoryWriteNeedsApproval,
   messagingChannelId,
   messagingChannelPrivacyBlock,
@@ -699,7 +700,12 @@ import {
   observeShellCommand,
   SHELL_STILL_RUNNING_NOTICE,
 } from "./shell-command-stream.js";
-import { isExactNoResponse, NO_RESPONSE, stripNoResponseReply } from "./silent-reply.js";
+import {
+  isExactNoResponse,
+  isNoResponsePrefix,
+  NO_RESPONSE,
+  stripNoResponseReply,
+} from "./silent-reply.js";
 import {
   listAgentSkillRecords,
   skillCreateFromTool,
@@ -2296,6 +2302,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
             : undefined;
         const channelId = messagingChannelId(sourceBlocks);
         const messagingChannelRun = isMessagingChannelRun(run.trigger, sourceBlocks);
+        const directReplyRequired =
+          run.trigger === "user" ||
+          (run.trigger === "follow_up" && sourceMessage?.role === "user") ||
+          (run.trigger === "messaging" && !messagingChannelRun);
         const [
           bot,
           thread,
@@ -3761,6 +3771,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             !pendingProgress ||
             allowSilentPeerStatus ||
             !runPromotesMidTurnNarration(run.trigger) ||
+            (directReplyRequired && isNoResponsePrefix(assembled)) ||
             (run.trigger === "bot_message" &&
               (NO_RESPONSE.startsWith(assembled.trimStart()) || isExactNoResponse(assembled)))
           )
@@ -3789,7 +3800,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             redactor.push(raw) + redactor.finish(),
             runSecrets,
           ).trim();
-          narrationPrefix = progressContextTail(narrationPrefix + raw);
+          const silentDirectNarration = directReplyRequired && isNoResponsePrefix(raw.trim());
+          if (!silentDirectNarration) narrationPrefix = progressContextTail(narrationPrefix + raw);
           messageSegments = extracted.remaining;
           currentTextSegment = "";
           if (!text) return "";
@@ -3798,7 +3810,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           pendingProgress = "";
           progressRedactor.skip();
           discardedMidTurnNarration = true;
-          return text;
+          return silentDirectNarration ? "" : text;
         };
         const showNarrationStatus = async (text: string) => {
           if (!text || isExactNoResponse(text)) return;
@@ -11477,13 +11489,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
 
           flushPendingTools();
           const historyRevoked = historyEvidence !== undefined && !(await canReadMyChats());
-          const acknowledgedOnly = !historyRevoked && userAcknowledgedOnly(run.trigger, assembled);
           const silentReply = historyRevoked
             ? {
                 assembled: HISTORY_SOURCE_UNAVAILABLE,
                 blocks: [{ kind: "text" as const, text: HISTORY_SOURCE_UNAVAILABLE }],
               }
-            : runAllowsSilentEmpty(run.trigger) || acknowledgedOnly
+            : runAllowsSilentEmpty(run.trigger) ||
+                (directReplyRequired && isExactNoResponse(assembled))
               ? stripNoResponseReply(assembled, messageSegments)
               : { assembled, blocks: messageSegments };
           const finalBoundary = redactReplyAfterProgress(
@@ -11500,21 +11512,33 @@ export function createRunExecutor(deps: ExecutorDeps) {
             // only progress was posted, result when a final reply exists). Exact
             // NO_RESPONSE finals are treated as empty before this fallback runs.
             completionBlocks = completionMessageSegments(completionBlocks, {
-              allowSilentEmpty:
-                allowSilentEmptyRun || publishedMidTurnUserMessage || acknowledgedOnly,
+              allowSilentEmpty: allowSilentEmptyRun || publishedMidTurnUserMessage,
               suppressOutput: handedOff || run.trigger === WORK_POOL_TRIGGER,
-              skipEmptyFallback:
-                publishedTerminalSubagent || publishedMidTurnUserMessage || acknowledgedOnly,
+              skipEmptyFallback: publishedTerminalSubagent || directReplyRequired,
             });
           }
           const blocks = handedOff
             ? []
             : finalBlocksAfterMidTurnProgress(
                 redactBlocks(completionBlocks, runSecrets),
-                publishedMidTurnUserMessage ||
-                  runAllowsSilentEmpty(run.trigger) ||
-                  acknowledgedOnly,
+                publishedMidTurnUserMessage || runAllowsSilentEmpty(run.trigger),
               );
+          let completionText = finalBoundary.text;
+          if (
+            directReplyRequired &&
+            !handedOff &&
+            !publishedMidTurnUserMessage &&
+            !blocks.some(
+              (block) =>
+                !isToolActivityBlock(block) && (block.kind !== "text" || block.text.trim()),
+            )
+          ) {
+            completionText = redactSecrets(
+              "I received your message. I don’t have a next step to share.",
+              runSecrets,
+            );
+            blocks.push({ kind: "text", text: completionText });
+          }
           const references = historyEvidence?.originals.length
             ? historyEvidence.originals
             : historyEvidence?.search;
@@ -11527,7 +11551,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           const text = handedOff
             ? ""
-            : redactSecrets(completionNotificationBody(finalBoundary.text, blocks), runSecrets);
+            : redactSecrets(completionNotificationBody(completionText, blocks), runSecrets);
           if (containsSecret(text, runSecrets)) {
             throw new RunCompletionValidationError("refusing to persist a secret in the thread");
           }
@@ -11562,7 +11586,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   precedingProgress(),
                 ),
               }),
-            markUnread: !acknowledgedOnly && completionMarksUnread(run.trigger, text),
+            markUnread: completionMarksUnread(run.trigger, text),
             ...(historyEvidence !== undefined && !historyRevoked
               ? { historyGrantSourceId: run.sourceMessageId }
               : {}),
@@ -12003,11 +12027,6 @@ export function completionNotificationBody(assembled: string, blocks: MessageBlo
 /** Push body: Markdown stripped, then truncated so a cut cannot land inside a marker. */
 export function completionNotificationPreview(text: string): string {
   return truncatedPlainText(text, BOT_NOTIFICATION_PREVIEW_MAX_CHARS);
-}
-
-/** A user message that only acknowledges needs no answer; any other user message always gets one. */
-export function userAcknowledgedOnly(trigger: string, assembled: string): boolean {
-  return trigger === "user" && isExactNoResponse(assembled);
 }
 
 export function completionMarksUnread(trigger: string, text: string): boolean {

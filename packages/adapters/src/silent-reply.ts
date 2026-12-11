@@ -29,6 +29,12 @@ export function isExactNoResponse(text: string): boolean {
   return SENTINEL_ONLY.test(text.trim());
 }
 
+/** A streaming fragment may still become a sentinel-only reply. */
+export function isNoResponsePrefix(text: string): boolean {
+  const remainder = text.trimStart().replace(/^(?:NO_RESPONSE\s*)+/, "");
+  return NO_RESPONSE.startsWith(remainder);
+}
+
 const IDENTIFIER_CHAR = /[A-Za-z0-9_]/;
 const WHITESPACE = /\s/;
 
