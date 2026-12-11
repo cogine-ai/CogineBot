@@ -170,7 +170,10 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
     it("writes nothing on read failure and rolls back a receipt if its run cannot be created", async () => {
       assignments = [card("Coding")];
       listAssignments.mockRejectedValueOnce(new Error("board unavailable"));
-      await expect(scan()).rejects.toThrow("board unavailable");
+      await expect(scan()).rejects.toMatchObject({
+        stage: "list_assignments",
+        cause: expect.objectContaining({ message: "board unavailable" }),
+      });
       expect(await wakes()).toBe(0);
       expect(jobs.enqueue).not.toHaveBeenCalled();
 

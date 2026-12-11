@@ -63,12 +63,13 @@ PUBLIC_POSTHOG_KEY=
 
 Leave model, hosted-computer, messaging, connector, billing, and logging-service credentials empty. This configuration uses scripted responses and a fake computer; it is not a real-model demo. The API owns the in-memory job queue, so this mode does not require a separate worker or supervisor.
 
-With the local database running:
+With the local database running, generate the Prisma client and apply the migrations together.
 
 ```sh
-corepack pnpm db:generate
 corepack pnpm db:migrate
 ```
+
+After updating a source checkout, run this command before restarting standalone services. The full `pnpm dev` command also generates the client before starting its services.
 
 Start the API and web app in separate terminals from the repository root:
 
