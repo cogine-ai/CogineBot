@@ -340,11 +340,12 @@ describe("skill tools", () => {
     },
   );
 
-  it("documents T3 follow-ups, authorization, attribution and wakes", async () => {
+  it("documents T3 follow-ups, attachments, authorization, attribution and wakes", async () => {
     const content = String(
       (await skillReadFromTool(prisma as never, owner, { name: "T3 使用说明" })).content,
     );
     expect(content).toContain("t3_thread_send 发到原会话");
+    expect(content).toContain("先带 t3ThreadId 列出附件，再带 t3ThreadId 和 t3AttachmentId 发送");
     expect(content).toContain("runtimeMode 被拒时，请主人到 T3 重新授权。");
     expect(content).toContain("Co-Authored-By: CogineBot <noreply@cogine.bot>");
     expect(content).toContain("T3 会话完成或需要输入时，平台会叫醒你。");
