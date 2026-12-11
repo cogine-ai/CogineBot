@@ -180,7 +180,7 @@ const holdingNoteText = {
 };
 const holdingNoteEdit = {
   description:
-    "Choose one note edit. Append a line, replace exact text using old and text, or replace all notes.",
+    "Choose one note edit. Append a line, replace exact text using old and text with an optional appended line, or replace all notes.",
   anyOf: [
     inputBranch({ mode: holdingNoteMode("append"), text: { type: "string", minLength: 1 } }, [
       "mode",
@@ -191,6 +191,11 @@ const holdingNoteEdit = {
         mode: holdingNoteMode("replace_text"),
         old: { type: "string", minLength: 1 },
         text: holdingNoteText,
+        appendText: {
+          type: "string",
+          minLength: 1,
+          description: "Optional line to append in the same edit after replacing the exact text.",
+        },
       },
       ["mode", "old", "text"],
     ),

@@ -175,22 +175,29 @@ function prepareHoldingInput(name: string, args: Args): PreparedInput {
         error: "Keep only noteEdit with one mode. Remove notes, appendNotes and replaceInNotes.",
       };
     }
-    const { mode, text, old, ...extra } = edit;
+    const { mode, text, old, appendText, ...extra } = edit;
+    const invalidAppend =
+      appendText !== undefined &&
+      (mode !== "replace_text" || typeof appendText !== "string" || !appendText.trim());
     if (
       Object.keys(extra).length ||
       typeof text !== "string" ||
       (mode === "replace_text" ? typeof old !== "string" : old !== undefined) ||
+      invalidAppend ||
       (mode !== "append" && mode !== "replace_text" && mode !== "replace_all")
     ) {
       return {
         error:
-          "Use noteEdit with mode and text. Add old only for replace_text. For a whole replacement use replace_all.",
+          "Use noteEdit with mode and text. Use old and optional non-empty appendText only with replace_text. For a whole replacement use replace_all.",
       };
     }
     delete args.noteEdit;
     if (mode === "append") args.appendNotes = text;
     else if (mode === "replace_all") args.notes = text;
-    else args.replaceInNotes = { old, new: text };
+    else {
+      args.replaceInNotes = { old, new: text };
+      if (appendText !== undefined) args.appendNotes = appendText;
+    }
   }
   if (
     (args.notes !== undefined && typeof args.notes !== "string") ||

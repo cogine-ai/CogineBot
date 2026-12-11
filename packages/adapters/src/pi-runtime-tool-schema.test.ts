@@ -414,6 +414,21 @@ describe("model-facing exclusive tool inputs", () => {
     ).toThrow();
   });
 
+  it("exposes an atomic replace-and-append edit after adapter normalization", () => {
+    const schema = wire("holding_update");
+    const combined = {
+      id: "held",
+      noteEdit: { mode: "replace_text", old: "draft", text: "sent", appendText: "Next step" },
+    };
+    expect(parseConnectorToolArgs(schema, combined)).toEqual(combined);
+    expect(() =>
+      parseConnectorToolArgs(schema, {
+        id: "held",
+        noteEdit: { mode: "replace_all", text: "sent", appendText: "Next step" },
+      }),
+    ).toThrow();
+  });
+
   it.each(["schedule_create", "schedule_update"])("keeps timing exclusive for %s", (name) => {
     const schema = wire(name);
     const fields =

@@ -9699,7 +9699,7 @@ describe("connector read-only metadata and approval enforcement", () => {
     await f.run();
   });
 
-  it("rejects mixed note modes before opening a transaction and applies a corrected edit", async () => {
+  it("rejects mixed note modes before opening a transaction and commits a corrected replace-and-append together", async () => {
     const f = fixture({ name: "holding_update", builtin: true });
     const stored = {
       id: "holding",
@@ -9730,6 +9730,31 @@ describe("connector read-only metadata and approval enforcement", () => {
       expect(result).toMatchObject({ error: expect.stringContaining("Choose one noteEdit mode") });
       expect(findFirst).not.toHaveBeenCalled();
       expect(updateManyAndReturn).not.toHaveBeenCalled();
+      const mixed = await request.executeTool!(
+        "holding_update",
+        {
+          id: "holding",
+          noteEdit: { mode: "replace_all", text: "replacement", appendText: "addition" },
+        },
+        "notes-mixed",
+      );
+      expect(mixed).toMatchObject({ error: expect.any(String) });
+      expect(findFirst).not.toHaveBeenCalled();
+      const unmatched = await request.executeTool!(
+        "holding_update",
+        {
+          id: "holding",
+          noteEdit: {
+            mode: "replace_text",
+            old: "Missing",
+            text: "replacement",
+            appendText: "addition",
+          },
+        },
+        "notes-unmatched",
+      );
+      expect(unmatched).toMatchObject({ error: expect.stringContaining("was not found") });
+      expect(updateManyAndReturn).not.toHaveBeenCalled();
       const corrected = await request.executeTool!(
         "holding_update",
         {
@@ -9738,14 +9763,23 @@ describe("connector read-only metadata and approval enforcement", () => {
           status: null,
           notes: null,
           replaceInNotes: null,
-          noteEdit: { mode: "append", text: "addition" },
+          noteEdit: {
+            mode: "replace_text",
+            old: "Existing",
+            text: "replacement",
+            appendText: "addition",
+          },
           next: { at: "", afterMinutes: null },
         },
         "notes-corrected",
       );
-      expect(corrected).toMatchObject({ item: { notes: "Existing\naddition" } });
-      expect(findFirst).toHaveBeenCalledOnce();
+      expect(corrected).toMatchObject({ item: { notes: "replacement\naddition" } });
+      expect(findFirst).toHaveBeenCalledTimes(2);
       expect(updateManyAndReturn).toHaveBeenCalledOnce();
+      expect(updateManyAndReturn).toHaveBeenCalledWith({
+        where: expect.objectContaining({ notes: "Existing" }),
+        data: { notes: "replacement\naddition" },
+      });
       yield { type: "done", text: "Done" };
     });
     await f.run();
