@@ -1,4 +1,3 @@
-import { readFile, stat } from "node:fs/promises";
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem } from "@rakazo/db";
@@ -7,6 +6,7 @@ import { Agent, WebSocket } from "undici";
 import { z } from "zod";
 import type { McpConnector } from "./mcp-connector.js";
 import { assertSafeRemoteUrl, createSafeLookup } from "./remote-mcp.js";
+import { parseT3EventsOrigin, readT3EventsToken, T3TokenUnavailable } from "./t3-environment.js";
 import { createT3ModelContextReader } from "./t3-model-catalog.js";
 import { applyT3PushObservation } from "./t3-thread-binding.js";
 import { requestT3WatchRead } from "./t3-thread-poll.js";
@@ -78,24 +78,6 @@ const item = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("thread.updated"), sequence: z.number(), thread: z.unknown() }),
 ]);
 
-class TokenUnavailable extends Error {}
-
-async function readToken(file: string): Promise<string> {
-  const info = await stat(file).catch(() => undefined);
-  if (!info?.isFile()) throw new TokenUnavailable("The T3 events token file is missing.");
-  if (info.mode & 0o077) throw new TokenUnavailable("The T3 events token file must be mode 0600.");
-  const token = (await readFile(file, "utf8")).trim();
-  if (!token) throw new TokenUnavailable("The T3 events token file is empty.");
-  return token;
-}
-
-function parseEventsOrigin(raw: string | undefined): string | undefined {
-  const origin = URL.parse(raw ?? "");
-  return origin && /^https?:$/.test(origin.protocol) && origin.href === `${origin.origin}/`
-    ? origin.origin
-    : undefined;
-}
-
 function signature(observation: T3Observation): string {
   const { status, latestRunId, activeRunId, pending } = observation;
   return JSON.stringify([status, latestRunId, activeRunId, pending?.id ?? null, pending?.blocking]);
@@ -151,7 +133,7 @@ class ShellConnection {
         if (Date.now() - startedAt > 60_000) failures = 0;
       } catch (error) {
         if (this.abort.signal.aborted) return;
-        if (!(error instanceof TokenUnavailable) || failures === 0) {
+        if (!(error instanceof T3TokenUnavailable) || failures === 0) {
           getLogger().warn("T3 push stream is not connected", {
             reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
           });
@@ -175,16 +157,21 @@ class ShellConnection {
   }
 
   private async connectOnce(): Promise<void> {
-    if (!this.deps.tokenFile) throw new TokenUnavailable("No T3 events token file is configured.");
-    const trustedOrigin = parseEventsOrigin(this.deps.catalogOrigin);
+    if (!this.deps.tokenFile)
+      throw new T3TokenUnavailable("No T3 events token file is configured.");
+    const trustedOrigin = parseT3EventsOrigin(this.deps.catalogOrigin);
     if (!trustedOrigin || this.origin !== trustedOrigin) {
-      throw new TokenUnavailable("T3 push origin does not match the configured T3 events origin.");
+      throw new T3TokenUnavailable(
+        "T3 push origin does not match the configured T3 events origin.",
+      );
     }
-    const token = await readToken(this.deps.tokenFile);
+    const token = await readT3EventsToken(this.deps.tokenFile);
     const policy = { allowPrivateEndpoint: this.deps.allowPrivateEndpoint };
     const endpoint = await assertSafeRemoteUrl(this.origin, undefined, policy);
     if (endpoint.origin !== trustedOrigin) {
-      throw new TokenUnavailable("T3 push origin does not match the configured T3 events origin.");
+      throw new T3TokenUnavailable(
+        "T3 push origin does not match the configured T3 events origin.",
+      );
     }
     const url = new URL("/ws", endpoint.origin);
     url.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
@@ -357,7 +344,7 @@ export type T3ShellStream = {
 
 /** Keep one push connection to the administrator-configured T3 origin for thread events and the model catalog. */
 export function startT3ShellStream(deps: T3ShellStreamDeps): T3ShellStream {
-  const trustedOrigin = parseEventsOrigin(deps.catalogOrigin);
+  const trustedOrigin = parseT3EventsOrigin(deps.catalogOrigin);
   const connections = new Map<string, ShellConnection>();
   const stopping = new AbortController();
   let hasUnwatchedTargets = false;
@@ -479,7 +466,7 @@ function modelCatalogStreamOptions(deps: T3ModelCatalogDeps) {
   return {
     tokenFile: deps.tokenFile,
     allowPrivateEndpoint: deps.allowPrivateEndpoint,
-    catalogOrigin: parseEventsOrigin(deps.catalogOrigin),
+    catalogOrigin: parseT3EventsOrigin(deps.catalogOrigin),
     readModelContext: createT3ModelContextReader(deps),
   };
 }

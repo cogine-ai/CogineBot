@@ -32,6 +32,7 @@ import {
   createRunExecutor,
   createRunSandbox,
   createRunSecretWriter,
+  createT3AttachmentSource,
   createT3ThreadReader,
   createTicketChangeNotifier,
   createWebProvider,
@@ -274,6 +275,7 @@ async function main() {
     connector: mcp,
     allowPrivateEndpoint,
   });
+  const readT3Thread = createT3ThreadReader({ prisma, connector: mcp });
   const executor = createRunExecutor({
     prisma,
     runtime,
@@ -289,6 +291,13 @@ async function main() {
     artifacts,
     connector: stack.connector,
     t3ModelContext: (context) => t3Push.modelContext(mcp.offeredMcpOrigins(context)),
+    t3Attachments: createT3AttachmentSource({
+      prisma,
+      readThread: readT3Thread,
+      tokenFile: process.env.T3_EVENTS_TOKEN_FILE?.trim(),
+      origin: process.env.T3_EVENTS_ORIGIN?.trim(),
+      allowPrivateEndpoint,
+    }),
     connectors: stack.connector,
     listConnectedPluginSlugs: async (userId) => {
       const provider = await integrationSettings.resolve("composio");
@@ -373,7 +382,7 @@ async function main() {
     notifications,
     holdingBeforeTimerWake,
     t3Watch: {
-      readThread: createT3ThreadReader({ prisma, connector: mcp }),
+      readThread: readT3Thread,
       pushHealthy: () => t3Push.healthy(),
     },
   });

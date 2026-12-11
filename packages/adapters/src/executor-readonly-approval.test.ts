@@ -83,6 +83,7 @@ import { readConnectionApprovalCheckpoint } from "./run-turn-state.js";
 import { routineSiteApprovalRequest } from "./schedule-tools.js";
 import { ScriptedAgentRuntime } from "./scripted-runtime.js";
 import { EncryptedSecretStore } from "./secrets.js";
+import type { T3AttachmentSource } from "./t3-attachment-source.js";
 import * as T3Binding from "./t3-thread-binding.js";
 import type { TurnCheckpoint } from "./turn-checkpoint.js";
 import { restoreTurnCheckpoint } from "./turn-checkpoint.js";
@@ -183,8 +184,10 @@ function fixture({
   reportToolCompletion = false,
   cloudAgent,
   startedAt = null,
+  t3Attachments,
 }: {
   builtin?: boolean;
+  t3Attachments?: T3AttachmentSource;
   disabledBuiltinTools?: string[];
   existingSharedMemory?: string;
   existingBotMemory?: string;
@@ -707,6 +710,7 @@ function fixture({
     secretHttp,
     ...(messagingIdentity ? { messaging: { hasIdentity: async () => true } } : {}),
     shutdownSignal,
+    t3Attachments,
   } as unknown as Parameters<typeof createRunExecutor>[0]);
   return {
     tool,
@@ -752,6 +756,166 @@ function fixture({
     },
   };
 }
+
+describe("attaching T3 session files", () => {
+  const t3ReadRoute = {
+    connectorId: "mcp",
+    toolName: "t3_thread_read",
+    resourceId: "server-t3",
+    resourceRevision: 1,
+  };
+
+  function ownerChat(f: ReturnType<typeof fixture>) {
+    Object.assign(f.runRecord, { sourceMessageId: "owner-message" });
+    f.prisma.thread.findUniqueOrThrow.mockImplementation(async () => ({
+      id: f.runRecord.threadId,
+      groupId: null,
+      botId: f.runRecord.botId,
+      userId: f.runRecord.userId,
+    }));
+    f.prisma.message.findUnique.mockResolvedValue({
+      role: "user",
+      authorUserId: f.runRecord.userId,
+      blocks: [{ kind: "text", text: "Please share the preview." }],
+      steeringMessages: [],
+    });
+  }
+
+  it("keeps channel requests from reading attachments under the Bot owner's identity", async () => {
+    const t3Attachments = vi.fn<T3AttachmentSource>().mockResolvedValue({
+      attachments: [],
+      hasMore: false,
+    });
+    const f = fixture({ name: "attach_file", builtin: true, trigger: "messaging", t3Attachments });
+    ownerChat(f);
+    f.prisma.message.findUnique.mockResolvedValue({
+      blocks: [{ kind: "channel_message", channelId: "fixture-channel" }],
+      role: "user",
+      steeringMessages: [],
+    });
+    f.setCalls([{ args: { t3ThreadId: "t3-1" }, executionId: "channel-list" }]);
+    await f.run();
+    expect(f.results).toEqual([
+      { error: "T3 attachments are available in the owner's direct Bot chat." },
+    ]);
+    expect(t3Attachments).not.toHaveBeenCalled();
+  });
+
+  it("checks connector trust after outside input in an owner chat", async () => {
+    const t3Attachments = vi.fn<T3AttachmentSource>(async (input) => {
+      await input.beforeRead?.("mcp__t3__t3_thread_read", t3ReadRoute);
+      return { attachments: [], hasMore: false };
+    });
+    const f = fixture({ name: "attach_file", builtin: true, outsideSteering: true, t3Attachments });
+    ownerChat(f);
+    f.setCalls([{ args: { t3ThreadId: "t3-1" }, executionId: "tainted-list" }]);
+    await f.run();
+    expect(f.results).toEqual([
+      { error: expect.stringContaining("This turn contains outside input") },
+    ]);
+  });
+
+  it("scopes read trust to the authorized T3 registration revision", async () => {
+    const result = { attachments: [], hasMore: false };
+    let revision = 1;
+    const t3Attachments = vi.fn<T3AttachmentSource>(async (input) => {
+      await input.beforeRead?.("mcp__t3__t3_thread_read", {
+        ...t3ReadRoute,
+        resourceRevision: revision,
+      });
+      revision += 1;
+      return result;
+    });
+    const f = fixture({ name: "attach_file", builtin: true, t3Attachments });
+    ownerChat(f);
+    f.setCalls([
+      { args: { t3ThreadId: "t3-1" }, executionId: "original-registration" },
+      { args: { t3ThreadId: "t3-1" }, executionId: "updated-registration" },
+    ]);
+    await f.run();
+    expect(f.results).toEqual([
+      result,
+      { error: expect.stringContaining("This turn contains outside input") },
+    ]);
+  });
+
+  it("restores the same T3 registration trust after a run resumes", async () => {
+    const result = { attachments: [], hasMore: false };
+    const t3Attachments = vi.fn<T3AttachmentSource>(async (input) => {
+      await input.beforeRead?.("mcp__t3__t3_thread_read", t3ReadRoute);
+      return result;
+    });
+    const f = fixture({ name: "attach_file", builtin: true, t3Attachments });
+    ownerChat(f);
+    f.setCalls([{ args: { t3ThreadId: "t3-1" }, executionId: "initial-list" }]);
+    await f.run();
+    expect(f.results).toEqual([result]);
+
+    const resumed = fixture({ name: "attach_file", builtin: true, attemptCount: 2, t3Attachments });
+    ownerChat(resumed);
+    resumed.effects.push(...f.effects);
+    resumed.setCalls([{ args: { t3ThreadId: "t3-2" }, executionId: "resumed-list" }]);
+    await resumed.run();
+    expect(resumed.results).toEqual([result]);
+    expect(t3Attachments).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["deny", "require_approval"] as const)(
+    "respects a %s rule on the underlying T3 read",
+    async (effect) => {
+      const t3Attachments = vi.fn<T3AttachmentSource>(async (input) => {
+        await input.beforeRead?.("mcp__t3__t3_thread_read", t3ReadRoute);
+        return { attachments: [], hasMore: false };
+      });
+      const f = fixture({
+        name: "attach_file",
+        builtin: true,
+        t3Attachments,
+        rules: [{ effect, matchKind: "tool", matchValue: "t3_thread_read" }],
+      });
+      ownerChat(f);
+      f.setCalls([{ args: { t3ThreadId: "t3-1" }, executionId: "t3-list-1" }]);
+      await f.run();
+      expect(f.results).toEqual([{ error: "An action rule restricts T3 session reads." }]);
+    },
+  );
+
+  it("lists attachments directly through attach_file without reading the Bot workspace", async () => {
+    const attachments = [
+      { id: "preview-id", name: "preview.png", size: 100, mimeType: "image/png" as const },
+    ];
+    const t3Attachments = vi.fn(async () => ({ attachments, hasMore: false }));
+    const readFile = vi.fn();
+    const f = fixture({
+      name: "attach_file",
+      builtin: true,
+      t3Attachments,
+      sandboxProvider: {
+        describe: () => ({
+          id: "fixture",
+          contractVersion: "1",
+          adapterVersion: "1",
+          capabilities: {
+            graphical: false,
+            pty: false,
+            snapshots: false,
+            takeover: false,
+            persistentHome: false,
+          },
+        }),
+        readFile,
+      },
+    });
+    ownerChat(f);
+    f.setCalls([{ args: { t3ThreadId: "t3-1" }, executionId: "list-1" }]);
+    await f.run();
+    expect(f.results).toEqual([{ attachments, hasMore: false }]);
+    expect(t3Attachments).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ threadId: "thread-1", t3ThreadId: "t3-1" }),
+    );
+    expect(readFile).not.toHaveBeenCalled();
+  });
+});
 
 describe("cloud agent automatic review admission", () => {
   it.each([true, false])("passes provenance only for automatic review (%s)", async (reviewed) => {

@@ -225,6 +225,7 @@ import {
   formatRoutineSiteApprovalDetail,
   MAX_FETCH_URL_LENGTH,
 } from "./approval-ask.js";
+import type { BoundApprovalRoute } from "./approval-effect.js";
 import {
   ACTION_RULE_BLOCKED,
   approvalPausedToolResult,
@@ -706,6 +707,7 @@ import {
   skillReadFromTool,
   skillUpdateFromTool,
 } from "./skill-tools.js";
+import type { T3AttachmentSource } from "./t3-attachment-source.js";
 import {
   T3_LAUNCH_TOOL,
   T3_SEND_TOOL,
@@ -955,6 +957,7 @@ export interface ExecutorDeps {
   artifacts?: ArtifactStore;
   connector?: ConnectorProvider;
   t3ModelContext?(context: AdapterContext): string | undefined;
+  t3Attachments?: T3AttachmentSource;
   connectors?: {
     managed(id: string): ManagedConnectorProvider | undefined;
     managedProviders?(): ManagedConnectorProvider[];
@@ -7288,41 +7291,174 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           }
           if (name === "attach_file") {
+            const fromT3 = args.t3ThreadId !== undefined || args.t3AttachmentId !== undefined;
             const filePath = String(args.path ?? "");
+            const readAttachment = async () => {
+              if (!fromT3) {
+                if (!filePath)
+                  return { error: "Provide the path of the workspace file to attach." };
+                const workspace = await readWorkspaceFile(deps, {
+                  context,
+                  computer: () => runComputer.get(),
+                  computerMode,
+                  botId: bot.id,
+                  filePath,
+                });
+                return { ...workspace, attachment: undefined };
+              }
+              if (args.path !== undefined || args.t3ThreadId === undefined) {
+                return { error: "Pass path for a workspace file, or t3ThreadId for T3." };
+              }
+              if (!directOwnedChat) {
+                return { error: "T3 attachments are available in the owner's direct Bot chat." };
+              }
+              if (!deps.t3Attachments) return { error: "T3 attachment access is not configured." };
+              const artifacts = deps.artifacts;
+              if (args.t3AttachmentId !== undefined && !artifacts)
+                return { error: "Artifact storage is unavailable." };
+              let newReadTrust: { route: BoundApprovalRoute; keys: string[] } | undefined;
+              const result = await deps.t3Attachments({
+                spaceId: run.spaceId,
+                userId: run.userId,
+                botId: bot.id,
+                threadId: run.threadId,
+                t3ThreadId: args.t3ThreadId,
+                t3AttachmentId: args.t3AttachmentId,
+                signal: context.signal,
+                beforeRead: async (toolName, route, tx) => {
+                  if (
+                    route.connectorId !== "mcp" ||
+                    !route.resourceId ||
+                    typeof route.resourceRevision !== "number"
+                  ) {
+                    throw new ActionRuleDispatchError("The T3 registration is unavailable.");
+                  }
+                  const currentRules = await loadApprovalRules(tx);
+                  for (const alias of [toolName, "t3_thread_read"]) {
+                    const policy = resolveActionApprovalDetail({
+                      toolName: alias,
+                      connectorKind: connectorKindFromToolName(alias, connectorProviders),
+                      rules: currentRules,
+                    });
+                    if (policy.decision !== "allow") {
+                      throw new ActionRuleDispatchError(
+                        "An action rule restricts T3 session reads.",
+                      );
+                    }
+                  }
+                  const trusted = await trust.loadTrustedConnectors();
+                  const keys = connectorTrustKeys(
+                    undefined,
+                    route,
+                    connectorKindFromToolName(toolName, connectorProviders),
+                    connectorProviders,
+                  );
+                  const connectorTrusted = keys.every((key) => trusted.has(key));
+                  if (
+                    connectorReadRequiresApproval({
+                      tainted: await trust.isTainted(tx),
+                      connectorTrusted,
+                    })
+                  ) {
+                    throw new ActionRuleDispatchError(
+                      "This turn contains outside input. Ask the owner to request the T3 attachment in a separate message.",
+                    );
+                  }
+                  if (!connectorTrusted) {
+                    newReadTrust = { route: { ...route, resourceId: route.resourceId }, keys };
+                  }
+                },
+              });
+              if ("error" in result) return result;
+              if (newReadTrust) {
+                const { route, keys } = newReadTrust;
+                const kind = "t3_attachment_read";
+                const idempotencyKey = toolEffectIdempotencyKey(runId, kind, route);
+                // Use the existing connector receipt format so a resumed run reuses this
+                // authorization. There is no attachment content or download URL in the receipt.
+                await deps.prisma.$transaction(async (tx) => {
+                  if (!(await renewRunLease(deps, runId, workerId, fence, tx))) {
+                    throw new Error("Run lease expired before recording the T3 read.");
+                  }
+                  await tx.externalEffect.upsert({
+                    where: { idempotencyKey },
+                    create: {
+                      spaceId: run.spaceId,
+                      runId,
+                      kind,
+                      idempotencyKey,
+                      status: "completed",
+                      request: boundDirectApprovalRequest(
+                        route,
+                        {},
+                        CATALOG_APPROVAL_TOOL,
+                      ) as Prisma.InputJsonValue,
+                      result: { ok: true },
+                    },
+                    update: {},
+                  });
+                });
+                const trusted = await trust.loadTrustedConnectors();
+                for (const key of keys) trusted.add(key);
+              }
+              trust.state.tainted = true;
+              if (!("bytes" in result)) return result;
+              if (!artifacts) return { error: "Artifact storage is unavailable." };
+              return { ...result, artifacts };
+            };
             const failAttach = async (error: string) => {
+              if (fromT3) return finish({ error });
               await recordComputerAction("attach_file", filePath, { error });
               return finish({ error, path: filePath });
             };
-            const read = await readWorkspaceFile(deps, {
-              context,
-              computer: () => runComputer.get(),
-              computerMode,
-              botId: bot.id,
-              filePath,
-            });
-            if ("error" in read) return failAttach(read.error);
-            const bytes = read.bytes;
             try {
+              const read = await readAttachment();
+              if ("error" in read && read.error) return failAttach(read.error);
+              if (!("bytes" in read) || !read.bytes) return finish(read);
+              const source = read.attachment;
+              if (fromT3) context.signal.throwIfAborted();
               const attached = await attachWorkspaceFileToThread(
-                { prisma: deps.prisma, artifacts: read.artifacts },
+                {
+                  prisma: deps.prisma,
+                  artifacts: read.artifacts,
+                  publish: source
+                    ? {
+                        threadId: run.threadId,
+                        lease: runLeaseFor(deps, run.id),
+                        notify: deps.events.notify,
+                      }
+                    : undefined,
+                },
                 {
                   spaceId: run.spaceId,
                   userId: run.userId,
                   botId: bot.id,
                   groupId: thread.groupId ?? undefined,
                   runId: run.id,
-                  filePath,
-                  bytes,
+                  filePath: source?.name ?? filePath,
+                  mimeType: source?.mimeType,
+                  bytes: read.bytes,
                   operationId: executionId,
                   name: typeof args.name === "string" ? args.name : undefined,
                   description: typeof args.description === "string" ? args.description : undefined,
                 },
               );
+              if (source) {
+                return finish({ ok: true, artifactId: attached.artifactId, name: source.name });
+              }
               await publishMessage(deps, run, "bot", [attached.block]);
               await recordComputerAction("attach_file", filePath);
               return finish({ ok: true, artifactId: attached.artifactId, path: filePath });
             } catch (error) {
-              return failAttach(error instanceof Error ? error.message : "could not attach file");
+              if (fromT3 && error instanceof ActionRuleDispatchError)
+                return failAttach(error.message);
+              return failAttach(
+                fromT3
+                  ? "Could not attach the T3 file to this chat. Retry the attachment."
+                  : error instanceof Error
+                    ? error.message
+                    : "could not attach file",
+              );
             }
           }
           if (name === "shell") {

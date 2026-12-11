@@ -48,6 +48,7 @@ import {
   createRunSandbox,
   createRunSecretWriter,
   createSecretStore,
+  createT3AttachmentSource,
   createT3ThreadReader,
   createTicketChangeNotifier,
   createWebProvider,
@@ -628,6 +629,7 @@ async function buildApp(
     defaultEffort: process.env.T3_DEFAULT_THINKING_EFFORT,
     allowPrivateEndpoint: env.mcpAllowPrivateEndpoint,
   });
+  const readT3Thread = createT3ThreadReader({ prisma, connector: mcp });
   const executor = createRunExecutor({
     contextStrategy,
     routineClock,
@@ -642,6 +644,14 @@ async function buildApp(
     artifacts,
     connector: stack.connector,
     t3ModelContext: (context) => t3Catalog.modelContext(mcp.offeredMcpOrigins(context)),
+    t3Attachments: createT3AttachmentSource({
+      prisma,
+      readThread: readT3Thread,
+      tokenFile: process.env.T3_EVENTS_TOKEN_FILE?.trim(),
+      origin: process.env.T3_EVENTS_ORIGIN?.trim(),
+      allowPrivateEndpoint: env.mcpAllowPrivateEndpoint,
+      network: remoteConnectors,
+    }),
     connectors: stack.connector,
     listConnectedPluginSlugs: async (userId) => {
       const provider = await integrationSettings.resolve("composio");
@@ -775,7 +785,7 @@ async function buildApp(
     mcpOAuth,
     localT3Probe,
     mcpConnector: mcp,
-    readT3Thread: createT3ThreadReader({ prisma, connector: mcp }),
+    readT3Thread,
     composio: stack.composio,
     connectors: stack.connector,
     remoteConnectors,

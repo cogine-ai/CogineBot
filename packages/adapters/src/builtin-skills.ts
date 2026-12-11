@@ -25,6 +25,7 @@ const SKILLS: Array<{ name: string; description: string; body: string }> = [
     name: "T3 使用说明",
     description: "T3 会话的续派、授权、署名与唤醒。",
     body: `- 同一件事的后续用 t3_thread_send 发到原会话。新任务用 t3_thread_launch。
+- T3 会话里的图片或文件用 attach_file 直接发到聊天。先带 t3ThreadId 列出附件，再带 t3ThreadId 和 t3AttachmentId 发送。不用自己下载或搬运。
 - runtimeMode 被拒时，请主人到 T3 重新授权。
 - 编码会话新建的提交保留署名 Co-Authored-By: CogineBot <noreply@cogine.bot>。
 - T3 会话完成或需要输入时，平台会叫醒你。`,

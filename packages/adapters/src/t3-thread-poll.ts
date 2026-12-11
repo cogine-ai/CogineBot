@@ -2,14 +2,16 @@ import type {
   AdapterContext,
   ConnectorCall,
   ConnectorEvent,
+  ConnectorRoute,
   JobPublisher,
 } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
 import type { T3SessionInput } from "@rakazo/contracts";
-import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { z } from "zod";
+import { ActionRuleDispatchError, dispatchTransaction } from "./connector-dispatch.js";
 import {
   applyT3Observation,
   observesDifferentWorkPoolRun,
@@ -46,10 +48,25 @@ export type T3ReadBinding = {
   environmentId: string | null;
 };
 
+export type T3ReadDispatchCheck = (
+  toolName: string,
+  route: ConnectorRoute,
+  tx?: Prisma.TransactionClient,
+) => Promise<void>;
+
+type T3ThreadReadOutcome =
+  | { ok: true; data: unknown }
+  | { ok: false; reason: string; blockedByRule?: true };
+
 export type T3ThreadReader = (
   binding: T3ReadBinding,
   page?: Pick<T3SessionInput, "afterPosition" | "item"> & { signal?: AbortSignal },
-) => Promise<{ ok: true; data: unknown } | { ok: false; reason: string }>;
+  authorization?: {
+    serverRevision: number;
+    signal: AbortSignal;
+    beforeDispatch?: T3ReadDispatchCheck;
+  },
+) => Promise<T3ThreadReadOutcome>;
 
 /** Read a watched thread through the user's own MCP server, the same path the Bot's tools take. */
 export function createT3ThreadReader(deps: {
@@ -58,28 +75,53 @@ export function createT3ThreadReader(deps: {
     execute(call: ConnectorCall, context: AdapterContext): AsyncIterable<ConnectorEvent>;
   };
 }): T3ThreadReader {
-  return async (binding, page) => {
+  return async (binding, page, authorization) => {
     const server = await deps.prisma.mcpServer.findFirst({
       where: {
         id: binding.serverId,
         spaceId: binding.spaceId,
         userId: binding.userId,
         enabled: true,
+        ...(authorization ? { revision: authorization.serverRevision } : {}),
       },
       select: { id: true, slug: true, revision: true },
     });
     if (!server) return { ok: false, reason: "The T3 server is not registered or is disabled." };
     const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);
-    const signal = page?.signal ? AbortSignal.any([timeout, page.signal]) : timeout;
+    const callerSignal = authorization?.signal ?? page?.signal;
+    const signal = callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout;
     const operation = `t3-watch:${binding.id}:${Date.now()}`;
-    let outcome: { ok: true; data: unknown } | { ok: false; reason: string } = {
+    const tool = `mcp__${server.slug}__t3_thread_read`;
+    const route: ConnectorRoute = {
+      connectorId: "mcp",
+      toolName: "t3_thread_read",
+      resourceId: server.id,
+      resourceRevision: server.revision,
+    };
+    const check = authorization?.beforeDispatch;
+    let ruleError: ActionRuleDispatchError | undefined;
+    const verifyDispatch = async (tx?: Prisma.TransactionClient) => {
+      try {
+        await check?.(tool, route, tx);
+      } catch (error) {
+        if (error instanceof ActionRuleDispatchError) ruleError = error;
+        throw error;
+      }
+    };
+    const beforeDispatch =
+      check &&
+      Object.assign(() => verifyDispatch(), {
+        [dispatchTransaction]: verifyDispatch,
+      });
+    let outcome: T3ThreadReadOutcome = {
       ok: false,
       reason: "The T3 server returned nothing.",
     };
     try {
       for await (const event of deps.connector.execute(
         {
-          tool: `mcp__${server.slug}__t3_thread_read`,
+          tool,
+          ...(beforeDispatch ? { beforeDispatch } : {}),
           args: {
             threadId: binding.t3ThreadId,
             ...(binding.environmentId ? { environmentId: binding.environmentId } : {}),
@@ -99,12 +141,7 @@ export function createT3ThreadReader(deps: {
               : {}),
           },
           executionId: operation,
-          route: {
-            connectorId: "mcp",
-            toolName: "t3_thread_read",
-            resourceId: server.id,
-            resourceRevision: server.revision,
-          },
+          route,
         },
         {
           operationId: operation,
@@ -125,9 +162,9 @@ export function createT3ThreadReader(deps: {
         }
       }
     } catch (error) {
-      return { ok: false, reason: error instanceof Error ? error.message : "Read failed." };
+      outcome = { ok: false, reason: error instanceof Error ? error.message : "Read failed." };
     }
-    return outcome;
+    return ruleError ? { ok: false, reason: ruleError.message, blockedByRule: true } : outcome;
   };
 }
 
