@@ -800,6 +800,47 @@ describe("real Pi built-in discovery and execution", () => {
     expect(stopped).toEqual([false, false, true]);
   });
 
+  it("stops a helper whose rejected deferred tools exceed the shared limit", async () => {
+    vi.stubEnv("MAX_TOOL_CALLS_PER_TURN", "2");
+    let helperRequests = 0;
+    provider.stream.mockImplementation((_model: Model<Api>, context: TranscriptContext) => {
+      if (getCurrentSystemPrompt(context.messages).includes('subagent named "Scout"')) {
+        helperRequests += 1;
+        if (helperRequests > 2) return response();
+        return response([
+          call(`conflict-${helperRequests}`, USE_TOOL, {
+            name: "schedule_create",
+            arguments: {
+              name: "Reminder",
+              prompt: "Check status",
+              cron: "0 9 * * *",
+              delayMinutes: helperRequests,
+            },
+          }),
+        ]);
+      }
+      if (context.messages.some((message) => message.role === "toolResult")) return response();
+      return response([
+        call("delegate", "run_subagent", { name: "Scout", task: "Set a reminder." }),
+      ]);
+    });
+    const executeTool = vi.fn<NonNullable<AgentRunRequest["executeTool"]>>(
+      async (name, args, _id, _route, observer) => {
+        expect(name).toBe("run_subagent");
+        return observer!.runSubagent!(args);
+      },
+    );
+    const events = await consume(
+      request([builtin("schedule_create"), builtin("run_subagent")], { executeTool }),
+    );
+    expect(helperRequests).toBe(2);
+    expect(executeTool).toHaveBeenCalledOnce();
+    expect(events.at(-1)).toMatchObject({
+      type: "done",
+      text: expect.stringContaining("limit of 2 tool calls"),
+    });
+  });
+
   it("omits legacy schedule placeholders before validating the nested timing", async () => {
     provider.stream
       .mockImplementationOnce(() =>

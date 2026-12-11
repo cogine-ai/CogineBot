@@ -965,8 +965,10 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
   const subagentModel = modelForCompletion(selectedModel.model, requestModel.maxTokens);
 
   const childDefs = host.request.tools.filter((tool) => !DELEGATION_TOOL_NAMES.has(tool.name));
+  let nested!: Agent;
   const nestedHost: ToolHost = {
     ...host,
+    abortHelper: () => nested.abort(),
     activeModel: {
       config: requestModel,
       models: selectedModel.models,
@@ -1004,7 +1006,6 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
     },
   );
   const tools = toAgentTools(childDefs, nestedHost);
-  let nested!: Agent;
   const providerFailures = new WeakMap<AssistantMessage["content"], PiDispatchBudget>();
   const completedBudgets = new WeakMap<AssistantMessage["content"], PiDispatchBudget>();
   const cutReplies = new WeakMap<AssistantMessage["content"], CutReplyReason>();
@@ -1150,13 +1151,10 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
     }
     if (event.type === "tool_execution_start") {
       if (truncatedToolBatch || host.toolCallBudget.exceeded) return;
-      const rejected = tools
+      tools
         .find(({ name }) => name === event.toolName)
         ?.reportInvalidInput?.(event.toolCallId, event.args);
-      if (rejected && host.toolCallBudget.exceeded) {
-        nested.abort();
-        return;
-      }
+      if (host.toolCallBudget.exceeded) return;
       const toolName = "toolName" in event && event.toolName ? String(event.toolName) : "a tool";
       host.queue.push({
         type: "subagent",
@@ -1726,6 +1724,7 @@ export interface ToolHost {
   /** Shared fallback uniqueness when the model omits toolCallId (nested hosts reuse this). */
   toolCallSeq: { value: number };
   abortTurn(): void;
+  abortHelper?(): void;
   signal: AbortSignal;
   depth: number;
   agentNamespace?: string;
@@ -1744,9 +1743,11 @@ export function toolCallBudgetExceededMessage(limit: number) {
 }
 
 function maybeAbortToolCallBudget(host: ToolHost) {
-  if (host.toolCallBudget.exceeded && host.toolCallBudget.inFlight === 0) {
-    host.abortTurn();
-  }
+  if (!host.toolCallBudget.exceeded) return;
+  // A helper cannot wait for the parent delegate call to drain: the parent
+  // itself awaits the helper. Stop new helper requests while the turn drains.
+  if (host.toolCallBudget.inFlight === 0) host.abortTurn();
+  else host.abortHelper?.();
 }
 
 function beginToolCall(host: ToolHost): boolean {
