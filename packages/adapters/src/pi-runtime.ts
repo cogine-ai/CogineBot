@@ -36,7 +36,6 @@ import {
   LEGACY_DIRECT_BUILTIN_TOOLS,
   USE_TOOL,
 } from "./builtin-tool-bridge.js";
-import { prepareBuiltinToolInput } from "./builtin-tool-inputs.js";
 import { withCloudflareGatewayAuth } from "./cloudflare-ai-gateway.js";
 import {
   ModelOutputRecoveryError,
@@ -788,29 +787,9 @@ export class PiAgentRuntime implements AgentRuntime {
             finishedCalls.delete(event.toolCallId);
             if (host.toolCallBudget.exceeded) return;
             toolCalls += 1;
-            const tool = request.tools.find(({ name }) => name === event.toolName);
-            if (tool && (!tool.route || tool.route.connectorId === "builtin")) {
-              const args =
-                event.args && typeof event.args === "object"
-                  ? (event.args as Record<string, unknown>)
-                  : {};
-              const input = prepareBuiltinToolInput(tool.name, args);
-              // The SDK rejects these in prepareArguments before the executor sees
-              // them. Report the attempted call so the run's loop guard sees it.
-              if ("error" in input) {
-                queue.push({
-                  type: "tool",
-                  name: tool.name,
-                  args,
-                  executionId: JSON.stringify([
-                    "pi-tool",
-                    host.agentNamespace ?? "main",
-                    event.toolCallId,
-                  ]),
-                  response: host.modelResponses,
-                });
-              }
-            }
+            tools
+              .find(({ name }) => name === event.toolName)
+              ?.reportInvalidInput?.(event.toolCallId, event.args);
             // Live activity feedback: without this the thread shows a bare
             // "working…" for the whole tool call with nothing actionable.
             toolActivityShowing = true;
@@ -1041,6 +1020,7 @@ export class PiAgentRuntime implements AgentRuntime {
                 let result: AgentToolResult<JsonValue | undefined>;
                 try {
                   signal.throwIfAborted();
+                  tool.reportInvalidInput?.(call.id, invocation.arguments);
                   const args = validateToolArguments(tool, {
                     ...invocation,
                     arguments: (tool.prepareArguments?.(invocation.arguments) ??

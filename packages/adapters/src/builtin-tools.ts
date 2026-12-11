@@ -759,11 +759,16 @@ export const builtinAgentTools: ConnectorTool[] = [
       type: "object",
       properties: {
         queries: {
-          type: "array",
-          items: { type: "string", minLength: 1, maxLength: 500 },
-          minItems: 1,
-          maxItems: 5,
-          description: `One keyword or several keyword variants. Combined JSON is limited to ${HISTORY_QUERIES_MAX_BYTES} UTF-8 bytes.`,
+          anyOf: [
+            { type: "string", minLength: 1, maxLength: 500 },
+            {
+              type: "array",
+              items: { type: "string", minLength: 1, maxLength: 500 },
+              minItems: 1,
+              maxItems: 5,
+            },
+          ],
+          description: `A keyword or phrase as a string, or a list of one to five variants. The list is limited to ${HISTORY_QUERIES_MAX_BYTES} UTF-8 bytes of JSON.`,
         },
         scope: { type: "string", enum: ["this_chat", "my_chats"] },
         botId: { type: "string" },

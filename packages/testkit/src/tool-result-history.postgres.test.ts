@@ -76,7 +76,15 @@ describe.skipIf(!enabled)("connector result history through executor and Pi", ()
                   "viewHash",
                 ]);
                 expect(schema.required).toContain("toolResultId");
-              } else expect(schema.properties).toHaveProperty("messageId");
+              } else {
+                expect(schema.required).toContain("source");
+                expect(schema.properties.source).toMatchObject({
+                  anyOf: expect.arrayContaining([
+                    expect.objectContaining({ required: ["messageId"] }),
+                    expect.objectContaining({ required: ["toolResultId"] }),
+                  ]),
+                });
+              }
             }
             expect(names).toContain("synthetic_read_records");
           },

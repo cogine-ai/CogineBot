@@ -6,7 +6,7 @@ import { checkNotesEdit } from "./scratchpad-tools.js";
 type Args = Record<string, unknown>;
 type PreparedInput = { args: Args } | { error: string };
 
-const historySearchFields = ["query", "botId", "before", "after", "scope"] as const;
+const historySearchFields = ["query", "queries", "botId", "before", "after", "scope"] as const;
 const historyReadFields = [
   "messageId",
   "toolResultId",
@@ -110,11 +110,16 @@ function prepareHistoryInput(name: string, args: Args): PreparedInput {
   if (name === "search_history") {
     if (args.query !== undefined && args.queries !== undefined) {
       return {
-        error: "Keep queries and remove query. Put a single term in a one-element queries array.",
+        error:
+          "Keep queries and remove query. Use a keyword or phrase as a string, or a list of variants.",
       };
     }
     if (args.query === undefined && args.queries === undefined) {
-      return { error: "Set queries to an array of one to five non-empty keywords or phrases." };
+      return { error: "Set queries to one keyword or phrase, or a list of one to five variants." };
+    }
+    if (typeof args.queries === "string") {
+      const { queries, ...filters } = args;
+      args = { ...filters, query: queries };
     }
     const parsed = HistorySearchInputSchema.safeParse(args);
     if (parsed.success) return { args: parsed.data };
@@ -127,7 +132,7 @@ function prepareHistoryInput(name: string, args: Args): PreparedInput {
             ? "Use a valid history scope, Bot ID, or message kind. Omit filters you do not need."
             : field === "limit" || field === "offset" || field === "beforeSeq"
               ? "Use a positive limit and only cursor fields from nextSearch."
-              : "Set queries to an array of one to five bounded, non-empty keywords or phrases.",
+              : "Set queries to one non-empty keyword or phrase, or a list of one to five variants.",
     };
   }
 

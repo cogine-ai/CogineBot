@@ -378,6 +378,9 @@ describe("model-facing exclusive tool inputs", () => {
     const schema = wire("search_history");
     expect(schema.required).toEqual(["queries"]);
     expect(schema.properties).not.toHaveProperty("query");
+    expect(parseConnectorToolArgs(schema, { queries: "roadmap" })).toEqual({
+      queries: "roadmap",
+    });
     expect(parseConnectorToolArgs(schema, { queries: ["roadmap"] })).toEqual({
       queries: ["roadmap"],
     });
