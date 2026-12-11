@@ -375,7 +375,9 @@ const PREVIOUS_EXECUTOR_MODEL_CONDUCT =
 
 const LEGACY_SILENT_WAKE_CONDUCT = ` If a wake gives you nothing worth saying, reply exactly ${NO_RESPONSE}.`;
 const SILENT_WAKE_CONDUCT = `If a wake needs nothing from you, reply exactly ${NO_RESPONSE}.`;
-const SILENT_ACK_CONDUCT = `Always answer the owner's message; only when it is a bare acknowledgement such as "OK" that needs no answer, reply exactly ${NO_RESPONSE}.`;
+const DIRECT_REPLY_CONDUCT =
+  "Answer every direct message, including brief acknowledgements. Say what happens next or if there is nothing more to do.";
+const LEGACY_SILENT_ACK_CONDUCT = `Always answer the owner's message; only when it is a bare acknowledgement such as "OK" that needs no answer, reply exactly ${NO_RESPONSE}.`;
 
 // Earlier platform conduct retained only for stripping pasted copies.
 const PREVIOUS_STANDING_BOT_CONDUCT = `You own the outcome the owner asked for, not just the next step. Done means the outcome is achieved and someone other than you or your executor has checked it; otherwise say what is unverified. State only facts you have just read. A routine wake does not show you this chat.
@@ -437,7 +439,7 @@ function conductFormulaVariants(base: string): string[] {
       return [
         conduct,
         conduct.replace(LEGACY_SILENT_WAKE_CONDUCT, ""),
-        conduct.replace(LEGACY_SILENT_WAKE_CONDUCT, ` ${SILENT_ACK_CONDUCT}`),
+        conduct.replace(LEGACY_SILENT_WAKE_CONDUCT, ` ${LEGACY_SILENT_ACK_CONDUCT}`),
       ];
     }),
   ];
@@ -455,7 +457,7 @@ ${SILENT_WAKE_CONDUCT}`;
 
 const PASTED_PLATFORM_FORMULAS = [
   PREVIOUS_HANDOFF_CONDUCT,
-  PREVIOUS_HANDOFF_CONDUCT.replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT),
+  PREVIOUS_HANDOFF_CONDUCT.replace(SILENT_WAKE_CONDUCT, LEGACY_SILENT_ACK_CONDUCT),
   ...conductFormulaVariants(PREVIOUS_STANDING_BOT_CONDUCT),
   ...conductFormulaVariants(PREVIOUS_STEADY_PROACTIVE_BOT_CONDUCT),
   ...conductFormulaVariants(PREVIOUS_PROACTIVE_BOT_CONDUCT),
@@ -529,7 +531,7 @@ export function userTurnInstructions(parts: {
 }): (string | undefined)[] {
   return [
     parts.silentReplyAllowed === false
-      ? BOT_CONDUCT.replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT)
+      ? BOT_CONDUCT.replace(SILENT_WAKE_CONDUCT, DIRECT_REPLY_CONDUCT)
       : BOT_CONDUCT,
     BOT_ROLE_IDENTITY[parts.role ?? "general"],
     parts.botInstructions,
@@ -605,7 +607,8 @@ export function runIdentityInstruction(
       (conduct) =>
         [conduct, conduct.replace(` ${ROUTINE_PR_RELEASE_CONDUCT}`, "")].flatMap((formula) => [
           formula,
-          formula.replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT),
+          formula.replace(SILENT_WAKE_CONDUCT, LEGACY_SILENT_ACK_CONDUCT),
+          formula.replace(SILENT_WAKE_CONDUCT, DIRECT_REPLY_CONDUCT),
         ]),
     ),
     ...PASTED_PLATFORM_FORMULAS,

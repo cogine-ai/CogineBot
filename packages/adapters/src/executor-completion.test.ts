@@ -15,8 +15,8 @@ import {
   runSendsFinishNotification,
   stripNoResponseReply,
   subagentMarksUnread,
-  userAcknowledgedOnly,
 } from "./executor.js";
+import { isNoResponsePrefix } from "./silent-reply.js";
 import { finalBlocksAfterMidTurnProgress } from "./user-progress.js";
 
 describe("completionMessageSegments", () => {
@@ -144,19 +144,6 @@ describe("completionMarksUnread", () => {
     expect(completionMarksUnread("user", text)).toBe(true);
   });
 
-  it("lets a user-triggered run stay silent only when it answers a bare acknowledgement", () => {
-    expect(userAcknowledgedOnly("user", NO_RESPONSE)).toBe(true);
-    expect(userAcknowledgedOnly("user", "Got it, I'll pick the next problem.")).toBe(false);
-    expect(userAcknowledgedOnly("cloud_agent", NO_RESPONSE)).toBe(false);
-    const stripped = stripNoResponseReply(NO_RESPONSE, [{ kind: "text", text: NO_RESPONSE }]);
-    const segments = completionMessageSegments(stripped.blocks, {
-      allowSilentEmpty: userAcknowledgedOnly("user", NO_RESPONSE),
-      skipEmptyFallback: true,
-    });
-    expect(segments).toEqual([]);
-    expect(finalBlocksAfterMidTurnProgress(segments, true)).toEqual([]);
-  });
-
   it("drops a tool-only routine final so an empty watch leaves no chat bubble", () => {
     const steps = [{ kind: "steps" as const, steps: [{ label: "List items", count: 1 }] }];
     const segments = completionMessageSegments(steps, {
@@ -191,6 +178,22 @@ describe("background ticket runs", () => {
     const blocks = finalBlocksAfterMidTurnProgress(steps, runAllowsSilentEmpty("tickets"));
     expect(blocks).toEqual([]);
   });
+});
+
+describe("streamed silent token", () => {
+  it.each(["  NO_RES", "NO_RESPONSE", "NO_RESPONSENO_RES", "NO_RESPONSE\nNO_"])(
+    "holds back a potential silent reply %s",
+    (text) => {
+      expect(isNoResponsePrefix(text)).toBe(true);
+    },
+  );
+
+  it.each(["No further work.", "NO_RESPONSE is a token.", "NO_RESPONSE_POLICY"])(
+    "allows prose to stream %s",
+    (text) => {
+      expect(isNoResponsePrefix(text)).toBe(false);
+    },
+  );
 });
 
 describe("stripNoResponseReply", () => {
