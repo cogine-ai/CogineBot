@@ -22,13 +22,15 @@ function shortenProgressText(text: string, limit: number): string {
 
 /** A line break inside a protected value must not become a durable copy of that value. */
 export function redactProgressWhitespace(text: string, secrets: string[]): string {
-  if (secrets.length === 0) return text;
-  const folded = text.replace(/\s+/g, " ");
-  const redacted = redactSecrets(
-    folded,
-    secrets.map((secret) => secret.replace(/\s+/g, " ")),
-  );
-  return redacted === folded ? text : redacted;
+  let safe = text;
+  for (const secret of secrets) {
+    if (!secret.trim() || !/\s/.test(secret)) continue;
+    const pattern = secret.replace(/(\s+)|[.*+?^${}()|[\]\\]/g, (match, whitespace) =>
+      whitespace ? "\\s+" : `\\${match}`,
+    );
+    safe = safe.replace(new RegExp(pattern, "g"), "[redacted]");
+  }
+  return safe;
 }
 
 /** Collapse narration to one line, with the ellipsis inside the cap. */

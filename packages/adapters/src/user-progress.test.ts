@@ -11,6 +11,7 @@ import {
   midTaskMessagePrompt,
   midTurnProgressBudgetAllows,
   narrationStatusLine,
+  redactProgressWhitespace,
   USER_PROGRESS_MESSAGE_MAX_LENGTH,
   userProgressClientNonce,
 } from "./user-progress.js";
@@ -47,6 +48,16 @@ describe("mid-turn progress budget", () => {
     expect(midTurnProgressBudgetAllows(2)).toBe(true);
     expect(midTurnProgressBudgetAllows(3)).toBe(false);
     expect(midTurnProgressBudgetAllows(4)).toBe(false);
+  });
+});
+
+describe("redactProgressWhitespace", () => {
+  it("masks only the wrapped secret and preserves the rest of the message formatting", () => {
+    const content = "Example:\n  const status = 1;\n\nToken: sample.*\r\n  [key]\nEnd.";
+    expect(redactProgressWhitespace(content, ["sample.* [key]"])).toBe(
+      "Example:\n  const status = 1;\n\nToken: [redacted]\nEnd.",
+    );
+    expect(redactProgressWhitespace(content, ["sample [key]"])).toBe(content);
   });
 });
 
