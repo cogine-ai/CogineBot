@@ -839,6 +839,27 @@ describe("attaching T3 session files", () => {
     ]);
   });
 
+  it("restores the same T3 registration trust after a run resumes", async () => {
+    const result = { attachments: [], hasMore: false };
+    const t3Attachments = vi.fn<T3AttachmentSource>(async (input) => {
+      await input.beforeRead?.("mcp__t3__t3_thread_read", t3ReadRoute);
+      return result;
+    });
+    const f = fixture({ name: "attach_file", builtin: true, t3Attachments });
+    ownerChat(f);
+    f.setCalls([{ args: { t3ThreadId: "t3-1" }, executionId: "initial-list" }]);
+    await f.run();
+    expect(f.results).toEqual([result]);
+
+    const resumed = fixture({ name: "attach_file", builtin: true, attemptCount: 2, t3Attachments });
+    ownerChat(resumed);
+    resumed.effects.push(...f.effects);
+    resumed.setCalls([{ args: { t3ThreadId: "t3-2" }, executionId: "resumed-list" }]);
+    await resumed.run();
+    expect(resumed.results).toEqual([result]);
+    expect(t3Attachments).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["deny", "require_approval"] as const)(
     "respects a %s rule on the underlying T3 read",
     async (effect) => {

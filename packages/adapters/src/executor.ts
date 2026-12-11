@@ -225,6 +225,7 @@ import {
   formatRoutineSiteApprovalDetail,
   MAX_FETCH_URL_LENGTH,
 } from "./approval-ask.js";
+import type { BoundApprovalRoute } from "./approval-effect.js";
 import {
   ACTION_RULE_BLOCKED,
   approvalPausedToolResult,
@@ -7315,7 +7316,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               const artifacts = deps.artifacts;
               if (args.t3AttachmentId !== undefined && !artifacts)
                 return { error: "Artifact storage is unavailable." };
-              let authorizedKeys: string[] = [];
+              let newReadTrust: { route: BoundApprovalRoute; keys: string[] } | undefined;
               const result = await deps.t3Attachments({
                 spaceId: run.spaceId,
                 userId: run.userId,
@@ -7325,6 +7326,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 t3AttachmentId: args.t3AttachmentId,
                 signal: context.signal,
                 beforeRead: async (toolName, route, tx) => {
+                  if (
+                    route.connectorId !== "mcp" ||
+                    !route.resourceId ||
+                    typeof route.resourceRevision !== "number"
+                  ) {
+                    throw new ActionRuleDispatchError("The T3 registration is unavailable.");
+                  }
                   const currentRules = await loadApprovalRules(tx);
                   for (const alias of [toolName, "t3_thread_read"]) {
                     const policy = resolveActionApprovalDetail({
@@ -7345,22 +7353,54 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     connectorKindFromToolName(toolName, connectorProviders),
                     connectorProviders,
                   );
+                  const connectorTrusted = keys.every((key) => trusted.has(key));
                   if (
                     connectorReadRequiresApproval({
                       tainted: await trust.isTainted(tx),
-                      connectorTrusted: keys.every((key) => trusted.has(key)),
+                      connectorTrusted,
                     })
                   ) {
                     throw new ActionRuleDispatchError(
                       "This turn contains outside input. Ask the owner to request the T3 attachment in a separate message.",
                     );
                   }
-                  authorizedKeys = keys;
+                  if (!connectorTrusted) {
+                    newReadTrust = { route: { ...route, resourceId: route.resourceId }, keys };
+                  }
                 },
               });
               if ("error" in result) return result;
-              const trusted = await trust.loadTrustedConnectors();
-              for (const key of authorizedKeys) trusted.add(key);
+              if (newReadTrust) {
+                const { route, keys } = newReadTrust;
+                const kind = "t3_attachment_read";
+                const idempotencyKey = toolEffectIdempotencyKey(runId, kind, route);
+                // Use the existing connector receipt format so a resumed run reuses this
+                // authorization. There is no attachment content or download URL in the receipt.
+                await deps.prisma.$transaction(async (tx) => {
+                  if (!(await renewRunLease(deps, runId, workerId, fence, tx))) {
+                    throw new Error("Run lease expired before recording the T3 read.");
+                  }
+                  await tx.externalEffect.upsert({
+                    where: { idempotencyKey },
+                    create: {
+                      spaceId: run.spaceId,
+                      runId,
+                      kind,
+                      idempotencyKey,
+                      status: "completed",
+                      request: boundDirectApprovalRequest(
+                        route,
+                        {},
+                        CATALOG_APPROVAL_TOOL,
+                      ) as Prisma.InputJsonValue,
+                      result: { ok: true },
+                    },
+                    update: {},
+                  });
+                });
+                const trusted = await trust.loadTrustedConnectors();
+                for (const key of keys) trusted.add(key);
+              }
               trust.state.tainted = true;
               if (!("bytes" in result)) return result;
               if (!artifacts) return { error: "Artifact storage is unavailable." };
