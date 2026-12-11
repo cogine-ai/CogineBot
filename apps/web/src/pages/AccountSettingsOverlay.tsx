@@ -1,5 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { AccountSecurity, UsageSummary } from "@rakazo/contracts";
+import type { AccountSecurity } from "@rakazo/contracts";
 import {
   Button,
   Field,
@@ -12,7 +12,7 @@ import {
   Toggle,
 } from "@rakazo/ui-web";
 import { ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
-import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { AccountAccess } from "../components/AccountAccess";
@@ -290,51 +290,6 @@ export function GeneralSettingsPanels({
           <ExternalLink />
         </Button>
       ) : null}
-    </div>
-  );
-}
-
-export function UsageSettingsPanel({
-  usage,
-  panelRef,
-}: {
-  usage?: UsageSummary | null;
-  panelRef?: RefObject<HTMLDivElement | null>;
-}) {
-  const { i18n } = useLingui();
-  const number = new Intl.NumberFormat(i18n.locale);
-  const missing = usage?.modelCallsMissingTotalTokens ?? 0;
-  const calls = usage?.modelCalls;
-  return (
-    <div ref={panelRef} tabIndex={-1} data-testid="usage-settings" className="outline-none">
-      {usage ? (
-        <SettingsGroup>
-          <SettingsRow>
-            <span>
-              <Trans>Runs</Trans>
-            </span>
-            <span className="tabular-nums">{number.format(usage.runs)}</span>
-          </SettingsRow>
-          {usage.totalTokens == null ? null : (
-            <SettingsRow>
-              <span>
-                <Trans>Tokens</Trans>
-              </span>
-              <span className="tabular-nums">{number.format(usage.totalTokens)}</span>
-            </SettingsRow>
-          )}
-        </SettingsGroup>
-      ) : null}
-      {missing > 0 && calls !== undefined ? (
-        <p className="mt-1 text-[12.5px] text-muted-foreground">
-          <Trans>
-            Token totals missing for {missing} of {calls} model calls
-          </Trans>
-        </p>
-      ) : null}
-      <p className={`text-[12.5px] text-muted-foreground/80 ${usage ? "mt-2" : "mt-3"}`}>
-        <Trans>Model spend uses your provider keys.</Trans>
-      </p>
     </div>
   );
 }

@@ -3372,6 +3372,7 @@ msgstr "Loading voice providers…"
 #: src/pages/PeerMessagesOverlay.tsx
 #: src/pages/RoutineRunHistory.tsx
 #: src/pages/Shell.tsx
+#: src/pages/UsageSettingsPanel.tsx
 msgid "Loading…"
 msgstr "Loading…"
 
@@ -3640,10 +3641,6 @@ msgstr "Model limit reached. Resuming at {time}."
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Model options"
 msgstr "Model options"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Model spend uses your provider keys."
-msgstr "Model spend uses your provider keys."
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Model updated."
@@ -4651,6 +4648,7 @@ msgstr "Restoring your workspace"
 #: src/pages/Auth.tsx
 #: src/pages/ModelBackupsSettings.tsx
 #: src/pages/Shell.tsx
+#: src/pages/UsageSettingsPanel.tsx
 msgid "Retry"
 msgstr "Retry"
 
@@ -5542,10 +5540,6 @@ msgstr "To:"
 #: src/pages/shell/chat-context.tsx
 msgid "Today"
 msgstr "Today"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Token totals missing for {missing} of {calls} model calls"
-msgstr "Token totals missing for {missing} of {calls} model calls"
 
 #: src/components/integrations/McpToolAccess.tsx
 msgid "Tool access"
@@ -8623,14 +8617,6 @@ msgstr "{failures, plural, one {# failed} other {# failed}}"
 msgid "Theme"
 msgstr "Theme"
 
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Runs"
-msgstr "Runs"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Tokens"
-msgstr "Tokens"
-
 #: src/pages/BillingSettingsPanel.tsx
 msgid "Price"
 msgstr "Price"
@@ -8720,3 +8706,31 @@ msgstr "Run failed"
 
 msgid "Working on {item}"
 msgstr "Working on {item}"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Could not load usage records"
+msgstr "Could not load usage records"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Load earlier"
+msgstr "Load earlier"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "No usage records"
+msgstr "No usage records"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Not recorded"
+msgstr "Not recorded"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Target model"
+msgstr "Target model"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Time"
+msgstr "Time"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Total tokens"
+msgstr "Total tokens"

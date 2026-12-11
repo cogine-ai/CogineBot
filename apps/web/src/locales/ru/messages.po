@@ -3294,6 +3294,7 @@ msgstr "Загрузка поставщиков голосовой связи…
 #: src/pages/PeerMessagesOverlay.tsx
 #: src/pages/RoutineRunHistory.tsx
 #: src/pages/Shell.tsx
+#: src/pages/UsageSettingsPanel.tsx
 msgid "Loading…"
 msgstr "Загрузка…"
 
@@ -3562,10 +3563,6 @@ msgstr "Достигнут лимит модели. Работа продолж�
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Model options"
 msgstr "Варианты модели"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Model spend uses your provider keys."
-msgstr "Расходы на модель оплачиваются ключами вашего провайдера."
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Model updated."
@@ -4573,6 +4570,7 @@ msgstr "Восстановление вашего рабочего простр�
 #: src/pages/Auth.tsx
 #: src/pages/ModelBackupsSettings.tsx
 #: src/pages/Shell.tsx
+#: src/pages/UsageSettingsPanel.tsx
 msgid "Retry"
 msgstr "Повторить"
 
@@ -5463,10 +5461,6 @@ msgstr "К:"
 #: src/pages/shell/chat-context.tsx
 msgid "Today"
 msgstr "Сегодня"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Token totals missing for {missing} of {calls} model calls"
-msgstr "Для {missing} из {calls} вызовов модели нет общего числа токенов"
 
 #: src/components/integrations/McpToolAccess.tsx
 msgid "Tool access"
@@ -8296,14 +8290,6 @@ msgstr "{failures, plural, other {# с ошибкой}}"
 msgid "Theme"
 msgstr "Тема"
 
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Runs"
-msgstr "Запуски"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Tokens"
-msgstr "Токены"
-
 #: src/pages/BillingSettingsPanel.tsx
 msgid "Price"
 msgstr "Цена"
@@ -8323,3 +8309,31 @@ msgstr "Заголовок"
 msgctxt "computer takeover"
 msgid "Needs you"
 msgstr "Требуется ваше участие"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Could not load usage records"
+msgstr "Не удалось загрузить записи об использовании"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Load earlier"
+msgstr "Загрузить более ранние"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "No usage records"
+msgstr "Нет записей об использовании"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Not recorded"
+msgstr "Не записано"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Target model"
+msgstr "Целевая модель"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Time"
+msgstr "Время"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Total tokens"
+msgstr "Всего токенов"

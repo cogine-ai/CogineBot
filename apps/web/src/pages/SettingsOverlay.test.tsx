@@ -151,7 +151,6 @@ async function setup(initialSection: "models" | "memory" | "general" = "models")
           ownerKey="account-a/session-a"
           onSpaceChange={onSpaceChange}
           name="Example"
-          onUsageOpen={() => undefined}
           onMemoryConfigChange={onMemoryConfigChange}
           onClose={() => undefined}
           initialSection={initialSection}

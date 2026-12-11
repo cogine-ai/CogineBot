@@ -3294,6 +3294,7 @@ msgstr "Chargement des fournisseurs vocaux…"
 #: src/pages/PeerMessagesOverlay.tsx
 #: src/pages/RoutineRunHistory.tsx
 #: src/pages/Shell.tsx
+#: src/pages/UsageSettingsPanel.tsx
 msgid "Loading…"
 msgstr "Chargement…"
 
@@ -3562,10 +3563,6 @@ msgstr "Limite du modèle atteinte. Reprise à {time}."
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Model options"
 msgstr "Options du modèle"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Model spend uses your provider keys."
-msgstr "La consommation du modèle utilise vos clés de fournisseur."
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Model updated."
@@ -4573,6 +4570,7 @@ msgstr "Restauration de votre espace de travail"
 #: src/pages/Auth.tsx
 #: src/pages/ModelBackupsSettings.tsx
 #: src/pages/Shell.tsx
+#: src/pages/UsageSettingsPanel.tsx
 msgid "Retry"
 msgstr "Réessayer"
 
@@ -5463,10 +5461,6 @@ msgstr "À :"
 #: src/pages/shell/chat-context.tsx
 msgid "Today"
 msgstr "Aujourd'hui"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Token totals missing for {missing} of {calls} model calls"
-msgstr "Total de jetons manquant pour {missing} appels sur {calls}"
 
 #: src/components/integrations/McpToolAccess.tsx
 msgid "Tool access"
@@ -8240,14 +8234,6 @@ msgstr "{failures, plural, one {# échec} other {# échecs}}"
 msgid "Theme"
 msgstr "Thème"
 
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Runs"
-msgstr "Exécutions"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Tokens"
-msgstr "Jetons"
-
 #: src/pages/BillingSettingsPanel.tsx
 msgid "Price"
 msgstr "Prix"
@@ -8267,3 +8253,31 @@ msgstr "En-tête"
 msgctxt "computer takeover"
 msgid "Needs you"
 msgstr "A besoin de vous"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Could not load usage records"
+msgstr "Impossible de charger les données d’utilisation"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Load earlier"
+msgstr "Charger les précédents"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "No usage records"
+msgstr "Aucun enregistrement d’utilisation"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Not recorded"
+msgstr "Non enregistré"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Target model"
+msgstr "Modèle cible"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Time"
+msgstr "Date et heure"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Total tokens"
+msgstr "Total de jetons"

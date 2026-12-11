@@ -174,6 +174,8 @@ import {
   UpdateExternalConversationPolicyInput,
   UpdateGroupInput,
   UsageRecordSchema,
+  UsageRecordsCursorSchema,
+  UsageRecordsPageSchema,
   UsageSummarySchema,
   VoiceCatalogEntrySchema,
   VoiceCredentialSchema,
@@ -1539,6 +1541,9 @@ export const appContract = {
   },
   usage: {
     list: oc.output(z.array(UsageRecordSchema)),
+    records: oc
+      .input(z.object({ cursor: UsageRecordsCursorSchema.optional() }))
+      .output(UsageRecordsPageSchema),
     summary: oc.output(UsageSummarySchema),
   },
   export: {

@@ -3294,6 +3294,7 @@ msgstr "Stimmanbieter werden geladen…"
 #: src/pages/PeerMessagesOverlay.tsx
 #: src/pages/RoutineRunHistory.tsx
 #: src/pages/Shell.tsx
+#: src/pages/UsageSettingsPanel.tsx
 msgid "Loading…"
 msgstr "Wird geladen…"
 
@@ -3562,10 +3563,6 @@ msgstr "Modelllimit erreicht. Fortsetzung um {time}."
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Model options"
 msgstr "Modelloptionen"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Model spend uses your provider keys."
-msgstr "Modellkosten werden über deine Anbieterschlüssel abgerechnet."
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Model updated."
@@ -4573,6 +4570,7 @@ msgstr ""
 #: src/pages/Auth.tsx
 #: src/pages/ModelBackupsSettings.tsx
 #: src/pages/Shell.tsx
+#: src/pages/UsageSettingsPanel.tsx
 msgid "Retry"
 msgstr "Erneut versuchen"
 
@@ -5463,10 +5461,6 @@ msgstr "An:"
 #: src/pages/shell/chat-context.tsx
 msgid "Today"
 msgstr "Heute"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Token totals missing for {missing} of {calls} model calls"
-msgstr "Bei {missing} von {calls} Modellaufrufen fehlt die Gesamtzahl der Token"
 
 #: src/components/integrations/McpToolAccess.tsx
 msgid "Tool access"
@@ -8296,14 +8290,6 @@ msgstr "{failures, plural, other {# fehlgeschlagen}}"
 msgid "Theme"
 msgstr "Design"
 
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Runs"
-msgstr "Ausführungen"
-
-#: src/pages/AccountSettingsOverlay.tsx
-msgid "Tokens"
-msgstr "Token"
-
 #: src/pages/BillingSettingsPanel.tsx
 msgid "Price"
 msgstr "Preis"
@@ -8323,3 +8309,31 @@ msgstr "Header"
 msgctxt "computer takeover"
 msgid "Needs you"
 msgstr "Needs you"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Could not load usage records"
+msgstr "Nutzungsdaten konnten nicht geladen werden"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Load earlier"
+msgstr "Ältere laden"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "No usage records"
+msgstr "Keine Nutzungseinträge"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Not recorded"
+msgstr "Nicht erfasst"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Target model"
+msgstr "Zielmodell"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Time"
+msgstr "Zeit"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Total tokens"
+msgstr "Tokens gesamt"

@@ -1,5 +1,12 @@
 import { expect, test } from "@playwright/test";
-import type { Bot, Me, Routine, UsageSummary } from "@rakazo/contracts";
+import type {
+  Bot,
+  Me,
+  Routine,
+  UsageRecord,
+  UsageRecordsPage,
+  UsageSummary,
+} from "@rakazo/contracts";
 import {
   activeBotId,
   captureScreenshot,
@@ -12,10 +19,132 @@ import {
 
 test.use({ timezoneId: "Asia/Taipei" });
 
+test("usage records page through the current member's events only", async ({
+  baseURL,
+  playwright,
+}) => {
+  const databaseUrl = process.env.DATABASE_URL;
+  const isolatedDatabase = process.env.VERIFY_ISOLATED_DATABASE;
+  test.skip(
+    !databaseUrl || !isolatedDatabase || process.env.SANDBOX_PROVIDER !== "fake",
+    "Requires the isolated verification database",
+  );
+  const connection = new URL(databaseUrl!);
+  expect(["127.0.0.1", "localhost", "[::1]"]).toContain(connection.hostname);
+  expect(connection.pathname).toBe(`/${isolatedDatabase}`);
+
+  const options = { baseURL, extraHTTPHeaders: { origin: baseURL! } };
+  const member = await playwright.request.newContext(options);
+  const outsider = await playwright.request.newContext(options);
+  const { createDb } = await import("../../../packages/db/src/index");
+  const db = createDb(connection.toString(), { poolMax: 1 });
+  try {
+    async function signupMember(client: typeof member, name: string): Promise<Me> {
+      const signupResponse = await client.post("/api/auth/sign-up/email", {
+        data: { email: `usage-${name}-${Date.now()}@example.test`, password: "password12", name },
+      });
+      expect(signupResponse.ok()).toBe(true);
+      const response = await client.post("/rpc/me", { data: { json: {} } });
+      expect(response.ok()).toBe(true);
+      return (await response.json()).json;
+    }
+    const { spaceId, userId } = await signupMember(member, "member");
+    const other = await signupMember(outsider, "outsider");
+    const created = await member.post("/rpc/spaces/create", {
+      data: { json: { name: "Second usage space" } },
+    });
+    expect(created.ok()).toBe(true);
+    const { json: second } = (await created.json()) as { json: { id: string } };
+    const record = {
+      spaceId,
+      userId,
+      provider: "fixture-provider",
+      model: "fixture-model",
+      createdAt: new Date("2026-04-03T13:20:00.000Z"),
+    };
+    const prefix = `usage-${userId}`;
+    const ids = Array.from({ length: 104 }, (_, i) => `${prefix}-${String(i).padStart(3, "0")}`);
+    await db.prisma.usageRecord.createMany({
+      data: [
+        ...ids.map((id, i) => ({
+          ...record,
+          id,
+          inputTokens: 19,
+          totalTokens: i === 102 ? 0 : null,
+        })),
+        { ...record, id: `${prefix}-older`, createdAt: new Date("2026-04-02T12:00:00.000Z") },
+        { ...record, id: `${prefix}-other-user`, userId: other.userId },
+        { ...record, id: `${prefix}-other-space`, spaceId: second.id },
+        { ...record, id: `${prefix}-forbidden`, spaceId: other.spaceId },
+      ],
+    });
+
+    type Cursor = NonNullable<UsageRecordsPage["nextCursor"]>;
+    const request = (spaceId: string, cursor?: Cursor) =>
+      member.post("/rpc/usage/records", {
+        headers: { "x-rakazo-space-id": spaceId },
+        data: { json: { cursor } },
+      });
+    const read = async (spaceId: string, cursor?: Cursor): Promise<UsageRecordsPage> => {
+      const response = await request(spaceId, cursor);
+      expect(response.status()).toBe(200);
+      return (await response.json()).json;
+    };
+
+    const first = await read(spaceId);
+    expect(first.records.slice(0, 2)).toEqual([
+      {
+        id: ids[103],
+        provider: record.provider,
+        model: record.model,
+        createdAt: record.createdAt.toISOString(),
+        totalTokens: null,
+      },
+      {
+        id: ids[102],
+        provider: record.provider,
+        model: record.model,
+        createdAt: record.createdAt.toISOString(),
+        totalTokens: 0,
+      },
+    ]);
+    expect(first.nextCursor).not.toBeNull();
+    const received = [...first.records];
+    let cursor = first.nextCursor;
+    while (cursor) {
+      const earlier = await read(spaceId, cursor);
+      expect(earlier.records.length).toBeGreaterThan(0);
+      expect(earlier.nextCursor).not.toEqual(cursor);
+      received.push(...earlier.records);
+      expect(received.length).toBeLessThanOrEqual(ids.length + 1);
+      cursor = earlier.nextCursor;
+    }
+    expect(received.map((row) => row.id)).toEqual([...ids.reverse(), `${prefix}-older`]);
+    expect((await read(second.id)).records.map((row) => row.id)).toEqual([`${prefix}-other-space`]);
+    const legacy = await member.post("/rpc/usage/list", { data: { json: {} } });
+    expect(legacy.status()).toBe(200);
+    const { json: legacyRows } = (await legacy.json()) as { json: UsageRecord[] };
+    expect(legacyRows).toHaveLength(100);
+    expect(legacyRows[0]).toMatchObject({ inputTokens: 19, provider: record.provider });
+    expect((await request(other.spaceId)).status()).toBe(403);
+    expect(
+      (
+        await outsider.post("/rpc/usage/records", {
+          headers: { "x-rakazo-space-id": spaceId },
+          data: { json: {} },
+        })
+      ).status(),
+    ).toBe(403);
+  } finally {
+    await member.dispose();
+    await outsider.dispose();
+    await db.prisma.$disconnect();
+    await db.pool.end();
+  }
+});
+
 for (const colorScheme of ["light", "dark"] as const) {
-  test(`usage shows recorded token totals and missing call coverage in ${colorScheme} mode`, async ({
-    page,
-  }, testInfo) => {
+  test(`usage shows recorded event totals in ${colorScheme} mode`, async ({ page }, testInfo) => {
     const databaseUrl = process.env.DATABASE_URL;
     const isolatedDatabase = process.env.VERIFY_ISOLATED_DATABASE;
     test.skip(
@@ -27,18 +156,39 @@ for (const colorScheme of ["light", "dark"] as const) {
     expect(connection.pathname).toBe(`/${isolatedDatabase}`);
 
     await page.emulateMedia({ colorScheme });
+    if (colorScheme === "dark") await page.setViewportSize({ width: 375, height: 760 });
     await signup(page, `usage-${colorScheme}-${Date.now()}@example.test`, "password12", "Usage QA");
     await completeOnboarding(page);
     const { spaceId, userId } = await rpc<Me>(page, "me", {});
     const { createDb } = await import("../../../packages/db/src/index");
     const db = createDb(connection.toString(), { poolMax: 1 });
-    const attribution = { spaceId, userId, provider: "fixture", model: "fixture" };
+    const attribution = { spaceId, userId, provider: "Example provider" };
     try {
       await db.prisma.usageRecord.createMany({
         data: [
-          { ...attribution, parentRunId: "sample-run-a", totalTokens: 201 },
-          { ...attribution, parentRunId: "sample-run-a", totalTokens: 0 },
-          { ...attribution, parentRunId: "sample-run-b", totalTokens: null },
+          {
+            ...attribution,
+            model: "example/research-model",
+            parentRunId: "sample-run-a",
+            totalTokens: 201,
+            createdAt: new Date("2026-04-03T13:20:00.000Z"),
+          },
+          {
+            ...attribution,
+            model: "example/fast-model",
+            parentRunId: "sample-run-a",
+            totalTokens: 0,
+            createdAt: new Date("2026-04-03T13:19:00.000Z"),
+          },
+          {
+            ...attribution,
+            model: "example/legacy-model-with-a-long-name",
+            parentRunId: "sample-run-b",
+            inputTokens: 15,
+            outputTokens: 10,
+            totalTokens: null,
+            createdAt: new Date("2026-04-03T13:18:00.000Z"),
+          },
         ],
       });
     } finally {
@@ -47,14 +197,35 @@ for (const colorScheme of ["light", "dark"] as const) {
     }
 
     await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
+    // The saved account zone wins over the browser's Asia/Taipei zone.
+    await rpc(page, "preferences/update", { timezone: "UTC" });
+    await page.reload();
+    if (colorScheme === "dark") {
+      await page.getByRole("button", { name: "Open navigation" }).click();
+    }
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    const recordsResponse = page.waitForResponse((response) =>
+      response.url().endsWith("/rpc/usage/records"),
+    );
     await openUserSettings(page, "usage");
+    expect((await recordsResponse).status()).toBe(200);
     const usage = page.getByTestId("usage-settings");
-    await expect(usage.getByText("Runs", { exact: true })).toBeVisible();
-    await expect(usage.getByText("201", { exact: true })).toBeVisible();
-    await expect(
-      usage.getByText("Token totals missing for 1 of 3 model calls", { exact: true }),
-    ).toBeVisible();
-    await captureScreenshot(page, testInfo, `a5-usage-token-coverage-${colorScheme}`);
+    const rows = usage.getByRole("row");
+    await expect(rows).toHaveCount(4);
+    await expect(rows.nth(1)).toContainText("example/research-model");
+    await expect(rows.nth(1)).toContainText("1:20 PM");
+    await expect(rows.nth(1).getByRole("cell", { name: "201", exact: true })).toBeVisible();
+    await expect(rows.nth(2).getByRole("cell", { name: "0", exact: true })).toBeVisible();
+    await expect(rows.nth(3).getByRole("cell", { name: "Not recorded" })).toBeVisible();
+    await expect(usage.getByText("Example provider", { exact: true })).toHaveCount(3);
+    expect(await usage.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    expect(pageErrors).toEqual([]);
+    await captureScreenshot(
+      page,
+      testInfo,
+      `usage-records-${colorScheme === "dark" ? "narrow" : "desktop"}`,
+    );
 
     const summary = await rpc<UsageSummary>(page, "usage/summary", {});
     expect(summary).toMatchObject({
