@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { compactBuiltinModelInput } from "./builtin-tool-inputs.js";
 import { builtinAgentTools } from "./builtin-tools.js";
 import { parseConnectorToolArgs } from "./lazy-tool-catalog.js";
 import { normalizeOpenAiToolParameters } from "./openai-tool-parameters.js";
@@ -7,63 +8,52 @@ describe("release-watch guidance", () => {
   it("tells schedule_create prompts to name plugin tools instead of browsing", () => {
     const tool = builtinAgentTools.find((entry) => entry.name === "schedule_create");
     expect(tool).toBeTruthy();
-    const schema = tool?.inputSchema as {
-      oneOf?: Array<{
-        required?: string[];
-        properties?: { prompt?: { description?: string } };
-      }>;
-    };
-    const prompt = schema.oneOf?.find((branch) => branch.required?.includes("cron"))?.properties
-      ?.prompt;
-    expect(prompt?.description ?? "").toContain("GITHUB_LIST_RELEASES");
-    expect(prompt?.description ?? "").toMatch(/Prefer plugin tools over computer browser/i);
+    const properties = tool?.inputSchema.properties as { prompt?: { description?: string } };
+    expect(properties.prompt?.description).toContain("GITHUB_LIST_RELEASES");
+    expect(properties.prompt?.description).toMatch(/Prefer plugin tools over computer browser/i);
   });
 
   it("exposes an exclusive timing schema for schedule_create", () => {
-    const tool = builtinAgentTools.find((entry) => entry.name === "schedule_create");
-    const schema = tool?.inputSchema as {
-      oneOf?: Array<{ required?: string[]; additionalProperties?: boolean }>;
+    const tool = builtinAgentTools.find((entry) => entry.name === "schedule_create")!;
+    const schema = normalizeOpenAiToolParameters(tool.inputSchema);
+    const { timing } = schema.properties as {
+      timing: { anyOf: Array<{ required: string[]; additionalProperties: boolean }> };
     };
-    expect(schema.oneOf).toHaveLength(5);
-    expect(schema.oneOf?.map((branch) => branch.required)).toEqual([
-      ["name", "prompt", "cron"],
-      ["name", "prompt", "every", "unit"],
-      ["name", "prompt", "runAt"],
-      ["name", "prompt", "delayMinutes"],
-      ["name", "prompt", "delaySeconds"],
+    expect(timing.anyOf.map((branch) => branch.required)).toEqual([
+      ["cron"],
+      ["every", "unit"],
+      ["runAt"],
+      ["delayMinutes"],
+      ["delaySeconds"],
     ]);
-    expect(schema.oneOf?.every((branch) => branch.additionalProperties === false)).toBe(true);
+    expect(timing.anyOf.every((branch) => branch.additionalProperties === false)).toBe(true);
   });
 
-  it("accepts null or blank leftover timing fields and rejects a second real method", () => {
-    const tool = builtinAgentTools.find((entry) => entry.name === "schedule_create");
-    const schema = tool?.inputSchema ?? {};
-    expect(
-      parseConnectorToolArgs(schema, {
-        name: "Morning",
-        prompt: "Send the report",
+  it("accepts null or blank timing placeholders and rejects a second real method", () => {
+    const tool = builtinAgentTools.find((entry) => entry.name === "schedule_create")!;
+    const schema = normalizeOpenAiToolParameters(tool.inputSchema);
+    const base = { name: "Morning", prompt: "Send the report" };
+    const input = compactBuiltinModelInput(tool.name, {
+      ...base,
+      timing: {
         cron: "0 9 * * *",
         every: null,
         unit: "",
         runAt: "  ",
         delayMinutes: null,
         delaySeconds: "",
-      }),
-    ).toMatchObject({ name: "Morning", cron: "0 9 * * *" });
+      },
+    });
+    expect(parseConnectorToolArgs(schema, input)).toEqual({
+      ...base,
+      timing: { cron: "0 9 * * *" },
+    });
     expect(() =>
       parseConnectorToolArgs(schema, {
-        name: "Morning",
-        prompt: "Send the report",
-        cron: "0 9 * * *",
-        delayMinutes: 5,
+        ...base,
+        timing: { cron: "0 9 * * *", delayMinutes: 5 },
       }),
     ).toThrow(/invalid/i);
-
-    const wire = normalizeOpenAiToolParameters(schema);
-    const properties = wire.properties as Record<string, unknown>;
-    for (const name of ["cron", "every", "unit", "runAt", "delayMinutes", "delaySeconds"]) {
-      expect(JSON.stringify(properties[name])).toContain('"null"');
-    }
   });
 
   it("exposes a read-only task catalog", () => {

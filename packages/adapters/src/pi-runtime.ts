@@ -787,6 +787,9 @@ export class PiAgentRuntime implements AgentRuntime {
             finishedCalls.delete(event.toolCallId);
             if (host.toolCallBudget.exceeded) return;
             toolCalls += 1;
+            tools
+              .find(({ name }) => name === event.toolName)
+              ?.reportInvalidInput?.(event.toolCallId, event.args);
             // Live activity feedback: without this the thread shows a bare
             // "working…" for the whole tool call with nothing actionable.
             toolActivityShowing = true;
@@ -1017,6 +1020,7 @@ export class PiAgentRuntime implements AgentRuntime {
                 let result: AgentToolResult<JsonValue | undefined>;
                 try {
                   signal.throwIfAborted();
+                  tool.reportInvalidInput?.(call.id, invocation.arguments);
                   const args = validateToolArguments(tool, {
                     ...invocation,
                     arguments: (tool.prepareArguments?.(invocation.arguments) ??

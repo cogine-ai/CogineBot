@@ -38,6 +38,7 @@ vi.mock("./pi-openai-compatible-provider.js", () => ({
   registerOpenAiCompatibleRuntime: (models: unknown) => models,
 }));
 
+import { prepareBuiltinToolInput } from "./builtin-tool-inputs.js";
 import { builtinAgentTools } from "./builtin-tools.js";
 import { CONNECTOR_REDACTION_MAX_DEPTH } from "./connector-safety.js";
 import { markToolResultContent, toolResultContentProvenance } from "./context-selection.js";
@@ -373,8 +374,10 @@ describe("real Pi tool-result content provenance", () => {
       });
     await run({
       tools: [builtinAgentTools.find((tool) => tool.name === "read_history")!],
-      executeTool: async (_name, args) =>
-        readHistory(
+      executeTool: async (name, args) => {
+        const input = prepareBuiltinToolInput(name, args);
+        if ("error" in input) throw new Error(input.error);
+        return readHistory(
           { $queryRaw: query } as unknown as PrismaClient,
           {
             spaceId: "space",
@@ -383,8 +386,9 @@ describe("real Pi tool-result content provenance", () => {
             botId: "bot",
             transformToolResult: (value) => redactStoredToolResultView(value, []),
           },
-          HistoryReadInputSchema.parse(args),
-        ),
+          HistoryReadInputSchema.parse(input.args),
+        );
+      },
     });
     expect(query).toHaveBeenCalledTimes(1);
     expect(providerState.stream).toHaveBeenCalledTimes(2);

@@ -315,6 +315,7 @@ import {
   redactBrowserResult,
 } from "./browser-tools.js";
 import { USE_TOOL } from "./builtin-tool-bridge.js";
+import { prepareBuiltinToolInput } from "./builtin-tool-inputs.js";
 import {
   agentConnectionTools,
   BUILTIN_AGENT_TOOL_NAMES,
@@ -2244,6 +2245,35 @@ export function createRunExecutor(deps: ExecutorDeps) {
           return;
         }
         const continuation = await loadT3ContinuationContext(deps.prisma, run);
+        const deferredPeerRun =
+          continuation?.bindingId || (run.origin === "peer_return" && run.peerRequestRunId);
+        const storeDeferredPeerOutcome =
+          run.peerRequestRunId && deferredPeerRun && !isT3PendingWake(run.clientNonce);
+        const returnCompletedPeerOutcome = async (
+          outcome: ReturnType<typeof botMessageOutcomeFromMidTurn>,
+        ) => {
+          if (deferredPeerRun) {
+            const settled = await returnDeferredPeerOutcome(deps, run, bot, {
+              continuationBindingId: continuation?.bindingId,
+              outcome,
+            }).catch((error) => {
+              getLogger().error("deferred peer result return", error);
+              return false;
+            });
+            if (!settled) return;
+          }
+          if (run.trigger === "bot_message") {
+            await returnBotMessageOutcome(
+              deps,
+              { ...run, sourceMessageId: run.sourceMessageId },
+              { id: bot.id, name: bot.name },
+              outcome?.text ?? "",
+              outcome?.intent,
+            ).catch((error) => getLogger().error("bot message result return", error));
+          } else if (run.peerRequestRunId) {
+            await markBotOutcomeReturned(deps.prisma, run.id);
+          }
+        };
         const scopedTask = runHasTaskContext(run, continuation?.bindingId);
         const taskHoldingId = run.holdingId ?? continuation?.holdingId ?? undefined;
         const sourceMessage = run.sourceMessageId
@@ -4412,6 +4442,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ) {
             return { error: "This tool is disabled for this bot." };
           }
+          const preparedInput = prepareBuiltinToolInput(name, args);
+          if ("error" in preparedInput) return preparedInput;
+          args = preparedInput.args;
           if (
             historyEvidence !== undefined &&
             ["remember", "save_shared_memory", "save_memory", "forget_memory"].includes(name)
@@ -11036,6 +11069,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 event.response !== undefined && responseCalls?.response !== event.response
                   ? (responseCalls?.executionIds.map((id) => toolResults.get(id)) ?? [])
                   : undefined;
+              const toolInput = prepareBuiltinToolInput(event.name, event.args);
               const loopGuard = advanceToolCallLoopGuard(
                 streak,
                 event.name,
@@ -11043,6 +11077,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 previousResult,
                 event.response,
                 previousResponseResults,
+                "error" in toolInput ? toolInput.error : undefined,
               );
               if (loopGuard.streak !== streak) {
                 if (streak.executionId && event.response === undefined)
@@ -11188,6 +11223,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
             await workspaceCheckpoint.flush();
             terminalCheckpointComplete = true;
+            const stopNotice = redactSecrets(toolLoopStopText, runSecrets);
             const stopped = await deps.events.finalizeRun({
               spaceId: run.spaceId,
               threadId: thread.id,
@@ -11199,8 +11235,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
               leaseFence: fence,
               outcome: "completed",
               ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
+              ...(storeDeferredPeerOutcome && { peerOutcomeText: stopNotice }),
               ...(run.trigger === WORK_POOL_TRIGGER && {
-                workPoolStopReason: redactSecrets(toolLoopStopText, runSecrets),
+                workPoolStopReason: stopNotice,
                 ...(historyEvidence === undefined &&
                   assembled && {
                     workPoolFinalText: redactInterruptedOutput(
@@ -11210,8 +11247,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     ),
                   }),
               }),
-              blocks:
-                run.trigger === WORK_POOL_TRIGGER ? [] : [{ kind: "text", text: toolLoopStopText }],
+              blocks: run.trigger === WORK_POOL_TRIGGER ? [] : [{ kind: "text", text: stopNotice }],
             });
             if (!stopped) return;
             if (toolLoopStop) {
@@ -11234,15 +11270,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 .enqueue(runContinueJob(stopped.continuationRunId))
                 .catch((error) => getLogger().error("steering continuation enqueue", error));
             }
-            if (run.trigger === "bot_message") {
-              await returnBotMessageOutcome(
-                deps,
-                { ...run, sourceMessageId: run.sourceMessageId },
-                { id: bot.id, name: bot.name },
-                toolLoopStopText,
-                "result",
-              ).catch((error) => getLogger().error("bot message loop-guard return", error));
-            }
+            await returnCompletedPeerOutcome({ text: stopNotice, intent: "result" });
             return;
           }
 
@@ -11393,12 +11421,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             throw new RunCompletionValidationError("refusing to persist a secret in the thread");
           }
           if (!(await renewRunLease(deps, runId, workerId, fence))) return;
-          const botMessageOutcome =
-            run.trigger === "bot_message"
-              ? botMessageOutcomeFromMidTurn(text, midTurnUserTexts)
-              : null;
-          const deferredOutcome =
-            continuation?.bindingId || (run.origin === "peer_return" && run.peerRequestRunId)
+          const peerOutcome =
+            deferredPeerRun || run.trigger === "bot_message"
               ? botMessageOutcomeFromMidTurn(text, midTurnUserTexts)
               : null;
           const reportNote = workPoolReportNote(reportStatus);
@@ -11415,11 +11439,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             outcome: "completed",
             ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
             blocks,
-            ...(run.peerRequestRunId &&
-              (continuation?.bindingId || run.origin === "peer_return") &&
-              !isT3PendingWake(run.clientNonce) && {
-                peerOutcomeText: deferredOutcome?.intent === "result" ? deferredOutcome.text : "",
-              }),
+            ...(storeDeferredPeerOutcome && {
+              peerOutcomeText: peerOutcome?.intent === "result" ? peerOutcome.text : "",
+            }),
             ...(run.trigger === WORK_POOL_TRIGGER &&
               !historyRevoked &&
               historyEvidence === undefined && {
@@ -11442,27 +11464,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               .enqueue(runContinueJob(completed.continuationRunId))
               .catch((error) => getLogger().error("steering continuation enqueue", error));
           }
-          let peerResultSettled = true;
-          if (continuation?.bindingId || (run.origin === "peer_return" && run.peerRequestRunId)) {
-            peerResultSettled = await returnDeferredPeerOutcome(deps, run, bot, {
-              continuationBindingId: continuation?.bindingId,
-              outcome: deferredOutcome,
-            }).catch((error) => {
-              getLogger().error("deferred peer result return", error);
-              return false;
-            });
-          }
-          if (peerResultSettled && run.trigger === "bot_message") {
-            await returnBotMessageOutcome(
-              deps,
-              { ...run, sourceMessageId: run.sourceMessageId },
-              { id: bot.id, name: bot.name },
-              botMessageOutcome?.text ?? "",
-              botMessageOutcome?.intent,
-            ).catch((error) => getLogger().error("bot message result return", error));
-          } else if (peerResultSettled && run.peerRequestRunId) {
-            await markBotOutcomeReturned(deps.prisma, run.id);
-          }
+          await returnCompletedPeerOutcome(peerOutcome);
           const notifyBody = completionNotificationPreview(
             completed.historyRevoked ? HISTORY_SOURCE_UNAVAILABLE : text,
           );

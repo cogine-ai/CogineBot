@@ -25,6 +25,7 @@ import { askUserParameters, askUserQuestions } from "./ask-user.js";
 import { automated } from "./automated-messages.js";
 import { connectionIdArgument, credentialArgument } from "./bot-secrets.js";
 import { FIND_TOOL, findTools, partitionTools, USE_TOOL } from "./builtin-tool-bridge.js";
+import { compactBuiltinModelInput, prepareBuiltinToolInput } from "./builtin-tool-inputs.js";
 import { DELEGATION_TOOL_NAMES } from "./builtin-tools.js";
 import { withCloudflareGatewayAuth } from "./cloudflare-ai-gateway.js";
 import {
@@ -68,7 +69,7 @@ import { clipToolResultContent, clipToolResultText } from "./pi-runtime-limits.j
 import type { PiDispatchBudget } from "./pi-usage.js";
 import { observedPiStream } from "./pi-usage.js";
 import { createRuntimeContextPolicy, VERBATIM_TOOL_RESULTS } from "./runtime-context.js";
-import { SCHEDULE_TOOL_NAMES } from "./schedule-tools.js";
+import { compactScheduleInput, SCHEDULE_TOOL_NAMES } from "./schedule-tools.js";
 import type { FinishedShellCommand } from "./shell-command-stream.js";
 import { deliverFinishedShells } from "./shell-command-stream.js";
 import { textContentArg } from "./tool-text.js";
@@ -118,7 +119,11 @@ export function partitionRuntimeTools(
   };
 }
 
-export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost): AgentTool[] {
+type RuntimeTool = AgentTool & {
+  reportInvalidInput?(toolCallId: string, args: unknown, viaUseTool?: boolean): string | undefined;
+};
+
+export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost): RuntimeTool[] {
   const { listed, deferred } = partitionRuntimeTools(toolDefs, host.request.deferComputerTools);
   const tools = namedAgentTools(listed).map(({ tool, name }) =>
     toAgentTool(tool, host, name, { deferred }),
@@ -147,6 +152,8 @@ export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost)
               });
               throw new Error(`${name} is not available. Use a name find_tool lists.`);
             }
+            const error = inner.reportInvalidInput?.(toolCallId, args, true);
+            if (error) throw new Error(error);
             const prepared = inner.prepareArguments?.(args ?? {}) ?? args ?? {};
             const validated = validateToolArguments(inner, {
               type: "toolCall",
@@ -343,12 +350,17 @@ export function prepareRequestSecretArguments(raw: Record<string, unknown>) {
   };
 }
 
+function toolArgumentRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
 function toAgentTool(
   tool: ConnectorTool,
   host: ToolHost,
   exposedName: string,
   { deferred = [], viaUseTool = false }: { deferred?: ConnectorTool[]; viaUseTool?: boolean } = {},
-): AgentTool {
+): RuntimeTool {
+  const builtin = !tool.route || tool.route.connectorId === "builtin";
   return {
     name: exposedName,
     label: tool.name,
@@ -363,8 +375,59 @@ function toAgentTool(
       ? { executionMode: "sequential" as const }
       : {}),
     parameters: parametersFor(tool),
+    reportInvalidInput: builtin
+      ? (toolCallId, value, bridged = viaUseTool) => {
+          const args = toolArgumentRecord(value);
+          const input = prepareBuiltinToolInput(tool.name, args);
+          if (!("error" in input)) return;
+          // Pi rejects these before execute, so report them here for both the
+          // tool budget and the executor's loop guard.
+          if (beginToolCall(host)) {
+            host.queue.push({
+              type: "tool",
+              name: tool.name,
+              args,
+              executionId: JSON.stringify(["pi-tool", host.agentNamespace ?? "main", toolCallId]),
+              response: host.modelResponses,
+              ...(bridged ? { viaUseTool: true } : {}),
+            });
+            endToolCall(host);
+          }
+          return input.error;
+        }
+      : undefined,
     prepareArguments: (args: unknown) => {
-      const raw = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+      const supplied = toolArgumentRecord(args);
+      const raw = builtin ? compactBuiltinModelInput(tool.name, supplied) : supplied;
+      if (builtin) {
+        const validated = prepareBuiltinToolInput(tool.name, raw);
+        if ("error" in validated) throw new Error(validated.error);
+        // Calls restored from an older checkpoint can still use the old flat shape.
+        if (tool.name === "search_history" && typeof raw.query === "string") {
+          const { query, ...rest } = raw;
+          return { ...rest, queries: query };
+        }
+        const properties = tool.inputSchema.properties as Record<string, unknown> | undefined;
+        if (tool.name === "read_history" && properties?.source && raw.source === undefined) {
+          return { source: validated.args };
+        }
+        if (tool.name === "schedule_create" && properties?.timing && raw.timing === undefined) {
+          const { name, prompt, timezone, t3ThreadId, ...timing } = raw;
+          return { name, prompt, timezone, t3ThreadId, timing: compactScheduleInput(timing) };
+        }
+        if (tool.name === "schedule_update" && properties?.timing && raw.timing === undefined) {
+          const { id, name, prompt, timezone, active, ...fields } = raw;
+          const timing = compactScheduleInput(fields);
+          return {
+            id,
+            name,
+            prompt,
+            timezone,
+            active,
+            ...(Object.keys(timing).length ? { timing } : {}),
+          };
+        }
+      }
       if (tool.name === "skill_read" && (!tool.route || tool.route.connectorId === "builtin")) {
         // Responses represents omitted optional fields as null on strict tool calls.
         const prepared = { ...raw };
@@ -902,8 +965,10 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
   const subagentModel = modelForCompletion(selectedModel.model, requestModel.maxTokens);
 
   const childDefs = host.request.tools.filter((tool) => !DELEGATION_TOOL_NAMES.has(tool.name));
+  let nested!: Agent;
   const nestedHost: ToolHost = {
     ...host,
+    abortHelper: () => nested.abort(),
     activeModel: {
       config: requestModel,
       models: selectedModel.models,
@@ -940,7 +1005,7 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
       imageTokens: createPiImageTokenEstimator(nestedHost.activeModel.model),
     },
   );
-  let nested!: Agent;
+  const tools = toAgentTools(childDefs, nestedHost);
   const providerFailures = new WeakMap<AssistantMessage["content"], PiDispatchBudget>();
   const completedBudgets = new WeakMap<AssistantMessage["content"], PiDispatchBudget>();
   const cutReplies = new WeakMap<AssistantMessage["content"], CutReplyReason>();
@@ -1050,7 +1115,7 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
         .join(" "),
       model: subagentModel,
       thinkingLevel: thinkingLevelFor(subagentModel, requestModel.thinkingLevel),
-      tools: toAgentTools(childDefs, nestedHost),
+      tools,
       messages: [],
     },
   });
@@ -1086,6 +1151,10 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
     }
     if (event.type === "tool_execution_start") {
       if (truncatedToolBatch || host.toolCallBudget.exceeded) return;
+      tools
+        .find(({ name }) => name === event.toolName)
+        ?.reportInvalidInput?.(event.toolCallId, event.args);
+      if (host.toolCallBudget.exceeded) return;
       const toolName = "toolName" in event && event.toolName ? String(event.toolName) : "a tool";
       host.queue.push({
         type: "subagent",
@@ -1655,6 +1724,7 @@ export interface ToolHost {
   /** Shared fallback uniqueness when the model omits toolCallId (nested hosts reuse this). */
   toolCallSeq: { value: number };
   abortTurn(): void;
+  abortHelper?(): void;
   signal: AbortSignal;
   depth: number;
   agentNamespace?: string;
@@ -1673,9 +1743,11 @@ export function toolCallBudgetExceededMessage(limit: number) {
 }
 
 function maybeAbortToolCallBudget(host: ToolHost) {
-  if (host.toolCallBudget.exceeded && host.toolCallBudget.inFlight === 0) {
-    host.abortTurn();
-  }
+  if (!host.toolCallBudget.exceeded) return;
+  // A helper cannot wait for the parent delegate call to drain: the parent
+  // itself awaits the helper. Stop new helper requests while the turn drains.
+  if (host.toolCallBudget.inFlight === 0) host.abortTurn();
+  else host.abortHelper?.();
 }
 
 function beginToolCall(host: ToolHost): boolean {

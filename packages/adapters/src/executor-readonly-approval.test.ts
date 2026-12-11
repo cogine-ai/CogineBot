@@ -9660,6 +9660,131 @@ describe("connector read-only metadata and approval enforcement", () => {
     expect(f.results.at(-1)).toEqual({ error: "path is required" });
   });
 
+  it("rejects competing history inputs before querying and accepts the corrected array with placeholders", async () => {
+    const f = fixture({ name: "search_history", builtin: true });
+    const query = vi.fn(async () => []);
+    Object.assign(f.prisma, { $queryRaw: query });
+    f.runtimeRun.mockImplementation(async function* (request) {
+      const result = await request.executeTool!(
+        "search_history",
+        {
+          query: "roadmap",
+          queries: ["current roadmap"],
+          before: "",
+          after: null,
+          botId: "",
+        },
+        "history-both",
+      );
+      expect(result).toMatchObject({
+        error: expect.stringContaining("Keep queries and remove query"),
+      });
+      expect(query).not.toHaveBeenCalled();
+      const corrected = await request.executeTool!(
+        "search_history",
+        {
+          queries: ["roadmap"],
+          scope: null,
+          before: "",
+          after: null,
+          botId: "",
+          kinds: [],
+        },
+        "history-corrected",
+      );
+      expect(corrected).toMatchObject({ messages: [] });
+      expect(query).toHaveBeenCalledOnce();
+      yield { type: "done", text: "Done" };
+    });
+    await f.run();
+  });
+
+  it("rejects mixed note modes before opening a transaction and commits a corrected replace-and-append together", async () => {
+    const f = fixture({ name: "holding_update", builtin: true });
+    const stored = {
+      id: "holding",
+      kind: "held",
+      botId: f.runRecord.botId,
+      title: "Delivery",
+      status: "open",
+      notes: "Existing",
+      ownerMessageIds: [],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const findFirst = vi.fn(async () => stored);
+    const updateManyAndReturn = vi.fn(async ({ data }: { data: { notes: string } }) => [
+      { ...stored, notes: data.notes },
+    ]);
+    Object.assign(f.prisma.scratchpadItem, { findFirst, updateManyAndReturn });
+    f.runtimeRun.mockImplementation(async function* (request) {
+      const result = await request.executeTool!(
+        "holding_update",
+        {
+          id: "holding",
+          notes: "replacement",
+          appendNotes: "addition",
+        },
+        "notes-both",
+      );
+      expect(result).toMatchObject({ error: expect.stringContaining("Choose one noteEdit mode") });
+      expect(findFirst).not.toHaveBeenCalled();
+      expect(updateManyAndReturn).not.toHaveBeenCalled();
+      const mixed = await request.executeTool!(
+        "holding_update",
+        {
+          id: "holding",
+          noteEdit: { mode: "replace_all", text: "replacement", appendText: "addition" },
+        },
+        "notes-mixed",
+      );
+      expect(mixed).toMatchObject({ error: expect.any(String) });
+      expect(findFirst).not.toHaveBeenCalled();
+      const unmatched = await request.executeTool!(
+        "holding_update",
+        {
+          id: "holding",
+          noteEdit: {
+            mode: "replace_text",
+            old: "Missing",
+            text: "replacement",
+            appendText: "addition",
+          },
+        },
+        "notes-unmatched",
+      );
+      expect(unmatched).toMatchObject({ error: expect.stringContaining("was not found") });
+      expect(updateManyAndReturn).not.toHaveBeenCalled();
+      const corrected = await request.executeTool!(
+        "holding_update",
+        {
+          id: "holding",
+          title: "",
+          status: null,
+          notes: null,
+          replaceInNotes: null,
+          noteEdit: {
+            mode: "replace_text",
+            old: "Existing",
+            text: "replacement",
+            appendText: "addition",
+          },
+          next: { at: "", afterMinutes: null },
+        },
+        "notes-corrected",
+      );
+      expect(corrected).toMatchObject({ item: { notes: "replacement\naddition" } });
+      expect(findFirst).toHaveBeenCalledTimes(2);
+      expect(updateManyAndReturn).toHaveBeenCalledOnce();
+      expect(updateManyAndReturn).toHaveBeenCalledWith({
+        where: expect.objectContaining({ notes: "Existing" }),
+        data: { notes: "replacement\naddition" },
+      });
+      yield { type: "done", text: "Done" };
+    });
+    await f.run();
+  });
+
   it.each(["search_history", "read_history"])(
     "reviews a new connector after %s returns outside historical content",
     async (historyTool) => {

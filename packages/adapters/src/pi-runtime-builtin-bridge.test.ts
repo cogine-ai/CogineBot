@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { approvalPausedToolResult, takeoverPausedToolResult } from "./approval-effect.js";
 import { FIND_TOOL, USE_TOOL } from "./builtin-tool-bridge.js";
+import { prepareBuiltinToolInput } from "./builtin-tool-inputs.js";
 import { builtinAgentTools } from "./builtin-tools.js";
 import { modelsForRequest, PiAgentRuntime } from "./pi-runtime.js";
 import type { LoopGuardStreak } from "./tool-loop.js";
@@ -704,6 +705,182 @@ describe("real Pi built-in discovery and execution", () => {
       "read_file:end",
       "ticket_create:start",
       "ticket_create:end",
+    ]);
+  });
+
+  it("reports malformed history attempts to the loop guard without executing them", async () => {
+    provider.stream
+      .mockImplementationOnce(() =>
+        response([call("mixed", "search_history", { query: "x", queries: ["y"] })]),
+      )
+      .mockImplementationOnce((_model, context: TranscriptContext) => {
+        expect(result(context, "mixed")).toMatchObject({ isError: true });
+        expect(JSON.stringify(result(context, "mixed").content)).toContain(
+          "Keep queries and remove query",
+        );
+        return response([
+          call("corrected", "search_history", {
+            queries: ["y"],
+            before: "",
+            after: null,
+            botId: "",
+            kinds: [],
+          }),
+        ]);
+      })
+      .mockImplementationOnce(() => response());
+    const executeTool = vi.fn<NonNullable<AgentRunRequest["executeTool"]>>(async () => ({
+      messages: [],
+    }));
+    const events = await consume(request([builtin("search_history")], { executeTool }));
+    expect(events.filter((event) => event.type === "tool").map((event) => event.name)).toEqual([
+      "search_history",
+      "search_history",
+    ]);
+    expect(executeTool).toHaveBeenCalledOnce();
+    expect(executeTool.mock.calls[0]).toMatchObject(
+      expect.arrayContaining(["search_history", { queries: ["y"] }]),
+    );
+  });
+
+  it("reports a helper's changing invalid note edits without dispatching them", async () => {
+    let helperRequests = 0;
+    provider.stream.mockImplementation((_model: Model<Api>, context: TranscriptContext) => {
+      if (getCurrentSystemPrompt(context.messages).includes('subagent named "Scout"')) {
+        helperRequests += 1;
+        if (helperRequests > 1) {
+          const rejected = result(context, `conflict-${helperRequests - 1}`);
+          expect(rejected.isError).toBe(true);
+          expect(JSON.stringify(rejected.content)).toContain("Choose one noteEdit mode");
+        }
+        if (helperRequests === 4) return response();
+        return response([
+          call(`conflict-${helperRequests}`, "holding_update", {
+            id: "held",
+            notes: `whole ${helperRequests}`,
+            appendNotes: "partial",
+          }),
+        ]);
+      }
+      if (context.messages.some((message) => message.role === "toolResult")) return response();
+      return response([
+        call("delegate", "run_subagent", { name: "Scout", task: "Update a note." }),
+      ]);
+    });
+    const executeTool = vi.fn<NonNullable<AgentRunRequest["executeTool"]>>(
+      async (name, args, _id, _route, observer) => {
+        expect(name).toBe("run_subagent");
+        return observer!.runSubagent!(args);
+      },
+    );
+    const events = await consume(
+      request([builtin("holding_update"), builtin("run_subagent")], { executeTool }),
+    );
+    expect(executeTool).toHaveBeenCalledOnce();
+    const attempts = events
+      .filter((event) => event.type === "tool")
+      .filter((event) => event.name === "holding_update");
+    expect(attempts).toHaveLength(3);
+    let streak: LoopGuardStreak = { key: undefined, count: 0 };
+    const stopped = attempts.map(({ name, args, response }) => {
+      const input = prepareBuiltinToolInput(name, args);
+      if (!("error" in input)) throw new Error("Expected rejection");
+      const advanced = advanceToolCallLoopGuard(
+        streak,
+        name,
+        args,
+        undefined,
+        response,
+        undefined,
+        input.error,
+      );
+      streak = advanced.streak;
+      return advanced.stuck;
+    });
+    expect(stopped).toEqual([false, false, true]);
+  });
+
+  it("stops a helper whose rejected deferred tools exceed the shared limit", async () => {
+    vi.stubEnv("MAX_TOOL_CALLS_PER_TURN", "2");
+    let helperRequests = 0;
+    provider.stream.mockImplementation((_model: Model<Api>, context: TranscriptContext) => {
+      if (getCurrentSystemPrompt(context.messages).includes('subagent named "Scout"')) {
+        helperRequests += 1;
+        if (helperRequests > 2) return response();
+        return response([
+          call(`conflict-${helperRequests}`, USE_TOOL, {
+            name: "schedule_create",
+            arguments: {
+              name: "Reminder",
+              prompt: "Check status",
+              cron: "0 9 * * *",
+              delayMinutes: helperRequests,
+            },
+          }),
+        ]);
+      }
+      if (context.messages.some((message) => message.role === "toolResult")) return response();
+      return response([
+        call("delegate", "run_subagent", { name: "Scout", task: "Set a reminder." }),
+      ]);
+    });
+    const executeTool = vi.fn<NonNullable<AgentRunRequest["executeTool"]>>(
+      async (name, args, _id, _route, observer) => {
+        expect(name).toBe("run_subagent");
+        return observer!.runSubagent!(args);
+      },
+    );
+    const events = await consume(
+      request([builtin("schedule_create"), builtin("run_subagent")], { executeTool }),
+    );
+    expect(helperRequests).toBe(2);
+    expect(executeTool).toHaveBeenCalledOnce();
+    expect(events.at(-1)).toMatchObject({
+      type: "done",
+      text: expect.stringContaining("limit of 2 tool calls"),
+    });
+  });
+
+  it("omits legacy schedule placeholders before validating the nested timing", async () => {
+    provider.stream
+      .mockImplementationOnce(() =>
+        response([
+          call("create", USE_TOOL, {
+            name: "schedule_create",
+            arguments: {
+              name: "Morning",
+              prompt: "Send report",
+              cron: "0 9 * * *",
+              unit: "",
+            },
+          }),
+          call("update", USE_TOOL, {
+            name: "schedule_update",
+            arguments: { id: "schedule", runAt: "2031-01-01T00:00:00Z", every: "" },
+          }),
+        ]),
+      )
+      .mockImplementationOnce(() => response());
+    const executeTool = vi.fn<NonNullable<AgentRunRequest["executeTool"]>>(async () => ({}));
+    await consume(
+      request([builtin("schedule_create"), builtin("schedule_update")], { executeTool }),
+    );
+    expect(executeTool.mock.calls.map(([name, args]) => ({ name, args }))).toEqual([
+      {
+        name: "schedule_create",
+        args: {
+          name: "Morning",
+          prompt: "Send report",
+          timing: { cron: "0 9 * * *" },
+        },
+      },
+      {
+        name: "schedule_update",
+        args: {
+          id: "schedule",
+          timing: { runAt: "2031-01-01T00:00:00Z" },
+        },
+      },
     ]);
   });
 

@@ -55,7 +55,7 @@ describe.skipIf(!enabled)("unfinished broad history search", () => {
             expect(request) {
               expect(
                 String(request.messages.findLast((row) => row.role === "tool")?.content),
-              ).toContain("Invalid ISO date");
+              ).toContain("Use an ISO date or timestamp for before and after");
             },
             response: {
               type: "tool",
@@ -86,7 +86,7 @@ describe.skipIf(!enabled)("unfinished broad history search", () => {
               type: "tool",
               id: "narrow-history",
               name: "search_history",
-              arguments: { query: "extraction", ...filters },
+              arguments: { queries: "extraction", ...filters },
             },
           },
           {
