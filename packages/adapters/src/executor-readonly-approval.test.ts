@@ -758,6 +758,25 @@ function fixture({
 }
 
 describe("attaching T3 session files", () => {
+  it.each(["deny", "require_approval"] as const)(
+    "respects a %s rule on the underlying T3 read",
+    async (effect) => {
+      const t3Attachments = vi.fn<T3AttachmentSource>(async (input) => {
+        await input.beforeRead?.("mcp__t3__t3_thread_read");
+        return { attachments: [], hasMore: false };
+      });
+      const f = fixture({
+        name: "attach_file",
+        builtin: true,
+        t3Attachments,
+        rules: [{ effect, matchKind: "tool", matchValue: "t3_thread_read" }],
+      });
+      f.setCalls([{ args: { t3ThreadId: "t3-1" }, executionId: "t3-list-1" }]);
+      await f.run();
+      expect(f.results).toEqual([{ error: "An action rule restricts T3 session reads." }]);
+    },
+  );
+
   it("lists attachments directly through attach_file without reading the Bot workspace", async () => {
     const attachments = [
       { id: "preview-id", name: "preview.png", size: 100, mimeType: "image/png" as const },

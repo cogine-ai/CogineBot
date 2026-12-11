@@ -19,10 +19,11 @@ import {
   messageBlockForArtifact,
   validateAttachmentMimeType,
 } from "@rakazo/core";
-import type { PrismaClient } from "@rakazo/db";
+import type { PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
 import { withResolvedArtifactVersion } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { resolveBotWorkspacePath } from "./computer-support.js";
+import { persistMessageInTransaction } from "./run-messages.js";
 
 export type MaterializedThreadFile = {
   name: string;
@@ -63,6 +64,7 @@ export async function attachWorkspaceFileToThread(
   deps: {
     prisma: PrismaClient;
     artifacts: ArtifactStore;
+    publish?: { threadId: string; lease?: RunLease; notify: ThreadEvents["notify"] };
   },
   input: {
     spaceId: string;
@@ -99,7 +101,8 @@ export async function attachWorkspaceFileToThread(
   };
   const stored = await deps.artifacts.put({ name, mimeType, bytes: input.bytes }, context);
   const hash = createHash("sha256").update(input.bytes).digest("hex");
-  const row = await withResolvedArtifactVersion(
+  const publish = deps.publish;
+  const { artifactId, block, committed } = await withResolvedArtifactVersion(
     deps.prisma,
     {
       spaceId: input.spaceId,
@@ -108,8 +111,8 @@ export async function attachWorkspaceFileToThread(
       groupId: input.groupId,
       name,
     },
-    (tx, { rootArtifactId, version }) =>
-      tx.artifact.create({
+    async (tx, { rootArtifactId, version }) => {
+      const row = await tx.artifact.create({
         data: {
           spaceId: input.spaceId,
           userId: input.userId,
@@ -125,20 +128,43 @@ export async function attachWorkspaceFileToThread(
           rootArtifactId,
           version,
         },
-      }),
+      });
+      const block = messageBlockForArtifact({
+        id: row.id,
+        name: row.name,
+        mimeType: row.mimeType,
+        size: row.size,
+      });
+      // Both records must commit together when copying a file from another service.
+      const committed =
+        publish &&
+        (await persistMessageInTransaction(
+          tx,
+          {
+            id: input.runId,
+            spaceId: input.spaceId,
+            botId: input.botId,
+            threadId: publish.threadId,
+          },
+          "bot",
+          [block],
+          undefined,
+          undefined,
+          false,
+          publish.lease,
+        ));
+      return { artifactId: row.id, block, committed };
+    },
   ).catch(async (error) => {
     await deps.artifacts.remove(stored.id, context).catch(() => undefined);
     throw error;
   });
-  return {
-    artifactId: row.id,
-    block: messageBlockForArtifact({
-      id: row.id,
-      name: row.name,
-      mimeType: row.mimeType,
-      size: row.size,
-    }),
-  };
+  if (publish && committed) {
+    await publish
+      .notify(publish.threadId, committed.eventSeq, committed.firstResponseRunId)
+      .catch((error) => getLogger().error("thread message realtime notification", error));
+  }
+  return { artifactId, block };
 }
 
 export async function materializeCurrentTurnFiles(

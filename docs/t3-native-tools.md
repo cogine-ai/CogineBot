@@ -174,7 +174,9 @@ any watched threads. `T3_DEFAULT_THINKING_EFFORT` defaults to `high`.
 A Bot can use `attach_file` with a bound `t3ThreadId` to list recent native
 attachments, then add `t3AttachmentId` to post a file in the same chat. The
 server checks the Bot and chat binding and rechecks the enabled MCP grant
-with `t3_thread_read` before retrieving metadata or file contents.
+with `t3_thread_read` before retrieving metadata or file contents. A rule
+that blocks T3 reads or requires their approval also blocks this transfer.
+The artifact and chat message commit together.
 
 Both API and worker use `T3_EVENTS_ORIGIN` and `T3_EVENTS_TOKEN_FILE` for
 the T3 environment's read-only transcript and signed attachment APIs. The

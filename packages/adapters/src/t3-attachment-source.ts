@@ -9,7 +9,7 @@ import { actorMayUsePrivateEndpoint } from "./private-endpoint.js";
 import type { RemoteTransportDependencies } from "./remote-mcp.js";
 import { assertSafeRemoteUrl, createSafeLookup, createSafeRemoteFetch } from "./remote-mcp.js";
 import { parseT3EventsOrigin, readT3EventsToken } from "./t3-environment.js";
-import type { T3ThreadReader } from "./t3-thread-poll.js";
+import type { T3ReadDispatchCheck, T3ThreadReader } from "./t3-thread-poll.js";
 import { withAbort } from "./web-ssrf.js";
 
 const MAX_TRANSCRIPT_BYTES = 50 * 1024 * 1024;
@@ -48,6 +48,7 @@ type T3AttachmentInput = {
   t3ThreadId: unknown;
   t3AttachmentId?: unknown;
   signal: AbortSignal;
+  beforeRead?: T3ReadDispatchCheck;
 };
 type T3AttachmentResult =
   | { error: string }
@@ -193,7 +194,9 @@ export function createT3AttachmentSource(deps: {
     const result = await deps.readThread(binding, undefined, {
       serverRevision: server.revision,
       signal,
+      ...(input.beforeRead ? { beforeDispatch: input.beforeRead } : {}),
     });
+    if (!result.ok && result.blockedByRule) return { error: result.reason };
     const read = threadReadSchema.safeParse(result.ok ? result.data : undefined);
     const canonical = read.success ? parseT3SessionLink(read.data.thread.link) : undefined;
     if (

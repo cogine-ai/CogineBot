@@ -426,7 +426,10 @@ async function main() {
       sandboxProvider === "fake" && agentRuntime === "scripted"
         ? (await import("../run-status-fixture.js")).runStatusFixture()
         : undefined;
-    if (scriptedFixture && (!e2eSpec || new RegExp(e2eSpec).test("t3-session.spec.ts"))) {
+    if (
+      scriptedFixture &&
+      (!e2eSpec || new RegExp(e2eSpec).test(path.resolve("apps/web/e2e/t3-session.spec.ts")))
+    ) {
       t3Attachments = await startT3AttachmentFixture();
       process.env.T3_EVENTS_ORIGIN = t3Attachments.origin;
       process.env.T3_EVENTS_TOKEN_FILE = t3Attachments.tokenFile;

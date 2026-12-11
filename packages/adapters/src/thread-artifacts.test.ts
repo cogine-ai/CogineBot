@@ -12,6 +12,7 @@ import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { DesktopSandboxProvider } from "./desktop-sandbox.js";
+import * as RunMessages from "./run-messages.js";
 import {
   attachWorkspaceFileToThread,
   currentTurnFilesInstruction,
@@ -92,6 +93,65 @@ describe("current-turn thread files", () => {
       "stored-1",
       expect.objectContaining({ spaceId: "workspace-1", botId: "bot-1" }),
     );
+  });
+
+  it("rolls back the file and removes its stored bytes when chat publication fails", async () => {
+    const failure = new Error("run lease was lost");
+    const remove = vi.fn().mockResolvedValue(undefined);
+    const notify = vi.fn();
+    const persist = vi.spyOn(RunMessages, "persistMessageInTransaction").mockRejectedValue(failure);
+    let committed = false;
+    const tx = {
+      artifact: {
+        findFirst: vi.fn().mockResolvedValue(null),
+        create: vi.fn(async ({ data }) => ({ id: "artifact-1", ...data })),
+      },
+      $queryRaw: vi.fn().mockResolvedValue([{ lock: "1" }]),
+    };
+    try {
+      await expect(
+        attachWorkspaceFileToThread(
+          {
+            prisma: {
+              $transaction: async (run: (client: typeof tx) => Promise<unknown>) => {
+                const value = await run(tx);
+                committed = true;
+                return value;
+              },
+            } as unknown as PrismaClient,
+            artifacts: {
+              put: vi.fn().mockResolvedValue({ id: "stored-1" }),
+              remove,
+            } as unknown as ArtifactStore,
+            publish: { threadId: "chat-1", notify },
+          },
+          {
+            spaceId: "workspace-1",
+            userId: "user-1",
+            botId: "bot-1",
+            runId: "run-1",
+            filePath: "preview.png",
+            bytes: Uint8Array.of(1, 2, 3),
+            operationId: "attach-1",
+          },
+        ),
+      ).rejects.toBe(failure);
+      expect(committed).toBe(false);
+      expect(persist).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({ threadId: "chat-1", id: "run-1" }),
+        "bot",
+        [expect.objectContaining({ kind: "image", artifactId: "artifact-1" })],
+        undefined,
+        undefined,
+        false,
+        undefined,
+      );
+      expect(notify).not.toHaveBeenCalled();
+      expect(remove).toHaveBeenCalledWith("stored-1", expect.anything());
+    } finally {
+      persist.mockRestore();
+    }
   });
 
   it.each([

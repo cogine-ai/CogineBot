@@ -241,12 +241,7 @@ export function describeToolActivity(toolName: string, args: unknown): string {
   if (toolName === "read_file") return `Reading ${detail(record.path)}`;
   if (toolName === "write_file") return `Writing ${detail(record.path)}`;
   if (toolName === "list_files") return `Listing ${detail(record.path ?? ".")}`;
-  if (toolName === "attach_file") {
-    if (record.t3ThreadId !== undefined) {
-      return record.t3AttachmentId === undefined ? "Finding T3 attachments" : "Attaching a T3 file";
-    }
-    return `Attaching ${detail(record.path)}`;
-  }
+  if (toolName === "attach_file") return `Attaching ${detail(record.path)}`;
   if (toolName === "open_path") return `Opening ${detail(record.path)}`;
   if (toolName === "render_plot") return "Rendering a chart";
   if (toolName === "save_page") {

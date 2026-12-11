@@ -7324,6 +7324,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 t3ThreadId: args.t3ThreadId,
                 t3AttachmentId: args.t3AttachmentId,
                 signal: context.signal,
+                beforeRead: async (toolName, tx) => {
+                  const currentRules = await loadApprovalRules(tx);
+                  for (const alias of [toolName, "t3_thread_read"]) {
+                    const policy = resolveActionApprovalDetail({
+                      toolName: alias,
+                      connectorKind: connectorKindFromToolName(alias, connectorProviders),
+                      rules: currentRules,
+                    });
+                    if (policy.decision !== "allow") {
+                      throw new ActionRuleDispatchError(
+                        "An action rule restricts T3 session reads.",
+                      );
+                    }
+                  }
+                },
               });
               if (!("bytes" in result)) return result;
               if (!artifacts) return { error: "Artifact storage is unavailable." };
@@ -7341,7 +7356,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
               const source = read.attachment;
               if (fromT3) context.signal.throwIfAborted();
               const attached = await attachWorkspaceFileToThread(
-                { prisma: deps.prisma, artifacts: read.artifacts },
+                {
+                  prisma: deps.prisma,
+                  artifacts: read.artifacts,
+                  publish: source
+                    ? {
+                        threadId: run.threadId,
+                        lease: runLeaseFor(deps, run.id),
+                        notify: deps.events.notify,
+                      }
+                    : undefined,
+                },
                 {
                   spaceId: run.spaceId,
                   userId: run.userId,
@@ -7356,13 +7381,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   description: typeof args.description === "string" ? args.description : undefined,
                 },
               );
-              await publishMessage(deps, run, "bot", [attached.block]);
               if (source) {
                 return finish({ ok: true, artifactId: attached.artifactId, name: source.name });
               }
+              await publishMessage(deps, run, "bot", [attached.block]);
               await recordComputerAction("attach_file", filePath);
               return finish({ ok: true, artifactId: attached.artifactId, path: filePath });
             } catch (error) {
+              if (fromT3 && error instanceof ActionRuleDispatchError)
+                return failAttach(error.message);
               return failAttach(
                 fromT3
                   ? "Could not attach the T3 file to this chat. Retry the attachment."

@@ -3,8 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ATTACHMENT_MAX_BYTES, t3SessionLink } from "@rakazo/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ActionRuleDispatchError } from "./connector-dispatch.js";
 import { createT3AttachmentSource } from "./t3-attachment-source.js";
-import type { T3ReadBinding } from "./t3-thread-poll.js";
+import type { T3ReadBinding, T3ThreadReader } from "./t3-thread-poll.js";
+import { createT3ThreadReader } from "./t3-thread-poll.js";
 
 const origin = "https://t3.example.test";
 const assetPath = "/api/assets/payload.signature/preview.png";
@@ -58,7 +60,7 @@ describe("T3 attachment source", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  function fixture() {
+  function fixture(reader?: T3ThreadReader) {
     const findServers = vi.fn(async () => [{ id: binding.serverId, revision: 2 }]);
     const findBinding = vi.fn(async () => binding as T3ReadBinding | null);
     const readThread = vi.fn(async () => ({
@@ -101,7 +103,7 @@ describe("T3 attachment source", () => {
         mcpServer: { findMany: findServers },
         t3ThreadBinding: { findFirst: findBinding },
       } as unknown as Parameters<typeof createT3AttachmentSource>[0]["prisma"],
-      readThread,
+      readThread: reader ?? readThread,
       network: { fetch, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }] },
       allowPrivateEndpoint: true,
       tokenFile,
@@ -166,6 +168,34 @@ describe("T3 attachment source", () => {
       }),
     );
     expect(readThread).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("checks the read rule at MCP dispatch before using the environment token", async () => {
+    const dispatched = vi.fn();
+    const reader = createT3ThreadReader({
+      prisma: {
+        mcpServer: {
+          findFirst: vi.fn(async () => ({ id: binding.serverId, slug: "t3", revision: 2 })),
+        },
+      } as unknown as Parameters<typeof createT3ThreadReader>[0]["prisma"],
+      connector: {
+        async *execute(call) {
+          await call.beforeDispatch?.();
+          dispatched();
+          yield { type: "error", message: "Unexpected read" };
+        },
+      },
+    });
+    const { source, fetch } = fixture(reader);
+    const beforeRead = vi.fn(async () => {
+      throw new ActionRuleDispatchError("An action rule restricts T3 session reads.");
+    });
+    expect(await source({ ...input, beforeRead })).toEqual({
+      error: "An action rule restricts T3 session reads.",
+    });
+    expect(beforeRead).toHaveBeenCalledExactlyOnceWith("mcp__t3__t3_thread_read", undefined);
+    expect(dispatched).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
 
