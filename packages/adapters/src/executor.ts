@@ -3797,7 +3797,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             redactor.push(raw) + redactor.finish(),
             runSecrets,
           ).trim();
-          narrationPrefix = progressContextTail(narrationPrefix + raw);
+          const silentDirectNarration = directReplyRequired && isNoResponsePrefix(raw.trim());
+          if (!silentDirectNarration) narrationPrefix = progressContextTail(narrationPrefix + raw);
           messageSegments = extracted.remaining;
           currentTextSegment = "";
           if (!text) return "";
@@ -3806,7 +3807,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           pendingProgress = "";
           progressRedactor.skip();
           discardedMidTurnNarration = true;
-          return text;
+          return silentDirectNarration ? "" : text;
         };
         const showNarrationStatus = async (text: string) => {
           if (!text || isExactNoResponse(text)) return;

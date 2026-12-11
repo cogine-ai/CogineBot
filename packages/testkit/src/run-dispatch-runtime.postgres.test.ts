@@ -239,7 +239,7 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
     await migrateJobQueue(process.env.DATABASE_URL!);
   });
 
-  it.each(["streamed token", "terminal token", "empty"] as const)(
+  it.each(["streamed token", "tool interruption", "terminal token", "empty"] as const)(
     "replies to a direct message with %s while a quiet routine stays silent",
     async (output) => {
       const approval = "Please proceed with the preview.";
@@ -258,6 +258,9 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
             yield { type: "text", text: "NO_RES" };
             yield { type: "text", text: "PONSENO_RES" };
             yield { type: "text", text: "PONSE" };
+          } else if (output === "tool interruption") {
+            yield { type: "text", text: "NO_RES" };
+            yield { type: "tool", name: "schedule_list", args: {}, executionId: "test-tool" };
           }
           yield { type: "done", ...(output === "terminal token" ? { text: "NO_RESPONSE" } : {}) };
           return;
@@ -289,10 +292,12 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
           data: { trigger: "routine", routineId: routine.id },
         });
         await executor.continueRun(run.id, "quiet-routine-fixture");
-        expect(await prisma.run.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
-          status: "completed",
-          firstResponseAt: null,
-        });
+        await wait(async () =>
+          expect(await prisma.run.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
+            status: "completed",
+            firstResponseAt: null,
+          }),
+        );
         expect(await prisma.message.count({ where: { runId: run.id, role: "bot" } })).toBe(0);
 
         const { runId } = await rpc<{ runId: string }>(f.handles, cookie, "threads/send", {
