@@ -291,6 +291,21 @@ describe("bounded context selection", () => {
       retry: { messageId: "anchor", limit: 1 },
     });
   });
+  it.each([false, true])(
+    "keeps a shortened stored-result page reference (nested: %s)",
+    (nested) => {
+      const page = { toolResultId: "stored-page", textOffset: 250, viewHash: "f".repeat(64) };
+      const bounded = boundToolResult(JSON.stringify({ payload: "large data ".repeat(600) }), 700, {
+        name: "read_history",
+        arguments: nested ? { source: page } : page,
+      });
+      expect(JSON.parse(bounded.text)).toMatchObject({
+        contextTruncated: true,
+        historyReference: { tool: "read_history", arguments: page },
+      });
+    },
+  );
+
   it("preserves generic JSON controls and marks omitted diagnostic strings", () => {
     const selected = selectContext(
       [

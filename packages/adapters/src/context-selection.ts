@@ -727,10 +727,15 @@ export function boundToolResult(
     };
   }
   const supplied = validatedToolResultHistoryReference(historyReference);
-  const readArgs =
+  const readArguments =
     tool.name === "read_history" && tool.arguments && typeof tool.arguments === "object"
       ? (tool.arguments as Record<string, unknown>)
       : undefined;
+  const readSource = readArguments?.source;
+  const readArgs =
+    readSource && typeof readSource === "object"
+      ? (readSource as Record<string, unknown>)
+      : readArguments;
   const readReference =
     readArgs &&
     typeof readArgs.toolResultId === "string" &&

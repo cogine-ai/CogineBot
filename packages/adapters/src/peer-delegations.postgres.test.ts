@@ -1084,14 +1084,22 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       return { executor, runScript, cleanup: () => rm(dataDir, { recursive: true, force: true }) };
     }
 
-    it("returns the verdict from the wake run, not the dispatching turn", async () => {
+    it.each([false, true])("returns the wake outcome (stopped early: %s)", async (stopEarly) => {
       const f = await fixture();
       const delivery = await f.request();
       await f.finish(f.coderRun.id);
       await f.binding(f.tester, { requestRunId: delivery.id });
+      const report = "Verdict: 4 checks passed, 0 failed.";
       const h = await executorWith(f, [
         { assistant: "Dispatched the checks to T3; the verdict follows when they finish." },
-        { assistant: "Verdict: 4 checks passed, 0 failed." },
+        stopEarly
+          ? {
+              toolCalls: ["one", "two", "three"].map((word) => ({
+                name: "holding_update",
+                args: { id: "standing", notes: word, appendNotes: "check" },
+              })),
+            }
+          : { assistant: report },
       ]);
       try {
         await h.executor.continueRun(delivery.id, "worker");
@@ -1125,6 +1133,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
             status: "queued",
             leaseFence: 1,
             clientNonce: t3WakeNonce(t3.id, "terminal:t3-run-1"),
+            ...(stopEarly && { peerRequestRunId: delivery.id }),
           },
         });
         await prisma.t3ThreadBinding.update({
@@ -1146,10 +1155,15 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
         expect(wakeRequest).not.toContain("Your final text in this turn goes back to them");
         const inbox = await f.coderInbox();
         expect(inbox).toHaveLength(1);
-        expect(inbox[0]!.received).toMatchObject({
-          intent: "result",
-          text: "Verdict: 4 checks passed, 0 failed.",
-        });
+        const outcome = stopEarly ? expect.stringContaining("so I stopped early") : report;
+        expect(inbox[0]!.received).toMatchObject({ intent: "result", text: outcome });
+        if (stopEarly) {
+          expect(await prisma.run.findUniqueOrThrow({ where: { id: wake.id } })).toMatchObject({
+            status: "completed",
+            peerOutcomeText: outcome,
+            botOutcomeReturnedAt: expect.any(Date),
+          });
+        }
         expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
       } finally {
         await h.cleanup();
