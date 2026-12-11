@@ -10,7 +10,8 @@ import type { ReconciliationLeadership } from "./job-reconciler.js";
 import type { WakeDeliveryTarget } from "./wake-outbox.js";
 import { createOutboxWakeRun, lockReachableWakeTarget } from "./wake-outbox.js";
 import type { WorkPoolConfig } from "./work-pool-config.js";
-import { type WorkPoolAssignmentReader, WorkPoolRequestError } from "./work-pool-provider.js";
+import type { WorkPoolAssignmentReader } from "./work-pool-provider.js";
+import { WorkPoolRequestError } from "./work-pool-provider.js";
 
 type AssignmentWakeDeps = {
   config: WorkPoolConfig;
