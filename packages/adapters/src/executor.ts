@@ -7308,14 +7308,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (args.path !== undefined || args.t3ThreadId === undefined) {
                 return { error: "Pass path for a workspace file, or t3ThreadId for T3." };
               }
+              if (!directOwnedChat) {
+                return { error: "T3 attachments are available in the owner's direct Bot chat." };
+              }
               if (!deps.t3Attachments) return { error: "T3 attachment access is not configured." };
               const artifacts = deps.artifacts;
-              if (
-                args.t3AttachmentId !== undefined &&
-                (isBackgroundRunTrigger(run.trigger) || !artifacts)
-              ) {
-                return { error: "Attachments cannot be sent in this run." };
-              }
+              if (args.t3AttachmentId !== undefined && !artifacts)
+                return { error: "Artifact storage is unavailable." };
+              let authorizedKeys: string[] = [];
               const result = await deps.t3Attachments({
                 spaceId: run.spaceId,
                 userId: run.userId,
@@ -7324,7 +7324,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 t3ThreadId: args.t3ThreadId,
                 t3AttachmentId: args.t3AttachmentId,
                 signal: context.signal,
-                beforeRead: async (toolName, tx) => {
+                beforeRead: async (toolName, route, tx) => {
                   const currentRules = await loadApprovalRules(tx);
                   for (const alias of [toolName, "t3_thread_read"]) {
                     const policy = resolveActionApprovalDetail({
@@ -7338,8 +7338,30 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       );
                     }
                   }
+                  const trusted = await trust.loadTrustedConnectors();
+                  const keys = connectorTrustKeys(
+                    undefined,
+                    route,
+                    connectorKindFromToolName(toolName, connectorProviders),
+                    connectorProviders,
+                  );
+                  if (
+                    connectorReadRequiresApproval({
+                      tainted: await trust.isTainted(tx),
+                      connectorTrusted: keys.every((key) => trusted.has(key)),
+                    })
+                  ) {
+                    throw new ActionRuleDispatchError(
+                      "This turn contains outside input. Ask the owner to request the T3 attachment in a separate message.",
+                    );
+                  }
+                  authorizedKeys = keys;
                 },
               });
+              if ("error" in result) return result;
+              const trusted = await trust.loadTrustedConnectors();
+              for (const key of authorizedKeys) trusted.add(key);
+              trust.state.tainted = true;
               if (!("bytes" in result)) return result;
               if (!artifacts) return { error: "Artifact storage is unavailable." };
               return { ...result, artifacts };
@@ -10229,9 +10251,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               (args.bot_id === undefined ||
                 args.bot_id === null ||
                 String(args.bot_id).trim() === "");
-            const t3Attachment = name === "attach_file" && args.t3ThreadId !== undefined;
-            if ((toolResultTaintsRun(name) && !ownProfile) || t3Attachment)
-              trust.state.tainted = true;
+            if (toolResultTaintsRun(name) && !ownProfile) trust.state.tainted = true;
           }
         };
 

@@ -194,7 +194,16 @@ describe("T3 attachment source", () => {
     expect(await source({ ...input, beforeRead })).toEqual({
       error: "An action rule restricts T3 session reads.",
     });
-    expect(beforeRead).toHaveBeenCalledExactlyOnceWith("mcp__t3__t3_thread_read", undefined);
+    expect(beforeRead).toHaveBeenCalledExactlyOnceWith(
+      "mcp__t3__t3_thread_read",
+      {
+        connectorId: "mcp",
+        toolName: "t3_thread_read",
+        resourceId: binding.serverId,
+        resourceRevision: 2,
+      },
+      undefined,
+    );
     expect(dispatched).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });

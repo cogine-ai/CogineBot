@@ -2,6 +2,7 @@ import type {
   AdapterContext,
   ConnectorCall,
   ConnectorEvent,
+  ConnectorRoute,
   JobPublisher,
 } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
@@ -49,6 +50,7 @@ export type T3ReadBinding = {
 
 export type T3ReadDispatchCheck = (
   toolName: string,
+  route: ConnectorRoute,
   tx?: Prisma.TransactionClient,
 ) => Promise<void>;
 
@@ -90,11 +92,17 @@ export function createT3ThreadReader(deps: {
     const signal = callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout;
     const operation = `t3-watch:${binding.id}:${Date.now()}`;
     const tool = `mcp__${server.slug}__t3_thread_read`;
+    const route: ConnectorRoute = {
+      connectorId: "mcp",
+      toolName: "t3_thread_read",
+      resourceId: server.id,
+      resourceRevision: server.revision,
+    };
     const check = authorization?.beforeDispatch;
     let ruleError: ActionRuleDispatchError | undefined;
     const verifyDispatch = async (tx?: Prisma.TransactionClient) => {
       try {
-        await check?.(tool, tx);
+        await check?.(tool, route, tx);
       } catch (error) {
         if (error instanceof ActionRuleDispatchError) ruleError = error;
         throw error;
@@ -133,12 +141,7 @@ export function createT3ThreadReader(deps: {
               : {}),
           },
           executionId: operation,
-          route: {
-            connectorId: "mcp",
-            toolName: "t3_thread_read",
-            resourceId: server.id,
-            resourceRevision: server.revision,
-          },
+          route,
         },
         {
           operationId: operation,

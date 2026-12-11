@@ -758,11 +758,92 @@ function fixture({
 }
 
 describe("attaching T3 session files", () => {
+  const t3ReadRoute = {
+    connectorId: "mcp",
+    toolName: "t3_thread_read",
+    resourceId: "server-t3",
+    resourceRevision: 1,
+  };
+
+  function ownerChat(f: ReturnType<typeof fixture>) {
+    Object.assign(f.runRecord, { sourceMessageId: "owner-message" });
+    f.prisma.thread.findUniqueOrThrow.mockImplementation(async () => ({
+      id: f.runRecord.threadId,
+      groupId: null,
+      botId: f.runRecord.botId,
+      userId: f.runRecord.userId,
+    }));
+    f.prisma.message.findUnique.mockResolvedValue({
+      role: "user",
+      authorUserId: f.runRecord.userId,
+      blocks: [{ kind: "text", text: "Please share the preview." }],
+      steeringMessages: [],
+    });
+  }
+
+  it("keeps channel requests from reading attachments under the Bot owner's identity", async () => {
+    const t3Attachments = vi.fn<T3AttachmentSource>().mockResolvedValue({
+      attachments: [],
+      hasMore: false,
+    });
+    const f = fixture({ name: "attach_file", builtin: true, trigger: "messaging", t3Attachments });
+    ownerChat(f);
+    f.prisma.message.findUnique.mockResolvedValue({
+      blocks: [{ kind: "channel_message", channelId: "fixture-channel" }],
+      role: "user",
+      steeringMessages: [],
+    });
+    f.setCalls([{ args: { t3ThreadId: "t3-1" }, executionId: "channel-list" }]);
+    await f.run();
+    expect(f.results).toEqual([
+      { error: "T3 attachments are available in the owner's direct Bot chat." },
+    ]);
+    expect(t3Attachments).not.toHaveBeenCalled();
+  });
+
+  it("checks connector trust after outside input in an owner chat", async () => {
+    const t3Attachments = vi.fn<T3AttachmentSource>(async (input) => {
+      await input.beforeRead?.("mcp__t3__t3_thread_read", t3ReadRoute);
+      return { attachments: [], hasMore: false };
+    });
+    const f = fixture({ name: "attach_file", builtin: true, outsideSteering: true, t3Attachments });
+    ownerChat(f);
+    f.setCalls([{ args: { t3ThreadId: "t3-1" }, executionId: "tainted-list" }]);
+    await f.run();
+    expect(f.results).toEqual([
+      { error: expect.stringContaining("This turn contains outside input") },
+    ]);
+  });
+
+  it("scopes read trust to the authorized T3 registration revision", async () => {
+    const result = { attachments: [], hasMore: false };
+    let revision = 1;
+    const t3Attachments = vi.fn<T3AttachmentSource>(async (input) => {
+      await input.beforeRead?.("mcp__t3__t3_thread_read", {
+        ...t3ReadRoute,
+        resourceRevision: revision,
+      });
+      revision += 1;
+      return result;
+    });
+    const f = fixture({ name: "attach_file", builtin: true, t3Attachments });
+    ownerChat(f);
+    f.setCalls([
+      { args: { t3ThreadId: "t3-1" }, executionId: "original-registration" },
+      { args: { t3ThreadId: "t3-1" }, executionId: "updated-registration" },
+    ]);
+    await f.run();
+    expect(f.results).toEqual([
+      result,
+      { error: expect.stringContaining("This turn contains outside input") },
+    ]);
+  });
+
   it.each(["deny", "require_approval"] as const)(
     "respects a %s rule on the underlying T3 read",
     async (effect) => {
       const t3Attachments = vi.fn<T3AttachmentSource>(async (input) => {
-        await input.beforeRead?.("mcp__t3__t3_thread_read");
+        await input.beforeRead?.("mcp__t3__t3_thread_read", t3ReadRoute);
         return { attachments: [], hasMore: false };
       });
       const f = fixture({
@@ -771,6 +852,7 @@ describe("attaching T3 session files", () => {
         t3Attachments,
         rules: [{ effect, matchKind: "tool", matchValue: "t3_thread_read" }],
       });
+      ownerChat(f);
       f.setCalls([{ args: { t3ThreadId: "t3-1" }, executionId: "t3-list-1" }]);
       await f.run();
       expect(f.results).toEqual([{ error: "An action rule restricts T3 session reads." }]);
@@ -803,6 +885,7 @@ describe("attaching T3 session files", () => {
         readFile,
       },
     });
+    ownerChat(f);
     f.setCalls([{ args: { t3ThreadId: "t3-1" }, executionId: "list-1" }]);
     await f.run();
     expect(f.results).toEqual([{ attachments, hasMore: false }]);

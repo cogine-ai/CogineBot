@@ -26,6 +26,9 @@ export function t3SessionScript(request: AgentRunRequest): ScriptedTurn[] | unde
   if (attachmentSession) {
     return [
       {
+        toolCalls: [{ name: "attach_file", args: { t3ThreadId: attachmentSession.threadId } }],
+      },
+      {
         toolCalls: [
           {
             name: "attach_file",
