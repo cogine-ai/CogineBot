@@ -8558,11 +8558,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 ? await serializeProgress(async () => {
                     const result = await create();
                     pendingConnectionNarration.delete(executionId);
-                    if (result.nonce) {
-                      recordPublishedProgress(narration, result.nonce);
-                    } else {
-                      await showNarrationStatus(narration);
-                    }
+                    // The committed approval card is sufficient without an optional preamble.
+                    if (result.nonce) recordPublishedProgress(narration, result.nonce);
                     return result;
                   })
                 : await create();
@@ -9572,7 +9569,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (replay) return finish(result);
               if (!canPublishProgress()) {
                 if (runPromotesMidTurnNarration(run.trigger)) await showNarrationStatus(narration);
-                return finish({ ok: true, sent: false, note: "The progress budget is used." });
+                return finish({
+                  ok: true,
+                  sent: false,
+                  note: "The progress budget is used. Include outstanding news in your final reply if you can still send one.",
+                });
               }
               let published = false;
               if (isSteeringContinuation && lastScriptedState) {

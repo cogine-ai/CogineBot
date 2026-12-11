@@ -468,7 +468,7 @@ const ROUTINE_PR_RELEASE_CONDUCT =
   "A routine release triggered automatically by an authorized pull request merge needs no separate owner approval.";
 
 const OWNER_WORK_PROGRESS_CONDUCT =
-  "When the owner asks for work that will take time, tell them what you will do before starting and keep them posted as things change, reporting a handoff to T3 or a teammate before updating records.";
+  "When the owner asks for work that will take time, tell them what you will do before starting and share meaningful progress, saving an update to report a handoff to T3 or a teammate before updating records.";
 
 const BOT_CONDUCT = `You own the outcome the owner asked for.
 Writing and reviewing code is done in T3 Code. For other work you can act directly, use T3, or ask a teammate. When the owner chooses how, use that approach.

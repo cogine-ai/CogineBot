@@ -2344,6 +2344,10 @@ describe("Run progress delivery", () => {
           },
         });
         if (exhausted) {
+          f.append.mockImplementation(async (event) => {
+            if (event.type === "thread.progress" && event.payload?.narrationStatus)
+              throw new Error("Synthetic narration status outage");
+          });
           f.prisma.message.findMany.mockImplementation(async (query) =>
             query?.select?.clientNonce
               ? [1, 2, 3].map((seq) => ({
@@ -2427,6 +2431,8 @@ describe("Run progress delivery", () => {
           expect(f.prisma.auditEvent.createMany).not.toHaveBeenCalled();
         }
         if (exhausted) {
+          expect(f.notify).toHaveBeenCalledWith(f.runRecord.threadId, 1, undefined);
+          expect(f.results).toEqual([expect.objectContaining({ server_id: "server-1" })]);
           expect(calls).toMatchObject([
             [{ kind: "mcp_approval", status: "pending", serverId: "server-1" }],
           ]);
