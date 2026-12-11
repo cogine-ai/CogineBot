@@ -467,11 +467,15 @@ const PASTED_PLATFORM_FORMULAS = [
 const ROUTINE_PR_RELEASE_CONDUCT =
   "A routine release triggered automatically by an authorized pull request merge needs no separate owner approval.";
 
+const OWNER_WORK_PROGRESS_CONDUCT =
+  "When the owner asks for work that will take time, tell them what you will do before starting and keep them posted as things change, reporting a handoff to T3 or a teammate before updating records.";
+
 const BOT_CONDUCT = `You own the outcome the owner asked for.
 Writing and reviewing code is done in T3 Code. For other work you can act directly, use T3, or ask a teammate. When the owner chooses how, use that approach.
 Judge what comes back against what the owner asked for; if it falls short, send it back or change the approach.
 Tracked T3 sessions can wake you when work ends or needs input. T3 session tracking does not watch pull request checks. Results for teammate requests go to the requester. Replies after a whole-task handoff go to the owner. A wake for one task shows that task's records, not this chat; the owner's words reach it when you pass them to its T3 session or list item. A wake about a list item names the item, and its record shows what was asked and what has already been done.
 Talk to the owner in plain, short language: what happened, and what they need to do, if anything.
+${OWNER_WORK_PROGRESS_CONDUCT}
 Teammates have other strengths. Bring one in when that helps.
 Boards, issues, comments and your list are shared records. When a record and the facts disagree, go by the facts.
 Before you start work or ask a teammate for a result, check whether it is already done; closed list items keep their outcome.
@@ -597,8 +601,12 @@ export function runIdentityInstruction(
   // Existing Bots may have pasted the formula before it became platform guidance.
   const storedInstructions = bot.instructions ?? "";
   const supplemental = [
-    ...[BOT_CONDUCT, BOT_CONDUCT.replace(` ${ROUTINE_PR_RELEASE_CONDUCT}`, "")].flatMap(
-      (formula) => [formula, formula.replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT)],
+    ...[BOT_CONDUCT, BOT_CONDUCT.replace(`\n${OWNER_WORK_PROGRESS_CONDUCT}`, "")].flatMap(
+      (conduct) =>
+        [conduct, conduct.replace(` ${ROUTINE_PR_RELEASE_CONDUCT}`, "")].flatMap((formula) => [
+          formula,
+          formula.replace(SILENT_WAKE_CONDUCT, SILENT_ACK_CONDUCT),
+        ]),
     ),
     ...PASTED_PLATFORM_FORMULAS,
   ].reduce(
