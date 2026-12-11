@@ -26,6 +26,7 @@
       "env": ["CI_TEST_LANE"]
     },
     "dev": {
+      "dependsOn": ["^generate"],
       "cache": false,
       "env": ["PUBLIC_POSTHOG_HOST", "PUBLIC_POSTHOG_KEY"],
       "persistent": true,

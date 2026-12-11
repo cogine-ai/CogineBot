@@ -3,13 +3,15 @@ import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_ASSIGNMENT_TRIGGER } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
-import { runAsSystem } from "@rakazo/db";
+import { isDatabaseUnavailable, Prisma, runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { DatabaseError } from "pg";
 import type { ReconciliationLeadership } from "./job-reconciler.js";
 import type { WakeDeliveryTarget } from "./wake-outbox.js";
 import { createOutboxWakeRun, lockReachableWakeTarget } from "./wake-outbox.js";
 import type { WorkPoolConfig } from "./work-pool-config.js";
 import type { WorkPoolAssignmentReader } from "./work-pool-provider.js";
+import { WorkPoolRequestError } from "./work-pool-provider.js";
 
 type AssignmentWakeDeps = {
   config: WorkPoolConfig;
@@ -19,23 +21,75 @@ type AssignmentWakeDeps = {
   leadership?: ReconciliationLeadership;
 };
 
+const SCAN_FAILURE = "Work pool assignment scan failed; will retry";
+type ScanStage = "leadership" | "list_assignments" | "read_bots" | "read_assignment_wakes";
+type FailureStage = ScanStage | "scan" | "queue_wake" | "publish_wake";
+
+class AssignmentScanError extends Error {
+  constructor(
+    readonly stage: ScanStage,
+    cause: unknown,
+  ) {
+    super("Assignment scan step failed", { cause });
+  }
+}
+
+class OutdatedAssignmentWakeClient extends Error {}
+
+function assignmentFailureFields(stage: FailureStage, error: unknown) {
+  if (error instanceof OutdatedAssignmentWakeClient)
+    return { stage, errorKind: "outdated_prisma_client" };
+  if (error instanceof WorkPoolRequestError)
+    return {
+      stage,
+      errorKind: "work_pool_request",
+      reason: error.reason,
+      ...(error.status !== undefined && { httpStatus: error.status }),
+    };
+  const code =
+    error instanceof Prisma.PrismaClientKnownRequestError && /^P\d{4}$/.test(error.code)
+      ? error.code
+      : error instanceof DatabaseError && /^[0-9A-Z]{5}$/.test(error.code ?? "")
+        ? error.code
+        : undefined;
+  if (
+    stage !== "list_assignments" &&
+    isDatabaseUnavailable(error, { fromDatabaseConnection: true })
+  )
+    return { stage, errorKind: "database_unavailable", ...(code && { errorCode: code }) };
+  if (code) return { stage, errorKind: "database_error", errorCode: code };
+  if (error instanceof DOMException && error.name === "TimeoutError")
+    return { stage, errorKind: "timeout" };
+  return { stage, errorKind: error instanceof TypeError ? "type_error" : "unexpected" };
+}
+
+async function scanStep<T>(stage: ScanStage, run: () => Promise<T>) {
+  try {
+    return await run();
+  } catch (error) {
+    throw new AssignmentScanError(stage, error);
+  }
+}
+
 export async function reconcileWorkPoolAssignments(
   { config, provider, prisma, jobs }: AssignmentWakeDeps,
   signal: AbortSignal,
 ) {
   if (!config.assignmentWakesEnabled) return;
-  const { projectId, assignments } = await provider.listAssignments(
-    AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
+  const { projectId, assignments } = await scanStep("list_assignments", () =>
+    provider.listAssignments(AbortSignal.any([signal, AbortSignal.timeout(120_000)])),
   );
   signal.throwIfAborted();
   if (!assignments.length) return;
 
   await runAsSystem("queue work pool assignment wakes in the configured space", async () => {
     const { spaceId } = config;
-    const bots = await prisma.bot.findMany({
-      where: { spaceId, archivedAt: null, space: { deletingAt: null } },
-      select: { id: true, userId: true, name: true, thread: { select: { id: true } } },
-    });
+    const bots = await scanStep("read_bots", () =>
+      prisma.bot.findMany({
+        where: { spaceId, archivedAt: null, space: { deletingAt: null } },
+        select: { id: true, userId: true, name: true, thread: { select: { id: true } } },
+      }),
+    );
     const targets = new Map<string, WakeDeliveryTarget | null>();
     for (const bot of bots) {
       const target = bot.thread && {
@@ -54,9 +108,14 @@ export async function reconcileWorkPoolAssignments(
     for (let offset = 0; offset < assignments.length; offset += batchSize) {
       signal.throwIfAborted();
       const batch = assignments.slice(offset, offset + batchSize);
-      const recorded = await prisma.workPoolAssignmentWake.findMany({
-        where: { spaceId, projectId, itemId: { in: batch.map(({ itemId }) => itemId) } },
-        select: { itemId: true, botId: true },
+      const recorded = await scanStep("read_assignment_wakes", () => {
+        const wakes = prisma.workPoolAssignmentWake;
+        if (typeof wakes?.findMany !== "function")
+          throw new OutdatedAssignmentWakeClient("Regenerate the Prisma client from this checkout");
+        return wakes.findMany({
+          where: { spaceId, projectId, itemId: { in: batch.map(({ itemId }) => itemId) } },
+          select: { itemId: true, botId: true },
+        });
       });
       const seen = new Set(recorded.map(({ itemId, botId }) => JSON.stringify([itemId, botId])));
       for (const { itemId, owner, url } of batch) {
@@ -85,17 +144,22 @@ export async function reconcileWorkPoolAssignments(
               prompt: `The work pool lists you as the assignee for this card: ${url}\nCard ID: ${JSON.stringify(itemId)}\nCheck the card's current state and decide whether to take it on.`,
             });
           });
-        } catch {
+        } catch (error) {
           if (signal.aborted) return;
           logger.warn(
             "Could not queue a work pool assignment wake; the next scan will retry current assignments",
+            assignmentFailureFields("queue_wake", error),
           );
         }
         if (!runId) continue;
         // The queued run is durable. The normal job reconciler republishes it if this process stops
         // or publication fails after commit.
-        await jobs.enqueue({ ...runContinueJob(runId), keepExisting: true }).catch(() => {
-          logger.warn("Could not publish a queued work pool assignment wake", { "run.id": runId });
+        await jobs.enqueue({ ...runContinueJob(runId), keepExisting: true }).catch((error) => {
+          if (!signal.aborted)
+            logger.warn(
+              "Could not publish a queued work pool assignment wake",
+              assignmentFailureFields("publish_wake", error),
+            );
         });
       }
     }
@@ -116,12 +180,18 @@ export function startWorkPoolAssignmentPolling(deps: AssignmentWakeDeps) {
     }
     const startedAt = Date.now();
     inFlight = (async () => {
-      if (deps.leadership && !(await deps.leadership.tryAcquire())) return;
+      const leadership = deps.leadership;
+      if (leadership && !(await scanStep("leadership", () => leadership.tryAcquire()))) return;
       await reconcileWorkPoolAssignments(deps, stopping.signal);
     })()
-      .catch(() => {
-        if (!stopping.signal.aborted)
-          getLogger().warn("Work pool assignment scan failed; will retry");
+      .catch((error: unknown) => {
+        if (stopping.signal.aborted) return;
+        // Driver and provider errors can contain SQL, identifiers or credentials.
+        const fields =
+          error instanceof AssignmentScanError
+            ? assignmentFailureFields(error.stage, error.cause)
+            : assignmentFailureFields("scan", error);
+        getLogger().warn(SCAN_FAILURE, fields);
       })
       .finally(() => {
         const elapsedMs = Date.now() - startedAt;
