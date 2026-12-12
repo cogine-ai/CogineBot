@@ -46,6 +46,8 @@ export interface RowSecurityCatalogOptions {
   allowPreAudit?: boolean;
   /** An exact predecessor restore can predate cleanup review storage. */
   allowPreComputerCleanup?: boolean;
+  /** Only the rollback verifier may accept an unmigrated thread schema. */
+  allowPreMemberChats?: boolean;
 }
 
 const space = "NULLIF(current_setting('app.space_id'::text, true), ''::text)";
@@ -602,6 +604,8 @@ interface Catalog {
   modelAuthPresent: boolean;
   auditSchemaPresent: boolean;
   storageSchemaPresent: boolean;
+  memberColumnsAbsent: boolean;
+  memberChatsPending: boolean;
 }
 type Query = <T>(statement: Prisma.Sql) => Promise<T[]>;
 
@@ -670,13 +674,25 @@ async function readCatalog(query: Query): Promise<Catalog> {
     modelAuthPresent: boolean;
     auditSchemaPresent: boolean;
     storageSchemaPresent: boolean;
+    memberColumnsAbsent: boolean;
+    memberChatsPending: boolean;
   }>(
     Prisma.sql`SELECT
       pg_catalog.to_regprocedure('public.app_rls_version()') IS NOT NULL AS "versionFunction",
       pg_catalog.to_regnamespace('cogine_pages') IS NOT NULL AS "pageSchemaPresent",
       pg_catalog.to_regnamespace('cogine_model_auth') IS NOT NULL AS "modelAuthPresent",
       pg_catalog.to_regnamespace('cogine_audit') IS NOT NULL AS "auditSchemaPresent",
-      pg_catalog.to_regnamespace('cogine_storage') IS NOT NULL AS "storageSchemaPresent"`,
+      pg_catalog.to_regnamespace('cogine_storage') IS NOT NULL AS "storageSchemaPresent",
+      NOT EXISTS (SELECT FROM pg_catalog.pg_attribute
+        WHERE attrelid = pg_catalog.to_regclass('public.threads') AND attname = 'memberBotId'
+          AND NOT attisdropped) AS "memberColumnsAbsent",
+      (SELECT count(*) = 2 FROM pg_catalog.pg_constraint
+        WHERE contype = 'c' AND convalidated AND (
+          (conrelid = pg_catalog.to_regclass('public.bots') AND conname = 'bots_pending_member_chats'
+            AND pg_catalog.pg_get_expr(conbin, conrelid) = '("teamAccessKey" IS NULL)')
+          OR (conrelid = pg_catalog.to_regclass('public.threads') AND conname = 'threads_pending_member_chats'
+            AND pg_catalog.pg_get_expr(conbin, conrelid) = '(("memberBotId" IS NULL) AND ("retiredMemberBotId" IS NULL))')
+        )) AS "memberChatsPending"`,
   );
   return {
     relations,
@@ -687,6 +703,8 @@ async function readCatalog(query: Query): Promise<Catalog> {
     modelAuthPresent: metadata?.modelAuthPresent !== false,
     auditSchemaPresent: metadata?.auditSchemaPresent !== false,
     storageSchemaPresent: metadata?.storageSchemaPresent !== false,
+    memberColumnsAbsent: metadata?.memberColumnsAbsent === true,
+    memberChatsPending: metadata?.memberChatsPending === true,
   };
 }
 
@@ -716,6 +734,16 @@ function isLegacy(policy: PolicyRow): boolean {
   );
 }
 
+const memberPolicyTables = new Set([
+  "threads",
+  "events",
+  "tasks",
+  "runs",
+  "artifacts",
+  "memory_documents",
+  "usage_records",
+]);
+
 function report(
   catalog: Catalog,
   prepared: boolean,
@@ -724,6 +752,7 @@ function report(
     allowPreModelAuth,
     allowPreAudit,
     allowPreComputerCleanup,
+    allowPreMemberChats,
   }: RowSecurityCatalogOptions = {},
 ): RowSecurityPolicyStatus {
   const definitions = ROW_SECURITY_POLICIES.filter(
@@ -733,13 +762,20 @@ function report(
       !(schema === "cogine_audit" && allowPreAudit && !catalog.auditSchemaPresent) &&
       !(schema === "cogine_storage" && allowPreComputerCleanup && !catalog.storageSchemaPresent),
   );
+  // Match one complete catalog, never a mixture of old and new policies.
+  const predecessor =
+    catalog.memberChatsPending || (allowPreMemberChats && catalog.memberColumnsAbsent);
   const knownTables = new Set(definitions.map(tableKey));
   const relations = new Map(catalog.relations.map((relation) => [tableKey(relation), relation]));
   const tables = definitions.map((definition): RowSecurityTableStatus => {
     const key = tableKey(definition);
     const relation = relations.get(key);
     const policies = catalog.policies.filter((policy) => tableKey(policy) === key);
-    const expected = expectedPolicies(definition);
+    const expected = expectedPolicies(
+      predecessor && !definition.schema && memberPolicyTables.has(definition.table)
+        ? { ...definition, tenantPredicate: local() }
+        : definition,
+    );
     const policyMatch =
       policies.length === expected.length &&
       expected.every((wanted) =>
@@ -928,6 +964,10 @@ export async function applyRowSecurityPolicies(
       }
       if (!before.relations.find((relation) => tableKey(relation) === key)?.enabled)
         await owner.query(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`);
+    }
+    if (before.memberChatsPending) {
+      await owner.query("ALTER TABLE public.bots DROP CONSTRAINT bots_pending_member_chats");
+      await owner.query("ALTER TABLE public.threads DROP CONSTRAINT threads_pending_member_chats");
     }
     if (before.versionFunction) await owner.query("DROP FUNCTION public.app_rls_version()");
     const installed = report(await readCatalog(query), false);

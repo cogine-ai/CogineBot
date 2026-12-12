@@ -1,9 +1,13 @@
+BEGIN;
 -- Existing direct chats keep their unique botId, history and owner.
 ALTER TABLE bots ADD COLUMN "teamAccessKey" TEXT, ADD COLUMN "teamAccessVersion" INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE bots ADD COLUMN "deletionPending" BOOLEAN NOT NULL DEFAULT false;
+-- Keep the previous runtime usable until the administrator activates private policies.
+ALTER TABLE bots ADD CONSTRAINT bots_pending_member_chats CHECK ("teamAccessKey" IS NULL);
 CREATE UNIQUE INDEX "bots_id_spaceId_key" ON bots (id, "spaceId");
 ALTER TABLE threads ADD COLUMN "memberBotId" TEXT, ADD COLUMN "memberGrant" TEXT,
   ADD COLUMN "retiredMemberBotId" TEXT,
+  ADD CONSTRAINT threads_pending_member_chats CHECK ("memberBotId" IS NULL AND "retiredMemberBotId" IS NULL),
   DROP CONSTRAINT threads_owner_chk,
   ADD CONSTRAINT threads_owner_chk CHECK (
     num_nonnulls("botId", "groupId", "externalConversationId", "memberBotId", "retiredMemberBotId") = 1
@@ -61,3 +65,4 @@ CREATE TRIGGER member_chat_withdrawal BEFORE UPDATE OF "teamAccessKey", "archive
 CREATE TRIGGER member_chat_cancel AFTER UPDATE OF "memberGrant" ON threads
   FOR EACH ROW WHEN (OLD."memberGrant" IS NOT NULL AND NEW."memberGrant" IS NULL)
   EXECUTE FUNCTION public.revoke_member_chats();
+COMMIT;

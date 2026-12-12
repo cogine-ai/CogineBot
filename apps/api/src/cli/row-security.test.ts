@@ -132,6 +132,7 @@ describe("row-security maintenance command", () => {
       allowPreModelAuth: true,
       allowPreAudit: true,
       allowPreComputerCleanup: true,
+      allowPreMemberChats: true,
     });
   });
 
@@ -142,6 +143,7 @@ describe("row-security maintenance command", () => {
       allowPreModelAuth: false,
       allowPreAudit: false,
       allowPreComputerCleanup: false,
+      allowPreMemberChats: false,
     });
   });
 

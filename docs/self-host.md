@@ -235,6 +235,16 @@ databases with the separate administrator and runtime URLs described above:
 pnpm db:row-security apply
 ~~~
 
+When upgrading an installation that already enforces row policies, the first
+deployment keeps the previous policies and disables member chat sharing at the
+database boundary. The old runtime can still restart if that deployment fails.
+Before enabling sharing, verify the new release is healthy and retain its API
+and worker images as the rollback target. With writers stopped, run the
+installation command above, then run `pnpm db:row-security verify` before
+restarting. The policy switch and removal of the sharing restrictions commit
+together. After activation, only roll back to a release that supports private
+member chats. Images from before that release cannot validate the new policies.
+
 Installation authenticates the prepared runtime login, checks the administrator's
 authority, reconciles recognized policies in one transaction, and verifies them
 through a fresh restricted connection. Unknown custom policies are preserved and
