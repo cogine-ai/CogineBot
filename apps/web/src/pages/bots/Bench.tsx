@@ -1,0 +1,156 @@
+import { Trans, useLingui } from "@lingui/react/macro";
+import type { BotExchange, BotWorkbench } from "@rakazo/contracts";
+import { BotAvatar, cn } from "@rakazo/ui-web";
+import { Check, Flag, Mail, Pause } from "lucide-react";
+import { useState } from "react";
+import { useKindLabel } from "./Detail";
+import type { Position, Question } from "./flow";
+import { contacts, ink } from "./flow";
+
+export function questionText(question: Question) {
+  return question.blocks.find((block) => block.kind === "ask")?.text;
+}
+
+export function Bench({
+  bot,
+  data,
+  events,
+  parked,
+  hidden,
+  select,
+  selected,
+  replay,
+}: {
+  bot: Position;
+  data: BotWorkbench;
+  events: BotExchange[];
+  parked: BotExchange[];
+  hidden: Set<string>;
+  select: (id: string) => void;
+  selected?: string;
+  replay: boolean;
+}) {
+  const { t } = useLingui();
+  const label = useKindLabel();
+  const [hover, setHover] = useState(false);
+  const find = (id: string) => data.bots.find((b) => b.id === id)!;
+  const asks = data.questions.filter((q) => q.botId === bot.id);
+  const replies = new Set(
+    events
+      .filter((event) => event.kind === "result" && event.requestId && event.from !== bot.id)
+      .map((event) => event.itemId),
+  );
+  const cards = [
+    ...asks
+      .filter((q) => !q.itemId)
+      .map((q) => ({ id: q.messageId, title: questionText(q), waiting: true, paused: false })),
+    ...data.items
+      .filter((item) => item.botId === bot.id && !hidden.has(item.id))
+      .map((item) => ({
+        id: item.id,
+        title: item.title,
+        waiting: asks.some((q) => q.itemId === item.id),
+        paused: item.status === "parked",
+      })),
+  ].sort((a, b) => Number(b.waiting) - Number(a.waiting) || Number(a.paused) - Number(b.paused));
+  return (
+    <section
+      aria-label={bot.name}
+      className="absolute flex h-[164px] w-[212px] -translate-x-1/2 flex-col rounded-2xl border border-border bg-muted px-2 pb-2 shadow-[0_5px_0_var(--border)]"
+      style={{ left: bot.x, ...(bot.top ? { bottom: "100%" } : { top: "100%" }) }}
+    >
+      <button
+        type="button"
+        className="flex h-10 shrink-0 items-center gap-2 px-1.5 text-sm font-semibold"
+        onMouseEnter={() => setHover(true)}
+        onMouseLeave={() => setHover(false)}
+        onFocus={() => setHover(true)}
+        onBlur={() => setHover(false)}
+        onClick={() => setHover(true)}
+      >
+        <BotAvatar identity={bot.id} color={bot.color} size={25} />
+        <span className="truncate">{bot.name}</span>
+        {!replay && (
+          <span className="ms-auto font-normal text-xs text-muted-foreground">{cards.length}</span>
+        )}
+      </button>
+      <div className="rk-scroll flex-1 overflow-auto">
+        {hover ? (
+          <div className="grid grid-cols-2 gap-2 px-1 text-xs">
+            {[true, false].map((outgoing) => {
+              const list = contacts(
+                (replay ? events : data.exchanges).filter((e) => e.at >= data.dayStart),
+                bot.id,
+                outgoing,
+              );
+              return (
+                <div key={String(outgoing)}>
+                  <p className="mb-1 text-muted-foreground">{outgoing ? t`Asked` : t`Asked by`}</p>
+                  {list.length === 0 && <Trans>No one</Trans>}
+                  {list.map(([id, count]) => (
+                    <div className="flex items-center gap-1 py-1" key={id}>
+                      <BotAvatar identity={id} color={find(id).color} size={16} />
+                      <span className="truncate">{find(id).name}</span>
+                      <b className="ms-auto">{count}×</b>
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        ) : replay ? (
+          events
+            .filter((e) => e.from === bot.id || e.to === bot.id)
+            .slice(-3)
+            .reverse()
+            .map((e) => (
+              <p key={e.id} className="truncate border-t px-1 py-2 text-xs">
+                {e.from === bot.id ? "→" : "←"} {find(e.from === bot.id ? e.to : e.from).name} ·{" "}
+                {label(e)}
+              </p>
+            ))
+        ) : (
+          cards.map((card) => (
+            <button
+              type="button"
+              key={card.id}
+              onClick={() => select(card.id)}
+              className={cn(
+                "mb-1.5 flex h-8 w-full items-center gap-1.5 rounded-lg border bg-card px-2.5 text-start text-[13px] shadow-sm hover:border-foreground",
+                card.waiting && "border-2 border-foreground font-semibold",
+                selected === card.id && "bg-primary text-primary-foreground",
+              )}
+            >
+              {card.waiting && (
+                <Flag className="shrink-0 fill-current" size={14} aria-label={t`Needs you`} />
+              )}
+              {card.paused && <Pause size={13} />}
+              <span className="truncate" title={card.title}>
+                {card.title}
+              </span>
+              {replies.has(card.id) && (
+                <Check className="ms-auto shrink-0" size={14} aria-label={t`Reply received`} />
+              )}
+            </button>
+          ))
+        )}
+      </div>
+      {parked.length > 0 && (
+        <div
+          className={cn(
+            "absolute left-[calc(50%+32px)] flex w-20 flex-col gap-1 text-[11px]",
+            bot.top ? "top-[calc(100%+12px)]" : "bottom-[calc(100%+8px)]",
+          )}
+        >
+          {parked.slice(0, 2).map((e) => (
+            <div key={e.id} className="flex items-center gap-1" title={e.text}>
+              <Mail size={19} className="shrink-0" style={{ color: ink(find(e.from)) }} />
+              {!selected && <span className="truncate">{t`for ${find(e.from).name}`}</span>}
+            </div>
+          ))}
+          {parked.length > 2 && <span>+{parked.length - 2}</span>}
+        </div>
+      )}
+    </section>
+  );
+}

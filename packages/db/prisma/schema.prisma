@@ -1319,6 +1319,10 @@ model ScratchpadItem {
   attentionAt       DateTime?
   closedOutcome     String?
   pullRequestUrl    String?
+  /// A transferred item's id, botId and createdAt identify the destination and time.
+  handoffFromItemId String?
+  handoffFromBotId  String?
+  handoffInitiator  String?
   handoffBotId      String?
   handoffBotName    String?
   planRequired      Boolean        @default(true)
