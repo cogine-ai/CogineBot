@@ -252,8 +252,8 @@ describe("deleteArtifactFamily", () => {
           calls.push(`delete:${where.id}`);
         }),
       },
-      $transaction: vi.fn(async (run: (tx: unknown) => Promise<void>) => {
-        await run({
+      $transaction: vi.fn(async (run: (tx: unknown) => Promise<boolean>) => {
+        return run({
           $queryRaw: vi.fn(async () => [{ id: "root" }]),
           artifact: {
             findFirst: vi.fn(async () => {

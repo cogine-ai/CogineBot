@@ -3,9 +3,9 @@ import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { ManagedConnectorProvider } from "@rakazo/adapter-kit";
+import type { ArtifactStore, ManagedConnectorProvider } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
-import type { ApprovalModelDefaults } from "@rakazo/contracts";
+import type { Actor, ApprovalModelDefaults } from "@rakazo/contracts";
 import type { Prisma, RowSecurityPolicyStatus } from "@rakazo/db";
 import {
   answerRunInput,
@@ -31,6 +31,7 @@ import {
 import { getLogger } from "@rakazo/logging";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ROW_SECURITY_POLICIES } from "../../../packages/db/src/row-security-policies.js";
+import { deleteArtifactFamily } from "./artifacts.js";
 import * as modelBindings from "./model-bindings.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -3072,7 +3073,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     expect(await catalog()).toEqual(before);
   });
 
-  it("upgrades protected Space policies and rejects modified tenant rules", async () => {
+  it("keeps protected upgrades reversible until the member policy switch and rejects drift", async () => {
     const migration = await readFile(
       new URL(
         "../../../packages/db/prisma/migrations/20261212020000_member_chat_policies/migration.sql",
@@ -3103,7 +3104,45 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       await connection.query("ROLLBACK");
       expect(await catalog()).toEqual(restricted);
       await connection.query(restoreSpacePredicate("threads"));
+      const predecessor = await catalog();
+      // Simulate a failed deployment before the member schema is committed.
+      await connection.query(
+        'ALTER TABLE threads RENAME COLUMN "memberBotId" TO "futureMemberBotId"',
+      );
+      try {
+        await expect(verifyRuntimeDatabase(runtime!.prisma)).rejects.toThrow("policies");
+        await expect(
+          verifyRuntimeDatabase(runtime!.prisma, { allowPreMemberChats: true }),
+        ).resolves.toMatchObject({ connectionEnforced: true });
+      } finally {
+        await connection.query(
+          'ALTER TABLE threads RENAME COLUMN "futureMemberBotId" TO "memberBotId"',
+        );
+      }
+      await connection.query(`
+        ALTER TABLE bots ADD CONSTRAINT bots_pending_member_chats CHECK ("teamAccessKey" IS NULL);
+        ALTER TABLE threads ADD CONSTRAINT threads_pending_member_chats CHECK ("memberBotId" IS NULL AND "retiredMemberBotId" IS NULL);
+      `);
       await connection.query(migration);
+      expect(await catalog()).toEqual(predecessor);
+      await expect(verifyRuntimeDatabase(runtime!.prisma)).resolves.toMatchObject({
+        connectionEnforced: true,
+      });
+      await expect(
+        verifyRuntimeDatabase(runtime!.prisma, { allowPreMemberChats: true }),
+      ).resolves.toMatchObject({ connectionEnforced: true });
+      await expect(
+        connection.query('UPDATE bots SET "teamAccessKey" = $1 WHERE id = $2', [
+          id("publish"),
+          id("bot-a"),
+        ]),
+      ).rejects.toMatchObject({ code: "23514" });
+      await connection.query("ALTER POLICY threads_tenant ON public.threads USING (false)");
+      await expect(
+        verifyRuntimeDatabase(runtime!.prisma, { allowPreMemberChats: true }),
+      ).rejects.toThrow("policies");
+      await connection.query(restoreSpacePredicate("threads"));
+      await applyRowSecurityPolicies(databaseUrl!, runtimeUrl);
       expect(await catalog()).toEqual(expected);
       await expect(verifyRuntimeDatabase(runtime!.prisma)).resolves.toMatchObject({
         connectionEnforced: true,
@@ -3112,6 +3151,70 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       await connection.query("ROLLBACK");
       connection.release();
       await applyRowSecurityPolicies(databaseUrl!, runtimeUrl);
+    }
+  });
+
+  it("holds the member grant through blob and row removal for every file version", async () => {
+    const botId = id("bot-a");
+    const threadId = id("version-chat");
+    const viewer = {
+      spaceId: spaceA,
+      userId: userB,
+      email: "member@example.test",
+      isDeploymentOwner: false,
+    } satisfies Actor;
+    const db = owner.prisma;
+    const connection = await owner.pool.connect();
+    try {
+      await db.bot.update({ where: { id: botId }, data: { teamAccessKey: id("version-share") } });
+      await db.thread.create({
+        data: {
+          id: threadId,
+          spaceId: spaceA,
+          userId: userB,
+          memberBotId: botId,
+          memberGrant: id("version-grant"),
+        },
+      });
+      const file = {
+        spaceId: spaceA,
+        userId: userB,
+        botId,
+        memberThreadId: threadId,
+        name: "notes.txt",
+        size: 1,
+        mimeType: "text/plain",
+        hash: "synthetic",
+      };
+      const root = await db.artifact.create({ data: { ...file, storageKey: "original" } });
+      await db.artifact.create({
+        data: { ...file, rootArtifactId: root.id, version: 2, storageKey: "revision" },
+      });
+      const removed: string[] = [];
+      const artifacts = {
+        async remove(key: string) {
+          // Withdrawal must wait until the deletion of this version commits.
+          await connection.query("BEGIN");
+          try {
+            await connection.query("SET LOCAL lock_timeout = '150ms'");
+            await expect(
+              connection.query('UPDATE bots SET "teamAccessKey" = NULL WHERE id = $1', [botId]),
+            ).rejects.toMatchObject({ code: "55P03" });
+          } finally {
+            await connection.query("ROLLBACK");
+          }
+          removed.push(key);
+        },
+      } as unknown as ArtifactStore;
+      await runAsTenant(viewer, () =>
+        deleteArtifactFamily({ prisma: runtime!.prisma, artifacts }, viewer, { familyId: root.id }),
+      );
+      expect(removed).toEqual(["revision", "original"]);
+      expect(await db.artifact.count({ where: { memberThreadId: threadId } })).toBe(0);
+    } finally {
+      connection.release();
+      await db.bot.update({ where: { id: botId }, data: { teamAccessKey: null } });
+      await db.thread.deleteMany({ where: { id: threadId } });
     }
   });
 

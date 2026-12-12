@@ -676,7 +676,7 @@ export function ShellPage() {
       const computer = currentComputerStatus(next.computer);
       if (computer !== next.computer) next = { ...next, computer };
     }
-    if (next?.botId) {
+    if (next?.botId && !next.memberGrant) {
       const owner = clearReceiptOwnerKey();
       if (botTranscriptCache.current?.owner !== owner)
         botTranscriptCache.current = { owner, threads: new Map() };
@@ -2647,7 +2647,6 @@ export function ShellPage() {
       resume: reader.resume,
       onCursor: reader.onCursor,
       onStatus: (status, error) => {
-        observeConnection(status, error);
         if (
           status === "recovering" &&
           active.chatAccess?.kind === "member" &&
@@ -2657,6 +2656,7 @@ export function ShellPage() {
           setPanel(null);
           void refreshBots().catch(() => undefined);
         }
+        observeConnection(status, error);
         if (status === "ready" && reader.ownsReader()) refreshDelegatedApprovals.current();
       },
       loadInitial: async () => {

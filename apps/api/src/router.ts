@@ -90,6 +90,7 @@ import {
   getSpaceArtifactById,
   listArtifactVersions,
   listSpaceArtifacts,
+  requireArtifactListAccess,
 } from "./artifacts.js";
 import type { BillingService } from "./billing.js";
 import { searchIntegrationCatalog } from "./integration-catalog.js";
@@ -1695,11 +1696,11 @@ export function createRouter(deps: RouterDeps) {
     ...createApprovalRoutes(bindings),
     artifacts: {
       list: authed.artifacts.list.handler(async ({ context, input }) => {
+        await requireArtifactListAccess(deps.prisma, context.actor, input.botId);
         const rows = await deps.prisma.artifact.findMany({
           where: {
             ...visibleMemberContent,
             botId: input.botId,
-            bot: { archivedAt: null },
             groupId: null,
             spaceId: context.actor.spaceId,
             userId: context.actor.userId,
@@ -1719,6 +1720,10 @@ export function createRouter(deps: RouterDeps) {
         }));
       }),
       listSpace: authed.artifacts.listSpace.handler(async ({ context, input }) => {
+        if (input.botId)
+          await requireArtifactListAccess(deps.prisma, context.actor, input.botId, {
+            includeArchived: true,
+          });
         try {
           return await listSpaceArtifacts(deps, context.actor, input);
         } catch (error) {
@@ -1733,7 +1738,7 @@ export function createRouter(deps: RouterDeps) {
       }),
       create: authed.artifacts.create.handler(async ({ context, input }) => {
         const chat = input.botId
-          ? await resolveChatTarget(deps.prisma, context.actor, input)
+          ? await resolveChatTarget(deps.prisma, context.actor, input, { openMember: true })
           : null;
         const botId = input.botId
           ? input.botId

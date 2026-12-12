@@ -1442,6 +1442,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       }),
       get: authed.threads.get.handler(async ({ context, input }) => {
         const target = await resolveChatTarget(deps.prisma, context.actor, input, {
+          openMember: true,
           includeArchived: true,
         });
         return projectThreadPageFallbacks(

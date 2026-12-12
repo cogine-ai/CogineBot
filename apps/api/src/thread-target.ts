@@ -53,7 +53,9 @@ import {
   createRepos,
   createThreadMessageInTransaction,
   eligibleWaitingTextAnswer,
+  ensureMemberChat,
   expireComputerExecutionLeases,
+  findLiveMemberChat,
   groupMemberOrderBy,
   hasPendingMemoryCleanup,
   IsolationError,
@@ -63,7 +65,6 @@ import {
   lockOwnedGroup,
   lockRoutineRetryThread,
   lockSpaceModelSelection,
-  openMemberChat,
   Prisma,
   resolveOwnerMessageWork,
   revokePendingRoutineRetries,
@@ -354,18 +355,21 @@ async function lockAndLoadGroupMembers(
   }));
 }
 
-/** Only chat and file operations may open a member thread. Management keeps the owner lookup. */
+/** Reads and reconnects cannot grant access. Only explicit chat entry points may do so. */
 export async function resolveChatTarget(
   prisma: PrismaClient,
   actor: Actor,
   input: { botId?: string; groupId?: string },
-  options: { includeArchived?: boolean } = {},
+  options: { includeArchived?: boolean; openMember?: boolean } = {},
 ): Promise<ThreadTarget> {
   try {
     return await resolveThreadTarget(prisma, actor, input, options);
   } catch (error) {
     if (!(error instanceof IsolationError) || !input.botId) throw error;
-    const { bot, thread, memberGrant } = await openMemberChat(prisma, actor, input.botId);
+    const live = await findLiveMemberChat(prisma, actor, input.botId);
+    if (!live && !options.openMember) throw error;
+    const { bot, thread, memberGrant } =
+      live ?? (await ensureMemberChat(prisma, actor, input.botId));
     return {
       kind: "bot",
       botId: bot.id,

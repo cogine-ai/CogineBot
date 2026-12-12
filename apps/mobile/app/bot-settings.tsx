@@ -399,7 +399,7 @@ export default function BotSettingsScreen() {
     const current = () => lifetime === botLifetime.current;
     const access = bot.chatAccess;
     const changing =
-      access?.kind === "creator" && access.shared !== shared && !instructionsConflict;
+      access?.kind === "creator" && access.shared !== shared && (!shared || !instructionsConflict);
     if (changing && !confirmed) {
       const profile = normalizeCreateBotProfile({ name, title, description });
       Alert.alert(
@@ -487,6 +487,12 @@ export default function BotSettingsScreen() {
       if (deviceVoiceEnabled === false && hostedVoiceId !== (bot.voiceId ?? "")) {
         input.voiceId = hostedVoiceId || null;
       }
+      // A draft intended to be private must never be saved while the bot is shared.
+      if (changing && !shared) {
+        await rpc("bots/setTeamAccess", { botId, shared: false, revision: access.revision });
+        if (!current()) return;
+        setBot({ ...bot, chatAccess: { ...access, shared: false } });
+      }
       if (computerMode !== bot.computerMode) {
         await rpc(
           "bots/setComputer",
@@ -502,27 +508,21 @@ export default function BotSettingsScreen() {
       if (Object.keys(input).length > 1) {
         const saved = await rpc<BotSettingsRecord>("bots/update", input);
         if (!current()) return;
-        if (instructionsConflict && saved?.id === botId) {
-          setBot((current) =>
-            current?.id === botId && lifetime === botLifetime.current
-              ? { ...saved, instructions: current.instructions }
-              : current,
-          );
-        }
+        if (saved?.id === botId)
+          setBot(instructionsConflict ? { ...saved, instructions: bot.instructions } : saved);
       }
-      if (changing && current()) {
+      if (changing && shared && current()) {
         const latest = await rpc<BotSettingsRecord>("bots/get", { botId });
         if (!current()) return;
         if (
           latest.chatAccess?.kind !== "creator" ||
           latest.chatAccess.shared !== access.shared ||
-          (shared &&
-            (latest.name !== profile.name ||
-              latest.title !== profile.title ||
-              latest.description !== profile.description ||
-              latest.color !== color ||
-              latest.role !== bot.role ||
-              latest.instructions !== instructions))
+          latest.name !== profile.name ||
+          latest.title !== profile.title ||
+          latest.description !== profile.description ||
+          latest.color !== color ||
+          latest.role !== bot.role ||
+          latest.instructions !== instructions
         ) {
           setBot(latest);
           throw new Error(t("Bot settings changed. Review them again."));
@@ -530,7 +530,7 @@ export default function BotSettingsScreen() {
         await rpc("bots/setTeamAccess", {
           botId,
           shared,
-          revision: shared ? latest.chatAccess.revision : access.revision,
+          revision: latest.chatAccess.revision,
         });
       }
       // A successful partial save must leave the unresolved rule draft available.
@@ -543,6 +543,13 @@ export default function BotSettingsScreen() {
           : errorText(err, t("Could not save bot")),
       );
       if (isBotInstructionsConflict(err)) setInstructionsConflict(true);
+      if (changing && err instanceof Error && "code" in err && err.code === "CONFLICT") {
+        const latest = await rpc<BotSettingsRecord>("bots/get", { botId }).catch(() => null);
+        if (current() && latest?.id === botId)
+          setBot((saved) =>
+            saved?.id === botId ? { ...saved, chatAccess: latest.chatAccess } : saved,
+          );
+      }
       if (isReadAloudConflict(err)) {
         const latest = await rpc<BotSettingsRecord>("bots/get", { botId }).catch(() => null);
         if (current() && latest?.id === botId) {

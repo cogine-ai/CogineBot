@@ -64,6 +64,12 @@ async function lockParticipants(tx: Prisma.TransactionClient, viewer: Viewer, bo
   return { bot, owner: viewerRow.role === "owner" };
 }
 
+async function sharingPending(db: Pick<Prisma.TransactionClient, "$queryRaw">) {
+  const rows = await db.$queryRaw<unknown[]>`SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conrelid = 'public.bots'::regclass AND conname = 'bots_pending_member_chats'`;
+  return rows.length > 0;
+}
+
 export async function setTeamAccess(
   prisma: PrismaClient,
   viewer: Viewer,
@@ -88,6 +94,7 @@ export async function setTeamAccess(
         }))
       )
         throw new IsolationError();
+      if (input.shared && (await sharingPending(tx))) throw new IsolationError();
       if (Boolean(bot.teamAccessKey) !== input.shared)
         await tx.bot.update({
           where: { id: bot.id },
@@ -112,6 +119,8 @@ export async function chatAudience(prisma: PrismaClient, viewer: Viewer) {
       }),
     ]);
     if (!me) throw new IsolationError();
+    if (other && (await sharingPending(prisma)))
+      return { canShare: false, owner: me.role === "owner", shared: [] };
     const shared = other
       ? await prisma.bot.findMany({
           where: {
@@ -128,7 +137,7 @@ export async function chatAudience(prisma: PrismaClient, viewer: Viewer) {
   });
 }
 
-export async function openMemberChat(prisma: PrismaClient, viewer: Viewer, botId: string) {
+export async function findLiveMemberChat(prisma: PrismaClient, viewer: Viewer, botId: string) {
   const live = await prisma.thread.findFirst({
     where: {
       spaceId: viewer.spaceId,
@@ -141,7 +150,7 @@ export async function openMemberChat(prisma: PrismaClient, viewer: Viewer, botId
   });
   if (live?.memberBot && live.memberGrant)
     return { bot: live.memberBot, thread: live, memberGrant: live.memberGrant };
-  return ensureMemberChat(prisma, viewer, botId);
+  return null;
 }
 
 export async function ensureMemberChat(prisma: PrismaClient, viewer: Viewer, botId: string) {

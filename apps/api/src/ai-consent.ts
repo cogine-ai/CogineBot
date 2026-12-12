@@ -32,6 +32,8 @@ export async function aiConsentStatus(
   const modelsEnabled = uses.includes("model") && deps.env.agentRuntime !== "scripted";
   const target =
     query.botId || query.groupId ? await resolveChatTarget(deps.prisma, actor, query) : null;
+  const memberChat = target?.kind === "bot" && Boolean(target.memberGrant);
+  const includeTools = modelsEnabled && !memberChat;
   const botIds = target
     ? target.kind === "bot"
       ? [target.botId]
@@ -49,27 +51,27 @@ export async function aiConsentStatus(
     settings,
     consents,
   ] = await Promise.all([
-    modelsEnabled
+    includeTools
       ? deps.prisma.spaceModelPreference.findMany({
           where: { userId: actor.userId, spaceId: actor.spaceId },
           include: { credential: true },
         })
       : [],
-    modelsEnabled
+    includeTools
       ? deps.prisma.spaceBackupModel.findMany({
           where: { userId: actor.userId, spaceId: actor.spaceId },
           orderBy: { position: "asc" },
         })
       : [],
     modelsEnabled ? findEffectiveModelDefault(deps.prisma, actor) : null,
-    modelsEnabled
+    includeTools
       ? listHelperModelConnections(deps.prisma, deps.secrets, actor).catch((error) => {
           if (error instanceof SecretStoreUnavailableError)
             throw new ORPCError("SERVICE_UNAVAILABLE", { cause: error });
           throw error;
         })
       : [],
-    modelsEnabled
+    includeTools
       ? deps.prisma.bot.findMany({
           where: {
             userId: actor.userId,
@@ -88,7 +90,7 @@ export async function aiConsentStatus(
     // An active routine with its own model is another recipient for this bot.
     // A paused routine is included only when this check is for that routine,
     // so it does not block an ordinary chat message.
-    modelsEnabled
+    includeTools
       ? deps.prisma.routine.findMany({
           where: {
             userId: actor.userId,
@@ -117,7 +119,7 @@ export async function aiConsentStatus(
             include: { credential: true },
           })
       : [],
-    uses.includes("memory")
+    uses.includes("memory") && !memberChat
       ? deps.prisma.spaceMemoryConfig.findUnique({ where: { spaceId: actor.spaceId } })
       : null,
     modelsEnabled
@@ -145,8 +147,10 @@ export async function aiConsentStatus(
       deps.env.deploymentModelConfigured && platformAllowed
         ? { provider: deps.env.defaultProvider, model: deps.env.defaultModel }
         : null;
+    // A member turn uses the caller's default without a creator-owned override.
+    const overrides = target && !memberChat ? [...bots, ...routines] : [null, ...bots, ...routines];
     const selected = await Promise.all(
-      (target ? [...bots, ...routines] : [null, ...bots, ...routines]).map(async (override) => {
+      overrides.map(async (override) => {
         const overrideCredential =
           override?.modelProvider && override.modelId
             ? await findBoundModelCredential(deps.prisma, actor, {
@@ -191,7 +195,7 @@ export async function aiConsentStatus(
       }),
     );
     selected.push(...backupModels.filter((model) => model !== null));
-    if (deps.env.teamChatJudgeProvider && deps.env.teamChatJudgeModel) {
+    if (!memberChat && deps.env.teamChatJudgeProvider && deps.env.teamChatJudgeModel) {
       selected.push({
         provider: deps.env.teamChatJudgeProvider,
         id: deps.env.teamChatJudgeModel,
@@ -278,6 +282,7 @@ export async function aiConsentStatus(
     );
   if (
     uses.includes("model") &&
+    !memberChat &&
     deps.cloudAgent &&
     cloudAgentsEnabled(deps.cloudAgent, actor.spaceId) &&
     !deps.cloudAgent.provider.describe().capabilities.offline

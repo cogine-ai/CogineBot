@@ -580,7 +580,9 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     input: Parameters<typeof sendThreadMessage>[3] & { botId?: string; groupId?: string },
     prepareRoutines?: Parameters<typeof sendThreadMessage>[0]["prepareRoutines"],
   ) {
-    const target = await resolveChatTarget(deps.prisma, actor, input);
+    const target = await resolveChatTarget(deps.prisma, actor, input, {
+      openMember: !prepareRoutines,
+    });
     if (target.kind === "bot" && target.memberGrant && prepareRoutines) throw new IsolationError();
     if (target.kind === "bot" && !target.memberGrant) {
       await assertTeachingSendAllowed(deps.prisma, actor.spaceId, target.botId);

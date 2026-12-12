@@ -242,7 +242,41 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       mimeType: "text/plain",
       contentBase64: Buffer.from("Member").toString("base64"),
     };
+    // Older uploads may predate group attribution and have neither chat key.
+    const legacy = await handles.prisma.artifact.create({
+      data: {
+        spaceId: owner.spaceId,
+        userId: member.userId,
+        botId,
+        name: upload.name,
+        mimeType: upload.mimeType,
+        size: 1,
+        hash: "legacy",
+        storageKey: "legacy-notes",
+        clientNonce: "legacy-notes",
+      },
+    });
     const file = await memberCall<{ id: string }>("artifacts/create", upload);
+    expect(
+      await handles.prisma.artifact.findUniqueOrThrow({ where: { id: file.id } }),
+    ).toMatchObject({
+      memberThreadId: first.threadId,
+      rootArtifactId: null,
+      version: 1,
+    });
+    expect(await memberCall("artifacts/listVersions", { familyId: legacy.id })).toMatchObject([
+      { id: legacy.id },
+    ]);
+    expect(
+      (
+        await request(
+          "artifacts/create",
+          { ...upload, clientNonce: legacy.clientNonce },
+          memberCookie,
+          owner.spaceId,
+        )
+      ).ok,
+    ).toBe(false);
     const ownFile = await call<{ id: string }>("artifacts/create", {
       ...upload,
       contentBase64: Buffer.from("Owner").toString("base64"),
@@ -263,6 +297,9 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(staleRun.memberGrant).toBe(first.memberGrant);
     await handles.prisma.run.update({ where: { id: runId }, data: { status: "waiting_input" } });
     await publish(false);
+    expect(await memberCall("artifacts/remove", { artifactId: legacy.id })).toEqual({ ok: true });
+    expect(await handles.prisma.artifact.findUnique({ where: { id: legacy.id } })).toBeNull();
+    expect(await handles.prisma.artifact.findUnique({ where: { id: file.id } })).not.toBeNull();
     expect((await handles.prisma.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe(
       "cancelled",
     );
@@ -291,6 +328,30 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     ).toBe(false);
     expect((await request("threads/get", target, memberCookie, owner.spaceId)).ok).toBe(false);
     await publish(true);
+    const reconnect = await request(
+      "threads/subscribe",
+      { botId, cursor: 0, memberGrant: first.memberGrant },
+      memberCookie,
+      owner.spaceId,
+    );
+    if (reconnect.ok)
+      expect(await reconnect.text()).toMatch(/error|forbidden|not.found|unauthorized/i);
+    for (const path of [
+      "threads/head",
+      "threads/messages",
+      "threads/stop",
+      "threads/markRead",
+      "threads/markUnread",
+    ]) {
+      expect((await request(path, { botId, before: 2 }, memberCookie, owner.spaceId)).ok).toBe(
+        false,
+      );
+    }
+    expect(
+      (await handles.prisma.thread.findUniqueOrThrow({ where: { id: first.threadId } }))
+        .memberGrant,
+    ).toBeNull();
+    expect(await memberCall("memory/list", target)).toEqual([]);
     // File reads must not renew a withdrawn chat grant, even after republication.
     expect(await memberCall("artifacts/list", target)).toEqual([]);
     expect(await memberCall("artifacts/listSpace", target)).toMatchObject({ items: [] });
