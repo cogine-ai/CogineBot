@@ -11,6 +11,7 @@ import { MenuPicker } from "../components/menu-picker";
 
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
+  alert: vi.fn(),
   botId: "bot-fixture",
   deviceEnabled: true,
   deviceVoices: vi.fn(),
@@ -77,6 +78,7 @@ vi.mock("react-native", () => {
     );
   return {
     Platform: { OS: "ios" },
+    Alert: { alert: mocks.alert },
     StyleSheet: { create: (styles: unknown) => styles },
     ScrollView: view,
     View: view,
@@ -188,6 +190,34 @@ describe("bot settings device voice menu", () => {
   });
   const render = async () => act(async () => root.render(<BotSettingsScreen />));
   const menu = () => container.querySelector('[data-menu="Device voice"]');
+
+  it("stages team access until the creator reviews and confirms the current definition", async () => {
+    const normal = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation(async (proc: string, input?: unknown) => {
+      const value = await normal(proc, input);
+      if (proc !== "bots/get") return value;
+      return {
+        ...value,
+        role: "general",
+        description: "Support",
+        instructions: "Use concise replies.",
+        chatAccess: { kind: "creator", shared: false, revision: "reviewed" },
+      };
+    });
+    await render();
+    const team = container.querySelector<HTMLButtonElement>('[data-choice="choice:team"]')!;
+    await act(async () => team.click());
+    const written = () => mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/setTeamAccess");
+    expect(written()).toEqual([]);
+    const save = [...container.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
+    await act(async () => save.click());
+    expect(mocks.alert.mock.calls[0]?.[1]).toContain("Use concise replies.");
+    expect(written()).toEqual([]);
+    await act(async () => mocks.alert.mock.calls[0]?.[2][1].onPress());
+    expect(written()).toEqual([
+      ["bots/setTeamAccess", { botId: "bot-fixture", revision: "reviewed", shared: true }],
+    ]);
+  });
 
   it("clears a hosted voice through the Bot save while preserving device settings", async () => {
     mocks.deviceEnabled = false;

@@ -5,7 +5,7 @@ import { parsePlatformModelAllowlist } from "@rakazo/core";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./thread-target.js", () => ({
-  resolveThreadTarget: async () => ({ kind: "bot", botId: "bot" }),
+  resolveChatTarget: async () => ({ kind: "bot", botId: "bot" }),
 }));
 
 import { aiConsentStatus, allowAiConsent } from "./ai-consent.js";

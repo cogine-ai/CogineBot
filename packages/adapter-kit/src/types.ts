@@ -395,6 +395,7 @@ export interface MemoryCommitTarget {
 }
 
 export interface MemoryCommitRequest extends MemoryCommitTarget {
+  memberChat?: { threadId: string; grant: string };
   content: string;
   /** When set, commit fails if the live document revision is no longer this value. */
   expectedRevision?: number;

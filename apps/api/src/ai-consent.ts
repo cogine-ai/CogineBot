@@ -21,7 +21,7 @@ import {
   runAsSystem,
 } from "@rakazo/db";
 import type { RouterDeps } from "./router.js";
-import { resolveThreadTarget } from "./thread-target.js";
+import { resolveChatTarget } from "./thread-target.js";
 
 export async function aiConsentStatus(
   deps: RouterDeps,
@@ -31,7 +31,7 @@ export async function aiConsentStatus(
   const uses = query.uses ?? ["model", "memory", "voice"];
   const modelsEnabled = uses.includes("model") && deps.env.agentRuntime !== "scripted";
   const target =
-    query.botId || query.groupId ? await resolveThreadTarget(deps.prisma, actor, query) : null;
+    query.botId || query.groupId ? await resolveChatTarget(deps.prisma, actor, query) : null;
   const botIds = target
     ? target.kind === "bot"
       ? [target.botId]

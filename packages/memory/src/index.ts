@@ -20,11 +20,13 @@ import {
   assertRunCanWriteHistory,
   checkMemoryWritePolicy,
   isRetryableTransactionConflict,
+  lockMemberGrant,
   lockMemoryWritePolicyRows,
   MemoryWriteAuthorizationError,
   Prisma,
   RunHistoryWriteError,
   recheckDelegatedApprovalDispatchInTransaction,
+  visibleMemberContent,
   withTransactionRetry,
 } from "@rakazo/db";
 
@@ -43,6 +45,7 @@ export class MarkdownMemoryStore implements MemoryStore {
   async read(request: MemoryReadRequest, context: AdapterContext): Promise<MemorySnapshot> {
     const documents = await this.prisma.memoryDocument.findMany({
       where: {
+        ...visibleMemberContent,
         spaceId: context.spaceId,
         userId: context.userId,
         scope: request.scope,
@@ -68,6 +71,7 @@ export class MarkdownMemoryStore implements MemoryStore {
   ): Promise<MemorySearchResult[]> {
     const documents = await this.prisma.memoryDocument.findMany({
       where: {
+        ...visibleMemberContent,
         spaceId: context.spaceId,
         userId: context.userId,
         ...(request.scope === "all" ? {} : { scope: request.scope }),
@@ -103,6 +107,13 @@ export class MarkdownMemoryStore implements MemoryStore {
       return await withTransactionRetry(() =>
         this.prisma.$transaction(
           async (tx) => {
+            if (request.memberChat)
+              await lockMemberGrant(
+                tx,
+                context,
+                request.memberChat.threadId,
+                request.memberChat.grant,
+              );
             if (receiptId) {
               const committed = await committedMemory(
                 tx,
@@ -140,6 +151,7 @@ export class MarkdownMemoryStore implements MemoryStore {
               if (request.runApproval) {
                 const policy = {
                   ...request.runApproval,
+                  memberThreadId: request.memberChat?.threadId,
                   spaceId: context.spaceId,
                   userId: context.userId,
                   botId: context.botId ?? request.botId ?? "",
@@ -173,6 +185,7 @@ export class MarkdownMemoryStore implements MemoryStore {
                   data: {
                     spaceId: context.spaceId,
                     userId: context.userId,
+                    memberThreadId: request.memberChat?.threadId,
                     botId: request.botId,
                     scope: request.scope,
                     path: request.path,

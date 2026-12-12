@@ -3072,6 +3072,60 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     expect(await catalog()).toEqual(before);
   });
 
+  it("restricts private chats and their contents to the current grant, including for a Space owner", async () => {
+    const botId = id("bot-a");
+    const threadId = id("member-chat");
+    const viewer = { spaceId: spaceA, userId: userB };
+    const target = { ...viewer, memberThreadId: threadId, botId };
+    const db = runtime!.prisma;
+    await owner.prisma.bot.update({ where: { id: botId }, data: { teamAccessKey: id("share") } });
+    try {
+      await owner.prisma.thread.create({
+        data: { id: threadId, ...viewer, memberBotId: botId, memberGrant: id("grant") },
+      });
+      await owner.prisma.message.create({ data: { threadId, role: "user", seq: 1, blocks: [] } });
+      await owner.prisma.memoryDocument.create({
+        data: { ...target, path: "MEMORY.md", scope: "bot", content: "Member" },
+      });
+      await owner.prisma.artifact.create({
+        data: {
+          ...target,
+          name: "private.txt",
+          size: 1,
+          mimeType: "text/plain",
+          hash: "synthetic",
+          storageKey: id("private-blob"),
+        },
+      });
+      const read = async () =>
+        Promise.all([
+          db.thread.count({ where: { id: threadId } }),
+          db.message.count({ where: { threadId } }),
+          db.memoryDocument.count({ where: { memberThreadId: threadId } }),
+          db.artifact.count({ where: { memberThreadId: threadId } }),
+        ]);
+      expect(await runAsTenant(viewer, read)).toEqual([1, 1, 1, 1]);
+      expect(await inA(read)).toEqual([0, 0, 0, 0]);
+      expect(await inA(() => db.message.deleteMany({ where: { threadId } }))).toEqual({ count: 0 });
+      expect(
+        await runAsTenant(viewer, () => db.message.count({ where: { id: id("message-a") } })),
+      ).toBe(0);
+      await owner.prisma.bot.update({ where: { id: botId }, data: { teamAccessKey: null } });
+      expect(await runAsTenant(viewer, read)).toEqual([0, 0, 0, 0]);
+      expect(
+        await runAsTenant(viewer, () =>
+          db.memoryDocument.updateMany({
+            where: { memberThreadId: threadId },
+            data: { content: "Revoked" },
+          }),
+        ),
+      ).toEqual({ count: 0 });
+    } finally {
+      await owner.prisma.bot.update({ where: { id: botId }, data: { teamAccessKey: null } });
+      await owner.prisma.thread.deleteMany({ where: { id: threadId } });
+    }
+  });
+
   it("preserves direct-Space and shared-Space reads without exposing another Space", async () => {
     expect(await ids("memory_documents")).toEqual([]);
     expect(await inA(() => ids("memory_documents"))).toEqual([{ id: id("document-a") }]);

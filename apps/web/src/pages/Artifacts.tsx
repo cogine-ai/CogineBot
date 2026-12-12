@@ -206,7 +206,9 @@ export function ArtifactsPage() {
   });
   const selectedArtifact = useRef(artifactId);
   selectedArtifact.current = artifactId;
-  const [activeBotId, setActiveBotId] = useState<string | null>(null);
+  const [activeBotId, setActiveBotId] = useState<string | null>(() =>
+    new URLSearchParams(window.location.search).get("botId"),
+  );
   const [viewMode, setViewMode] = useState<ViewMode>(readViewMode);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");

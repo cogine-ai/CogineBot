@@ -1,0 +1,250 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { Actor } from "@rakazo/contracts";
+
+import type { Prisma, PrismaClient } from "./client.js";
+import { runAsSystem } from "./row-security.js";
+import { IsolationError } from "./scope.js";
+
+export class ChatRevisionConflict extends Error {}
+
+type Viewer = Pick<Actor, "spaceId" | "userId">;
+
+const sharedFields = {
+  id: true,
+  spaceId: true,
+  userId: true,
+  teamAccessKey: true,
+  teamAccessVersion: true,
+  archivedAt: true,
+  name: true,
+  title: true,
+  description: true,
+  color: true,
+  role: true,
+  instructions: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
+type Definition = Prisma.BotGetPayload<{ select: typeof sharedFields }>;
+
+// Include the grant so an old withdrawal cannot undo a later publication.
+export function chatRevision(bot: Definition) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        bot.id,
+        bot.name,
+        bot.title,
+        bot.description,
+        bot.color,
+        bot.role,
+        bot.instructions,
+        bot.teamAccessKey,
+        bot.teamAccessVersion,
+      ]),
+    )
+    .digest("hex");
+}
+
+async function lockParticipants(tx: Prisma.TransactionClient, viewer: Viewer, botId: string) {
+  const { spaceId, userId } = viewer;
+  const members = await tx.$queryRaw<Array<{ userId: string; role: string }>>`
+    SELECT "userId", role FROM space_members
+    WHERE "spaceId" = ${spaceId} AND ("userId" = ${userId} OR "userId" =
+      (SELECT "userId" FROM bots WHERE id = ${botId} AND "spaceId" = ${spaceId}))
+    ORDER BY id FOR SHARE`;
+  const viewerRow = members.find((m) => m.userId === userId);
+  if (!viewerRow) throw new IsolationError();
+  await tx.$queryRaw`SELECT id FROM bots WHERE id = ${botId} AND "spaceId" = ${spaceId} FOR UPDATE`;
+  const bot = await tx.bot.findFirst({
+    where: { id: botId, spaceId, archivedAt: null, deletionPending: false },
+    select: sharedFields,
+  });
+  if (!bot || !members.some((m) => m.userId === bot.userId)) throw new IsolationError();
+  return { bot, owner: viewerRow.role === "owner" };
+}
+
+export async function setTeamAccess(
+  prisma: PrismaClient,
+  viewer: Viewer,
+  input: {
+    botId: string;
+    revision: string;
+    shared: boolean;
+  },
+) {
+  return runAsSystem("verify creator and Space owner before changing a chat audience", () =>
+    prisma.$transaction(async (tx) => {
+      const { bot, owner } = await lockParticipants(tx, viewer, input.botId);
+      if (bot.userId !== viewer.userId && (!owner || input.shared || !bot.teamAccessKey))
+        throw new IsolationError();
+      if (chatRevision(bot) !== input.revision)
+        throw new ChatRevisionConflict("Bot settings changed. Review them again.");
+      if (
+        input.shared &&
+        !(await tx.spaceMember.findFirst({
+          where: { spaceId: viewer.spaceId, userId: { not: viewer.userId } },
+          select: { id: true },
+        }))
+      )
+        throw new IsolationError();
+      if (Boolean(bot.teamAccessKey) !== input.shared)
+        await tx.bot.update({
+          where: { id: bot.id },
+          data: { teamAccessKey: input.shared ? randomUUID() : null },
+        });
+      return { ok: true as const };
+    }),
+  );
+}
+
+export async function chatAudience(prisma: PrismaClient, viewer: Viewer) {
+  return runAsSystem("check team sharing availability for this Space", async () => {
+    const { spaceId, userId } = viewer;
+    const [me, other] = await Promise.all([
+      prisma.spaceMember.findUnique({
+        where: { spaceId_userId: { spaceId, userId } },
+        select: { role: true },
+      }),
+      prisma.spaceMember.findFirst({
+        where: { spaceId, userId: { not: userId } },
+        select: { id: true },
+      }),
+    ]);
+    if (!me) throw new IsolationError();
+    const shared = other
+      ? await prisma.bot.findMany({
+          where: {
+            spaceId,
+            archivedAt: null,
+            userId: { not: userId },
+            teamAccessKey: { not: null },
+          },
+          select: sharedFields,
+          orderBy: { createdAt: "asc" },
+        })
+      : [];
+    return { canShare: Boolean(other), owner: me.role === "owner", shared };
+  });
+}
+
+export async function openMemberChat(prisma: PrismaClient, viewer: Viewer, botId: string) {
+  const live = await prisma.thread.findFirst({
+    where: {
+      spaceId: viewer.spaceId,
+      userId: viewer.userId,
+      memberBotId: botId,
+      memberGrant: { not: null },
+      memberBot: { teamAccessKey: { not: null }, archivedAt: null },
+    },
+    include: { memberBot: { select: sharedFields } },
+  });
+  if (live?.memberBot && live.memberGrant) return { bot: live.memberBot, thread: live };
+  return runAsSystem("open the caller's own chat with a published bot", () =>
+    prisma.$transaction(async (tx) => {
+      const { bot } = await lockParticipants(tx, viewer, botId);
+      if (viewer.userId === bot.userId || !bot.teamAccessKey) throw new IsolationError();
+      const where = { spaceId: viewer.spaceId, memberBotId: botId, userId: viewer.userId };
+      const existing = await tx.thread.findFirst({ where });
+      const thread = existing?.memberGrant
+        ? existing
+        : await tx.thread.upsert({
+            where: { memberBotId_userId: { memberBotId: botId, userId: viewer.userId } },
+            create: { ...where, memberGrant: randomUUID() },
+            update: { memberGrant: randomUUID() },
+          });
+      if (!thread.memberGrant) throw new IsolationError();
+      return { bot, thread };
+    }),
+  );
+}
+
+export async function requireMemberGrant(
+  db: Pick<Prisma.TransactionClient, "thread">,
+  viewer: Viewer,
+  threadId: string,
+  grant: string,
+) {
+  const row = await db.thread.findFirst({
+    where: {
+      id: threadId,
+      userId: viewer.userId,
+      spaceId: viewer.spaceId,
+      memberGrant: grant,
+      memberBot: { teamAccessKey: { not: null }, archivedAt: null },
+    },
+    select: { memberBotId: true },
+  });
+  if (!row?.memberBotId) throw new IsolationError();
+  return row.memberBotId;
+}
+
+// Serializes effects with the revocation trigger, including in system workers.
+export async function lockMemberGrant(
+  tx: Prisma.TransactionClient,
+  viewer: Viewer,
+  threadId: string,
+  grant: string,
+) {
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM threads WHERE id=${threadId} AND "spaceId"=${viewer.spaceId}
+      AND "userId"=${viewer.userId} AND "memberGrant"=${grant} AND "memberBotId" IS NOT NULL FOR UPDATE`;
+  if (!rows.length) throw new IsolationError();
+}
+
+export const visibleMemberContent = {
+  OR: [{ memberThreadId: null }, { memberThread: { memberGrant: { not: null } } }],
+} satisfies Prisma.ArtifactWhereInput & Prisma.MemoryDocumentWhereInput;
+
+export class RetainedChatError extends Error {
+  constructor() {
+    super("Other members have private chats with this bot. Archive it instead.");
+  }
+}
+
+export async function prepareMemberChatsForBotDeletion(
+  prisma: PrismaClient,
+  viewer: Viewer,
+  botId: string,
+  erasingAccount = false,
+) {
+  // Lock in first-open order. An accepted deletion closes sharing before any
+  // irreversible cleanup. A rejection rolls back without cancelling any work.
+  await runAsSystem("protect other members' retained chats during bot deletion", () =>
+    prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM bots WHERE id=${botId}
+        AND "spaceId"=${viewer.spaceId} AND "userId"=${viewer.userId} FOR UPDATE`;
+      if (!rows.length) throw new Error("Bot not found.");
+      const where = { memberBotId: botId, spaceId: viewer.spaceId };
+      await tx.$queryRaw`SELECT id FROM threads WHERE "memberBotId"=${botId} FOR UPDATE`;
+      const retained = await tx.thread.findFirst({
+        where: {
+          ...where,
+          OR: [
+            { messages: { some: {} } },
+            { memberArtifacts: { some: {} } },
+            { memberMemories: { some: {} } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (retained && !erasingAccount) throw new RetainedChatError();
+      await tx.bot.update({
+        where: { id: botId },
+        data: { deletionPending: true, teamAccessKey: null },
+      });
+      if (retained) {
+        const privateRows = { botId, memberThreadId: { not: null } };
+        await tx.artifact.updateMany({ where: privateRows, data: { botId: null } });
+        await tx.memoryDocument.updateMany({
+          where: privateRows,
+          data: { botId: null, scope: "retained" },
+        });
+        await tx.thread.updateMany({
+          where,
+          data: { memberBotId: null, retiredMemberBotId: botId },
+        });
+      } else await tx.thread.deleteMany({ where });
+    }),
+  );
+}

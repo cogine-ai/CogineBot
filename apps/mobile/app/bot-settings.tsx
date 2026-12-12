@@ -34,7 +34,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { BotAvatar } from "../components/bot-avatar";
 import { ComputerModePicker } from "../components/computer-mode-picker";
 import { glassHeaderOptions } from "../components/glass-title";
@@ -67,6 +67,7 @@ const NativeDeploymentTransferTools = lazy(() =>
 );
 
 type BotSettingsRecord = MobileBot & {
+  role?: string;
   description?: string;
   instructions?: string;
 };
@@ -77,6 +78,7 @@ export default function BotSettingsScreen() {
   const router = useRouter();
   const { botId } = useLocalSearchParams<{ botId: string }>();
   const [bot, setBot] = useState<BotSettingsRecord | null>(null);
+  const [shared, setShared] = useState(false);
   const [name, setName] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -157,6 +159,11 @@ export default function BotSettingsScreen() {
     void rpc<BotSettingsRecord>("bots/get", { botId })
       .then((next) => {
         if (cancelled) return;
+        if (next.chatAccess?.kind === "member") {
+          router.back();
+          return;
+        }
+        setShared(next.chatAccess?.shared ?? false);
         setBot(next);
         setModelRevision(undefined);
         setName(next.name);
@@ -378,7 +385,7 @@ export default function BotSettingsScreen() {
     }
   }
 
-  async function save() {
+  async function save(confirmed = false) {
     if (!botId || !bot || bot.id !== botId || pending) return;
     if (!instructionsConflict && instructions.length > BOT_INSTRUCTIONS_MAX_LENGTH) {
       setError(
@@ -390,6 +397,39 @@ export default function BotSettingsScreen() {
     }
     const lifetime = botLifetime.current;
     const current = () => lifetime === botLifetime.current;
+    const access = bot.chatAccess;
+    const changing =
+      access?.kind === "creator" && access.shared !== shared && !instructionsConflict;
+    if (changing && !confirmed) {
+      const profile = normalizeCreateBotProfile({ name, title, description });
+      Alert.alert(
+        shared ? t("Share with Space members?") : t("Turn off team access?"),
+        shared
+          ? [
+              profile.name,
+              profile.title,
+              profile.description,
+              `${t("Role")} · ${bot.role}`,
+              `${t("Instructions")}\n${instructions}`,
+              t(
+                "Each member gets a private chat, files and memory. Your connections and computer stay private.",
+              ),
+            ]
+              .filter(Boolean)
+              .join("\n\n")
+          : t("Members lose access. Their private chats are kept."),
+        [
+          { text: t("Cancel"), style: "cancel" },
+          {
+            text: shared ? t("Share bot") : t("Turn off"),
+            onPress: () => {
+              if (current()) void save(true);
+            },
+          },
+        ],
+      );
+      return;
+    }
     setPending(true);
     setError(null);
     try {
@@ -469,6 +509,29 @@ export default function BotSettingsScreen() {
               : current,
           );
         }
+      }
+      if (changing && current()) {
+        const latest = await rpc<BotSettingsRecord>("bots/get", { botId });
+        if (!current()) return;
+        if (
+          latest.chatAccess?.kind !== "creator" ||
+          latest.chatAccess.shared !== access.shared ||
+          (shared &&
+            (latest.name !== profile.name ||
+              latest.title !== profile.title ||
+              latest.description !== profile.description ||
+              latest.color !== color ||
+              latest.role !== bot.role ||
+              latest.instructions !== instructions))
+        ) {
+          setBot(latest);
+          throw new Error(t("Bot settings changed. Review them again."));
+        }
+        await rpc("bots/setTeamAccess", {
+          botId,
+          shared,
+          revision: shared ? latest.chatAccess.revision : access.revision,
+        });
       }
       // A successful partial save must leave the unresolved rule draft available.
       if (current() && !instructionsConflict) router.back();
@@ -868,6 +931,19 @@ export default function BotSettingsScreen() {
           </View>
         ) : null}
         {error ? <Text style={{ color: tokens.destructive, marginTop: 16 }}>{error}</Text> : null}
+        {bot?.chatAccess?.kind === "creator" ? (
+          <MenuPicker
+            label={t("Who can chat")}
+            value={shared ? "team" : "private"}
+            choices={[
+              { key: "private", label: t("Only me") },
+              { key: "team", label: t("Space members") },
+            ]}
+            onChange={(key) => {
+              if (!pending) setShared(key === "team");
+            }}
+          />
+        ) : null}
         <NativeActionButton
           disabled={!name.trim() || pending || !bot}
           label={

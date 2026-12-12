@@ -75,6 +75,7 @@ import {
   updateReadAloud,
   updateSpaceCollaborationForMember,
   updateSpaceWebsiteAccessForMember,
+  visibleMemberContent,
   WebsiteAccessRevisionConflictError,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -144,7 +145,7 @@ import {
   UpdaterProxyError,
 } from "./server-update.js";
 import { loadAllMessages, projectThreadPageFallbacks } from "./thread-message-pages.js";
-import { resolveThreadTarget, threadSnapshot } from "./thread-target.js";
+import { resolveChatTarget, threadSnapshot } from "./thread-target.js";
 import {
   disconnectVoiceCredential,
   listVoiceCatalog,
@@ -520,10 +521,10 @@ export function createRouter(deps: RouterDeps) {
       const active = bots.find((bot) => bot.id === input.botId) ?? bots[0];
       const [thread, routines] = active
         ? await Promise.all([
-            resolveThreadTarget(deps.prisma, actor, { botId: active.id }).then((target) =>
+            resolveChatTarget(deps.prisma, actor, { botId: active.id }).then((target) =>
               threadSnapshot(deps, target, input.includeRunActivity),
             ),
-            listRoutinesDto(deps, actor, active.id),
+            active.chatAccess?.kind === "member" ? [] : listRoutinesDto(deps, actor, active.id),
           ])
         : [null, []];
       return {
@@ -610,6 +611,7 @@ export function createRouter(deps: RouterDeps) {
       list: authed.memory.list.handler(async ({ context, input }) => {
         const docs = await deps.prisma.memoryDocument.findMany({
           where: {
+            ...visibleMemberContent,
             spaceId: context.actor.spaceId,
             userId: context.actor.userId,
             ...(input.botId ? { botId: input.botId } : {}),
@@ -629,10 +631,12 @@ export function createRouter(deps: RouterDeps) {
       update: authed.memory.update.handler(async ({ context, input }) => {
         const doc = await deps.prisma.memoryDocument.findFirst({
           where: {
+            ...visibleMemberContent,
             id: input.documentId,
             spaceId: context.actor.spaceId,
             userId: context.actor.userId,
           },
+          include: { memberThread: { select: { id: true, memberGrant: true } } },
         });
         if (!doc) throw new IsolationError();
         if (doc.scope === "bot" && input.expectedRevision === undefined)
@@ -640,6 +644,9 @@ export function createRouter(deps: RouterDeps) {
         const updated = await deps.memory
           .commit(
             {
+              ...(doc.memberThread?.memberGrant && {
+                memberChat: { threadId: doc.memberThread.id, grant: doc.memberThread.memberGrant },
+              }),
               scope: doc.scope as "bot" | "user",
               botId: doc.botId ?? undefined,
               path: doc.path,
@@ -672,6 +679,7 @@ export function createRouter(deps: RouterDeps) {
       exportMarkdown: authed.memory.exportMarkdown.handler(async ({ context, input }) => {
         const docs = await deps.prisma.memoryDocument.findMany({
           where: {
+            ...visibleMemberContent,
             spaceId: context.actor.spaceId,
             userId: context.actor.userId,
             ...(input.botId ? { botId: input.botId } : {}),
@@ -1687,9 +1695,10 @@ export function createRouter(deps: RouterDeps) {
     ...createApprovalRoutes(bindings),
     artifacts: {
       list: authed.artifacts.list.handler(async ({ context, input }) => {
-        await repos.getBot(context.actor, input.botId);
+        await resolveChatTarget(deps.prisma, context.actor, input);
         const rows = await deps.prisma.artifact.findMany({
           where: {
+            ...visibleMemberContent,
             botId: input.botId,
             groupId: null,
             spaceId: context.actor.spaceId,
@@ -1710,7 +1719,8 @@ export function createRouter(deps: RouterDeps) {
         }));
       }),
       listSpace: authed.artifacts.listSpace.handler(async ({ context, input }) => {
-        if (input.botId) await repos.getBot(context.actor, input.botId, { includeArchived: true });
+        if (input.botId)
+          await resolveChatTarget(deps.prisma, context.actor, input, { includeArchived: true });
         try {
           return await listSpaceArtifacts(deps, context.actor, input);
         } catch (error) {
@@ -1724,12 +1734,22 @@ export function createRouter(deps: RouterDeps) {
         return listArtifactVersions(deps, context.actor, input);
       }),
       create: authed.artifacts.create.handler(async ({ context, input }) => {
+        const chat = input.botId
+          ? await resolveChatTarget(deps.prisma, context.actor, input)
+          : null;
         const botId = input.botId
-          ? (await repos.getBot(context.actor, input.botId)).id
+          ? input.botId
           : (await groupRepos.getGroupTarget(context.actor, input.groupId!)).members[0]?.bot.id;
         if (!botId) throw new IsolationError();
         try {
-          return await createOwnedArtifact(deps, context.actor, { ...input, botId });
+          return await createOwnedArtifact(deps, context.actor, {
+            ...input,
+            botId,
+            ...(chat?.kind === "bot" &&
+              chat.memberGrant && {
+                memberChat: { threadId: chat.threadId, grant: chat.memberGrant },
+              }),
+          });
         } catch (error) {
           if (error instanceof AttachmentValidationError) {
             throw new ORPCError("BAD_REQUEST", { message: error.message });
@@ -1748,7 +1768,7 @@ export function createRouter(deps: RouterDeps) {
             contextBotId,
           });
         }
-        await repos.getBot(context.actor, input.botId!, { includeArchived: true });
+        await resolveChatTarget(deps.prisma, context.actor, input, { includeArchived: true });
         try {
           return await getOwnedArtifact(deps, context.actor, {
             botId: input.botId!,
@@ -1911,7 +1931,12 @@ export function createRouter(deps: RouterDeps) {
         };
         const [memory, routines, files, history] = await Promise.all([
           deps.prisma.memoryDocument.findMany({
-            where: { botId: input.botId, spaceId: context.actor.spaceId },
+            where: {
+              botId: input.botId,
+              spaceId: context.actor.spaceId,
+              userId: context.actor.userId,
+              memberThreadId: null,
+            },
           }),
           deps.prisma.routine.findMany({
             where: { botId: input.botId, spaceId: context.actor.spaceId },
@@ -2175,7 +2200,7 @@ async function memberSpaceNavigation(
     contentBots,
     contentGroups,
   ] = await Promise.all([
-    repos.listBots(actor),
+    repos.listBots(actor, { includeMembers: true }),
     groupRepos.listGroups(actor),
     repos.listSpaceBotsForSpaces(actor, inactiveSpaceIds),
     groupRepos.listSpaceGroupsForSpaces(actor, inactiveSpaceIds),

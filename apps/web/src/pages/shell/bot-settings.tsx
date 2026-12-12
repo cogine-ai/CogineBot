@@ -28,6 +28,7 @@ import {
   resolveSelectableModelId,
 } from "@rakazo/core";
 import {
+  BotAvatar,
   Button,
   Input,
   NativeSelect,
@@ -251,6 +252,8 @@ function Segments<T extends string | null>({
 
 type Props = {
   bot: Bot;
+  onAudienceChange?: () => Promise<void>;
+  onFiles?: () => void;
   onSkillsChange: (skills: AgentSkillCatalogEntry[]) => void;
   memoryProviderConfigured: boolean;
   onSave: (patch: SettingsPatch) => Promise<Bot | undefined>;
@@ -263,7 +266,144 @@ type Props = {
   transferTools?: ReactNode;
 };
 
+function TeamAccess({
+  bot,
+  blocked,
+  onAudienceChange,
+}: Pick<Props, "bot" | "onAudienceChange"> & { blocked?: boolean }) {
+  const { t } = useLingui();
+  const id = useId();
+  const access = bot.chatAccess;
+  const [review, setReview] = useState<{ revision: string; shared: boolean } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState("");
+  if (!access || (access.kind === "member" && !access.canWithdraw)) return null;
+  const shared = access.kind === "member" || access.shared;
+  const stale = review && review.revision !== access.revision;
+  async function confirm() {
+    if (!review || stale || saving || blocked) return;
+    setSaving(true);
+    setFailure("");
+    try {
+      await rpc.bots.setTeamAccess(
+        { botId: bot.id, ...review },
+        { context: { spaceId: bot.spaceId } },
+      );
+      setReview(null);
+      await onAudienceChange?.();
+    } catch (error) {
+      setFailure(errorText(error, t`Could not save`));
+      if (errorCode(error) === "CONFLICT") await onAudienceChange?.();
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div className={sectionClass}>
+      {access.kind === "creator" ? (
+        <SettingRow label={t`Who can chat`} htmlFor={id}>
+          <NativeSelect
+            id={id}
+            className={selectClass}
+            disabled={saving || blocked}
+            value={(review?.shared ?? shared) ? "team" : "private"}
+            onChange={(event) => {
+              const next = event.target.value === "team";
+              setFailure("");
+              setReview(next === shared ? null : { revision: access.revision, shared: next });
+            }}
+          >
+            <NativeSelectOption value="private">{t`Only me`}</NativeSelectOption>
+            <NativeSelectOption value="team">{t`Space members`}</NativeSelectOption>
+          </NativeSelect>
+        </SettingRow>
+      ) : (
+        <SettingRow label={t`Team access`}>
+          <Button
+            variant="outline"
+            disabled={saving}
+            onClick={() => setReview({ revision: access.revision, shared: false })}
+          >{t`Turn off team access`}</Button>
+        </SettingRow>
+      )}
+      {review ? (
+        <section className="my-3 space-y-3 rounded-xl border p-4 text-sm">
+          <h3 className="font-semibold">
+            {review.shared ? t`Share with Space members?` : t`Turn off team access?`}
+          </h3>
+          {review.shared ? (
+            <>
+              <div className="space-y-1 border-l-2 pl-3 wrap-anywhere">
+                <div className="flex items-center gap-2">
+                  <BotAvatar color={bot.color} identity={bot.id} size={28} />
+                  <strong>{bot.name}</strong>
+                  {bot.title}
+                </div>
+                <p>{bot.description}</p>
+                <p>
+                  <span className="text-muted-foreground">{t`Role`}</span> {bot.role}
+                </p>
+                <p className="whitespace-pre-wrap">
+                  <span className="text-muted-foreground">{t`Instructions`}</span>{" "}
+                  {bot.instructions}
+                </p>
+              </div>
+              <p>{t`Each member gets a private chat, files and memory. Your connections and computer stay private.`}</p>
+            </>
+          ) : (
+            <p>{t`Members lose access. Their private chats are kept.`}</p>
+          )}
+          {stale ? <p role="alert">{t`Bot settings changed. Review them again.`}</p> : null}
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              disabled={saving}
+              onClick={() => {
+                setReview(null);
+                setFailure("");
+              }}
+            >{t`Cancel`}</Button>
+            <Button
+              disabled={saving || blocked}
+              onClick={() =>
+                stale ? setReview({ ...review, revision: access.revision }) : void confirm()
+              }
+            >
+              {stale ? t`Review` : review.shared ? t`Share bot` : t`Turn off`}
+            </Button>
+          </div>
+        </section>
+      ) : null}
+      {failure ? (
+        <p role="alert" className="text-destructive">
+          {failure}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function MemberProfile({ bot, onClose, onAudienceChange, onFiles }: Props) {
+  const { t } = useLingui();
+  return (
+    <section className="min-h-0 flex-1 overflow-y-auto p-5">
+      <div className="flex items-center justify-between gap-3 pb-4">
+        <h2 className="font-semibold">{bot.name}</h2>
+        <Button variant="ghost" size="icon-sm" aria-label={t`Close panel`} onClick={onClose}>
+          <X />
+        </Button>
+      </div>
+      <p className="mb-4 text-sm">{bot.description}</p>
+      <SettingRow label={t`My chat`}>
+        <Button variant="outline" onClick={onFiles}>{t`Files`}</Button>
+      </SettingRow>
+      <TeamAccess bot={bot} onAudienceChange={onAudienceChange} />
+    </section>
+  );
+}
+
 export function BotSettings(props: Props) {
+  if (props.bot.chatAccess?.kind === "member") return <MemberProfile {...props} />;
   const generation = currentSpaceSelectionGeneration();
   return (
     <SettingsContent
@@ -277,6 +417,7 @@ export function BotSettings(props: Props) {
 function SettingsContent({
   bot,
   generation,
+  onAudienceChange,
   memoryProviderConfigured,
   onSkillsChange,
   onSave,
@@ -836,6 +977,14 @@ function SettingsContent({
       </div>
       <div ref={scroll} className="rk-scroll @container min-h-0 flex-1 overflow-y-auto px-5 py-6">
         <div hidden={page !== null}>
+          <TeamAccess
+            bot={bot}
+            onAudienceChange={onAudienceChange}
+            blocked={
+              pending.size > 0 ||
+              Boolean(issues.name || issues.title || issues.description || issues.instructions)
+            }
+          />
           <div className="flex items-center gap-4 pb-6">
             <AvatarStudioPopover
               value={color.value}

@@ -682,6 +682,99 @@ test("switching the settings target discards a late memory response", async ({
   }
 });
 
+test("a creator reviews and shares a bot with a separate member chat", async ({
+  page,
+  browser,
+}, testInfo) => {
+  const stamp = randomUUID();
+  await signup(page, `share-${stamp}@example.test`, "password12", "Bot creator");
+  await completeOnboarding(page);
+  const owner = await rpc<Me>(page, "me", {});
+  const botId = activeBotId(page);
+  const other = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  try {
+    const member = await other.newPage();
+    await signup(member, `viewer-${stamp}@example.test`, "password12", "Member");
+    await completeOnboarding(member);
+    const viewer = await rpc<Me>(member, "me", {});
+    const { createDb } = await import("../../../packages/db/src/client");
+    const db = createDb(process.env.DATABASE_URL!, { poolMax: 2 });
+    try {
+      const space = await db.prisma.space.findUniqueOrThrow({ where: { id: owner.spaceId } });
+      await db.prisma.member.create({
+        data: {
+          id: randomUUID(),
+          userId: viewer.userId,
+          organizationId: space.organizationId,
+          role: "member",
+          createdAt: new Date(),
+        },
+      });
+    } finally {
+      await db.prisma.$disconnect();
+      await db.pool.end();
+    }
+    await inSpace(page, owner.spaceId, "bots/update", {
+      botId,
+      name: "Support",
+      title: "Help desk",
+      description: "Answers onboarding questions.",
+      instructions: "Answer in the member’s language.",
+      expectedInstructions: "",
+    });
+    await page.reload();
+    await page.getByTestId("bot-settings-trigger").click();
+    const who = page.getByLabel("Who can chat");
+    await who.selectOption("team");
+    await expect(page.getByText("Share with Space members?")).toBeVisible();
+    await captureScreenshot(page, testInfo, "member-private-chat-review");
+    await page
+      .getByTestId("bot-settings")
+      .getByRole("button", { name: "Cancel", exact: true })
+      .click();
+    await expect(who).toHaveValue("private");
+    await who.selectOption("team");
+    await page.getByRole("button", { name: "Share bot", exact: true }).click();
+    await expect(page.getByText("Share with Space members?")).toBeHidden();
+    await member.evaluate(
+      (spaceId) => localStorage.setItem("rakazo:space-id", spaceId),
+      owner.spaceId,
+    );
+    await member.goto(new URL(page.url()).pathname);
+    const composer = member.getByRole("combobox", { name: "Message Support", exact: true });
+    await expect(composer).toBeVisible();
+    await composer.fill("Remember that I prefer short answers.");
+    await composer.press("Enter");
+    await expect(member.getByText(/noted — i will keep that in memory/i).first()).toBeVisible();
+    await expect(page.getByText("Remember that I prefer short answers.")).toHaveCount(0);
+    await member.getByTestId("bot-settings-trigger").click();
+    await expect(member.getByText("My chat", { exact: true })).toBeVisible();
+    await expect(member.getByLabel("Who can chat")).toHaveCount(0);
+    await expect(member.getByRole("button", { name: "Turn off team access" })).toHaveCount(0);
+    await captureScreenshot(member, testInfo, "member-private-chat-profile");
+    await who.selectOption("private");
+    await page.getByRole("button", { name: "Turn off", exact: true }).click();
+    await expect(member.locator(`[data-roster-bot-id="${botId}"]`)).toHaveCount(0);
+    await expect(member.getByText("Remember that I prefer short answers.")).toHaveCount(0);
+    const peer = await inSpace<Bot>(member, owner.spaceId, "bots/create", { name: "Research" });
+    const profile = await inSpace<Bot>(member, owner.spaceId, "bots/get", { botId: peer.id });
+    await inSpace(member, owner.spaceId, "bots/setTeamAccess", {
+      botId: peer.id,
+      shared: true,
+      revision: profile.chatAccess!.revision,
+    });
+    await page.goto(new URL(page.url()).pathname.replace(botId, peer.id));
+    await expect(page.getByTestId("bot-settings-trigger")).toContainText("Research");
+    await page.getByTestId("bot-settings-trigger").click();
+    await page.getByRole("button", { name: "Turn off team access", exact: true }).click();
+    await captureScreenshot(page, testInfo, "member-private-chat-owner-withdrawal");
+    await page.getByRole("button", { name: "Turn off", exact: true }).click();
+    await expect(page.locator(`[data-roster-bot-id="${peer.id}"]`)).toHaveCount(0);
+  } finally {
+    await other.close();
+  }
+});
+
 test("a shared Space member can open settings without owner actions or a chat switch", async ({
   page,
   browser,

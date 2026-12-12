@@ -68,6 +68,15 @@ const accountOrganization = (field: string) =>
   exists("public.member m", equal('m."organizationId"', field), own('m."userId"'));
 const optional = (field: string, predicate: string) => either(`(${field} IS NULL)`, predicate);
 
+const threadContent = (table: string) =>
+  all(local(), belongs("threads", "t", `${table}."threadId"`));
+const privateContent = (table: string) =>
+  all(
+    local(),
+    own(),
+    optional('"memberThreadId"', belongs("threads", "t", `${table}."memberThreadId"`)),
+  );
+
 /** Exact model coverage; each predicate is also the expected native catalog expression. */
 export const ROW_SECURITY_POLICIES: readonly PolicyDefinition[] = Object.freeze(
   (
@@ -213,16 +222,31 @@ export const ROW_SECURITY_POLICIES: readonly PolicyDefinition[] = Object.freeze(
           equal('b."spaceId"', space),
         ),
       },
-      { model: "Thread", table: "threads", scope: "tenant", tenantPredicate: local() },
+      {
+        model: "Thread",
+        table: "threads",
+        scope: "tenant",
+        tenantPredicate: all(
+          local(),
+          own(),
+          '("retiredMemberBotId" IS NULL)',
+          optional('"memberBotId"', '("memberGrant" IS NOT NULL)'),
+        ),
+      },
       {
         model: "Message",
         table: "messages",
         scope: "tenant",
         tenantPredicate: belongs("threads", "t", 'messages."threadId"'),
       },
-      { model: "Event", table: "events", scope: "tenant", tenantPredicate: local() },
-      { model: "Task", table: "tasks", scope: "tenant", tenantPredicate: local() },
-      { model: "Run", table: "runs", scope: "tenant", tenantPredicate: local() },
+      {
+        model: "Event",
+        table: "events",
+        scope: "tenant",
+        tenantPredicate: threadContent("events"),
+      },
+      { model: "Task", table: "tasks", scope: "tenant", tenantPredicate: threadContent("tasks") },
+      { model: "Run", table: "runs", scope: "tenant", tenantPredicate: threadContent("runs") },
       {
         model: "SteeringMessage",
         table: "steering_messages",
@@ -284,7 +308,7 @@ export const ROW_SECURITY_POLICIES: readonly PolicyDefinition[] = Object.freeze(
         model: "MemoryDocument",
         table: "memory_documents",
         scope: "tenant",
-        tenantPredicate: local(),
+        tenantPredicate: privateContent("memory_documents"),
       },
       {
         model: "MemoryRevision",
@@ -319,8 +343,18 @@ export const ROW_SECURITY_POLICIES: readonly PolicyDefinition[] = Object.freeze(
         scope: "tenant",
         tenantPredicate: belongs("computers", "c", 'computer_execution_leases."computerId"'),
       },
-      { model: "Artifact", table: "artifacts", scope: "tenant", tenantPredicate: local() },
-      { model: "UsageRecord", table: "usage_records", scope: "tenant", tenantPredicate: local() },
+      {
+        model: "Artifact",
+        table: "artifacts",
+        scope: "tenant",
+        tenantPredicate: privateContent("artifacts"),
+      },
+      {
+        model: "UsageRecord",
+        table: "usage_records",
+        scope: "tenant",
+        tenantPredicate: all(local(), own()),
+      },
       {
         model: "NotificationPreference",
         table: "notification_preferences",

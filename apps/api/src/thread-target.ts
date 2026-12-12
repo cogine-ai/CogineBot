@@ -59,9 +59,11 @@ import {
   IsolationError,
   linkOwnerMessageToWork,
   loadThreadAttention,
+  lockMemberGrant,
   lockOwnedGroup,
   lockRoutineRetryThread,
   lockSpaceModelSelection,
+  openMemberChat,
   Prisma,
   resolveOwnerMessageWork,
   revokePendingRoutineRetries,
@@ -88,7 +90,11 @@ export type ThreadTarget =
       kind: "bot";
       botId: string;
       threadId: string;
-      bot: Awaited<ReturnType<ReturnType<typeof createRepos>["getBot"]>>;
+      bot: Pick<
+        Awaited<ReturnType<ReturnType<typeof createRepos>["getBot"]>>,
+        "id" | "name" | "computer"
+      >;
+      memberGrant?: string;
     }
   | {
       kind: "group";
@@ -348,6 +354,29 @@ async function lockAndLoadGroupMembers(
   }));
 }
 
+/** Only chat and file operations may open a member thread. Management keeps the owner lookup. */
+export async function resolveChatTarget(
+  prisma: PrismaClient,
+  actor: Actor,
+  input: { botId?: string; groupId?: string },
+  options: { includeArchived?: boolean } = {},
+): Promise<ThreadTarget> {
+  try {
+    return await resolveThreadTarget(prisma, actor, input, options);
+  } catch (error) {
+    if (!(error instanceof IsolationError) || !input.botId) throw error;
+    const { bot, thread } = await openMemberChat(prisma, actor, input.botId);
+    if (!thread.memberGrant) throw new IsolationError();
+    return {
+      kind: "bot",
+      botId: bot.id,
+      threadId: thread.id,
+      memberGrant: thread.memberGrant,
+      bot: { id: bot.id, name: bot.name, computer: null },
+    };
+  }
+}
+
 export async function resolveThreadTarget(
   prisma: PrismaClient,
   actor: Actor,
@@ -423,13 +452,16 @@ export async function threadSnapshot(
         async (tx) => {
           const [cleanupState] = await tx.$queryRaw<
             Array<{
+              memberGrant: string | null;
               memoryCleanupUnconfirmed: boolean;
               memoryCleanupIntents: Prisma.JsonValue;
               historyCompactionGeneration: number;
             }>
           >`
-            SELECT id, "memoryCleanupUnconfirmed", "memoryCleanupIntents", "historyCompactionGeneration" FROM threads WHERE id = ${target.threadId} FOR SHARE
+            SELECT id, "memberGrant", "memoryCleanupUnconfirmed", "memoryCleanupIntents", "historyCompactionGeneration" FROM threads WHERE id = ${target.threadId} FOR SHARE
           `;
+          if (target.memberGrant && cleanupState?.memberGrant !== target.memberGrant)
+            throw new IsolationError();
           const [messagePage, last, waitingRun, busyOrFailed, quotaRuns, poolRuns, attention] =
             await Promise.all([
               loadMessagePage(tx, target.threadId, undefined, THREAD_MESSAGE_PAGE_SIZE),
@@ -565,6 +597,7 @@ export async function threadSnapshot(
     return {
       botId: target.botId,
       threadId: target.threadId,
+      ...(target.memberGrant && { memberGrant: target.memberGrant }),
       ...(core.cleanupUnconfirmed ? { memoryCleanupUnconfirmed: true as const } : {}),
       memoryCleanupPending: core.cleanupPending,
       clearGeneration: core.clearGeneration,
@@ -584,7 +617,9 @@ export async function threadSnapshot(
       attentionMessageId: core.attention.get(target.threadId)?.attentionMessageId ?? null,
       answerableApprovalMessageIds:
         core.attention.get(target.threadId)?.answerableApprovalMessageIds ?? [],
-      computer: toComputerStatus(target.botId, target.bot.computer, busyBotName, deps.sandbox),
+      ...(!target.memberGrant && {
+        computer: toComputerStatus(target.botId, target.bot.computer, busyBotName, deps.sandbox),
+      }),
     };
   }
 
@@ -1047,7 +1082,7 @@ export async function threadImageInputStatus(
   const replyQuestion =
     reply && parsed.success ? pendingQuestionReply(reply, parsed.data) : undefined;
   const linkedWork =
-    target.kind === "bot" && !replyQuestion && input.text?.trim()
+    target.kind === "bot" && !target.memberGrant && !replyQuestion && input.text?.trim()
       ? await resolveOwnerMessageWork(
           deps.prisma,
           { spaceId: actor.spaceId, userId: actor.userId },
@@ -1125,6 +1160,17 @@ export async function sendThreadMessage(
 
   const commit = () =>
     deps.prisma.$transaction(async (tx) => {
+      if (target.kind === "bot" && target.memberGrant) {
+        await lockMemberGrant(tx, actor, target.threadId, target.memberGrant);
+        if (
+          input.mentions?.length ||
+          input.pageContext ||
+          input.fromPage ||
+          callId ||
+          createRoutineRuns
+        )
+          throw new IsolationError();
+      }
       const pageContext = await resolveSendPageContext(tx, actor, target, input.pageContext);
       const ownerText = input.text ?? "";
       const composedText = pageContext
@@ -1234,7 +1280,7 @@ export async function sendThreadMessage(
         const imageRuns = needsImageAdmission ? await loadActiveRuns() : undefined;
         const workScope = { spaceId: actor.spaceId, userId: actor.userId };
         const selectWork = (runs: ImageAdmissionRun[]) =>
-          ownerText.trim()
+          !target.memberGrant && ownerText.trim()
             ? resolveOwnerMessageWork(tx, workScope, {
                 text: ownerText,
                 replyRunId,
@@ -1378,10 +1424,12 @@ export async function sendThreadMessage(
           });
           return { message, runs: answered, eventSeq: event.seq, routineRuns };
         }
-        const active = selectHeldRun(
-          linkedWork ? activeRuns.filter((run) => linkedWork.runIds.has(run.id)) : activeRuns,
-          true,
-        );
+        const active = target.memberGrant
+          ? undefined
+          : selectHeldRun(
+              linkedWork ? activeRuns.filter((run) => linkedWork.runIds.has(run.id)) : activeRuns,
+              true,
+            );
         if (active) {
           await tx.steeringMessage.create({
             data: {
@@ -1447,6 +1495,7 @@ export async function sendThreadMessage(
             userId: actor.userId,
             status: "queued",
             trigger: "user",
+            ...(target.memberGrant && { memberGrant: target.memberGrant }),
             clientNonce: sendRunClientNonce(input.clientNonce, message.id),
             sourceMessageId: message.id,
             ...(modelPin ? { ...modelPin, modelPinned: true } : {}),
@@ -1729,7 +1778,9 @@ export async function reactToThreadMessage(
   },
 ) {
   return deps.prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM threads WHERE id = ${target.threadId} FOR UPDATE`;
+    if (target.kind === "bot" && target.memberGrant)
+      await lockMemberGrant(tx, actor, target.threadId, target.memberGrant);
+    else await tx.$queryRaw`SELECT id FROM threads WHERE id = ${target.threadId} FOR UPDATE`;
     const parent = await tx.message.findFirst({
       where: { id: input.messageId, threadId: target.threadId },
       select: { id: true },
@@ -1781,7 +1832,9 @@ export async function stopThreadRuns(
 ) {
   const stopped = await deps.prisma.$transaction(async (tx) => {
     await lockRoutineRetryThread(tx, target.threadId);
-    await tx.$queryRaw`SELECT id FROM threads WHERE id = ${target.threadId} FOR UPDATE`;
+    if (target.kind === "bot" && target.memberGrant)
+      await lockMemberGrant(tx, actor, target.threadId, target.memberGrant);
+    else await tx.$queryRaw`SELECT id FROM threads WHERE id = ${target.threadId} FOR UPDATE`;
     await revokePendingRoutineRetries(tx, { spaceId: actor.spaceId, threadId: target.threadId });
     const cancelled = await tx.run.updateManyAndReturn({
       where: {
@@ -1959,6 +2012,7 @@ export async function setThreadUnreadState(
       id: target.threadId,
       spaceId: actor.spaceId,
       userId: actor.userId,
+      ...(target.kind === "bot" && target.memberGrant && { memberGrant: target.memberGrant }),
       unread: { not: unread },
     },
     data: { unread },

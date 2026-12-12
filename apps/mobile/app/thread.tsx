@@ -1154,11 +1154,13 @@ function Thread({
         query: "",
         includeEveryone: inGroup,
         currentGroupId: groupId,
-        bots: mentionBots.map((bot) => ({
-          id: bot.id,
-          name: bot.name,
-          color: bot.color,
-        })),
+        bots: mentionBots
+          .filter((bot) => bot.chatAccess?.kind !== "member")
+          .map((bot) => ({
+            id: bot.id,
+            name: bot.name,
+            color: bot.color,
+          })),
         groups: mentionGroups.map((group) => ({
           id: group.id,
           name: group.name,
@@ -1258,7 +1260,8 @@ function Thread({
     };
   }, [botId, inGroup, readOnly, showingSaved, call?.botId]);
   const speakFinishedReply = useCallback(() => {
-    if (!botId || inGroup || readOnly || !currentBot) return;
+    if (!botId || inGroup || readOnly || !currentBot || currentBot.chatAccess?.kind === "member")
+      return;
     const legacyServer = currentBot.autoSpeakInherited === undefined;
     const decision = nextAutoSpeakAction({
       botId: currentBot.id,
@@ -1408,16 +1411,18 @@ function Thread({
     let cancelled = false;
     const botNameById = new Map(mentionBots.map((bot) => [bot.id, bot.name]));
     void Promise.all(
-      mentionBots.map((bot) =>
-        rpc<Routine[]>("routines/list", { botId: bot.id })
-          .then((rows) =>
-            rows.map((routine) => ({
-              ...routine,
-              botName: botNameById.get(bot.id) ?? bot.name,
-            })),
-          )
-          .catch(() => [] as Array<Routine & { botName?: string }>),
-      ),
+      mentionBots
+        .filter((bot) => bot.chatAccess?.kind !== "member")
+        .map((bot) =>
+          rpc<Routine[]>("routines/list", { botId: bot.id })
+            .then((rows) =>
+              rows.map((routine) => ({
+                ...routine,
+                botName: botNameById.get(bot.id) ?? bot.name,
+              })),
+            )
+            .catch(() => [] as Array<Routine & { botName?: string }>),
+        ),
     ).then((lists) => {
       if (!cancelled) setMentionRoutines(lists.flat());
     });
@@ -1738,54 +1743,58 @@ function Thread({
       });
   }
 
-  const botActions = [
-    { text: t("Profile"), onPress: openBotProfile },
-    {
-      text: t("Chat settings"),
-      onPress: () =>
-        router.push({
-          pathname: "/bot-settings",
-          params: { botId: botId ?? "" },
-        }),
-    },
-    {
-      text: t("Open computer"),
-      onPress: () =>
-        router.push({
-          pathname: "/computer",
-          params: { botId: botId ?? "", name: displayName ?? t("Bot") },
-        }),
-    },
-    {
-      text: t("Clear conversation"),
-      destructive: true,
-      onPress: () =>
-        Alert.alert(
-          t("Clear conversation?"),
-          t(
-            "This removes every message and stops current work. The bot, computer, memory, and routines are kept.",
-          ),
-          [
-            { text: t("Cancel"), style: "cancel" },
-            { text: t("Clear"), style: "destructive", onPress: clearConversation },
-          ],
-        ),
-    },
-    {
-      text: t("Archive"),
-      onPress: () =>
-        void rpc("bots/archive", { botId })
-          .then(leaveBot)
-          .catch((error) =>
-            Alert.alert(t("Could not archive bot"), errorText(error, t("Try again."))),
-          ),
-    },
-    {
-      text: t("Delete…"),
-      destructive: true,
-      onPress: () => confirmDeleteBot({ id: botId ?? "", name: displayName || t("Bot") }, leaveBot),
-    },
-  ];
+  const botActions =
+    snap?.memberGrant || currentBot?.chatAccess?.kind === "member"
+      ? [{ text: t("Profile"), onPress: openBotProfile, destructive: false }]
+      : [
+          { text: t("Profile"), onPress: openBotProfile },
+          {
+            text: t("Chat settings"),
+            onPress: () =>
+              router.push({
+                pathname: "/bot-settings",
+                params: { botId: botId ?? "" },
+              }),
+          },
+          {
+            text: t("Open computer"),
+            onPress: () =>
+              router.push({
+                pathname: "/computer",
+                params: { botId: botId ?? "", name: displayName ?? t("Bot") },
+              }),
+          },
+          {
+            text: t("Clear conversation"),
+            destructive: true,
+            onPress: () =>
+              Alert.alert(
+                t("Clear conversation?"),
+                t(
+                  "This removes every message and stops current work. The bot, computer, memory, and routines are kept.",
+                ),
+                [
+                  { text: t("Cancel"), style: "cancel" },
+                  { text: t("Clear"), style: "destructive", onPress: clearConversation },
+                ],
+              ),
+          },
+          {
+            text: t("Archive"),
+            onPress: () =>
+              void rpc("bots/archive", { botId })
+                .then(leaveBot)
+                .catch((error) =>
+                  Alert.alert(t("Could not archive bot"), errorText(error, t("Try again."))),
+                ),
+          },
+          {
+            text: t("Delete…"),
+            destructive: true,
+            onPress: () =>
+              confirmDeleteBot({ id: botId ?? "", name: displayName || t("Bot") }, leaveBot),
+          },
+        ];
 
   function showBotActions() {
     if (!botId) return;
@@ -2224,7 +2233,12 @@ function Thread({
           liveSubscribed.current = true;
           refreshDelegatedApprovals.current();
           await subscribeThread(
-            { ...(groupId ? { groupId } : { botId: botId! }), includeRunActivity: true },
+            {
+              ...(groupId
+                ? { groupId }
+                : { botId: botId!, memberGrant: snapRef.current?.memberGrant }),
+              includeRunActivity: true,
+            },
             cursor,
             (event) => {
               if (
@@ -2380,6 +2394,11 @@ function Thread({
           liveSubscriptionGeneration.current !== subscriptionGeneration
         )
           break;
+        if (snapRef.current?.memberGrant) {
+          commitSnap(null);
+          router.replace("/");
+          break;
+        }
         if (!jumpScrollTarget.current && !expandedHistoryThread.current) {
           await refresh().catch(() => undefined);
         }
@@ -2398,6 +2417,7 @@ function Thread({
   useEffect(() => {
     if (
       !snap ||
+      snap.memberGrant ||
       showingSaved ||
       jumpScrollTarget.current ||
       pinnedAroundRef.current ||
@@ -3810,8 +3830,8 @@ function Thread({
           onEmptied={composerEmptied}
           key={threadKey}
           ref={composerRef}
-          agentSkills={agentSkills}
-          composerMentionTargets={composerMentionTargets}
+          agentSkills={snap?.memberGrant ? [] : agentSkills}
+          composerMentionTargets={snap?.memberGrant ? [] : composerMentionTargets}
           composerPrompt={composerPrompt}
           replyTargetId={replyTarget?.id}
           replyQuote={replyQuote}
@@ -3825,7 +3845,7 @@ function Thread({
           attachFrom={attachFrom}
           send={send}
           stop={stop}
-          startVoiceCall={startVoiceCall}
+          startVoiceCall={snap?.memberGrant ? undefined : startVoiceCall}
           onSlashAction={runSlashAction}
         />
       </View>

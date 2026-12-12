@@ -587,10 +587,32 @@ async function buildApp(
               botId: bot.id,
               signal: new AbortController().signal,
             },
-            { deleteMemories: true },
+            { deleteMemories: true, erasingAccount: true },
           ),
         ),
       );
+      await prisma.$transaction(async (tx) => {
+        const where = {
+          userId,
+          OR: [{ memberBotId: { not: null } }, { retiredMemberBotId: { not: null } }],
+        };
+        await tx.thread.updateMany({ where, data: { memberGrant: null } });
+        const files = await tx.artifact.findMany({
+          where: { userId, memberThreadId: { not: null } },
+          select: { spaceId: true, storageKey: true },
+        });
+        // Retain the storage keys for a retry if physical removal fails.
+        for (const file of files) {
+          await artifacts.remove(file.storageKey, {
+            spaceId: file.spaceId,
+            userId,
+            operationId: "erase-private-file",
+            traceId: "erase-private-file",
+            signal: new AbortController().signal,
+          });
+        }
+        await tx.thread.deleteMany({ where });
+      });
       await removePiUserSessions(env.dataDir, userId);
       await deletePushToken(env.dataDir, userId).catch((error) =>
         getLogger().error("push token removal failed", error),

@@ -61,8 +61,9 @@ export async function* streamThreadFrames({
       }
       if ("error" in frame) throw frame.error;
       if (frame.result.done) return;
-      await authorize();
       const event = await project(frame.result.value);
+      // Projection can await a database read. Check the live audience after it settles.
+      await authorize();
       if (signal.aborted) return;
       pull(frame.source);
       if (event) {

@@ -69,7 +69,7 @@ import { createPluginUninstaller } from "../plugin-uninstall.js";
 import { assertTeachingSendAllowed, createTaughtSkillsService } from "../taught-skills.js";
 import { asTenant } from "../tenant-context.js";
 import type { ThreadTarget } from "../thread-target.js";
-import { resolveThreadTarget, sendThreadMessage } from "../thread-target.js";
+import { resolveChatTarget, sendThreadMessage } from "../thread-target.js";
 import type { RouterDeps } from "./shared.js";
 import {
   assertMcpRemoteEndpoint,
@@ -580,8 +580,9 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     input: Parameters<typeof sendThreadMessage>[3] & { botId?: string; groupId?: string },
     prepareRoutines?: Parameters<typeof sendThreadMessage>[0]["prepareRoutines"],
   ) {
-    const target = await resolveThreadTarget(deps.prisma, actor, input);
-    if (target.kind === "bot") {
+    const target = await resolveChatTarget(deps.prisma, actor, input);
+    if (target.kind === "bot" && target.memberGrant && prepareRoutines) throw new IsolationError();
+    if (target.kind === "bot" && !target.memberGrant) {
       await assertTeachingSendAllowed(deps.prisma, actor.spaceId, target.botId);
     }
     return sendThreadMessage(

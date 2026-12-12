@@ -76,7 +76,18 @@ export const AgentSecretInputSchema = z.object({
 });
 export type AgentSecretInput = z.infer<typeof AgentSecretInputSchema>;
 
+export const ChatAccessSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("creator"), shared: z.boolean(), revision: z.string() }),
+  z.object({
+    kind: z.literal("member"),
+    grant: Id,
+    canWithdraw: z.boolean(),
+    revision: z.string(),
+  }),
+]);
+
 export const BotSchema = z.object({
+  chatAccess: ChatAccessSchema.optional(),
   id: Id,
   spaceId: Id,
   name: z.string(),
@@ -252,6 +263,7 @@ export type RestoreBotSectionInput = z.infer<typeof RestoreBotSectionInput>;
  * those bots access to the currently active space.
  */
 export const SpaceBotSchema = BotSchema.pick({
+  chatAccess: true,
   id: true,
   spaceId: true,
   name: true,
@@ -1262,6 +1274,7 @@ export const ThreadMessagePageSchema = z.object({
 export type ThreadMessagePage = z.infer<typeof ThreadMessagePageSchema>;
 
 export const ThreadSnapshotSchema = z.object({
+  memberGrant: Id.optional(),
   threadId: Id,
   /** A prior external cleanup could not be confirmed; omission is not deletion proof. */
   memoryCleanupUnconfirmed: z.literal(true).optional(),

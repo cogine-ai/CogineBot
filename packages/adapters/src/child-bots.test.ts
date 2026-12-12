@@ -45,6 +45,7 @@ const fsHooks = vi.hoisted(() => ({
 
 vi.mock("@rakazo/db", async (importOriginal) => ({
   ...(await importOriginal<typeof dbModule>()),
+  prepareMemberChatsForBotDeletion: vi.fn(async () => undefined),
   deletePageShareSecrets: vi.fn(async () => undefined),
   runAsSystemInTransaction: vi.fn(async (_tx, _reason, work) => work()),
 }));
