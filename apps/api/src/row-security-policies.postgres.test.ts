@@ -3072,6 +3072,49 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     expect(await catalog()).toEqual(before);
   });
 
+  it("upgrades protected Space policies and rejects modified tenant rules", async () => {
+    const migration = await readFile(
+      new URL(
+        "../../../packages/db/prisma/migrations/20261212020000_member_chat_policies/migration.sql",
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    const expected = await catalog();
+    const connection = await owner.pool.connect();
+    const restoreSpacePredicate = (table: string) =>
+      `ALTER POLICY ${escapeIdentifier(`${table}_tenant`)} ON public.${escapeIdentifier(table)}
+         USING ("spaceId" = NULLIF(current_setting('app.space_id', true), ''))`;
+    try {
+      const tables = [
+        "threads",
+        "events",
+        "tasks",
+        "runs",
+        "artifacts",
+        "memory_documents",
+        "usage_records",
+      ];
+      await connection.query(tables.map(restoreSpacePredicate).join(";"));
+      await expect(verifyRuntimeDatabase(runtime!.prisma)).rejects.toThrow("policies");
+      await connection.query("ALTER POLICY threads_tenant ON public.threads USING (false)");
+      const restricted = await catalog();
+      await expect(connection.query(migration)).rejects.toThrow("expected Space tenant policies");
+      await connection.query("ROLLBACK");
+      expect(await catalog()).toEqual(restricted);
+      await connection.query(restoreSpacePredicate("threads"));
+      await connection.query(migration);
+      expect(await catalog()).toEqual(expected);
+      await expect(verifyRuntimeDatabase(runtime!.prisma)).resolves.toMatchObject({
+        connectionEnforced: true,
+      });
+    } finally {
+      await connection.query("ROLLBACK");
+      connection.release();
+      await applyRowSecurityPolicies(databaseUrl!, runtimeUrl);
+    }
+  });
+
   it("restricts private chats and their contents to the current grant, including for a Space owner", async () => {
     const botId = id("bot-a");
     const threadId = id("member-chat");
