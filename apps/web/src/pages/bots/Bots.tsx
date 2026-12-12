@@ -212,15 +212,6 @@ function Floor({
       current.set(key, ride);
     }
   const moving = [...current.values()];
-  const hidden = new Set(
-    moving.flatMap((r) =>
-      r.event.kind === "handoff" &&
-      r.event.itemId &&
-      !data.questions.some((q) => q.itemId === r.event.itemId)
-        ? [r.event.itemId]
-        : [],
-    ),
-  );
   const parked = waiting.filter((e) => !moving.some((r) => r.event.id === e.id));
   const turning = waiting.filter(
     (e) => !moving.some((r) => r.event.id === e.id && now < r.start + r.load),
@@ -257,7 +248,6 @@ function Floor({
                     selected={selected}
                     replay={replay}
                     select={select}
-                    hidden={hidden}
                     parked={parked.filter((e) => e.to === bot.id)}
                   />
                 </div>

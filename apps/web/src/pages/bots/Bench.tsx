@@ -2,7 +2,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { BotExchange, BotWorkbench } from "@rakazo/contracts";
 import { BotAvatar, cn } from "@rakazo/ui-web";
 import { Check, Flag, Mail, Pause } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useKindLabel } from "./Detail";
 import type { Position, Question } from "./flow";
 import { contacts, ink } from "./flow";
@@ -16,7 +16,6 @@ export function Bench({
   data,
   events,
   parked,
-  hidden,
   select,
   selected,
   replay,
@@ -25,7 +24,6 @@ export function Bench({
   data: BotWorkbench;
   events: BotExchange[];
   parked: BotExchange[];
-  hidden: Set<string>;
   select: (id: string) => void;
   selected?: string;
   replay: boolean;
@@ -33,8 +31,16 @@ export function Bench({
   const { t } = useLingui();
   const label = useKindLabel();
   const [hover, setHover] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
   const find = (id: string) => data.bots.find((b) => b.id === id)!;
   const asks = data.questions.filter((q) => q.botId === bot.id);
+  const waiting = new Map<string, string[]>();
+  for (const event of events) {
+    if (!event.waiting || event.from !== bot.id || !event.itemId) continue;
+    const peers = waiting.get(event.itemId) ?? [];
+    if (!peers.includes(event.to)) peers.push(event.to);
+    waiting.set(event.itemId, peers);
+  }
   const replies = new Set(
     events
       .filter((event) => event.kind === "result" && event.requestId && event.from !== bot.id)
@@ -45,7 +51,7 @@ export function Bench({
       .filter((q) => !q.itemId)
       .map((q) => ({ id: q.messageId, title: questionText(q), waiting: true, paused: false })),
     ...data.items
-      .filter((item) => item.botId === bot.id && !hidden.has(item.id))
+      .filter((item) => item.botId === bot.id)
       .map((item) => ({
         id: item.id,
         title: item.title,
@@ -56,6 +62,10 @@ export function Bench({
   return (
     <section
       aria-label={bot.name}
+      onMouseLeave={() => setHover(false)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setHover(false);
+      }}
       className="absolute flex h-[164px] w-[212px] -translate-x-1/2 flex-col rounded-2xl border border-border bg-muted px-2 pb-2 shadow-[0_5px_0_var(--border)]"
       style={{ left: bot.x, ...(bot.top ? { bottom: "100%" } : { top: "100%" }) }}
     >
@@ -63,9 +73,13 @@ export function Bench({
         type="button"
         className="flex h-10 shrink-0 items-center gap-2 px-1.5 text-sm font-semibold"
         onMouseEnter={() => setHover(true)}
-        onMouseLeave={() => setHover(false)}
-        onFocus={() => setHover(true)}
-        onBlur={() => setHover(false)}
+        onMouseLeave={() => {
+          const list = listRef.current;
+          if (list && list.scrollHeight <= list.clientHeight) setHover(false);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") setHover(false);
+        }}
         onClick={() => setHover(true)}
       >
         <BotAvatar identity={bot.id} color={bot.color} size={25} />
@@ -74,7 +88,11 @@ export function Bench({
           <span className="ms-auto font-normal text-xs text-muted-foreground">{cards.length}</span>
         )}
       </button>
-      <div className="rk-scroll flex-1 overflow-auto">
+      <div
+        ref={listRef}
+        key={hover ? "contacts" : "items"}
+        className="rk-scroll flex-1 overflow-auto"
+      >
         {hover ? (
           <div className="grid grid-cols-2 gap-2 px-1 text-xs">
             {[true, false].map((outgoing) => {
@@ -84,13 +102,15 @@ export function Bench({
                 outgoing,
               );
               return (
-                <div key={String(outgoing)}>
+                <div key={String(outgoing)} className="min-w-0">
                   <p className="mb-1 text-muted-foreground">{outgoing ? t`Asked` : t`Asked by`}</p>
                   {list.length === 0 && <Trans>No one</Trans>}
                   {list.map(([id, count]) => (
                     <div className="flex items-center gap-1 py-1" key={id}>
                       <BotAvatar identity={id} color={find(id).color} size={16} />
-                      <span className="truncate">{find(id).name}</span>
+                      <span className="truncate" title={find(id).name}>
+                        {find(id).name}
+                      </span>
                       <b className="ms-auto">{count}×</b>
                     </div>
                   ))}
@@ -128,8 +148,27 @@ export function Bench({
               <span className="truncate" title={card.title}>
                 {card.title}
               </span>
+              {waiting.has(card.id) && (
+                <span className="ms-auto flex shrink-0 items-center gap-1 text-xs">
+                  {waiting
+                    .get(card.id)
+                    ?.slice(0, 2)
+                    .map((id) => (
+                      <span key={id} title={t`Waiting on ${find(id).name}`}>
+                        <BotAvatar identity={id} color={find(id).color} size={17} />
+                      </span>
+                    ))}
+                  {waiting.get(card.id)!.length > 2 && (
+                    <span>+{waiting.get(card.id)!.length - 2}</span>
+                  )}
+                </span>
+              )}
               {replies.has(card.id) && (
-                <Check className="ms-auto shrink-0" size={14} aria-label={t`Reply received`} />
+                <Check
+                  className={cn("shrink-0", !waiting.has(card.id) && "ms-auto")}
+                  size={14}
+                  aria-label={t`Reply received`}
+                />
               )}
             </button>
           ))

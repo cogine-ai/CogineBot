@@ -73,7 +73,7 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("Bots
       const progress = await readWorkbench(prisma, scope, "UTC");
       expect(progress.exchanges).toHaveLength(2);
       expect(progress.exchanges.find((e) => e.id === request.id)?.waiting).toBe(true);
-      await send(b, a, 1, "result", request.id);
+      const result = await send(b, a, 1, "result", request.id);
       const after = await readWorkbench(prisma, scope, "UTC");
       expect(after.exchanges.filter((e) => e.kind === "request")).toMatchObject([
         { waiting: false },
@@ -82,6 +82,16 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("Bots
       expect(
         (await readWorkbench(prisma, { spaceId, userId: member }, "UTC")).exchanges,
       ).toHaveLength(1);
+      // A stale waiting receipt must not resurrect a settled request at midnight.
+      const yesterday = new Date(Date.parse(after.dayStart) - 60000);
+      const pending = await send(a, b, 2);
+      await prisma.message.updateMany({
+        where: { id: { in: [request.id, result.id, pending.id] } },
+        data: { createdAt: yesterday },
+      });
+      const nextDay = await readWorkbench(prisma, scope, "UTC");
+      expect(nextDay.exchanges.filter((e) => e.waiting).map((e) => e.id)).toEqual([pending.id]);
+      expect(nextDay.exchanges.some((e) => e.id === result.id)).toBe(false);
     } finally {
       await prisma.organization.deleteMany({ where: { id: spaceId } });
       await prisma.user.deleteMany({ where: { id: { in: [owner, member] } } });

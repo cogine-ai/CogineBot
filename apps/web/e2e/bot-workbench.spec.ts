@@ -43,7 +43,10 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await expect(source.getByText("Pin messages")).toBeVisible();
   await expect(target.getByText("Search suggestions")).toBeVisible();
   await captureScreenshot(page, testInfo, "bot-workbench-overview");
-  await source.getByText("Pin messages").click();
+  await source.getByRole("button", { name: /Milo/ }).focus();
+  await page.keyboard.press("Tab");
+  await expect(source.getByRole("button", { name: "Pin messages" })).toBeFocused();
+  await page.keyboard.press("Enter");
   await expect(page.getByRole("complementary").getByText("Pin messages")).toBeVisible();
   await expect(target).toHaveCount(0);
   await page.getByRole("complementary").getByRole("button", { name: "Close panel" }).click();
@@ -52,8 +55,10 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
     itemId: items[0]!.id,
     toBotId: bots[4]!.id,
   });
-  await expect(target.getByText("Pin messages")).toBeVisible();
+  await expect(page.locator('[data-ride="handoff"]')).toBeVisible();
+  await expect(target.getByText("Pin messages")).toBeVisible({ timeout: 2000 });
   await expect(source.getByText("Pin messages")).toHaveCount(0);
+  await captureScreenshot(page, testInfo, "bot-workbench-transfer");
   await page.reload();
   await target.getByText("Pin messages").click();
   await expect(page.getByText("Reassigned by owner")).toHaveCount(1);

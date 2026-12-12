@@ -127,7 +127,15 @@ async function readExchanges(tx: Prisma.TransactionClient, scope: Scope, start: 
       AND i."botId"=COALESCE(q."botId",s.id)
     WHERE m.role='bot' AND m.blocks->0->>'kind'='bot_message_sent'
       AND (m."createdAt">=${start} OR (m.blocks->0->>'deliveryStatus'='waiting_peer'
-        AND m.blocks->0->>'intent' IN ('request','question') AND m.blocks->0->>'handoff' IS DISTINCT FROM 'true'))
+        AND m.blocks->0->>'intent' IN ('request','question') AND m.blocks->0->>'handoff' IS DISTINCT FROM 'true'
+        AND NOT EXISTS (
+          SELECT 1 FROM messages prior
+          WHERE prior."threadId"=d.thread AND prior."botId"=d.id AND prior.role='bot'
+            AND prior."createdAt"<${start} AND prior.blocks->0->>'kind'='bot_message_sent'
+            AND prior.blocks->0->>'intent'='result' AND prior.blocks->0->>'toBotId'=s.id
+            AND prior.blocks->0->>'handoff' IS DISTINCT FROM 'true'
+            AND prior.blocks->0->>'requestReceiptId'=m.id
+        )))
     ORDER BY m."createdAt",m.seq,m.id
   `;
   const exchanges: BotExchange[] = [];
