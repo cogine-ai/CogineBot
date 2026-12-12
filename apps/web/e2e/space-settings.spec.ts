@@ -727,7 +727,7 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     const who = page.getByLabel("Who can chat");
     await who.selectOption("team");
     await expect(page.getByText("Share with Space members?")).toBeVisible();
-    await captureScreenshot(page, testInfo, "member-private-chat-review");
+    await captureScreenshot(page, testInfo, "space-member-private-chat-review");
     await page
       .getByTestId("bot-settings")
       .getByRole("button", { name: "Cancel", exact: true })
@@ -751,7 +751,7 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await expect(member.getByText("My chat", { exact: true })).toBeVisible();
     await expect(member.getByLabel("Who can chat")).toHaveCount(0);
     await expect(member.getByRole("button", { name: "Turn off team access" })).toHaveCount(0);
-    await captureScreenshot(member, testInfo, "member-private-chat-profile");
+    await captureScreenshot(member, testInfo, "space-member-private-chat-profile");
     await who.selectOption("private");
     await page.getByRole("button", { name: "Turn off", exact: true }).click();
     await expect(member.locator(`[data-roster-bot-id="${botId}"]`)).toHaveCount(0);
@@ -767,7 +767,7 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await expect(page.getByTestId("bot-settings-trigger")).toContainText("Research");
     await page.getByTestId("bot-settings-trigger").click();
     await page.getByRole("button", { name: "Turn off team access", exact: true }).click();
-    await captureScreenshot(page, testInfo, "member-private-chat-owner-withdrawal");
+    await captureScreenshot(page, testInfo, "space-member-private-chat-owner-withdrawal");
     await page.getByRole("button", { name: "Turn off", exact: true }).click();
     await expect(page.locator(`[data-roster-bot-id="${peer.id}"]`)).toHaveCount(0);
   } finally {
