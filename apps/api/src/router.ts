@@ -1695,11 +1695,11 @@ export function createRouter(deps: RouterDeps) {
     ...createApprovalRoutes(bindings),
     artifacts: {
       list: authed.artifacts.list.handler(async ({ context, input }) => {
-        await resolveChatTarget(deps.prisma, context.actor, input);
         const rows = await deps.prisma.artifact.findMany({
           where: {
             ...visibleMemberContent,
             botId: input.botId,
+            bot: { archivedAt: null },
             groupId: null,
             spaceId: context.actor.spaceId,
             userId: context.actor.userId,
@@ -1719,8 +1719,6 @@ export function createRouter(deps: RouterDeps) {
         }));
       }),
       listSpace: authed.artifacts.listSpace.handler(async ({ context, input }) => {
-        if (input.botId)
-          await resolveChatTarget(deps.prisma, context.actor, input, { includeArchived: true });
         try {
           return await listSpaceArtifacts(deps, context.actor, input);
         } catch (error) {
@@ -1768,16 +1766,10 @@ export function createRouter(deps: RouterDeps) {
             contextBotId,
           });
         }
-        await resolveChatTarget(deps.prisma, context.actor, input, { includeArchived: true });
-        try {
-          return await getOwnedArtifact(deps, context.actor, {
-            botId: input.botId!,
-            artifactId: input.artifactId,
-          });
-        } catch (error) {
-          if (error instanceof IsolationError) throw error;
-          throw error;
-        }
+        return getOwnedArtifact(deps, context.actor, {
+          botId: input.botId!,
+          artifactId: input.artifactId,
+        });
       }),
       getById: authed.artifacts.getById.handler(async ({ context, input }) => {
         return getSpaceArtifactById(deps, context.actor, input);

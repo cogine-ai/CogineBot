@@ -119,39 +119,42 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     owner = await call<Actor>("me");
     memberCookie = await signup();
     member = await call<Actor>("me", {}, memberCookie);
+    await addMember(member.userId);
+  });
+  async function addMember(userId: string) {
     const space = await handles.prisma.space.findUniqueOrThrow({ where: { id: owner.spaceId } });
     if (
       !(await handles.prisma.member.findFirst({
-        where: { organizationId: space.organizationId, userId: member.userId },
+        where: { organizationId: space.organizationId, userId },
       }))
     ) {
       await handles.prisma.member.create({
         data: {
           id: randomUUID(),
           organizationId: space.organizationId,
-          userId: member.userId,
+          userId,
           role: "owner",
           createdAt: new Date(),
         },
       });
     }
     await handles.prisma.spaceMember.upsert({
-      where: { spaceId_userId: { spaceId: space.id, userId: member.userId } },
+      where: { spaceId_userId: { spaceId: space.id, userId } },
       create: {
         id: randomUUID(),
         spaceId: space.id,
         organizationId: space.organizationId,
-        userId: member.userId,
+        userId,
         role: "member",
         createdAt: new Date(),
       },
       update: { role: "member" },
     });
     await handles.prisma.session.updateMany({
-      where: { userId: member.userId },
+      where: { userId },
       data: { activeOrganizationId: space.organizationId },
     });
-  });
+  }
   afterAll(async () => {
     await handles?.stop();
     if (dataDir) await rm(dataDir, { recursive: true, force: true });
@@ -288,7 +291,15 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     ).toBe(false);
     expect((await request("threads/get", target, memberCookie, owner.spaceId)).ok).toBe(false);
     await publish(true);
+    // File reads must not renew a withdrawn chat grant, even after republication.
+    expect(await memberCall("artifacts/list", target)).toEqual([]);
+    expect(await memberCall("artifacts/listSpace", target)).toMatchObject({ items: [] });
+    expect(
+      (await request("artifacts/get", { botId, artifactId: file.id }, memberCookie, owner.spaceId))
+        .ok,
+    ).toBe(false);
     const restored = await open();
+    expect(await memberCall("artifacts/list", target)).toMatchObject([{ id: file.id }]);
     expect(restored.threadId).toBe(first.threadId);
     expect(restored.messages).toEqual(reply.messages);
     expect(restored.memberGrant).not.toBe(first.memberGrant);
@@ -305,6 +316,48 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     await publish(false);
     expect((await request("bots/remove", { botId, deleteMemories: true })).ok).toBe(false);
     expect(await handles.prisma.message.count({ where: { threadId: first.threadId } })).toBe(2);
+  }, 30_000);
+
+  it("keeps the same bot memory path separate for two non-creator accounts", async () => {
+    const otherCookie = await signup();
+    const other = await call<Actor>("me", {}, otherCookie);
+    await addMember(other.userId);
+    const { id: botId } = await createQuietBot("Shared assistant");
+    const bot = await call<Bot>("bots/get", { botId });
+    await call("bots/setTeamAccess", { botId, shared: true, revision: bot.chatAccess!.revision });
+    const accounts = [
+      { cookie: memberCookie, preference: "short sentences" },
+      { cookie: otherCookie, preference: "long paragraphs" },
+    ];
+    const runs = await Promise.all(
+      accounts.map(({ cookie, preference }) =>
+        call<{ runId: string }>(
+          "threads/send",
+          { botId, text: `Remember my preference for ${preference}`, clientNonce: randomUUID() },
+          cookie,
+          owner.spaceId,
+        ),
+      ),
+    );
+    await expectCompleted(runs.map((run) => run.runId));
+    const sessions = await Promise.all(
+      accounts.map(async ({ cookie, preference }, i) => {
+        const chat = await call<ThreadSnapshot>("threads/get", { botId }, cookie, owner.spaceId);
+        const docs = await call<{ id: string; path: string; content: string }[]>(
+          "memory/list",
+          { botId },
+          cookie,
+          owner.spaceId,
+        );
+        expect(docs).toMatchObject([
+          { path: "MEMORY.md", content: expect.stringContaining(preference) },
+        ]);
+        expect(JSON.stringify([chat.messages, docs])).not.toContain(accounts[1 - i]!.preference);
+        return { thread: chat.threadId, memory: docs[0]!.id };
+      }),
+    );
+    expect(sessions[0]!.thread).not.toBe(sessions[1]!.thread);
+    expect(sessions[0]!.memory).not.toBe(sessions[1]!.memory);
   }, 30_000);
 
   it("lets a Space owner withdraw a teammate's grant without editing the bot or reading their chat", async () => {

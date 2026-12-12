@@ -186,6 +186,7 @@ export async function executeMemberTurn(
     .filter(Boolean)
     .join("\n\n");
   await authorize();
+  const scripted = deps.runtime.describe().capabilities.scripted;
   let text = "";
   for await (const event of deps.runtime.run(
     {
@@ -206,17 +207,18 @@ export async function executeMemberTurn(
       tools,
       currentTurnImages,
       onUsage,
-      executeTool,
+      executeTool: scripted ? undefined : executeTool,
     },
     context,
   )) {
     if (event.type === "text") text += event.text;
     if (event.type === "done" && event.text) text = event.text;
-    if (event.type === "tool") await executeTool(event.name, event.args, event.executionId);
+    if (scripted && event.type === "tool")
+      await executeTool(event.name, event.args, event.executionId);
     if (event.type === "usage" && !event.accounted) await onUsage(event);
   }
   await authorize();
-  if (deps.runtime.describe().capabilities.scripted) {
+  if (scripted) {
     for (const [index, turn] of inferScript(messageText(blocks)).entries()) {
       for (const [i, mem] of (turn.memory ?? []).entries()) {
         if (mem.scope === "bot")

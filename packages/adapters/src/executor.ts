@@ -179,6 +179,7 @@ import {
   historyGrantWhere,
   historyMyChatsAllowed,
   InvalidSpaceNameError,
+  IsolationError,
   isDatabaseUnavailable,
   isDirectPeerRun,
   loadRunHistoryMessages,
@@ -2269,14 +2270,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
             resolveModel,
             { owner: workerId, fence },
             signal,
-          ).catch((error: unknown) => ({
-            outcome: "failed" as const,
-            error:
+          ).catch((error: unknown) => {
+            if (
               error instanceof UnavailableModelForAuthError ||
               (error instanceof Error && error.message === MISSING_MODEL_MESSAGE)
-                ? error.message
-                : "Could not complete this private chat.",
-          }));
+            )
+              return { outcome: "failed" as const, error: error.message };
+            if (!signal.aborted && !(error instanceof IsolationError)) {
+              // Provider messages can contain private prompts and file contents.
+              getLogger().warn("run.member_turn_failed", {
+                "run.id": runId,
+                "error.type": error instanceof Error ? error.constructor.name : typeof error,
+              });
+            }
+            return { outcome: "failed" as const, error: "Could not complete this private chat." };
+          });
           const finished = await deps.events.finalizeRun({
             spaceId: run.spaceId,
             threadId: run.threadId,

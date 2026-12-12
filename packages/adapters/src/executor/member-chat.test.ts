@@ -14,7 +14,7 @@ const run = {
   sourceMessageId: "message",
 };
 
-function fixture(disabledBuiltinTools: string[] = []) {
+function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
   const grant = vi.fn(
     async (): Promise<{ memberBotId: string } | null> => ({ memberBotId: run.botId }),
   );
@@ -33,7 +33,10 @@ function fixture(disabledBuiltinTools: string[] = []) {
     instructions: "Use short replies.",
     disabledBuiltinTools,
   };
-  const execute = (during: (input: AgentRunRequest) => Promise<void>) => {
+  const execute = (
+    during: (input: AgentRunRequest) => Promise<void>,
+    events: { name: string; args: Record<string, unknown>; executionId: string }[] = [],
+  ) => {
     const deps = {
       secrets: [],
       prisma: {
@@ -51,9 +54,10 @@ function fixture(disabledBuiltinTools: string[] = []) {
       artifacts: { get: async () => Buffer.from("Text") },
       memory: { read, commit },
       runtime: {
-        describe: () => ({ capabilities: { scripted: false } }),
+        describe: () => ({ capabilities: { scripted } }),
         async *run(input: AgentRunRequest) {
           await during(input);
+          for (const event of events) yield { type: "tool", ...event };
           yield { type: "text", text: "Reply" };
         },
       },
@@ -98,6 +102,28 @@ describe("private member execution", () => {
     await f.execute(async (input) => {
       expect(input.instructions).toContain("Use detailed answers.");
     });
+  });
+  it("does not replay runtime notifications, including a rejected memory request", async () => {
+    const f = fixture();
+    const read = { name: "read_file", args: { path: "notes.txt" }, executionId: "read" };
+    await f.execute(
+      async (input) => {
+        await input.executeTool!(read.name, read.args, read.executionId);
+      },
+      [read, { name: "remember", args: {}, executionId: "rejected" }],
+    );
+    expect(f.file).toHaveBeenCalledTimes(1);
+    expect(f.commit).not.toHaveBeenCalled();
+  });
+  it("executes scripted tool events once without registering a callback", async () => {
+    const f = fixture([], true);
+    await f.execute(
+      async (input) => {
+        expect(input.executeTool).toBeUndefined();
+      },
+      [{ name: "read_file", args: { path: "notes.txt" }, executionId: "read" }],
+    );
+    expect(f.file).toHaveBeenCalledTimes(1);
   });
   it("honors disabled tools even when a runtime invokes one directly", async () => {
     const f = fixture(["remember"]);

@@ -18,7 +18,7 @@ import {
 import type { Prisma, PrismaClient } from "./client.js";
 import type { ComputerMode } from "./computers.js";
 import { ComputerLimitError, ensureComputerRecord, parseComputerMode } from "./computers.js";
-import { chatAudience, chatRevision, openMemberChat } from "./member-chats.js";
+import { chatAudience, chatRevision, ensureMemberChat } from "./member-chats.js";
 import { createThreadMessageInTransaction } from "./messages.js";
 import { isInteractiveTransaction, runAsSystem, runAsSystemInTransaction } from "./row-security.js";
 import { BotSectionNameConflictError, IsolationError } from "./scope.js";
@@ -719,7 +719,7 @@ export function createRepos(prisma: PrismaClient) {
       const missing = shared.filter((bot) => !memberThreads.has(bot.id));
       for (const bot of missing) {
         try {
-          await openMemberChat(prisma, actor, bot.id);
+          await ensureMemberChat(prisma, actor, bot.id);
         } catch (error) {
           // Sharing may have ended since discovery. Omit that bot without losing the roster.
           if (!(error instanceof IsolationError)) throw error;

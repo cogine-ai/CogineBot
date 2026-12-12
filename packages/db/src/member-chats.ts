@@ -139,7 +139,12 @@ export async function openMemberChat(prisma: PrismaClient, viewer: Viewer, botId
     },
     include: { memberBot: { select: sharedFields } },
   });
-  if (live?.memberBot && live.memberGrant) return { bot: live.memberBot, thread: live };
+  if (live?.memberBot && live.memberGrant)
+    return { bot: live.memberBot, thread: live, memberGrant: live.memberGrant };
+  return ensureMemberChat(prisma, viewer, botId);
+}
+
+export async function ensureMemberChat(prisma: PrismaClient, viewer: Viewer, botId: string) {
   return runAsSystem("open the caller's own chat with a published bot", () =>
     prisma.$transaction(async (tx) => {
       const { bot } = await lockParticipants(tx, viewer, botId);
@@ -154,7 +159,7 @@ export async function openMemberChat(prisma: PrismaClient, viewer: Viewer, botId
             update: { memberGrant: randomUUID() },
           });
       if (!thread.memberGrant) throw new IsolationError();
-      return { bot, thread };
+      return { bot, thread, memberGrant: thread.memberGrant };
     }),
   );
 }

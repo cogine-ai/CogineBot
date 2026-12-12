@@ -365,13 +365,12 @@ export async function resolveChatTarget(
     return await resolveThreadTarget(prisma, actor, input, options);
   } catch (error) {
     if (!(error instanceof IsolationError) || !input.botId) throw error;
-    const { bot, thread } = await openMemberChat(prisma, actor, input.botId);
-    if (!thread.memberGrant) throw new IsolationError();
+    const { bot, thread, memberGrant } = await openMemberChat(prisma, actor, input.botId);
     return {
       kind: "bot",
       botId: bot.id,
       threadId: thread.id,
-      memberGrant: thread.memberGrant,
+      memberGrant,
       bot: { id: bot.id, name: bot.name, computer: null },
     };
   }
