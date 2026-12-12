@@ -1,4 +1,19 @@
 export const DE_MESSAGES: Record<string, string> = {
+  "Who can chat": "Wer darf chatten?",
+  "Only me": "Nur ich",
+  "Space members": "Mitglieder des Space",
+  "Turn off team access": "Teamzugriff deaktivieren",
+  "Share with Space members?": "Mit den Mitgliedern des Space teilen?",
+  "Turn off team access?": "Teamzugriff deaktivieren?",
+  "Each member gets a private chat, files and memory. Your connections and computer stay private.":
+    "Jedes Mitglied erhält einen privaten Chat mit eigenen Dateien und eigenem Gedächtnis. Deine Verbindungen und dein Computer bleiben privat.",
+  "Members lose access. Their private chats are kept.":
+    "Die Mitglieder verlieren den Zugriff. Ihre privaten Chats bleiben erhalten.",
+  "Bot settings changed. Review them again.":
+    "Die Bot-Einstellungen haben sich geändert. Prüfe sie erneut.",
+  "Share bot": "Bot teilen",
+  "Turn off": "Deaktivieren",
+  Role: "Rolle",
   "computer.needsYou": "Deine Entscheidung ist gefragt",
   "Needs you": "Deine Entscheidung ist gefragt",
   "Ready to check": "Bereit zur Prüfung",

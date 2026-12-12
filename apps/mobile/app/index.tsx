@@ -1242,7 +1242,11 @@ function Home() {
         </InboxContextMenu>
       ) : (
         <InboxContextMenu
-          enabled={(item.bot.spaceId ?? me?.spaceId) === me?.spaceId && !organizationBusy}
+          enabled={
+            item.bot.chatAccess?.kind !== "member" &&
+            (item.bot.spaceId ?? me?.spaceId) === me?.spaceId &&
+            !organizationBusy
+          }
           actions={chatOrganizationActions(item.bot, botSections)}
           onAction={(action) => handleChatAction("bot", item.bot, action)}
         >

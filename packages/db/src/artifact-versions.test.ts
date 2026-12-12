@@ -32,6 +32,7 @@ describe("resolveNextArtifactVersion", () => {
           userId: "user-1",
           botId: "bot-1",
           groupId: null,
+          memberThreadId: null,
           name: { equals: "Q3 Content Calendar", mode: "insensitive" },
         }),
       }),
@@ -100,6 +101,24 @@ function versioningClient(findFirst: (...args: unknown[]) => unknown) {
 }
 
 describe("withResolvedArtifactVersion", () => {
+  it("scopes the lock and version lookup to the private thread", async () => {
+    const client = versioningClient(() => null);
+    const memberThreadId = "thread-1";
+    await withResolvedArtifactVersion(client.prisma, { ...params, memberThreadId }, async () => {});
+    expect(client.tx.artifact.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ groupId: null, memberThreadId }),
+      }),
+    );
+    expect(client.queryRaw).toHaveBeenCalledWith(
+      expect.objectContaining({
+        values: [
+          ["space-1", "user-1", "bot-1", "", memberThreadId, "q3 content calendar"].join("\u001f"),
+        ],
+      }),
+    );
+  });
+
   it("locks the name, then resolves and writes inside that transaction", async () => {
     const findFirst = vi.fn().mockResolvedValue(null);
     const client = versioningClient(findFirst);

@@ -535,6 +535,10 @@ model Bot {
   title             String            @default("")
   description       String            @default("")
   instructions      String            @default("")
+  teamAccessVersion Int @default(0)
+  deletionPending Boolean @default(false)
+  teamAccessKey     String?
+  memberThreads     Thread[] @relation("MemberChat")
   settingsRevision  Int               @default(0)
   settingsHistory   Json              @default("[]")
   color             String
@@ -589,6 +593,7 @@ model Bot {
 
   pages Page[]
 
+  @@unique([id, spaceId])
   @@unique([spaceId, spawnKey])
   @@index([spaceId, userId, archivedAt, pinned, updatedAt])
   @@index([sectionId])
@@ -758,6 +763,12 @@ model Thread {
   externalConversationId      String?    @unique
   externalConversation        ExternalConversation? @relation(fields: [externalConversationId], references: [id], onDelete: Cascade)
   userId                      String
+  retiredMemberBotId         String?
+  memberBotId                 String?
+  memberBot                   Bot? @relation("MemberChat", fields: [memberBotId, spaceId], references: [id, spaceId], onDelete: NoAction, onUpdate: NoAction)
+  memberGrant                 String?
+  memberArtifacts             Artifact[] @relation("MemberFiles")
+  memberMemories              MemoryDocument[] @relation("MemberMemory")
   createdAt                   DateTime   @default(now())
   nextEventSeq                Int        @default(0)
   nextMessageSeq              Int        @default(0)
@@ -774,6 +785,7 @@ model Thread {
   runs                        Run[]
   routines                    Routine[]
 
+  @@unique([memberBotId, userId])
   @@index([spaceId])
   @@map("threads")
   @@schema("public")
@@ -868,6 +880,7 @@ model Run {
   taskId               String
   task                 Task             @relation(fields: [taskId], references: [id], onDelete: Cascade)
   userId               String
+  memberGrant          String?
   status               String
   trigger              String
   /// Trusted dispatch classification, independent of user-visible trigger names.
@@ -1476,6 +1489,8 @@ model MemoryDocument {
   spaceId   String
   space     Space            @relation(fields: [spaceId], references: [id], onDelete: Cascade)
   userId    String
+  memberThreadId String?
+  memberThread Thread? @relation("MemberMemory", fields: [memberThreadId], references: [id], onDelete: Cascade)
   botId     String?
   bot       Bot?             @relation(fields: [botId], references: [id], onDelete: Cascade)
   scope     String
@@ -1486,7 +1501,8 @@ model MemoryDocument {
   updatedAt DateTime         @updatedAt
   revisions MemoryRevision[]
 
-  @@unique([spaceId, scope, botId, path])
+  @@index([memberThreadId])
+  @@unique([spaceId, userId, scope, botId, path])
   @@index([spaceId, userId])
   @@map("memory_documents")
   @@schema("public")
@@ -1661,6 +1677,8 @@ model Artifact {
   groupId    String?
   group      ChatGroup? @relation(fields: [groupId], references: [id], onDelete: Cascade)
   userId     String
+  memberThreadId String?
+  memberThread Thread? @relation("MemberFiles", fields: [memberThreadId], references: [id], onDelete: Cascade)
   runId      String?
   name       String
   description String?
@@ -1678,6 +1696,7 @@ model Artifact {
   // Client-chosen per upload so a retried upload that already landed returns this row.
   clientNonce    String?
 
+  @@index([memberThreadId])
   @@unique([spaceId, userId, clientNonce])
   @@index([spaceId, botId])
   @@index([groupId])

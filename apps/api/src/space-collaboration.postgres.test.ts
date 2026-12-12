@@ -119,42 +119,431 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     owner = await call<Actor>("me");
     memberCookie = await signup();
     member = await call<Actor>("me", {}, memberCookie);
+    await addMember(member.userId);
+  });
+  async function addMember(userId: string) {
     const space = await handles.prisma.space.findUniqueOrThrow({ where: { id: owner.spaceId } });
     if (
       !(await handles.prisma.member.findFirst({
-        where: { organizationId: space.organizationId, userId: member.userId },
+        where: { organizationId: space.organizationId, userId },
       }))
     ) {
       await handles.prisma.member.create({
         data: {
           id: randomUUID(),
           organizationId: space.organizationId,
-          userId: member.userId,
+          userId,
           role: "owner",
           createdAt: new Date(),
         },
       });
     }
     await handles.prisma.spaceMember.upsert({
-      where: { spaceId_userId: { spaceId: space.id, userId: member.userId } },
+      where: { spaceId_userId: { spaceId: space.id, userId } },
       create: {
         id: randomUUID(),
         spaceId: space.id,
         organizationId: space.organizationId,
-        userId: member.userId,
+        userId,
         role: "member",
         createdAt: new Date(),
       },
       update: { role: "member" },
     });
     await handles.prisma.session.updateMany({
-      where: { userId: member.userId },
+      where: { userId },
       data: { activeOrganizationId: space.organizationId },
     });
-  });
+  }
   afterAll(async () => {
     await handles?.stop();
     if (dataDir) await rm(dataDir, { recursive: true, force: true });
+  });
+
+  it("isolates a shared bot by member and fences withdrawn chats", async () => {
+    const { id: botId } = await createQuietBot("Private assistant");
+    const target = { botId };
+    const profile = () => call<Bot>("bots/get", target);
+    const publish = async (shared: boolean) => {
+      const access = (await profile()).chatAccess;
+      expect(access?.kind).toBe("creator");
+      await call("bots/setTeamAccess", { botId, shared, revision: access!.revision });
+    };
+    const open = () => call<ThreadSnapshot>("threads/get", target, memberCookie, owner.spaceId);
+    const original = await call<ThreadSnapshot>("threads/get", target);
+    const old = (await profile()).chatAccess!;
+    await call("bots/update", { botId, title: "Edited before publishing" });
+    expect(
+      (await request("bots/setTeamAccess", { botId, revision: old.revision, shared: true })).status,
+    ).toBe(409);
+    const reviewed = (await profile()).chatAccess!.revision;
+    await publish(true);
+    const [first, second] = await Promise.all([open(), open()]);
+    expect(first.threadId).not.toBe(original.threadId);
+    expect(first.messages).toEqual([]);
+    expect(first.memberGrant).toBeTruthy();
+    expect(second.threadId).toBe(first.threadId);
+    expect(second.memberGrant).toBe(first.memberGrant);
+    const shared = await call<Bot>("bots/get", target, memberCookie, owner.spaceId);
+    expect(shared.chatAccess).toMatchObject({ kind: "member", canWithdraw: false });
+    expect(
+      (
+        await request(
+          "bots/setTeamAccess",
+          { botId, shared: false, revision: shared.chatAccess!.revision },
+          memberCookie,
+          owner.spaceId,
+        )
+      ).ok,
+    ).toBe(false);
+    expect(
+      (await request("bots/update", { botId, name: "Another name" }, memberCookie, owner.spaceId))
+        .ok,
+    ).toBe(false);
+    const { runId } = await call<{ runId: string }>(
+      "threads/send",
+      { botId, text: "Remember my private member preference", clientNonce: randomUUID() },
+      memberCookie,
+      owner.spaceId,
+    );
+    await expectCompleted([runId]);
+    const reply = await open();
+    expect(reply.messages.map((m) => m.role)).toEqual(["user", "bot"]);
+    expect((await call<ThreadSnapshot>("threads/get", target)).messages).toEqual(original.messages);
+    const memberCall = <T>(procedure: string, input: unknown) =>
+      call<T>(procedure, input, memberCookie, owner.spaceId);
+    const memory = await memberCall<
+      { id: string; content: string; path: string; revision: number }[]
+    >("memory/list", target);
+    expect(memory[0]).toMatchObject({
+      path: "MEMORY.md",
+      content: expect.stringContaining("private member preference"),
+    });
+    expect(await call("memory/list", target)).toMatchObject([
+      { path: "MEMORY.md", content: expect.not.stringContaining("private member preference") },
+    ]);
+    const correction = {
+      documentId: memory[0]!.id,
+      content: "Updated private preference",
+      expectedRevision: memory[0]!.revision,
+    };
+    expect((await request("memory/update", correction)).ok).toBe(false);
+    expect(await memberCall("memory/update", correction)).toMatchObject({
+      content: correction.content,
+    });
+    expect(await memberCall("memory/exportMarkdown", target)).toContain(correction.content);
+    expect(JSON.stringify(await call("export/bot", target))).not.toContain(correction.content);
+    for (const route of ["export/bot", "export/botSettings", "bots/duplicate", "bots/remove"]) {
+      expect((await request(route, target, memberCookie, owner.spaceId)).ok).toBe(false);
+    }
+    const upload = {
+      botId,
+      name: "notes.txt",
+      mimeType: "text/plain",
+      contentBase64: Buffer.from("Member").toString("base64"),
+    };
+    // Older uploads may predate group attribution and have neither chat key.
+    const legacy = await handles.prisma.artifact.create({
+      data: {
+        spaceId: owner.spaceId,
+        userId: member.userId,
+        botId,
+        name: upload.name,
+        mimeType: upload.mimeType,
+        size: 1,
+        hash: "legacy",
+        storageKey: "legacy-notes",
+        clientNonce: "legacy-notes",
+      },
+    });
+    const file = await memberCall<{ id: string }>("artifacts/create", upload);
+    expect(
+      await handles.prisma.artifact.findUniqueOrThrow({ where: { id: file.id } }),
+    ).toMatchObject({
+      memberThreadId: first.threadId,
+      rootArtifactId: null,
+      version: 1,
+    });
+    expect(await memberCall("artifacts/listVersions", { familyId: legacy.id })).toMatchObject([
+      { id: legacy.id },
+    ]);
+    expect(
+      (
+        await request(
+          "artifacts/create",
+          { ...upload, clientNonce: legacy.clientNonce },
+          memberCookie,
+          owner.spaceId,
+        )
+      ).ok,
+    ).toBe(false);
+    const ownFile = await call<{ id: string }>("artifacts/create", {
+      ...upload,
+      contentBase64: Buffer.from("Owner").toString("base64"),
+    });
+    expect(ownFile.id).not.toBe(file.id);
+    const versions = { familyId: file.id };
+    expect(await memberCall("artifacts/listVersions", versions)).toHaveLength(1);
+    expect((await request("artifacts/getById", { artifactId: file.id })).ok).toBe(false);
+    expect(await memberCall("artifacts/getById", { artifactId: file.id })).toMatchObject({
+      contentBase64: upload.contentBase64,
+    });
+    const query = { q: "private member preference" };
+    expect(
+      (await memberCall<{ hits: unknown[] }>("search/query", query)).hits.length,
+    ).toBeGreaterThan(0);
+    expect(await call("search/query", query)).toEqual({ hits: [] });
+    const staleRun = await handles.prisma.run.findUniqueOrThrow({ where: { id: runId } });
+    expect(staleRun.memberGrant).toBe(first.memberGrant);
+    await handles.prisma.run.update({ where: { id: runId }, data: { status: "waiting_input" } });
+    await publish(false);
+    expect(await memberCall("artifacts/remove", { artifactId: legacy.id })).toEqual({ ok: true });
+    expect(await handles.prisma.artifact.findUnique({ where: { id: legacy.id } })).toBeNull();
+    expect(await handles.prisma.artifact.findUnique({ where: { id: file.id } })).not.toBeNull();
+    expect((await handles.prisma.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe(
+      "cancelled",
+    );
+    expect(await memberCall("search/query", query)).toEqual({ hits: [] });
+    expect(await memberCall("memory/list", target)).toEqual([]);
+    expect(await memberCall("memory/exportMarkdown", target)).toEqual("");
+    expect(
+      (
+        await request(
+          "memory/update",
+          { ...correction, expectedRevision: correction.expectedRevision + 1 },
+          memberCookie,
+          owner.spaceId,
+        )
+      ).ok,
+    ).toBe(false);
+    expect(await memberCall("search/query", { q: "notes.txt" })).toEqual({ hits: [] });
+    expect(
+      (await request("bots/setTeamAccess", { botId, revision: reviewed, shared: true })).status,
+    ).toBe(409);
+    expect(
+      (await request("artifacts/getById", { artifactId: file.id }, memberCookie, owner.spaceId)).ok,
+    ).toBe(false);
+    expect(
+      (await request("artifacts/listVersions", versions, memberCookie, owner.spaceId)).ok,
+    ).toBe(false);
+    expect((await request("threads/get", target, memberCookie, owner.spaceId)).ok).toBe(false);
+    await publish(true);
+    const reconnect = await request(
+      "threads/subscribe",
+      { botId, cursor: 0, memberGrant: first.memberGrant },
+      memberCookie,
+      owner.spaceId,
+    );
+    if (reconnect.ok)
+      expect(await reconnect.text()).toMatch(/error|forbidden|not.found|unauthorized/i);
+    for (const path of [
+      "threads/head",
+      "threads/messages",
+      "threads/stop",
+      "threads/markRead",
+      "threads/markUnread",
+    ]) {
+      expect((await request(path, { botId, before: 2 }, memberCookie, owner.spaceId)).ok).toBe(
+        false,
+      );
+    }
+    expect(
+      (await handles.prisma.thread.findUniqueOrThrow({ where: { id: first.threadId } }))
+        .memberGrant,
+    ).toBeNull();
+    expect(await memberCall("memory/list", target)).toEqual([]);
+    // File reads must not renew a withdrawn chat grant, even after republication.
+    expect(await memberCall("artifacts/list", target)).toEqual([]);
+    expect(await memberCall("artifacts/listSpace", target)).toMatchObject({ items: [] });
+    expect(
+      (await request("artifacts/get", { botId, artifactId: file.id }, memberCookie, owner.spaceId))
+        .ok,
+    ).toBe(false);
+    const restored = await open();
+    expect(await memberCall("artifacts/list", target)).toMatchObject([{ id: file.id }]);
+    expect(restored.threadId).toBe(first.threadId);
+    expect(restored.messages).toEqual(reply.messages);
+    expect(restored.memberGrant).not.toBe(first.memberGrant);
+    const key = { spaceId: owner.spaceId, userId: member.userId };
+    const removed = await handles.prisma.spaceMember.delete({ where: { spaceId_userId: key } });
+    expect(
+      (await handles.prisma.thread.findUniqueOrThrow({ where: { id: first.threadId } }))
+        .memberGrant,
+    ).toBeNull();
+    await handles.prisma.spaceMember.create({ data: { ...removed, id: randomUUID() } });
+    const rejoined = await open();
+    expect(rejoined.threadId).toBe(first.threadId);
+    expect(rejoined.memberGrant).not.toBe(restored.memberGrant);
+    await publish(false);
+    expect((await request("bots/remove", { botId, deleteMemories: true })).ok).toBe(false);
+    expect(await handles.prisma.message.count({ where: { threadId: first.threadId } })).toBe(2);
+  }, 30_000);
+
+  it("keeps the same bot memory path separate for two non-creator accounts", async () => {
+    const otherCookie = await signup();
+    const other = await call<Actor>("me", {}, otherCookie);
+    await addMember(other.userId);
+    const { id: botId } = await createQuietBot("Shared assistant");
+    const bot = await call<Bot>("bots/get", { botId });
+    await call("bots/setTeamAccess", { botId, shared: true, revision: bot.chatAccess!.revision });
+    const accounts = [
+      { cookie: memberCookie, preference: "short sentences" },
+      { cookie: otherCookie, preference: "long paragraphs" },
+    ];
+    const runs = await Promise.all(
+      accounts.map(({ cookie, preference }) =>
+        call<{ runId: string }>(
+          "threads/send",
+          { botId, text: `Remember my preference for ${preference}`, clientNonce: randomUUID() },
+          cookie,
+          owner.spaceId,
+        ),
+      ),
+    );
+    await expectCompleted(runs.map((run) => run.runId));
+    const sessions = await Promise.all(
+      accounts.map(async ({ cookie, preference }, i) => {
+        const chat = await call<ThreadSnapshot>("threads/get", { botId }, cookie, owner.spaceId);
+        const docs = await call<{ id: string; path: string; content: string }[]>(
+          "memory/list",
+          { botId },
+          cookie,
+          owner.spaceId,
+        );
+        expect(docs).toMatchObject([
+          { path: "MEMORY.md", content: expect.stringContaining(preference) },
+        ]);
+        expect(JSON.stringify([chat.messages, docs])).not.toContain(accounts[1 - i]!.preference);
+        return { thread: chat.threadId, memory: docs[0]!.id };
+      }),
+    );
+    expect(sessions[0]!.thread).not.toBe(sessions[1]!.thread);
+    expect(sessions[0]!.memory).not.toBe(sessions[1]!.memory);
+  }, 30_000);
+
+  it("lets a Space owner withdraw a teammate's grant without editing the bot or reading their chat", async () => {
+    const asCreator = <T>(procedure: string, input: unknown) =>
+      call<T>(procedure, input, memberCookie, owner.spaceId);
+    const { id: botId } = await asCreator<Bot>("bots/create", { name: "Shared by teammate" });
+    const publish = async () => {
+      const bot = await asCreator<Bot>("bots/get", { botId });
+      await asCreator("bots/setTeamAccess", {
+        botId,
+        shared: true,
+        revision: bot.chatAccess!.revision,
+      });
+    };
+    await publish();
+    const managed = await call<Bot>("bots/get", { botId });
+    expect(managed.chatAccess).toMatchObject({ kind: "member", canWithdraw: true });
+    expect(managed.threadId).not.toBe((await asCreator<Bot>("bots/get", { botId })).threadId);
+    expect((await request("bots/update", { botId, title: "Forbidden" })).ok).toBe(false);
+    const withdraw = { botId, shared: false, revision: managed.chatAccess!.revision };
+    await call("bots/setTeamAccess", withdraw);
+    await publish();
+    expect((await request("bots/setTeamAccess", withdraw)).status).toBe(409);
+    await handles.prisma.bot.update({ where: { id: botId }, data: { archivedAt: new Date() } });
+    await handles.prisma.bot.update({ where: { id: botId }, data: { archivedAt: null } });
+    expect((await request("threads/get", { botId })).ok).toBe(false);
+    await publish();
+    const removed = await handles.prisma.spaceMember.delete({
+      where: { spaceId_userId: { spaceId: owner.spaceId, userId: member.userId } },
+    });
+    await handles.prisma.spaceMember.create({ data: { ...removed, id: randomUUID() } });
+    expect((await request("threads/get", { botId })).ok).toBe(false);
+  });
+
+  it("serializes first use with destructive bot deletion", async () => {
+    const { id: botId } = await createQuietBot("Temporary assistant");
+    const bot = await call<Bot>("bots/get", { botId });
+    await call("bots/setTeamAccess", { botId, shared: true, revision: bot.chatAccess!.revision });
+    const [upload, deletion] = await Promise.all([
+      request(
+        "artifacts/create",
+        {
+          botId,
+          name: "first.txt",
+          mimeType: "text/plain",
+          contentBase64: Buffer.from("Keep me").toString("base64"),
+        },
+        memberCookie,
+        owner.spaceId,
+      ),
+      request("bots/remove", { botId, deleteMemories: true }),
+    ]);
+    expect([upload.ok, deletion.ok].filter(Boolean)).toHaveLength(1);
+    if (upload.ok) {
+      expect(deletion.status).toBe(409);
+      const { json } = (await upload.json()) as { json: { id: string } };
+      expect(
+        (await request("artifacts/getById", { artifactId: json.id }, memberCookie, owner.spaceId))
+          .ok,
+      ).toBe(true);
+    } else {
+      expect(await handles.prisma.thread.count({ where: { memberBotId: botId } })).toBe(0);
+    }
+  });
+
+  it("erases a departing account's chats without cascading through teammates' private files", async () => {
+    const cookie = await signup();
+    const leaving = await call<Actor>("me", {}, cookie);
+    const { organizationId } = await handles.prisma.space.findUniqueOrThrow({
+      where: { id: owner.spaceId },
+    });
+    await handles.prisma.member.create({
+      data: {
+        id: randomUUID(),
+        userId: leaving.userId,
+        organizationId,
+        role: "member",
+        createdAt: new Date(),
+      },
+    });
+    const asLeaving = <T>(procedure: string, input: unknown) =>
+      call<T>(procedure, input, cookie, owner.spaceId);
+    const owned = await asLeaving<Bot>("bots/create", { name: "Departing creator" });
+    const mine = await createQuietBot("Surviving creator");
+    for (const [botId, actorCookie] of [
+      [owned.id, cookie],
+      [mine.id, ownerCookie],
+    ] as const) {
+      const bot = await call<Bot>("bots/get", { botId }, actorCookie, owner.spaceId);
+      await call(
+        "bots/setTeamAccess",
+        { botId, revision: bot.chatAccess!.revision, shared: true },
+        actorCookie,
+        owner.spaceId,
+      );
+    }
+    const upload = {
+      name: "notes.txt",
+      mimeType: "text/plain",
+      contentBase64: Buffer.from("Personal notes").toString("base64"),
+    };
+    const kept = await call<{ id: string }>("artifacts/create", { ...upload, botId: owned.id });
+    const erased = await asLeaving<{ id: string }>("artifacts/create", {
+      ...upload,
+      botId: mine.id,
+    });
+    const deleted = await handles.app.request("/api/auth/delete-user", {
+      method: "POST",
+      headers: { cookie, origin, "content-type": "application/json" },
+      body: JSON.stringify({ password: "offline-password-123" }),
+    });
+    expect(deleted.status, await deleted.text()).toBe(200);
+    expect(await handles.prisma.artifact.findUnique({ where: { id: erased.id } })).toBeNull();
+    expect(await handles.prisma.bot.findUnique({ where: { id: owned.id } })).toBeNull();
+    expect(
+      await handles.prisma.artifact.findUnique({
+        where: { id: kept.id },
+        include: { memberThread: true },
+      }),
+    ).toMatchObject({
+      userId: owner.userId,
+      botId: null,
+      memberThread: { retiredMemberBotId: owned.id, memberGrant: null, userId: owner.userId },
+    });
+    expect((await request("artifacts/getById", { artifactId: kept.id })).ok).toBe(false);
   });
 
   it("requires a signed-in session for updates", async () => {

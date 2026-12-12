@@ -59,11 +59,23 @@ export async function resolveThreadImageInput(
   configuration?: ImageAdmissionConfiguration,
   lockConnection = false,
 ) {
-  const bot = await prisma.bot.findFirst({
+  let bot = await prisma.bot.findFirst({
     where: { id: botId, userId: actor.userId, spaceId: actor.spaceId },
     select: { modelProvider: true, modelId: true, modelCredentialId: true, thinkingLevel: true },
   });
-  if (!bot) throw new ORPCError("NOT_FOUND");
+  if (!bot) {
+    const member = await prisma.thread.findFirst({
+      where: {
+        memberBotId: botId,
+        userId: actor.userId,
+        spaceId: actor.spaceId,
+        memberGrant: { not: null },
+      },
+      select: { id: true },
+    });
+    if (!member) throw new ORPCError("NOT_FOUND");
+    bot = { modelProvider: null, modelId: null, modelCredentialId: null, thinkingLevel: null };
+  }
   const quota = runQuotaWaitStateSchema.safeParse(run?.quotaWait).data?.target;
   const attempt =
     run?.status === "running" ? runAttemptModelSchema.safeParse(run.attemptModel).data : undefined;

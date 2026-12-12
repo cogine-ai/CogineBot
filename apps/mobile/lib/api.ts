@@ -1286,6 +1286,7 @@ export type MobileBot = Pick<
   | "preview"
   | "title"
   | "color"
+  | "chatAccess"
   | "notifyOnFinish"
   | "threadId"
   | "pinned"
@@ -1378,6 +1379,7 @@ type MobileRun = {
 };
 
 export type MobileSnapshot = {
+  memberGrant?: string;
   botId?: string;
   groupId?: string;
   groupName?: string;
@@ -1622,7 +1624,9 @@ type ThreadEvent = {
 export const IDLE_TIMEOUT_MS = 45_000;
 
 export async function subscribeThread(
-  target: ({ botId: string } | { groupId: string }) & { includeRunActivity?: true },
+  target: ({ botId: string; memberGrant?: string } | { groupId: string }) & {
+    includeRunActivity?: true;
+  },
   cursor: number,
   onEvent: (event: ThreadEvent) => void,
   signal: AbortSignal,

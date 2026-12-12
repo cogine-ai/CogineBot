@@ -66,7 +66,7 @@ type ThreadComposerProps = {
   attachFrom: (source: string) => void;
   send: () => Promise<void>;
   stop: () => Promise<void>;
-  startVoiceCall: () => Promise<void>;
+  startVoiceCall?: () => Promise<void>;
   onSlashAction: (action: SlashActionId) => void;
   onEmptied?: () => void;
 };
@@ -596,7 +596,7 @@ export function ThreadComposer({
               />
             </View>
           </View>
-          {!canSend && botId && !onCall ? (
+          {!canSend && botId && !onCall && startVoiceCall ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("Call")}

@@ -599,6 +599,7 @@ export function threadContextForRun<T>(
 export function runIdentityInstruction(
   bot: { name: string; title: string; description: string; instructions: string },
   trigger: string,
+  options?: { includeProfile?: boolean },
 ): string {
   // Existing Bots may have pasted the formula before it became platform guidance.
   const storedInstructions = bot.instructions ?? "";
@@ -617,7 +618,7 @@ export function runIdentityInstruction(
       text.replaceAll(formula, "").replaceAll(formula.replaceAll("\n", "\r\n"), ""),
     storedInstructions,
   );
-  if (trigger !== "created") {
+  if (trigger !== "created" && !options?.includeProfile) {
     return supplemental === storedInstructions ? supplemental : supplemental.trim();
   }
   const instructions = supplemental.trim();
@@ -1136,6 +1137,7 @@ export async function loadCurrentTurnImages(
     runId: string;
     signal: AbortSignal;
   },
+  memberThreadId?: string,
 ) {
   if (!deps.artifacts || !blocks?.length) return undefined;
   const imageBlocks = blocks.filter(
@@ -1146,6 +1148,7 @@ export async function loadCurrentTurnImages(
   const rows = await deps.prisma.artifact.findMany({
     where: {
       id: { in: imageBlocks.map((block) => block.artifactId) },
+      ...(memberThreadId && { memberThreadId, botId: context.botId }),
       spaceId: context.spaceId,
       userId: context.userId,
     },

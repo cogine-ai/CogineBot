@@ -1,4 +1,18 @@
 export const RU_MESSAGES: Record<string, string> = {
+  "Who can chat": "Кто может общаться",
+  "Only me": "Только я",
+  "Space members": "Участники пространства",
+  "Turn off team access": "Отключить доступ команды",
+  "Share with Space members?": "Поделиться с участниками пространства?",
+  "Turn off team access?": "Отключить доступ команды?",
+  "Each member gets a private chat, files and memory. Your connections and computer stay private.":
+    "У каждого участника будет личный чат со своими файлами и памятью. Ваши подключения и компьютер останутся доступны только вам.",
+  "Members lose access. Their private chats are kept.":
+    "Участники потеряют доступ. Их личные чаты сохранятся.",
+  "Bot settings changed. Review them again.": "Настройки бота изменились. Проверьте их ещё раз.",
+  "Share bot": "Поделиться ботом",
+  "Turn off": "Отключить",
+  Role: "Роль",
   "computer.needsYou": "Требуется ваше участие",
   "Needs you": "Требуется ваше участие",
   "Ready to check": "Готово к проверке",

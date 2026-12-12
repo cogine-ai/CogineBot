@@ -179,6 +179,7 @@ import {
   historyGrantWhere,
   historyMyChatsAllowed,
   InvalidSpaceNameError,
+  IsolationError,
   isDatabaseUnavailable,
   isDirectPeerRun,
   loadRunHistoryMessages,
@@ -404,6 +405,7 @@ import {
   protectedActivateScriptWriteRefusal,
   protectedComputerLifecycleRefusal,
 } from "./executor/command-guard.js";
+import { executeMemberTurn } from "./executor/member-chat.js";
 import {
   botRoleOf,
   builtinOffered,
@@ -1203,124 +1205,125 @@ export function createRunExecutor(deps: ExecutorDeps) {
         : undefined,
     };
   };
+  async function resolveModel(scope: {
+    userId: string;
+    spaceId: string;
+    botId?: string;
+  }): Promise<AgentRunRequest["model"]> {
+    const override = scope.botId
+      ? await deps.prisma.bot.findFirst({
+          where: {
+            id: scope.botId,
+            userId: scope.userId,
+            spaceId: scope.spaceId,
+          },
+          select: {
+            modelProvider: true,
+            modelId: true,
+            modelCredentialId: true,
+            thinkingLevel: true,
+          },
+        })
+      : null;
+    const hasOverride = Boolean(override?.modelProvider && override.modelId);
+    const [overrideCredential, defaultSelection, settings] = await Promise.all([
+      hasOverride
+        ? findConnectedModelCredential(
+            deps.prisma,
+            scope,
+            override!.modelProvider!,
+            override!.modelId,
+            override!.modelCredentialId ?? null,
+          )
+        : Promise.resolve(null),
+      hasOverride ? null : findEffectiveModelDefault(deps.prisma, scope),
+      runAsSystem("resolve deployment defaults for a model request", () =>
+        deps.prisma.deploymentSettings.findUnique({
+          where: { id: "default" },
+          select: { defaultModelProvider: true, defaultModelId: true },
+        }),
+      ),
+    ]);
+    if (hasOverride && override) {
+      const error = pinnedModelCredentialError(override, overrideCredential);
+      if (error) throw new UnavailableModelForAuthError(error);
+    }
+    if (defaultSelection?.unavailable)
+      throw new UnavailableModelForAuthError(UNAVAILABLE_PERSONAL_MODEL);
+    const selected = selectConfiguredModel({
+      override,
+      overrideCredential,
+      defaultCredential: defaultSelection?.credential ?? null,
+      settings,
+      deployment: deps.deploymentModelConfigured ? resolveDeploymentModel() : null,
+    });
+    const { credential, thinkingLevel } = selected;
+    let { provider, id } = selected;
+    if (!provider || !id) {
+      const runtimeFallback = runtimeFallbackModel(deps.runtime);
+      provider ??= runtimeFallback?.provider;
+      id ??= runtimeFallback?.id ?? null;
+    }
+    if (!provider || !id) throw new Error(MISSING_MODEL_MESSAGE);
+    const preferences = await thinkingPreferencesForModel(
+      deps.prisma,
+      scope,
+      credential && !override?.thinkingLevel ? { provider, modelId: id } : null,
+    );
+    // The key is resolved for the provider that won above, not before it is known.
+    const resolved = await resolveModelKey(
+      deps,
+      scope.userId,
+      scope.spaceId,
+      credential,
+      provider,
+      id,
+      undefined,
+      hasOverride || defaultSelection?.source === "account",
+      preferences ? "wait" : undefined,
+    );
+    const effort = applyThinkingDefault(
+      effortModelFromResolved(provider, id, resolved),
+      preferences,
+      thinkingLevel ?? resolved.thinkingLevel ?? null,
+      resolved.thinkingLevels,
+    );
+    return {
+      provider,
+      id,
+      authorize: resolved.authorize,
+      modelCredentialId: resolved.modelCredentialId,
+      apiKey: resolved.oauth ? undefined : resolved.apiKey,
+      ...cloudflareRunFields(resolved),
+      baseUrl: resolved.baseUrl,
+      apiProtocol: resolved.apiProtocol,
+      headers: resolved.headers,
+      cacheCapabilities: resolved.cacheCapabilities,
+      providerCatalogModel: resolved.providerCatalogModel,
+      contextWindow: resolved.contextWindow,
+
+      reasoning: resolved.reasoning,
+      maxTokens: resolved.maxTokens,
+      acceptsImages: resolved.acceptsImages,
+      maxImagesPerPrompt: resolved.maxImagesPerPrompt,
+      thinkingLevel: effort.level,
+      supportedThinkingLevels: resolved.thinkingLevels,
+      oauth: resolved.oauth
+        ? {
+            credential: resolved.oauth,
+            persist: resolved.persistOAuth,
+            refresh: resolved.refreshOAuth,
+            synchronize: resolved.synchronizeOAuth,
+            retire: resolved.retireOAuth,
+          }
+        : undefined,
+    };
+  }
   return {
     resolveConnectedModel,
     contextStrategy,
     closeRemoteMcpSessions: () => remoteMcpSessions.close(),
-    async resolveModel(scope: {
-      userId: string;
-      spaceId: string;
-      botId?: string;
-    }): Promise<AgentRunRequest["model"]> {
-      const override = scope.botId
-        ? await deps.prisma.bot.findFirst({
-            where: {
-              id: scope.botId,
-              userId: scope.userId,
-              spaceId: scope.spaceId,
-            },
-            select: {
-              modelProvider: true,
-              modelId: true,
-              modelCredentialId: true,
-              thinkingLevel: true,
-            },
-          })
-        : null;
-      const hasOverride = Boolean(override?.modelProvider && override.modelId);
-      const [overrideCredential, defaultSelection, settings] = await Promise.all([
-        hasOverride
-          ? findConnectedModelCredential(
-              deps.prisma,
-              scope,
-              override!.modelProvider!,
-              override!.modelId,
-              override!.modelCredentialId ?? null,
-            )
-          : Promise.resolve(null),
-        hasOverride ? null : findEffectiveModelDefault(deps.prisma, scope),
-        runAsSystem("resolve deployment defaults for a model request", () =>
-          deps.prisma.deploymentSettings.findUnique({
-            where: { id: "default" },
-            select: { defaultModelProvider: true, defaultModelId: true },
-          }),
-        ),
-      ]);
-      if (hasOverride && override) {
-        const error = pinnedModelCredentialError(override, overrideCredential);
-        if (error) throw new UnavailableModelForAuthError(error);
-      }
-      if (defaultSelection?.unavailable)
-        throw new UnavailableModelForAuthError(UNAVAILABLE_PERSONAL_MODEL);
-      const selected = selectConfiguredModel({
-        override,
-        overrideCredential,
-        defaultCredential: defaultSelection?.credential ?? null,
-        settings,
-        deployment: deps.deploymentModelConfigured ? resolveDeploymentModel() : null,
-      });
-      const { credential, thinkingLevel } = selected;
-      let { provider, id } = selected;
-      if (!provider || !id) {
-        const runtimeFallback = runtimeFallbackModel(deps.runtime);
-        provider ??= runtimeFallback?.provider;
-        id ??= runtimeFallback?.id ?? null;
-      }
-      if (!provider || !id) throw new Error(MISSING_MODEL_MESSAGE);
-      const preferences = await thinkingPreferencesForModel(
-        deps.prisma,
-        scope,
-        credential && !override?.thinkingLevel ? { provider, modelId: id } : null,
-      );
-      // The key is resolved for the provider that won above, not before it is known.
-      const resolved = await resolveModelKey(
-        deps,
-        scope.userId,
-        scope.spaceId,
-        credential,
-        provider,
-        id,
-        undefined,
-        hasOverride || defaultSelection?.source === "account",
-        preferences ? "wait" : undefined,
-      );
-      const effort = applyThinkingDefault(
-        effortModelFromResolved(provider, id, resolved),
-        preferences,
-        thinkingLevel ?? resolved.thinkingLevel ?? null,
-        resolved.thinkingLevels,
-      );
-      return {
-        provider,
-        id,
-        authorize: resolved.authorize,
-        modelCredentialId: resolved.modelCredentialId,
-        apiKey: resolved.oauth ? undefined : resolved.apiKey,
-        ...cloudflareRunFields(resolved),
-        baseUrl: resolved.baseUrl,
-        apiProtocol: resolved.apiProtocol,
-        headers: resolved.headers,
-        cacheCapabilities: resolved.cacheCapabilities,
-        providerCatalogModel: resolved.providerCatalogModel,
-        contextWindow: resolved.contextWindow,
-
-        reasoning: resolved.reasoning,
-        maxTokens: resolved.maxTokens,
-        acceptsImages: resolved.acceptsImages,
-        maxImagesPerPrompt: resolved.maxImagesPerPrompt,
-        thinkingLevel: effort.level,
-        supportedThinkingLevels: resolved.thinkingLevels,
-        oauth: resolved.oauth
-          ? {
-              credential: resolved.oauth,
-              persist: resolved.persistOAuth,
-              refresh: resolved.refreshOAuth,
-              synchronize: resolved.synchronizeOAuth,
-              retire: resolved.retireOAuth,
-            }
-          : undefined,
-      };
-    },
+    resolveModel,
 
     async wakeRoutine(routineId: string, scheduledFor: string) {
       const scheduledAt = new Date(scheduledFor);
@@ -1553,7 +1556,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
         where: { id: runId },
         include: {
           space: { select: { allowAllWebsites: true } },
-          thread: { select: { botId: true, groupId: true, externalConversationId: true } },
+          thread: {
+            select: { botId: true, memberBotId: true, groupId: true, externalConversationId: true },
+          },
         },
       });
       if (!run) return;
@@ -1871,6 +1876,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           return;
         }
         if (
+          !run.thread?.memberBotId &&
           !expiredQuotaWait &&
           (takeoverResume || heldForTakeover || quotaWait?.dispatchedFence === null)
         ) {
@@ -2252,6 +2258,47 @@ export function createRunExecutor(deps: ExecutorDeps) {
           await settleRunFailure(MODEL_LIMIT_RECOVERY_UNAVAILABLE);
           return;
         }
+        // Member turns never enter the creator's tool, computer or integration setup.
+        if (run.thread?.memberBotId || run.memberGrant) {
+          runAbortController = new AbortController();
+          const signal = deps.shutdownSignal
+            ? AbortSignal.any([deps.shutdownSignal, runAbortController.signal])
+            : runAbortController.signal;
+          const result = await executeMemberTurn(
+            deps,
+            run,
+            resolveModel,
+            { owner: workerId, fence },
+            signal,
+          ).catch((error: unknown) => {
+            if (
+              error instanceof UnavailableModelForAuthError ||
+              (error instanceof Error && error.message === MISSING_MODEL_MESSAGE)
+            )
+              return { outcome: "failed" as const, error: error.message };
+            if (!signal.aborted && !(error instanceof IsolationError)) {
+              // Provider messages can contain private prompts and file contents.
+              getLogger().warn("run.member_turn_failed", {
+                "run.id": runId,
+                "error.type": error instanceof Error ? error.constructor.name : typeof error,
+              });
+            }
+            return { outcome: "failed" as const, error: "Could not complete this private chat." };
+          });
+          const finished = await deps.events.finalizeRun({
+            spaceId: run.spaceId,
+            threadId: run.threadId,
+            botId: run.botId,
+            runId,
+            taskId: run.taskId,
+            attemptId: attempt.id,
+            leaseOwner: workerId,
+            leaseFence: fence,
+            ...result,
+          });
+          if (finished) endRunAfterFinalization();
+          return;
+        }
         const continuation = await loadT3ContinuationContext(deps.prisma, run);
         const deferredPeerRun =
           continuation?.bindingId || (run.origin === "peer_return" && run.peerRequestRunId);
@@ -2359,7 +2406,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               select: { defaultModelProvider: true, defaultModelId: true },
             }),
           ),
-          deps.memoryProviders.resolve(run.spaceId),
+          run.thread?.groupId ? null : deps.memoryProviders.resolve(run.spaceId),
           deps.prisma.taughtSkill.findMany({
             where: { botId: run.botId, spaceId: run.spaceId, status: "saved" },
           }),
@@ -2762,7 +2809,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         ] = await Promise.all([
           discoveredPromise,
           loadCurrentTurnImages(deps, turnBlocks, context),
-          messagingChannelRun
+          messagingChannelRun || run.thread?.groupId
             ? Promise.resolve([])
             : loadAgentMemoryDocuments(deps.memory, bot.id, context),
           // A turn about one item opens with that item's record instead of the list.

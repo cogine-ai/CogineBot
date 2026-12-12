@@ -8337,3 +8337,59 @@ msgstr "Zeit"
 #: src/pages/UsageSettingsPanel.tsx
 msgid "Total tokens"
 msgstr "Tokens gesamt"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Who can chat"
+msgstr "Wer darf chatten?"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Only me"
+msgstr "Nur ich"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Space members"
+msgstr "Mitglieder des Space"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Turn off team access"
+msgstr "Teamzugriff deaktivieren"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Share with Space members?"
+msgstr "Mit den Mitgliedern des Space teilen?"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Turn off team access?"
+msgstr "Teamzugriff deaktivieren?"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Each member gets a private chat, files and memory. Your connections and computer stay private."
+msgstr "Jedes Mitglied erhält einen privaten Chat mit eigenen Dateien und eigenem Gedächtnis. Deine Verbindungen und dein Computer bleiben privat."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Members lose access. Their private chats are kept."
+msgstr "Die Mitglieder verlieren den Zugriff. Ihre privaten Chats bleiben erhalten."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Bot settings changed. Review them again."
+msgstr "Die Bot-Einstellungen haben sich geändert. Prüfe sie erneut."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Share bot"
+msgstr "Bot teilen"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Turn off"
+msgstr "Deaktivieren"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Team access"
+msgstr "Teamzugriff"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "My chat"
+msgstr "Mein Chat"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Review"
+msgstr "Prüfen"

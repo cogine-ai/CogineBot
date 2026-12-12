@@ -8281,3 +8281,59 @@ msgstr "시간"
 #: src/pages/UsageSettingsPanel.tsx
 msgid "Total tokens"
 msgstr "총 토큰"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Who can chat"
+msgstr "채팅할 수 있는 사람"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Only me"
+msgstr "나만"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Space members"
+msgstr "스페이스 구성원"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Turn off team access"
+msgstr "팀 접근 권한 끄기"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Share with Space members?"
+msgstr "스페이스 구성원과 공유할까요?"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Turn off team access?"
+msgstr "팀 접근 권한을 끌까요?"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Each member gets a private chat, files and memory. Your connections and computer stay private."
+msgstr "구성원마다 비공개 채팅, 파일, 메모리가 따로 제공됩니다. 내 연결과 컴퓨터는 공유되지 않습니다."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Members lose access. Their private chats are kept."
+msgstr "구성원이 더 이상 접근할 수 없습니다. 각자의 비공개 채팅은 보존됩니다."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Bot settings changed. Review them again."
+msgstr "봇 설정이 변경되었습니다. 다시 확인하세요."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Share bot"
+msgstr "봇 공유"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Turn off"
+msgstr "끄기"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Team access"
+msgstr "팀 접근 권한"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "My chat"
+msgstr "내 채팅"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Review"
+msgstr "확인"

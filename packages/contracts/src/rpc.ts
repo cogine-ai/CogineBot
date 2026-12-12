@@ -605,6 +605,14 @@ export const appContract = {
     listArchived: oc.output(z.array(BotSchema)),
     holdingSummary: oc.output(z.array(BotHoldingSummarySchema)),
     get: oc.input(botId).output(BotSchema),
+    setTeamAccess: oc
+      .input(
+        botId.extend({
+          shared: z.boolean(),
+          revision: z.string().length(64),
+        }),
+      )
+      .output(z.object({ ok: z.literal(true) })),
     create: oc.input(CreateBotInput).output(BotSchema),
     duplicate: oc.input(botId).output(BotSchema),
     reorder: oc.input(ReorderBotsInput).output(z.object({ ok: z.literal(true) })),
@@ -704,6 +712,7 @@ export const appContract = {
     subscribe: oc
       .input(
         threadTarget.safeExtend({
+          memberGrant: Id.optional(),
           cursor: z.number().int().min(-1),
           includeRunActivity: z.boolean().optional(),
           peerReceiptChangesOnly: z.boolean().optional(),

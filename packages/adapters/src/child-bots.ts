@@ -27,6 +27,7 @@ import {
   expireComputerExecutionLeases,
   lockBotCreationIntro,
   pauseGroupRoutines,
+  prepareMemberChatsForBotDeletion,
   runAsSystemInTransaction,
   withTransactionRetry,
 } from "@rakazo/db";
@@ -627,8 +628,9 @@ export async function destroyBot(
   deps: BotLifecycleDeps,
   bot: LifecycleBot,
   context: AdapterContext,
-  options: { deleteMemories: boolean },
+  options: { deleteMemories: boolean; erasingAccount?: boolean },
 ) {
+  await prepareMemberChatsForBotDeletion(deps.prisma, context, bot.id, options.erasingAccount);
   const [dedicated, activeRuns, routines] = await Promise.all([
     deps.prisma.computer.findUnique({
       where: { scopeKey: computerScopeKey("dedicated", bot.spaceId, bot.id) },
