@@ -1128,6 +1128,7 @@ export function ShellPage() {
 
   const inGroup = Boolean(groupId);
   const active = inGroup || inNewChat ? undefined : (bots.find((b) => b.id === botId) ?? bots[0]);
+  const memberGrant = active?.chatAccess?.kind === "member" ? active.chatAccess.grant : undefined;
   const liveEditingRoutine =
     editingRoutine && active?.id === routinesBotId
       ? routines.find((routine) => routine.id === editingRoutine.id)
@@ -2647,11 +2648,7 @@ export function ShellPage() {
       resume: reader.resume,
       onCursor: reader.onCursor,
       onStatus: (status, error) => {
-        if (
-          status === "recovering" &&
-          active.chatAccess?.kind === "member" &&
-          reader.ownsReader()
-        ) {
+        if (status === "recovering" && memberGrant && reader.ownsReader()) {
           commitSnapshot(null);
           setPanel(null);
           void refreshBots().catch(() => undefined);
@@ -2695,7 +2692,7 @@ export function ShellPage() {
             botId: active.id,
             cursor,
             includeRunActivity: true,
-            ...(active.chatAccess?.kind === "member" && { memberGrant: active.chatAccess.grant }),
+            memberGrant,
           },
           { signal: abort.signal },
         ),
@@ -2788,10 +2785,12 @@ export function ShellPage() {
     });
     return () => {
       abort.abort();
+      // Switching back before the next chat loads must not revive this private transcript.
+      if (memberGrant && snapshotRef.current?.memberGrant === memberGrant) commitSnapshot(null);
     };
   }, [
     active?.id,
-    active?.chatAccess?.kind === "member" ? active.chatAccess.grant : undefined,
+    memberGrant,
     markBotReadIfVisible,
     notifyBrowserForEvent,
     observeThreadConnection,
@@ -3619,7 +3618,7 @@ export function ShellPage() {
       ? snapshot?.groupId === groupId
         ? snapshot
         : null
-      : snapshot?.botId === active?.id
+      : snapshot?.botId === active?.id && snapshot?.memberGrant === memberGrant
         ? snapshot
         : null;
   const [replyAnnouncement, stopReplyAnnouncements, observeReplyEvent] = useReplyAnnouncements(
@@ -3864,6 +3863,7 @@ export function ShellPage() {
   const transcriptCache = botTranscriptCache.current;
   const cachedThread =
     !activeSnapshot &&
+    !memberGrant &&
     !messageDeepLink &&
     active &&
     bootstrapMe?.userId === userId &&
