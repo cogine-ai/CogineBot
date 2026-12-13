@@ -1,13 +1,13 @@
-import { Trans, useLingui } from "@lingui/react/macro";
+import { useLingui } from "@lingui/react/macro";
 import type { BotExchange, BotWorkbench } from "@rakazo/contracts";
 import { Button } from "@rakazo/ui-web";
-import { ChevronLeft, Flag, History, Pause, Play } from "lucide-react";
+import { Pause, Play } from "lucide-react";
+import type { CSSProperties } from "react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Link } from "react-router-dom";
 import { selectedSpaceId, subscribeSelectedSpace } from "../../lib/rpc";
 import { WindowChrome } from "../WindowChrome";
 import { Belt } from "./Belt";
-import { Bench, questionText } from "./Bench";
+import { Bench } from "./Bench";
 import { Detail } from "./Detail";
 import {
   beltHeight,
@@ -19,6 +19,8 @@ import {
   replayTimes,
   schedule,
 } from "./flow";
+import { Sky, skyPalette } from "./Sky";
+import { Toolbar } from "./Toolbar";
 import { useWorkbench } from "./use-workbench";
 import "./bots.css";
 
@@ -31,7 +33,8 @@ function Workbench() {
   const { snapshot, starts, reload, failed } = useWorkbench();
   const [recording, setRecording] = useState<BotWorkbench>();
   const [selected, setSelected] = useState<string>();
-  const { t } = useLingui();
+  const [target, setTarget] = useState<{ id: string }>();
+  const [theme, setTheme] = useState<string>();
   const data = recording ?? snapshot;
   const today = useMemo(() => data?.exchanges.filter((e) => e.at >= data.dayStart) ?? [], [data]);
   const selectedItem = data?.items.find((item) => item.id === selected);
@@ -51,67 +54,49 @@ function Workbench() {
     else if (!botId) setSelected(undefined);
   }, [snapshot, selected, botId]);
   return (
-    <main className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
+    <main
+      style={skyPalette as CSSProperties}
+      data-theme={theme}
+      className="wb-world flex h-screen flex-col overflow-hidden text-foreground"
+    >
       <WindowChrome />
-      <header className="flex min-h-14 items-center gap-3 border-b px-5">
-        <Button
-          variant="ghost"
-          size="icon"
-          nativeButton={false}
-          render={<Link to="/app" />}
-          aria-label={t`Back`}
-        >
-          <ChevronLeft />
-        </Button>
-        <h1 className="text-lg font-semibold">
-          <Trans>Bots</Trans>
-        </h1>
-        {failed && (
-          <span role="alert" className="text-xs text-destructive">
-            <Trans>Reconnecting…</Trans>
-          </span>
-        )}
-        {!recording && data && data.questions.length > 0 && (
-          <div className="rk-scroll flex items-center gap-2 overflow-x-auto">
-            <span className="shrink-0 text-xs text-muted-foreground">
-              <Trans>Needs you</Trans>
-            </span>
-            {data.questions.map((q) => (
-              <Button
-                key={q.messageId}
-                size="sm"
-                variant="outline"
-                onClick={() => setSelected(q.itemId ?? q.messageId)}
-              >
-                <Flag className="fill-current" />
-                <span className="max-w-48 truncate">
-                  {data.items.find((i) => i.id === q.itemId)?.title ?? questionText(q)}
-                </span>
-              </Button>
-            ))}
-          </div>
-        )}
-        <Button
-          className="ms-auto shrink-0"
-          size="sm"
-          variant="outline"
-          disabled={!today.length}
-          onClick={() => {
-            close();
+      <Sky />
+      <Toolbar
+        snapshot={snapshot}
+        bots={data?.bots ?? []}
+        failed={failed}
+        playing={!!recording}
+        answer={(id) => {
+          if (recording) {
             starts.clear();
-            setRecording(recording ? undefined : snapshot);
-          }}
-        >
-          <History />
-          {recording ? t`Back to live` : t`Replay today`}
-        </Button>
-      </header>
+            setRecording(undefined);
+          }
+          setSelected(id);
+        }}
+        locate={(id) => {
+          close();
+          setTarget({ id });
+        }}
+        changeLight={() =>
+          setTheme((theme ?? document.documentElement.dataset.theme) === "dark" ? "light" : "dark")
+        }
+        replay={
+          !today.length
+            ? undefined
+            : () => {
+                close();
+                starts.clear();
+                setRecording(recording ? undefined : snapshot);
+              }
+        }
+      />
       {data && visible && (
-        <div className="flex min-h-0 flex-1">
+        <div className="relative flex min-h-0 flex-1">
           <Floor
             key={recording ? "replay" : "live"}
             data={data}
             bots={visible}
+            target={target}
             events={recording ? today : botId ? related : data.exchanges}
             replay={!!recording}
             starts={starts}
@@ -139,6 +124,7 @@ function Workbench() {
 function Floor({
   data,
   bots,
+  target,
   events,
   starts,
   replay,
@@ -147,6 +133,7 @@ function Floor({
 }: {
   data: BotWorkbench;
   bots: BotWorkbench["bots"];
+  target?: { id: string };
   events: BotExchange[];
   starts: Map<string, number>;
   replay: boolean;
@@ -155,6 +142,14 @@ function Floor({
 }) {
   const { t } = useLingui();
   const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!target) return;
+    const desk = host.current?.querySelector<HTMLButtonElement>(
+      `[data-desk="${CSS.escape(target.id)}"]`,
+    );
+    desk?.focus({ preventScroll: true });
+    desk?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [target]);
   const [width, setWidth] = useState(0);
   const [now, setNow] = useState(() => (replay ? 0 : performance.now()));
   const [paused, setPaused] = useState(false);
@@ -216,14 +211,22 @@ function Floor({
   const turning = waiting.filter(
     (e) => !moving.some((r) => r.event.id === e.id && now < r.start + r.load),
   );
-  const minWidth = Math.max(1, Math.ceil(bots.length / 2)) * 240;
+  const columns = Math.max(1, Math.ceil(bots.length / 2));
+  const minWidth = columns * 240;
   return (
     <div className="flex min-w-0 flex-1 flex-col">
       <div className="desk-floor rk-scroll flex flex-1 overflow-auto">
         <div
-          className="relative m-auto w-full"
+          className="wb-stage relative m-auto w-full"
           ref={host}
-          style={{ minWidth, maxWidth: Math.max(1200, minWidth), height: beltHeight + 392 }}
+          style={
+            {
+              "--wb-columns": columns,
+              minWidth,
+              maxWidth: Math.max(1280, minWidth),
+              height: bots.length === 1 ? 340 : beltHeight + 453,
+            } as CSSProperties
+          }
         >
           {selected && (
             <button
@@ -236,8 +239,8 @@ function Floor({
           )}
           {width > 0 && (
             <div
-              className="absolute inset-x-0 top-[196px] pointer-events-none"
-              style={{ height: beltHeight }}
+              className="absolute inset-x-0 pointer-events-none"
+              style={{ height: beltHeight, top: bots.length === 1 ? 275 : 262 }}
             >
               {layout.map((bot) => (
                 <div className="pointer-events-auto" key={bot.id}>
@@ -266,7 +269,7 @@ function Floor({
         </div>
       </div>
       {replay && (
-        <div className="flex items-center gap-4 border-t px-6 py-3">
+        <div className="flex items-center gap-4 border-t bg-background px-6 py-3">
           <Button
             size="icon"
             aria-label={paused || now === duration ? t`Play` : t`Pause`}

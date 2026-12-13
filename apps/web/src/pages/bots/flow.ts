@@ -41,6 +41,7 @@ export function positions(bots: Desk[], width: number) {
     ...bot,
     column: index % columns,
     top: index < columns,
+    offset: ((index % columns) % 2) * 19,
     x: (((index % columns) + 0.5) * width) / columns,
   }));
 }
@@ -49,8 +50,8 @@ export type Position = ReturnType<typeof positions>[number];
 function path(a: Position, b: Position) {
   const x = a.x + (a.top ? -11 : 11);
   const end = b.x + (b.top ? 11 : -11);
-  const y = a.top ? 0 : beltHeight;
-  const bottom = b.top ? 0 : beltHeight;
+  const y = a.top ? -a.offset : beltHeight + a.offset;
+  const bottom = b.top ? -b.offset : beltHeight + b.offset;
   const lane = mid + (b.x > a.x ? 11 : -11);
   return {
     d: `M${x} ${y}V${lane}H${end}V${bottom}`,
@@ -109,4 +110,11 @@ export function replayTimes(events: BotExchange[]) {
       ((Date.parse(event.at) - first) / span) * (replayDuration - 8000),
     ]),
   );
+}
+
+export function questionText(question: Question) {
+  return question.blocks
+    .filter((block) => block.kind === "ask")
+    .map((block) => block.text)
+    .join(" · ");
 }

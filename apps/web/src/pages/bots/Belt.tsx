@@ -46,7 +46,7 @@ function Lane({
         {Array.from({ length: Math.ceil((length + stride) / 15) }, (_, index) => (
           <span
             key={index}
-            className="grid w-[15px] place-items-center text-border"
+            className="grid w-[15px] wb-tread place-items-center"
             style={{ color: colors[index % colors.length] }}
           >
             <span
@@ -117,7 +117,7 @@ export function Belt({
   return (
     <div aria-hidden="true" className="absolute inset-0 pointer-events-none" dir="ltr">
       <div
-        className="absolute top-1/2 h-[46px] -translate-y-1/2 rounded-full border-2 border-border bg-muted"
+        className="wb-rail absolute top-1/2 h-[46px] -translate-y-1/2 rounded-full border-2 border-border bg-muted"
         style={{ left: inset, right: inset }}
       >
         <div className="absolute inset-x-5 top-1/2 border-t border-border" />
@@ -127,7 +127,7 @@ export function Belt({
         const length = next ? next.x - bot.x - 48 : 0;
         return (
           <div key={bot.id} className="absolute top-1/2" style={{ left: bot.x }}>
-            <div className="absolute -left-6 -top-6 size-12 rounded-lg border-2 border-border bg-muted" />
+            <div className="wb-hub absolute -left-6 -top-6 size-12 rounded-lg border-2 border-border bg-muted" />
             {next && (
               <>
                 <div className="absolute left-6 top-0">{lane(`right${i}`, length)}</div>
@@ -142,20 +142,22 @@ export function Belt({
       {bots.map((bot) => (
         <div
           key={bot.id}
-          className="absolute w-[46px] border-x-2 border-border bg-muted"
+          className="wb-rail absolute w-[46px] border-x-2 border-border bg-muted"
           style={{
-            height: stub,
-            top: bot.top ? 0 : stub + 48,
+            height: stub + bot.offset,
+            top: bot.top ? -bot.offset : stub + 48,
             left: bot.x - 23,
             transform: bot.top ? "" : "rotate(180deg)",
           }}
         >
           <div className="absolute left-1/2 inset-y-0 border-l border-border" />
-          <div className="absolute left-[22px] rotate-90">{lane(`out${bot.id}`, stub)}</div>
-          <div className="absolute bottom-0 left-[20px] -rotate-90">
-            {lane(`in${bot.id}`, stub)}
+          <div className="absolute left-[22px] rotate-90">
+            {lane(`out${bot.id}`, stub + bot.offset)}
           </div>
-          <div className="absolute -left-1 -top-0.5 h-1.5 w-[50px] rounded-sm bg-muted-foreground" />
+          <div className="absolute bottom-0 left-[20px] -rotate-90">
+            {lane(`in${bot.id}`, stub + bot.offset)}
+          </div>
+          <div className="wb-plug absolute -left-1 -top-0.5 h-1.5 w-[50px] rounded-sm bg-muted-foreground" />
         </div>
       ))}
       {moving.map((ride) => {
@@ -168,7 +170,7 @@ export function Belt({
           <div
             key={event.id}
             data-ride={event.kind}
-            className="absolute flex items-center shadow-md rounded-md bg-card text-card-foreground"
+            className="wb-packet absolute flex items-center shadow-md rounded-md bg-card text-card-foreground"
             style={{
               offsetPath: `path('${d}')`,
               offsetRotate: "0deg",

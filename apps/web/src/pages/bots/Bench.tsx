@@ -2,14 +2,12 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { BotExchange, BotWorkbench } from "@rakazo/contracts";
 import { BotAvatar, cn } from "@rakazo/ui-web";
 import { Check, Flag, Mail, Pause } from "lucide-react";
+import type { CSSProperties } from "react";
 import { useRef, useState } from "react";
+import { Companion } from "./Companion";
 import { useKindLabel } from "./Detail";
-import type { Position, Question } from "./flow";
-import { contacts, ink } from "./flow";
-
-export function questionText(question: Question) {
-  return question.blocks.find((block) => block.kind === "ask")?.text;
-}
+import type { Position } from "./flow";
+import { contacts, ink, questionText } from "./flow";
 
 export function Bench({
   bot,
@@ -59,6 +57,14 @@ export function Bench({
         paused: item.status === "parked",
       })),
   ].sort((a, b) => Number(b.waiting) - Number(a.waiting) || Number(a.paused) - Number(b.paused));
+  const style: CSSProperties & { "--wb-color": string } = {
+    "--wb-color": ink(bot),
+    left: bot.x,
+    height: replay || cards.length >= 3 ? 166 : cards.length === 2 ? 136 : 110,
+    ...(bot.top
+      ? { bottom: `calc(100% + ${bot.offset}px)` }
+      : { top: `calc(100% + ${bot.offset}px)` }),
+  };
   return (
     <section
       aria-label={bot.name}
@@ -66,12 +72,20 @@ export function Bench({
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setHover(false);
       }}
-      className="absolute flex h-[164px] w-[212px] -translate-x-1/2 flex-col rounded-2xl border border-border bg-muted px-2 pb-2 shadow-[0_5px_0_var(--border)]"
-      style={{ left: bot.x, ...(bot.top ? { bottom: "100%" } : { top: "100%" }) }}
+      className="wb-desk absolute flex -translate-x-1/2 flex-col px-2 pb-2"
+      style={style}
     >
+      <Companion
+        id={bot.id}
+        color={bot.color}
+        waiting={!replay && asks.length > 0}
+        right={bot.column % 2 === Number(bot.top)}
+        showProp={bot.top || parked.length === 0}
+      />
       <button
+        data-desk={bot.id}
         type="button"
-        className="flex h-10 shrink-0 items-center gap-2 px-1.5 text-sm font-semibold"
+        className="wb-name flex h-10 shrink-0 items-center gap-2 px-1.5 text-sm font-semibold"
         onMouseEnter={() => setHover(true)}
         onMouseLeave={() => {
           const list = listRef.current;
@@ -82,15 +96,12 @@ export function Bench({
         }}
         onClick={() => setHover(true)}
       >
-        <BotAvatar identity={bot.id} color={bot.color} size={25} />
         <span className="truncate">{bot.name}</span>
-        {!replay && (
-          <span className="ms-auto font-normal text-xs text-muted-foreground">{cards.length}</span>
-        )}
+        {!replay && <span className="ms-auto font-normal text-xs opacity-80">{cards.length}</span>}
       </button>
       <div
         ref={listRef}
-        key={hover ? "contacts" : "items"}
+        key={hover ? "contacts" : (asks[0]?.messageId ?? "items")}
         className="rk-scroll flex-1 overflow-auto"
       >
         {hover ? (
@@ -103,7 +114,7 @@ export function Bench({
               );
               return (
                 <div key={String(outgoing)} className="min-w-0">
-                  <p className="mb-1 text-muted-foreground">{outgoing ? t`Asked` : t`Asked by`}</p>
+                  <p className="mb-1 font-medium">{outgoing ? t`Asked` : t`Asked by`}</p>
                   {list.length === 0 && <Trans>No one</Trans>}
                   {list.map(([id, count]) => (
                     <div className="flex items-center gap-1 py-1" key={id}>
@@ -136,13 +147,17 @@ export function Bench({
               key={card.id}
               onClick={() => select(card.id)}
               className={cn(
-                "mb-1.5 flex h-8 w-full items-center gap-1.5 rounded-lg border bg-card px-2.5 text-start text-[13px] shadow-sm hover:border-foreground",
-                card.waiting && "border-2 border-foreground font-semibold",
-                selected === card.id && "bg-primary text-primary-foreground",
+                "wb-card mb-1.5 flex h-8 w-full items-center gap-1.5 rounded-lg border bg-card px-2.5 text-start text-[13px] shadow-sm hover:border-foreground",
+                card.waiting && "wb-waiting font-semibold",
+                selected === card.id && "wb-selected",
               )}
             >
               {card.waiting && (
-                <Flag className="shrink-0 fill-current" size={14} aria-label={t`Needs you`} />
+                <Flag
+                  className="shrink-0 fill-current"
+                  size={14}
+                  aria-label={t({ context: "workbench", message: "Needs you" })}
+                />
               )}
               {card.paused && <Pause size={13} />}
               <span className="truncate" title={card.title}>
@@ -177,7 +192,8 @@ export function Bench({
       {parked.length > 0 && (
         <div
           className={cn(
-            "absolute left-[calc(50%+32px)] flex w-20 flex-col gap-1 text-[11px]",
+            "absolute flex w-20 flex-col gap-1 text-[11px] rounded-xl bg-card px-1 py-1 text-card-foreground shadow-sm",
+            bot.top || bot.column % 2 === 1 ? "left-[calc(50%+32px)]" : "right-[calc(50%+32px)]",
             bot.top ? "top-[calc(100%+12px)]" : "bottom-[calc(100%+8px)]",
           )}
         >

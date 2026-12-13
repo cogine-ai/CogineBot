@@ -9114,3 +9114,67 @@ msgstr "时间"
 #: src/pages/UsageSettingsPanel.tsx
 msgid "Total tokens"
 msgstr "总 token"
+
+msgctxt "workbench"
+msgid "Needs you"
+msgstr "等你"
+
+msgid "Needs you · {name}"
+msgstr "等你 · {name}"
+
+msgid "{count} bots need you"
+msgstr "{count} 个 Bot 等你"
+
+msgid "{count} Bots"
+msgstr "{count} 个 Bot"
+
+msgid "1 bot"
+msgstr "1 个 Bot"
+
+msgid "Switch theme"
+msgstr "切换明暗主题"
+
+msgid "Back to live"
+msgstr "回到实时"
+
+msgid "Replay today"
+msgstr "回放今天"
+
+msgid "Reconnecting…"
+msgstr "正在重连…"
+
+msgid "Requested help"
+msgstr "请求帮忙"
+
+msgid "Asked"
+msgstr "发出请求"
+
+msgid "Asked by"
+msgstr "收到请求"
+
+msgid "Progress"
+msgstr "进展"
+
+msgid "Sent task"
+msgstr "发送任务"
+
+msgid "Handed over"
+msgstr "移交"
+
+msgid "Reassigned by owner"
+msgstr "负责人改派"
+
+msgid "Could not load details"
+msgstr "详情加载失败"
+
+msgid "Waiting on {0}"
+msgstr "等 {0} 回复"
+
+msgid "No one"
+msgstr "暂无"
+
+msgid "Reply received"
+msgstr "已回复"
+
+msgid "for {0}"
+msgstr "来自 {0}"

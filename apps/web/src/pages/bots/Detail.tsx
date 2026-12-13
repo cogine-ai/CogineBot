@@ -110,7 +110,9 @@ export function Detail({
     <aside className="rk-scroll w-[340px] max-w-[85vw] shrink-0 space-y-5 overflow-auto border-l bg-background p-5 text-sm">
       <div className="flex items-start justify-between gap-2">
         <div>
-          <h2 className="text-lg font-semibold wrap-anywhere">{item?.title ?? t`Needs you`}</h2>
+          <h2 className="text-lg font-semibold wrap-anywhere">
+            {item?.title ?? t({ context: "workbench", message: "Needs you" })}
+          </h2>
           <p className="text-muted-foreground">{name(botId)}</p>
         </div>
         <Button variant="ghost" size="icon-sm" onClick={close} aria-label={t`Close panel`}>

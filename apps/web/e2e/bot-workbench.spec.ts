@@ -11,7 +11,7 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await completeOnboarding(page);
   const first = await rpc<Bot>(page, "bots/update", { botId: activeBotId(page), name: "Milo" });
   const bots = [first];
-  for (const name of ["Vera", "Noah", "Scout", "Quill", "Sage"]) {
+  async function addBot(name: string) {
     bots.push(
       await rpc<Bot>(page, "bots/create", {
         name,
@@ -22,6 +22,7 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
       }),
     );
   }
+  for (const name of ["Vera", "Noah", "Scout", "Quill", "Sage"]) await addBot(name);
   const titles = [
     "Pin messages",
     "Sketch navigation",
@@ -65,6 +66,43 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await captureScreenshot(page, testInfo, "bot-workbench-reassigned");
   await page.getByRole("button", { name: "Replay today" }).click();
   await expect(page.getByRole("slider")).toBeVisible();
+  for (const bot of [bots[1]!, bots[2]!]) {
+    await rpc(page, "threads/send", { botId: bot.id, text: "ask me which city to use" });
+  }
+  const flag = page.getByRole("button", { name: "2 bots need you" });
+  await expect(flag).toBeVisible();
+  await flag.click();
+  const questions = page.getByRole("dialog");
+  await expect(questions.getByText("Which city should I use?")).toHaveCount(2);
+  await captureScreenshot(page, testInfo, "bot-workbench-questions");
+  await questions.getByRole("button", { name: /Vera/ }).click();
+  await expect(page.getByRole("slider")).toHaveCount(0);
+  const panel = page.getByRole("complementary");
+  await expect(panel.getByText("Vera", { exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "Edit first" }).click();
+  await panel.getByRole("textbox", { name: "Answer" }).fill("Paris");
+  await captureScreenshot(page, testInfo, "bot-workbench-answer");
+  await panel.getByRole("button", { name: "Send answer" }).click();
+  const remaining = page.getByRole("button", { name: "Needs you · Noah" });
+  await expect(remaining).toBeVisible();
+  await page.reload();
+  await expect(remaining).toBeVisible();
+  await captureScreenshot(page, testInfo, "bot-workbench-remaining");
+  await remaining.click();
+  await expect(panel.getByText("Noah", { exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "Send it" }).click();
+  await expect(remaining).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
+  for (const name of ["Iris", "Otto", "Spark", "Juno"]) await addBot(name);
+  await page.getByRole("button", { name: "10 Bots", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Juno" }).click();
+  await expect(
+    page.getByRole("region", { name: "Juno" }).getByRole("button", { name: /Juno/ }),
+  ).toBeFocused();
+  await page.getByRole("button", { name: "Switch theme" }).click();
+  await expect(page.getByRole("main")).toHaveAttribute("data-theme", "dark");
+  await captureScreenshot(page, testInfo, "bot-workbench-night");
+  await page.getByRole("button", { name: "Replay today" }).click();
   await page.getByRole("button", { name: "Back to live" }).click();
   await expect(target.getByText("Pin messages")).toBeVisible();
 });
