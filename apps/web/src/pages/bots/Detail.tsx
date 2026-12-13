@@ -20,6 +20,7 @@ export function useKindLabel() {
     question: t`Asked`,
     status: t`Progress`,
     result: t`Result`,
+    stopped: t`Automatic collaboration stopped`,
     fyi: t`Update`,
     dispatch: t`Sent task`,
     handoff: t`Handed over`,

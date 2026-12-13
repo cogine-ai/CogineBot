@@ -139,29 +139,32 @@ async function readExchanges(tx: Prisma.TransactionClient, scope: Scope, start: 
     ORDER BY m."createdAt",m.seq,m.id
   `;
   const exchanges: BotExchange[] = [];
-  const returned = new Set<string>();
+  const settled = new Set<string>();
   for (const row of messages) {
     const parsed = MessageBlock.safeParse(row.block);
     if (!parsed.success || parsed.data.kind !== "bot_message_sent") continue;
     const block = parsed.data;
     const kind = block.handoff ? "dispatch" : (block.intent ?? "fyi");
+    // A canceled return ends the wait without proving delivery. Keep the
+    // linked item for history, but only a terminal return settles a request.
+    const stopped = block.deliveryStatus === "policy_disabled";
     const reply = kind === "result" || kind === "status";
     const requestId = reply ? (row.requestId ?? undefined) : undefined;
-    if (kind === "result" && requestId) returned.add(requestId);
+    if (kind === "result" && requestId) settled.add(requestId);
     exchanges.push({
       id: row.id,
       at: row.createdAt.toISOString(),
       from: row.from,
       to: row.to,
-      kind,
+      kind: stopped ? "stopped" : kind,
       text: block.text,
       itemId: reply && !requestId ? undefined : (row.itemId ?? undefined),
-      requestId,
+      requestId: stopped && kind !== "result" ? undefined : requestId,
       waiting:
         (kind === "request" || kind === "question") && block.deliveryStatus === "waiting_peer",
     });
   }
-  for (const event of exchanges) if (returned.has(event.id)) event.waiting = false;
+  for (const event of exchanges) if (settled.has(event.id)) event.waiting = false;
   return exchanges;
 }
 

@@ -192,17 +192,19 @@ function Floor({
   }, [replay, playing, duration, reduced]);
   const shown = replay ? events.filter((e) => times.get(e.id)! <= now) : events;
 
-  const returning = new Set(
-    shown.filter((e) => e.kind === "result" && e.requestId).map((e) => e.requestId),
+  const settled = new Set(
+    shown
+      .filter((e) => (e.kind === "result" || e.kind === "stopped") && e.requestId)
+      .map((e) => e.requestId),
   );
-  const waiting = shown.filter((e) => (replay ? isRequest(e) && !returning.has(e.id) : e.waiting));
+  const waiting = shown.filter((e) => (replay ? isRequest(e) && !settled.has(e.id) : e.waiting));
   // Never queue a reply behind a long trip. Collapse simultaneous parcels
   // on the same route without discarding the individual ledger entries.
   const current = new Map<string, (typeof rides)[number]>();
   if (!reduced)
     for (const ride of rides) {
       const { event } = ride;
-      if (ride.start > now || ride.end <= now || returning.has(event.id)) continue;
+      if (ride.start > now || ride.end <= now || settled.has(event.id)) continue;
       const key = event.kind === "handoff" ? event.id : `${event.from}:${event.to}`;
       current.set(key, ride);
     }

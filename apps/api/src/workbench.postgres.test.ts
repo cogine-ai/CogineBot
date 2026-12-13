@@ -41,6 +41,7 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("Bots
         seq: number,
         intent = "request",
         requestReceiptId?: string,
+        deliveryStatus = "waiting_peer",
       ) {
         return prisma.message.create({
           data: {
@@ -54,7 +55,7 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("Bots
                 toBotId: to!.botId,
                 intent,
                 text: "Draft",
-                deliveryStatus: "waiting_peer",
+                deliveryStatus,
                 ...(requestReceiptId ? { requestReceiptId } : {}),
               },
             ],
@@ -85,8 +86,16 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("Bots
       // A stale waiting receipt must not resurrect a settled request at midnight.
       const yesterday = new Date(Date.parse(after.dayStart) - 60000);
       const pending = await send(a, b, 2);
+      const revoked = await send(a, b, 3);
+      const stopped = await send(b, a, 2, "result", revoked.id, "policy_disabled");
+      const changed = await readWorkbench(prisma, scope, "UTC");
+      expect(changed.exchanges.find((e) => e.id === stopped.id)).toMatchObject({
+        kind: "stopped",
+        requestId: revoked.id,
+      });
+      expect(changed.exchanges.find((e) => e.id === revoked.id)?.waiting).toBe(false);
       await prisma.message.updateMany({
-        where: { id: { in: [request.id, result.id, pending.id] } },
+        where: { id: { in: [request.id, result.id, pending.id, revoked.id, stopped.id] } },
         data: { createdAt: yesterday },
       });
       const nextDay = await readWorkbench(prisma, scope, "UTC");

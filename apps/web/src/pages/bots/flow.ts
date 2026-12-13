@@ -93,7 +93,8 @@ export function schedule(
     const from = byId.get(event.from);
     const to = byId.get(event.to);
     const start = started.get(event.id);
-    if (!from || !to || start === undefined || event.kind === "status") continue;
+    if (!from || !to || start === undefined || event.kind === "status" || event.kind === "stopped")
+      continue;
     const route = path(from, to);
     const end = start + 2 * load + 1000 * (route.length / speed + 1 / 7);
     movements.push({ event, start, end, ...route, load, speed });
