@@ -1,6 +1,7 @@
 import type { Locator } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import type { Bot, ScratchpadItem } from "@rakazo/contracts";
+import { GAZE_BOT_COLORS, GAZE_SHAPE_KEYS } from "@rakazo/core";
 import { activeBotId, captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
 
 function avatarFeatures(container: Locator, botId: string) {
@@ -22,10 +23,11 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await completeOnboarding(page);
   const first = await rpc<Bot>(page, "bots/update", { botId: activeBotId(page), name: "Milo" });
   const bots = [first];
-  async function addBot(name: string) {
+  async function addBot(name: string, color?: string) {
     bots.push(
       await rpc<Bot>(page, "bots/create", {
         name,
+        color,
         title: "",
         description: "",
         notifyOnFinish: false,
@@ -33,7 +35,9 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
       }),
     );
   }
-  for (const name of ["Vera", "Noah", "Scout", "Quill", "Sage"]) await addBot(name);
+  await addBot("Vera");
+  await addBot("Noah", `${GAZE_BOT_COLORS[1]}::shape_${GAZE_SHAPE_KEYS.indexOf("cat")}`);
+  for (const name of ["Scout", "Quill", "Sage"]) await addBot(name);
   const titles = [
     "Pin messages",
     "Sketch navigation",
@@ -101,6 +105,12 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await expect(remaining).toBeVisible();
   await page.reload();
   await expect(remaining).toBeVisible();
+  // A sky-blue avatar needs a visible edge even while waiting for an answer.
+  const cat = page
+    .getByRole("region", { name: "Noah", exact: true })
+    .locator('[data-shape="cat"] > path');
+  await expect(cat).toBeVisible();
+  await expect(cat).not.toHaveCSS("stroke", "none");
   await captureScreenshot(page, testInfo, "bot-workbench-remaining");
   await remaining.click();
   await expect(panel.getByText("Noah", { exact: true })).toBeVisible();
