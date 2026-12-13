@@ -204,7 +204,30 @@
   bottom: calc(100% - 6px);
   translate: -50% 0;
   transform-origin: 50% 100%;
-  filter: drop-shadow(0 3px 2px color-mix(in srgb, var(--wb-ink) 17%, transparent));
+}
+/* Anchor the shadow to the desk while the avatar sways. */
+.wb-companion::before {
+  content: "";
+  position: absolute;
+  left: var(--side);
+  top: -5px;
+  translate: -50% 0;
+  width: 48px;
+  height: 8px;
+  background: radial-gradient(ellipse, var(--wb-ink), transparent 72%);
+  opacity: 0.44;
+}
+.wb-character .rakazo-bot-avatar {
+  filter: drop-shadow(0 -1.25px 0 color-mix(in srgb, var(--wb-white) 48%, transparent));
+}
+.wb-character .rakazo-gaze-avatar > path:first-child {
+  stroke: var(--wb-ink);
+  stroke-width: 2.2;
+  stroke-linejoin: round;
+}
+.wb-character img {
+  outline: 2px solid var(--wb-ink);
+  outline-offset: -2px;
 }
 .wb-rail,
 .wb-hub {
