@@ -1,6 +1,17 @@
+import type { Locator } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import type { Bot, ScratchpadItem } from "@rakazo/contracts";
 import { activeBotId, captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
+
+function avatarFeatures(container: Locator, botId: string) {
+  return container
+    .locator(`[data-avatar-identity="${botId}"] .rakazo-gaze-avatar`)
+    .evaluate((svg) => ({
+      shape: svg.getAttribute("data-shape"),
+      eyes: svg.getAttribute("data-eyes"),
+      color: svg.querySelector("path")?.getAttribute("fill"),
+    }));
+}
 
 test("Bots shows the owner's desks, item focus and a recorded reassignment", async ({
   page,
@@ -37,12 +48,15 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
       await rpc<ScratchpadItem>(page, "scratchpad/create", { botId: bot.id, title: titles[index] }),
     );
   }
+  const sidebarAvatar = await avatarFeatures(page.getByTestId("bots-sidebar"), first.id);
   await page.getByTestId("bot-workbench").click();
   await expect(page).toHaveURL(/\/app\/bots$/);
   const source = page.getByRole("region", { name: "Milo", exact: true });
   const target = page.getByRole("region", { name: "Quill", exact: true });
   await expect(source.getByText("Pin messages")).toBeVisible();
   await expect(target.getByText("Search suggestions")).toBeVisible();
+  await expect(source.locator(`[data-avatar-identity="${first.id}"]`)).toBeVisible();
+  expect(await avatarFeatures(source, first.id)).toEqual(sidebarAvatar);
   await captureScreenshot(page, testInfo, "bot-workbench-overview");
   await source.getByRole("button", { name: /Milo/ }).focus();
   await page.keyboard.press("Tab");

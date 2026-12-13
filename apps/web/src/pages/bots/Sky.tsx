@@ -62,12 +62,6 @@ export const Sky = memo(function Sky() {
           <stop stopColor="var(--wb-lemon)" />
           <stop offset="1" stopColor="var(--wb-sun)" />
         </linearGradient>
-        <linearGradient id="wb-gloss" x2=".15" y2="1">
-          <stop stopColor="var(--wb-white)" stopOpacity=".4" />
-          <stop offset=".34" stopColor="var(--wb-white)" stopOpacity="0" />
-          <stop offset=".8" stopColor="var(--wb-ink)" stopOpacity="0" />
-          <stop offset="1" stopColor="var(--wb-ink)" stopOpacity=".16" />
-        </linearGradient>
         <g id="wb-sol">
           <g fill="none" stroke="var(--wb-lemon)" strokeLinecap="round" strokeWidth="6">
             <path d="M0 -43v-9M0 43v9M43 0h9M-43 0h-9M30 -30l7 -7M-30 30l-7 7M30 30l7 7M-30 -30l-7 -7" />

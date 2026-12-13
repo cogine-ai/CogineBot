@@ -198,48 +198,13 @@
   left: calc(100% - var(--side));
   translate: -50% 0;
 }
-.wb-character,
-.wb-hands {
+.wb-character {
   position: absolute;
   left: var(--side);
+  bottom: calc(100% - 6px);
   translate: -50% 0;
-}
-.wb-character {
-  bottom: calc(100% - 2px);
-  display: flex;
-  justify-content: center;
-  align-items: start;
-  height: 72px;
-  width: 101px;
-  overflow: clip;
   transform-origin: 50% 100%;
-  rotate: -5deg;
-}
-.wb-right .wb-character {
-  rotate: 5deg;
-}
-.wb-character > div {
-  align-self: end;
-}
-.wb-character svg {
-  flex: none;
-  width: 100%;
-  overflow: visible;
-}
-.wb-hands {
-  top: -8px;
-  width: 48px;
-  display: flex;
-  justify-content: space-between;
-}
-.wb-hands:before,
-.wb-hands:after {
-  content: "";
-  height: 13px;
-  width: 16px;
-  border-radius: 12px;
-  background: var(--wb-color);
-  border: 2px solid var(--wb-ink);
+  filter: drop-shadow(0 3px 2px color-mix(in srgb, var(--wb-ink) 17%, transparent));
 }
 .wb-rail,
 .wb-hub {
@@ -290,11 +255,6 @@
     animation: none;
     transform: rotate(6deg);
   }
-  .wb-eyes {
-    transform-box: fill-box;
-    transform-origin: center;
-    animation: wb-blink 5.4s ease-in-out infinite;
-  }
   .wb-puff {
     animation: wb-float 15s ease-in-out infinite alternate;
   }
@@ -307,18 +267,7 @@
 }
 @keyframes wb-sway {
   to {
-    transform: rotate(5deg) scaleY(0.96);
-  }
-}
-@keyframes wb-blink {
-  0%,
-  56%,
-  60%,
-  100% {
-    transform: scaleY(1);
-  }
-  58% {
-    transform: scaleY(0.06);
+    transform: rotate(4deg);
   }
 }
 @keyframes wb-float {
