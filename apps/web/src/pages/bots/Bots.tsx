@@ -31,21 +31,33 @@ export function BotsPage() {
 
 function Workbench() {
   const { snapshot, starts, reload, failed } = useWorkbench();
-  const [recording, setRecording] = useState<BotWorkbench>();
+  const [replayIds, setReplayIds] = useState<Set<string>>();
   const [selected, setSelected] = useState<string>();
   const [target, setTarget] = useState<{ id: string }>();
   const [theme, setTheme] = useState<string>();
-  const data = recording ?? snapshot;
-  const today = useMemo(() => data?.exchanges.filter((e) => e.at >= data.dayStart) ?? [], [data]);
-  const selectedItem = data?.items.find((item) => item.id === selected);
-  const questions = data?.questions.filter((q) => (q.itemId ?? q.messageId) === selected) ?? [];
+  const today = useMemo(
+    () => snapshot?.exchanges.filter((e) => e.at >= snapshot.dayStart) ?? [],
+    [snapshot],
+  );
+  // Freeze the timeline, not delivery status. A queued return can still be
+  // revoked after replay starts. Leave replay if its records leave scope.
+  const recording = useMemo(() => {
+    if (!replayIds) return;
+    const events = today.filter((e) => replayIds.has(e.id));
+    return events.length === replayIds.size ? events : undefined;
+  }, [today, replayIds]);
+  useEffect(() => {
+    if (replayIds && !recording) setReplayIds(undefined);
+  }, [replayIds, recording]);
+  const selectedItem = snapshot?.items.find((item) => item.id === selected);
+  const questions = snapshot?.questions.filter((q) => (q.itemId ?? q.messageId) === selected) ?? [];
   const botId = selectedItem?.botId ?? questions[0]?.botId;
   const related = useMemo(
-    () => (selectedItem && data ? forItem(data.exchanges, selectedItem.id) : []),
-    [selectedItem, data],
+    () => (selectedItem && snapshot ? forItem(snapshot.exchanges, selectedItem.id) : []),
+    [selectedItem, snapshot],
   );
   const peers = new Set([botId, ...related.flatMap((e) => [e.from, e.to])]);
-  const visible = botId ? data?.bots.filter((bot) => peers.has(bot.id)) : data?.bots;
+  const visible = botId ? snapshot?.bots.filter((bot) => peers.has(bot.id)) : snapshot?.bots;
   const close = () => setSelected(undefined);
   useEffect(() => {
     if (!selected || !snapshot) return;
@@ -63,13 +75,13 @@ function Workbench() {
       <Sky />
       <Toolbar
         snapshot={snapshot}
-        bots={data?.bots ?? []}
+        bots={snapshot?.bots ?? []}
         failed={failed}
         playing={!!recording}
         answer={(id) => {
           if (recording) {
             starts.clear();
-            setRecording(undefined);
+            setReplayIds(undefined);
           }
           setSelected(id);
         }}
@@ -86,18 +98,18 @@ function Workbench() {
             : () => {
                 close();
                 starts.clear();
-                setRecording(recording ? undefined : snapshot);
+                setReplayIds(recording ? undefined : new Set(today.map((e) => e.id)));
               }
         }
       />
-      {data && visible && (
+      {snapshot && visible && (
         <div className="relative flex min-h-0 flex-1">
           <Floor
             key={recording ? "replay" : "live"}
-            data={data}
+            data={snapshot}
             bots={visible}
             target={target}
-            events={recording ? today : botId ? related : data.exchanges}
+            events={recording ?? (botId ? related : snapshot.exchanges)}
             replay={!!recording}
             starts={starts}
             select={setSelected}
@@ -110,7 +122,7 @@ function Workbench() {
               questions={questions}
               botId={botId}
               refresh={() => reload.current()}
-              data={data}
+              data={snapshot}
               events={related}
               close={close}
             />
