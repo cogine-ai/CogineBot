@@ -5,7 +5,6 @@ import { Pause, Play } from "lucide-react";
 import type { CSSProperties } from "react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { selectedSpaceId, subscribeSelectedSpace } from "../../lib/rpc";
-import { WindowChrome } from "../WindowChrome";
 import { Belt } from "./Belt";
 import { Bench } from "./Bench";
 import { Detail } from "./Detail";
@@ -71,7 +70,6 @@ function Workbench() {
       data-theme={theme}
       className="wb-world flex h-screen flex-col overflow-hidden text-foreground"
     >
-      <WindowChrome />
       <Sky />
       <Toolbar
         snapshot={snapshot}

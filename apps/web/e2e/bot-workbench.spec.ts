@@ -14,6 +14,27 @@ function avatarFeatures(container: Locator, botId: string) {
     }));
 }
 
+test("Bots keeps navigation clear of macOS window controls", async ({ page }, testInfo) => {
+  await signup(page, `desks-mac-${Date.now()}@example.test`, "password12", "Studio");
+  await completeOnboarding(page);
+  await page.evaluate(() => {
+    Object.defineProperty(window, "rakazoDesktop", { value: { platform: "darwin" } });
+  });
+  await page.getByTestId("bot-workbench").click();
+  await page.setViewportSize({ width: 640, height: 720 });
+  const back = page.getByRole("button", { name: "Back", exact: true });
+  const logo = page.getByRole("heading", { name: "Bots", exact: true });
+  await expect(back).toBeVisible();
+  await expect(logo).toBeVisible();
+  // The native controls start at x=16 and occupy about 60 CSS pixels.
+  const box = await back.boundingBox();
+  expect(box!.x).toBeGreaterThanOrEqual(84);
+  expect((await logo.boundingBox())!.x).toBeGreaterThan(box!.x + box!.width);
+  await captureScreenshot(page, testInfo, "bot-workbench-mac-header");
+  await back.click();
+  await expect(page).not.toHaveURL(/\/app\/bots$/);
+});
+
 test("Bots shows the owner's desks, item focus and a recorded reassignment", async ({
   page,
 }, testInfo) => {

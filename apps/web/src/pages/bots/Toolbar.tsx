@@ -4,6 +4,8 @@ import { BotAvatar, Button, Popover, PopoverContent, PopoverTrigger } from "@rak
 import { ChevronLeft, Flag, History, Moon, Sun, Users } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { desktopBridge } from "../../lib/desktop";
+import { WindowChrome } from "../WindowChrome";
 import type { Desk, Question } from "./flow";
 import { questionText } from "./flow";
 
@@ -29,7 +31,7 @@ function Requests({ snapshot, answer }: { snapshot: BotWorkbench; answer: (id: s
   const flag = (
     <Button
       variant="ghost"
-      className="wb-flag"
+      className="wb-flag app-no-drag"
       aria-label={label}
       onClick={single ? () => choose(single) : undefined}
     >
@@ -116,11 +118,12 @@ export function Toolbar({
   const [open, setOpen] = useState(false);
   const count = bots.length;
   return (
-    <header className="wb-header">
+    <header className="wb-header app-drag">
+      {desktopBridge() ? <WindowChrome /> : null}
       <Button
         variant="ghost"
         size="icon"
-        className="wb-back"
+        className="wb-back app-no-drag"
         nativeButton={false}
         render={<Link to="/app" />}
         aria-label={t`Back`}
@@ -174,7 +177,7 @@ export function Toolbar({
           className="rounded-full bg-background px-2 py-1 text-xs text-destructive"
         >{t`Reconnecting…`}</span>
       )}
-      <div className="wb-cloud">
+      <div className="wb-cloud app-no-drag">
         <svg className="cloud" aria-hidden="true" viewBox="0 0 260 55" preserveAspectRatio="none">
           <path
             d="M24 53C-7 53 -4 15 21 16Q29 4 46 12C54 0 79 -1 89 13Q101 6 112 14Q132 5 145 14Q161 -4 181 10Q198 3 209 14Q223 6 234 16C264 13 267 53 236 53Z"

@@ -71,8 +71,8 @@
   position: relative;
   flex: none;
   gap: 12px;
-  min-height: 58px;
-  padding: 0 24px 5px 12px;
+  min-height: 70px;
+  padding: 12px 24px 5px 12px;
   flex-wrap: wrap;
 }
 .wb-header h1 {
