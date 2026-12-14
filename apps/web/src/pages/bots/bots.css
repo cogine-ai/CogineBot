@@ -1,4 +1,5 @@
 .wb-world {
+  --wb-titlebar: 0px;
   position: relative;
   isolation: isolate;
   --wb-white: var(--favicon-plate);
@@ -52,11 +53,14 @@
     opacity: 0.48;
   }
 }
+.wb-world:has(> .wb-header[data-chrome="darwin"]) {
+  --wb-titlebar: 28px;
+}
 .wb-sky {
   position: absolute;
-  inset: 64px 0 0;
+  inset: calc(64px + var(--wb-titlebar)) 0 0;
   width: 100%;
-  height: calc(100% - 64px);
+  height: calc(100% - 64px - var(--wb-titlebar));
   pointer-events: none;
   overflow: visible;
   z-index: -1;
@@ -71,8 +75,8 @@
   position: relative;
   flex: none;
   gap: 12px;
-  min-height: 70px;
-  padding: 12px 24px 5px 12px;
+  min-height: calc(70px + var(--wb-titlebar));
+  padding: calc(12px + var(--wb-titlebar)) 24px 5px 12px;
   flex-wrap: wrap;
 }
 .wb-header h1 {

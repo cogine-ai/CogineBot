@@ -26,10 +26,12 @@ test("Bots keeps navigation clear of macOS window controls", async ({ page }, te
   const logo = page.getByRole("heading", { name: "Bots", exact: true });
   await expect(back).toBeVisible();
   await expect(logo).toBeVisible();
-  // The native controls start at x=16 and occupy about 60 CSS pixels.
+  // Keep navigation left-aligned below the native controls (y=16 to about 30).
   const box = await back.boundingBox();
-  expect(box!.x).toBeGreaterThanOrEqual(84);
-  expect((await logo.boundingBox())!.x).toBeGreaterThan(box!.x + box!.width);
+  const title = await logo.boundingBox();
+  expect(box!.x).toBeLessThanOrEqual(16);
+  expect(Math.min(box!.y, title!.y)).toBeGreaterThanOrEqual(36);
+  expect(title!.x).toBeGreaterThan(box!.x + box!.width);
   await captureScreenshot(page, testInfo, "bot-workbench-mac-header");
   await back.click();
   await expect(page).not.toHaveURL(/\/app\/bots$/);

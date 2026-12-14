@@ -4,7 +4,7 @@ import { BotAvatar, Button, Popover, PopoverContent, PopoverTrigger } from "@rak
 import { ChevronLeft, Flag, History, Moon, Sun, Users } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { desktopBridge } from "../../lib/desktop";
+import { desktopBridge, windowChromeKind } from "../../lib/desktop";
 import { WindowChrome } from "../WindowChrome";
 import type { Desk, Question } from "./flow";
 import { questionText } from "./flow";
@@ -117,9 +117,10 @@ export function Toolbar({
   const { t } = useLingui();
   const [open, setOpen] = useState(false);
   const count = bots.length;
+  const chrome = windowChromeKind(desktopBridge());
   return (
-    <header className="wb-header app-drag">
-      {desktopBridge() ? <WindowChrome /> : null}
+    <header className="wb-header app-drag" data-chrome={chrome}>
+      {chrome === "controls" && <WindowChrome />}
       <Button
         variant="ghost"
         size="icon"
