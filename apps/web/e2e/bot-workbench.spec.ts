@@ -62,7 +62,16 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await expect(source.locator(`[data-avatar-identity="${first.id}"]`)).toBeVisible();
   expect(await avatarFeatures(source, first.id)).toEqual(sidebarAvatar);
   await captureScreenshot(page, testInfo, "bot-workbench-overview");
-  await source.getByRole("button", { name: /Milo/ }).focus();
+  const name = source.getByRole("button", { name: "Milo", exact: true });
+  const contacts = page.getByRole("dialog", { name: "Milo", exact: true });
+  await name.hover();
+  await expect(contacts.getByText("Asked by", { exact: true })).toBeVisible();
+  await contacts.hover();
+  await expect(source.getByText("Pin messages")).toBeVisible();
+  await captureScreenshot(page, testInfo, "bot-workbench-contacts");
+  await source.getByText("Pin messages").hover();
+  await expect(contacts).toBeHidden();
+  await name.focus();
   await page.keyboard.press("Tab");
   await expect(source.getByRole("button", { name: "Pin messages" })).toBeFocused();
   await page.keyboard.press("Enter");
