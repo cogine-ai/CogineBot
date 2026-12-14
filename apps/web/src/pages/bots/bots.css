@@ -168,8 +168,7 @@
   font-weight: 550;
   cursor: pointer;
 }
-.wb-desk .wb-card:hover,
-.wb-desk .wb-selected {
+.wb-desk .wb-card:not([aria-current]):hover {
   outline: 2px solid var(--wb-text);
   outline-offset: -2px;
 }
@@ -179,8 +178,18 @@
   border: 2px solid var(--wb-ink);
   font-weight: 700;
 }
-.wb-desk .wb-waiting.wb-selected {
-  outline-offset: 1px;
+.wb-desk .wb-card[aria-current] {
+  background: var(--wb-text);
+  color: var(--wb-paper);
+  border-color: var(--wb-text);
+  font-weight: 700;
+}
+.wb-card[aria-current] .wb-flag-icon {
+  fill: var(--wb-lemon);
+}
+.wb-card[aria-current]:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
 }
 .wb-companion {
   position: absolute;

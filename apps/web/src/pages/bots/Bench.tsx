@@ -1,7 +1,7 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { BotExchange, BotWorkbench } from "@rakazo/contracts";
 import { BotAvatar, cn } from "@rakazo/ui-web";
-import { Check, Flag, Mail, Pause } from "lucide-react";
+import { Check, ChevronRight, Flag, Mail, Pause } from "lucide-react";
 import type { CSSProperties } from "react";
 import { useRef, useState } from "react";
 import { Companion } from "./Companion";
@@ -146,25 +146,25 @@ export function Bench({
               type="button"
               key={card.id}
               onClick={() => select(card.id)}
+              aria-current={selected === card.id ? "true" : undefined}
               className={cn(
                 "wb-card mb-1.5 flex h-8 w-full items-center gap-1.5 rounded-lg border bg-card px-2.5 text-start text-[13px] shadow-sm hover:border-foreground",
                 card.waiting && "wb-waiting font-semibold",
-                selected === card.id && "wb-selected",
               )}
             >
               {card.waiting && (
                 <Flag
-                  className="shrink-0 fill-current"
+                  className="wb-flag-icon shrink-0 fill-current"
                   size={14}
                   aria-label={t({ context: "workbench", message: "Needs you" })}
                 />
               )}
-              {card.paused && <Pause size={13} />}
-              <span className="truncate" title={card.title}>
+              {card.paused && <Pause className="shrink-0" size={13} />}
+              <span className="flex-1 truncate" title={card.title}>
                 {card.title}
               </span>
               {waiting.has(card.id) && (
-                <span className="ms-auto flex shrink-0 items-center gap-1 text-xs">
+                <span className="flex shrink-0 items-center gap-1 text-xs">
                   {waiting
                     .get(card.id)
                     ?.slice(0, 2)
@@ -179,11 +179,10 @@ export function Bench({
                 </span>
               )}
               {replies.has(card.id) && (
-                <Check
-                  className={cn("shrink-0", !waiting.has(card.id) && "ms-auto")}
-                  size={14}
-                  aria-label={t`Reply received`}
-                />
+                <Check className="shrink-0" size={14} aria-label={t`Reply received`} />
+              )}
+              {selected === card.id && (
+                <ChevronRight aria-hidden className="shrink-0" size={16} strokeWidth={3} />
               )}
             </button>
           ))

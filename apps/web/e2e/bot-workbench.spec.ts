@@ -67,8 +67,13 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await expect(source.getByRole("button", { name: "Pin messages" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("complementary").getByText("Pin messages")).toBeVisible();
+  await expect(source.getByRole("button", { name: "Pin messages" })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
   await expect(target).toHaveCount(0);
   await page.getByRole("complementary").getByRole("button", { name: "Close panel" }).click();
+  await expect(source.locator('[aria-current="true"]')).toHaveCount(0);
   await rpc(page, "holdings/reassign", {
     botId: first.id,
     itemId: items[0]!.id,
