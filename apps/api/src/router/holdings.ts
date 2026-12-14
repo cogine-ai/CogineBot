@@ -10,9 +10,11 @@ import {
 import type { BotT3Session, HoldingActivity } from "@rakazo/contracts";
 import { T3SessionRefSchema } from "@rakazo/contracts";
 import { THREAD_HIDDEN_RUN_TRIGGERS } from "@rakazo/core";
-import { IsolationError, Prisma } from "@rakazo/db";
+import { ChangeLatch, IsolationError, Prisma, threadTopic } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { RouterBindings } from "./context.js";
+import { SESSION_RECHECK_MS } from "./shared.js";
+import { readWorkbench } from "./workbench.js";
 
 const sessionFields = {
   id: true,
@@ -111,6 +113,40 @@ export function createHoldingRoutes({
   const { prisma } = deps;
   const readHoldingPullRequests = createHoldingPullRequestReader();
   return {
+    workbench: authed.holdings.workbench.handler(({ input, context }) =>
+      readWorkbench(prisma, context.actor, input.timezone),
+    ),
+    watchWorkbench: authed.holdings.watchWorkbench.handler(async function* ({ context }) {
+      const { actor, signal } = context;
+      const scope = { spaceId: actor.spaceId, userId: actor.userId };
+      const threads = await prisma.thread.findMany({
+        where: { ...scope, bot: { ...scope, archivedAt: null } },
+        select: { id: true },
+      });
+      const latch = new ChangeLatch();
+      const subscriptions = await Promise.all(
+        threads.map(({ id }) =>
+          deps.realtime?.subscribe(threadTopic(id), () => latch.notify()).catch(() => undefined),
+        ),
+      );
+      let authorizedAt = Date.now();
+      try {
+        while (!signal?.aborted) {
+          if (context.stillAuthorized && Date.now() - authorizedAt >= SESSION_RECHECK_MS) {
+            if (!(await context.stillAuthorized())) throw new ORPCError("UNAUTHORIZED");
+            authorizedAt = Date.now();
+          }
+          const generation = latch.generation;
+          yield "refresh" as const;
+          // Coalesce streaming text. Periodic reads also cover edits without thread events.
+          await latch.waitForChange(generation, 5000, signal);
+          if (latch.generation !== generation)
+            await new Promise((resolve) => setTimeout(resolve, 350));
+        }
+      } finally {
+        await Promise.all(subscriptions.map((stop) => stop?.()));
+      }
+    }),
     list: authed.holdings.list.handler(async ({ input, context: { actor } }) => {
       await repos.getBot(actor, input.botId);
       const scope = { spaceId: actor.spaceId, userId: actor.userId, botId: input.botId };

@@ -714,6 +714,9 @@ export async function closeHoldingFromTool(
           planRequired: false,
           nextWakeAt: null,
           wakeKey: "handoff",
+          handoffFromItemId: updated.id,
+          handoffFromBotId: updated.botId,
+          handoffInitiator: input.initiatedByOwner ? "owner" : "bot",
         },
       });
       await tx.scratchpadItem.update({

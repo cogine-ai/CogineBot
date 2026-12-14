@@ -187,6 +187,7 @@ import {
   ComputerCommandSchema,
   DelegatedApprovalAction,
   DelegatedApprovalSchema,
+  MessageBlock,
   ProductEventSchema,
 } from "./events.js";
 import { HistorySourceReferencesSchema, HistorySourceSchema } from "./history.js";
@@ -372,6 +373,58 @@ import {
 
 export const GROUP_PEER_REPLY_BATCH_SIZE = 100;
 export const GROUP_PEER_REPLY_SOURCE_LIMIT = GROUP_MEMBER_MAX * 2;
+
+const ExchangeSchema = z.object({
+  id: Id,
+  at: IsoDate,
+  from: Id,
+  to: Id,
+  itemId: Id.optional(),
+  kind: z.enum([
+    "request",
+    "question",
+    "status",
+    "result",
+    "fyi",
+    "handoff",
+    "dispatch",
+    "stopped",
+  ]),
+  requestId: Id.optional(),
+  waiting: z.boolean().optional(),
+  sourceItemId: Id.optional(),
+  initiator: z.enum(["bot", "owner"]).optional(),
+  text: z.string(),
+});
+export type BotExchange = z.infer<typeof ExchangeSchema>;
+
+const WorkbenchSchema = z.object({
+  dayStart: IsoDate,
+  timezone: z.string(),
+  bots: z.array(BotSchema.pick({ id: true, name: true, color: true })),
+  items: z.array(
+    ScratchpadItemSchema.pick({
+      id: true,
+      botId: true,
+      title: true,
+      status: true,
+      stageNote: true,
+      notes: true,
+      pullRequestUrl: true,
+    }),
+  ),
+  questions: z.array(
+    z.object({
+      botId: Id,
+      itemId: Id.nullable(),
+      messageId: Id,
+      runId: Id,
+      blocks: z.array(MessageBlock),
+    }),
+  ),
+  exchanges: z.array(ExchangeSchema),
+});
+export type BotWorkbench = z.infer<typeof WorkbenchSchema>;
 
 export const appContract = {
   aiConsent: {
@@ -982,6 +1035,8 @@ export const appContract = {
       .output(z.object({ runId: Id })),
   },
   holdings: {
+    workbench: oc.input(z.object({ timezone: TimeZoneSchema })).output(WorkbenchSchema),
+    watchWorkbench: oc.output(eventIterator(z.literal("refresh"))),
     list: oc.input(z.object({ botId: Id })).output(z.array(HoldingListItemSchema)),
     unattachedSessions: oc.input(z.object({ botId: Id })).output(z.array(BotT3SessionSchema)),
     timeline: oc

@@ -75,9 +75,11 @@ export {
   type AppendEventInput,
   appendEvent,
   appendEventInTransaction,
+  ChangeLatch,
   eventsAfter,
   followThreadEvents,
   notifyRealtime,
+  threadTopic,
 } from "./events/stream.js";
 export {
   type ClaimedSteeringMessage,

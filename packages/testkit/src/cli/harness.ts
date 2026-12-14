@@ -117,6 +117,7 @@ async function main() {
     "packages/testkit/src/thread-message-sequence.postgres.test.ts",
     "apps/api/src/artifacts.postgres.test.ts",
     "apps/api/src/board-app.postgres.test.ts",
+    "apps/api/src/workbench.postgres.test.ts",
     "apps/api/src/health-app.postgres.test.ts",
     "apps/api/src/model-connections.postgres.test.ts",
     "apps/api/src/tenant-database-context.postgres.test.ts",
