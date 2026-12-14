@@ -283,9 +283,31 @@
   border-radius: 22px;
   box-shadow: 0 4px var(--wb-ink);
 }
+.wb-world aside[inert] {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  z-index: 1;
+}
 @media (prefers-reduced-motion: no-preference) {
   .wb-world aside {
-    animation: wb-panel-in 330ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition:
+      opacity 330ms,
+      transform 330ms cubic-bezier(0.16, 1, 0.3, 1);
+    @starting-style {
+      opacity: 0;
+      transform: translateX(56px);
+    }
+  }
+  .wb-world aside[inert] {
+    opacity: 0;
+    transform: translateX(56px);
+    transition:
+      opacity 260ms ease-in,
+      transform 260ms cubic-bezier(0.4, 0, 1, 1);
+  }
+  .wb-world [data-returning] .wb-stage {
+    animation: wb-overview-in 260ms ease-out;
   }
   .wb-stage[data-focused] {
     animation: wb-focus-in 460ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -310,10 +332,10 @@
     animation: wb-steam 3s ease-in-out infinite;
   }
 }
-@keyframes wb-panel-in {
+@keyframes wb-overview-in {
   from {
-    opacity: 0;
-    transform: translateX(56px);
+    opacity: 0.35;
+    transform: scale(0.94);
   }
 }
 @keyframes wb-focus-in {

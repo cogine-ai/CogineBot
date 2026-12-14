@@ -37,6 +37,53 @@ test("Bots keeps navigation clear of macOS window controls", async ({ page }, te
   await expect(page).not.toHaveURL(/\/app\/bots$/);
 });
 
+test("Bots animates closing an item and honors reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await signup(page, `desks-motion-${Date.now()}@example.test`, "password12", "Studio");
+  await completeOnboarding(page);
+  await rpc(page, "scratchpad/create", { botId: activeBotId(page), title: "Plan a workshop" });
+  await page.getByTestId("bot-workbench").click();
+  const item = page.getByRole("button", { name: "Plan a workshop" });
+  const detail = page.getByRole("complementary");
+  await item.click();
+  await expect(detail).toBeVisible();
+  // Sample the first frame after the click rather than racing a short exit with a locator.
+  const [exiting] = await Promise.all([
+    detail.evaluate(
+      (panel) =>
+        new Promise<boolean>((resolve) => {
+          panel.addEventListener(
+            "click",
+            () => {
+              requestAnimationFrame(() => {
+                resolve(
+                  panel instanceof HTMLElement &&
+                    panel.isConnected &&
+                    panel.inert &&
+                    panel.getAnimations().length > 0,
+                );
+              });
+            },
+            { once: true },
+          );
+        }),
+    ),
+    detail.getByRole("button", { name: "Close panel" }).click(),
+  ]);
+  expect(exiting).toBe(true);
+  await expect(page.locator(".wb-world aside")).toHaveCount(0);
+  await expect(item).not.toHaveAttribute("aria-current", "true");
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await item.click();
+  expect(await detail.evaluate((panel) => panel.getAnimations().length)).toBe(0);
+  await page
+    .locator(".wb-stage")
+    .getByRole("button", { name: "Close panel" })
+    .click({ position: { x: 5, y: 5 } });
+  await expect(page.locator(".wb-world aside")).toHaveCount(0);
+});
+
 test("Bots shows the owner's desks, item focus and a recorded reassignment", async ({
   page,
 }, testInfo) => {

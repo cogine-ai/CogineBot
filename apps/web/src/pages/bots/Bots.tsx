@@ -3,7 +3,7 @@ import type { BotExchange, BotWorkbench } from "@rakazo/contracts";
 import { Button } from "@rakazo/ui-web";
 import { Pause, Play } from "lucide-react";
 import type { CSSProperties } from "react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { selectedSpaceId, subscribeSelectedSpace } from "../../lib/rpc";
 import { Belt } from "./Belt";
 import { Bench } from "./Bench";
@@ -32,6 +32,8 @@ function Workbench() {
   const { snapshot, starts, reload, failed } = useWorkbench();
   const [replayIds, setReplayIds] = useState<Set<string>>();
   const [selected, setSelected] = useState<string>();
+  const [exiting, setExiting] = useState<string>();
+  const panel = useRef<HTMLElement>(null);
   const [target, setTarget] = useState<{ id: string }>();
   const [theme, setTheme] = useState<string>();
   const today = useMemo(
@@ -48,16 +50,33 @@ function Workbench() {
   useEffect(() => {
     if (replayIds && !recording) setReplayIds(undefined);
   }, [replayIds, recording]);
-  const selectedItem = snapshot?.items.find((item) => item.id === selected);
-  const questions = snapshot?.questions.filter((q) => (q.itemId ?? q.messageId) === selected) ?? [];
+  // Restore the full floor immediately, keeping only the inert panel until its exit ends.
+  const detailId = selected ?? exiting;
+  const selectedItem = snapshot?.items.find((item) => item.id === detailId);
+  const questions = snapshot?.questions.filter((q) => (q.itemId ?? q.messageId) === detailId) ?? [];
   const botId = selectedItem?.botId ?? questions[0]?.botId;
   const related = useMemo(
     () => (selectedItem && snapshot ? forItem(snapshot.exchanges, selectedItem.id) : []),
     [selectedItem, snapshot],
   );
   const peers = new Set([botId, ...related.flatMap((e) => [e.from, e.to])]);
-  const visible = botId ? snapshot?.bots.filter((bot) => peers.has(bot.id)) : snapshot?.bots;
-  const close = () => setSelected(undefined);
+  const focused = botId ? selected : undefined;
+  const visible = focused ? snapshot?.bots.filter((bot) => peers.has(bot.id)) : snapshot?.bots;
+  const select = (id?: string) => {
+    setExiting(id ? undefined : selected);
+    setSelected(id);
+  };
+  useLayoutEffect(() => {
+    if (!exiting) return;
+    const animations = panel.current?.getAnimations() ?? [];
+    let cancelled = false;
+    void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+      if (!cancelled) setExiting(undefined);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [exiting]);
   useEffect(() => {
     if (!selected || !snapshot) return;
     const moved = snapshot.exchanges.find((e) => e.sourceItemId === selected);
@@ -81,10 +100,10 @@ function Workbench() {
             starts.clear();
             setReplayIds(undefined);
           }
-          setSelected(id);
+          select(id);
         }}
         locate={(id) => {
-          close();
+          select();
           setTarget({ id });
         }}
         changeLight={() =>
@@ -94,35 +113,37 @@ function Workbench() {
           !today.length
             ? undefined
             : () => {
-                close();
+                select();
                 starts.clear();
                 setReplayIds(recording ? undefined : new Set(today.map((e) => e.id)));
               }
         }
       />
       {snapshot && visible && (
-        <div className="relative flex min-h-0 flex-1">
+        <div className="relative flex min-h-0 flex-1" data-returning={exiting ? "" : undefined}>
           <Floor
             key={recording ? "replay" : "live"}
             data={snapshot}
             bots={visible}
             target={target}
-            events={recording ?? (botId ? related : snapshot.exchanges)}
+            events={recording ?? (focused ? related : snapshot.exchanges)}
             replay={!!recording}
             starts={starts}
-            select={setSelected}
-            selected={botId ? selected : undefined}
+            select={select}
+            selected={focused}
           />
           {botId && (
             <Detail
-              key={selected}
+              key={detailId}
+              ref={panel}
+              exiting={!!exiting}
               item={selectedItem}
               questions={questions}
               botId={botId}
               refresh={() => reload.current()}
               data={snapshot}
               events={related}
-              close={close}
+              close={() => select()}
             />
           )}
         </div>
