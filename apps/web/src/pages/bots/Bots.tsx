@@ -180,13 +180,16 @@ function Floor({
     };
   }, []);
   const layout = useMemo(() => positions(bots, width), [bots, width]);
-  const times = useMemo(() => (replay ? replayTimes(events) : starts), [replay, events, starts]);
+  const times = useMemo(
+    () => (replay ? replayTimes(events, layout) : starts),
+    [replay, events, layout, starts],
+  );
   const rides = useMemo(
     () => schedule(events, layout, times, replay),
     [events, layout, times, replay],
   );
   const last = rides.reduce((end, ride) => Math.max(end, ride.end), 0);
-  const duration = replay ? Math.max(replayDuration, last) : last;
+  const duration = replay ? replayDuration : last;
   const playing = !paused && now < duration && (replay || !reduced);
   useEffect(() => {
     if (!playing) return;
@@ -316,6 +319,7 @@ function Floor({
               className="w-full accent-primary"
               aria-label={t`Replay today`}
               value={now}
+              min={0}
               max={duration}
               onChange={(e) => setNow(Number(e.target.value))}
             />

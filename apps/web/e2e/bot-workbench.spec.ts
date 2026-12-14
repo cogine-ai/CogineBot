@@ -83,7 +83,15 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await expect(page.getByText("Reassigned by owner")).toHaveCount(1);
   await captureScreenshot(page, testInfo, "bot-workbench-reassigned");
   await page.getByRole("button", { name: "Replay today" }).click();
-  await expect(page.getByRole("slider")).toBeVisible();
+  const timeline = page.getByRole("slider");
+  await expect(timeline).toBeVisible();
+  await page.getByRole("button", { name: "Pause" }).click();
+  await timeline.fill("200");
+  const transfer = page.locator('[data-ride="handoff"]');
+  await expect(transfer).toBeVisible();
+  const packet = await transfer.boundingBox();
+  const desk = await source.boundingBox();
+  expect(packet!.y).toBeGreaterThanOrEqual(desk!.y + desk!.height);
   for (const bot of [bots[1]!, bots[2]!]) {
     await rpc(page, "threads/send", { botId: bot.id, text: "ask me which city to use" });
   }

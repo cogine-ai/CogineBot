@@ -2,7 +2,7 @@ import type { BotExchange } from "@rakazo/contracts";
 import { Check, Mail } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { Movement, Position } from "./flow";
-import { beltHeight, ink, progress } from "./flow";
+import { beltHeight, dockInset, ink, progress } from "./flow";
 
 function Lane({
   length,
@@ -165,7 +165,7 @@ export function Belt({
         const amount = Math.min(1, (now - start) / load, (end - now) / load);
         const atSource = now < start + load;
         const bot = byId.get(atSource ? event.from : event.to)!;
-        const lift = (bot.top ? -1 : 1) * (1 - amount) ** 2 * 50;
+        const lift = (bot.top ? -1 : 1) * dockInset * (1 - amount);
         return (
           <div
             key={event.id}
@@ -175,7 +175,7 @@ export function Belt({
               offsetPath: `path('${d}')`,
               offsetRotate: "0deg",
               offsetDistance: `${100 * progress(ride, now)}%`,
-              transform: `translateY(${lift}px)`,
+              transform: `translateY(${lift}px) scale(${amount})`,
               opacity: Math.min(1, amount * 3),
             }}
           >

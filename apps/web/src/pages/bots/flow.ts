@@ -35,6 +35,10 @@ export function contacts(events: BotExchange[], id: string, outgoing: boolean) {
 export const replayDuration = 90000;
 export const beltHeight = 232;
 const mid = beltHeight / 2;
+// Keep half a card plus its outline clear of both desks.
+export const dockInset = 24;
+const replaySpeed = 240;
+const replayLoad = 400;
 export function positions(bots: Desk[], width: number) {
   const columns = Math.ceil(bots.length / 2);
   return bots.map((bot, index) => ({
@@ -50,8 +54,8 @@ export type Position = ReturnType<typeof positions>[number];
 function path(a: Position, b: Position) {
   const x = a.x + (a.top ? -11 : 11);
   const end = b.x + (b.top ? 11 : -11);
-  const y = a.top ? -a.offset : beltHeight + a.offset;
-  const bottom = b.top ? -b.offset : beltHeight + b.offset;
+  const y = a.top ? dockInset - a.offset : beltHeight + a.offset - dockInset;
+  const bottom = b.top ? dockInset - b.offset : beltHeight + b.offset - dockInset;
   const lane = mid + (b.x > a.x ? 11 : -11);
   return {
     d: `M${x} ${y}V${lane}H${end}V${bottom}`,
@@ -79,6 +83,10 @@ export function progress(ride: Movement, now: number) {
   return Math.min(1, travel(elapsed, ride.speed) / ride.length);
 }
 
+function rideDuration(length: number, speed: number, load: number) {
+  return 2 * load + 1000 * (length / speed + 1 / 7);
+}
+
 export function schedule(
   events: BotExchange[],
   bots: Position[],
@@ -87,8 +95,8 @@ export function schedule(
 ) {
   const byId = new Map(bots.map((bot) => [bot.id, bot]));
   const movements: Movement[] = [];
-  const speed = replay ? 240 : 90;
-  const load = replay ? 400 : 900;
+  const speed = replay ? replaySpeed : 90;
+  const load = replay ? replayLoad : 900;
   for (const event of events) {
     const from = byId.get(event.from);
     const to = byId.get(event.to);
@@ -96,20 +104,28 @@ export function schedule(
     if (!from || !to || start === undefined || event.kind === "status" || event.kind === "stopped")
       continue;
     const route = path(from, to);
-    const end = start + 2 * load + 1000 * (route.length / speed + 1 / 7);
+    const end = start + rideDuration(route.length, speed, load);
     movements.push({ event, start, end, ...route, load, speed });
   }
   return movements;
 }
 
-export function replayTimes(events: BotExchange[]) {
+export function replayTimes(events: BotExchange[], bots: Position[]) {
+  // Scale the timestamp range once, leaving enough time for the longest route.
+  // Keep the same spacing if a result is later marked as stopped.
+  const byId = new Map(bots.map((bot) => [bot.id, bot]));
+  let tail = 8000;
+  for (const event of events) {
+    const from = byId.get(event.from);
+    const to = byId.get(event.to);
+    if (!from || !to) continue;
+    tail = Math.max(tail, rideDuration(path(from, to).length, replaySpeed, replayLoad));
+  }
+  const windowMs = Math.max(0, replayDuration - Math.ceil(tail));
   const first = Date.parse(events[0]!.at);
   const span = Math.max(1, Date.parse(events.at(-1)!.at) - first);
   return new Map(
-    events.map((event) => [
-      event.id,
-      ((Date.parse(event.at) - first) / span) * (replayDuration - 8000),
-    ]),
+    events.map((event) => [event.id, ((Date.parse(event.at) - first) / span) * windowMs]),
   );
 }
 
