@@ -299,6 +299,10 @@ async function loadBotMessageContext(
   return botMessageContext(Array.isArray(source?.blocks) ? (source.blocks as MessageBlock[]) : []);
 }
 
+export function missingPeerReport(name: string) {
+  return `${name} ended the request without a final report. The outcome is unknown.`;
+}
+
 export async function messageBot(
   deps: PeerDispatchDeps & { workPool?: WorkPoolToolCapability },
   run: {
@@ -328,6 +332,7 @@ export async function messageBot(
   },
   options?: {
     allowTerminalSource?: boolean;
+    outcomeUnknown?: boolean;
     returnToMessageId?: string;
     servedRequest?: Parameters<typeof loadPeerSourceContexts>[1];
     workPoolSource?: { workerId: WorkPoolRun["workerId"]; fence: number; bindingId?: string };
@@ -430,18 +435,22 @@ export async function messageBot(
         .digest("hex")}`
     : input.deliveryKey;
   const deliveryKey = dispatchKey ? `bot-message:${dispatchKey}` : undefined;
-  const replayed = () =>
+  const expectsReply = botMessageExpectsReply(intent, handoff);
+  const replayed = (blocks: unknown) =>
     ({
       ok: true as const,
       botId: target.id,
       name: target.name,
       delivered: message,
+      ...(expectsReply &&
+        Array.isArray(blocks) && { requestId: botMessageContext(blocks)?.returnToMessageId }),
       replayed: true as const,
       note: `Already sent to ${target.name} in this turn; it was not sent again.`,
     }) as const;
 
   const outboundBlock: MessageBlock = {
     kind: "bot_message_sent",
+    ...(options?.outcomeUnknown && { outcomeUnknown: true }),
     toBotId: target.id,
     toBotName: target.name,
     text: message,
@@ -458,6 +467,7 @@ export async function messageBot(
         ok: true;
         runId: string;
         enqueue: boolean;
+        requestId: string;
         targetEventSeq: number;
         senderEventSeq: number;
         workPoolReportStatus?: string;
@@ -470,6 +480,8 @@ export async function messageBot(
     | {
         ok: true;
         replayed: true;
+        alreadyAnswered?: boolean;
+        blocks?: unknown;
       };
   try {
     committed = await withTransactionRetry(() =>
@@ -498,6 +510,7 @@ export async function messageBot(
             select: {
               id: true,
               runId: true,
+              blocks: true,
               sourceRuns: {
                 where: { collaborationStatus: "policy_disabled" },
                 select: { id: true },
@@ -507,7 +520,28 @@ export async function messageBot(
           });
           if (already && (await isCancelledDelivery(tx, already)))
             return { ok: false as const, error: "policy_disabled" };
-          if (already) return { ok: true as const, replayed: true as const };
+          if (already)
+            return { ok: true as const, replayed: true as const, blocks: already.blocks };
+        }
+
+        // A live turn, its wake and automatic recovery have different tool keys.
+        // They all hold the same thread locks here. Only one can answer this receipt.
+        if (intent === "result" && request?.returnToMessageId) {
+          const answered = await tx.message.findFirst({
+            where: {
+              threadId: targetThreadId,
+              role: "user",
+              replyToMessageId: request.returnToMessageId,
+              blocks: {
+                array_contains: [
+                  { kind: "bot_message_received", fromBotId: sender.id, intent: "result" },
+                ],
+              },
+            },
+            select: { id: true },
+          });
+          if (answered)
+            return { ok: true as const, replayed: true as const, alreadyAnswered: true };
         }
 
         const senderStillRunning = await tx.run.findFirst({
@@ -553,6 +587,7 @@ export async function messageBot(
         });
         const inboundBlock: MessageBlock = {
           kind: "bot_message_received",
+          ...(options?.outcomeUnknown && { outcomeUnknown: true }),
           fromBotId: sender.id,
           fromBotName: sender.name,
           text: message,
@@ -683,6 +718,7 @@ export async function messageBot(
           ok: true as const,
           runId: nextRun.id,
           enqueue: true,
+          requestId: outbound.id,
           targetEventSeq: inboundEvent.seq,
           senderEventSeq: outboundEvent.seq,
           workPoolReportStatus,
@@ -703,6 +739,7 @@ export async function messageBot(
         select: {
           id: true,
           runId: true,
+          blocks: true,
           sourceRuns: {
             where: { collaborationStatus: "policy_disabled" },
             select: { id: true },
@@ -712,11 +749,22 @@ export async function messageBot(
       });
       if (winner && (await isCancelledDelivery(deps.prisma, winner)))
         return { ok: false as const, error: "policy_disabled" };
-      if (winner) return replayed();
+      if (winner) return replayed(winner.blocks);
     }
     throw error;
   }
-  if ("replayed" in committed) return replayed();
+  if ("replayed" in committed) {
+    if (committed.alreadyAnswered) {
+      return {
+        ok: true as const,
+        botId: target.id,
+        name: target.name,
+        replayed: true as const,
+        note: "This request already has a result. Nothing was sent. Use status for additional evidence or corrections.",
+      };
+    }
+    return replayed(committed.blocks);
+  }
   if (!committed.ok) return committed;
 
   await deps.events.notify(targetThreadId, committed.targetEventSeq).catch((error) => {
@@ -736,6 +784,7 @@ export async function messageBot(
     botId: target.id,
     name: target.name,
     delivered: message,
+    ...(expectsReply && { requestId: committed.requestId }),
     ...(committed.workPoolReportStatus && { workPoolReportStatus: committed.workPoolReportStatus }),
     note: handoff
       ? `${target.name} received the task. Their replies go directly to the user.`
@@ -874,14 +923,18 @@ export async function returnBotMessageOutcome(
       sender,
       {
         bot_id: source.fromBotId,
-        message: message || `${sender.name} finished your request without a final report.`,
+        message: message || missingPeerReport(sender.name),
         intent: alreadyReturned && report ? "status" : intent,
         deliveryKey:
           sources.length === 1
             ? `auto-outcome:${run.id}`
             : `auto-outcome:${run.id}:${source.returnToMessageId ?? source.fromBotId}`,
       },
-      { allowTerminalSource: true, returnToMessageId: source.returnToMessageId },
+      {
+        allowTerminalSource: true,
+        returnToMessageId: source.returnToMessageId,
+        outcomeUnknown: !message,
+      },
     );
     if (!outcome.ok) {
       if (outcome.error !== "policy_disabled") return false;

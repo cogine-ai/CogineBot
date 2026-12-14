@@ -188,6 +188,7 @@ export type TaskItemRecord = {
   wakeNote?: string;
   closedOutcome?: string | null;
   attentionAt?: Date | null;
+  requests?: Array<{ name: string; state: string }>;
   sessions?: Array<{
     t3ThreadId: string;
     title: string;
@@ -228,6 +229,9 @@ export function formatTaskItemRecord(
       ? ` (note: ${escapePromptData(item.wakeNote.trim())})`
       : "";
     lines.push(`Next look: ${item.nextWakeAt.toISOString()}${wakeNote}`);
+  }
+  for (const request of item.requests ?? []) {
+    lines.push(`Teammate ${escapePromptData(request.name.slice(0, 80))}: ${request.state}`);
   }
   for (const session of (item.sessions ?? []).slice(0, MAX_RECORD_SESSIONS)) {
     const pullRequest = session.pullRequestKey
@@ -273,7 +277,35 @@ export async function loadTaskItemRecord(
         take: MAX_RECORD_SESSIONS,
       })
     : [];
-  return formatTaskItemRecord({ ...item, sessions });
+  // Responses name the original receipt. A progress message never proves completion.
+  const requests = await deps.prisma.$queryRaw<NonNullable<TaskItemRecord["requests"]>>`
+    SELECT peer.name, CASE
+      WHEN q.blocks->0->>'deliveryStatus'='policy_disabled' THEN 'stopped'
+      WHEN result.unknown THEN 'outcome unknown'
+      WHEN result.id IS NOT NULL THEN 'result received'
+      WHEN q.blocks->0->>'deliveryStatus'='waiting_peer' THEN 'awaiting reply'
+      ELSE 'no final report' END AS state
+    FROM threads t JOIN messages q ON q."threadId"=t.id AND q."botId"=t."botId"
+    JOIN bots peer ON peer.id=q.blocks->0->>'toBotId'
+      AND peer."userId"=t."userId" AND peer."spaceId"=t."spaceId" AND peer."archivedAt" IS NULL
+    LEFT JOIN runs r ON r.id=q."runId" AND r."threadId"=t.id AND r."botId"=t."botId"
+      AND r."userId"=t."userId" AND r."spaceId"=t."spaceId"
+    LEFT JOIN LATERAL (
+      SELECT m.id, m.blocks->0->>'outcomeUnknown'='true' AS unknown
+      FROM messages m WHERE m."replyToMessageId"=q.id AND m."threadId"=t.id AND m.role='user'
+        AND m.blocks->0->>'kind'='bot_message_received' AND m.blocks->0->>'fromBotId'=peer.id
+        AND m.blocks->0->>'intent'='result'
+      ORDER BY m.seq DESC LIMIT 1
+    ) result ON true
+    WHERE t."spaceId"=${input.spaceId} AND t."botId"=${input.botId} AND t."userId"=${item.userId}
+      AND q.role='bot' AND q.blocks->0->>'kind'='bot_message_sent'
+      AND q.blocks->0->>'intent' IN ('request','question')
+      AND q.blocks->0->>'handoff' IS DISTINCT FROM 'true'
+      AND COALESCE(q.blocks->0->>'holdingId',r."holdingId")=${item.id}
+    ORDER BY (result.id IS NULL AND q.blocks->0->>'deliveryStatus'='waiting_peer') DESC NULLS LAST, q.seq DESC
+    LIMIT 8
+  `;
+  return formatTaskItemRecord({ ...item, sessions, requests });
 }
 
 function escapePromptData(value: string): string {

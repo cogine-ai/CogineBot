@@ -970,6 +970,13 @@ export const builtinAgentTools: ConnectorTool[] = [
           enum: ["open", "parked"],
           description: "Defaults to open.",
         },
+        requestIds: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 20,
+          description:
+            "Link requests you already sent for this item using the requestId returned by message_bot.",
+        },
         t3ThreadIds: {
           type: "array",
           items: { type: "string" },
@@ -1011,6 +1018,13 @@ export const builtinAgentTools: ConnectorTool[] = [
           maxLength: HOLDING_STAGE_NOTE_MAX,
           description:
             "Replace the owner's progress sentence when this item changes stage. An empty string clears it.",
+        },
+        requestIds: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 20,
+          description:
+            "Link requests you already sent for this item using the requestId returned by message_bot.",
         },
         t3ThreadIds: {
           type: "array",
@@ -1443,7 +1457,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "message_bot",
     description:
-      "Send a request, update, question, or result to another of the user's bots. Delivery is asynchronous. An explicit result replaces the automatic return.",
+      "Send a request, update, question, or result to another of the user's bots. Delivery is asynchronous. An explicit result replaces the automatic return. To link a request to an item created later, pass its requestId in holding_add.requestIds.",
     inputSchema: {
       type: "object",
       properties: {

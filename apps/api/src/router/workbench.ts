@@ -147,7 +147,7 @@ async function readExchanges(tx: Prisma.TransactionClient, scope: Scope, start: 
     const kind = block.handoff ? "dispatch" : (block.intent ?? "fyi");
     // A canceled return ends the wait without proving delivery. Keep the
     // linked item for history, but only a terminal return settles a request.
-    const stopped = block.deliveryStatus === "policy_disabled";
+    const stopped = block.deliveryStatus === "policy_disabled" || block.outcomeUnknown;
     const reply = kind === "result" || kind === "status";
     const requestId = reply ? (row.requestId ?? undefined) : undefined;
     if (kind === "result" && requestId) settled.add(requestId);

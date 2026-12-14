@@ -561,6 +561,7 @@ import {
   loadTeammateDirectory,
   ownerTeammateTaskLines,
   recallBotRequest,
+  requestForHoldingReply,
   returnDeferredPeerOutcome,
   servedPeerRequest,
 } from "./peer-delegations.js";
@@ -8168,6 +8169,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             );
           }
           const holdingToolDeps = {
+            events: deps.events,
             prisma: deps.prisma,
             onNextWakeScheduled: async (holdingId: string, nextWakeAt: Date) => {
               await deps.jobs.enqueue(holdingWakeJob({ holdingId }, nextWakeAt)).catch(() => {
@@ -8197,6 +8199,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               threadId: thread.groupId ? null : thread.id,
               status: args.status !== undefined ? String(args.status) : undefined,
               next: args.next as HoldingNextInput | undefined,
+              requestIds: args.requestIds,
               t3ThreadIds: args.t3ThreadIds,
               pullRequestUrl:
                 typeof args.pullRequestUrl === "string" ? args.pullRequestUrl : undefined,
@@ -8221,6 +8224,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               replaceInNotes: args.replaceInNotes as { old: string; new: string } | undefined,
               next: args.next as HoldingNextInput | undefined,
               ownerMessageIds: taskOwnerMessageIds,
+              requestIds: args.requestIds,
               t3ThreadIds: args.t3ThreadIds,
               pullRequestUrl:
                 typeof args.pullRequestUrl === "string" ? args.pullRequestUrl : undefined,
@@ -9767,6 +9771,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
             const result = await notifyOwnerFromTool(
               {
+                task: {
+                  prisma: deps.prisma,
+                  userId: run.userId,
+                  holdingId: taskHoldingId,
+                  requestRunId:
+                    args.kind === "ready" ? (await servedRequestOnce())?.request.id : undefined,
+                },
                 validateHoldingId: async (holdingId) => {
                   const found = await deps.prisma.scratchpadItem.findFirst({
                     where: { id: holdingId, spaceId: run.spaceId, botId: bot.id },
@@ -9831,7 +9842,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 computer: { mode: computerMode, get: () => runComputer.get() },
                 context,
                 secrets: runSecrets,
-                servedRequest: (await servedRequestOnce())?.request,
+                servedRequest:
+                  (await servedRequestOnce())?.request ??
+                  (args.intent === "status" || args.intent === "result"
+                    ? await requestForHoldingReply(deps.prisma, run)
+                    : undefined),
                 ...(run.trigger === WORK_POOL_TRIGGER && {
                   workPoolSource: { workerId, fence, bindingId: workPoolBindingId },
                 }),
@@ -9844,6 +9859,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               botId: sent.botId,
               name: sent.name,
               note: sent.note,
+              ...("requestId" in sent && { requestId: sent.requestId }),
               ...("workPoolReportStatus" in sent && {
                 workPoolReportStatus: sent.workPoolReportStatus,
               }),

@@ -14,7 +14,12 @@ import {
   Prisma,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
-import { loadPeerSourceContexts, messageBot, peerRequestWorkInFlight } from "./bot-messages.js";
+import {
+  loadPeerSourceContexts,
+  messageBot,
+  missingPeerReport,
+  peerRequestWorkInFlight,
+} from "./bot-messages.js";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
 import { settlePeerDelivery } from "./collaboration-policy.js";
 import { CURRENT_WORK_LIMIT_NOTE, CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
@@ -169,6 +174,39 @@ export async function servedPeerRequest(
     : undefined;
 }
 
+// A list wake may carry new evidence after the original request has already
+// settled. Only explicit replies may use this link, never automatic returns.
+export async function requestForHoldingReply(
+  prisma: Pick<PrismaClient, "t3ThreadBinding" | "run" | "message">,
+  run: PeerRunRef & { holdingId?: string | null },
+) {
+  if (run.trigger !== "holding" || !run.holdingId) return undefined;
+  const scope = { spaceId: run.spaceId, userId: run.userId, botId: run.botId };
+  const bindings = await prisma.t3ThreadBinding.findMany({
+    where: { ...scope, holdingId: run.holdingId },
+    distinct: ["requestRunId"],
+    select: { requestRunId: true },
+    take: 2,
+  });
+  const id = bindings.length === 1 && bindings[0]?.requestRunId;
+  if (!id) return undefined;
+  const request = await prisma.run.findFirst({
+    where: {
+      ...scope,
+      id,
+      origin: "bot_peer",
+      trigger: "bot_message",
+      collaborationStatus: { in: ["waiting_peer", "completed"] },
+    },
+    select: peerRunSelect,
+  });
+  if (!request) return undefined;
+  const contexts = await loadPeerSourceContexts(prisma, request);
+  if (contexts.length !== 1 || !botMessageExpectsReply(contexts[0]?.intent, contexts[0]?.handoff))
+    return undefined;
+  return request;
+}
+
 /** Identify the original requester on a continuation wake. */
 export async function formatServedRequestFact(
   prisma: Pick<PrismaClient, "bot">,
@@ -277,15 +315,17 @@ export async function returnDeferredPeerOutcome(
           unreadable
             ? "The T3 watch stopped after repeated read failures. The outcome is unknown."
             : "",
-          latestReport?.peerOutcomeText,
+          latestReport?.peerOutcomeText?.trim(),
         ]
           .filter(Boolean)
-          .join("\n\n") ||
-        `${sender.name} finished the work for your request without a final report.`,
+          .join("\n\n") || missingPeerReport(sender.name),
       intent: "result",
       deliveryKey: `auto-outcome:${request.id}`,
     },
-    { allowTerminalSource: true },
+    {
+      allowTerminalSource: true,
+      outcomeUnknown: !!unreadable || !latestReport?.peerOutcomeText?.trim(),
+    },
   );
   if (outcome.ok) {
     await settlePeerDelivery(deps, request.id, "completed");
