@@ -26,6 +26,7 @@ import {
   createThreadMessageInTransaction,
   isDirectPeerRun,
   loadDirectPeerInputs,
+  lockSpaceLifecycle,
   settleCollaborationReturnInTransaction,
   withTransactionRetry,
 } from "@rakazo/db";
@@ -851,9 +852,15 @@ export async function returnBotMessageOutcome(
     where: { threadId: run.threadId, runId: run.id },
     select: { blocks: true },
   });
-  if (current?.status === "completed" && (await peerRequestWorkInFlight(deps.prisma, run.id))) {
-    await markBotOutcomeReturned(deps.prisma, run.id);
-    return true;
+  if (current?.status === "completed") {
+    // A T3 rebind must see either the deferred wait or a request with no work left to defer.
+    const deferred = await deps.prisma.$transaction(async (tx) => {
+      await lockSpaceLifecycle(tx, run.spaceId);
+      if (!(await peerRequestWorkInFlight(tx, run.id))) return false;
+      await markBotOutcomeReturned(tx, run.id);
+      return true;
+    });
+    if (deferred) return true;
   }
   for (const source of sources) {
     const alreadyReturned = sent.some((message) =>
@@ -901,7 +908,7 @@ export function workPoolReportNote(status: string | null | undefined) {
   return "Work pool report was not posted.";
 }
 
-export async function markBotOutcomeReturned(prisma: PrismaClient, runId: string) {
+export async function markBotOutcomeReturned(prisma: Pick<PrismaClient, "run">, runId: string) {
   await prisma.run.updateMany({
     where: {
       id: runId,
