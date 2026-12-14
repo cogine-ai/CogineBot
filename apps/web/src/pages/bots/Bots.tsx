@@ -235,6 +235,7 @@ function Floor({
       <div className="desk-floor rk-scroll flex flex-1 overflow-auto">
         <div
           className="wb-stage relative m-auto w-full"
+          data-focused={selected ? "" : undefined}
           ref={host}
           style={
             {

@@ -192,7 +192,8 @@ export function Bench({
       {parked.length > 0 && (
         <div
           className={cn(
-            "absolute flex w-20 flex-col gap-1 text-[11px] rounded-xl bg-card px-1 py-1 text-card-foreground shadow-sm",
+            "wb-parked absolute flex flex-col gap-1 text-[11px] rounded-xl bg-card px-1 py-1 text-card-foreground shadow-sm",
+            !selected && "w-20",
             bot.top || bot.column % 2 === 1 ? "left-[calc(50%+32px)]" : "right-[calc(50%+32px)]",
             bot.top ? "top-[calc(100%+12px)]" : "bottom-[calc(100%+8px)]",
           )}
