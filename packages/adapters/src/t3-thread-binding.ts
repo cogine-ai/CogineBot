@@ -117,6 +117,42 @@ async function scheduleWatch(
   });
 }
 
+// Retire only an orphaned wait. A displaced wake can still owe a result until it ends.
+async function settleDisplacedRequest(
+  tx: Prisma.TransactionClient,
+  scope: Pick<T3BindingInput, "spaceId" | "userId" | "botId" | "threadId">,
+  oldId: string,
+) {
+  const deferred = await tx.run.findFirst({
+    where: { ...scope, id: oldId, origin: "bot_peer", ...DEFERRED_PEER_REQUEST },
+    select: { id: true },
+  });
+  return deferred && !(await peerRequestWorkInFlight(tx, oldId))
+    ? settleCollaborationReturnInTransaction(tx, oldId)
+    : [];
+}
+
+export async function reconcileDisplacedWake(
+  deps: Pick<T3WatchDeps, "prisma" | "events">,
+  run: Pick<T3BindingInput, "spaceId" | "userId" | "botId" | "threadId">,
+  bindingId: string,
+  requestId: string,
+) {
+  const { spaceId, userId, botId, threadId } = run;
+  const scope = { spaceId, userId, botId, threadId };
+  const notices = await deps.prisma.$transaction(async (tx) => {
+    await lockSpaceLifecycle(tx, spaceId);
+    const binding = await tx.t3ThreadBinding.findFirst({
+      where: { id: bindingId, ...scope },
+      select: { requestRunId: true },
+    });
+    // A still-bound failure belongs to the ordinary wake retry path.
+    if (!binding || binding.requestRunId === requestId) return [];
+    return settleDisplacedRequest(tx, scope, requestId);
+  });
+  await notifyCollaborationNotices(deps.events, notices);
+}
+
 function isT3ToolError(result: unknown): boolean {
   return Boolean(
     result && typeof result === "object" && (result as { isError?: unknown }).isError === true,
@@ -259,16 +295,7 @@ export async function recordT3ThreadBinding(
             const oldId = previous?.requestRunId;
             if (!oldId || oldId === binding.requestRunId) return { binding, notices: [] };
 
-            // The next wake belongs to the new request. Retire only an otherwise orphaned
-            // wait, without manufacturing a result or closing work on another thread.
-            const deferred = await tx.run.findFirst({
-              where: { ...scope, id: oldId, origin: "bot_peer", ...DEFERRED_PEER_REQUEST },
-              select: { id: true },
-            });
-            const notices =
-              deferred && !(await peerRequestWorkInFlight(tx, oldId))
-                ? await settleCollaborationReturnInTransaction(tx, oldId)
-                : [];
+            const notices = await settleDisplacedRequest(tx, scope, oldId);
             return { binding, notices };
           };
           if (!input.workPoolRunId) {

@@ -454,6 +454,25 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
   });
 
+  it.each(["failed", "cancelled"])(
+    "releases a %s displaced wake without waiting for a retry",
+    async (status) => {
+      const { f, first, next } = await reusePeerThread("running-wake");
+      await prisma.run.updateMany({
+        where: { peerRequestRunId: first.id, trigger: "cloud_agent" },
+        data: { status, completedAt: new Date() },
+      });
+      const reconciler = createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) });
+      await reconciler.reconcileOnce();
+      await reconciler.reconcileOnce();
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+      expect(await f.coderInbox()).toEqual([]);
+      expect(await prisma.run.findUniqueOrThrow({ where: { id: next.id } })).toMatchObject({
+        collaborationStatus: "waiting_peer",
+      });
+    },
+  );
+
   it("lets a running terminal wake report to the displaced request", async () => {
     const { f, first, next, t3 } = await reusePeerThread("running-wake");
     const wake = await prisma.run.findFirstOrThrow({
