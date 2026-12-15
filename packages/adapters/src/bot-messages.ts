@@ -939,6 +939,14 @@ export async function peerRequestWorkInFlight(
       OR: [
         { origin: "bot_peer", collaborationStatus: "waiting_peer" },
         { origin: "peer_return", status: { in: [...ACTIVE_RUN_STATUSES] } },
+        // Rebinding clears the wake pointer, but a started result carrier still owes its
+        // original request a report. Superseded queued wakes and input prompts do not.
+        {
+          trigger: { in: ["cloud_agent", "work_pool"] },
+          status: { in: [...ACTIVE_RUN_STATUSES] },
+          startedAt: { not: null },
+          clientNonce: { startsWith: "t3-wake:", not: { contains: ":pending:" } },
+        },
         {
           status: "completed",
           botOutcomeReturnedAt: null,

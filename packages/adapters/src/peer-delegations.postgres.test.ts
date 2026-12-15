@@ -371,22 +371,23 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     },
   );
 
-  async function reusePeerThread(otherWork?: "another-thread" | "queued-wake") {
+  async function reusePeerThread(otherWork?: "another-thread" | "queued-wake" | "running-wake") {
     const f = await fixture();
     const first = await f.start((await f.request()).id);
     const t3 = await f.binding(f.tester, { requestRunId: first.id });
     if (otherWork === "another-thread") await f.binding(f.tester, { requestRunId: first.id });
-    if (otherWork === "queued-wake") {
+    if (otherWork === "queued-wake" || otherWork === "running-wake") {
+      const queued = otherWork === "queued-wake";
+      const wakeKey = queued ? "pending:input" : "terminal:review";
       const wake = await f.startRun(f.tester, {
         trigger: "cloud_agent",
-        status: "queued",
-        startedAt: null,
+        ...(queued && { status: "queued", startedAt: null }),
         peerRequestRunId: first.id,
-        clientNonce: t3WakeNonce(t3.id, "pending:input"),
+        clientNonce: t3WakeNonce(t3.id, wakeKey),
       });
       await prisma.t3ThreadBinding.update({
         where: { id: t3.id },
-        data: { wakeKey: "pending:input", wakeRunId: wake.id },
+        data: { wakeKey, wakeRunId: wake.id },
       });
     }
     await f.finish(first.id);
@@ -451,6 +452,27 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       wakeRunId: null,
     });
     expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+  });
+
+  it("lets a running terminal wake report to the displaced request", async () => {
+    const { f, first, next, t3 } = await reusePeerThread("running-wake");
+    const wake = await prisma.run.findFirstOrThrow({
+      where: { peerRequestRunId: first.id, trigger: "cloud_agent" },
+    });
+    expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+    await f.finish(wake.id);
+    await returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
+      continuationBindingId: t3.id,
+      outcome: { text: "Original verdict", intent: "result" },
+    });
+    const inbox = await f.coderInbox();
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0]?.run.sourceMessage?.replyToMessageId).toBe(first.collaborationMessageId);
+    expect(inbox[0]?.received?.text).toContain("Original verdict");
+    expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+    expect(await prisma.run.findUniqueOrThrow({ where: { id: next.id } })).toMatchObject({
+      collaborationStatus: "waiting_peer",
+    });
   });
 
   it("keeps waiting when another T3 thread still serves the displaced request", async () => {
