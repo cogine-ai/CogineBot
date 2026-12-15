@@ -1319,6 +1319,8 @@ model ScratchpadItem {
   attentionAt       DateTime?
   closedOutcome     String?
   pullRequestUrl    String?
+  /// Bounded cross-worker lease for ready notifications about this item.
+  readyPushAt       DateTime?
   /// A transferred item's id, botId and createdAt identify the destination and time.
   handoffFromItemId String?
   handoffFromBotId  String?

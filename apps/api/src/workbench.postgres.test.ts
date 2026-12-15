@@ -42,6 +42,7 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("Bots
         intent = "request",
         requestReceiptId?: string,
         deliveryStatus = "waiting_peer",
+        outcomeUnknown = false,
       ) {
         return prisma.message.create({
           data: {
@@ -56,6 +57,7 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("Bots
                 intent,
                 text: "Draft",
                 deliveryStatus,
+                ...(outcomeUnknown && { outcomeUnknown: true }),
                 ...(requestReceiptId ? { requestReceiptId } : {}),
               },
             ],
@@ -88,7 +90,14 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("Bots
       const pending = await send(a, b, 2);
       const revoked = await send(a, b, 3);
       const stopped = await send(b, a, 2, "result", revoked.id, "policy_disabled");
+      const silent = await send(a, b, 4);
+      const missing = await send(b, a, 3, "result", silent.id, "completed", true);
       const changed = await readWorkbench(prisma, scope, "UTC");
+      expect(changed.exchanges.find((e) => e.id === missing.id)).toMatchObject({
+        kind: "stopped",
+        requestId: silent.id,
+      });
+      expect(changed.exchanges.find((e) => e.id === silent.id)?.waiting).toBe(false);
       expect(changed.exchanges.find((e) => e.id === stopped.id)).toMatchObject({
         kind: "stopped",
         requestId: revoked.id,
