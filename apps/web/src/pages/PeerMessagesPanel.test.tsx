@@ -269,6 +269,53 @@ describe("inline peer chat", () => {
     expect(container.textContent).toBe("");
   });
 
+  it("keeps following when a history scroll arrives after the panel narrows", async () => {
+    let resize!: () => void;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resize = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const history = deferred<Awaited<ReturnType<typeof rpc.threads.messages>>>();
+    vi.mocked(rpc.threads.messages).mockReturnValueOnce(history.promise);
+    await render();
+    const transcript = container.querySelector<HTMLElement>(
+      '[data-testid="peer-conversation-transcript"]',
+    )!;
+    let height = 858;
+    let top = 0;
+    Object.defineProperties(transcript, {
+      clientHeight: { value: 700 },
+      scrollHeight: { get: () => height },
+      scrollTop: {
+        get: () => top,
+        set: (value: number) => {
+          top = Math.min(value, height - transcript.clientHeight);
+        },
+      },
+    });
+    await act(async () =>
+      history.resolve({
+        threadId: "direct",
+        messages: [receipt("first", 1, "First send")],
+        olderCursor: null,
+      }),
+    );
+    expect(top).toBe(158);
+
+    // Reflow can precede both the queued scroll event and ResizeObserver delivery.
+    height += 159;
+    act(() => transcript.dispatchEvent(new Event("scroll")));
+    act(() => resize());
+    expect(top).toBe(317);
+    expect(button("Jump to latest")).toBeUndefined();
+  });
+
   it("does not force a reader back to the newest message when live receipts arrive", async () => {
     const first = receipt("first", 1, "First send");
     await render({ ...props, messages: [first] });
