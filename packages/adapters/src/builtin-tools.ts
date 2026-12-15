@@ -975,7 +975,7 @@ export const builtinAgentTools: ConnectorTool[] = [
           items: { type: "string" },
           maxItems: 20,
           description:
-            "Link requests you already sent for this item using the requestId returned by message_bot.",
+            "Link earlier message_bot request IDs to this item. Already queued replies keep their original context.",
         },
         t3ThreadIds: {
           type: "array",
@@ -1024,7 +1024,7 @@ export const builtinAgentTools: ConnectorTool[] = [
           items: { type: "string" },
           maxItems: 20,
           description:
-            "Link requests you already sent for this item using the requestId returned by message_bot.",
+            "Link earlier message_bot request IDs to this item. Already queued replies keep their original context.",
         },
         t3ThreadIds: {
           type: "array",

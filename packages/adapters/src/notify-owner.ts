@@ -124,7 +124,8 @@ async function readyItem(task: NoticeTask, input: NotifyOwnerInput, holdingId?: 
       AND sender."botId"=q."botId" AND sender."userId"=${userId} AND sender."spaceId"=${spaceId}
     LEFT JOIN scratchpad_items item ON item.id=COALESCE(q.blocks->0->>'holdingId', sender."holdingId")
       AND item."botId"=sender."botId" AND item."userId"=${userId} AND item."spaceId"=${spaceId}
-      AND item."closedOutcome" IS DISTINCT FROM 'handed_off'
+      AND item."handoffBotId" IS NULL
+      AND split_part(item."closedOutcome", ':', 1) IS DISTINCT FROM 'handed_off'
     LIMIT 2
   `;
   const [parent] = parents;
@@ -148,6 +149,7 @@ async function claimReadyPush(
   const count = await prisma.$executeRaw`
     UPDATE scratchpad_items SET "readyPushAt"=${at}
     WHERE id=${item.id} AND "botId"=${item.botId} AND "spaceId"=${input.spaceId} AND "userId"=${userId}
+      AND "handoffBotId" IS NULL AND split_part("closedOutcome", ':', 1) IS DISTINCT FROM 'handed_off'
       AND ("readyPushAt" IS NULL OR "readyPushAt" <= ${new Date(nowMs - NOTIFY_OWNER_DEDUPE_MS)})
   `;
   if (!count) return null;

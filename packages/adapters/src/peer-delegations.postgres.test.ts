@@ -265,6 +265,40 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     ).toEqual(parent.updatedAt);
   });
 
+  it("does not claim a previous owner's ready window after a handoff", async () => {
+    const f = await fixture();
+    const scope = { spaceId: f.spaceId, userId: f.spaceId };
+    const parent = await prisma.scratchpadItem.create({
+      data: { ...scope, botId: f.coder.bot.id, title: "Build" },
+    });
+    await messageBot(f.deps, f.coderRun, f.coder.bot, {
+      bot_id: f.tester.bot.id,
+      message: "Check",
+      intent: "request",
+      holdingId: parent.id,
+    });
+    const request = await prisma.run.findFirstOrThrow({ where: { botId: f.tester.bot.id } });
+    await prisma.scratchpadItem.update({
+      where: { id: parent.id },
+      data: {
+        status: "done",
+        closedOutcome: "handed_off: Ready for review",
+        handoffBotId: f.tester.bot.id,
+      },
+    });
+    await notifyOwnerFromTool(
+      {
+        task: { prisma, userId: f.spaceId, requestRunId: request.id },
+        sendNotification: async () => true,
+        publishChatLine: async () => undefined,
+      },
+      { spaceId: f.spaceId, botId: f.tester.bot.id, kind: "ready", text: "Checked" },
+    );
+    expect(
+      (await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: parent.id } })).readyPushAt,
+    ).toBeNull();
+  });
+
   it("links a request sent before its item and tells the requester what is still pending", async () => {
     const f = await fixture();
     const scope = { spaceId: f.spaceId, userId: f.spaceId, botId: f.coder.bot.id };
